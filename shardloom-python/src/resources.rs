@@ -3,7 +3,9 @@ use pyo3::{
     prelude::*,
     types::{PyBool, PyInt},
 };
-use shardloom_core::{ExecutionResourceLimits, ExecutionResourceOrigin, ExecutionResources};
+use shardloom_core::{
+    ExecutionResourceLimits, ExecutionResourceOrigin, ExecutionResourceRequest, ExecutionResources,
+};
 
 /// An explicit allocation. There are no memory, CPU, or environment defaults.
 #[pyclass(name = "ExecutionResources", module = "shardloom._native", frozen)]
@@ -42,6 +44,43 @@ impl NativeResources {
             )
             .map_err(configuration)?,
         })
+    }
+
+    /// The Python front end already merged inherited fields. Only omitted
+    /// quantities reach this operation-scoped resolver.
+    #[staticmethod]
+    #[pyo3(signature = (memory_bytes=None, max_parallelism=None, *, origin="execution_call", memory_limit_bytes=None, parallelism_limit=None))]
+    fn _local(
+        memory_bytes: Option<&Bound<'_, PyAny>>,
+        max_parallelism: Option<&Bound<'_, PyAny>>,
+        origin: &str,
+        memory_limit_bytes: Option<&Bound<'_, PyAny>>,
+        parallelism_limit: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Self> {
+        let request = ExecutionResourceRequest {
+            memory_gb: None,
+            memory_bytes: memory_bytes
+                .map(|n| positive_u64(n, "memory_bytes"))
+                .transpose()?,
+            max_parallelism: max_parallelism
+                .map(|n| positive_usize(n, "max_parallelism"))
+                .transpose()?,
+            origin: origin.parse().map_err(configuration)?,
+        };
+        let limits = parse_limits(memory_limit_bytes, parallelism_limit)?;
+        let value = shardloom_runtime::resolve_local_resources(request, None, limits)
+            .map_err(configuration)?;
+        Ok(Self { value })
+    }
+
+    #[getter]
+    fn memory_origin(&self) -> &'static str {
+        self.value.memory_origin().as_str()
+    }
+
+    #[getter]
+    fn parallelism_origin(&self) -> &'static str {
+        self.value.parallelism_origin().as_str()
     }
 
     #[getter]

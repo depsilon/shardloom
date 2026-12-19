@@ -1284,7 +1284,11 @@ fn command_usage_fragment(command: &str) -> String {
             | "vortex-count"
             | "vortex-file-metadata-open"
             | "vortex-bounded-local-exec"
-            | "sqlite-local-import-export-smoke"
+    ) {
+        usage.push_str(" [--resources-from-env] [--memory-gb <GiB> | --memory-bytes <bytes>] [--max-parallelism <n>]");
+    } else if matches!(
+        command,
+        "sqlite-local-import-export-smoke"
             | "udf-local-scalar-fixture-smoke"
             | "embedding-vector-local-fixture-smoke"
             | "object-store-read-smoke"

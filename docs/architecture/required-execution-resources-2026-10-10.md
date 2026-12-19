@@ -10,7 +10,40 @@ Keep version 0.5.1 fixed. This work belongs to existing PERF-03/06/11/12 and
 CG-19/20/21/23 owners; the six remaining areas, eight investigations and all
 CG-1 through CG-23 remain visible.
 
+## December 19 decision for local execution
+
+Local SQL, DataFrame, CLI and embedded calls may omit either or both
+resource values. Resolve one exact allocation when the operation starts.
+Use explicit call settings first and inherit any other configured values.
+For each remaining field the shared Rust runtime supplies a local estimate
+and records the origin as `automatic`. A smaller deployment ceiling always
+limits that estimate. An explicit value above a ceiling remains an error.
+
+Use half of the smaller of total and currently available physical memory
+in bytes, including any reported Linux control-group capacity and remaining
+allowance. Use the process's available parallelism for the lane ceiling.
+If memory cannot be established, request an explicit byte allocation.
+Use one lane if CPU availability is unknown. Read only the needed values.
+Reconsider capacity for each operation. Retaining a session never promotes
+the first request's settings to an administrator policy.
+
+Lazy declarations and metadata-only routing do not sample the host. Explicit
+environment loading, managed platform declarations, the low-level resource
+constructor and benchmark budgets still require complete values. Automatic
+sizing changes how a local grant is requested. Admission, reservations,
+bounded execution and deterministic failures continue to enforce it.
+A grant covers tracked engine memory. Concurrent processes, client results
+and other allocations can change total memory use independently.
+
+This decision replaces the requirement below that callers always supply
+both fields for local work. The October acceptance evidence still describes
+the build that produced it.
+
 ## Contract
+
+The remaining sections describe the October contract and its original
+acceptance checks. The local request rules above supersede the corresponding
+caller requirements here.
 
 Every operation that inspects data, prepares input, consumes a producer, executes
 a plan, spills or writes must resolve a complete, explicit memory and execution

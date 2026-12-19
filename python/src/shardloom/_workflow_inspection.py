@@ -18,7 +18,7 @@ from ._query_reports import (
     _WorkflowDataQualityCheckSpec,
 )
 from ._workflow_io import _normalize_optional_quarantine_output_format
-from .execution_resources import ExecutionResources, resolve_resources
+from .execution_resources import ExecutionResources, local_resources
 
 
 def profile(
@@ -35,7 +35,7 @@ def profile(
     | q.Result
     | q.UnsupportedWorkflowOperationReport
 ):
-    allocation = resolve_resources(
+    allocation = local_resources(
         memory_gb=memory_gb, memory_bytes=memory_bytes,
         max_parallelism=max_parallelism, resources=resources,
         inherited=source_frame.resources, limits=source_frame.resource_limits,
@@ -61,7 +61,7 @@ def describe_schema(
     max_parallelism: int | None = None,
     resources: ExecutionResources | None = None,
 ) -> WorkflowSchemaReport | q.UnsupportedWorkflowOperationReport:
-    allocation = resolve_resources(
+    allocation = local_resources(
         memory_gb=memory_gb, memory_bytes=memory_bytes,
         max_parallelism=max_parallelism, resources=resources,
         inherited=source_frame.resources, limits=source_frame.resource_limits,
@@ -79,7 +79,7 @@ def validate_schema(
     max_parallelism: int | None = None,
     resources: ExecutionResources | None = None,
 ) -> WorkflowSchemaValidationReport | q.UnsupportedWorkflowOperationReport:
-    allocation = resolve_resources(
+    allocation = local_resources(
         memory_gb=memory_gb, memory_bytes=memory_bytes,
         max_parallelism=max_parallelism, resources=resources,
         inherited=source_frame.resources, limits=source_frame.resource_limits,
@@ -102,7 +102,7 @@ def data_quality_check(
     max_parallelism: int | None = None,
     resources: ExecutionResources | None = None,
 ) -> WorkflowDataQualityReport | q.UnsupportedWorkflowOperationReport:
-    allocation = resolve_resources(
+    allocation = local_resources(
         memory_gb=memory_gb, memory_bytes=memory_bytes,
         max_parallelism=max_parallelism, resources=resources,
         inherited=source_frame.resources, limits=source_frame.resource_limits,
@@ -131,7 +131,7 @@ def data_quality_summary(
     max_parallelism: int | None = None,
     resources: ExecutionResources | None = None,
 ) -> WorkflowDataQualityReport | q.UnsupportedWorkflowOperationReport:
-    allocation = resolve_resources(
+    allocation = local_resources(
         memory_gb=memory_gb, memory_bytes=memory_bytes,
         max_parallelism=max_parallelism, resources=resources,
         inherited=source_frame.resources, limits=source_frame.resource_limits,
@@ -155,7 +155,7 @@ def quarantine(
     max_parallelism: int | None = None,
     resources: ExecutionResources | None = None,
 ) -> WorkflowQuarantineReport | q.UnsupportedWorkflowOperationReport:
-    allocation = resolve_resources(
+    allocation = local_resources(
         memory_gb=memory_gb, memory_bytes=memory_bytes,
         max_parallelism=max_parallelism, resources=resources,
         inherited=source_frame.resources, limits=source_frame.resource_limits,
@@ -223,7 +223,7 @@ def display(
     max_parallelism: int | None = None,
     resources: ExecutionResources | None = None,
 ) -> WorkflowNotebookPreview | q.UnsupportedWorkflowOperationReport:
-    allocation = resolve_resources(
+    allocation = local_resources(
         memory_gb=memory_gb, memory_bytes=memory_bytes,
         max_parallelism=max_parallelism, resources=resources,
         inherited=source_frame.resources, limits=source_frame.resource_limits,
@@ -246,7 +246,7 @@ def _bounded_schema_report(
     max_parallelism: int | None = None,
     resources: ExecutionResources | None = None,
 ) -> WorkflowSchemaReport | q.UnsupportedWorkflowOperationReport:
-    allocation = resolve_resources(
+    allocation = local_resources(
         memory_gb=memory_gb, memory_bytes=memory_bytes,
         max_parallelism=max_parallelism, resources=resources,
         inherited=source_frame.resources, limits=source_frame.resource_limits,

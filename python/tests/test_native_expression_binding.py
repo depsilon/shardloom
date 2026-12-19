@@ -290,8 +290,7 @@ class NativeExpressionBindingTests(unittest.TestCase):
         resources = native.ExecutionResources(64 << 20, 1)
         source = session.from_range("value", 0, 1, 3, resources=resources)
         plan = session.plan(relation, sources=[("memory://retry", source)])
-        with self.assertRaisesRegex(ValueError, "SL_CONFIGURATION_ERROR.*resources"):
-            plan.collect()
+        self.assertEqual(self.arrow_rows(plan.collect()), self.arrow_rows(plan.collect(resources=resources)))
         with self.assertRaisesRegex(RuntimeError, "deadline|cancel"):
             plan.collect(resources=resources, timeout=0)
         with self.assertRaises(RuntimeError):

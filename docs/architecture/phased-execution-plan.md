@@ -413,6 +413,12 @@ records completed decisions. Preserve the per-request regressions.
     - [x] **Check additional native inputs.** The [four-format record](../benchmarks/native-requests-formats-2026-12-19/README.md)
       covers 636 requests. Keep the direct Vortex window failure and its
       separate post-fix check. The original 489 observations still stand.
+    - [x] **Choose missing local resources at execution.** Keep construction
+      lazy. [One Rust resolver](required-execution-resources-2026-10-10.md#december-19-decision-for-local-execution)
+      sizes omitted fields for local SQL, DataFrames, CLI and embedded calls.
+      The public input tests cover CSV, Avro, ORC and both forms of Vortex,
+      including recovery after a rejected override. Managed allocations,
+      explicit environment loading and benchmark settings remain strict.
     - [ ] **Reduce repeated reader work.** Preserve typed errors and
       observed nullability while removing redundant CSV conversions. Check
       Avro skipped fields, ORC stripe pruning and native Vortex projection

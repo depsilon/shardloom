@@ -2,7 +2,7 @@
 
 Use SQL or lazy DataFrames in Python with the ShardLoom engine. Read, transform,
 query, and write data through familiar interfaces and supported formats. Start
-with `sl.context(...)` and explicit memory and parallelism settings.
+with `sl.context(...)` and select the resource settings that suit your workload.
 
 <a id="local-use"></a>
 
@@ -61,6 +61,10 @@ Reading, filtering, and sorting describe the work; `collect()` executes it.
 Example resources are caller choices, not defaults. See the
 [first workflow](https://shardloom.io/field-guide/start-local-proof) for SQL,
 writing results, and reopening a data file.
+
+**Current source builds** also accept `sl.context()` for local execution.
+You can set just memory, just parallelism or both. ShardLoom chooses any missing
+values when work begins. Use both settings with the published 1.3.0 package.
 
 ## More tasks
 

@@ -262,6 +262,74 @@ fn smaller_command_allocation_reports_its_own_peak_and_keeps_lifetime_history() 
 }
 
 #[test]
+fn local_vortex_commands_enforce_owner_ceilings_before_opening_files() {
+    let limits = shardloom_core::ExecutionResourceLimits::new(Some(MEMORY_BYTES), Some(2)).unwrap();
+    let owner = EmbeddedExecutionOwner::new(None, Some(limits)).unwrap();
+    let token = CancellationToken::default();
+    for args in [
+        vec![
+            "vortex-file-metadata-open",
+            "absent.vortex",
+            "--memory-bytes",
+            "8388609",
+        ],
+        vec![
+            "vortex-bounded-local-exec",
+            "absent.vortex",
+            "count",
+            "--max-parallelism",
+            "3",
+        ],
+    ] {
+        let response = command_json_in_owner(
+            args.into_iter().map(str::to_owned).collect(),
+            &owner,
+            &token,
+        )
+        .unwrap();
+        let json = envelope(&response);
+        assert_no_fallback(&json);
+        assert_eq!(json["status"], "error");
+        assert_eq!(
+            json["diagnostics"][0]["code"], "SL_CONFIGURATION_ERROR",
+            "{response}"
+        );
+        assert!(response.contains("ceiling"), "{response}");
+        assert!(owner.snapshot().is_none());
+    }
+    let response = command_json_in_owner(
+        vec![
+            "vortex-file-metadata-open".into(),
+            fixture_path(),
+            "--max-parallelism".into(),
+            "1".into(),
+        ],
+        &owner,
+        &token,
+    )
+    .unwrap();
+    let json = envelope(&response);
+    assert_no_fallback(&json);
+    assert_eq!(
+        field(&json, "execution_resource_memory_origin"),
+        "automatic"
+    );
+    assert_eq!(
+        field(&json, "execution_resource_parallelism_origin"),
+        "execution_call"
+    );
+    let granted = field(&json, "execution_resource_admitted_memory_bytes")
+        .parse::<u64>()
+        .unwrap();
+    assert!((1..=MEMORY_BYTES).contains(&granted));
+    assert_eq!(
+        field(&json, "execution_resource_admitted_max_parallelism"),
+        "1"
+    );
+    assert!(owner.snapshot().is_some());
+}
+
+#[test]
 fn cancelled_and_expired_public_run_commands_reject_missing_sources_before_open() {
     let owner = owner();
     let fixture = crate::test_dir::TestDir::new("command-admission");

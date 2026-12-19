@@ -59,13 +59,9 @@ impl PublicWorkflowRouteRequest {
 
         // Resolve before decoding caller-owned input cells or preparing a source.
         if required {
-            if let Some(context) = context {
-                request.resources = crate::execution_resources::ResourceArguments::from_resources(
-                    context.resolve(&request.resources)?,
-                );
-            } else {
-                request.resources.resolve()?;
-            }
+            let standalone = crate::command_context::CommandContext::default();
+            let allocation = context.unwrap_or(&standalone).resolve(&request.resources)?;
+            request.resources = ResourceArguments::from_resources(allocation);
         } else {
             request.resources.optional()?;
         }

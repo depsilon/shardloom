@@ -30,7 +30,7 @@ class NativeResourceTransportTests(unittest.TestCase):
         self.resources = {"memory_gb": 3, "max_parallelism": 7, "spill": self.spill}
 
         def run(args: list[str], *, check: bool = True) -> OutputEnvelope:
-            self.commands.append(args)
+            self.commands.append(list(args))
             return OutputEnvelope.from_field_mapping({
                 "result_jsonl": '{"key":1}\n', "output_row_count": "1",
                 "result_payload_complete": "true", "fallback_attempted": "false",

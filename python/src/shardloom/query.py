@@ -54,7 +54,7 @@ from .models import (
 )
 from .execution_resources import (
     ExecutionResourceLimits, ExecutionResources, merge_resource_limits,
-    optional_resources, resolve_resources,
+    _LocalRequest, local_declaration, local_resources,
 )
 
 _NATIVE_USIZE_MAX = (1 << 64) - 1
@@ -1722,7 +1722,7 @@ class LazyFrame(_FrameMethods):
     client: ShardLoomClient
     operations: tuple[WorkflowOperation, ...] = ()
     engine_mode: str = "auto"
-    resources: ExecutionResources | None = None
+    resources: ExecutionResources | _LocalRequest | None = None
     resource_limits: ExecutionResourceLimits | None = None
     _native_plan: NativePlanState = field(default_factory=NativePlanState, init=False, repr=False, compare=False)
 
@@ -1832,7 +1832,7 @@ class LazyFrame(_FrameMethods):
             self.resource_limits, getattr(self.client, "resource_limits", None),
             _predicate_limits(self.operations),
         )
-        resources = optional_resources(
+        resources = local_declaration(
             resources=self.resources, inherited=getattr(self.client, "resources", None),
             limits=limits,
         )
@@ -2147,7 +2147,7 @@ class LazyFrame(_FrameMethods):
                                             max_parallelism=max_parallelism, spill=spill)
         inputs = self._action_inputs()
         if inputs is None:
-            resolve_resources(memory_gb=memory_gb, memory_bytes=memory_bytes,
+            local_resources(memory_gb=memory_gb, memory_bytes=memory_bytes,
                               max_parallelism=max_parallelism, resources=resources,
                               inherited=self.resources, limits=self.resource_limits)
             report = self._unsupported_operation("collect", check=check)
@@ -2517,7 +2517,7 @@ class LazyFrame(_FrameMethods):
         sampled diagnostics remain available through describe_schema().
         """
 
-        allocation = resolve_resources(
+        allocation = local_resources(
             memory_gb=memory_gb, memory_bytes=memory_bytes,
             max_parallelism=max_parallelism, resources=resources,
             inherited=self.resources, limits=self.resource_limits,
@@ -3619,7 +3619,7 @@ def _source_configuration(
     client: ShardLoomClient | None,
     client_config: Mapping[str, object],
     *, required: bool,
-) -> tuple[ShardLoomClient, ExecutionResources | None, ExecutionResourceLimits | None]:
+) -> tuple[ShardLoomClient, ExecutionResources | _LocalRequest | None, ExecutionResourceLimits | None]:
     """Resolve plan-bound configuration without modifying a shared transport."""
 
     config = dict(client_config)
@@ -3629,7 +3629,7 @@ def _source_configuration(
     limits = config.pop("resource_limits", None)
     resolved_client = _client_from_config(client, config)
     limits = merge_resource_limits(limits, getattr(resolved_client, "resource_limits", None))
-    resolver = resolve_resources if required else optional_resources
+    resolver = local_resources if required else local_declaration
     resources = resolver(
         **allocation, limits=limits, inherited=getattr(resolved_client, "resources", None),
     )
@@ -4583,12 +4583,12 @@ def _terminal_resource_kwargs(
     max_parallelism: int | None,
     spill: Mapping[str, object] | str | None = None,
     *, memory_bytes: int | None = None, resources: ExecutionResources | None = None,
-    inherited: ExecutionResources | None = None,
+    inherited: ExecutionResources | _LocalRequest | None = None,
     limits: ExecutionResourceLimits | None = None, required: bool = True,
 ) -> dict[str, object]:
     """Validate allocation before dispatch; keep descriptions resource-free."""
 
-    resolver = resolve_resources if required else optional_resources
+    resolver = local_resources if required else local_declaration
     allocation = resolver(memory_gb=memory_gb, memory_bytes=memory_bytes,
                           max_parallelism=max_parallelism, resources=resources,
                           inherited=inherited, limits=limits)

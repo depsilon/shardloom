@@ -137,7 +137,8 @@ and policy against its bound inputs. This works with registered relations,
 parameters and live batch producers. It leaves the producer untouched.
 Inspection can succeed for a missing file because opening it and checking its
 schema belong to execution. `bounded=False` explicitly rejects collection.
-Execution still requires a memory and parallelism grant. The default considers
+Current source builds [size missing local resources](python-api-migration.md#local-resource-selection)
+at execution. The default input policy considers
 every source in a join, so either side can supply the Vortex file.
 
 Aggregate output names reported by `schema()` can be selected on the same

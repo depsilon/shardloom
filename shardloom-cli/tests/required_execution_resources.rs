@@ -416,9 +416,9 @@ fn data_commands_reject_invalid_resources_before_input_or_output() {
         &["spill-payload-roundtrip", absent, "payload", "--memory-gb"],
     ];
     let invalid: &[&[&str]] = &[
-        &[],
-        &["--memory-gb", "1"],
-        &["--max-parallelism", "1"],
+        &["--resources-from-env"],
+        &["--memory-gb", "0"],
+        &["--max-parallelism", "0"],
         &["--memory-gb", "1", "--max-parallelism", "eight"],
         &["--memory-bytes", "0", "--max-parallelism", "1"],
         &[
@@ -437,6 +437,22 @@ fn data_commands_reject_invalid_resources_before_input_or_output() {
         ],
     ];
     for command in commands {
+        // The four local file operations accept missing settings. Operational
+        // and managed helpers still require the complete explicit allocation.
+        if !matches!(
+            command[0],
+            "vortex-file-metadata-open" | "vortex-count" | "vortex-run" | "vortex-prepare"
+        ) {
+            for missing in [&[][..], &["--memory-gb", "1"], &["--max-parallelism", "1"]] {
+                let args = [*command, missing].concat();
+                let (success, text) = run(&args);
+                assert!(
+                    !success && text.contains("SL_CONFIGURATION_ERROR"),
+                    "{args:?}: {text}"
+                );
+                assert_eq!(fs::read_dir(&directory).unwrap().count(), 0, "{args:?}");
+            }
+        }
         for invalid in invalid {
             let args = [*command, *invalid].concat();
             let (success, text) = run(&args);

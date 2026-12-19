@@ -118,6 +118,76 @@ fn worker_reports_exact_declared_and_admitted_resources_with_actual_session_usag
 }
 
 #[test]
+fn local_worker_resolves_each_missing_quantity_once_without_sticky_overrides() {
+    let path = fixture();
+    let mut worker = Worker::new();
+    let base = [
+        "run",
+        "dataframe",
+        "--input",
+        path.to_str().unwrap(),
+        "--input-format",
+        "vortex",
+        "--request",
+        "collect",
+        "--bounded",
+        "true",
+        "--materialization-policy",
+        "bounded",
+        "--vortex-primitive",
+        "count",
+        "--memory-limit-bytes",
+        "536870912",
+        "--parallelism-limit",
+        "2",
+    ];
+    let cases: &[(&[&str], &str, &str)] = &[
+        (&[], "automatic", "automatic"),
+        (
+            &["--memory-bytes", "268435457", "--memory-origin", "session"],
+            "session",
+            "automatic",
+        ),
+        (&["--max-parallelism", "1"], "automatic", "execution_call"),
+        (&[], "automatic", "automatic"),
+    ];
+    for (args, memory_origin, lane_origin) in cases {
+        let result = worker.request(&[base.as_slice(), *args].concat());
+        assert_eq!(result["status"], "success", "{result}");
+        assert_eq!(
+            field(&result, "execution_resource_memory_origin"),
+            *memory_origin
+        );
+        assert_eq!(
+            field(&result, "execution_resource_parallelism_origin"),
+            *lane_origin
+        );
+        let memory = field(&result, "execution_resource_declared_memory_bytes")
+            .parse::<u64>()
+            .unwrap();
+        let lanes = field(&result, "execution_resource_declared_max_parallelism")
+            .parse::<usize>()
+            .unwrap();
+        assert!((1..=536_870_912).contains(&memory) && (1..=2).contains(&lanes));
+        if *memory_origin == "session" {
+            assert_eq!(memory, 268_435_457);
+        }
+        if *lane_origin == "execution_call" {
+            assert_eq!(lanes, 1);
+        }
+        assert_eq!(
+            field(&result, "execution_resource_admission_status"),
+            "admitted"
+        );
+        assert_eq!(result["fallback"]["attempted"], false);
+        assert_eq!(
+            serde_json::from_str::<Value>(field(&result, "result_jsonl")).unwrap(),
+            json!({"count_all":5})
+        );
+    }
+}
+
+#[test]
 fn worker_resource_rejection_precedes_source_and_output_and_allows_clean_reuse() {
     let workspace = TestDir::new("worker-resource");
     let absent = workspace.join("absent");
@@ -126,9 +196,9 @@ fn worker_resource_rejection_precedes_source_and_output_and_allows_clean_reuse()
     let path = fixture();
     let mut worker = Worker::new();
     let invalid: &[&[&str]] = &[
-        &[],
-        &["--memory-gb", "1"],
-        &["--max-parallelism", "1"],
+        &["--memory-bytes", "0"],
+        &["--max-parallelism", "0"],
+        &["--memory-bytes", "101", "--memory-limit-bytes", "100"],
         &["--memory-bytes", "0", "--max-parallelism", "1"],
         &["--memory-gb", "1", "--max-parallelism", "eight"],
         &[

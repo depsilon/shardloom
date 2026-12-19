@@ -10,7 +10,7 @@ use std::sync::{Mutex, OnceLock, TryLockError};
 
 /// One embedded client's immutable configuration and retained native runtime.
 /// An unconfigured client can inspect capabilities or construct plans. Its first
-/// complete explicit operation initializes the owner without becoming a default
+/// admitted operation initializes the owner without becoming a default
 /// allocation or installing that call's narrower authorization as session policy.
 pub struct EmbeddedExecutionOwner {
     configured: Option<ExecutionResources>,
@@ -80,6 +80,10 @@ impl EmbeddedExecutionOwner {
         self.configured
     }
 
+    pub(crate) const fn resource_limits(&self) -> Option<ExecutionResourceLimits> {
+        self.limits
+    }
+
     /// The session's fixed semantic choice, independent of per-call resources.
     #[must_use]
     pub const fn float_policy(&self) -> FloatPolicy {
@@ -101,11 +105,11 @@ impl EmbeddedExecutionOwner {
 
     /// Resolve a complete native declaration before demanding input.
     /// # Errors
-    /// Rejects missing configuration and unauthorized per-operation declarations.
+    /// Rejects unknown memory capacity and unauthorized per-operation declarations.
     pub fn resources(&self, supplied: Option<ExecutionResources>) -> Result<ExecutionResources> {
         let resources = match supplied.or(self.configured) {
             Some(resources) => resources,
-            None => ExecutionResources::resolve(
+            None => crate::resolve_local_resources(
                 ExecutionResourceRequest::new(ExecutionResourceOrigin::ExecutionCall),
                 None,
                 self.limits,
@@ -260,7 +264,13 @@ mod tests {
         )
         .expect("unconfigured owner");
         assert!(owner.snapshot().is_none());
-        assert!(owner.resources(None).is_err());
+        let automatic = owner.resources(None).expect("automatic local allocation");
+        assert_eq!(automatic.memory_bytes(), 4096);
+        assert_eq!(
+            automatic.memory_origin(),
+            ExecutionResourceOrigin::Automatic
+        );
+        assert!((1..=4).contains(&automatic.max_parallelism()));
         let token = CancellationToken::default();
         let narrow = allocation(
             1024,
@@ -274,7 +284,13 @@ mod tests {
             })
             .expect("retain memory");
         assert!(owner.configured_resources().is_none());
-        assert!(owner.resources(None).is_err());
+        let automatic = owner.resources(None).expect("automatic local allocation");
+        assert_eq!(automatic.memory_bytes(), 4096);
+        assert_eq!(
+            automatic.memory_origin(),
+            ExecutionResourceOrigin::Automatic
+        );
+        assert!((1..=4).contains(&automatic.max_parallelism()));
         let wider = allocation(4096, 4, None);
         let next = owner.controller(wider, &token).expect("same controller");
         assert!(controller.has_same_owner(next));

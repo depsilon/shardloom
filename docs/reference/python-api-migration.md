@@ -40,12 +40,32 @@ already choose that boundary. `shardloom.native.Session` remains the direct
 typed native embedding interface. Neither is needed for ordinary native
 performance through a context.
 
-Memory and parallelism remain caller choices. Context construction without a
-grant is useful for discovery, but execution requires both a positive memory
-allocation and `max_parallelism`, supplied on a client, context/session or call. Invalid or
-missing grants fail before source access. Importing the package does not choose
-resources, load the extension, start a worker or import Arrow/pandas/NumPy.
-Deployment ceilings and explicit spill authorization are unchanged.
+## Local resource selection
+
+With the published 1.3.0 package, set memory and `max_parallelism` together.
+In current source builds, local SQL and DataFrame queries can use
+`ctx = sl.context()`. A call such as `ctx.sql("SELECT 7 AS id").collect()`
+resolves missing values at execution. Creating a lazy plan or importing
+ShardLoom does not sample the machine.
+
+- Use `sl.context(max_parallelism=2)` to cap execution lanes and let the engine
+  size memory. Use `sl.context(memory_bytes=256 << 20)` to do the reverse.
+- Set both values for a reproducible allocation. Each call can override a
+  configured field independently. Use either whole GiB (`memory_gb`) or exact
+  bytes (`memory_bytes`) for memory.
+- The shared Rust runtime budgets half of available physical memory, bounded
+  by total memory and reported Linux control-group headroom before halving.
+  It uses the process's available parallelism, or one lane if unknown. If a
+  usable memory estimate is unavailable, supply an explicit memory budget.
+- Deployment ceilings reduce automatic values. An explicit value above a
+  ceiling fails before source access. The report identifies each automatic
+  field by its `automatic` origin. The budget covers tracked engine memory.
+  Python objects, other processes and some provider allocations are separate.
+
+Explicit environment loading, platform allocations and the low-level
+`ExecutionResources` constructor still need both values. The same local
+sizing applies to the CLI and native embedding. Spill still requires
+explicit authorization.
 
 ## Data and materialization
 

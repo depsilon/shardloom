@@ -9,7 +9,7 @@ from typing import Any, Mapping, Sequence
 from . import client as _client
 from . import query as _query
 from .client import CommandPart
-from .execution_resources import ExecutionResources, resolve_resources
+from .execution_resources import ExecutionResources, local_resources
 from .query import (
     LazyFrame, Result, UnsupportedWorkflowOperationReport, _frame_action,
     _generated_prepared_vortex_target_path, _is_declared_local_source,
@@ -282,7 +282,7 @@ class FrameOutputs:
     ) -> object | UnsupportedWorkflowOperationReport:
         """Return a pandas DataFrame at an explicit bounded materialization boundary."""
 
-        allocation = resolve_resources(
+        allocation = local_resources(
             memory_gb=memory_gb, memory_bytes=memory_bytes,
             max_parallelism=max_parallelism, resources=resources,
             inherited=self.resources, limits=self.resource_limits,
@@ -311,7 +311,7 @@ class FrameOutputs:
     ) -> object | UnsupportedWorkflowOperationReport:
         """Return a PyArrow table at an explicit bounded materialization boundary."""
 
-        allocation = resolve_resources(
+        allocation = local_resources(
             memory_gb=memory_gb, memory_bytes=memory_bytes,
             max_parallelism=max_parallelism, resources=resources,
             inherited=self.resources, limits=self.resource_limits,
@@ -340,7 +340,7 @@ class FrameOutputs:
     ) -> object | UnsupportedWorkflowOperationReport:
         """Return a PyArrow table for admitted bounded local-source workflows."""
 
-        allocation = resolve_resources(
+        allocation = local_resources(
             memory_gb=memory_gb, memory_bytes=memory_bytes,
             max_parallelism=max_parallelism, resources=resources,
             inherited=self.resources, limits=self.resource_limits,
@@ -369,7 +369,7 @@ class FrameOutputs:
     ) -> bytes | UnsupportedWorkflowOperationReport:
         """Return Arrow IPC stream bytes for admitted bounded local-source workflows."""
 
-        allocation = resolve_resources(
+        allocation = local_resources(
             memory_gb=memory_gb, memory_bytes=memory_bytes,
             max_parallelism=max_parallelism, resources=resources,
             inherited=self.resources, limits=self.resource_limits,
@@ -398,7 +398,7 @@ class FrameOutputs:
     ) -> object | UnsupportedWorkflowOperationReport:
         """Return a NumPy array for admitted bounded local-source workflow rows."""
 
-        allocation = resolve_resources(
+        allocation = local_resources(
             memory_gb=memory_gb, memory_bytes=memory_bytes,
             max_parallelism=max_parallelism, resources=resources,
             inherited=self.resources, limits=self.resource_limits,
@@ -426,7 +426,7 @@ class FrameOutputs:
     ) -> tuple[Mapping[str, Any], ...] | UnsupportedWorkflowOperationReport:
         """Return bounded Python row objects for admitted local-source workflows."""
 
-        allocation = resolve_resources(
+        allocation = local_resources(
             memory_gb=memory_gb, memory_bytes=memory_bytes,
             max_parallelism=max_parallelism, resources=resources,
             inherited=self.resources, limits=self.resource_limits,
@@ -458,7 +458,7 @@ class FrameOutputs:
         existing artifact with ``allow_overwrite=True`` when the writer admits replacement.
         """
 
-        resources = resolve_resources(
+        resources = local_resources(
             memory_gb=memory_gb, memory_bytes=memory_bytes, max_parallelism=max_parallelism,
             resources=resources, inherited=self.resources, limits=self.resource_limits,
         )
@@ -577,7 +577,7 @@ class FrameOutputs:
         max_parallelism: int | None = None,
         resources: ExecutionResources | None = None,
     ) -> Result | UnsupportedWorkflowOperationReport:
-        allocation = resolve_resources(
+        allocation = local_resources(
             memory_gb=memory_gb, memory_bytes=memory_bytes,
             max_parallelism=max_parallelism, resources=resources,
             inherited=self.resources, limits=self.resource_limits,

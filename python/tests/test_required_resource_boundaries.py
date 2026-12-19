@@ -107,8 +107,8 @@ class RequiredResourceBoundaryTests(unittest.TestCase):
         self.assertEqual(first.resources.max_parallelism, 3)
         self.assertEqual(second.resources.memory_bytes, 2 * BYTES_PER_GIB)
 
-    def test_missing_or_invalid_eager_input_resources_never_inspect_rows(self):
-        for options in ({}, {"memory_gb": 1}, {"max_parallelism": 1},
+    def test_invalid_eager_input_resources_never_inspect_rows(self):
+        for options in ({"memory_gb": 0}, {"memory_bytes": -1}, {"max_parallelism": True},
                         {"memory_gb": True, "max_parallelism": 1},
                         {"memory_bytes": 1.5, "max_parallelism": 1}):
             for make in (sl.from_rows, sl.literal_table):
@@ -133,15 +133,15 @@ class RequiredResourceBoundaryTests(unittest.TestCase):
         for make in (sl.from_pandas, sl.from_arrow_table):
             value = UnopenedColumnar()
             with self.assertRaises(sl.ShardLoomResourceConfigurationError):
-                make(value)
+                make(value, memory_bytes=0)
             self.assertEqual(value.accesses, 0)
         with patch("shardloom._arrow_ipc._open", side_effect=AssertionError("opened")) as opened:
             with self.assertRaises(sl.ShardLoomResourceConfigurationError):
-                sl.from_arrow_ipc("must-not-open.arrow")
+                sl.from_arrow_ipc("must-not-open.arrow", max_parallelism=-1)
             opened.assert_not_called()
         with patch("shardloom.query._normalize_date", side_effect=AssertionError("generated")) as generated:
             with self.assertRaises(sl.ShardLoomResourceConfigurationError):
-                sl.calendar("2020-01-01", "2020-02-01")
+                sl.calendar("2020-01-01", "2020-02-01", memory_gb=True)
             generated.assert_not_called()
 
     def test_collect_inspection_and_writers_reject_before_dispatch_or_output(self):
@@ -150,12 +150,13 @@ class RequiredResourceBoundaryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory) / "must-not-exist"
             terminals = [frame.collect, frame.run, frame.count, frame.schema,
-                         lambda: frame.prepare(target), lambda: frame.write_jsonl(target),
-                         lambda: frame.write_vortex(target), lambda: frame.fanout({"jsonl": target})]
+                         lambda **kw: frame.prepare(target, **kw), lambda **kw: frame.write_jsonl(target, **kw),
+                         lambda **kw: frame.write_vortex(target, **kw),
+                         lambda **kw: frame.fanout({"jsonl": target}, **kw)]
             for terminal in terminals:
                 with self.subTest(terminal=terminal):
                     with self.assertRaises(sl.ShardLoomResourceConfigurationError):
-                        terminal()
+                        terminal(memory_bytes=0)
             self.assertEqual(list(Path(directory).iterdir()), [])
         self.assertEqual(client.calls, [])
         with self.assertRaises(Dispatched):
@@ -181,12 +182,16 @@ class RequiredResourceBoundaryTests(unittest.TestCase):
             calls.append("opened")
             yield [{"x": 1}]
         frame = sl.from_batches(producer, schema={"x": "int64"}, streaming=True, client=client)
-        for options in ({}, {"memory_gb": 1}, {"memory_gb": 1, "max_parallelism": True}):
+        for options in ({"memory_gb": -1}, {"max_parallelism": 0}, {"memory_gb": 1, "max_parallelism": True}):
             with self.subTest(options=options):
                 with self.assertRaises(sl.ShardLoomResourceConfigurationError):
                     frame.iter_batches(**options)
         self.assertEqual(calls, [])
         with patch("shardloom._batches.subprocess.Popen", side_effect=AssertionError("spawned")) as spawn:
+            iterator = frame.iter_batches()
+            self.assertNotIn("--memory-bytes", iterator._args)
+            self.assertNotIn("--max-parallelism", iterator._args)
+            iterator.close()
             iterator = frame.iter_batches(memory_bytes=1_500_000_001, max_parallelism=3)
             self.assert_allocation(iterator._args, 1_500_000_001, 3, "execution_call", "execution_call")
             iterator.close()
@@ -197,7 +202,7 @@ class RequiredResourceBoundaryTests(unittest.TestCase):
         client = RecordingClient()
         session = sl.session(client=client)
         with patch("shardloom.session._fingerprint_file_metadata", side_effect=AssertionError("opened")) as opened:
-            for options in ({}, {"memory_gb": 1}, {"memory_gb": 1, "max_parallelism": 1.5}):
+            for options in ({"memory_bytes": 0}, {"max_parallelism": 0}, {"memory_gb": 1, "max_parallelism": 1.5}):
                 with self.assertRaises(sl.ShardLoomResourceConfigurationError):
                     session.prepare_vortex("source.parquet", "target.vortex", **options)
             opened.assert_not_called()
@@ -207,7 +212,7 @@ class RequiredResourceBoundaryTests(unittest.TestCase):
             configured.read_vortex("not-opened.vortex").collect()
         self.assert_allocation(client.calls[-1], 1_500_000_001, 3, "session", "session")
 
-    def test_direct_clients_require_resources_before_payload_inspection(self):
+    def test_direct_clients_forward_omissions_and_reject_invalid_overrides_before_payload_inspection(self):
         client = RecordingClient()
         routes = [lambda: client.public_workflow_run("sql", sql_statement="SELECT 1"),
                   lambda: client.public_workflow_prepare("cli", input_uri="a.csv", output_ref="a.vortex"),
@@ -215,10 +220,18 @@ class RequiredResourceBoundaryTests(unittest.TestCase):
                   lambda: client.vortex_run("a.vortex", "count"),
                   lambda: client.vortex_count("a.vortex", execute_local_encoded_count=True),
                   lambda: client.public_workflow_batches("sql", sql_statement="SELECT 1")]
-        for run in routes:
-            with self.assertRaises(sl.ShardLoomResourceConfigurationError):
+        for run in routes[:-1]:
+            with self.assertRaises(Dispatched):
                 run()
-        self.assertEqual(client.calls, [])
+            self.assertNotIn("--memory-bytes", client.calls[-1])
+            self.assertNotIn("--max-parallelism", client.calls[-1])
+        iterator = routes[-1]()
+        self.assertNotIn("--memory-bytes", iterator._args)
+        iterator.close()
+        self.assertEqual(len(client.calls), len(routes) - 1)
+        with self.assertRaises(sl.ShardLoomResourceConfigurationError):
+            client.public_workflow_run("sql", sql_statement="SELECT 1", memory_bytes=True)
+        self.assertEqual(len(client.calls), len(routes) - 1)
 
     def test_platform_ceilings_survive_context_and_object_overrides(self):
         limits = sl.ExecutionResourceLimits(memory_bytes=2 * BYTES_PER_GIB, max_parallelism=4)
@@ -332,7 +345,7 @@ class RequiredResourceBoundaryTests(unittest.TestCase):
                 for name, args in calls:
                     with self.subTest(surface=type(frame).__name__, method=name):
                         with self.assertRaises(sl.ShardLoomResourceConfigurationError):
-                            getattr(frame, name)(*args)
+                            getattr(frame, name)(*args, max_parallelism=0)
             self.assertEqual(client.calls, [])
             dependency.assert_not_called()
             for frame in frames:
@@ -403,7 +416,13 @@ class RequiredResourceBoundaryTests(unittest.TestCase):
         self.assertIsNone(client.resources)
         self.assertEqual(client.resource_limits, limits)
         self.assertEqual(client.calls, [])
-        for options in ({}, {"memory_bytes": 1025, "max_parallelism": 1},
+        with self.assertRaises(Dispatched):
+            client.public_workflow_run("sql", sql_statement="SELECT 1")
+        self.assertNotIn("--memory-bytes", client.calls[-1])
+        self.assertNotIn("--max-parallelism", client.calls[-1])
+        self.assertIn("--memory-limit-bytes", client.calls[-1])
+        self.assertIn("--parallelism-limit", client.calls[-1])
+        for options in ({"memory_bytes": 1025}, {"memory_bytes": 1025, "max_parallelism": 1},
                         {"resources": sl.ExecutionResources(512, 3)}):
             with self.assertRaises(sl.ShardLoomResourceConfigurationError):
                 client.public_workflow_run("sql", sql_statement="SELECT 1", **options)
@@ -430,7 +449,11 @@ class RequiredResourceBoundaryTests(unittest.TestCase):
         )
         for frame in frames:
             with self.subTest(frame=type(frame).__name__):
-                for options in ({}, {"memory_bytes": 2049, "max_parallelism": 1},
+                with self.assertRaises(Dispatched):
+                    frame.collect()
+                self.assertIn("--memory-limit-bytes", client.calls[-1])
+                self.assertNotIn("--memory-bytes", client.calls[-1])
+                for options in ({"memory_bytes": 2049}, {"memory_bytes": 2049, "max_parallelism": 1},
                                 {"resources": sl.ExecutionResources(2049, 1)}):
                     with self.assertRaises(sl.ShardLoomResourceConfigurationError):
                         frame.collect(**options)

@@ -20,7 +20,7 @@ from .execution_resources import (
     ExecutionResourceLimits,
     ExecutionResources,
     merge_resource_limits,
-    resolve_resources,
+    local_resources,
 )
 
 
@@ -538,7 +538,7 @@ def _memory_rows_source(
 ) -> q.LazyFrame:
     """Declare bounded native rows without executing any expressions."""
     limits = merge_resource_limits(resource_limits, getattr(client, "resource_limits", None))
-    resources = resolve_resources(
+    resources = local_resources(
         resources=resources, inherited=getattr(client, "resources", None), limits=limits,
     )
     limits = merge_resource_limits(limits, resources.limits)

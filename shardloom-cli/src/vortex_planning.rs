@@ -2976,12 +2976,15 @@ pub(crate) fn handle_vortex_statistics_mapping(format: OutputFormat) -> ExitCode
 pub(crate) fn handle_vortex_file_metadata_open(
     mut args: std::vec::IntoIter<String>,
     format: OutputFormat,
+    context: &crate::command_context::CommandContext<'_>,
 ) -> ExitCode {
     let Some(uri_arg) = args.next() else {
         eprintln!("usage: shardloom vortex-file-metadata-open <dataset_uri>");
         return ExitCode::from(2);
     };
-    let resources = match crate::execution_resources::ResourceArguments::parse_complete(args) {
+    let resources = match crate::execution_resources::ResourceArguments::parse_complete_in_context(
+        args, context,
+    ) {
         Ok(resources) => resources,
         Err(error) => {
             return emit_error(
@@ -3002,6 +3005,11 @@ pub(crate) fn handle_vortex_file_metadata_open(
                 &err,
             );
         }
+    };
+    let _admission = match context.admit_for_command(resources, "vortex-file-metadata-open", format)
+    {
+        Ok(admission) => admission,
+        Err(code) => return code,
     };
     let request = VortexMetadataOpenRequest::metadata_only(uri, resources);
     let report = match open_vortex_metadata_only(request) {
