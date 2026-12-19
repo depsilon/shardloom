@@ -35,7 +35,7 @@ serde_json = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 sha2 = { workspace = true }
 # RAM and Linux control-group headroom for omitted local grants only.
-sysinfo = { version = "=0.39.6", default-features = false, features = ["system"] }
+sysinfo = { version = "=0.40.5", default-features = false, features = ["system"] }
 
 [features]
 default = []
