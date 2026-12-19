@@ -6,6 +6,7 @@ from pathlib import Path
 import runpy
 import sys
 import unittest
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[2] / "docs/benchmarks/native-requests-formats-2026-12-19"
@@ -26,6 +27,33 @@ class FormatEvidenceTests(unittest.TestCase):
         self.base = records(VERIFY["BASE"] / "observations.csv")
         self.rows = records(ROOT / "observations.csv")
         self.failure = next(row for row in self.rows if row["status"] != "passed")
+
+    def test_scoped_direct_record_requires_paired_answers_and_the_entire_format(self):
+        directory = ROOT / "direct-dictionary"
+        before = sys.path[:]
+        try:
+            with patch.dict(sys.modules):
+                for name in ("verify_inputs", "verify"):
+                    sys.modules.pop(name, None)
+                verifier = runpy.run_path(str(directory / "verify_direct.py"))
+        finally:
+            sys.path[:] = before
+        table = verifier["report"]()
+        self.assertIn(table, (directory / "README.md").read_text(encoding="utf8"))
+        self.assertEqual(table.count("Unavailable"), 2)
+        self.assertNotIn("Incomplete", table)
+        pair = json.loads((directory / "verified.json").read_bytes())
+        run = json.loads((directory / "run.json").read_bytes())
+        parent = json.loads((ROOT / "shared-inputs/runs.json").read_bytes())["candidate"]
+        for change in (dict(attempts=158), dict(status={"passed": 158, "engine_error": 1}),
+                       dict(controls=52), dict(formats=["csv"]), dict(runtime=parent["runtime"]),
+                       dict(commitments={}), dict(tree=parent["tree"])):
+            with self.assertRaises(ValueError):
+                verifier["validate_pair"](pair, {**run, **change}, parent)
+        for change in (dict(answer_sha256="0" * 64), dict(packets=158),
+                       dict(declaration_sha256="1" * 64), dict(parent_manifest="9" * 64)):
+            with self.assertRaises(ValueError):
+                verifier["validate_pair"]({**pair, **change}, run, parent)
 
     def test_exact_saved_table_and_separate_unscored_check(self):
         table = VERIFY["report"]()

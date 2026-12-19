@@ -45,6 +45,19 @@ class FormatPolicyTests(unittest.TestCase):
                         self.assertEqual(list(job["source_schemas"][name]),
                                          [n for n, _ in SCHEMAS[name]])
 
+    def test_only_format_preserves_the_exact_order_and_declarations(self):
+        recipe, _, schedule = slots()
+        answers = {seq: {"key": seq} for seq, _, _ in schedule}
+        args = (Path("/unused"), recipe, schedule, answers, {})
+        complete = list(jobs(*args))
+        for kind in FORMATS:
+            selected = list(jobs(*args, only_format=kind))
+            self.assertEqual(selected, [job for job in complete if job[1][0] == kind])
+            self.assertEqual(len(selected), 159)
+        for invalid in ("", "vortex", "prepared", "parquet", "polars", "csv,orc"):
+            with self.assertRaisesRegex(ValueError, "unknown comparison input"):
+                list(jobs(*args, only_format=invalid))
+
     def test_all_control_results_must_be_present_at_the_same_build(self):
         recipe, cases, _ = slots()
         checks = [[kind, label, surface, case.identity, 0]
@@ -53,6 +66,16 @@ class FormatPolicyTests(unittest.TestCase):
                                   else [recipe["queries"][label]["surface"]])]
         record = dict(status="passed", scored=False, runtime={"version": 1}, checks=checks)
         verify_controls(record, record["runtime"], recipe, cases)
+        for kind in FORMATS:
+            subset = dict(record, checks=[row for row in checks if row[0] == kind])
+            verify_controls(subset, record["runtime"], recipe, cases, only_format=kind)
+            with self.assertRaises(ValueError):
+                verify_controls(subset, record["runtime"], recipe, cases)
+            with self.assertRaises(ValueError):
+                verify_controls(record, record["runtime"], recipe, cases, only_format=kind)
+            with self.assertRaises(ValueError):
+                verify_controls(dict(subset, checks=subset["checks"][1:]),
+                                record["runtime"], recipe, cases, only_format=kind)
         for change in (dict(runtime={}), dict(scored=True), dict(checks=checks[1:]),
                        dict(checks=checks[1:] + [checks[1]])):
             with self.assertRaises(ValueError):

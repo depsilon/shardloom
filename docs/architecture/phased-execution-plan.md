@@ -445,8 +445,14 @@ records completed decisions. Preserve the per-request regressions.
       record formats use the existing ordered workers. The
       [contract and checks](request-costs-2026-12-17.md#checking-work-at-input-boundaries)
       cover generation, first errors, bounded retention and cancellation.
-    - [ ] **Address the remaining input costs.** Compare slot 791 with
-      identical held Vortex layouts and inspect decoded owner lifetimes.
+    - [x] **Preserve dictionary reuse across short direct imports.** The
+      [direct Vortex comparison](../benchmarks/native-requests-formats-2026-12-19/direct-dictionary/README.md)
+      checks all 159 direct slots after changing only the writer. The
+      scale join has 62 independently addressed value segments on both
+      Vortex inputs. Preserve the bounded fragment controls and the
+      existing refusal for unproved dictionaries.
+    - [ ] **Address the remaining input costs.** Inspect the remaining
+      nested value bytes and owner lifetimes on equivalent layouts.
       Check the small CSV overhead and bound discovery work for the
       remaining projected and variable-width columns. For Avro, measure
       framing and decoding separately before changing the directory.

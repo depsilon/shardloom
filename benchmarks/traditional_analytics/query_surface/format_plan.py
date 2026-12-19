@@ -24,6 +24,19 @@ PROFILES = ("small", "shuffled", "million", "scale")
 MEMORY_GB, THREADS, TIMEOUT = 2, 2, 120
 
 
+def add_format_argument(parser):
+    parser.add_argument("--only-format", choices=FORMATS,
+                        help="Run the complete frozen population for just this input.")
+
+
+def selected_formats(only_format):
+    if only_format is None:
+        return FORMATS
+    if only_format not in FORMATS:
+        raise ValueError("unknown comparison input")
+    return (only_format,)
+
+
 def slots():
     """Read the original request order. Exclude matched partners and interface controls."""
     path = SERIES / "requests.json"
@@ -98,9 +111,9 @@ def input_path(root: Path, profile, name, kind):
     return root / "inputs" / profile / kind / (name + suffix(kind))
 
 
-def jobs(root: Path, recipe, schedule, answers, runtime):
+def jobs(root: Path, recipe, schedule, answers, runtime, *, only_format=None):
     """One execution per kind/slot in original order, with only the input binding changed."""
-    for kind in FORMATS:
+    for kind in selected_formats(only_format):
         for seq, profile, label in schedule:
             row = recipe["queries"][label]
             sources = {name: [str(input_path(root, profile, name, kind))] for name in row["sources"]}

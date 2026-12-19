@@ -1,0 +1,157 @@
+{
+  "candidate": {
+    "bytes": 3989744,
+    "region": [
+      {
+        "auxiliary_path": [],
+        "column_path": [
+          "region"
+        ],
+        "encoding_ids": [
+          "fastlanes.bitpacked.v2"
+        ],
+        "flat_references": 62,
+        "referenced_segment_bytes_non_additive": 198440,
+        "unique_referenced_segments": 62
+      },
+      {
+        "auxiliary_path": [
+          "values"
+        ],
+        "column_path": [
+          "region"
+        ],
+        "encoding_ids": [
+          "vortex.constant",
+          "vortex.fsst",
+          "vortex.sequence"
+        ],
+        "flat_references": 62,
+        "referenced_segment_bytes_non_additive": 22072,
+        "unique_referenced_segments": 62
+      },
+      {
+        "auxiliary_path": [
+          "zones"
+        ],
+        "column_path": [
+          "region"
+        ],
+        "encoding_ids": [
+          "vortex.bool",
+          "vortex.constant",
+          "vortex.struct"
+        ],
+        "flat_references": 62,
+        "referenced_segment_bytes_non_additive": 25296,
+        "unique_referenced_segments": 62
+      }
+    ],
+    "sha256": "0187ef2956a8ec51f2c2e736e4d9b2fbeaddfda0fec861a1dc3f39140e248e99"
+  },
+  "parent": {
+    "bytes": 3989568,
+    "region": [
+      {
+        "auxiliary_path": [],
+        "column_path": [
+          "region"
+        ],
+        "encoding_ids": [
+          "fastlanes.bitpacked.v2",
+          "vortex.constant",
+          "vortex.dict",
+          "vortex.fsst",
+          "vortex.primitive",
+          "vortex.sequence"
+        ],
+        "flat_references": 62,
+        "referenced_segment_bytes_non_additive": 198712,
+        "unique_referenced_segments": 62
+      },
+      {
+        "auxiliary_path": [
+          "values"
+        ],
+        "column_path": [
+          "region"
+        ],
+        "encoding_ids": [
+          "vortex.constant",
+          "vortex.fsst",
+          "vortex.sequence"
+        ],
+        "flat_references": 61,
+        "referenced_segment_bytes_non_additive": 21716,
+        "unique_referenced_segments": 61
+      },
+      {
+        "auxiliary_path": [
+          "zones"
+        ],
+        "column_path": [
+          "region"
+        ],
+        "encoding_ids": [
+          "vortex.bool",
+          "vortex.constant",
+          "vortex.struct"
+        ],
+        "flat_references": 62,
+        "referenced_segment_bytes_non_additive": 25296,
+        "unique_referenced_segments": 62
+      }
+    ],
+    "sha256": "ab2a4fb0df938d237000d6b96af8474b8cd0859d149adee7eb010c5fc144ca7c"
+  },
+  "prepared": {
+    "bytes": 4017427,
+    "region": [
+      {
+        "auxiliary_path": [],
+        "column_path": [
+          "region"
+        ],
+        "encoding_ids": [
+          "fastlanes.bitpacked.v2"
+        ],
+        "flat_references": 62,
+        "referenced_segment_bytes_non_additive": 198440,
+        "unique_referenced_segments": 62
+      },
+      {
+        "auxiliary_path": [
+          "values"
+        ],
+        "column_path": [
+          "region"
+        ],
+        "encoding_ids": [
+          "vortex.constant",
+          "vortex.fsst",
+          "vortex.sequence"
+        ],
+        "flat_references": 62,
+        "referenced_segment_bytes_non_additive": 22072,
+        "unique_referenced_segments": 62
+      },
+      {
+        "auxiliary_path": [
+          "zones"
+        ],
+        "column_path": [
+          "region"
+        ],
+        "encoding_ids": [
+          "vortex.bool",
+          "vortex.constant",
+          "vortex.struct"
+        ],
+        "flat_references": 62,
+        "referenced_segment_bytes_non_additive": 25296,
+        "unique_referenced_segments": 62
+      }
+    ],
+    "sha256": "a6d06a61795031dfa9b9254f390e6d7f8d2e6dc6b8395346bc14f6ef3ce59e91"
+  }
+}

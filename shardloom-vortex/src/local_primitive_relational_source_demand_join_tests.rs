@@ -16,6 +16,10 @@ use serde_json::json;
 #[path = "local_primitive_relational_source_demand_join_lifecycle_tests.rs"]
 mod lifecycle_tests;
 
+#[cfg(debug_assertions)]
+#[path = "local_primitive_relational_source_demand_dictionary_tail_tests.rs"]
+mod dictionary_tail;
+
 fn joined(left: &ParquetFixture, right: &ParquetFixture, kind: JoinKind) -> VortexRelationalPlan {
     join_scans(left.scan(&[], None), right.scan(&[], None), kind)
 }

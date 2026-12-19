@@ -312,6 +312,14 @@ Place the release CLI and extension in `$root/runtime` as `shardloom` and
 `_native.abi3.so`. All paths must be absolute. Keep the worktree, interpreter,
 runtime binaries and data in place for replay.
 
+For an approved change limited to one input, append the same
+`--only-format` argument to the control, preparation, check, observation,
+replay and export commands. For example, `--only-format direct-vortex`
+checks all 20 files and runs all 159 slots in their original order.
+The other choices are `csv`, `orc` and `avro`. Omitting the flag selects
+all four. Each selection requires a fresh directory. A change to the
+shared engine still requires the full comparison.
+
 ```sh
 q=benchmarks/traditional_analytics/query_surface
 mkdir "$root/tmp"
