@@ -57,7 +57,10 @@ impl ReservedHostAllocator {
 
     /// Budget refusal of optional native retention is not an allocation error.
     /// Successful buffers retain the same full-capacity owner as required ones.
-    #[cfg(all(feature = "vortex-local-primitives", unix))]
+    #[cfg(any(
+        feature = "vortex-write",
+        all(feature = "vortex-local-primitives", unix)
+    ))]
     pub(crate) fn try_allocate(
         &self,
         len: usize,
@@ -76,6 +79,17 @@ impl ReservedHostAllocator {
             ReservedWritableBuffer { buffer, lease },
         ))))
     }
+}
+
+/// Keep most of the current grant for required state and output. An
+/// optional owner still has to acquire its own reservation atomically.
+#[cfg(any(
+    feature = "vortex-write",
+    all(feature = "vortex-local-primitives", unix)
+))]
+pub(crate) fn has_headroom(memory: &LiveMemoryPool, required: u64) -> bool {
+    let budget = memory.snapshot();
+    required <= budget.limit_bytes.saturating_sub(budget.reserved_bytes) / 16
 }
 
 pub(crate) fn allocation_capacity(len: usize, alignment: Alignment) -> VortexResult<u64> {

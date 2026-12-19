@@ -21,12 +21,7 @@ pub(crate) fn bytes<T>(capacity: usize) -> Result<u64> {
         .ok_or_else(failed)
 }
 
-/// Keep most of the current grant for required state and output. An
-/// optional owner still has to acquire its own reservation atomically.
-pub(super) fn has_headroom(memory: &LiveMemoryPool, required: u64) -> bool {
-    let budget = memory.snapshot();
-    required <= budget.limit_bytes.saturating_sub(budget.reserved_bytes) / 16
-}
+pub(super) use crate::owned_buffers::has_headroom;
 
 /// Values drop before the container credit; contained payloads own their credits.
 pub(crate) struct ReservedVec<T> {

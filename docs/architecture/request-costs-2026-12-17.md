@@ -470,8 +470,36 @@ The [Avro comparison](../benchmarks/native-requests-formats-2026-12-19/avro-bloc
 checked all 159 answers and retained the change. It saved 61,307 batch
 handoffs with identical physical reads and rows. Most of the engine gain
 came from the twelve largest requests. The small profile got slower.
-Measure framing, decompression and projection separately before changing
-the block directory.
+The [input inventory](../benchmarks/native-requests-formats-2026-12-19/input-work/README.md)
+separates framing, decompressed lengths and projection. The 113 fact-only
+requests leave 93.1% of top-level positions unprojected. They still have
+to traverse the row encoding. Check grouped skips and branch validation
+before revisiting the block directory.
+
+### Narrowing nested Vortex offsets
+
+The retained direct files use eight-byte offsets for lists and nested
+text where prepared files use four. The scale top-K needs the list but
+not the text record. Its referenced segment bytes differ by 20,041,576.
+The difference in completed reads is larger. The two file layouts alone
+cannot establish which merged ranges a new writer will produce.
+
+Use one [provider writer](../../shardloom-vortex/src/vortex_ingest_nested_offsets.rs)
+at the existing flat layout boundary. For a budgeted chunk with at least
+256 rows, try a narrower resident integer type using the full child length
+or backing byte length. Check every offset for order and bounds. Reserve
+the replacement buffer and any additional heap slots before constructing
+the parent. Keep the original owners, child data and validity through
+serialization. Leave the source chunk intact on pressure, equal or wider
+types, device coordinates or encoded offsets. Timestamp-bearing subtrees
+keep their current compressor.
+
+The [writer checks](../../shardloom-vortex/src/vortex_ingest_nested_offsets_tests.rs)
+cover masked text, slice tails, width boundaries and exact release.
+The [native readback](../../shardloom-vortex/src/local_primitive_relational_source_demand_nested_layout_tests.rs)
+checks real stored offsets and typed results from both preparation and
+direct writing. This is a candidate for separate measurement. Compare
+only newly written inputs and retain the original files and counters.
 
 ### Recording delimited file boundaries
 

@@ -463,10 +463,15 @@ records completed decisions. Preserve the per-request regressions.
       ordered errors and incremental growth under pressure. The
       [Avro comparison](../benchmarks/native-requests-formats-2026-12-19/avro-blocks/README.md)
       verifies 159 answers on identical files and fewer handoffs on 156.
-    - [ ] **Check the remaining input costs.** Separate Avro framing,
-      decompression and projection before changing the block directory.
-      Inspect nested value bytes and owner lifetimes on
-      equivalent Vortex layouts. Keep the same verified typed results
+    - [x] **Separate the remaining input costs.** The [offline check](../benchmarks/native-requests-formats-2026-12-19/input-work/README.md)
+      reconciles Avro blocks, decoded sizes and projected fields with 159
+      requests. It separates physical offsets from completed Vortex reads
+      on four pairs of files. These are work counts only.
+    - [ ] **Check nested coordinate widths and record validation.** Use the
+      [shared Vortex writer](request-costs-2026-12-17.md#narrowing-nested-vortex-offsets)
+      for both origins. Verify owner release, masks and typed readback
+      before comparing regenerated files. Separately check record proofs
+      under missing parents. Keep the same verified typed results
       and ordered error coverage.
     - [ ] **Reduce remaining first-use work.** Check declaration metadata,
       resource resolution and reusable transformations against the retained
