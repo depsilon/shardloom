@@ -436,7 +436,7 @@ impl Metrics<'_> {
         context: &NativeExecutionContext<'_>,
     ) -> Result<ArrayRef> {
         if self.input.is_none() {
-            return Ok(array);
+            return super::super::native_payload::compact_retained_record(array, context);
         }
         let detached = super::super::native_payload::detach_with_unobserved_fields(
             &array,

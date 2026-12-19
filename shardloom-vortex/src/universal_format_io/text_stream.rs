@@ -91,6 +91,33 @@ pub struct TextRecordAdapter {
     pub coerce_field: Option<TextFieldCoercion>,
 }
 
+/// A fixed header already defines every input position. Discovery returns all
+/// cells in header order. Replay returns only requested cells in output order.
+/// Both calls validate record syntax and width, including discarded fields.
+pub type TextPositionalDecoder = Arc<
+    dyn Fn(&str, Option<TextReplay<'_>>, &CancellationToken) -> Result<Vec<ScalarValue>>
+        + Send
+        + Sync,
+>;
+
+/// How the input syntax identifies fields. The stream owns discovery,
+/// projection, cancellation and batch construction for both forms.
+pub enum TextRecords {
+    Named(TextRecordAdapter),
+    Positional(TextPositionalDecoder),
+}
+
+impl From<TextRecordAdapter> for TextRecords {
+    fn from(adapter: TextRecordAdapter) -> Self {
+        Self::Named(adapter)
+    }
+}
+
+enum ReplayDecoder {
+    Named(TextReplayDecoder),
+    Positional(TextPositionalDecoder),
+}
+
 /// Existing adapter inference/coercion rules, kept outside source ownership.
 #[derive(Clone, Copy)]
 pub struct TextTypePolicy {
@@ -140,13 +167,14 @@ pub struct TextSource {
     identity: Arc<SourceIdentity>,
     schema: SchemaRef,
     ordinals: HashMap<String, usize>,
-    decoder: TextReplayDecoder,
+    decoder: ReplayDecoder,
     coerce_field: Option<TextFieldCoercion>,
     framing: TextFraming,
     skip_first: bool,
     max_rows: Option<usize>,
     rows: usize,
     largest_record_bytes: usize,
+    record_expansion: u64,
     discovery_bytes: u64,
     type_policy: Option<TextTypePolicy>,
     metadata: MemoryLease,
@@ -227,7 +255,7 @@ impl TextSource {
         path: &Path,
         framing: TextFraming,
         skip_first: bool,
-        adapter: TextRecordAdapter,
+        adapter: impl Into<TextRecords>,
         declared: Option<SchemaRef>,
         max_rows: Option<usize>,
         seed_columns: &[String],
@@ -235,11 +263,10 @@ impl TextSource {
         memory: &LiveMemoryPool,
         cancellation: &CancellationToken,
     ) -> Result<Arc<Self>> {
-        let TextRecordAdapter {
-            discover,
-            replay,
-            coerce_field,
-        } = adapter;
+        let adapter = adapter.into();
+        if matches!(&adapter, TextRecords::Positional(_)) && seed_columns.is_empty() {
+            return Err(failed("positional text records require a header"));
+        }
         cancellation.check()?;
         let metadata = memory.reserve(8192)?;
         let identity = Arc::new(SourceIdentity::capture(path)?);
@@ -252,6 +279,18 @@ impl TextSource {
             cancellation,
             Arc::clone(&metrics),
         )?;
+        // In addition to the framed record and builders, a declared list can
+        // hold up to one scalar per pair of input bytes during conversion.
+        let record_expansion = if declared.as_ref().is_some_and(|schema| {
+            schema
+                .fields()
+                .iter()
+                .any(|f| matches!(f.data_type(), DataType::List(_)))
+        }) {
+            32 + std::mem::size_of::<ScalarValue>() as u64
+        } else {
+            32
+        };
         let mut discovery = discovery::Discovery::new(declared.as_deref(), seed_columns, metadata)?;
         let mut rows = 0_usize;
         let mut largest_record_bytes = 0;
@@ -260,16 +299,45 @@ impl TextSource {
         while let Some(record) = reader.next_record()? {
             cancellation.check()?;
             largest_record_bytes = largest_record_bytes.max(record.value().len());
-            let _scratch = memory.reserve(record_charge(record.value().len(), 32)?)?;
+            let _scratch =
+                memory.reserve(record_charge(record.value().len(), record_expansion)?)?;
             let raw = std::str::from_utf8(record.value()).map_err(failed)?;
-            let decoded = discovery.resolve(discover(raw)?, coerce_field.as_ref(), rows)?;
-            profile_builder.observe_named_row(&decoded);
-            rows = rows
+            let next = rows
                 .checked_add(1)
                 .ok_or_else(|| failed("text row count overflow"))?;
-            enforce_rows(rows, max_rows)?;
-            discovery.observe(&decoded, type_policy)?;
+            match &adapter {
+                TextRecords::Named(adapter) => {
+                    let decoded = discovery.resolve(
+                        (adapter.discover)(raw)?,
+                        adapter.coerce_field.as_ref(),
+                        rows,
+                    )?;
+                    profile_builder.observe_named_row(&decoded);
+                    enforce_rows(next, max_rows)?;
+                    discovery.observe(&decoded, type_policy)?;
+                }
+                TextRecords::Positional(decode) => {
+                    let values = decode(raw, None, cancellation)?;
+                    profile_builder.observe_fields(seed_columns.iter().zip(&values));
+                    enforce_rows(next, max_rows)?;
+                    discovery.observe_positions(&values, type_policy)?;
+                }
+            }
+            rows = next;
         }
+        let (decoder, coerce_field) = match adapter {
+            TextRecords::Named(TextRecordAdapter {
+                discover,
+                replay,
+                coerce_field,
+            }) => (
+                ReplayDecoder::Named(
+                    replay.unwrap_or_else(|| Arc::new(move |raw, _| discover(raw))),
+                ),
+                coerce_field,
+            ),
+            TextRecords::Positional(decode) => (ReplayDecoder::Positional(decode), None),
+        };
         let discovery::Discovered {
             schema,
             ordinals,
@@ -282,13 +350,14 @@ impl TextSource {
             identity,
             schema,
             ordinals,
-            decoder: replay.unwrap_or_else(|| Arc::new(move |raw, _| discover(raw))),
+            decoder,
             coerce_field,
             framing,
             skip_first,
             max_rows,
             rows,
             largest_record_bytes,
+            record_expansion,
             discovery_bytes: metrics.bytes.load(Ordering::Relaxed),
             type_policy,
             metadata,
@@ -347,7 +416,7 @@ impl TextSource {
     pub fn set_replay_decoder(source: &mut Arc<Self>, decoder: TextReplayDecoder) -> Result<()> {
         let source =
             Arc::get_mut(source).ok_or_else(|| failed("text descriptor is already shared"))?;
-        source.decoder = decoder;
+        source.decoder = ReplayDecoder::Named(decoder);
         Ok(())
     }
     #[must_use]
@@ -445,7 +514,8 @@ impl TextReader {
         // an undemanded large record a hard minimum for an earlier prefix.
         let mut cost = super::work_sizing::schema_cost(&schema, 8192 + 4096, 2)?;
         cost.bytes_per_unit = cost.bytes_per_unit.max(builder_row_bytes(&schema)?);
-        let record_workspace = record_charge(source.largest_record_bytes, 34)?;
+        let record_workspace =
+            record_charge(source.largest_record_bytes, source.record_expansion + 2)?;
         // Discovery owns the name index. Concurrent readers need only their
         // ordinal slots and current record state. Grant those separately from
         // the batches, which can outlive this reader.
@@ -595,7 +665,25 @@ impl TextReader {
             ordinals: &self.source.ordinals,
             positions: &self.positions,
         };
-        let fields = (self.source.decoder)(raw, replay)?;
+        let fields = match &self.source.decoder {
+            ReplayDecoder::Named(decode) => decode(raw, replay)?,
+            ReplayDecoder::Positional(decode) => {
+                let mut values = decode(raw, Some(replay), &self.frames.cancellation)?;
+                if values.len() != self.projection.len() {
+                    return Err(failed(
+                        "text replay width differs from the bound projection",
+                    ));
+                }
+                if let Some(policy) = self.source.type_policy {
+                    for (slot, value) in values.iter_mut().enumerate() {
+                        let field = self.schema.field(slot);
+                        let original = std::mem::replace(value, ScalarValue::Null);
+                        *value = (policy.coerce)(original, field.data_type(), field.name())?;
+                    }
+                }
+                return Ok(values);
+            }
+        };
         let decoded = record::decode(fields, self.source.coerce_field.as_ref(), |name, next| {
             let &ordinal = self.source.ordinals.get(name)?;
             Some(self.positions[ordinal].occurrence.position(self.rows, next))
@@ -674,7 +762,7 @@ impl TextReader {
                     .bytes()
                     .checked_add(
                         (record.value().len() as u64)
-                            .checked_mul(32)
+                            .checked_mul(self.source.record_expansion)
                             .ok_or_else(|| failed("text batch capacity overflow"))?,
                     )
                     .ok_or_else(|| failed("text batch capacity overflow"))?,
@@ -700,7 +788,7 @@ impl TextReader {
         }
         credit.resize(actual)?;
         let observed = (raw_bytes as u64)
-            .saturating_mul(32)
+            .saturating_mul(self.source.record_expansion)
             .saturating_add(actual.saturating_mul(2))
             .div_ceil(count as u64);
         let batch = credited_batch(batch, credit)?;
@@ -988,20 +1076,29 @@ impl Frames {
             let mut record = self.new_record()?;
             let mut quoted = false;
             loop {
-                if record.value().len().is_multiple_of(4096) {
-                    self.cancellation.check()?;
-                }
-                let Some(byte) = self.byte()? else {
+                self.cancellation.check()?;
+                let available = self.reader.fill_buf().map_err(failed)?;
+                if available.is_empty() {
                     self.state = State::Done;
                     break;
-                };
-                if matches!(self.framing, TextFraming::Csv) && byte == b'"' {
-                    quoted = !quoted;
                 }
-                if byte == b'\n' && !quoted {
+                // Work on bounded slices of the admitted reader. Two escaped
+                // quotes cancel, even if a buffer refills between them.
+                let chunk = &available[..available.len().min(4096)];
+                let newline = memchr::memchr(b'\n', chunk);
+                let end = newline.unwrap_or(chunk.len());
+                if matches!(self.framing, TextFraming::Csv) {
+                    quoted ^= !memchr::memchr_iter(b'"', &chunk[..end])
+                        .count()
+                        .is_multiple_of(2);
+                }
+                let consumed = end + usize::from(newline.is_some());
+                let finished = newline.is_some() && !quoted;
+                record.extend(&chunk[..if finished { end } else { consumed }])?;
+                self.reader.consume(consumed);
+                if finished {
                     break;
                 }
-                append(&mut record, byte)?;
             }
             if quoted {
                 return Err(failed("CSV quoted record is not closed"));
@@ -1037,25 +1134,46 @@ struct Record {
     credit: MemoryLease,
 }
 impl Record {
+    fn extend(&mut self, bytes: &[u8]) -> Result<()> {
+        let required = self
+            .bytes
+            .len()
+            .checked_add(bytes.len())
+            .ok_or_else(|| failed("text record size overflow"))?;
+        if required > self.bytes.capacity() {
+            self.grow(required)?;
+        }
+        self.bytes.extend_from_slice(bytes);
+        Ok(())
+    }
+
+    fn grow(&mut self, required: usize) -> Result<()> {
+        let target = self
+            .bytes
+            .capacity()
+            .saturating_mul(2)
+            .max(4096)
+            .max(required);
+        self.credit.resize(target as u64)?;
+        self.bytes
+            .try_reserve_exact(target - self.bytes.len())
+            .map_err(failed)?;
+        if self.bytes.capacity() > target {
+            return Err(failed("text record allocation exceeded admission"));
+        }
+        Ok(())
+    }
+
     fn value(&self) -> &[u8] {
         &self.bytes
     }
 }
 
 fn append(record: &mut Record, byte: u8) -> Result<()> {
-    // Split ownership permits admission before fallible capacity growth.
-    let (values, credit) = (&mut record.bytes, &mut record.credit);
-    if values.len() == values.capacity() {
-        let target = values.capacity().saturating_mul(2).max(4096);
-        credit.resize(target as u64)?;
-        values
-            .try_reserve_exact(target - values.len())
-            .map_err(failed)?;
-        if values.capacity() > target {
-            return Err(failed("text record allocation exceeded admission"));
-        }
+    if record.bytes.len() == record.bytes.capacity() {
+        record.grow(record.bytes.len().saturating_add(1))?;
     }
-    values.push(byte);
+    record.bytes.push(byte);
     Ok(())
 }
 

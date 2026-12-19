@@ -88,7 +88,14 @@ fn append(dtype: &DataType, types: &mut Vec<proto::Type>, depth: usize) -> Resul
             let mut subtypes = Vec::with_capacity(fields.len());
             let mut names = Vec::with_capacity(fields.len());
             for field in fields {
-                subtypes.push(append(field.data_type(), types, depth + 1)?);
+                let child = append(field.data_type(), types, depth + 1)?;
+                if !field.is_nullable() {
+                    types[child as usize].attributes.push(proto::StringPair {
+                        key: Some(crate::schema::ARROW_REQUIRED_ATTRIBUTE.to_owned()),
+                        value: Some("true".to_owned()),
+                    });
+                }
+                subtypes.push(child);
                 names.push(field.name().clone());
             }
             types[id as usize].subtypes = subtypes;

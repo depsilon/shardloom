@@ -51,6 +51,7 @@ def request(job):
             parallelism=job["parallelism"],
             timeout=job["timeout"],
             time_public_request_only=True,
+            source_schemas=job.get("source_schemas"),
         )
         no_fallback(report["fields"])
         comparison = compare

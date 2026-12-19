@@ -1047,3 +1047,101 @@ fn projected_decoder_skips_unprojected_fields_and_preserves_undiscovered_field_e
     drop((bad_reader, jsonl_source));
     assert_eq!(memory.snapshot().reserved_bytes, 0);
 }
+
+#[test]
+fn delimited_framing_carries_quotes_across_refills_and_charges_growth() {
+    let token = CancellationToken::default();
+    // The two escaped quotes straddle the 64 KiB reader boundary. Include
+    // both a quoted LF and CRLF, empty records and a final unterminated line.
+    let first = format!("\"{}\"\"\n東京\r\nend\",k\r", "x".repeat(65_534));
+    let content = format!("{first}\n\r\n\n\"\",z\nlast,row");
+    for (extension, data) in [
+        ("csv", content.as_bytes().to_vec()),
+        ("csv.gz", compressed("gz", content.as_bytes())),
+        ("csv.zst", compressed("zst", content.as_bytes())),
+    ] {
+        let file = Fixture::bytes(extension, &data);
+        let memory = LiveMemoryPool::new(32 << 20).unwrap();
+        {
+            let mut frames = Frames::new(
+                Arc::new(SourceIdentity::capture(&file.0).unwrap()),
+                TextFraming::Csv,
+                false,
+                &memory,
+                &token,
+                Arc::new(TextReadMetrics::default()),
+            )
+            .unwrap();
+            for wanted in [first.as_str(), "\"\",z", "last,row"] {
+                let record = frames.next_record().unwrap().unwrap();
+                assert_eq!(record.value(), wanted.as_bytes(), "{extension}");
+                assert!(record.credit.bytes() >= record.bytes.capacity() as u64);
+            }
+            assert!(frames.next_record().unwrap().is_none());
+        }
+        assert_eq!(memory.snapshot().reserved_bytes, 0);
+    }
+    let file = Fixture::bytes("csv", content.as_bytes());
+    let memory = LiveMemoryPool::new(65_536 + 4096).unwrap();
+    {
+        let mut frames = Frames::new(
+            Arc::new(SourceIdentity::capture(&file.0).unwrap()),
+            TextFraming::Csv,
+            false,
+            &memory,
+            &token,
+            Arc::new(TextReadMetrics::default()),
+        )
+        .unwrap();
+        assert!(
+            frames
+                .next_record()
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("reservation denied")
+        );
+    }
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn positional_records_require_a_stable_header_and_exact_projection_width() {
+    let fixture = Fixture::bytes("csv", b"a,b\n1,2\n");
+    let pool = LiveMemoryPool::new(1 << 20).unwrap();
+    let token = CancellationToken::default();
+    let admit = |names: &[String], width: usize| {
+        TextSource::admit_records(
+            &fixture.0,
+            TextFraming::Csv,
+            true,
+            TextRecords::Positional(Arc::new(move |_, _, token| {
+                token.check()?;
+                Ok(vec![ScalarValue::Int64(7); width])
+            })),
+            None,
+            None,
+            names,
+            None,
+            &pool,
+            &token,
+        )
+    };
+    let names = ["a".to_owned(), "b".to_owned()];
+    assert!(admit(&[], 2).is_err());
+    assert!(admit(&["a".to_owned(), "a".to_owned()], 2).is_err());
+    for width in [0, 1, 3] {
+        let error = admit(&names, width).err().unwrap();
+        assert!(error.to_string().contains("discovery width"), "{error}");
+    }
+    {
+        let source = admit(&names, 2).unwrap();
+        let mut reader = source
+            .open(&[1], 1, &token, Arc::new(TextReadMetrics::default()))
+            .unwrap();
+        let error = reader.next().unwrap().err().unwrap();
+        assert!(error.to_string().contains("replay width"), "{error}");
+        assert!(reader.next().is_none());
+    }
+    assert_eq!(pool.snapshot().reserved_bytes, 0);
+}

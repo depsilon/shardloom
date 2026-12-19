@@ -17,25 +17,37 @@ impl RecordDecoder {
                 ordered.sort_unstable_by_key(|&pos| slots[pos]);
                 ordered
             });
-        let fields = self.decode_record(
+        let token = CancellationToken::default();
+        if let Some(delimiter) = self.delimiter {
+            let values = self.decode_delimited(
+                record,
+                delimiter,
+                projection.map(|(schema, indices)| delimited::Projection {
+                    schema,
+                    indices,
+                    order: order.as_deref(),
+                }),
+                &token,
+            )?;
+            return Ok(values
+                .into_iter()
+                .enumerate()
+                .map(|(i, v)| {
+                    let source = projection.map_or(i, |(_, indices)| indices[i]);
+                    (self.header[source].clone(), v)
+                })
+                .collect());
+        }
+        let fields = self.decode_json(
             record,
-            projection.map(|(schema, indices)| delimited::Projection {
-                schema,
-                indices,
-                order: order.as_deref(),
-            }),
             |name| {
                 projection.is_none_or(|(schema, slots)| {
                     schema.index_of(name).is_ok_and(|i| slots.contains(&i))
                 })
             },
-            &CancellationToken::default(),
+            &token,
         )?;
-        Ok(if self.delimiter.is_none() {
-            resolve_record_fields(fields)
-        } else {
-            fields
-        })
+        Ok(resolve_record_fields(fields))
     }
 }
 
@@ -87,9 +99,13 @@ fn demanded_text_json_depth_and_cancellation_fail_before_output() {
         } else {
             r#"{"key":"東京"}"#
         };
-        let failure = decoder
-            .decode_record(record, None, |_| true, &token)
-            .unwrap_err();
+        let failure = if let Some(delimiter) = delimiter {
+            decoder
+                .decode_delimited(record, delimiter, None, &token)
+                .unwrap_err()
+        } else {
+            decoder.decode_json(record, |_| true, &token).unwrap_err()
+        };
         assert!(failure.to_string().contains("cancel"), "{failure}");
     }
 }
@@ -362,6 +378,143 @@ fn demanded_text_delimited_opens_only_requested_fields_after_width_and_quote_che
                 "hidden CSV/TSV values were materialized"
             );
         }
+    }
+}
+
+#[test]
+fn demanded_text_typed_cells_survive_discovery_projection_and_held_batches() {
+    use crate::test_dir::TestDir;
+    use arrow_array::{Array, Decimal128Array, Int64Array, ListArray, StringArray};
+    use shardloom_vortex::universal_format_io::text_stream::TextReadMetrics;
+
+    let root = TestDir::new("declared-typed-cells");
+    let memory = LiveMemoryPool::new(8 << 20).unwrap();
+    let token = CancellationToken::default();
+    let hints = super::super::parse_vortex_ingest_schema_hints(
+        "amount:decimal128(18,2),items:list<int64>,text:utf8",
+    )
+    .unwrap();
+    for (format, separator) in [("csv", ','), ("tsv", '\t')] {
+        let path = root.join(format!("cells.{format}"));
+        let body =
+            "text|items|amount\n\"\"|\"[1,null,-4]\"|-0.07\n|[]|\n\"null\"||12.30\n\" \"|[0]|0\n";
+        std::fs::write(&path, body.replace('|', &separator.to_string())).unwrap();
+        let hints = Hints::parsed(&hints, &memory).unwrap();
+        let source = prepare(&path, format, &hints, None, &memory, &token).unwrap();
+        let schema = source.schema();
+        assert_eq!(
+            schema.field(1).data_type(),
+            &DataType::new_list(DataType::Int64, true)
+        );
+        assert_eq!(schema.field(2).data_type(), &DataType::Decimal128(18, 2));
+        let mut reader = source
+            .open(&[2, 0, 1], 2, &token, Arc::new(TextReadMetrics::default()))
+            .unwrap();
+        let first = reader.next().unwrap().unwrap();
+        let second = reader.next().unwrap().unwrap();
+        assert!(reader.next().is_none());
+        drop(reader);
+        drop(source);
+        drop(hints);
+        let text = first
+            .column(1)
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .unwrap();
+        assert_eq!(text.value(0), "");
+        assert!(!text.is_null(0));
+        assert!(text.is_null(1));
+        let text = second
+            .column(1)
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .unwrap();
+        assert_eq!(text.iter().collect::<Vec<_>>(), [Some("null"), Some(" ")]);
+        let numbers = first
+            .column(0)
+            .as_any()
+            .downcast_ref::<Decimal128Array>()
+            .unwrap();
+        assert_eq!(numbers.iter().collect::<Vec<_>>(), [Some(-7), None]);
+        let lists = first
+            .column(2)
+            .as_any()
+            .downcast_ref::<ListArray>()
+            .unwrap();
+        let elements = lists.value(0);
+        let values = elements.as_any().downcast_ref::<Int64Array>().unwrap();
+        assert_eq!(values.iter().collect::<Vec<_>>(), [Some(1), None, Some(-4)]);
+        assert!(!lists.is_null(1));
+        assert_eq!(lists.value_length(1), 0);
+        assert!(second.column(2).is_null(0));
+        drop((first, second));
+        assert!(memory.snapshot().reserved_bytes > 0);
+        drop(elements);
+        assert_eq!(memory.snapshot().reserved_bytes, 0);
+    }
+}
+
+#[test]
+fn demanded_text_preserves_inferred_nulls_with_partial_hints() {
+    let pool = LiveMemoryPool::new(1 << 20).unwrap();
+    for delimiter in [',', '\t'] {
+        let hints = Hints::parsed(&[("text".into(), LogicalDType::Utf8)], &pool).unwrap();
+        let decoder = RecordDecoder::bind(
+            Some(delimiter),
+            vec!["n".into(), "text".into()],
+            hints,
+            &pool,
+        )
+        .unwrap();
+        for cell in ["", "NULL", " ", "null"] {
+            let row = format!("\"{cell}\"{delimiter}\"{cell}\"");
+            let got = decoder.decode(&row, None).unwrap();
+            assert_eq!(got[0].1, ScalarValue::Null);
+            assert_eq!(got[1].1, ScalarValue::Utf8(cell.into()));
+        }
+        assert_eq!(
+            decoder.decode(&delimiter.to_string(), None).unwrap()[1].1,
+            ScalarValue::Null
+        );
+    }
+    assert_eq!(pool.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn demanded_text_exact_types_refuse_invalid_cells_and_restore_credit() {
+    use crate::test_dir::TestDir;
+    let root = TestDir::new("rejected-typed-cells");
+    let path = root.join("cells.csv");
+    let memory = LiveMemoryPool::new(8 << 20).unwrap();
+    let token = CancellationToken::default();
+    let types = super::super::parse_vortex_ingest_schema_hints(
+        "id:int64,price:decimal128(5,2),items:list<int64>",
+    )
+    .unwrap();
+    for row in [
+        "1,1234.56,[]",
+        "1,0.001,[]",
+        "1,NaN,[]",
+        "1,7.0,[1.5]",
+        "1,0,\"[1,]\"",
+        "1,0,[01]",
+        "1,0,[true]",
+        "1,0,[9223372036854775808]",
+        "1,0,[[1]]",
+        "1,0,[\"\"1\"\"]",
+        "1,0,[1]bad",
+    ] {
+        std::fs::write(&path, format!("id,price,items\n0,0,[]\n{row}\n")).unwrap();
+        let hints = Hints::parsed(&types, &memory).unwrap();
+        assert!(
+            prepare(&path, "csv", &hints, None, &memory, &token).is_err(),
+            "{row}"
+        );
+        drop(hints);
+        assert_eq!(memory.snapshot().reserved_bytes, 0);
+    }
+    for ty in ["list", "list<string>", "list<int64>tail", "decimal128(3,4)"] {
+        assert!(super::super::parse_vortex_ingest_schema_hints(&format!("x:{ty}")).is_err());
     }
 }
 

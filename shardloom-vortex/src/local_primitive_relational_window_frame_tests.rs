@@ -1153,3 +1153,101 @@ fn native_window_frames_writers_preserve_values_and_roll_back_arithmetic_errors(
     }
     assert_eq!(prepared.snapshot().completed_executions, 0);
 }
+
+/// A projection can still reference one large Flat segment through every
+/// narrow field. The hidden bytes exceed the entire grant across the file.
+#[test]
+fn projected_window_releases_unselected_flat_segment_storage() {
+    use crate::relational_query::{VortexRelationalLimit, VortexRelationalSort};
+
+    const ROWS: i32 = 65_539;
+    let mut names = vec!["id".to_string(), "group".to_string(), "value".to_string()];
+    let mut fields = vec![
+        PrimitiveArray::from_iter(0..ROWS).into_array(),
+        PrimitiveArray::from_iter((0..ROWS).map(|i| i % 11)).into_array(),
+        PrimitiveArray::from_option_iter((0..ROWS).map(|i| (i % 17 != 0).then_some(i)))
+            .into_array(),
+    ];
+    for j in 0..72 {
+        names.push(format!("unused_{j}"));
+        fields.push(PrimitiveArray::from_iter((0..ROWS).map(|i| i64::from(i) + j)).into_array());
+    }
+    let fixture = Fixture::new(
+        StructArray::new(
+            FieldNames::from_iter(names),
+            fields,
+            ROWS as usize,
+            Validity::NonNullable,
+        )
+        .into_array(),
+        4096,
+    );
+    let grant = policy();
+    assert!(fixture.path().metadata().unwrap().len() > grant.resource_envelope.memory_budget_bytes);
+    let order = |name: &str, descending: bool| OrderKey {
+        column: column(name),
+        descending,
+        nulls: Some(NullOrder::Last),
+    };
+    let mut source = fixture.scan();
+    let VortexRelationalPlan::Scan(scan) = &mut source else {
+        unreachable!()
+    };
+    scan.projection = shardloom_plan::ProjectionRequest::Columns(vec![
+        column("id"),
+        column("group"),
+        column("value"),
+    ]);
+    let window = VortexRelationalPlan::Window(Box::new(Window {
+        input: source,
+        columns: vec![column("id")],
+        expressions: vec![WindowExpression {
+            output_column: "rolling".into(),
+            function: VortexRelationalWindowFunction::Framed(Function::Sum(column("value"))),
+            partition_by: vec![column("group")],
+            order_by: vec![order("id", false)],
+            frame: Some(Frame {
+                unit: Unit::Rows,
+                start: Bound::Preceding(distance(3)),
+                end: Bound::CurrentRow,
+                exclusion: Exclusion::NoOthers,
+            }),
+        }],
+    }));
+    let plan = VortexRelationalPlan::Limit(Box::new(VortexRelationalLimit {
+        input: VortexRelationalPlan::Sort(Box::new(VortexRelationalSort {
+            input: window,
+            keys: vec![order("rolling", true), order("id", true)],
+        })),
+        offset: 0,
+        count: 31,
+    }));
+    let mut expected = (0..ROWS)
+        .map(|id| {
+            let sum = (0..4)
+                .map(|i| id - 11 * i)
+                .filter(|&row| row >= 0 && row % 17 != 0)
+                .reduce(|a, b| a + b);
+            (sum, id)
+        })
+        .collect::<Vec<_>>();
+    expected.sort_unstable_by(|a, b| b.cmp(a));
+    let winners = expected
+        .iter()
+        .take(31)
+        .map(|&(sum, id)| json!({"id":id, "rolling":sum.map(f64::from)}))
+        .collect::<Vec<_>>();
+    let prepared = prepare_relational(&plan, grant).unwrap();
+    let baseline = prepared.snapshot().reserved_without_source_segment_cache();
+    let result = prepared
+        .collect_jsonl(&CancellationToken::default())
+        .unwrap();
+    assert_eq!(json_rows(&result), winners);
+    assert!(result.execution.native_io_certificate.is_certified());
+    assert!(result.execution.input.is_none());
+    drop(result);
+    assert_eq!(
+        prepared.snapshot().reserved_without_source_segment_cache(),
+        baseline
+    );
+}

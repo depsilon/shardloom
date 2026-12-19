@@ -96,7 +96,7 @@ pub(super) fn decode<T>(
     width: usize,
     projection: Option<Projection<'_>>,
     cancellation: &CancellationToken,
-    mut parse: impl FnMut(usize, &str) -> Result<T>,
+    mut parse: impl FnMut(usize, &str, bool) -> Result<T>,
 ) -> Result<Vec<T>> {
     // The reader compiles source order once. If this record cannot possibly
     // match the header, still check its syntax before reporting width.
@@ -135,7 +135,7 @@ pub(super) fn decode<T>(
                     "CSV projection exceeds its header width",
                 ));
             }
-            parse(index, &value(span))
+            parse(index, &value(span), span.starts_with('"'))
         })
         .collect()
 }

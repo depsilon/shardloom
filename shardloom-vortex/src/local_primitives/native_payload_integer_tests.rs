@@ -30,6 +30,36 @@ fn integers(context: &NativeExecutionContext<'_>, rows: usize) -> Result<ArrayRe
 }
 
 #[test]
+fn compact_retention_preserves_complete_owners_but_releases_an_oversized_slice() {
+    let session = ResidentVortexSession::new(2 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let original = integers(context, 32_768)?;
+            let view = original.slice(30_000..30_032).map_err(vortex_error)?;
+            let whole = validation_tests::record(vec![("n", original)], Validity::NonNullable);
+            let borrowed = compact_retained_record(whole.clone(), context)?;
+            assert_eq!(
+                bytes(&logical_field_from_native_array(&borrowed, "n")?).as_ptr(),
+                bytes(&logical_field_from_native_array(&whole, "n")?).as_ptr()
+            );
+            drop((whole, borrowed));
+            let record = validation_tests::record(vec![("n", view)], Validity::NonNullable);
+            let before = memory.snapshot().reserved_bytes;
+            let retained = compact_retained_record(record, context)?;
+            let output = logical_field_from_native_array(&retained, "n")?;
+            assert_eq!(
+                output.as_opt::<Primitive>().unwrap().as_slice::<u64>()[31],
+                30_131
+            );
+            assert!(memory.snapshot().reserved_bytes < before / 2);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn record_detachment_keeps_one_integer_allocation_and_independent_schema_credit() {
     let session = ResidentVortexSession::new(2 << 20, 1).unwrap();
     let memory = session.memory().clone();

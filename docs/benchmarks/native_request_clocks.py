@@ -171,13 +171,18 @@ def paired_changes(before, before_clocks, after, after_clocks):
     }
 
 
-def table(totals, precision=3):
+def table(totals, precision=3, *, columns=None):
     """Render comparable 159-request columns, omitting the twelve interface controls."""
-    header = " | ".join(COLUMNS[name] for name in DISPLAY_COLUMNS)
-    lines = [f"| Clock | {header} |", "| --- |" + " ---: |" * len(DISPLAY_COLUMNS)]
+    if columns is None:
+        columns = {name: COLUMNS[name] for name in DISPLAY_COLUMNS}
+    header = " | ".join(columns.values())
+    lines = [f"| Clock | {header} |", "| --- |" + " ---: |" * len(columns)]
     for i, label in enumerate(CLOCKS):
         cells = [label]
-        for name in DISPLAY_COLUMNS:
+        for name in columns:
+            if totals[name] is None:
+                cells.append("Incomplete")
+                continue
             value = totals[name][i]
             cells.append("Unavailable" if value is None else format(value, f".{precision}f"))
         if i in (3, 5):

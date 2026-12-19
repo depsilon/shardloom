@@ -50,7 +50,14 @@ pub(super) fn prepare(
     let schema = (!hints.is_empty()).then(|| {
         hints
             .iter()
-            .map(|(name, dtype)| format!("{name}:{}", dtype.as_str()))
+            .map(|(name, dtype)| {
+                let label = if *dtype == LogicalDType::List {
+                    "list<int64>"
+                } else {
+                    dtype.as_str()
+                };
+                format!("{name}:{label}")
+            })
             .collect::<Vec<_>>()
             .join(",")
     });

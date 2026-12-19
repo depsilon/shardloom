@@ -48,7 +48,23 @@ def readback(job, native):
     checked, expected_rows, source_schema = 0, 0, None
     result = None
     try:
-        plan = session.plan(native.Relation.scan(job["native_path"]))
+        destination = job["native_path"]
+        kind = job.get("comparison_input")
+        if kind is None:
+            plan = session.plan(native.Relation.scan(destination))
+        else:
+            from shardloom.client import _schema_command_arg
+            from query_surface.adapters import source_format
+            from query_surface.format_inputs import csv_declaration, original_values, representation, text_schema
+
+            if len(job["source_paths"]) != 1:
+                raise ValueError("comparison input requires a single original IPC file")
+
+            fmt = source_format(destination)
+            if fmt != ("vortex" if kind == "direct-vortex" else kind):
+                raise ValueError("readback format differs from the declared input")
+            hint = _schema_command_arg(csv_declaration(job["table"])) if kind == "csv" else None
+            plan = session.plan(native.Relation.scan(destination), files=[(destination, fmt, hint)])
         result = plan.iter_batches()
         def batches():
             for native_batch in result:
@@ -62,6 +78,9 @@ def readback(job, native):
                 reader = pa.ipc.open_file(file)
                 if source_schema is None:
                     source_schema = reader.schema
+                    decoded = source_schema
+                    if kind is not None:
+                        decoded = text_schema(reader) if kind == "csv" else representation(source_schema, kind)
                 elif reader.schema != source_schema:
                     raise ResultMismatch("source parts have different schemas")
                 for i in range(reader.num_record_batches):
@@ -72,16 +91,23 @@ def readback(job, native):
                             actual, offset = next(stream, None), 0
                             if actual is None:
                                 raise ResultMismatch("native input readback is truncated")
-                            if arrow_schema(actual.schema) != arrow_schema(source_schema):
-                                raise ResultMismatch("native preparation changed the complete logical schema")
+                            if arrow_schema(actual.schema) != arrow_schema(decoded):
+                                raise ResultMismatch("native readback schema differs from the declared representation")
                             if actual.num_rows == 0:
                                 continue
                         count = min(wanted.num_rows - consumed, actual.num_rows - offset)
-                        # Normalize transport offset widths only, after exact
-                        # logical dtype/nullability comparison above.
-                        observed = actual.slice(offset, count).cast(source_schema)
-                        if not wanted.slice(consumed, count).equals(observed):
-                            raise ResultMismatch(f"native preparation changed values at row {checked}")
+                        # Check transport types before inverting any disclosed
+                        # file-format mappings. Compare the original typed data.
+                        observed = actual.slice(offset, count)
+                        observed = (observed.cast(source_schema) if kind is None else
+                                    original_values(observed, source_schema, kind))
+                        expected = wanted.slice(consumed, count)
+                        if not expected.equals(observed):
+                            for name, left, right in zip(source_schema.names, expected.columns,
+                                                         observed.columns, strict=True):
+                                if not left.equals(right):
+                                    raise ResultMismatch(f"readback changed {name} in rows {checked}..{checked+count}")
+                            raise ResultMismatch("readback changed the original source schema")
                         consumed, offset, checked = consumed + count, offset + count, checked + count
         if actual is not None and offset != actual.num_rows:
             raise ResultMismatch("native input readback has extra rows")
@@ -94,12 +120,13 @@ def readback(job, native):
             # A stream may emit no batch for an empty input; separately inspect
             # the complete empty owner so its schema is still checked.
             with pa.RecordBatchReader.from_stream(plan.collect()) as empty:
-                if arrow_schema(empty.schema) != arrow_schema(source_schema) or empty.read_all().num_rows:
+                if arrow_schema(empty.schema) != arrow_schema(decoded) or empty.read_all().num_rows:
                     raise ResultMismatch("empty native input schema or values differ")
         return {"status": "passed", "checked_rows": checked, "source_rows": expected_rows,
                 "schema": schema_record(arrow_schema(source_schema)),
                 "native_report": dict(result.report),
-                "method": "all source Arrow values versus independently streamed native Vortex readback",
+                "method": ("all source Arrow values versus independently streamed native Vortex readback"
+                           if kind is None else f"all original IPC values versus streamed {kind} readback"),
                 "comparison_engine_invoked": False}
     finally:
         if result is not None:
@@ -108,6 +135,10 @@ def readback(job, native):
 
 
 def run(job):
+    if job["kind"] == "comparison_input":
+        from query_surface.format_inputs import prepare_input
+
+        return prepare_input(job, load_native(job["library"]))
     if job["kind"] == "readback":
         return readback(job, load_native(job["library"]))
     item = next((case for case in corpus(interactions="all") if case.id == job["case_id"]), None)

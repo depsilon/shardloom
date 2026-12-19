@@ -119,8 +119,16 @@ and active phase plan.
     to generic JSON. All-null local text columns without explicit dtype default to nullable UTF-8,
     and mixed integer/float text-source numeric families promote to float64. A CSV or TSV
     field resolved as UTF-8 retains its decoded spelling, including leading zeros and
-    fractional digits. Empty and null markers keep their existing null semantics. Declare
-    UTF-8 before a decimal cast when a numeric-looking field requires exact digits.
+    fractional digits. With an explicit UTF-8 declaration, a quoted empty string or
+    quoted `null` is text. Unquoted markers and inferred columns retain the existing
+    null behavior. Delimited inputs also accept exact `decimal128(precision,scale)`
+    and `list<int64>` declarations. List cells contain JSON arrays of signed integers
+    and nulls. Invalid elements and out-of-range decimals fail at the reader boundary.
+    Text nullability follows the observed values. A nullable source column with no
+    nulls can become required after a CSV round trip.
+    The ORC adapter preserves required named fields when the writer includes
+    `shardloom.arrow.required=true`. Untagged named fields remain nullable. The reader
+    checks timestamp units and normalizes signed fractional seconds for C++ ORC files.
     Selected nested JSON object/array values normalize as UTF-8 JSON payload strings
     for field-scan workflows. This is
     source normalization only: it does not claim recursive nested JSON query semantics or create a

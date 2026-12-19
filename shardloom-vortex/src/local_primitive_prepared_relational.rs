@@ -1280,7 +1280,10 @@ impl Metrics<'_> {
         array: ArrayRef,
         context: &NativeExecutionContext<'_>,
     ) -> Result<ArrayRef> {
-        if self.input.is_none() || array.is_empty() {
+        if self.input.is_none() {
+            return super::native_payload::compact_retained_record(array, context);
+        }
+        if array.is_empty() {
             return Ok(array);
         }
         let detached = super::native_payload::detach_with_policy(
@@ -1315,7 +1318,10 @@ impl Metrics<'_> {
         array: ArrayRef,
         context: &NativeExecutionContext<'_>,
     ) -> Result<ArrayRef> {
-        if self.input.is_none() || array.is_empty() {
+        if self.input.is_none() {
+            return super::native_payload::compact_retained_record(array, context);
+        }
+        if array.is_empty() {
             return Ok(array);
         }
         let detached = super::native_payload::detach_with_policy(
@@ -1349,7 +1355,7 @@ impl Metrics<'_> {
         context: &NativeExecutionContext<'_>,
     ) -> Result<ArrayRef> {
         if !self.detaches_join_build() {
-            return Ok(array);
+            return super::native_payload::compact_retained_record(array, context);
         }
         let detached = detach_batch(&array, context)?;
         add(&self.join_build_batches_detached, 1)?;

@@ -84,6 +84,7 @@ fn get_inner_timestamp_decoder<T: ArrowTimestampType + Send>(
 
     let iter = Box::new(
         TimestampDecoder::<T>::new(seconds_since_unix_epoch, data, secondary)
+            .with_cpp_writer(stripe.cpp_writer)
             .with_memory(stripe.stream_map().memory()),
     );
     Ok(PrimitiveArrayDecoder::<T>::new(
@@ -139,6 +140,7 @@ fn decimal128_decoder(
     let present = PresentDecoder::from_stripe(stripe, column)?;
 
     let iter = TimestampNanosecondAsDecimalDecoder::new(seconds_since_unix_epoch, data, secondary)
+        .with_cpp_writer(stripe.cpp_writer)
         .with_memory(stripe.stream_map().memory());
 
     let iter: Box<dyn PrimitiveValueDecoder<i128> + Send> = match writer_tz {

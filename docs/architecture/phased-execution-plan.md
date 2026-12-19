@@ -410,6 +410,14 @@ records completed decisions. Preserve the per-request regressions.
       now bind without starting a native session. All 47 controls produced
       the same normalized operations. The full workflow improved for 466 of
       489 requests, with identical native binaries.
+    - [x] **Check additional native inputs.** The [four-format record](../benchmarks/native-requests-formats-2026-12-19/README.md)
+      covers 636 requests. Keep the direct Vortex window failure and its
+      separate post-fix check. The original 489 observations still stand.
+    - [ ] **Reduce repeated reader work.** Preserve typed errors and
+      observed nullability while removing redundant CSV conversions. Check
+      Avro skipped fields, ORC stripe pruning and native Vortex projection
+      ownership on the same public source contract. Keep reader-specific
+      parsing at the boundary and use the shared operators after admission.
     - [ ] **Reduce remaining first-use work.** Check declaration metadata,
       resource resolution and reusable transformations against the retained
       parent. Preserve public names, typed plans, first errors and installed

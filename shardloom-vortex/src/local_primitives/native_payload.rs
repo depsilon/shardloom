@@ -181,6 +181,47 @@ pub(super) fn is_nested(dtype: &DType) -> bool {
     ) || crate::native_extensions::payload_storage(dtype).is_some()
 }
 
+/// A Flat record can store all fields in one segment. Borrowing just one
+/// projected buffer then pins every unselected column until the operator
+/// finishes. Compare the cost of one proven owner to twice the projected
+/// fixed-width payload, allowing for validity and small record overhead.
+/// Unknown owners and nonnumeric shapes continue to share native storage.
+pub(super) fn compact_retained_record(
+    array: ArrayRef,
+    context: &NativeExecutionContext<'_>,
+) -> Result<ArrayRef> {
+    if array.is_empty() || !pins_oversized_segment(&array, context) {
+        return Ok(array);
+    }
+    detach_with_policy(&array, CopyPolicy::PreserveUnobserved, context)
+}
+
+fn pins_oversized_segment(array: &ArrayRef, context: &NativeExecutionContext<'_>) -> bool {
+    use vortex::array::arrays::Primitive;
+    let Some(fields) = array.dtype().as_struct_fields_opt() else {
+        return false;
+    };
+    let mut width = 0_u64;
+    for dtype in fields.field_dtypes() {
+        let DType::Primitive(ptype, _) = dtype else {
+            return false;
+        };
+        width = width.saturating_add(ptype.byte_width() as u64 + u64::from(dtype.is_nullable()));
+    }
+    let threshold = (array.len() as u64)
+        .saturating_mul(width)
+        .saturating_mul(2)
+        .max(4096);
+    array.depth_first_traversal().any(|node| {
+        node.as_opt::<Primitive>()
+            .and_then(|leaf| {
+                let buffer = leaf.buffer_handle().as_host_opt()?;
+                crate::owned_buffers::backing_allocation_bytes(buffer, context.memory())
+            })
+            .is_some_and(|bytes| bytes > threshold)
+    })
+}
+
 /// Copy one bounded native payload, retaining schema credits on every child.
 pub(crate) fn detach(array: &ArrayRef, context: &NativeExecutionContext<'_>) -> Result<ArrayRef> {
     take_record(array, None, array.dtype(), context)

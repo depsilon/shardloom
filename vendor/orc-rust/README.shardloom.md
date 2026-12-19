@@ -15,6 +15,11 @@ This preserves the `orc-rust` 0.9.0 registry source with the following reviewed 
   calling adapter's resource admission, which remains outside this codec.
 - Decoded batches retain the reader's declared schema, including nullability
   and metadata, instead of inferring a new schema from each batch's arrays.
+- Required root and struct fields carry the optional ORC type attribute
+  `shardloom.arrow.required=true`. Unannotated fields remain nullable. The
+  reader rejects invalid or duplicate declarations and validates decoded
+  batches against the declared fields. List element nullability and names
+  remain outside this mapping. Other readers may ignore these attributes.
 - Original Arrow timestamp units are recorded in the optional ORC type attribute
   `shardloom.arrow.timestamp.unit` (`s`, `ms`, `us`, `ns`). Default reading honors
   validated annotations; explicit reader precision overrides them. Unannotated
@@ -26,6 +31,9 @@ This preserves the `orc-rust` 0.9.0 registry source with the following reviewed 
   calendar and integer operations; an unrepresentable valid timestamp returns
   an explicit error instead of becoming null or panicking. Parent nulls remain
   null without evaluating their physical payload.
+  For C++ ORC writers (footer writer ID 1), negative fractional remainders
+  at or before the Unix epoch are normalized with checked arithmetic. Other
+  producers and post-epoch seconds still reject negative secondary values.
   The ORC-763 pre-epoch gap remains a deterministic writer error.
 - New schema/decimal/nested encoder code is original implementation based on the
   [Apache ORC v1 specification](https://orc.apache.org/specification/ORCv1/).

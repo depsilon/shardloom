@@ -17,7 +17,8 @@ use shardloom_exec::{
 #[cfg(all(feature = "vortex-local-primitives", unix))]
 use shardloom_vortex::universal_format_io::demanded::LocalColumnarSource;
 use shardloom_vortex::universal_format_io::text_stream::{
-    TextFieldCoercion, TextFraming, TextRecordAdapter, TextSource, TextTypePolicy, read_header,
+    TextFieldCoercion, TextFraming, TextRecordAdapter, TextRecords, TextSource, TextTypePolicy,
+    read_header,
 };
 use std::{collections::HashMap, path::Path, sync::Arc};
 
@@ -184,6 +185,16 @@ fn prepare(
     } else {
         (Vec::new(), 0)
     };
+    if delimiter.is_none()
+        && hints.values.iter().any(|(_, dtype)| {
+            *dtype == LogicalDType::List
+                || shardloom_core::expression::decimal128_dtype_parts(dtype).is_some()
+        })
+    {
+        return Err(unsupported_sql_error(
+            "exact decimal and list schema hints require delimited input",
+        ));
+    }
     let declared = if hints.values.is_empty() {
         None
     } else {
@@ -211,33 +222,7 @@ fn prepare(
         Arc::clone(hints),
         memory,
     )?);
-    let discovery = Arc::clone(&decoder);
-    let discovery_token = cancellation.clone();
-    let replay = Arc::clone(&decoder);
-    let coerce_field = if delimiter.is_none() && !hints.values.is_empty() {
-        let hints = Arc::clone(hints);
-        Some(Arc::new(move |name: &str, value| hints.coerce_json(name, value)) as TextFieldCoercion)
-    } else {
-        None
-    };
-    let adapter = TextRecordAdapter {
-        discover: Arc::new(move |record| {
-            discovery.decode_record(record, None, |_| true, &discovery_token)
-        }),
-        replay: Some(Arc::new(move |record, row| {
-            replay.decode_record(
-                record,
-                Some(delimited::Projection {
-                    schema: row.source_schema,
-                    indices: row.indices,
-                    order: row.source_order,
-                }),
-                |key| row.requests(key),
-                row.cancellation,
-            )
-        })),
-        coerce_field,
-    };
+    let adapter = decoder.adapter(cancellation);
     let mut source = TextSource::admit_records(
         path,
         framing,
@@ -291,28 +276,70 @@ impl RecordDecoder {
         })
     }
 
-    fn decode_record(
+    fn adapter(self: &Arc<Self>, cancellation: &CancellationToken) -> TextRecords {
+        let replay = Arc::clone(self);
+        if let Some(delimiter) = self.delimiter {
+            TextRecords::Positional(Arc::new(move |record, row, token| {
+                replay.decode_delimited(
+                    record,
+                    delimiter,
+                    row.map(|row| delimited::Projection {
+                        schema: row.source_schema,
+                        indices: row.indices,
+                        order: row.source_order,
+                    }),
+                    token,
+                )
+            }))
+        } else {
+            let discovery = Arc::clone(self);
+            let token = cancellation.clone();
+            let coerce_field = if self.hints.values.is_empty() {
+                None
+            } else {
+                let hints = Arc::clone(&self.hints);
+                Some(
+                    Arc::new(move |name: &str, value| hints.coerce_json(name, value))
+                        as TextFieldCoercion,
+                )
+            };
+            TextRecords::Named(TextRecordAdapter {
+                discover: Arc::new(move |record| discovery.decode_json(record, |_| true, &token)),
+                replay: Some(Arc::new(move |record, row| {
+                    replay.decode_json(record, |key| row.requests(key), row.cancellation)
+                })),
+                coerce_field,
+            })
+        }
+    }
+
+    fn decode_delimited(
         &self,
         record: &str,
+        delimiter: char,
         projection: Option<delimited::Projection<'_>>,
+        cancellation: &CancellationToken,
+    ) -> Result<Vec<ScalarValue>> {
+        delimited::decode(
+            record.trim_end_matches(['\r', '\n']),
+            delimiter,
+            self.header.len(),
+            projection,
+            cancellation,
+            |index, raw, quoted| {
+                let dtype =
+                    projection.and_then(|p| p.schema.fields().get(index).map(|f| f.data_type()));
+                self.delimited_value(index, raw, quoted, dtype, cancellation)
+            },
+        )
+    }
+
+    fn decode_json(
+        &self,
+        record: &str,
         requested: impl Fn(&str) -> bool,
         cancellation: &CancellationToken,
     ) -> Result<Vec<(String, ScalarValue)>> {
-        if let Some(delimiter) = self.delimiter {
-            return delimited::decode(
-                record.trim_end_matches(['\r', '\n']),
-                delimiter,
-                self.header.len(),
-                projection,
-                cancellation,
-                |index, raw| {
-                    let name = &self.header[index];
-                    let dtype = projection
-                        .and_then(|p| p.schema.fields().get(index).map(|f| f.data_type()));
-                    Ok((name.clone(), self.delimited_value(index, raw, dtype)?))
-                },
-            );
-        }
         if !self.hints.values.is_empty() && record.trim() == "{}" {
             return Ok(Vec::new());
         }
@@ -327,7 +354,9 @@ impl RecordDecoder {
         &self,
         source: usize,
         raw: &str,
+        quoted: bool,
         dtype: Option<&DataType>,
+        cancellation: &CancellationToken,
     ) -> Result<ScalarValue> {
         let name = &self.header[source];
         if let Some(index) = self
@@ -335,9 +364,18 @@ impl RecordDecoder {
             .as_ref()
             .and_then(|slots| slots.value()[source])
         {
+            let declared = &self.hints.values[index].1;
+            // Only a declared text column distinguishes quoted data from the
+            // adapter's existing inferred empty and NULL tokens.
+            if quoted && *declared == LogicalDType::Utf8 {
+                return Ok(ScalarValue::Utf8(raw.to_owned()));
+            }
+            if *declared == LogicalDType::List {
+                return json_record::integer_list(raw, name, cancellation);
+            }
             parse_schema_declared_text_scalar(
                 raw,
-                &self.hints.values[index].1,
+                declared,
                 name,
                 CONTEXT,
                 self.hints.temporal[index]
