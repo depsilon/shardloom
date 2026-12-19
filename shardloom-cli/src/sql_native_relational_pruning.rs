@@ -40,44 +40,117 @@ fn sort_columns(sort: &super::Sort, required: &mut Option<Columns>) {
     }
 }
 
-/// Walk only an unambiguous unary chain. This is a storage hint before
-/// schema discovery. Actual pruning and name resolution still run in full.
+/// One backward walk across typed inputs and SQL subqueries. A limit
+/// precludes speculative retention unless a lower operation still has to
+/// consume its input. A second limit below that operation starts over.
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-pub(crate) fn suggest_projection<'a>(
-    mut plan: &'a Plan,
-    required: &mut Option<Columns>,
-) -> Option<&'a Plan> {
-    loop {
-        plan = match plan {
-            Plan::Input(_) | Plan::Scan(_) => return Some(plan),
-            Plan::Filter(filter) => {
-                add_expression(required, &filter.predicate);
-                &filter.input
-            }
-            Plan::Sort(sort) => {
-                sort_columns(sort, required);
-                &sort.input
-            }
-            Plan::Project(project) => {
-                *required = Some(project_inputs(&project.expressions));
-                &project.input
-            }
-            Plan::Aggregate(aggregate) => {
-                *required = Some(aggregate_columns(aggregate));
-                &aggregate.input
-            }
-            Plan::Pipeline(pipeline) => {
-                for stage in pipeline.stages.iter().rev() {
-                    if matches!(stage, Stage::Limit { .. } | Stage::ApplicationBatch(_)) {
-                        return None;
-                    }
-                    pipeline_columns(stage, required);
-                }
-                &pipeline.input
-            }
-            _ => return None,
-        };
+#[derive(Default)]
+pub(crate) struct ProjectionHint {
+    pub(crate) columns: Option<Columns>,
+    pending_limit: bool,
+}
+
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+impl ProjectionHint {
+    pub(super) fn limit(&mut self, count: usize) -> Option<()> {
+        self.pending_limit = true;
+        (count > 0).then_some(())
     }
+
+    pub(super) fn consumes_input(&mut self) {
+        self.pending_limit = false;
+    }
+
+    pub(crate) fn finish(self) -> Option<Columns> {
+        self.columns
+            .filter(|names| !self.pending_limit && !names.is_empty())
+    }
+
+    /// Walk only an unambiguous unary chain. This is a storage hint before
+    /// schema discovery. Actual pruning and name resolution still run in full.
+    pub(crate) fn suggest_projection<'a>(&mut self, mut plan: &'a Plan) -> Option<&'a Plan> {
+        loop {
+            plan = match plan {
+                Plan::Input(_) | Plan::Scan(_) => return Some(plan),
+                Plan::Filter(filter) => {
+                    add_expression(&mut self.columns, &filter.predicate);
+                    &filter.input
+                }
+                Plan::Limit(limit) => {
+                    self.limit(limit.count)?;
+                    &limit.input
+                }
+                Plan::Sort(sort) => {
+                    if !sort.keys.is_empty() {
+                        self.consumes_input();
+                    }
+                    sort_columns(sort, &mut self.columns);
+                    &sort.input
+                }
+                Plan::Project(project) => {
+                    self.columns = Some(project_inputs(&project.expressions));
+                    &project.input
+                }
+                Plan::Aggregate(aggregate) => {
+                    self.consumes_input();
+                    self.columns = Some(aggregate_columns(aggregate));
+                    &aggregate.input
+                }
+                Plan::Window(window) => {
+                    self.columns = Some(window_columns(window, self.columns.as_ref()));
+                    &window.input
+                }
+                Plan::Pipeline(pipeline) => {
+                    for stage in pipeline.stages.iter().rev() {
+                        match stage {
+                            Stage::Limit { count, .. } => self.limit(*count)?,
+                            Stage::ApplicationBatch(_) => return None,
+                            _ => pipeline_columns(stage, &mut self.columns),
+                        }
+                    }
+                    &pipeline.input
+                }
+                _ => return None,
+            };
+        }
+    }
+}
+
+fn window_columns(window: &Window, required: Option<&Columns>) -> Columns {
+    let mut needed = window
+        .columns
+        .iter()
+        .filter(|column| required.is_none_or(|names| names.contains(column.as_str())))
+        .map(|column| column.as_str().to_owned())
+        .collect::<Columns>();
+    for expression in &window.expressions {
+        needed.extend(
+            expression
+                .partition_by
+                .iter()
+                .map(|column| column.as_str().to_owned()),
+        );
+        needed.extend(
+            expression
+                .order_by
+                .iter()
+                .map(|key| key.column.as_str().to_owned()),
+        );
+        if let NativeWindowFunction::Lag { column, .. }
+        | NativeWindowFunction::Lead { column, .. }
+        | NativeWindowFunction::Fill { column, .. } = &expression.function
+        {
+            needed.insert(column.as_str().to_owned());
+        }
+        if let NativeWindowFunction::Framed(function) = &expression.function {
+            needed.extend(
+                function
+                    .input_columns()
+                    .map(|column| column.as_str().to_owned()),
+            );
+        }
+    }
+    needed
 }
 
 /// SQL supplies a namespace of possible join outputs. A typed join supplies
@@ -306,38 +379,7 @@ impl Lowerer<'_, '_> {
                 .columns
                 .retain(|column| required.contains(column.as_str()));
         }
-        let mut needed = window
-            .columns
-            .iter()
-            .map(|column| column.as_str().to_owned())
-            .collect::<Columns>();
-        for expression in &window.expressions {
-            needed.extend(
-                expression
-                    .partition_by
-                    .iter()
-                    .map(|column| column.as_str().to_owned()),
-            );
-            needed.extend(
-                expression
-                    .order_by
-                    .iter()
-                    .map(|key| key.column.as_str().to_owned()),
-            );
-            if let NativeWindowFunction::Lag { column, .. }
-            | NativeWindowFunction::Lead { column, .. }
-            | NativeWindowFunction::Fill { column, .. } = &expression.function
-            {
-                needed.insert(column.as_str().to_owned());
-            }
-            if let NativeWindowFunction::Framed(function) = &expression.function {
-                needed.extend(
-                    function
-                        .input_columns()
-                        .map(|column| column.as_str().to_owned()),
-                );
-            }
-        }
+        let needed = window_columns(window, None);
         self.prune_at(&mut window.input, Some(needed), outer, depth + 1)
     }
 

@@ -613,6 +613,41 @@ fn delimited_discovery_profiles_only_the_prefix_and_checks_every_late_cell() {
     assert_eq!(pool.snapshot().reserved_bytes, 0);
 }
 
+#[cfg(all(feature = "vortex-local-primitives", unix))]
+#[test]
+fn delimited_discovery_lends_declared_text_without_allocating_owned_scalars() {
+    use crate::test_dir::TestDir;
+    use shardloom_vortex::{
+        resident_session::ResidentVortexSession,
+        universal_format_io::first_batch_profile::MAX_PROFILE_SAMPLE_ROWS,
+    };
+
+    let directory = TestDir::new("csv-borrowed-text");
+    let path = directory.join("names.csv");
+    let session = ResidentVortexSession::new(64 << 20, 1).unwrap();
+    let pool = session.shared_memory_pool();
+    let token = CancellationToken::default();
+    let original = pool.snapshot().reserved_bytes;
+    let text = format!(
+        "label\n{}{}",
+        "λ-value\n".repeat(10_000),
+        "NULL\n\"\"\n\"a\"\"b\"\n"
+    );
+    std::fs::write(&path, text).unwrap();
+    let hints = Hints::parsed(&[("label".into(), LogicalDType::Utf8)], &pool).unwrap();
+    let reader = TextDiscovery::open(&path, TextFraming::Csv, &pool, &token)
+        .unwrap()
+        .with_projection_hint(&session, &["label".into()].into());
+    SCALAR_OBSERVATIONS.set(0);
+    let source = bind_discovery(reader, "csv", &hints, None, &pool, &token).unwrap();
+    assert_eq!(source.rows(), 10_003);
+    assert!(source.schema().field(0).is_nullable());
+    assert_eq!(SCALAR_OBSERVATIONS.get(), MAX_PROFILE_SAMPLE_ROWS);
+    assert!(pool.snapshot().reserved_bytes >= 10_000 * 8);
+    drop((hints, source));
+    assert_eq!(pool.snapshot().reserved_bytes, original);
+}
+
 #[test]
 fn declared_discovery_checks_small_integer_and_boolean_tokens_without_building_values() {
     use crate::test_dir::TestDir;

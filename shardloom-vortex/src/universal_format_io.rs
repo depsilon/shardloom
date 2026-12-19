@@ -5326,6 +5326,16 @@ impl TextRecordBatchBuilder {
         capacity: usize,
         context: &str,
     ) -> Result<Self> {
+        Self::with_builders(schema, columns, capacity, context, make_builder)
+    }
+
+    fn with_builders(
+        schema: SchemaRef,
+        columns: &[String],
+        capacity: usize,
+        context: &str,
+        builder: impl Fn(&DataType, usize) -> Box<dyn ArrayBuilder>,
+    ) -> Result<Self> {
         validate_flat_columns(columns, context)?;
         if schema.fields().len() != columns.len() {
             return Err(ShardLoomError::InvalidOperation(format!(
@@ -5366,7 +5376,7 @@ impl TextRecordBatchBuilder {
         let builders = schema
             .fields()
             .iter()
-            .map(|field| make_builder(field.data_type(), capacity))
+            .map(|field| builder(field.data_type(), capacity))
             .collect();
         Ok(Self {
             schema,
