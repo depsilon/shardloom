@@ -392,14 +392,14 @@ These conditions govern the output layout. They do not change which inputs
 the query engine accepts. Existing flat files remain readable and gain the new
 layout only on rewrite.
 
-The [import test](../../shardloom-vortex/src/local_primitive_relational_source_demand_import_tests.rs)
-writes 8,193 IPC rows with three columns. Fresh sessions read one field and
-then all fields. The flat control requested 200,532 bytes in five segments
+The original [import test](../../shardloom-vortex/src/local_primitive_relational_source_demand_import_tests.rs)
+wrote two IPC batches of 4,096 and 4,097 rows with three columns. Fresh
+sessions read one field and then all fields. The flat control requested 200,532 bytes in five segments
 for either read. On the columnar file the one-field read requested 604 bytes
 in five segments and the full read requested 21,860 bytes in 15 segments.
-These are completed reader bytes for this fixture. The test asserts identical
-values and fewer bytes and segments for a narrow read, allowing encoding sizes
-to evolve.
+Those counts apply to the original split. The current fixture supplies a full
+8,192-row batch and a final row. It requires two native submissions, identical
+values and fewer bytes and segments for a narrow read.
 
 The [public checks](../../python/tests/native_adaptive_resource_cases.py)
 write IPC, Parquet, CSV, Avro and ORC through DataFrame, typed relation,
@@ -407,6 +407,36 @@ Python SQL, embedded workflow and CLI SQL declarations. They verify field
 order, values and narrower reads after reopening. The original direct Vortex
 window failure and its [separate repair check](../benchmarks/native-requests-formats-2026-12-19/README.md#direct-vortex-window)
 still refer to the original flat file.
+
+## Checking work at input boundaries
+
+The December 19 follow-up belongs to item 20 under RFC 0044. Vortex 0.93
+already provides typed chunks, slicing, dictionary codes, decimal byte
+parts, file projection and row ranges. Use those operations inside the
+existing scan, payload and sink owners. ShardLoom must still establish
+selection coverage, preserve error order and hold memory credits until
+the last consumer releases each buffer. In particular, resolving a whole
+decimal chunk is safe only for a complete observed domain. A sparse take
+or a masked parent can hide an invalid coefficient in the same chunk.
+The generic decimal builder can narrow it before validation.
+
+The [direct top-K test](../../shardloom-vortex/src/local_primitive_relational_source_demand_ranked_vortex_tests.rs)
+uses four IPC batches, a Vortex file and an independent ordered reference.
+Across 8,192 records the former validator made 8,226 provider calls. The
+revised test allows four whole parts plus 34 copied winners for an offset of
+three and a limit of 31. A native scan can lend the complete input batch to
+one prefix while preserving the original payload and key checks on each
+2,048-row page. A losing row can still invalidate the result. No second
+source read, unchecked late fetch or change to client page size is required.
+The unfiltered import also lets Vortex choose separate dictionary codes and
+values for repeated text on full batches. Short fragments stay on the
+ordinary compressed layout to limit the number of footer entries.
+
+The same source contract applies to row-oriented inputs. CSV owns
+record framing and type discovery. Avro owns its container blocks and
+writer schema. Both must supply ordered, generation-checked results under
+the shared grant. SQL, DataFrame and CLI callers use the same native
+operators. Keep explicit preparation separate from direct reads.
 
 ## Verification
 

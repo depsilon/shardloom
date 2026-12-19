@@ -448,6 +448,94 @@ fn streamed_rich_prefix_validates_discarded_payload_before_any_key_or_output() {
 }
 
 #[test]
+fn scan_prefix_reports_the_first_failing_page_in_source_order() {
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            for (bad_row, reason) in [(15, "precision"), (16, "NULLS FIRST")] {
+                let mut values = [1; 64];
+                values[bad_row] = 1_000;
+                let array = record(
+                    vec![
+                        (
+                            "key",
+                            PrimitiveArray::from_option_iter(
+                                (0..64).map(|i| (i != 0).then_some(42_i64)),
+                            )
+                            .into_array(),
+                        ),
+                        ("amount", decimal(&values)),
+                    ],
+                    Validity::NonNullable,
+                );
+                let spec = order_spec(&array, None);
+                let mut prefix = StreamingPrefix::try_new(&spec, Some(2), context)?.unwrap();
+                assert_eq!(prefix.admit_scan_batch(16, 64, context), 64);
+                let error = prefix.build(array, context).err().unwrap();
+                assert!(error.to_string().contains(reason), "{error}");
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn scan_prefix_releases_pending_losers_and_respects_headroom() {
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let page = |keys: Vec<i64>, values: Vec<i128>| {
+                record(
+                    vec![
+                        ("key", PrimitiveArray::from_iter(keys).into_array()),
+                        ("amount", decimal(&values)),
+                    ],
+                    Validity::NonNullable,
+                )
+            };
+            let winners = page(vec![0, 1], vec![1, 2]);
+            let spec = order_spec(&winners, None);
+            let mut prefix = StreamingPrefix::try_new(&spec, Some(2), context)?.unwrap();
+            assert_eq!(prefix.admit_scan_batch(16, 64, context), 64);
+            let retained = prefix.build(winners, context)?.retained_buffer_bytes;
+            assert!(
+                prefix
+                    .build(page(vec![8, 8], vec![5, 5]), context)?
+                    .retained_buffer_bytes
+                    > retained
+            );
+            let copied = prefix.build(page(vec![10; 64], vec![1; 64]), context)?;
+            assert_eq!(
+                (
+                    copied.rows,
+                    copied.buffer_bytes,
+                    copied.retained_buffer_bytes
+                ),
+                (0, 0, retained)
+            );
+            let mut values = vec![1; 64];
+            values[63] = 1_000;
+            let error = prefix
+                .build(page(vec![11; 64], values), context)
+                .err()
+                .unwrap();
+            assert!(error.to_string().contains("precision"), "{error}");
+            drop(prefix);
+            let mut prefix = StreamingPrefix::try_new(&spec, Some(2), context)?.unwrap();
+            let snapshot = context.memory().snapshot();
+            let held = context
+                .memory()
+                .reserve(snapshot.limit_bytes - snapshot.reserved_bytes - 16384)?;
+            assert_eq!(prefix.admit_scan_batch(2048, 8192, context), 2048);
+            drop(held);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn streamed_rich_prefix_byte_counts_include_nested_offsets_validity_and_repeated_copy() {
     let text = "λ".repeat(16);
     let array = record(
@@ -501,7 +589,9 @@ fn streamed_rich_prefix_byte_counts_include_nested_offsets_validity_and_repeated
 }
 
 #[cfg(debug_assertions)]
-fn observe_validation(array: &ArrayRef) -> super::super::native_relational_observation::Counts {
+pub(super) fn observe_validation(
+    array: &ArrayRef,
+) -> super::super::native_relational_observation::Counts {
     let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
     let counts = session
         .with_native_execution_context(&CancellationToken::default(), |context| {

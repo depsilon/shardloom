@@ -371,13 +371,32 @@ impl PreparedVortexRelational {
         {
             // The coordinator owns the only prefix. A losing range can
             // never retain a second copy of a large value as a local winner.
+            let input_rows = if parameter.is_none()
+                && batch_rows == super::BATCH_ROWS
+                && matches!(
+                    input.before_column_projections().semantic_kind(),
+                    NodeKind::Scan {
+                        source: super::ScanSource::File(_),
+                        predicate: None,
+                        residual: None,
+                        ..
+                    }
+                ) {
+                sort.admit_scan_batch(
+                    batch_rows,
+                    super::scan::scan_batch_rows(metrics, batch_rows),
+                    context,
+                )
+            } else {
+                batch_rows
+            };
             let mut build = |array| metrics.build_ordering_prefix(&mut sort, array, context);
             if parameter.is_some()
                 || !super::scan_parallel::try_ordered_scan(
-                    self, input, context, metrics, batch_rows, &mut build,
+                    self, input, context, metrics, input_rows, &mut build,
                 )?
             {
-                self.run(input, context, metrics, batch_rows, parameter, &mut build)?;
+                self.run(input, context, metrics, input_rows, parameter, &mut build)?;
             }
             return sort.finish(context, batch_rows, consume);
         }

@@ -232,7 +232,7 @@ fn excludes_integer_dictionary(chunk: &ArrayRef) -> VortexResult<bool> {
 #[path = "vortex_ingest_layout_probe.rs"]
 mod layout_probe;
 
-pub(super) fn default_layout_probe(session: &VortexSession) -> impl CompressorPlugin {
+pub(crate) fn default_layout_probe(session: &VortexSession) -> impl CompressorPlugin {
     use vortex_compressor::builtins::{
         BinaryDictScheme, FloatDictScheme, IntDictScheme, StringDictScheme,
     };

@@ -144,6 +144,7 @@ impl PreparedVortexRelational {
                         let (_declaration_metadata, request) =
                             self.writer_request(root, context)?;
                         let plan = self.writer_plan(root)?;
+                        let producer_rows = plan.relational_batch_limit(format, BATCH_ROWS);
                         let mut execution = None;
                         let mut producer =
             |context: &NativeExecutionContext<'_>,
@@ -161,7 +162,7 @@ impl PreparedVortexRelational {
                             root,
                             context,
                             metrics,
-                            batch_rows.min(BATCH_ROWS),
+                            batch_rows.min(producer_rows),
                             &mut |array| {
                                 submitted = submitted
                                     .checked_add(array.len() as u64)

@@ -467,19 +467,22 @@ impl Table {
         Ok(start..end)
     }
 
-    /// An owned batch followed by one temporary input can keep its exact
+    /// An owned batch followed by temporary inputs can keep its exact
     /// prefix without gathering. Compare source positions, never key values.
-    pub(super) fn retain_first_if_unchanged(&mut self, selected: &[usize]) -> bool {
-        let [_, incoming] = self.segments.values.as_slice() else {
-            return false;
+    /// Return the surviving byte count, excluding any pending tiny batches
+    /// detached before the current call.
+    pub(super) fn retain_first_if_unchanged(&mut self, selected: &[usize]) -> Option<u64> {
+        let [first, incoming, ..] = self.segments.values.as_slice() else {
+            return None;
         };
         if incoming.start != selected.len() || selected.iter().copied().ne(0..incoming.start) {
-            return false;
+            return None;
         }
+        let bytes = first.batch.array.nbytes();
         self.rows = incoming.start;
         self.positions.observe(0, 0, self.rows);
-        self.segments.values.pop();
-        true
+        self.segments.values.truncate(1);
+        Some(bytes)
     }
 
     fn locate(&self, row: usize) -> Result<(usize, usize)> {

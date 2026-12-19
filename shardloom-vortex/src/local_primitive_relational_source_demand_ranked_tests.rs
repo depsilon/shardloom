@@ -21,6 +21,9 @@ mod admission;
 #[path = "local_primitive_relational_source_demand_ranked_ipc_tests.rs"]
 mod ipc;
 
+#[path = "local_primitive_relational_source_demand_ranked_vortex_tests.rs"]
+mod native_file;
+
 fn key_value(id: i64) -> Option<i64> {
     (id % 11 != 0).then_some(((id * 97 + 23) % 397) % 13 - 6)
 }

@@ -269,9 +269,12 @@ fn retained_prefix_restarts_coordinate_proof_after_dropping_a_larger_batch() {
             let mut table = Table::new(context.memory())?;
             table.push(batch(3, context)?)?;
             table.push(batch(19, context)?)?;
-            assert!(!table.retain_first_if_unchanged(&[0, 2, 1]));
+            assert_eq!(table.retain_first_if_unchanged(&[0, 2, 1]), None);
             assert_eq!(table.locate(21)?, (1, 18));
-            assert!(table.retain_first_if_unchanged(&[0, 1, 2]));
+            table.push(batch(7, context)?)?;
+            assert_eq!(table.retain_first_if_unchanged(&[0, 1, 25]), None);
+            assert_eq!(table.locate(25)?, (2, 3));
+            assert_eq!(table.retain_first_if_unchanged(&[0, 1, 2]), Some(24));
             assert!(table.locate(3).is_err());
             table.push(batch(3, context)?)?;
             table.push(batch(1, context)?)?;

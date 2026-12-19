@@ -4,7 +4,9 @@ use super::{
     ArrayRef, CopyPolicy, NativeExecutionContext, ReservedVec, Result, Rows, Sort, Spec, failed,
     output,
 };
-use crate::local_primitives::{native_order, native_payload};
+use crate::local_primitives::{
+    native_local_selection::LocalSelection, native_order, native_payload,
+};
 
 pub(in crate::local_primitives) struct CopyReport {
     pub(in crate::local_primitives) rows: usize,
@@ -14,6 +16,7 @@ pub(in crate::local_primitives) struct CopyReport {
 
 pub(in crate::local_primitives) struct StreamingPrefix<'a> {
     cap: usize,
+    validation_rows: usize,
     sort: Sort<'a>,
     positions: ReservedVec<usize>,
     retained_buffer_bytes: u64,
@@ -38,10 +41,38 @@ impl<'a> StreamingPrefix<'a> {
         };
         Ok(Some(Self {
             cap,
+            validation_rows: usize::MAX,
             sort: Sort::new(spec, context.memory())?,
             positions: ReservedVec::new(context.memory())?,
             retained_buffer_bytes: 0,
         }))
+    }
+
+    /// A held scan can lend a larger owner than a single validation page.
+    /// Keep each page's payload/key error order and compact only at the end
+    /// of that owner's lifetime. No page survives the source callback.
+    pub(in crate::local_primitives) fn admit_scan_batch(
+        &mut self,
+        page_rows: usize,
+        scan_rows: usize,
+        context: &NativeExecutionContext<'_>,
+    ) -> usize {
+        if page_rows >= scan_rows || self.cap * 4 >= page_rows {
+            return page_rows;
+        }
+        // A speculative sizing reservation must not deny a smaller page.
+        let Ok(cost) = crate::native_work_sizing::fields_cost(&self.sort.spec.fields, 2, context)
+        else {
+            return page_rows;
+        };
+        let bytes = cost
+            .fixed_bytes
+            .saturating_add(cost.bytes_per_unit.saturating_mul(scan_rows as u64));
+        if !crate::local_primitives::native_capacity::has_headroom(context.memory(), bytes) {
+            return page_rows;
+        }
+        self.validation_rows = page_rows;
+        scan_rows
     }
 
     /// Validate the complete incoming payload before observing ordering keys,
@@ -74,8 +105,22 @@ impl<'a> StreamingPrefix<'a> {
             }
             (input_rows, bytes)
         } else {
-            native_payload::validate_record(&array, &self.sort.spec.fields, context)?;
-            self.sort.build(array, context)?;
+            let fields = &self.sort.spec.fields;
+            let mut check_page = |page: ArrayRef| {
+                native_payload::validate_record(&page, fields, context)?;
+                self.sort.build(page, context)
+            };
+            if input_rows > self.validation_rows {
+                LocalSelection::all(input_rows).for_each_batch(
+                    &array,
+                    fields,
+                    self.validation_rows,
+                    context,
+                    &mut check_page,
+                )?;
+            } else {
+                check_page(array)?;
+            }
             self.compact(context)?
         };
         #[cfg(all(test, debug_assertions))]
@@ -106,7 +151,8 @@ impl<'a> StreamingPrefix<'a> {
         let ordinals = &self.positions.values;
         // Payload and keys have already been validated, even for losers.
         // Drop the incoming owner before requesting the next batch.
-        if self.sort.table.retain_first_if_unchanged(ordinals) {
+        if let Some(bytes) = self.sort.table.retain_first_if_unchanged(ordinals) {
+            self.retained_buffer_bytes = bytes;
             return Ok((0, 0));
         }
         let copied = ordinals.len();
