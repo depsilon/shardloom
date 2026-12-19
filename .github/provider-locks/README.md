@@ -218,6 +218,22 @@ and the engine runtime. Their implementation is not copied into this repository.
 The standalone lock is a test input; it does not widen runtime features, update
 the engine's dependency graph or add a fallback engine.
 
+## December 19 Avro checksum change
+
+Arrow Avro 59.3.2 now uses the existing `crc32fast` 1.5.0 for Snappy block
+checksums. The November 1 review above describes the earlier resolution.
+Against `1f2dc1553`, both graphs remove `crc` 3.4.0 and `crc-catalog` 2.5.0.
+Neither graph adds a package or changes a retained registry checksum.
+The sole dependency edge change among retained packages is in Arrow Avro.
+The [provider record](../../vendor/arrow-avro/upstream-provenance.json)
+identifies the modified sources. The standalone tests still use only
+Deflate and Snappy.
+
+| Lock | Registry packages before and after | SHA-256 after |
+| --- | ---: | --- |
+| [Workspace](../../Cargo.lock) | 436 → 434 | `7f36fd9f5ca336e4ae1881ca5e5b380c214b455d7943c25ba637487d7989052c` |
+| [Provider](arrow-avro.lock) | 248 → 246 | `15ce97aaf14d86a80a0220a6f4ba5231378393c8e9ffd06e285b48332f8555d3` |
+
 ## November 1 IPC provider configuration
 
 `arrow-ipc.lock` fixes the complete Arrow IPC library tests at Arrow 59.3.1 with
