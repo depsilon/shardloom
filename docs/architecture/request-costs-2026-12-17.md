@@ -438,6 +438,17 @@ writer schema. Both must supply ordered, generation-checked results under
 the shared grant. SQL, DataFrame and CLI callers use the same native
 operators. Keep explicit preparation separate from direct reads.
 
+For large Avro containers, the admitted header can inspect the two lengths
+at each block boundary and, for Snappy, the decoded size prefix. These
+lengths are only scheduling hints. No row, checksum, field or sync marker
+is certified by that inspection. The ordinary reader must still consume
+each complete block, including skipped fields, under its decoder credits.
+Use the existing ordered range controller and one bounded reader per
+contiguous slice of a held file. No parallel admission for a prefix,
+an unbounded decoder estimate, a reused producer or a partial directory.
+Count directory reads even when range admission declines. Require serial
+answer and first-error agreement, cancellation and credit release.
+
 ## Verification
 
 The diagnostic used the original frozen inputs, expected answers and

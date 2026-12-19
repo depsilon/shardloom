@@ -6,6 +6,9 @@ use super::{
 use arrow_ipc::Block;
 use std::mem::size_of;
 
+#[path = "record_ranges.rs"]
+mod records;
+
 pub(crate) struct IndependentRead {
     pub(crate) source: Arc<PreparedColumnarSource>,
     pub(crate) workspace: u64,
@@ -81,6 +84,9 @@ impl PreparedColumnarSource {
     ) -> Result<Option<IndependentRead>> {
         context.check_cancelled()?;
         *directory_bytes = 0;
+        if self.source.format == "avro" {
+            return self.record_ranges(context, directory_bytes, can_open);
+        }
         let Some(count) = self.independent_group_count() else {
             return Ok(None);
         };

@@ -99,6 +99,13 @@ pub(super) struct File {
 }
 
 impl File {
+    pub(super) fn avro_header(&self) -> Result<&arrow_avro::reader::HeaderInfo> {
+        self.avro
+            .as_ref()
+            .map(|m| &m.header)
+            .ok_or_else(|| failed("Avro header owner missing"))
+    }
+
     pub(super) fn ipc_metadata(&self) -> Result<&Arc<super::ipc::Metadata>> {
         self.ipc
             .as_ref()
@@ -363,6 +370,37 @@ impl Reader {
             },
             &mut |_| {},
         )
+    }
+
+    /// The scheduler hands out contiguous groups. One decoder owns the
+    /// whole assignment, so block boundaries do not rebind the schema.
+    fn record_range(
+        &mut self,
+        prepared: &PreparedColumnarSource,
+        input: &OwnedLocalRead,
+    ) -> Result<Option<std::ops::Range<u64>>> {
+        let Some(region) = &mut self.active_region else {
+            return Ok(None);
+        };
+        let end = self.group_end.min(prepared.row_groups.len());
+        let next = prepared.row_groups.get(end);
+        let first = region.index as u64;
+        let last = next.map_or(input.len(), |group| group.index as u64);
+        if first >= last || last > input.len() || prepared.source.files.len() != 1 {
+            return Err(failed("invalid record range for held source"));
+        }
+        for group in &prepared.row_groups[self.next_group..end] {
+            if group.first_row != add(region.first_row, region.rows)? {
+                return Err(failed("noncontiguous record range"));
+            }
+            region.rows = add(region.rows, group.rows)?;
+        }
+        self.row_groups_read = self
+            .row_groups_read
+            .checked_add(1 + end - self.next_group)
+            .ok_or_else(|| failed("read group count overflow"))?;
+        self.next_group = end;
+        Ok(Some(first..last))
     }
 
     #[allow(clippy::too_many_lines)]
@@ -641,11 +679,16 @@ impl Reader {
                     let projection =
                         (!projection.iter().copied().eq(0..file.schema.fields().len()))
                             .then_some(projection);
-                    let metadata = file
-                        .avro
-                        .as_ref()
-                        .ok_or_else(|| failed("Avro header owner missing"))?;
-                    decoder::avro(input, Some(metadata), projection, memory, cancellation)?
+                    let metadata = file.avro_header()?;
+                    let range = self.record_range(prepared, &input)?;
+                    decoder::avro(
+                        input,
+                        Some(metadata),
+                        range,
+                        projection,
+                        memory,
+                        cancellation,
+                    )?
                 }
                 "orc" => {
                     let metadata = file

@@ -122,9 +122,14 @@ impl Metadata {
         // is released. The snapshot retains identities and visibility only.
         let mut credit = self.memory.reserve(8192)?;
         let mut reader = match format {
-            "avro" => {
-                super::super::decoder::avro(input, None, None, &self.memory, &self.cancellation)?
-            }
+            "avro" => super::super::decoder::avro(
+                input,
+                None,
+                None,
+                None,
+                &self.memory,
+                &self.cancellation,
+            )?,
             "parquet" => {
                 let (metadata, mut held) = crate::universal_format_io::demanded::parquet_metadata(
                     &input,

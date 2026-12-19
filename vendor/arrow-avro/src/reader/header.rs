@@ -208,6 +208,32 @@ impl HeaderInfo {
     pub fn sync(&self) -> [u8; 16] {
         self.0.header.sync()
     }
+
+    /// Inspect the beginning of an OCF block for scheduling. Returns the
+    /// record count, complete wire length (including sync) and decoded byte
+    /// estimate. Unknown sizes, unsupported codecs and incomplete prefixes
+    /// decline inspection. Only the block reader validates payload and sync.
+    /// At most 25 bytes are needed for two longs and a Snappy size prefix.
+    pub fn block_extent(&self, prefix: &[u8]) -> Option<(u64, u64, u64)> {
+        let mut rest = prefix;
+        let mut decoder = VLQDecoder::default();
+        let count = u64::try_from(decoder.long(&mut rest).ok()??).ok()?;
+        let size = u64::try_from(decoder.long(&mut rest).ok()??).ok()?;
+        let header = (prefix.len() - rest.len()) as u64;
+        let decoded = match self.compression().ok()? {
+            None => size,
+            #[cfg(feature = "snappy")]
+            Some(CompressionCodec::Snappy) => {
+                let bytes = usize::try_from(size.checked_sub(4)?).ok()?;
+                if bytes == 0 || rest.is_empty() {
+                    return None;
+                }
+                snap::raw::decompress_len(&rest[..rest.len().min(bytes)]).ok()? as u64
+            }
+            Some(_) => return None,
+        };
+        Some((count, header.checked_add(size)?.checked_add(16)?, decoded))
+    }
 }
 
 /// A decoder for [`Header`]
@@ -420,6 +446,32 @@ mod test {
     use std::collections::HashMap;
     use std::fs::File;
     use std::io::BufReader;
+
+    #[test]
+    fn block_extent_never_authorizes_incomplete_or_negative_lengths() {
+        let mut input = MAGIC.to_vec();
+        input.push(0);
+        input.extend_from_slice(&[42; 16]);
+        let header = read_header_info(input.as_slice()).unwrap();
+        assert_eq!(header.block_extent(&[0x80, 2, 6, 0]), Some((128, 22, 3)));
+        assert_eq!(header.block_extent(&[2, 0]), Some((1, 18, 0)));
+        for invalid in [&[][..], &[2], &[2, 128], &[1, 0], &[2, 1], &[255; 20]] {
+            assert_eq!(header.block_extent(invalid), None);
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "snappy")]
+    fn snappy_extent_needs_the_complete_size_prefix_before_the_checksum() {
+        let mut input = MAGIC.to_vec();
+        input.extend_from_slice(b"\x02\x14avro.codec\x0csnappy\0");
+        input.extend_from_slice(&[0; 16]);
+        let header = read_header_info(input.as_slice()).unwrap();
+        assert_eq!(header.block_extent(&[2, 12, 128, 1]), Some((1, 24, 128)));
+        for prefix in [&[2, 8, 0][..], &[2, 10], &[2, 10, 128, 1], &[2, 12, 128]] {
+            assert_eq!(header.block_extent(prefix), None);
+        }
+    }
 
     #[test]
     fn test_header_decode() {

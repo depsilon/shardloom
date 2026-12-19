@@ -2,7 +2,7 @@
   "added_files_sha256": {
     "LICENSE": "03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72",
     "NOTICE": "e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6",
-    "README.shardloom.md": "b43c5ac358ebade0c6795a3aa318e3403fb8898aad8f869324f44637f23a4337",
+    "README.shardloom.md": "a2dcd6f4e871be6910ea2e8c9364185657416c883df1347f5a20e05d3828ad1a",
     "src/compression_reserved.rs": "e3f1ce888222835d4f13830129ab17365d84576ea9c6d30c90b165591e786538",
     "src/compression_reserved_tests.rs": "e8e5f83292a3b6077c7eb589fa631e208b9f9e5084b6b2e8bb3a48ef5281eb7b",
     "src/reader/block_memory.rs": "b5540f2085025411a17ecb65d77853af1a4e9d79e044652f665a765a334bc8f7",
@@ -65,7 +65,7 @@
   "license_url": "https://static.crates.io/crates/arrow-avro/arrow-avro-59.3.2.crate#LICENSE.txt",
   "local_changes_documentation": {
     "path": "README.shardloom.md",
-    "sha256": "b43c5ac358ebade0c6795a3aa318e3403fb8898aad8f869324f44637f23a4337"
+    "sha256": "a2dcd6f4e871be6910ea2e8c9364185657416c883df1347f5a20e05d3828ad1a"
   },
   "migration_status": "retained_local_contract_port",
   "modified_files_sha256": {
@@ -73,7 +73,7 @@
     "src/compression.rs": "559fbb1ef112997d773db7f264551ae035f6d19a7546e7e682c552cb9f7e7942",
     "src/reader/block.rs": "7ec4d4c21ea4cec35a1752b1a55c28f12c4371b634c967133ba9319095f00d8e",
     "src/reader/cursor.rs": "e5c4b5480ac80df3c2e5028bfa2ae079ed189bc9e3c9e9d4583c2f3837c7805c",
-    "src/reader/header.rs": "baeeefe95b5d2448fb91efcd2008410c1fb04c9494fcbf47430a4e2991efa76e",
+    "src/reader/header.rs": "e82abafe9e15cc1850cb7f8095ffeb0aa8b9b5590615f564e25b0751e2485265",
     "src/reader/mod.rs": "74cb48c9d5290454183c1ffea9ec53cfa1d94f8a23dda15c883e69317542c30c",
     "src/reader/record.rs": "17e211a94247bda59a51e0b1f5678d0eb93ad6fa2052f28c08f793f5f43d2e5d",
     "src/reader/vlq.rs": "86d1859b4f8129bdf3b515f20abb0ad20e84ffef974a65470b7f595b8eb54ce1"
