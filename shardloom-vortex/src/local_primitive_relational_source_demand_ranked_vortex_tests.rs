@@ -96,6 +96,49 @@ fn direct_vortex_top_k_preserves_rich_values_across_import_boundaries() {
     }
 }
 
+#[test]
+fn direct_vortex_top_k_rejects_a_non_finite_loser_before_delivering_any_winner() {
+    use vortex::array::{
+        IntoArray as _,
+        arrays::{PrimitiveArray, StructArray},
+        dtype::FieldNames,
+        validity::Validity,
+    };
+    let output = Indexed::new();
+    let path = output.0.join("late-invalid.vortex");
+    let count = 8192 + 17;
+    let ids = PrimitiveArray::from_iter(0..i64::try_from(count).unwrap()).into_array();
+    let mut values = vec![1.0_f64; count];
+    values[count - 1] = f64::NAN;
+    let array = StructArray::try_new(
+        FieldNames::from(["id", "value"]),
+        [ids, PrimitiveArray::from_iter(values).into_array()],
+        count,
+        Validity::NonNullable,
+    )
+    .unwrap()
+    .into_array();
+    crate::local_primitives::tests::write_array(&path, &array).unwrap();
+    let plan = limit(
+        sorted(native_scan(&path), vec![key("id", false, NullOrder::Last)]),
+        0,
+        31,
+    );
+    let policy = VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(2, 1).unwrap();
+    let prepared = prepare_relational(&plan, policy).unwrap();
+    let pool = prepared.session.shared_memory_pool();
+    let error = prepared
+        .for_each_batch(&CancellationToken::default(), |_, _| {
+            panic!("discarded invalid payload reached output")
+        })
+        .err()
+        .expect("late NaN in a losing row")
+        .to_string();
+    assert!(error.contains("finite"), "{error}");
+    drop(prepared);
+    assert_eq!(pool.snapshot().reserved_bytes, 0);
+}
+
 fn ranked_batch(start: i64, count: usize) -> RecordBatch {
     let ids = start..start + i64::try_from(count).unwrap();
     let mut items = ListBuilder::new(Int64Builder::new());
