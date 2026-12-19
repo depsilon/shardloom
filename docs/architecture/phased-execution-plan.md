@@ -455,13 +455,14 @@ records completed decisions. Preserve the per-request regressions.
       [reader checks](request-costs-2026-12-17.md#reusing-declared-csv-and-tsv-columns)
       cover demand under grouping, ordered limits and windows, exact
       values, partial page refusal, repeated execution and one or two
-      workers. Distinguish physical work from a timing decision.
-    - [ ] **Check the remaining input costs.** Compare all 159 CSV requests
-      with the previous observations when authorized. Include the small
-      inputs. Separate Avro framing from decompression, projection and
-      batch handoff before changing the directory. Inspect nested value
-      bytes and owner lifetimes on equivalent Vortex layouts. Keep the
-      same verified typed results and ordered error coverage.
+      workers. The [CSV comparison](../benchmarks/native-requests-formats-2026-12-19/csv-handoff/README.md)
+      checks 159 answers and both sets of reader counters. Keep the
+      bounded pages. Defer more discovery work pending separate evidence.
+    - [ ] **Check the remaining input costs.** Separate Avro framing from
+      decompression, projection and batch handoff before changing the
+      directory. Inspect nested value bytes and owner lifetimes on
+      equivalent Vortex layouts. Keep the same verified typed results
+      and ordered error coverage.
     - [ ] **Reduce remaining first-use work.** Check declaration metadata,
       resource resolution and reusable transformations against the retained
       parent. Preserve public names, typed plans, first errors and installed

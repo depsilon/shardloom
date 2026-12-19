@@ -510,8 +510,10 @@ reads the 208,915 remaining bytes of a 755,333-byte file. The
 [oversized text test](../../shardloom-cli/src/public_relational_delimited_demand_tests.rs)
 requires the same suffix with one or two workers, checks embedded newlines
 and escaped quotes, then checks a fresh read and a malformed hidden field.
-These controls measure work on separate fixtures. They do not update the
-frozen timings.
+The [CSV-only comparison](../benchmarks/native-requests-formats-2026-12-19/csv-handoff/README.md)
+checks all 159 frozen requests separately. It records 58 additional
+complete handoffs and one partial handoff. Discovery still visits all
+fields on both builds.
 
 The [paired reader results](../benchmarks/native-requests-formats-2026-12-19/shared-inputs/README.md)
 include validation, retained row, segment and reader byte counts. Each
