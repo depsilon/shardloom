@@ -48,7 +48,7 @@ class ShardLoomClosedError(ShardLoomError, RuntimeError):
         message = "ShardLoom context/client is closed; retained completed results remain valid"
         super().__init__(message)
         self.diagnostics = (_configuration_diagnostic("SL_CONTEXT_CLOSED", message,
-            "Create a new context with explicit execution resources."),)
+            "Create a new context with sl.context() and any required deployment limits."),)
 
 
 class ShardLoomTimeoutError(ShardLoomError, subprocess.TimeoutExpired, TimeoutError):

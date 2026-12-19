@@ -40,8 +40,8 @@ from .models import (
     RuntimeActivationSummary,
 )
 from .execution_resources import (
-    ExecutionResourceLimits, ExecutionResources, optional_resources, merge_resource_limits,
-    resolve_resources, resource_command_args,
+    ExecutionResourceLimits, ExecutionResources, _LocalRequest, local_declaration, merge_resource_limits,
+    local_resources, resource_command_args,
 )
 
 CommandPart = Union[str, os.PathLike[str]]
@@ -142,6 +142,15 @@ _URI_WITH_AUTHORITY_RE = re.compile(
     r"(?P<scheme>[A-Za-z][A-Za-z0-9+.-]*)://(?P<body>[^\s'\"<>)\],;]+)"
 )
 _MAX_COMMAND_PART_REDACTION_CHARS = 16_384
+
+
+class _BoundCommand(tuple):
+    """Immutable helper arguments, bound to the client that validated them."""
+
+    def __new__(cls, client, args):
+        command = super().__new__(cls, args)
+        command.client = client
+        return command
 
 
 class _ShardLoomWorkerStartupError(RuntimeError):
@@ -632,7 +641,7 @@ class ShardLoomClient(_ClientCommands):
         self._native_backend = None
         self._native_backend_lock = threading.Lock()
         self._native_closed = False
-        self._resources = optional_resources(
+        self._resources = local_declaration(
             memory_gb=memory_gb, memory_bytes=memory_bytes, max_parallelism=max_parallelism,
             resources=resources, limits=resource_limits,
         )
@@ -657,8 +666,8 @@ class ShardLoomClient(_ClientCommands):
         self._batch_streams = weakref.WeakSet()
 
     @property
-    def resources(self) -> ExecutionResources | None:
-        """Return this client's explicit allocation, independent of its transport."""
+    def resources(self) -> ExecutionResources | _LocalRequest | None:
+        """Return configured values. Omitted fields stay unset until local execution."""
 
         return self._resources
 
@@ -694,12 +703,12 @@ class ShardLoomClient(_ClientCommands):
         if self._native_closed:
             raise ShardLoomClosedError()
 
-    def _native_backend_for(self, allocation: ExecutionResources | None = None):
+    def _native_backend_for(self, allocation: ExecutionResources | _LocalRequest | None = None):
         from ._native_backend import NativeBackend
         if self.transport != "native":
             raise ValueError("this operation requires transport='native'")
         if allocation is not None:
-            resolve_resources(
+            local_resources(
                 resources=allocation, inherited=self.resources, limits=self.resource_limits,
             )
         with self._native_backend_lock:
@@ -871,7 +880,7 @@ class ShardLoomClient(_ClientCommands):
         request = dict(locals())
         del request["self"]
         if self.transport == "native":
-            allocation = resolve_resources(
+            allocation = local_resources(
                 memory_gb=memory_gb, memory_bytes=memory_bytes,
                 max_parallelism=max_parallelism, resources=resources,
                 inherited=self.resources, limits=self.resource_limits,
@@ -904,7 +913,7 @@ class ShardLoomClient(_ClientCommands):
             request = dict(kwargs, surface=surface, input_batches=input_batches)
             if output_window_bytes:
                 request["output_window_bytes"] = output_window_bytes
-            allocation = resolve_resources(
+            allocation = local_resources(
                 memory_gb=kwargs.get("memory_gb"), memory_bytes=kwargs.get("memory_bytes"),
                 max_parallelism=kwargs.get("max_parallelism"), resources=kwargs.get("resources"),
                 inherited=self.resources, limits=self.resource_limits,
@@ -967,16 +976,16 @@ class ShardLoomClient(_ClientCommands):
         self, command: str, surface: str, *, memory_gb: int | None = None,
         memory_bytes: int | None = None, max_parallelism: int | None = None,
         resources: ExecutionResources | None = None, **options,
-    ) -> list[CommandPart]:
+    ) -> Sequence[CommandPart]:
         from ._workflow_arguments import workflow_arguments
 
         # A route can be inspected without allocating an execution grant.
-        allocate = optional_resources if command == "route" else resolve_resources
+        allocate = local_declaration if command == "route" else local_resources
         allocation = allocate(
             memory_gb=memory_gb, memory_bytes=memory_bytes, max_parallelism=max_parallelism,
             resources=resources, inherited=self.resources, limits=self.resource_limits,
         )
-        return [command, *workflow_arguments(surface, resources=allocation, **options)]
+        return _BoundCommand(self, [command, *workflow_arguments(surface, resources=allocation, **options)])
 
     def binary_command(self) -> tuple[str, ...]:
         """Resolve the CLI binary command without running a ShardLoom command."""
@@ -989,6 +998,18 @@ class ShardLoomClient(_ClientCommands):
         self._ensure_open()
         if any(str(arg) == "--float-policy" or str(arg).startswith("--float-policy=") for arg in args):
             raise ValueError("--float-policy is fixed by the ShardLoomClient configuration")
+        bound = isinstance(args, _BoundCommand) and args.client is self
+        if not bound and args and (self.resources is not None or self.resource_limits is not None):
+            # Raw CLI arguments are opaque here. Keep defaults separate from
+            # overrides so the Rust parser can distinguish flags from values.
+            command_name = str(args[0])
+            if command_name in ("run", "prepare", "vortex-prepare", "vortex-run", "vortex-count",
+                                "vortex-file-metadata-open", "vortex-bounded-local-exec") or (
+                command_name in ("vortex-count-where", "vortex-project", "vortex-filter", "vortex-filter-project")
+                and "--execute-local-primitive" in args
+            ):
+                declaration = self.resources or local_resources(limits=self.resource_limits)
+                args = [*args, "--client-resources", json.dumps(resource_command_args(declaration), separators=(",", ":"))]
         if self.transport == "native":
             command = [str(arg) for arg in args]
             payload = self._native_backend_for().command(command)

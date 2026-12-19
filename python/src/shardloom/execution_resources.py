@@ -1,4 +1,4 @@
-"""Explicit execution allocation; importing this module never reads the environment."""
+"""Explicit allocations and pending local requests. Import never reads the environment."""
 
 from __future__ import annotations
 
@@ -93,13 +93,7 @@ class ExecutionResources:
         _positive_int("max_parallelism", self.max_parallelism, MAX_EXECUTION_LANES)
         _origin(self.memory_origin)
         _origin(self.parallelism_origin)
-        if self.limits is not None:
-            if not isinstance(self.limits, ExecutionResourceLimits):
-                raise ShardLoomResourceConfigurationError("limits must be ExecutionResourceLimits")
-            if self.limits.memory_bytes is not None and self.memory_bytes > self.limits.memory_bytes:
-                raise ShardLoomResourceConfigurationError("memory allocation exceeds the authorized memory_bytes ceiling")
-            if self.limits.max_parallelism is not None and self.max_parallelism > self.limits.max_parallelism:
-                raise ShardLoomResourceConfigurationError("max_parallelism exceeds the authorized execution-lane ceiling")
+        _check_limits(self.memory_bytes, self.max_parallelism, self.limits)
 
     @property
     def whole_gib(self) -> int | None:
@@ -147,82 +141,113 @@ class ExecutionResources:
         )
 
 
+@dataclass(frozen=True, slots=True)
+class _LocalRequest:
+    """Validated local settings awaiting Rust admission of an operation."""
+
+    memory_bytes: int | None
+    max_parallelism: int | None
+    memory_origin: str
+    parallelism_origin: str
+    limits: ExecutionResourceLimits | None
+
+    def __post_init__(self) -> None:
+        if self.memory_bytes is not None:
+            _positive_int("memory_bytes", self.memory_bytes, MAX_MEMORY_BYTES)
+        if self.max_parallelism is not None:
+            _positive_int("max_parallelism", self.max_parallelism, MAX_EXECUTION_LANES)
+        if any(_origin(value) in ("platform", "environment")
+               for value in (self.memory_origin, self.parallelism_origin)):
+            raise ShardLoomResourceConfigurationError("managed allocations must be complete")
+        _check_limits(self.memory_bytes, self.max_parallelism, self.limits)
+
+
+def _check_limits(memory_bytes, max_parallelism, limits):
+    if limits is None:
+        return
+    if not isinstance(limits, ExecutionResourceLimits):
+        raise ShardLoomResourceConfigurationError("limits must be ExecutionResourceLimits")
+    if memory_bytes is not None and limits.memory_bytes is not None and memory_bytes > limits.memory_bytes:
+        raise ShardLoomResourceConfigurationError("memory allocation exceeds the authorized memory_bytes ceiling")
+    if max_parallelism is not None and limits.max_parallelism is not None and max_parallelism > limits.max_parallelism:
+        raise ShardLoomResourceConfigurationError("max_parallelism exceeds the authorized execution-lane ceiling")
+
+
+def _resolve(
+    *, memory_gb=None, memory_bytes=None, max_parallelism=None,
+    inherited=None, resources=None, origin="execution_call", limits=None, local=False,
+):
+    origin = _origin(origin)
+    for label, value in (("inherited allocation", inherited), ("resources", resources)):
+        if value is not None and not isinstance(value, (ExecutionResources, _LocalRequest)):
+            raise ShardLoomResourceConfigurationError(label + " must be ExecutionResources")
+    inherited_limits = inherited.limits if inherited is not None else None
+    if resources is not None:
+        inherited_limits = merge_resource_limits(inherited_limits, resources.limits)
+        _check_limits(resources.memory_bytes, resources.max_parallelism, inherited_limits)
+    limits = merge_resource_limits(limits, inherited_limits)
+    if memory_gb is not None and memory_bytes is not None:
+        raise ShardLoomResourceConfigurationError("supply only one of memory_gb (GiB) and memory_bytes")
+    memory_origin = parallelism_origin = origin
+    if memory_gb is not None:
+        memory_bytes = _positive_int("memory_gb", memory_gb, MAX_MEMORY_BYTES // BYTES_PER_GIB) * BYTES_PER_GIB
+    elif memory_bytes is not None:
+        memory_bytes = _positive_int("memory_bytes", memory_bytes, MAX_MEMORY_BYTES)
+    if max_parallelism is not None:
+        max_parallelism = _positive_int("max_parallelism", max_parallelism, MAX_EXECUTION_LANES)
+
+    for value in (resources, inherited):
+        if value is None:
+            continue
+        if memory_bytes is None and value.memory_bytes is not None:
+            memory_bytes, memory_origin = value.memory_bytes, value.memory_origin
+        if max_parallelism is None and value.max_parallelism is not None:
+            max_parallelism, parallelism_origin = value.max_parallelism, value.parallelism_origin
+    if memory_bytes is not None and max_parallelism is not None:
+        return ExecutionResources(memory_bytes, max_parallelism, memory_origin, parallelism_origin, limits)
+
+    if local and origin not in ("platform", "environment"):
+        return _LocalRequest(memory_bytes, max_parallelism, memory_origin, parallelism_origin, limits)
+    missing = []
+    if memory_bytes is None:
+        missing.append("memory_gb (or memory_bytes)")
+    if max_parallelism is None:
+        missing.append("max_parallelism")
+    raise ShardLoomResourceConfigurationError(
+        "missing required execution resources: " + " and ".join(missing)
+    )
+
+
 def resolve_resources(
     *, memory_gb: int | None = None, memory_bytes: int | None = None,
     max_parallelism: int | None = None, inherited: ExecutionResources | None = None,
     resources: ExecutionResources | None = None,
     origin: str = "execution_call", limits: ExecutionResourceLimits | None = None,
 ) -> ExecutionResources:
-    """Resolve supplied overrides against an explicit allocation, never a default.
-
-    Supplied invalid values always fail, even when valid inheritance exists.
-    Missing fields inherit individually; both must be present after resolution.
-    An inherited deployment ceiling cannot be removed or increased by a call.
-    """
-
-    origin = _origin(origin)
-    if inherited is not None and not isinstance(inherited, ExecutionResources):
-        raise ShardLoomResourceConfigurationError("inherited allocation must be ExecutionResources")
-    if resources is not None:
-        if not isinstance(resources, ExecutionResources):
-            raise ShardLoomResourceConfigurationError("resources must be ExecutionResources")
-        resource_limits = resources.limits
-        if inherited is not None and inherited.limits is not None:
-            resource_limits = (inherited.limits if resource_limits is None
-                               else inherited.limits.intersect(resource_limits))
-        inherited = ExecutionResources(
-            resources.memory_bytes, resources.max_parallelism,
-            resources.memory_origin, resources.parallelism_origin, resource_limits,
-        )
-    if limits is not None and not isinstance(limits, ExecutionResourceLimits):
-        raise ShardLoomResourceConfigurationError("limits must be ExecutionResourceLimits")
-    if memory_gb is not None and memory_bytes is not None:
-        raise ShardLoomResourceConfigurationError("supply only one of memory_gb (GiB) and memory_bytes")
-    memory_origin = origin
-    parallelism_origin = origin
-    if memory_gb is not None:
-        memory_bytes = _positive_int("memory_gb", memory_gb, MAX_MEMORY_BYTES // BYTES_PER_GIB) * BYTES_PER_GIB
-    elif memory_bytes is not None:
-        memory_bytes = _positive_int("memory_bytes", memory_bytes, MAX_MEMORY_BYTES)
-    elif inherited is not None:
-        memory_bytes, memory_origin = inherited.memory_bytes, inherited.memory_origin
-    if max_parallelism is not None:
-        max_parallelism = _positive_int("max_parallelism", max_parallelism, MAX_EXECUTION_LANES)
-    elif inherited is not None:
-        max_parallelism, parallelism_origin = inherited.max_parallelism, inherited.parallelism_origin
-    missing = []
-    if memory_bytes is None:
-        missing.append("memory_gb (or memory_bytes)")
-    if max_parallelism is None:
-        missing.append("max_parallelism")
-    if missing:
-        raise ShardLoomResourceConfigurationError(
-            "missing required execution resources: " + " and ".join(missing)
-        )
-    if inherited is not None and inherited.limits is not None:
-        limits = inherited.limits if limits is None else inherited.limits.intersect(limits)
-    return ExecutionResources(memory_bytes, max_parallelism, memory_origin, parallelism_origin, limits)
+    """Resolve an explicit allocation for managed calls and deliberate environment loading."""
+    return _resolve(memory_gb=memory_gb, memory_bytes=memory_bytes, max_parallelism=max_parallelism,
+                    inherited=inherited, resources=resources, origin=origin, limits=limits)
 
 
-def optional_resources(
-    *, memory_gb: int | None = None, memory_bytes: int | None = None,
-    max_parallelism: int | None = None, inherited: ExecutionResources | None = None,
-    resources: ExecutionResources | None = None, origin: str = "execution_call",
-    limits: ExecutionResourceLimits | None = None,
-) -> ExecutionResources | None:
-    """Permit a wholly unconfigured lazy declaration, but never a partial one."""
+def local_resources(
+    *, memory_gb=None, memory_bytes=None, max_parallelism=None,
+    inherited=None, resources=None, origin="execution_call", limits=None,
+) -> ExecutionResources | _LocalRequest:
+    """Validate overrides here and defer any missing values to the same Rust runtime."""
+    return _resolve(memory_gb=memory_gb, memory_bytes=memory_bytes, max_parallelism=max_parallelism,
+                    inherited=inherited, resources=resources, origin=origin, limits=limits, local=True)
 
-    # A deployment ceiling is not a job allocation. Owners retain it separately
-    # while a lazy declaration waits for both execution values.
-    merge_resource_limits(limits)
-    if all(value is None for value in (
-        memory_gb, memory_bytes, max_parallelism, inherited, resources,
-    )):
+
+def local_declaration(
+    *, memory_gb=None, memory_bytes=None, max_parallelism=None,
+    inherited=None, resources=None, origin="execution_call", limits=None,
+) -> ExecutionResources | _LocalRequest | None:
+    """Keep an unconfigured context inert, including when it carries only limits."""
+    if memory_gb is None and memory_bytes is None and max_parallelism is None and inherited is None and resources is None:
+        merge_resource_limits(limits)
         return None
-    return resolve_resources(
-        memory_gb=memory_gb, memory_bytes=memory_bytes, max_parallelism=max_parallelism,
-        inherited=inherited, resources=resources, origin=origin, limits=limits,
-    )
+    return local_resources(memory_gb=memory_gb, memory_bytes=memory_bytes, max_parallelism=max_parallelism,
+                           inherited=inherited, resources=resources, origin=origin, limits=limits)
 
 
 def merge_resource_limits(
@@ -239,17 +264,20 @@ def merge_resource_limits(
     return result
 
 
-def resource_command_args(resources: ExecutionResources | None) -> list[str]:
+def resource_command_args(resources: ExecutionResources | _LocalRequest | None) -> list[str]:
     """Transport a validated declaration without rounding bytes or losing origin."""
 
     if resources is None:
         return []
-    args = [
-        "--memory-bytes", str(resources.memory_bytes),
-        "--max-parallelism", str(resources.max_parallelism),
-        "--memory-origin", resources.memory_origin,
-        "--parallelism-origin", resources.parallelism_origin,
-    ]
+    args = []
+    if resources.memory_bytes is not None:
+        args.extend(["--memory-bytes", str(resources.memory_bytes)])
+    if resources.max_parallelism is not None:
+        args.extend(["--max-parallelism", str(resources.max_parallelism)])
+    if resources.memory_bytes is not None:
+        args.extend(["--memory-origin", resources.memory_origin])
+    if resources.max_parallelism is not None:
+        args.extend(["--parallelism-origin", resources.parallelism_origin])
     if resources.limits is not None:
         if resources.limits.memory_bytes is not None:
             args.extend(["--memory-limit-bytes", str(resources.limits.memory_bytes)])

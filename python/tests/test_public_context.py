@@ -54,16 +54,16 @@ class PublicContextContractTests(unittest.TestCase):
             with mock.patch.object(sys, "platform", "linux"):
                 self.assertEqual(sl.read_csv("unopened.csv").client.transport, "native")
 
-    def test_missing_and_malformed_resources_precede_extension_or_dataset_access(self):
+    def test_malformed_resources_precede_extension_or_dataset_access(self):
         with mock.patch.object(_native_backend, "load_native", side_effect=AssertionError("native load")):
             with sl.context(transport="native") as ctx:
                 plan = ctx.read_csv("must-not-be-opened.csv").select("id")
-                for resources in ({}, {"memory_bytes": 0, "max_parallelism": 1},
+                for resources in ({"max_parallelism": -1}, {"memory_bytes": 0, "max_parallelism": 1},
                                   {"memory_bytes": 1 << 20, "max_parallelism": True}):
                     with self.subTest(resources=resources), self.assertRaises(sl.ShardLoomResourceConfigurationError):
                         plan.collect(**resources)
                 with self.assertRaises(sl.ShardLoomResourceConfigurationError):
-                    ctx.from_result(object())
+                    ctx.from_result(object(), max_parallelism=0)
 
     def test_missing_selected_native_backend_is_typed_and_never_starts_cli(self):
         with sl.context(transport="native", **GRANT) as ctx:
@@ -184,6 +184,158 @@ class PublicNativeContextTests(unittest.TestCase):
         self.assertEqual(context.transport, "native")
         self.addCleanup(context.close)
         return context
+
+    def test_automatic_local_resources_cover_sql_frames_and_inherited_overrides(self):
+        limits = sl.ExecutionResourceLimits(memory_bytes=256 << 20, max_parallelism=2)
+        with sl.context(transport="native", resource_limits=limits) as ctx:
+            self.assertIsNone(ctx.resources)
+            frame = ctx.range(0, 4).limit(2)
+            self.assertIsNone(ctx.client._native_backend)
+            for options, memory, lanes in (
+                ({}, "automatic", "automatic"),
+                (dict(memory_bytes=(64 << 20) + 1), "execution_call", "automatic"),
+                (dict(max_parallelism=1), "automatic", "execution_call"),
+                ({}, "automatic", "automatic"),
+            ):
+                with self.subTest(options=options):
+                    result = frame.collect(check=True, **options)
+                    self.assertEqual(result.to_rows(), ({"value": 0}, {"value": 1}))
+                    field = result.details.field
+                    self.assertEqual(field("execution_resource_memory_origin"), memory)
+                    self.assertEqual(field("execution_resource_parallelism_origin"), lanes)
+                    declared = int(field("execution_resource_declared_memory_bytes"))
+                    workers = int(field("execution_resource_declared_max_parallelism"))
+                    self.assertTrue(0 < declared <= limits.memory_bytes)
+                    self.assertTrue(0 < workers <= limits.max_parallelism)
+                    if "memory_bytes" in options:
+                        self.assertEqual(declared, options["memory_bytes"])
+                    if "max_parallelism" in options:
+                        self.assertEqual(workers, options["max_parallelism"])
+                    self.assertEqual(field("execution_resource_admission_status"), "admitted")
+            with self.assertRaises(sl.ShardLoomResourceConfigurationError):
+                frame.collect(max_parallelism=3)
+            self.assertIsNone(ctx.resources)
+            sql = ctx.sql("SELECT 7 AS id").collect(check=True)
+            self.assertEqual(sql.to_rows(), ({"id": 7},))
+            self.assertEqual(sql.details.field("execution_resource_memory_origin"), "automatic")
+
+        with sl.context(transport="native", memory_bytes=128 << 20) as ctx:
+            self.assertIsNone(ctx.client._native_backend)
+            session = ctx.session(max_parallelism=1)
+            self.assertEqual(session.resources.memory_origin, "context")
+            self.assertEqual(session.resources.parallelism_origin, "session")
+            frame = ctx.from_rows([{"n": 1}, {"n": 3}]).select("n")
+            result = frame.collect(check=True)
+            self.assertEqual(result.to_rows(), ({"n": 1}, {"n": 3}))
+            self.assertEqual(result.details.field("execution_resource_memory_origin"), "context")
+            self.assertEqual(result.details.field("execution_resource_parallelism_origin"), "automatic")
+            self.assertEqual(ctx.session().sql("SELECT 3 AS v").collect(check=True).to_rows(), ({"v": 3},))
+
+    def test_raw_local_commands_keep_partial_client_defaults_and_limits_across_transports(self):
+        commands = ["run", "sql", "--sql", "SELECT 9 AS n", "--request", "collect",
+                    "--bounded", "true", "--materialization-policy", "bounded"]
+        binary = os.environ.get("SHARDLOOM_SURFACE_TEST_BINARY")
+        transports = [{"transport": "native"}]
+        if binary:
+            transports.extend({"binary": binary, "use_persistent_worker": worker} for worker in (False, True))
+        limit = sl.ExecutionResourceLimits(memory_bytes=64 << 20, max_parallelism=2)
+        for transport in transports:
+            for key, value in (("memory_bytes", 32 << 20), ("max_parallelism", 1)):
+                with self.subTest(transport=transport, setting=key):
+                    client = ShardLoomClient(**transport, resource_limits=limit, **{key: value})
+                    try:
+                        self.assertFalse(client.status().is_error)
+                        if client.transport == "native":
+                            self.assertFalse(client._native_backend.session.snapshot()["native_owner_initialized"])
+                        self.assertTrue(client.run([*commands, "--max-parallelism", "3",
+                                                    "--parallelism-limit", "8"], check=False).is_error)
+                        result = client.run(commands)
+                        self.assertEqual(result.field("result_jsonl"), '{"n":9}\n')
+                        self.assertEqual(result.field_int("execution_resource_declared_" + key), value)
+                        self.assertEqual(result.field("execution_resource_memory_origin"),
+                                         "automatic" if key == "max_parallelism" else "execution_call")
+                        self.assertEqual(result.field("execution_resource_parallelism_origin"),
+                                         "automatic" if key == "memory_bytes" else "execution_call")
+                        self.assertLessEqual(result.field_int("execution_resource_declared_memory_bytes"), 64 << 20)
+                        overridden = client.run([*commands, "--max-parallelism", "2", "--memory-bytes", str(48 << 20)])
+                        self.assertEqual(overridden.field_int("execution_resource_declared_memory_bytes"), 48 << 20)
+                        self.assertEqual(overridden.field_int("execution_resource_declared_max_parallelism"), 2)
+                        self.assertEqual(client.run(commands).field_int("execution_resource_declared_" + key), value)
+                    finally:
+                        client.close()
+
+    def test_local_limits_apply_to_commands_bound_by_another_client(self):
+        sender = ShardLoomClient(transport="native", memory_bytes=64 << 20, max_parallelism=3)
+        self.addCleanup(sender.close)
+        args = sender._public_workflow_facade_args(
+            "run", "sql", sql_statement="SELECT 1 AS n", requested_output="collect",
+            materialization_policy="bounded", bounded=True,
+        )
+        self.assertEqual(sender.run(args).field("result_jsonl"), '{"n":1}\n')
+        receiver = ShardLoomClient(transport="native", resource_limits=sl.ExecutionResourceLimits(max_parallelism=2))
+        self.addCleanup(receiver.close)
+        self.assertTrue(receiver.run(args, check=False).is_error)
+        self.assertFalse(receiver._native_backend.session.snapshot()["native_owner_initialized"])
+
+    def test_automatic_sizing_is_deferred_for_limited_local_declarations(self):
+        with mock.patch.object(_native_backend, "load_native", side_effect=AssertionError("native load")):
+            for config in ({"memory_bytes": 1024}, {"max_parallelism": 1}):
+                with sl.context(transport="native", **config) as ctx:
+                    ctx.read_csv("unopened.csv").select("id")
+                    self.assertIsNone(ctx.client._native_backend)
+        # SQL binds its declaration using Rust, without starting a resident
+        # owner or a capacity probe.
+        with sl.context(transport="native", max_parallelism=1) as ctx:
+            with mock.patch.object(_native_backend, "native_resources", side_effect=AssertionError("sized")):
+                ctx.sql("SELECT 1 AS n")
+                self.assertFalse(ctx.client._native_backend.session.snapshot()["native_owner_initialized"])
+        declared = self.native.ExecutionResources._local(
+            memory_limit_bytes=1234567, parallelism_limit=1,
+        )
+        self.assertEqual((declared.memory_bytes, declared.max_parallelism), (1234567, 1))
+        self.assertEqual(declared.memory_origin, "automatic")
+        self.assertEqual(declared.parallelism_origin, "automatic")
+        for options in (dict(origin="platform"), dict(memory_bytes=False), dict(max_parallelism=0),
+                        dict(memory_bytes=123, memory_limit_bytes=122), dict(parallelism_limit=0)):
+            with self.subTest(options=options), self.assertRaises(ValueError):
+                self.native.ExecutionResources._local(**options)
+
+    def test_automatic_grants_cover_local_readers_and_both_vortex_inputs(self):
+        import pyarrow as pa
+        import pyarrow.orc as orc
+        try:
+            from .native_table_fixtures import Fixture
+        except ImportError:
+            from native_table_fixtures import Fixture
+
+        rows = [{"id": 4, "state": "paid"}, {"id": 1, "state": "open"}, {"id": 2, "state": "paid"}]
+        limits = sl.ExecutionResourceLimits(memory_bytes=128 << 20, max_parallelism=2)
+        with tempfile.TemporaryDirectory() as directory, sl.context(transport="native", resource_limits=limits) as ctx:
+            root = Path(directory)
+            csv = root / "orders.csv"
+            csv.write_text("id,state\n4,paid\n1,open\n2,paid\n", encoding="utf-8")
+            avro = Fixture(root).avro("orders.avro", {
+                "type": "record", "name": "Order",
+                "fields": [{"name": "id", "type": "long"}, {"name": "state", "type": "string"}],
+            }, rows)
+            stripe = root / "orders.orc"
+            orc.write_table(pa.Table.from_pylist(rows), stripe)
+            direct = root / "direct.vortex"
+            prepared = root / "prepared.vortex"
+            ctx.read_csv(csv).write_vortex(direct)
+            ctx.prepare_vortex(csv, prepared)
+            for path in (csv, avro, stripe, direct, prepared):
+                with self.subTest(path=path.name):
+                    frame = ctx.read(path).filter(sl.col("state") == "paid").select("id").sort("id")
+                    with self.assertRaises(sl.ShardLoomResourceConfigurationError):
+                        frame.collect(max_parallelism=3)
+                    result = frame.collect()
+                    self.assertEqual(result.to_rows(), ({"id": 2}, {"id": 4}))
+                    self.assertEqual(result.details.field("execution_resource_configuration_status"),
+                                     "automatic_validated")
+                    self.assertTrue(0 < result.details.field_int("execution_resource_declared_memory_bytes") <= 128 << 20)
+                    self.assertIn(result.details.field_int("execution_resource_declared_max_parallelism"), (1, 2))
+                    self.assertEqual(result.details.field("fallback_attempted"), "false")
 
     def test_sql_dataframe_use_actual_shared_native_plan_and_values(self):
         ctx = self.context()

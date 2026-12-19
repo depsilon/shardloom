@@ -18,7 +18,7 @@ from .client import (
 )
 from .models import RuntimeEnvelopeValidationReport
 from .execution_resources import (
-    ExecutionResourceLimits, ExecutionResources, optional_resources, resolve_resources,
+    ExecutionResourceLimits, ExecutionResources, _LocalRequest, local_declaration, local_resources,
     merge_resource_limits,
 )
 from .query import (
@@ -409,7 +409,7 @@ class ShardLoomSession:
         resource_limits: ExecutionResourceLimits | None = None,
     ) -> None:
         limits = merge_resource_limits(resource_limits, getattr(client, "resource_limits", None))
-        self._resources = optional_resources(
+        self._resources = local_declaration(
             memory_gb=memory_gb, memory_bytes=memory_bytes, max_parallelism=max_parallelism,
             resources=resources, inherited=getattr(client, "resources", None),
             limits=limits, origin="session",
@@ -444,8 +444,8 @@ class ShardLoomSession:
         self.batch_functions = BatchFunctionRegistry(self.client)
 
     @property
-    def resources(self) -> ExecutionResources | None:
-        """Return the allocation inherited by this session's complete operations."""
+    def resources(self) -> ExecutionResources | _LocalRequest | None:
+        """Return configured values. Omitted fields stay unset until local execution."""
 
         return self._resources
 
@@ -718,7 +718,7 @@ class ShardLoomSession:
         """Prepare or reuse one local Vortex artifact within this session."""
 
         self._ensure_open()
-        resources = resolve_resources(
+        resources = local_resources(
             memory_gb=memory_gb, memory_bytes=memory_bytes, max_parallelism=max_parallelism,
             resources=resources, inherited=self.resources, limits=self.resource_limits,
         )
@@ -812,7 +812,7 @@ class ShardLoomSession:
         """Collect rows for an admitted local query-builder workflow with session reuse."""
 
         self._ensure_open()
-        resources = resolve_resources(
+        resources = local_resources(
             memory_gb=memory_gb, memory_bytes=memory_bytes, max_parallelism=max_parallelism,
             resources=resources, inherited=self.resources or frame.resources,
             limits=merge_resource_limits(self.resource_limits, frame.resource_limits),
@@ -840,7 +840,7 @@ class ShardLoomSession:
         """Write an admitted local query-builder result with session output reuse."""
 
         self._ensure_open()
-        resources = resolve_resources(
+        resources = local_resources(
             memory_gb=memory_gb, memory_bytes=memory_bytes, max_parallelism=max_parallelism,
             resources=resources, inherited=self.resources or frame.resources,
             limits=merge_resource_limits(self.resource_limits, frame.resource_limits),
@@ -869,7 +869,7 @@ class ShardLoomSession:
         """Write an admitted local query-builder result to fanout sinks with session reuse."""
 
         self._ensure_open()
-        resources = resolve_resources(
+        resources = local_resources(
             memory_gb=memory_gb, memory_bytes=memory_bytes, max_parallelism=max_parallelism,
             resources=resources, inherited=self.resources or frame.resources,
             limits=merge_resource_limits(self.resource_limits, frame.resource_limits),

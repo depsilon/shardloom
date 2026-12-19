@@ -36,8 +36,10 @@ before building; generated artifacts must stay outside synced folders.
 ## Python Source Checkout
 
 For source-tree Python examples, prefer `PYTHONPATH` first so no environment is modified.
-The example supplies an illustrative allocation of 16 GiB and 8 execution lanes;
-choose both values for your workload:
+The example pins 16 GiB and 8 execution lanes to show how to set both limits.
+In current source builds, `sl.context()` can choose both at execution. You can
+also set a single override, such as `sl.context(max_parallelism=2)`. See
+[local resource selection](../reference/python-api-migration.md#local-resource-selection).
 
 ```powershell
 $env:PYTHONPATH = "python\src"
@@ -75,7 +77,7 @@ matching wheel in `.github/requirements/ci-native-python.txt`; the retained loca
 proof uses CPython 3.12 on macOS arm64. Run the substantial builds sequentially
 under the storage/workload supervision described above. This example uses two
 Cargo jobs and a fresh, local-only workspace; these are build settings, separate
-from each query's required resource allocation.
+from each query's execution budget.
 
 ```sh
 mkdir -p "$HOME/LocalData/shardloom"

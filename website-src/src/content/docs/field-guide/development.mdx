@@ -89,7 +89,8 @@ describes the deliberate changes and compatibility window.
 Linux/macOS native installations select in-process execution by default;
 Windows and explicit CLI configurations select process isolation. Choose
 `transport="subprocess"` explicitly when needed. A failure never changes the
-selected backend. Memory and parallelism remain explicit caller choices.
+selected backend. Version 1.3.0 requires explicit memory and parallelism.
+Current source builds [choose omitted local values](/field-guide/resources#local-defaults-in-current-source-builds).
 
 ## Reuse completed data
 

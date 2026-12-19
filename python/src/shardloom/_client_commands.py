@@ -10,6 +10,7 @@ from . import _client_reports as _reports
 from ._version import __version__
 from .client import (
     CommandPart,
+    _BoundCommand,
     DEFAULT_COMPATIBILITY_SOURCE_SMOKE_INPUTS,
     DEFAULT_VORTEX_COMMIT_INTENT_SIGNALS,
     DEFAULT_VORTEX_COMMIT_MARKER_SIGNALS,
@@ -25,7 +26,7 @@ from .client import (
     _schema_command_arg,
 )
 from ._workflow_arguments import _columns_arg, _positive_int
-from .execution_resources import ExecutionResources, resolve_resources, resource_command_args
+from .execution_resources import ExecutionResources, local_resources, resolve_resources, resource_command_args
 from .models import OutputEnvelope
 
 
@@ -418,7 +419,7 @@ class ClientCommands:
     ) -> _reports.VortexIngestSmokeReport:
         """Prepare local compatibility input as a Vortex artifact."""
 
-        resources = resolve_resources(
+        resources = local_resources(
             memory_gb=memory_gb, memory_bytes=memory_bytes, max_parallelism=max_parallelism,
             resources=resources, inherited=self.resources, limits=self.resource_limits,
         )
@@ -443,7 +444,7 @@ class ClientCommands:
             command.extend(["--delta-target", str(delta_target_vortex_path)])
         if delta_update_mode != "append-only":
             command.extend(["--delta-update-mode", delta_update_mode])
-        return _reports.VortexIngestSmokeReport(self.run(command, check=check))
+        return _reports.VortexIngestSmokeReport(self.run(_BoundCommand(self, command), check=check))
 
     def execution_certificate_plan(self, *, check: bool = True) -> OutputEnvelope:
         """Return the report-only execution certificate planning envelope."""
@@ -469,12 +470,12 @@ class ClientCommands:
         """Run the explicit `vortex-run` CLI command and parse its envelope."""
 
         if primitive.strip().lower() not in {"count", "count_all"}:
-            allocation = resolve_resources(
+            allocation = local_resources(
                 memory_gb=memory_gb, memory_bytes=memory_bytes, resources=resources,
                 max_parallelism=max_parallelism, inherited=self.resources, limits=self.resource_limits,
             )
             return self.run(
-                ["vortex-run", str(dataset_uri), primitive, *resource_command_args(allocation)],
+                _BoundCommand(self, ["vortex-run", str(dataset_uri), primitive, *resource_command_args(allocation)]),
                 check=check,
             )
         return self.public_workflow_run(
@@ -501,14 +502,14 @@ class ClientCommands:
         """Run `vortex-count` with optional explicit local encoded execution."""
 
         args = ["vortex-count", str(dataset_uri)]
-        allocation = resolve_resources(
+        allocation = local_resources(
             memory_gb=memory_gb, memory_bytes=memory_bytes, resources=resources,
             max_parallelism=max_parallelism, inherited=self.resources, limits=self.resource_limits,
         )
         if execute_local_encoded_count:
             args.append("--execute-local-encoded-count")
         args.extend(resource_command_args(allocation))
-        return self.run(args, check=check)
+        return self.run(_BoundCommand(self, args), check=check)
 
     def vortex_count_where(
         self,
@@ -541,13 +542,7 @@ class ClientCommands:
                 check=check,
             ).envelope
         args = ["vortex-count-where", str(dataset_uri), predicate]
-        _append_resource_execution_args(
-            args,
-            option="--execute-local-primitive",
-            enabled=execute_local_primitive,
-            memory_gb=memory_gb, memory_bytes=memory_bytes, resources=resources,
-            max_parallelism=max_parallelism,
-        )
+        _require_inspection_only(memory_gb, memory_bytes, max_parallelism, resources)
         return self.run(args, check=check)
 
     def vortex_filter(
@@ -590,13 +585,7 @@ class ClientCommands:
                     str(_positive_int("source_order_limit", source_order_limit)),
                 ]
             )
-        _append_resource_execution_args(
-            args,
-            option="--execute-local-primitive",
-            enabled=execute_local_primitive,
-            memory_gb=memory_gb, memory_bytes=memory_bytes, resources=resources,
-            max_parallelism=max_parallelism,
-        )
+        _require_inspection_only(memory_gb, memory_bytes, max_parallelism, resources)
         return self.run(args, check=check)
 
     def vortex_project(
@@ -639,13 +628,7 @@ class ClientCommands:
                     str(_positive_int("source_order_limit", source_order_limit)),
                 ]
             )
-        _append_resource_execution_args(
-            args,
-            option="--execute-local-primitive",
-            enabled=execute_local_primitive,
-            memory_gb=memory_gb, memory_bytes=memory_bytes, resources=resources,
-            max_parallelism=max_parallelism,
-        )
+        _require_inspection_only(memory_gb, memory_bytes, max_parallelism, resources)
         return self.run(args, check=check)
 
     def vortex_filter_project(
@@ -695,13 +678,7 @@ class ClientCommands:
                     str(_positive_int("source_order_limit", source_order_limit)),
                 ]
             )
-        _append_resource_execution_args(
-            args,
-            option="--execute-local-primitive",
-            enabled=execute_local_primitive,
-            memory_gb=memory_gb, memory_bytes=memory_bytes, resources=resources,
-            max_parallelism=max_parallelism,
-        )
+        _require_inspection_only(memory_gb, memory_bytes, max_parallelism, resources)
         return self.run(args, check=check)
 
     def local_vortex_primitive_smoke(
@@ -718,7 +695,7 @@ class ClientCommands:
     ) -> _reports.LocalVortexPrimitiveSmokeReport:
         """Run the certified local Vortex primitive workflow through explicit CLI flags."""
 
-        resources = resolve_resources(
+        resources = local_resources(
             memory_gb=memory_gb, memory_bytes=memory_bytes, max_parallelism=max_parallelism,
             resources=resources, inherited=self.resources, limits=self.resource_limits,
         )
@@ -1732,25 +1709,6 @@ def _signals_arg(signals: str | Sequence[str]) -> str:
     return value
 
 
-def _append_resource_execution_args(
-    args: list[str],
-    *,
-    option: str,
-    enabled: bool,
-    memory_gb: int | None,
-    max_parallelism: int | None,
-    memory_bytes: int | None = None,
-    resources: ExecutionResources | None = None,
-) -> None:
-    if enabled:
-        allocation = resolve_resources(
-            memory_gb=memory_gb, memory_bytes=memory_bytes, max_parallelism=max_parallelism,
-            resources=resources,
-        )
-        args.append(option)
-        args.extend(resource_command_args(allocation))
-        return
+def _require_inspection_only(memory_gb, memory_bytes, max_parallelism, resources) -> None:
     if any(value is not None for value in (memory_gb, memory_bytes, max_parallelism, resources)):
-        raise ValueError(
-            "memory_gb and max_parallelism require explicit local execution"
-        )
+        raise ValueError("execution resource options require explicit local execution")

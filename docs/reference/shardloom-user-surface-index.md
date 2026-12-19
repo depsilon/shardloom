@@ -28,7 +28,7 @@ Use `shardloom --version` to identify an installed engine and
 
 ## Normal Python Entry Points
 
-Use `sl.context(...)` with explicit resources, then `ctx.read(path)` or
+Use `sl.context()` with optional local overrides, then `ctx.read(path)` or
 `ctx.sql("SELECT ...")`. Constructing a context or a fluent file plan does not
 execute the query. Native input admission such as `from_rows` can validate and
 allocate the declared source; execution starts at collect, batch demand or write.
@@ -65,7 +65,7 @@ Point, LineString and Polygon columns, coordinate metadata and the shared
 `ST_*` function family in published 1.3.0 and current source builds.
 
 <!-- BEGIN GENERATED APPLICATION REFERENCE -->
-Source identity: `125aff6adfe505b5b1fcdd732f396d793b23d9474ec2f6d77bf7b305a008c0e8` (SHA-256 of the listed source inputs).
+Source identity: `991242bf55dce7a3e42b15c20755dec3ae64230c7dcbded93ae4622e564da0a2` (SHA-256 of the listed source inputs).
 This reference describes the listed source inputs; published package availability is tracked in the [selected-channel package readiness matrix](../release/package-channel-readiness-matrix.md).
 
 ### Python application exports

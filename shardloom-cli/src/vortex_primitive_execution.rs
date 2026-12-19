@@ -4835,9 +4835,9 @@ fn parse_vortex_count_args_in_context(
     mut args: std::vec::IntoIter<String>,
     context: &CommandContext<'_>,
 ) -> shardloom_core::Result<(DatasetUri, VortexCountExecutionRequest)> {
-    let dataset_uri = args.next().ok_or_else(|| ShardLoomError::new(
-        "vortex-count requires a dataset URI and explicit memory_gb (or memory_bytes) and max_parallelism"
-    ))?;
+    let dataset_uri = args
+        .next()
+        .ok_or_else(|| ShardLoomError::new("vortex-count requires a dataset URI"))?;
     let uri = DatasetUri::new(dataset_uri)?;
     let mut args = args.peekable();
     let execute = args
@@ -5114,13 +5114,13 @@ pub(crate) fn handle_vortex_project(
     let emit_command = "vortex-project";
     let Some(uri_arg) = args.next() else {
         eprintln!(
-            "usage: shardloom vortex-project <dataset_uri> <columns> [--limit <rows>] [--execute-local-primitive <memory_gb> <max_parallelism>]"
+            "usage: shardloom vortex-project <dataset_uri> <columns> [--limit <rows>] [--execute-local-primitive [--memory-gb <GiB> | --memory-bytes <bytes>] [--max-parallelism <n>]]"
         );
         return ExitCode::from(2);
     };
     let Some(columns_arg) = args.next() else {
         eprintln!(
-            "usage: shardloom vortex-project <dataset_uri> <columns> [--limit <rows>] [--execute-local-primitive <memory_gb> <max_parallelism>]"
+            "usage: shardloom vortex-project <dataset_uri> <columns> [--limit <rows>] [--execute-local-primitive [--memory-gb <GiB> | --memory-bytes <bytes>] [--max-parallelism <n>]]"
         );
         return ExitCode::from(2);
     };
@@ -5540,8 +5540,9 @@ pub(crate) fn handle_vortex_local_exec(
 pub(crate) fn handle_vortex_bounded_local_exec(
     args: std::vec::IntoIter<String>,
     format: OutputFormat,
+    context: &CommandContext<'_>,
 ) -> ExitCode {
-    let parsed = match parse_vortex_bounded_local_exec_args(args, format) {
+    let parsed = match parse_vortex_bounded_local_exec_args(args, format, context) {
         Ok(parsed) => parsed,
         Err(code) => return code,
     };
@@ -5551,6 +5552,11 @@ pub(crate) fn handle_vortex_bounded_local_exec(
         request,
         resources,
     } = parsed;
+    let _admission = match context.admit_for_command(resources, "vortex-bounded-local-exec", format)
+    {
+        Ok(admission) => admission,
+        Err(code) => return code,
+    };
     let summary =
         open_vortex_metadata_only(VortexMetadataOpenRequest::metadata_only(uri, resources))
             .ok()
@@ -5711,13 +5717,13 @@ fn parse_vortex_run_args(
 ) -> std::result::Result<VortexRunArgs, ExitCode> {
     let Some(uri_arg) = args.next() else {
         eprintln!(
-            "usage: shardloom vortex-run <dataset_uri> <primitive> <memory_gb> <max_parallelism>"
+            "usage: shardloom vortex-run <dataset_uri> <primitive> [--memory-gb <GiB> | --memory-bytes <bytes>] [--max-parallelism <n>]"
         );
         return Err(ExitCode::from(2));
     };
     let Some(primitive_arg) = args.next() else {
         eprintln!(
-            "usage: shardloom vortex-run <dataset_uri> <primitive> <memory_gb> <max_parallelism>"
+            "usage: shardloom vortex-run <dataset_uri> <primitive> [--memory-gb <GiB> | --memory-bytes <bytes>] [--max-parallelism <n>]"
         );
         return Err(ExitCode::from(2));
     };
@@ -6795,19 +6801,19 @@ fn parse_vortex_filter_project_args(
 ) -> std::result::Result<VortexFilterProjectArgs, ExitCode> {
     let Some(uri_arg) = args.next() else {
         eprintln!(
-            "usage: shardloom vortex-filter-project <dataset_uri> <predicate> <columns> [--limit <rows>] [--execute-local-primitive <memory_gb> <max_parallelism>]"
+            "usage: shardloom vortex-filter-project <dataset_uri> <predicate> <columns> [--limit <rows>] [--execute-local-primitive [--memory-gb <GiB> | --memory-bytes <bytes>] [--max-parallelism <n>]]"
         );
         return Err(ExitCode::from(2));
     };
     let Some(predicate_arg) = args.next() else {
         eprintln!(
-            "usage: shardloom vortex-filter-project <dataset_uri> <predicate> <columns> [--limit <rows>] [--execute-local-primitive <memory_gb> <max_parallelism>]"
+            "usage: shardloom vortex-filter-project <dataset_uri> <predicate> <columns> [--limit <rows>] [--execute-local-primitive [--memory-gb <GiB> | --memory-bytes <bytes>] [--max-parallelism <n>]]"
         );
         return Err(ExitCode::from(2));
     };
     let Some(columns_arg) = args.next() else {
         eprintln!(
-            "usage: shardloom vortex-filter-project <dataset_uri> <predicate> <columns> [--limit <rows>] [--execute-local-primitive <memory_gb> <max_parallelism>]"
+            "usage: shardloom vortex-filter-project <dataset_uri> <predicate> <columns> [--limit <rows>] [--execute-local-primitive [--memory-gb <GiB> | --memory-bytes <bytes>] [--max-parallelism <n>]]"
         );
         return Err(ExitCode::from(2));
     };
@@ -6853,6 +6859,21 @@ fn parse_vortex_filter_project_args(
         source_order_limit: options.source_order_limit,
         local_execution_request: options.local_execution_request,
     })
+}
+
+#[cfg(test)]
+#[test]
+fn inspection_rejects_even_partial_execution_options_without_an_execution_flag() {
+    for flag in ["--memory-bytes", "--max-parallelism", "--parallelism-limit"] {
+        let mut args = [flag.to_owned(), "1".to_owned()].into_iter();
+        let result =
+            parse_vortex_filter_project_options_in_context(&mut args, &CommandContext::default());
+        assert!(result.is_err_and(|error| {
+            error
+                .message()
+                .contains("require --execute-local-primitive")
+        }));
+    }
 }
 
 fn parse_vortex_filter_project_options_in_context(
@@ -6912,7 +6933,7 @@ fn parse_vortex_filter_project_options_in_context(
             resources: context.resolve(&resources)?,
         })
     } else {
-        if resources.optional()?.is_some() {
+        if resources != crate::execution_resources::ResourceArguments::default() {
             return Err(ShardLoomError::new(
                 "execution resource options require --execute-local-primitive",
             ));
@@ -6958,13 +6979,13 @@ fn parse_vortex_filter_args(
 ) -> std::result::Result<VortexFilterArgs, ExitCode> {
     let Some(uri_arg) = args.next() else {
         eprintln!(
-            "usage: shardloom vortex-filter <dataset_uri> <predicate> [--limit <rows>] [--execute-local-primitive <memory_gb> <max_parallelism>]"
+            "usage: shardloom vortex-filter <dataset_uri> <predicate> [--limit <rows>] [--execute-local-primitive [--memory-gb <GiB> | --memory-bytes <bytes>] [--max-parallelism <n>]]"
         );
         return Err(ExitCode::from(2));
     };
     let Some(predicate_arg) = args.next() else {
         eprintln!(
-            "usage: shardloom vortex-filter <dataset_uri> <predicate> [--limit <rows>] [--execute-local-primitive <memory_gb> <max_parallelism>]"
+            "usage: shardloom vortex-filter <dataset_uri> <predicate> [--limit <rows>] [--execute-local-primitive [--memory-gb <GiB> | --memory-bytes <bytes>] [--max-parallelism <n>]]"
         );
         return Err(ExitCode::from(2));
     };
@@ -6986,28 +7007,30 @@ fn parse_vortex_filter_args(
 fn parse_vortex_bounded_local_exec_args(
     mut args: std::vec::IntoIter<String>,
     format: OutputFormat,
+    context: &CommandContext<'_>,
 ) -> std::result::Result<VortexBoundedLocalExecArgs, ExitCode> {
     let Some(uri_arg) = args.next() else {
         eprintln!(
-            "usage: shardloom vortex-bounded-local-exec <dataset_uri> <primitive> <memory_gb> <max_parallelism>"
+            "usage: shardloom vortex-bounded-local-exec <dataset_uri> <primitive> [--memory-gb <GiB> | --memory-bytes <bytes>] [--max-parallelism <n>]"
         );
         return Err(ExitCode::from(2));
     };
     let Some(primitive_arg) = args.next() else {
         eprintln!(
-            "usage: shardloom vortex-bounded-local-exec <dataset_uri> <primitive> <memory_gb> <max_parallelism>"
+            "usage: shardloom vortex-bounded-local-exec <dataset_uri> <primitive> [--memory-gb <GiB> | --memory-bytes <bytes>] [--max-parallelism <n>]"
         );
         return Err(ExitCode::from(2));
     };
     let resources =
-        crate::execution_resources::ResourceArguments::parse_complete(args).map_err(|error| {
-            emit_error(
-                "vortex-bounded-local-exec",
-                format,
-                "invalid bounded execution resources",
-                &error,
-            )
-        })?;
+        crate::execution_resources::ResourceArguments::parse_complete_in_context(args, context)
+            .map_err(|error| {
+                emit_error(
+                    "vortex-bounded-local-exec",
+                    format,
+                    "invalid bounded execution resources",
+                    &error,
+                )
+            })?;
     let uri = DatasetUri::new(uri_arg).map_err(|error| {
         emit_error(
             "vortex-bounded-local-exec",
@@ -7073,13 +7096,13 @@ fn parse_vortex_count_where_args(
 > {
     let Some(uri_arg) = args.next() else {
         eprintln!(
-            "usage: shardloom vortex-count-where <dataset_uri> <predicate> [--execute-local-primitive <memory_gb> <max_parallelism>]"
+            "usage: shardloom vortex-count-where <dataset_uri> <predicate> [--execute-local-primitive [--memory-gb <GiB> | --memory-bytes <bytes>] [--max-parallelism <n>]]"
         );
         return Err(ExitCode::from(2));
     };
     let Some(predicate_arg) = args.next() else {
         eprintln!(
-            "usage: shardloom vortex-count-where <dataset_uri> <predicate> [--execute-local-primitive <memory_gb> <max_parallelism>]"
+            "usage: shardloom vortex-count-where <dataset_uri> <predicate> [--execute-local-primitive [--memory-gb <GiB> | --memory-bytes <bytes>] [--max-parallelism <n>]]"
         );
         return Err(ExitCode::from(2));
     };

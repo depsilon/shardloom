@@ -98,17 +98,38 @@ impl<'a> CommandContext<'a> {
         }
     }
 
+    /// Local data commands complete missing fields at admission.
+    pub(crate) fn resolve(&self, arguments: &ResourceArguments) -> Result<ExecutionResources> {
+        self.resolve_arguments(arguments, true)
+    }
+
+    /// Fixture, remote and operational commands keep their explicit contract.
+    pub(crate) fn resolve_explicit(
+        &self,
+        arguments: &ResourceArguments,
+    ) -> Result<ExecutionResources> {
+        self.resolve_arguments(arguments, false)
+    }
+
     // Reduced builds retain the same invocation interface without native owners.
     #[cfg_attr(
         not(all(feature = "vortex-local-primitives", unix)),
         allow(clippy::unused_self)
     )]
-    pub(crate) fn resolve(&self, arguments: &ResourceArguments) -> Result<ExecutionResources> {
+    fn resolve_arguments(
+        &self,
+        arguments: &ResourceArguments,
+        local: bool,
+    ) -> Result<ExecutionResources> {
         #[cfg(all(feature = "vortex-local-primitives", unix))]
         if let Some(owner) = self.owner {
-            return owner.authorize(arguments.resolve_with(owner.configured_resources())?);
+            return owner.authorize(arguments.resolve_with(
+                owner.configured_resources(),
+                owner.resource_limits(),
+                local,
+            )?);
         }
-        arguments.resolve()
+        arguments.resolve_with(None, None, local)
     }
 
     pub(crate) fn check(&self) -> Result<()> {

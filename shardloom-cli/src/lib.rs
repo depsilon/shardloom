@@ -36,6 +36,8 @@ mod fixture_io;
 mod gar_0029_evidence;
 mod human_report;
 mod input_planning;
+mod local_resources;
+pub use local_resources::resolve_local_resources;
 mod native_memory_input;
 #[cfg(all(feature = "vortex-local-primitives", unix))]
 mod native_memory_rows;
@@ -1586,7 +1588,7 @@ fn run_with_session_and_context(
             vortex_planning::handle_vortex_statistics_mapping(format)
         }
         Some("vortex-file-metadata-open") => {
-            vortex_planning::handle_vortex_file_metadata_open(args, format)
+            vortex_planning::handle_vortex_file_metadata_open(args, format, context)
         }
         Some("vortex-metadata-summary") => {
             vortex_planning::handle_vortex_metadata_summary(args, format)
@@ -1634,7 +1636,7 @@ fn run_with_session_and_context(
             vortex_primitive_execution::handle_vortex_local_exec(args, format)
         }
         Some("vortex-bounded-local-exec") => {
-            vortex_primitive_execution::handle_vortex_bounded_local_exec(args, format)
+            vortex_primitive_execution::handle_vortex_bounded_local_exec(args, format, context)
         }
         Some("vortex-run") => vortex_primitive_execution::handle_vortex_run(args, format, context),
         Some("vortex-query-trace") => {
@@ -6041,12 +6043,47 @@ mod tests {
     }
 
     #[test]
-    fn vortex_count_inspection_and_execution_require_exact_resources() {
+    fn vortex_count_resolves_missing_local_settings_but_rejects_invalid_values() {
         for execute in [false, true] {
             for tail in [
                 vec![],
                 vec!["--memory-gb", "4"],
                 vec!["--max-parallelism", "2"],
+            ] {
+                let mut args = vec!["/dev/null/absent.vortex"];
+                if execute {
+                    args.push("--execute-local-encoded-count");
+                }
+                args.extend(tail.iter().copied());
+                let (_, parsed) = vortex_primitive_execution::parse_vortex_count_args(
+                    args.into_iter()
+                        .map(str::to_owned)
+                        .collect::<Vec<_>>()
+                        .into_iter(),
+                )
+                .unwrap();
+                let grant = match parsed {
+                    vortex_primitive_execution::VortexCountExecutionRequest::MetadataOnly(
+                        value,
+                    )
+                    | vortex_primitive_execution::VortexCountExecutionRequest::LocalEncodedCount(
+                        value,
+                    ) => value,
+                };
+                assert!(grant.memory_bytes() > 0 && grant.max_parallelism() > 0);
+                assert_eq!(
+                    grant.memory_origin().as_str() == "automatic",
+                    !tail.contains(&"--memory-gb")
+                );
+                assert_eq!(
+                    grant.parallelism_origin().as_str() == "automatic",
+                    !tail.contains(&"--max-parallelism")
+                );
+            }
+            for tail in [
+                vec!["--memory-gb", "0"],
+                vec!["--memory-origin", "automatic"],
+                vec!["--memory-gb", "4", "--memory-origin", "platform"],
                 vec!["--memory-gb", "4", "--max-parallelism", "eight"],
                 vec!["--memory-gb", "4", "--max-parallelism", "0"],
                 vec![

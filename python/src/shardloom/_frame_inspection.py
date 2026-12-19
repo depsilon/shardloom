@@ -9,7 +9,7 @@ from typing import Mapping
 from . import _workflow_reports as _reports
 from . import client as _client
 from .client import PublicWorkflowExecution, PublicWorkflowRoute
-from .execution_resources import ExecutionResources, resolve_resources
+from .execution_resources import ExecutionResources, local_resources
 from .models import OutputEnvelope
 from .query import (
     Result, UnsupportedWorkflowOperationReport, UnsupportedWorkflowReport,
@@ -217,7 +217,7 @@ class FrameInspection:
     ) -> _reports.WorkflowSchemaValidationReport | UnsupportedWorkflowOperationReport:
         """Alias for exact bounded schema validation over admitted local-source workflows."""
 
-        allocation = resolve_resources(
+        allocation = local_resources(
             memory_gb=memory_gb, memory_bytes=memory_bytes,
             max_parallelism=max_parallelism, resources=resources,
             inherited=self.resources, limits=self.resource_limits,
@@ -284,7 +284,7 @@ class FrameInspection:
     ) -> _reports.WorkflowDataQualityReport | UnsupportedWorkflowOperationReport:
         """Alias for bounded data-quality checks."""
 
-        allocation = resolve_resources(
+        allocation = local_resources(
             memory_gb=memory_gb, memory_bytes=memory_bytes,
             max_parallelism=max_parallelism, resources=resources,
             inherited=self.resources, limits=self.resource_limits,
@@ -340,7 +340,7 @@ class FrameInspection:
     ) -> Result | UnsupportedWorkflowOperationReport:
         """Return a bounded local preview when admitted, otherwise report unsupported."""
 
-        allocation = resolve_resources(
+        allocation = local_resources(
             memory_gb=memory_gb, memory_bytes=memory_bytes,
             max_parallelism=max_parallelism, resources=resources,
             inherited=self.resources, limits=self.resource_limits,
@@ -360,7 +360,7 @@ class FrameInspection:
     ) -> Result | UnsupportedWorkflowOperationReport:
         """Return a bounded preview report using familiar DataFrame naming."""
 
-        allocation = resolve_resources(
+        allocation = local_resources(
             memory_gb=memory_gb, memory_bytes=memory_bytes,
             max_parallelism=max_parallelism, resources=resources,
             inherited=self.resources, limits=self.resource_limits,
@@ -380,7 +380,7 @@ class FrameInspection:
     ) -> Result | UnsupportedWorkflowOperationReport:
         """Return a bounded preview report for the requested row count."""
 
-        allocation = resolve_resources(
+        allocation = local_resources(
             memory_gb=memory_gb, memory_bytes=memory_bytes,
             max_parallelism=max_parallelism, resources=resources,
             inherited=self.resources, limits=self.resource_limits,

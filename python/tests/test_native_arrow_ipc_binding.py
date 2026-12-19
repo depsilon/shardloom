@@ -232,7 +232,7 @@ class NativeArrowIpcInputTests(unittest.TestCase):
         data = self.encode(pa.table({"key": [1, 2, 3, 4]}), "stream")
         with patch.object(pa.ipc, "open_stream", side_effect=AssertionError("opened")) as opened:
             with self.assertRaises(self.sl.ShardLoomResourceConfigurationError):
-                self.sl.from_arrow_ipc(data)
+                self.sl.from_arrow_ipc(data, memory_bytes=0)
             opened.assert_not_called()
         with patch.object(pa.ipc, "open_file", side_effect=AssertionError("retried")) as retried:
             with self.assertRaises((ValueError, self.sl.ShardLoomCommandError)):

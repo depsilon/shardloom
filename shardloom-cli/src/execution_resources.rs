@@ -17,6 +17,22 @@ pub(crate) struct ResourceArguments {
     memory_limit_bytes: Option<String>,
     parallelism_limit: Option<String>,
     inherited: Option<ExecutionResources>,
+    client: Option<Box<Declaration>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Declaration {
+    request: ExecutionResourceRequest,
+    memory_origin: Option<ExecutionResourceOrigin>,
+    parallelism_origin: Option<ExecutionResourceOrigin>,
+    limits: Option<ExecutionResourceLimits>,
+}
+
+#[derive(Clone, Copy)]
+enum Purpose {
+    Describe,
+    Explicit,
+    Local,
 }
 
 impl ResourceArguments {
@@ -63,16 +79,11 @@ impl ResourceArguments {
                 remaining.push(argument);
             }
         }
-        Ok((remaining.into_iter(), context.resolve(&arguments)?))
+        Ok((remaining.into_iter(), context.resolve_explicit(&arguments)?))
     }
 
     /// Read a complete resource tail. Historical explicit GiB/lane positionals
     /// remain accepted; named options provide bytes, origins and ceilings.
-    pub(crate) fn parse_complete(args: impl Iterator<Item = String>) -> Result<ExecutionResources> {
-        Self::parse_complete_in_context(args, &crate::command_context::CommandContext::default())
-    }
-
-    /// Resolve a complete resource tail against the caller's explicit command context.
     pub(crate) fn parse_complete_in_context(
         args: impl Iterator<Item = String>,
         context: &crate::command_context::CommandContext<'_>,
@@ -104,7 +115,9 @@ impl ResourceArguments {
                 ));
             }
             self.memory_gb = args.next();
-            self.max_parallelism = args.next();
+            self.max_parallelism = Some(args.next().ok_or_else(|| {
+                configuration_error("positional memory_gb requires max_parallelism")
+            })?);
         }
         Ok(())
     }
@@ -123,6 +136,18 @@ impl ResourceArguments {
             "--parallelism-origin" => &mut self.parallelism_origin,
             "--memory-limit-bytes" => &mut self.memory_limit_bytes,
             "--parallelism-limit" => &mut self.parallelism_limit,
+            "--client-resources" => {
+                if self.client.is_some() {
+                    return Err(configuration_error("duplicate client resource settings"));
+                }
+                let value = args
+                    .next()
+                    .ok_or_else(|| configuration_error("missing client resource settings"))?;
+                let flags = serde_json::from_str::<Vec<String>>(&value)
+                    .map_err(|_| configuration_error("invalid client resource settings"))?;
+                self.client = Some(Box::new(Self::client_settings(flags)?));
+                return Ok(true);
+            }
             "--resources-from-env" => {
                 if self.inherited.is_some() {
                     return Err(configuration_error(
@@ -146,38 +171,68 @@ impl ResourceArguments {
         Ok(true)
     }
 
-    pub(crate) fn optional(&self) -> Result<Option<ExecutionResources>> {
-        if self == &Self::default() {
-            Ok(None)
-        } else {
-            self.resolve().map(Some)
+    // A raw client command carries its inherited values separately from its
+    // call arguments. Only the command parser knows which tokens are data.
+    // Never allow this transport to load the environment or nest declarations.
+    fn client_settings(flags: Vec<String>) -> Result<Declaration> {
+        let mut values = flags.into_iter();
+        let mut client = Self::default();
+        while let Some(flag) = values.next() {
+            if !matches!(
+                flag.as_str(),
+                "--memory-bytes"
+                    | "--max-parallelism"
+                    | "--memory-origin"
+                    | "--parallelism-origin"
+                    | "--memory-limit-bytes"
+                    | "--parallelism-limit"
+            ) {
+                return Err(configuration_error("invalid client resource flag"));
+            }
+            client.parse_flag(&flag, &mut values)?;
         }
+        let declaration = client.declaration(None)?;
+        ExecutionResources::describe(declaration.request, None, declaration.limits)?;
+        Ok(declaration)
     }
 
+    /// Planning validates supplied values, including partial settings, without
+    /// probing the host or claiming a complete grant.
+    pub(crate) fn optional(&self) -> Result<Option<ExecutionResources>> {
+        if self == &Self::default() {
+            return Ok(None);
+        }
+        self.resolve_declaration(None, None, Purpose::Describe)
+    }
+
+    /// Strict internal consumers receive an already resolved allocation.
     pub(crate) fn resolve(&self) -> Result<ExecutionResources> {
-        self.resolve_with(None)
+        self.resolve_with(None, None, false)
     }
 
     pub(crate) fn resolve_with(
         &self,
         configured: Option<ExecutionResources>,
+        owner_limits: Option<ExecutionResourceLimits>,
+        local: bool,
     ) -> Result<ExecutionResources> {
+        let purpose = if local {
+            Purpose::Local
+        } else {
+            Purpose::Explicit
+        };
+        self.resolve_declaration(configured, owner_limits, purpose)?
+            .ok_or_else(|| configuration_error("execution requires a resolved allocation"))
+    }
+
+    fn declaration(&self, owner_limits: Option<ExecutionResourceLimits>) -> Result<Declaration> {
         let request = ExecutionResourceRequest {
             memory_gb: integer(self.memory_gb.as_deref(), "memory_gb (GiB)")?,
             memory_bytes: integer(self.memory_bytes.as_deref(), "memory_bytes")?,
             max_parallelism: integer(self.max_parallelism.as_deref(), "max_parallelism")?,
             origin: ExecutionResourceOrigin::ExecutionCall,
         };
-        let limits = if self.memory_limit_bytes.is_some() || self.parallelism_limit.is_some() {
-            Some(ExecutionResourceLimits::new(
-                integer(self.memory_limit_bytes.as_deref(), "memory_bytes ceiling")?,
-                integer(self.parallelism_limit.as_deref(), "max_parallelism ceiling")?,
-            )?)
-        } else {
-            None
-        };
-        let resources =
-            ExecutionResources::resolve(request, self.inherited.or(configured), limits)?;
+        let limits = self.limits(owner_limits)?;
         if self.memory_origin.is_some()
             && request.memory_gb.is_none()
             && request.memory_bytes.is_none()
@@ -191,21 +246,102 @@ impl ResourceArguments {
                 "--parallelism-origin requires --max-parallelism",
             ));
         }
+        let memory_origin = self.memory_origin.as_deref().map(str::parse).transpose()?;
+        let parallelism_origin = self
+            .parallelism_origin
+            .as_deref()
+            .map(str::parse)
+            .transpose()?;
+        Ok(Declaration {
+            request,
+            memory_origin,
+            parallelism_origin,
+            limits,
+        })
+    }
+
+    fn resolve_declaration(
+        &self,
+        configured: Option<ExecutionResources>,
+        owner_limits: Option<ExecutionResourceLimits>,
+        purpose: Purpose,
+    ) -> Result<Option<ExecutionResources>> {
+        let Declaration {
+            mut request,
+            mut memory_origin,
+            mut parallelism_origin,
+            mut limits,
+        } = self.declaration(owner_limits)?;
+        if let Some(client) = self.client.as_deref() {
+            // An explicit environment allocation replaces client defaults. A
+            // ceiling still applies even if every value has been overridden.
+            if let Some(ceiling) = client.limits {
+                limits = Some(limits.map_or(ceiling, |limit| limit.intersect(ceiling)));
+            }
+            if self.inherited.is_none() {
+                if request.memory_gb.is_none() && request.memory_bytes.is_none() {
+                    request.memory_bytes = client.request.memory_bytes;
+                    memory_origin = client.memory_origin;
+                }
+                if request.max_parallelism.is_none() {
+                    request.max_parallelism = client.request.max_parallelism;
+                    parallelism_origin = client.parallelism_origin;
+                }
+            }
+        }
+        let inherited = self.inherited.or(configured);
+        let resources = match purpose {
+            Purpose::Describe => {
+                let Some(resources) = ExecutionResources::describe(request, inherited, limits)?
+                else {
+                    return Ok(None);
+                };
+                resources
+            }
+            Purpose::Local
+                if ![memory_origin, parallelism_origin].iter().any(|origin| {
+                    matches!(
+                        origin,
+                        Some(
+                            ExecutionResourceOrigin::Platform
+                                | ExecutionResourceOrigin::Environment
+                        )
+                    )
+                }) =>
+            {
+                crate::resolve_local_resources(request, inherited, limits)?
+            }
+            Purpose::Explicit | Purpose::Local => {
+                ExecutionResources::resolve(request, inherited, limits)?
+            }
+        };
+        if memory_origin.is_none() && parallelism_origin.is_none() {
+            return Ok(Some(resources));
+        }
         ExecutionResources::from_declaration(
             resources.memory_bytes(),
             resources.max_parallelism(),
-            self.memory_origin
-                .as_deref()
-                .map(str::parse)
-                .transpose()?
-                .unwrap_or(resources.memory_origin()),
-            self.parallelism_origin
-                .as_deref()
-                .map(str::parse)
-                .transpose()?
-                .unwrap_or(resources.parallelism_origin()),
+            memory_origin.unwrap_or(resources.memory_origin()),
+            parallelism_origin.unwrap_or(resources.parallelism_origin()),
             resources.limits(),
         )
+        .map(Some)
+    }
+
+    fn limits(
+        &self,
+        inherited: Option<ExecutionResourceLimits>,
+    ) -> Result<Option<ExecutionResourceLimits>> {
+        if self.memory_limit_bytes.is_none() && self.parallelism_limit.is_none() {
+            return Ok(inherited);
+        }
+        let declared = ExecutionResourceLimits::new(
+            integer(self.memory_limit_bytes.as_deref(), "memory_bytes ceiling")?,
+            integer(self.parallelism_limit.as_deref(), "max_parallelism ceiling")?,
+        )?;
+        Ok(Some(
+            inherited.map_or(declared, |limits| limits.intersect(declared)),
+        ))
     }
 
     fn environment(
@@ -588,7 +724,65 @@ mod tests {
     }
 
     #[test]
-    fn empty_descriptions_are_inert_but_execution_requires_both_values() {
+    fn raw_client_settings_are_inert_non_recursive_and_cannot_raise_limits() {
+        for invalid in [
+            "{}",
+            r#"["--resources-from-env"]"#,
+            r#"["--client-resources","[]"]"#,
+            r#"["--memory-bytes","1","--memory-bytes","2"]"#,
+            r#"["--memory-bytes","0"]"#,
+            r#"["--max-parallelism","2","--parallelism-origin","automatic"]"#,
+            r#"["--memory-origin","session"]"#,
+            r#"["--memory-bytes","13","--memory-limit-bytes","12"]"#,
+        ] {
+            assert!(
+                parse(&["--client-resources", invalid]).is_err(),
+                "{invalid}"
+            );
+        }
+        let data = r#"["--memory-bytes","40","--memory-origin","context","--memory-limit-bytes","50","--parallelism-limit","4"]"#;
+        let pending = parse(&["--client-resources", data]).unwrap();
+        assert!(pending.optional().unwrap().is_none());
+        assert!(pending.resolve().is_err());
+        assert!(parse(&["--client-resources", data, "--client-resources", data]).is_err());
+        let owner = ExecutionResourceLimits::new(Some(60), Some(2)).unwrap();
+        let mut call = parse(&[
+            "--client-resources",
+            data,
+            "--max-parallelism",
+            "2",
+            "--memory-limit-bytes",
+            "55",
+        ])
+        .unwrap();
+        let resolved = call.resolve_with(None, Some(owner), false).unwrap();
+        assert_eq!(resolved.memory_bytes(), 40);
+        assert_eq!(resolved.memory_origin(), ExecutionResourceOrigin::Context);
+        assert_eq!(
+            resolved.parallelism_origin(),
+            ExecutionResourceOrigin::ExecutionCall
+        );
+        assert_eq!(
+            resolved.limits(),
+            Some(ExecutionResourceLimits::new(Some(50), Some(2)).unwrap())
+        );
+        call.memory_bytes = Some("47".into());
+        assert_eq!(
+            call.resolve().unwrap().memory_origin(),
+            ExecutionResourceOrigin::ExecutionCall
+        );
+        call.memory_bytes = Some("51".into());
+        assert!(call.resolve_with(None, Some(owner), true).is_err());
+        call.memory_bytes = None;
+        call.max_parallelism = None;
+        call.inherited = Some(
+            ExecutionResources::from_bytes(51, 1, ExecutionResourceOrigin::Environment).unwrap(),
+        );
+        assert!(call.resolve_with(None, Some(owner), true).is_err());
+    }
+
+    #[test]
+    fn empty_descriptions_are_inert_but_strict_resolution_requires_both_values() {
         assert_eq!(ResourceArguments::default().optional().unwrap(), None);
         for values in [
             vec![],

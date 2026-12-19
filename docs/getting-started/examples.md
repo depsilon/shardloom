@@ -13,11 +13,11 @@ object-store/lakehouse, Foundry, or Spark-displacement claims.
 These examples use the published [1.3.0 API](package-user-install.md) and
 can run from an installed package or its matching [source tag](source-checkout-install.md). The
 [migration guide](../reference/python-api-migration.md) covers the 0.7.0
-Context/Result and error contracts. Memory and parallelism allocations remain
-explicit. Configure them once on
-`sl.context(...)`, then use `ctx.read(path)`; use explicit
-schemas or format-specific helpers when a test, benchmark, or reproducibility
-workflow needs them. The examples must emit ShardLoom evidence instead of
+Context/Result and error contracts. For 1.3.0, configure memory and parallelism
+once on `sl.context(...)`, then use `ctx.read(path)`. Current source builds
+support [automatic local sizing](../reference/python-api-migration.md#local-resource-selection).
+Use explicit schemas or format-specific helpers when a test, benchmark or
+reproducibility workflow needs them. The examples must emit ShardLoom evidence instead of
 delegating unsupported work to another engine. The 16 GiB / 8 lane allocations
 shown below are illustrative caller choices, not recommendations, defaults, or
 measured usage.

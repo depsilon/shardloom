@@ -381,9 +381,9 @@ class NativeBindingTests(unittest.TestCase):
             lazy = ctx.range(0, 3)
             self.assertIsNone(ctx.resources)
             with self.assertRaises(sl.ShardLoomResourceConfigurationError):
-                lazy.collect()
+                lazy.collect(max_parallelism=0)
             with self.assertRaises(sl.ShardLoomResourceConfigurationError):
-                ctx.from_arrow_table(Producer())
+                ctx.from_arrow_table(Producer(), memory_bytes=-1)
             limited = sl.context(transport="native", resource_limits=sl.ExecutionResourceLimits(memory_bytes=4096))
             with self.assertRaises(sl.ShardLoomResourceConfigurationError):
                 limited.from_arrow_table(Producer(), resources=sl.ExecutionResources(8192, 1))
@@ -2028,7 +2028,7 @@ assert later.row_count == 2
         self.addCleanup(client.close)
         frame = sl.from_batches(producer, schema={"n": "int64"}, streaming=True, client=client)
         with self.assertRaises(ValueError):
-            frame.collect(check=True)
+            frame.collect(memory_bytes=0, check=True)
         self.assertEqual(events, [])
         with self.assertRaises(Exception) as refused:
             frame.collect(memory_bytes=1, max_parallelism=1, check=True)
@@ -2505,19 +2505,13 @@ assert later.row_count == 2
             )
             self.assertEqual(session.snapshot()["memory_limit_bytes"], 16 << 20)
 
-            opens_before_missing_grant = session.snapshot()["prepared_source_opens"]
-            missing_grant = self.command_envelope(session, self.command_args(path, "count"))
-            self.assertEqual(missing_grant["status"], "error", missing_grant)
-            self.assert_no_command_fallback(missing_grant)
-            reasons = [
-                str(item.get("reason", "")).lower()
-                for item in missing_grant.get("diagnostics", [])
-            ]
-            self.assertTrue(
-                any("missing required execution resources" in reason for reason in reasons),
-                missing_grant,
-            )
-            self.assertEqual(session.snapshot()["prepared_source_opens"], opens_before_missing_grant)
+            automatic = self.command_envelope(session, self.command_args(path, "count"))
+            self.assertEqual(automatic["status"], "success", automatic)
+            self.assert_no_command_fallback(automatic)
+            fields = self.command_fields(automatic)
+            self.assertEqual(fields["execution_resource_memory_origin"], "automatic")
+            self.assertEqual(fields["execution_resource_parallelism_origin"], "automatic")
+            self.assertEqual(fields["result_jsonl"], '{"count_all":5}\n')
 
     def test_session_command_inside_columnar_producer_preserves_join_dependency(self):
         pa = self.arrow()

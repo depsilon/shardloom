@@ -24,7 +24,7 @@ from .client import (
 )
 from .models import Diagnostic, OutputEnvelope
 from .execution_resources import (
-    ExecutionResourceLimits, ExecutionResources, optional_resources, resolve_resources,
+    ExecutionResourceLimits, ExecutionResources, _LocalRequest, local_declaration, local_resources, resolve_resources,
     merge_resource_limits,
 )
 from . import query as _query
@@ -105,7 +105,7 @@ class ShardLoomContext:
         if client is not None and getattr(client, "recursion_limit", 1000) != selected_recursion_limit:
             raise ValueError("context recursion_limit must match the supplied client's immutable policy")
         limits = merge_resource_limits(resource_limits, getattr(client, "resource_limits", None))
-        self._resources = optional_resources(
+        self._resources = local_declaration(
             memory_gb=memory_gb, memory_bytes=memory_bytes, max_parallelism=max_parallelism,
             resources=resources, inherited=getattr(client, "resources", None),
             limits=limits, origin="context",
@@ -129,8 +129,8 @@ class ShardLoomContext:
         self.batch_functions = BatchFunctionRegistry(self.client)
 
     @property
-    def resources(self) -> ExecutionResources | None:
-        """Return the allocation inherited by work created from this context."""
+    def resources(self) -> ExecutionResources | _LocalRequest | None:
+        """Return configured values. Omitted fields stay unset until local execution."""
 
         return self._resources
 
@@ -306,7 +306,7 @@ class ShardLoomContext:
     ) -> PublicWorkflowRoute:
         """Return the shared public route envelope before execution."""
 
-        allocation = optional_resources(
+        allocation = local_declaration(
             memory_gb=memory_gb, memory_bytes=memory_bytes, max_parallelism=max_parallelism,
             resources=resources, inherited=self.resources, limits=self.resource_limits,
         )
@@ -348,7 +348,7 @@ class ShardLoomContext:
     ) -> PublicWorkflowExecution:
         """Execute a supported query or data workflow with the ShardLoom engine."""
 
-        allocation = resolve_resources(
+        allocation = local_resources(
             memory_gb=memory_gb, memory_bytes=memory_bytes, max_parallelism=max_parallelism,
             resources=resources, inherited=self.resources, limits=self.resource_limits,
         )
@@ -388,7 +388,7 @@ class ShardLoomContext:
         This prepares source data; it does not prepare or execute a query.
         """
 
-        allocation = resolve_resources(
+        allocation = local_resources(
             memory_gb=memory_gb, memory_bytes=memory_bytes, max_parallelism=max_parallelism,
             resources=resources, inherited=self.resources, limits=self.resource_limits,
         )
@@ -866,7 +866,7 @@ class ShardLoomContext:
         resources: ExecutionResources | None = None,
     ) -> LazyFrame:
         """Create a scoped source-free literal projection for local output runtime."""
-        allocation = resolve_resources(
+        allocation = local_resources(
             memory_gb=memory_gb, memory_bytes=memory_bytes, max_parallelism=max_parallelism,
             resources=resources, inherited=self.resources, limits=self.resource_limits,
         )
@@ -896,7 +896,7 @@ class ShardLoomContext:
         rows and range expressions stay on `ctx.from_rows(...).with_column(...)`
         and `ctx.range(...).with_column(...)`.
         """
-        allocation = resolve_resources(
+        allocation = local_resources(
             memory_gb=memory_gb, memory_bytes=memory_bytes, max_parallelism=max_parallelism,
             resources=resources, inherited=self.resources, limits=self.resource_limits,
         )
@@ -1472,7 +1472,7 @@ class ShardLoomContext:
     ) -> _client.VortexIngestSmokeReport:
         """Load a local input file into a Vortex file at the selected destination."""
 
-        resources = resolve_resources(
+        resources = local_resources(
             memory_gb=memory_gb, memory_bytes=memory_bytes, max_parallelism=max_parallelism,
             resources=resources, inherited=self.resources, limits=self.resource_limits,
         )
@@ -1763,7 +1763,7 @@ class ShardLoomContext:
         ))
         if shared and self._preparation_session is not None:
             return self._preparation_session
-        allocation = optional_resources(
+        allocation = local_declaration(
             memory_gb=memory_gb, memory_bytes=memory_bytes,
             max_parallelism=max_parallelism, resources=resources,
             inherited=self.resources, limits=merge_resource_limits(self.resource_limits, resource_limits), origin="session",
@@ -1785,7 +1785,7 @@ class ShardLoomContext:
         resources: ExecutionResources | None = None,
     ) -> LazyFrame:
         """Reuse completed native data through its actual retained owner."""
-        allocation = resolve_resources(
+        allocation = local_resources(
             memory_gb=memory_gb, memory_bytes=memory_bytes, max_parallelism=max_parallelism,
             resources=resources, inherited=self.resources, limits=self.resource_limits,
         )
@@ -1825,7 +1825,7 @@ class ShardLoomContext:
     def _binary_object_call(self, method, *args, resources=None):
         from ._native_backend import _checked_native_call, native_resources
 
-        allocation = resolve_resources(
+        allocation = local_resources(
             resources=resources, inherited=self.resources, limits=self.resource_limits,
         )
         backend = self.client._native_backend_for(allocation)
@@ -1842,7 +1842,7 @@ class ShardLoomContext:
         resources: ExecutionResources | None = None,
     ) -> LazyFrame:
         """Declare native rows; use an explicit schema for rich types or empty columns."""
-        allocation = resolve_resources(
+        allocation = local_resources(
             memory_gb=memory_gb, memory_bytes=memory_bytes, max_parallelism=max_parallelism,
             resources=resources, inherited=self.resources, limits=self.resource_limits,
         )
@@ -1863,7 +1863,7 @@ class ShardLoomContext:
         resources: ExecutionResources | None = None,
     ) -> LazyFrame:
         """Declare a literal table through this context's native engine."""
-        allocation = resolve_resources(
+        allocation = local_resources(
             memory_gb=memory_gb, memory_bytes=memory_bytes, max_parallelism=max_parallelism,
             resources=resources, inherited=self.resources, limits=self.resource_limits,
         )
@@ -1902,7 +1902,7 @@ class ShardLoomContext:
         resources: ExecutionResources | None = None,
     ) -> LazyFrame:
         """Create a scoped source-free calendar/date dimension using this context's client."""
-        allocation = resolve_resources(
+        allocation = local_resources(
             memory_gb=memory_gb, memory_bytes=memory_bytes, max_parallelism=max_parallelism,
             resources=resources, inherited=self.resources, limits=self.resource_limits,
         )
@@ -1928,7 +1928,7 @@ class ShardLoomContext:
         resources: ExecutionResources | None = None,
     ) -> LazyFrame | UnsupportedWorkflowOperationReport:
         """Normalize a bounded pandas input into native scalar rows."""
-        allocation = resolve_resources(
+        allocation = local_resources(
             memory_gb=memory_gb, memory_bytes=memory_bytes, max_parallelism=max_parallelism,
             resources=resources, inherited=self.resources, limits=self.resource_limits,
         )
@@ -1958,7 +1958,7 @@ class ShardLoomContext:
         Native results from the same session retain their existing owner.
         The subprocess transport uses the explicit bounded row adapter.
         """
-        allocation = resolve_resources(
+        allocation = local_resources(
             memory_gb=memory_gb, memory_bytes=memory_bytes, max_parallelism=max_parallelism,
             resources=resources, inherited=self.resources, limits=self.resource_limits,
         )
@@ -1983,7 +1983,7 @@ class ShardLoomContext:
         resources: ExecutionResources | None = None,
     ) -> LazyFrame:
         """Import complete messages for the pinned Vortex provider under this context's grant."""
-        allocation = resolve_resources(
+        allocation = local_resources(
             memory_gb=memory_gb, memory_bytes=memory_bytes, max_parallelism=max_parallelism,
             resources=resources, inherited=self.resources, limits=self.resource_limits,
         )
@@ -2004,7 +2004,7 @@ class ShardLoomContext:
         resources: ExecutionResources | None = None,
     ) -> LazyFrame | UnsupportedWorkflowOperationReport:
         """Import a snapshot of an Arrow IPC file or stream under the current grant."""
-        allocation = resolve_resources(
+        allocation = local_resources(
             memory_gb=memory_gb, memory_bytes=memory_bytes, max_parallelism=max_parallelism,
             resources=resources, inherited=self.resources, limits=self.resource_limits,
         )
@@ -2103,7 +2103,7 @@ def context(
     installation choice. Construction does not execute or allocate resources.
     """
 
-    resources = optional_resources(
+    resources = local_declaration(
         memory_gb=memory_gb, memory_bytes=memory_bytes, max_parallelism=max_parallelism,
         resources=resources, inherited=getattr(client, "resources", None),
         limits=merge_resource_limits(resource_limits, getattr(client, "resource_limits", None)), origin="context",
@@ -2173,7 +2173,7 @@ def session(
     it does not run the CLI or create a daemon/global cache.
     """
 
-    resources = optional_resources(
+    resources = local_declaration(
         memory_gb=memory_gb, memory_bytes=memory_bytes, max_parallelism=max_parallelism,
         resources=resources, inherited=getattr(client, "resources", None),
         limits=merge_resource_limits(resource_limits, getattr(client, "resource_limits", None)), origin="session",

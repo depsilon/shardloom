@@ -16,7 +16,7 @@ input and output formats and one shared execution engine. Use SQL or DataFrames 
 Python, run queries from the command line, or embed ShardLoom in an application.
 
 ShardLoom reduces unnecessary reads, decoding, and intermediate data movement while
-keeping memory and parallelism explicit. The published technical preview supports
+enforcing memory and parallelism limits. The published technical preview supports
 specific local analytical workflows; broader capabilities remain under development.
 
 **[Explore the website](https://shardloom.io/) · [Read the field guide](https://shardloom.io/field-guide/) · [Install and run](https://shardloom.io/field-guide/start-local-proof/)**
@@ -71,6 +71,11 @@ The DataFrame is lazy: reading, filtering, and sorting describe the work; `colle
 executes it. The example creates its own input and cleans its temporary directory.
 Memory and parallelism are illustrative caller choices. Continue with
 [SQL and writing results](https://shardloom.io/field-guide/start-local-proof).
+
+**Current source builds** let you start with `ctx = sl.context()`. The engine
+chooses a memory budget and a limit on parallel work when local execution starts.
+Set either value to override it. The published 1.3.0 example above supplies both.
+See [local resource selection](docs/reference/python-api-migration.md#local-resource-selection).
 
 ## New in 1.3.0
 

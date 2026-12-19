@@ -9,7 +9,7 @@ import os
 from typing import Mapping, Sequence
 
 from .client import CommandPart, FanoutOutputs, _iter_fanout_outputs, _schema_command_arg
-from .execution_resources import ExecutionResources, resource_command_args
+from .execution_resources import ExecutionResources, _LocalRequest, resource_command_args
 
 
 def workflow_arguments(
@@ -48,7 +48,7 @@ def workflow_arguments(
     vortex_rolling_window: str | None = None,
     vortex_sort_rows: str | None = None,
     vortex_aggregate: str | None = None,
-    resources: ExecutionResources | None,
+    resources: ExecutionResources | _LocalRequest | None,
     spill: Mapping[str, object] | str | None = None,
 ) -> list[CommandPart]:
     """Serialize the same workflow for the CLI and the native workflow binder."""

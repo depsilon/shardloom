@@ -1,10 +1,11 @@
 """Direct in-process plans and results for the optional native extension.
 
-Declarations are inert; execution requires explicit resources. For example::
+Local operations choose missing resource values at execution. Pass
+``ExecutionResources`` to the session for a fixed allocation. For example::
 
-    from shardloom.native import ExecutionResources, Relation, Session, col, lit
+    from shardloom.native import Relation, Session, col, lit
 
-    session = Session(ExecutionResources(256 << 20, 2))
+    session = Session()
     source = session.from_range("value", 0, 1, 100_000)
     relation = Relation.scan("memory://values").filter(col("value") > lit(10))
     plan = session.plan(relation, sources=[("memory://values", source)])

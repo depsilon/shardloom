@@ -13,7 +13,7 @@ Application command count: 14
 
 Maintainer command count: 189
 
-Registry source SHA-256: `a763d96ac5496c5f445977d4c330c113add3accc7a6df3f96ec6e857f3b78f7b`
+Registry source SHA-256: `76b9c5f8c037362907750a9e03af48e34d162bd51fb7600bb97cfdbe30cfbba3`
 <!-- END GENERATED COMMAND COUNTS -->
 
 Support-state vocabulary: executable, feature_gated, diagnostic_only, report_only, blocked, future

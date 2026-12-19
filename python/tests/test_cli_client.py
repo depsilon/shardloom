@@ -7373,7 +7373,7 @@ class ShardLoomClientTests(unittest.TestCase):
         client = ShardLoomClient(binary=["shardloom"])
 
         with self.assertRaises(ValueError):
-            client.vortex_count("file.vortex", execute_local_encoded_count=True)
+            client.vortex_count("file.vortex", execute_local_encoded_count=True, memory_gb=-1)
         with self.assertRaises(ValueError):
             client.vortex_filter(
                 "file.vortex",

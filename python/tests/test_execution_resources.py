@@ -1,12 +1,13 @@
 """Caller allocation is explicit, exact, immutable and independent of ambient state."""
 
+from dataclasses import replace
 import os
 import unittest
 from unittest.mock import patch
 
 from shardloom.execution_resources import (
     BYTES_PER_GIB, MAX_MEMORY_BYTES, ExecutionResourceLimits, ExecutionResources,
-    ShardLoomResourceConfigurationError, resolve_resources, optional_resources,
+    ShardLoomResourceConfigurationError, resolve_resources, local_declaration, local_resources,
     merge_resource_limits,
 )
 
@@ -86,15 +87,38 @@ class ExecutionResourcesTests(unittest.TestCase):
                 with self.assertRaises(ShardLoomResourceConfigurationError):
                     ExecutionResources.from_env({"SHARDLOOM_MEMORY_GB": "1", "SHARDLOOM_MAX_PARALLELISM": invalid})
 
-    def test_ceiling_only_configuration_is_inert_but_partial_allocations_are_errors(self):
+    def test_replacing_a_pending_request_cannot_skip_validation(self):
+        pending = local_declaration(memory_bytes=64, limits=ExecutionResourceLimits(128, 2))
+        for changes in (dict(memory_bytes=0), dict(memory_bytes=129), dict(max_parallelism=True),
+                        dict(max_parallelism=3), dict(limits=object()), dict(memory_origin="automatic"),
+                        dict(parallelism_origin="environment"), dict(memory_origin="platform")):
+            with self.subTest(changes=changes):
+                with self.assertRaises(ShardLoomResourceConfigurationError):
+                    replace(pending, **changes)
+
+    def test_ceiling_only_configuration_is_inert_and_partial_settings_are_inherited(self):
         limits = ExecutionResourceLimits(1024, 2)
-        self.assertIsNone(optional_resources(limits=limits))
+        self.assertIsNone(local_declaration(limits=limits))
         for invalid in ({}, 1, "1024", False):
             with self.assertRaises(ShardLoomResourceConfigurationError):
-                optional_resources(limits=invalid)
+                local_declaration(limits=invalid)
         for supplied in ({"memory_bytes": 512}, {"max_parallelism": 1}):
+            partial = local_declaration(origin="session", limits=limits, **supplied)
+            self.assertEqual(partial.memory_bytes, supplied.get("memory_bytes"))
+            self.assertEqual(partial.max_parallelism, supplied.get("max_parallelism"))
+            self.assertEqual(partial.limits, limits)
+            complete = local_resources(inherited=partial, **(
+                {"max_parallelism": 1} if partial.memory_bytes is not None else {"memory_bytes": 512}
+            ))
+            self.assertEqual((complete.memory_bytes, complete.max_parallelism), (512, 1))
+            self.assertEqual(complete.limits, limits)
+            self.assertEqual(complete.memory_origin, "session" if partial.memory_bytes else "execution_call")
+            self.assertEqual(complete.parallelism_origin, "session" if partial.max_parallelism else "execution_call")
             with self.assertRaises(ShardLoomResourceConfigurationError):
-                optional_resources(limits=limits, **supplied)
+                resolve_resources(inherited=partial)
+            for origin in ("platform", "environment"):
+                with self.assertRaises(ShardLoomResourceConfigurationError):
+                    local_declaration(origin=origin, **supplied)
         self.assertEqual(merge_resource_limits(limits, ExecutionResourceLimits(2048, 1)),
                          ExecutionResourceLimits(1024, 1))
         with self.assertRaises(ShardLoomResourceConfigurationError):

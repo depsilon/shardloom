@@ -16,7 +16,7 @@ import time
 import weakref
 from collections.abc import Mapping
 
-from .execution_resources import ExecutionResources
+from .execution_resources import ExecutionResources, ShardLoomResourceConfigurationError, _LocalRequest
 from .models import OutputEnvelope
 
 _OUTPUT_WINDOW_BYTES = 4_194_304
@@ -113,8 +113,19 @@ def load_native():
         ) from error
 
 
-def native_resources(module, allocation: ExecutionResources):
+def native_resources(module, allocation: ExecutionResources | _LocalRequest):
     limits = allocation.limits
+    if isinstance(allocation, _LocalRequest):
+        try:
+            return module.ExecutionResources._local(
+                allocation.memory_bytes, allocation.max_parallelism,
+                origin=(allocation.memory_origin if allocation.memory_bytes is not None
+                        else allocation.parallelism_origin),
+                memory_limit_bytes=None if limits is None else limits.memory_bytes,
+                parallelism_limit=None if limits is None else limits.max_parallelism,
+            )
+        except ValueError as exc:
+            raise ShardLoomResourceConfigurationError(str(exc)) from exc
     return module.ExecutionResources(
         allocation.memory_bytes, allocation.max_parallelism,
         memory_origin=allocation.memory_origin,
@@ -199,7 +210,7 @@ def _checked_native_call(function, *args, **kwargs):
 
 
 class NativeBackend:
-    def __init__(self, allocation: ExecutionResources | None, limits, timeout=None, *, float_policy="strict", recursion_limit=1000):
+    def __init__(self, allocation: ExecutionResources | _LocalRequest | None, limits, timeout=None, *, float_policy="strict", recursion_limit=1000):
         float_policy = normalize_float_policy(float_policy)
         recursion_limit = normalize_recursion_limit(recursion_limit)
         self.module = load_native()
@@ -209,7 +220,7 @@ class NativeBackend:
         # A shared client's administrator policy persists. Per-context/per-call
         # ceilings accompany every operation but cannot change the client policy.
         self.session = self.module.Session(
-            None if allocation is None else native_resources(self.module, allocation),
+            native_resources(self.module, allocation) if isinstance(allocation, ExecutionResources) else None,
             memory_limit_bytes=None if limits is None else limits.memory_bytes,
             parallelism_limit=None if limits is None else limits.max_parallelism,
             float_policy=float_policy,
@@ -327,7 +338,7 @@ class NativeBackend:
         from .errors import ShardLoomCommandError
 
         try:
-            resources = None if allocation is None else native_resources(self.module, allocation)
+            resources = native_resources(self.module, allocation) if isinstance(allocation, ExecutionResources) else None
             fields = self._plan(request, allocation, resources=resources, inspect_only=True)
         except Exception as error:
             envelope = error.envelope if isinstance(error, ShardLoomCommandError) else _failure(error, check=False)

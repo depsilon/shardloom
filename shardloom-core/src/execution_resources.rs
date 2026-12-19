@@ -1,4 +1,4 @@
-//! Explicit caller allocation, before input inspection or native execution.
+//! Per-operation allocation, before input inspection or native execution.
 //!
 //! This configuration grants permission; it neither allocates memory nor measures
 //! usage. Native providers must attach the resolved values to their existing
@@ -9,7 +9,7 @@ use crate::{Result, ShardLoomError};
 /// Bytes in the public `memory_gb` unit, which denotes a binary GiB.
 pub const BYTES_PER_GIB: u64 = 1 << 30;
 
-/// Where an explicitly supplied execution resource value originated.
+/// Where a resolved execution resource value originated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExecutionResourceOrigin {
     ExecutionCall,
@@ -17,6 +17,8 @@ pub enum ExecutionResourceOrigin {
     Session,
     Environment,
     Platform,
+    /// Estimated at local admission. This is never a caller-supplied origin.
+    Automatic,
 }
 
 impl ExecutionResourceOrigin {
@@ -28,6 +30,7 @@ impl ExecutionResourceOrigin {
             Self::Session => "session",
             Self::Environment => "environment",
             Self::Platform => "platform",
+            Self::Automatic => "automatic",
         }
     }
 }
@@ -52,7 +55,8 @@ impl std::str::FromStr for ExecutionResourceOrigin {
 /// Optional declarations for resolution against an explicit inherited allocation.
 ///
 /// Both memory spellings in one declaration conflict, even when numerically equal.
-/// A missing field inherits only from `ExecutionResources`, never from the host.
+/// Strict resolution can inherit from a configured allocation. Only local
+/// execution can ask a runtime for estimates of missing fields.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExecutionResourceRequest {
     pub memory_gb: Option<u64>,
@@ -109,7 +113,9 @@ impl ExecutionResourceLimits {
         self.max_parallelism
     }
 
-    fn intersect(self, other: Self) -> Self {
+    /// Intersect two independent authorizations without relaxing either.
+    #[must_use]
+    pub fn intersect(self, other: Self) -> Self {
         Self {
             memory_bytes: smaller(self.memory_bytes, other.memory_bytes),
             max_parallelism: smaller(self.max_parallelism, other.max_parallelism),
@@ -173,70 +179,64 @@ impl ExecutionResources {
         inherited: Option<Self>,
         limits: Option<ExecutionResourceLimits>,
     ) -> Result<Self> {
-        if request.memory_gb.is_some() && request.memory_bytes.is_some() {
-            return Err(configuration_error(
-                "supply only one of memory_gb (GiB) and memory_bytes",
-            ));
+        Allocation::validate(request, inherited, limits)?.complete()
+    }
+
+    /// Validate a description without sampling hardware or inventing a grant.
+    ///
+    /// # Errors
+    /// Rejects invalid explicit settings, including partial over-ceiling requests.
+    pub fn describe(
+        request: ExecutionResourceRequest,
+        inherited: Option<Self>,
+        limits: Option<ExecutionResourceLimits>,
+    ) -> Result<Option<Self>> {
+        let declaration = Allocation::validate(request, inherited, limits)?;
+        if declaration.memory.is_none() || declaration.max_parallelism.is_none() {
+            return Ok(None);
         }
-        require_positive(request.memory_gb, "memory_gb")?;
-        require_positive(request.memory_bytes, "memory_bytes")?;
-        if request.max_parallelism == Some(0) {
-            return Err(configuration_error("max_parallelism must be positive"));
-        }
-        let supplied_memory = match request.memory_gb {
-            Some(gib) => Some(gib.checked_mul(BYTES_PER_GIB).ok_or_else(|| {
-                configuration_error("memory_gb exceeds the supported unsigned 64-bit byte range")
-            })?),
-            None => request.memory_bytes,
-        };
-        let memory = supplied_memory
-            .map(|value| (value, request.origin))
-            .or(inherited.map(|value| (value.memory_bytes, value.memory_origin)));
-        let max_parallelism = request
-            .max_parallelism
-            .map(|value| (value, request.origin))
-            .or(inherited.map(|value| (value.max_parallelism, value.parallelism_origin)));
-        let (Some((memory_bytes, memory_origin)), Some((max_parallelism, parallelism_origin))) =
-            (memory, max_parallelism)
-        else {
-            let missing = match (memory.is_none(), max_parallelism.is_none()) {
-                (true, true) => "memory_gb (or memory_bytes) and max_parallelism",
-                (true, false) => "memory_gb (or memory_bytes)",
-                (false, _) => "max_parallelism",
-            };
-            return Err(configuration_error(format!(
-                "missing required execution resources: {missing}; configure a context/session or supply them on this execution call"
-            )));
-        };
-        let limits = match (inherited.and_then(|value| value.limits), limits) {
-            (Some(previous), Some(next)) => Some(previous.intersect(next)),
-            (previous, next) => previous.or(next),
-        };
-        if let Some(ceiling) = limits {
-            if ceiling
-                .memory_bytes
-                .is_some_and(|value| memory_bytes > value)
-            {
-                return Err(configuration_error(
-                    "memory allocation exceeds the authorized memory_bytes ceiling",
+        declaration.complete().map(Some)
+    }
+
+    /// Fill omitted local settings lazily. The core never probes hardware.
+    /// Validate explicit quantities and inherited ceilings before either probe.
+    ///
+    /// # Errors
+    /// Rejects invalid or unauthorized declarations and missing memory estimates.
+    /// Environment and platform requests require complete explicit settings.
+    pub fn resolve_local(
+        request: ExecutionResourceRequest,
+        inherited: Option<Self>,
+        limits: Option<ExecutionResourceLimits>,
+        estimate_bytes: impl FnOnce() -> Result<u64>,
+        available_lanes: impl FnOnce() -> usize,
+    ) -> Result<Self> {
+        let mut grant = Allocation::validate(request, inherited, limits)?;
+        if !matches!(
+            request.origin,
+            ExecutionResourceOrigin::Environment | ExecutionResourceOrigin::Platform
+        ) {
+            if grant.memory.is_none() {
+                let bytes = estimate_bytes()?;
+                require_positive(Some(bytes), "automatic memory_bytes")?;
+                let ceiling = grant
+                    .limits
+                    .and_then(ExecutionResourceLimits::memory_bytes)
+                    .unwrap_or(u64::MAX);
+                grant.memory = Some((bytes.min(ceiling), ExecutionResourceOrigin::Automatic));
+            }
+            if grant.max_parallelism.is_none() {
+                let ceiling = grant
+                    .limits
+                    .and_then(ExecutionResourceLimits::max_parallelism)
+                    .unwrap_or(usize::MAX);
+                grant.max_parallelism = Some((
+                    available_lanes().max(1).min(ceiling),
+                    ExecutionResourceOrigin::Automatic,
                 ));
             }
-            if ceiling
-                .max_parallelism
-                .is_some_and(|value| max_parallelism > value)
-            {
-                return Err(configuration_error(
-                    "max_parallelism exceeds the authorized execution-lane ceiling",
-                ));
-            }
         }
-        Ok(Self {
-            memory_bytes,
-            max_parallelism,
-            memory_origin,
-            parallelism_origin,
-            limits,
-        })
+        grant.complete()
     }
 
     /// Construct a complete exact-byte declaration with one explicit origin.
@@ -378,9 +378,18 @@ impl ExecutionResources {
     /// Captures strongly-typed configuration evidence (`E2E-ARCH-01`).
     #[must_use]
     pub fn typed_evidence(self) -> ExecutionResourcesEvidence {
+        let automatic = (
+            self.memory_origin == ExecutionResourceOrigin::Automatic,
+            self.parallelism_origin == ExecutionResourceOrigin::Automatic,
+        );
         ExecutionResourcesEvidence {
             schema_version: "shardloom.execution_resources.v1".to_string(),
-            configuration_status: "explicit_validated".to_string(),
+            configuration_status: match automatic {
+                (false, false) => "explicit_validated",
+                (true, true) => "automatic_validated",
+                _ => "mixed_validated",
+            }
+            .to_string(),
             declared_memory_bytes: self.memory_bytes.to_string(),
             declared_memory_gb: self
                 .whole_gib()
@@ -401,7 +410,12 @@ impl ExecutionResources {
                 .to_string(),
             parallelism_semantics: "integer_execution_lane_ceiling_not_cpu_quota_or_utilization"
                 .to_string(),
-            origin_scope: "caller_supplied_provenance_not_platform_authentication".to_string(),
+            origin_scope: if automatic == (false, false) {
+                "caller_supplied_provenance_not_platform_authentication"
+            } else {
+                "local_resource_resolution_not_platform_authentication"
+            }
+            .to_string(),
             whole_process_memory_limit_enforced: "false".to_string(),
         }
     }
@@ -411,6 +425,99 @@ impl ExecutionResources {
     #[must_use]
     pub fn evidence_fields(self) -> Vec<(String, String)> {
         self.typed_evidence().to_fields()
+    }
+}
+
+/// Validated quantities before the local runtime supplies any missing values.
+struct Allocation {
+    memory: Option<(u64, ExecutionResourceOrigin)>,
+    max_parallelism: Option<(usize, ExecutionResourceOrigin)>,
+    limits: Option<ExecutionResourceLimits>,
+}
+
+impl Allocation {
+    fn validate(
+        request: ExecutionResourceRequest,
+        inherited: Option<ExecutionResources>,
+        limits: Option<ExecutionResourceLimits>,
+    ) -> Result<Self> {
+        if request.memory_gb.is_some() && request.memory_bytes.is_some() {
+            return Err(configuration_error(
+                "supply only one of memory_gb (GiB) and memory_bytes",
+            ));
+        }
+        require_positive(request.memory_gb, "memory_gb")?;
+        require_positive(request.memory_bytes, "memory_bytes")?;
+        if request.max_parallelism == Some(0) {
+            return Err(configuration_error("max_parallelism must be positive"));
+        }
+        let supplied_memory = match request.memory_gb {
+            Some(gib) => Some(gib.checked_mul(BYTES_PER_GIB).ok_or_else(|| {
+                configuration_error("memory_gb exceeds the supported unsigned 64-bit byte range")
+            })?),
+            None => request.memory_bytes,
+        };
+        let memory = supplied_memory
+            .map(|value| (value, request.origin))
+            .or(inherited.map(|value| (value.memory_bytes, value.memory_origin)));
+        let max_parallelism = request
+            .max_parallelism
+            .map(|value| (value, request.origin))
+            .or(inherited.map(|value| (value.max_parallelism, value.parallelism_origin)));
+        let limits = match (inherited.and_then(|value| value.limits), limits) {
+            (Some(previous), Some(next)) => Some(previous.intersect(next)),
+            (previous, next) => previous.or(next),
+        };
+        if let Some(ceiling) = limits {
+            if memory
+                .zip(ceiling.memory_bytes)
+                .is_some_and(|((value, _), limit)| value > limit)
+            {
+                return Err(configuration_error(
+                    "memory allocation exceeds the authorized memory_bytes ceiling",
+                ));
+            }
+            if max_parallelism
+                .zip(ceiling.max_parallelism)
+                .is_some_and(|((value, _), limit)| value > limit)
+            {
+                return Err(configuration_error(
+                    "max_parallelism exceeds the authorized execution-lane ceiling",
+                ));
+            }
+        }
+        Ok(Self {
+            memory,
+            max_parallelism,
+            limits,
+        })
+    }
+
+    fn complete(self) -> Result<ExecutionResources> {
+        let Self {
+            memory,
+            max_parallelism,
+            limits,
+        } = self;
+        let (Some((memory_bytes, memory_origin)), Some((max_parallelism, parallelism_origin))) =
+            (memory, max_parallelism)
+        else {
+            let missing = match (memory.is_none(), max_parallelism.is_none()) {
+                (true, true) => "memory_gb (or memory_bytes) and max_parallelism",
+                (true, false) => "memory_gb (or memory_bytes)",
+                (false, _) => "max_parallelism",
+            };
+            return Err(configuration_error(format!(
+                "missing required execution resources: {missing}; configure a context/session or supply them on this execution call"
+            )));
+        };
+        Ok(ExecutionResources {
+            memory_bytes,
+            max_parallelism,
+            memory_origin,
+            parallelism_origin,
+            limits,
+        })
     }
 }
 
@@ -435,6 +542,153 @@ fn smaller<T: Ord>(left: Option<T>, right: Option<T>) -> Option<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_estimates_only_fill_unset_fields_inside_limits() {
+        use ExecutionResourceOrigin::{Automatic, ExecutionCall, Platform};
+        let request = ExecutionResourceRequest::new(ExecutionCall);
+        let limits = Some(ExecutionResourceLimits::new(Some(1337), Some(3)).unwrap());
+        let grant =
+            ExecutionResources::resolve_local(request, None, limits, || Ok(2048), || 8).unwrap();
+        assert_eq!(grant.memory_bytes(), 1337);
+        assert_eq!(grant.max_parallelism(), 3);
+        assert_eq!(grant.memory_origin(), Automatic);
+        assert_eq!(grant.parallelism_origin(), Automatic);
+        assert_eq!(
+            grant.typed_evidence().configuration_status,
+            "automatic_validated"
+        );
+        assert_eq!(grant.typed_evidence().memory_origin, "automatic");
+        assert_eq!(grant.limits(), limits);
+        let bytes = ExecutionResourceRequest {
+            memory_bytes: Some(101),
+            ..request
+        };
+        let manual =
+            ExecutionResources::resolve_local(bytes, None, limits, || unreachable!(), || 11)
+                .unwrap();
+        assert_eq!(
+            (manual.memory_bytes(), manual.memory_origin()),
+            (101, ExecutionCall)
+        );
+        assert_eq!(
+            (manual.max_parallelism(), manual.parallelism_origin()),
+            (3, Automatic)
+        );
+        assert_eq!(
+            manual.typed_evidence().configuration_status,
+            "mixed_validated"
+        );
+        let lanes = ExecutionResourceRequest {
+            max_parallelism: Some(1),
+            ..request
+        };
+        let from_host =
+            ExecutionResources::resolve_local(lanes, None, limits, || Ok(99), || unreachable!())
+                .unwrap();
+        assert_eq!(
+            (from_host.memory_bytes(), from_host.memory_origin()),
+            (99, Automatic)
+        );
+        assert_eq!(
+            (from_host.max_parallelism(), from_host.parallelism_origin()),
+            (1, ExecutionCall)
+        );
+
+        let configured = ExecutionResources::from_bytes(55, 2, Platform).unwrap();
+        let inherited = ExecutionResources::resolve_local(
+            lanes,
+            Some(configured),
+            limits,
+            || unreachable!(),
+            || unreachable!(),
+        )
+        .unwrap();
+        assert_eq!(
+            (inherited.memory_bytes(), inherited.memory_origin()),
+            (55, Platform)
+        );
+        assert_eq!(
+            inherited.typed_evidence().configuration_status,
+            "explicit_validated"
+        );
+        let explicit = ExecutionResourceRequest {
+            max_parallelism: Some(2),
+            ..bytes
+        };
+        assert_eq!(
+            ExecutionResources::resolve_local(
+                explicit,
+                None,
+                limits,
+                || unreachable!(),
+                || unreachable!()
+            )
+            .unwrap(),
+            ExecutionResources::resolve(explicit, None, limits).unwrap()
+        );
+    }
+
+    #[test]
+    fn automatic_sizing_does_not_repair_invalid_or_managed_requests() {
+        let request = ExecutionResourceRequest::new(ExecutionResourceOrigin::ExecutionCall);
+        let limits = Some(ExecutionResourceLimits::new(Some(999), Some(3)).unwrap());
+        for invalid in [
+            ExecutionResourceRequest {
+                memory_bytes: Some(1000),
+                ..request
+            },
+            ExecutionResourceRequest {
+                max_parallelism: Some(4),
+                ..request
+            },
+            ExecutionResourceRequest {
+                memory_bytes: Some(0),
+                ..request
+            },
+            ExecutionResourceRequest {
+                memory_gb: Some(u64::MAX),
+                ..request
+            },
+            ExecutionResourceRequest {
+                max_parallelism: Some(0),
+                ..request
+            },
+            ExecutionResourceRequest {
+                memory_bytes: Some(20),
+                memory_gb: Some(1),
+                ..request
+            },
+            ExecutionResourceRequest::new(ExecutionResourceOrigin::Platform),
+            ExecutionResourceRequest::new(ExecutionResourceOrigin::Environment),
+        ] {
+            assert!(
+                ExecutionResources::resolve_local(
+                    invalid,
+                    None,
+                    limits,
+                    || unreachable!(),
+                    || unreachable!()
+                )
+                .is_err()
+            );
+        }
+        assert!(
+            ExecutionResources::resolve_local(request, None, limits, || Ok(0), || unreachable!())
+                .is_err()
+        );
+        assert!(
+            ExecutionResources::resolve_local(
+                request,
+                None,
+                limits,
+                || Err(configuration_error("probe failed")),
+                || unreachable!()
+            )
+            .is_err()
+        );
+        assert!("automatic".parse::<ExecutionResourceOrigin>().is_err());
+    }
     use crate::DiagnosticCode;
 
     #[test]
