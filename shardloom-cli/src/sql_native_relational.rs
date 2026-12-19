@@ -71,6 +71,8 @@ mod projection;
 pub(crate) use projection::validate_aliases;
 #[path = "sql_native_relational_pruning.rs"]
 mod pruning;
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+pub(crate) use pruning::suggest_projection;
 pub(crate) use pruning::{declared_join_outputs, join_names, project_join_outputs};
 #[path = "sql_native_relational_scalar.rs"]
 mod scalar;

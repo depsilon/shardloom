@@ -223,8 +223,8 @@ pub(crate) struct PreparedColumnarSource {
     pub(crate) source: Arc<LocalColumnarSource>,
     projection: Vec<usize>,
     row_groups: Vec<SourceGroup>,
-    // IPC coordinates belong to the admitted read. Keep the
-    // original physical total even if selection retains no groups.
+    // Coordinates belong to the admitted read. Keep the original
+    // physical total even if selection retains no groups.
     indexed_file_batches: Option<usize>,
     max_rows: Option<u64>,
     metadata: MemoryLease,
@@ -236,6 +236,8 @@ pub(crate) struct PreparedColumnarSource {
 #[derive(Clone, Copy)]
 struct SourceGroup {
     file: usize,
+    // Physical batch/stripe ordinal for indexed formats. A record stream
+    // instead addresses a group by the byte offset of its first record.
     index: usize,
     first_row: u64,
     rows: u64,

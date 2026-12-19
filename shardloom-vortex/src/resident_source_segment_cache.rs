@@ -108,6 +108,12 @@ pub(super) struct CopyOutcome {
     pub(super) stored: bool,
 }
 
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io", unix))]
+struct Discovery {
+    source: Weak<SourceIdentity>,
+    owner: Weak<dyn OptionalMemoryReclaimer>,
+}
+
 pub(super) struct Store {
     enabled: AtomicBool,
     memory: LiveMemoryPool,
@@ -116,6 +122,8 @@ pub(super) struct Store {
     layout_pools: Mutex<Vec<Weak<super::execution_context::ResidentLayoutSlotPool>>>,
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
     coverage: super::columnar_coverage::Store,
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io", unix))]
+    discovery: Mutex<Option<Discovery>>,
 }
 
 impl std::fmt::Debug for Store {
@@ -137,6 +145,8 @@ impl Store {
             layout_pools: Mutex::default(),
             #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
             coverage: super::columnar_coverage::Store::new(memory),
+            #[cfg(all(feature = "vortex-write", feature = "universal-format-io", unix))]
+            discovery: Mutex::default(),
         });
         let endpoint: Arc<dyn OptionalMemoryReclaimer> = store.clone();
         let enabled = memory.try_install_optional_reclaimer(Arc::downgrade(&endpoint))?;
@@ -146,6 +156,30 @@ impl Store {
 
     pub(super) fn is_enabled(&self) -> bool {
         self.enabled.load(Ordering::Acquire)
+    }
+
+    // A discoverer may lend completed pages to its own held reader. Keep a
+    // only weak references. The first operation to open the source retires
+    // any unread pages even on early return, error or cancellation.
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io", unix))]
+    pub(super) fn register_discovery(
+        &self,
+        source: &Arc<SourceIdentity>,
+        owner: Weak<dyn OptionalMemoryReclaimer>,
+    ) -> bool {
+        if self.is_enabled()
+            && let Ok(mut current) = self.discovery.try_lock()
+            && current
+                .as_ref()
+                .is_none_or(|prior| prior.owner.strong_count() == 0)
+        {
+            *current = Some(Discovery {
+                source: Arc::downgrade(source),
+                owner,
+            });
+            return true;
+        }
+        false
     }
 
     pub(super) fn register_layout_pool(
@@ -425,7 +459,24 @@ impl Store {
         }
     }
 
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io", unix))]
+    fn retire_discovery(&self, source: Option<&Arc<SourceIdentity>>) {
+        let Ok(mut slot) = self.discovery.try_lock() else {
+            return;
+        };
+        if let Some(discovery) = slot.take_if(|entry| {
+            source.is_none_or(|identity| std::ptr::eq(Arc::as_ptr(identity), entry.source.as_ptr()))
+        }) {
+            drop(slot);
+            if let Some(owner) = discovery.owner.upgrade() {
+                owner.reclaim_optional_memory();
+            }
+        }
+    }
+
     pub(super) fn invalidate_source(&self, source: &Arc<SourceIdentity>, invalidated: bool) {
+        #[cfg(all(feature = "vortex-write", feature = "universal-format-io", unix))]
+        self.retire_discovery(Some(source));
         if let Ok(mut state) = self.state.lock() {
             let owner = Arc::downgrade(source);
             let before = state.entries.len();
@@ -482,6 +533,8 @@ impl Store {
 
 impl OptionalMemoryReclaimer for Store {
     fn reclaim_optional_memory(&self) {
+        #[cfg(all(feature = "vortex-write", feature = "universal-format-io", unix))]
+        self.retire_discovery(None);
         if let Ok(mut state) = self.state.try_lock() {
             state.clear(false, true);
         }

@@ -436,6 +436,21 @@ records completed decisions. Preserve the per-request regressions.
       column projections use the bounded native table writer when eligible.
       The [direct Vortex checks](request-costs-2026-12-17.md#direct-vortex-imports)
       verify narrower reads after reopening files from five public surfaces.
+    - [x] **Fix direct Vortex top-K and reduce repeated input work.** The
+      [complete comparison](../benchmarks/native-requests-formats-2026-12-19/shared-inputs/README.md)
+      checks all 1,125 answers on each build. Shared ordering validates in
+      page order and compacts once per admitted scan batch. Contiguous
+      decimal validation remains selection-aware. The reader owns delimited
+      boundaries, checked discovery pages and Avro block framing. Both
+      record formats use the existing ordered workers. The
+      [contract and checks](request-costs-2026-12-17.md#checking-work-at-input-boundaries)
+      cover generation, first errors, bounded retention and cancellation.
+    - [ ] **Address the remaining input costs.** Compare slot 791 with
+      identical held Vortex layouts and inspect decoded owner lifetimes.
+      Check the small CSV overhead and bound discovery work for the
+      remaining projected and variable-width columns. For Avro, measure
+      framing and decoding separately before changing the directory.
+      Keep the same verified typed results and ordered error coverage.
     - [ ] **Reduce remaining first-use work.** Check declaration metadata,
       resource resolution and reusable transformations against the retained
       parent. Preserve public names, typed plans, first errors and installed

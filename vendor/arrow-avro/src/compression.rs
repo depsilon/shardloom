@@ -91,7 +91,7 @@ impl CompressionCodec {
                         "Avro Snappy decoded length mismatch".to_string(),
                     ));
                 }
-                let checksum = crc::Crc::<u32>::new(&crc::CRC_32_ISO_HDLC).checksum(&out);
+                let checksum = crc32fast::hash(&out);
                 if checksum != u32::from_be_bytes(crc.try_into().unwrap()) {
                     return Err(AvroError::ParseError("Snappy CRC mismatch".to_string()));
                 }
@@ -175,7 +175,7 @@ impl CompressionCodec {
                     .compress_vec(data)
                     .map_err(|e| ArrowError::ExternalError(Box::new(e)))?;
                 // Compute CRC32 (ISO‑HDLC poly) of **uncompressed** data
-                let crc_val = crc::Crc::<u32>::new(&crc::CRC_32_ISO_HDLC).checksum(data);
+                let crc_val = crc32fast::hash(data);
                 compressed.extend_from_slice(&crc_val.to_be_bytes());
                 Ok(compressed)
             }
@@ -223,5 +223,40 @@ impl CompressionCodec {
                 "XZ codec requires xz feature".to_string(),
             )),
         }
+    }
+}
+
+#[test]
+#[cfg(feature = "snappy")]
+fn snappy_preserves_big_endian_ieee_checksums_for_all_block_sizes() {
+    // Independent bitwise reference. Exercise short tails, unaligned input,
+    // and the full buffer in both directions including the empty payload.
+    fn reference(bytes: &[u8]) -> u32 {
+        let mut state = u32::MAX;
+        for &b in bytes {
+            state ^= u32::from(b);
+            for _ in 0..8 {
+                state = (state >> 1) ^ (0xedb8_8320 & 0_u32.wrapping_sub(state & 1));
+            }
+        }
+        !state
+    }
+    assert_eq!(reference(b"123456789"), 0xcbf4_3926);
+    let storage = (0_u8..=255).cycle().take(262_146).collect::<Vec<_>>();
+    for len in (0..=65).chain([127, 128, 129, 4097, 262_144, 262_145]) {
+        let raw = &storage[1..=len];
+        let codec = CompressionCodec::Snappy;
+        let mut block = codec.compress(raw).unwrap();
+        let last = block.len() - 4;
+        assert_eq!(&block[last..], &reference(raw).to_be_bytes());
+        assert_eq!(
+            codec.decompress_block(&block, block.len(), None).unwrap(),
+            raw
+        );
+        block[last] ^= 1;
+        assert!(matches!(
+            codec.decompress_block(&block, block.len(), None),
+            Err(AvroError::ParseError(message)) if message == "Snappy CRC mismatch"
+        ));
     }
 }

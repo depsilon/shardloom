@@ -17,7 +17,7 @@ use vortex::{
             masked::{MaskedArrayExt as _, MaskedArraySlotsExt as _},
             slice::SliceArraySlotsExt as _,
         },
-        dtype::{PType, i256},
+        dtype::{DecimalDType, PType, i256},
         matcher::Matcher,
         scalar::{DecimalValue, Scalar, ScalarValue},
         validity::Validity,
@@ -162,9 +162,18 @@ pub(super) fn decimal<const RETAIN: bool>(
     if !RETAIN
         && policy == CopyPolicy::ValidateValues
         && let Some(column) = source
-        && super::validation::prove_decimal(column, rows, dtype, context)?
     {
-        return super::validated_leaf(dtype, allocator);
+        if super::validation::prove_decimal(column, rows, dtype, context)? {
+            return super::validated_leaf(dtype, allocator);
+        }
+        if let Rows::All(len) = rows
+            && len == column.len()
+            && column.dtype() == dtype
+            && (column.is::<Chunked>() || column.is::<Slice>())
+        {
+            validate_decimal_ranges(column, *decimal, context, &mut execution)?;
+            return super::validated_leaf(dtype, allocator);
+        }
     }
     decimal_with::<RETAIN>(
         source,
@@ -223,6 +232,103 @@ struct DecimalWork<'a> {
     execution: &'a mut ExecutionCtx,
 }
 
+/// A scan can return a slice spanning many columnar writer chunks. Visit
+/// contiguous ranges in order, without taking through a narrowing builder or
+/// validating a neighbour outside the requested range. A dictionary or mask
+/// ends the range proof and retains its ordinary per-coordinate semantics.
+fn validate_decimal_ranges(
+    column: &ArrayRef,
+    decimal: DecimalDType,
+    context: &NativeExecutionContext<'_>,
+    execution: &mut ExecutionCtx,
+) -> Result<()> {
+    let dtype = column.dtype();
+    let mut work = DecimalWork {
+        memory: context.memory(),
+        cancellation: context.cancellation(),
+        execution,
+    };
+    // A narrow coefficient occupies at most one i64. Keep most of the
+    // remaining grant for the enclosing record and the provider's scratch.
+    // Actual allocations still pass through the session's host allocator.
+    let memory = context.memory().snapshot();
+    let available = memory.limit_bytes.saturating_sub(memory.reserved_bytes);
+    let window = (available / 16 / size_of::<i64>() as u64).clamp(1, 8192) as usize;
+    let mut next = 0;
+    while next < column.len() {
+        let mut source = column.clone();
+        let mut start = next;
+        // Only one validation window can own decoded buffers at a time.
+        let mut count = (column.len() - next).min(window);
+        loop {
+            context.check_cancelled()?;
+            if start >= source.len() || source.dtype() != dtype {
+                return Err(failed("decimal range changed dtype or extent"));
+            }
+            count = count.min(source.len() - start);
+            if let Some(slice) = source.as_opt::<Slice>() {
+                start = start
+                    .checked_add(slice.slice_range().start)
+                    .ok_or_else(|| failed("private decimal slice offset overflow"))?;
+                source = slice.child().clone();
+            } else if let Some(chunks) = source.as_opt::<Chunked>() {
+                let (index, offset) = chunks.find_chunk_idx(start).map_err(vortex_error)?;
+                start = offset;
+                source = chunks.chunk(index).clone();
+            } else {
+                break;
+            }
+        }
+        // With lower limbs the provider needs a separate wide assembly.
+        // Keep its single-value credit bound under wrapped selections.
+        if source
+            .as_opt::<DecimalByteParts>()
+            .is_some_and(|a| a.lower_parts().is_empty())
+        {
+            let parts = if start == 0 && count == source.len() {
+                source
+            } else {
+                source.slice(start..start + count).map_err(vortex_error)?
+            };
+            source = DecimalStorage::resolve(parts, work.execution, work.memory)?;
+            if source.len() != count || source.dtype() != dtype {
+                return Err(failed("decimal selection changed dtype or row count"));
+            }
+            start = 0;
+        }
+        if !super::validation::prove_decimal(&source, Rows::All(count), dtype, context)? {
+            for row in start..start + count {
+                check(row - start, context)?;
+                check_decimal(decimal_value(&source, row, &mut work)?, dtype, decimal)?;
+            }
+        }
+        next += count;
+    }
+    Ok(())
+}
+
+fn check_decimal(value: Option<DecimalValue>, dtype: &DType, decimal: DecimalDType) -> Result<()> {
+    // Preserve Vortex's precise diagnostic for invalid precision or nullability.
+    let fits = match value {
+        Some(coefficient) => {
+            #[cfg(all(test, debug_assertions))]
+            super::super::native_relational_observation::record(|counts| {
+                counts.decimal_precision_checks += 1;
+            });
+            coefficient.fits_in_precision(decimal)
+        }
+        None => dtype.is_nullable(),
+    };
+    if !fits {
+        #[cfg(all(test, debug_assertions))]
+        super::super::native_relational_observation::record(|counts| {
+            counts.decimal_diagnostic_scalars += 1;
+        });
+        Scalar::try_new(dtype.clone(), value.map(ScalarValue::Decimal)).map_err(vortex_error)?;
+    }
+    Ok(())
+}
+
 fn decimal_with<const RETAIN: bool>(
     source: Option<&ArrayRef>,
     rows: impl ExactSizeIterator<Item = Option<usize>>,
@@ -252,26 +358,7 @@ fn decimal_with<const RETAIN: bool>(
             Some(DecimalValue::I128(0))
         };
         if policy == CopyPolicy::ValidateValues {
-            // A typed coefficient already proves the scalar kind. Preserve
-            // Vortex's precise error for invalid precision or nullability.
-            let fits = match value {
-                Some(coefficient) => {
-                    #[cfg(all(test, debug_assertions))]
-                    super::super::native_relational_observation::record(|counts| {
-                        counts.decimal_precision_checks += 1;
-                    });
-                    coefficient.fits_in_precision(*decimal)
-                }
-                None => dtype.is_nullable(),
-            };
-            if !fits {
-                #[cfg(all(test, debug_assertions))]
-                super::super::native_relational_observation::record(|counts| {
-                    counts.decimal_diagnostic_scalars += 1;
-                });
-                Scalar::try_new(dtype.clone(), value.map(ScalarValue::Decimal))
-                    .map_err(vortex_error)?;
-            }
+            check_decimal(value, dtype, *decimal)?;
         }
         valid.push(value.is_some());
         if RETAIN {

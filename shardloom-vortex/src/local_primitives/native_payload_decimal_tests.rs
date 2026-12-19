@@ -15,6 +15,75 @@ use vortex::{
 };
 
 #[test]
+fn complete_decimal_ranges_resolve_only_the_intersecting_parts_once() {
+    use super::validation_tests::{check_copy_agreement, record};
+    use vortex::array::arrays::SliceArray;
+    let part = |start: i32| {
+        DecimalByteParts::try_new(
+            PrimitiveArray::from_option_iter(
+                (start..start + 2048).map(|i| (i % 13 != 0).then_some(i)),
+            )
+            .into_array(),
+            DecimalDType::new(18, 2),
+        )
+        .unwrap()
+        .into_array()
+    };
+    let first = part(0);
+    let dtype = first.dtype().clone();
+    let chunks = ChunkedArray::try_new(vec![first, part(2048), part(4096), part(6144)], dtype)
+        .unwrap()
+        .into_array();
+    let range = SliceArray::try_new(chunks.clone(), 2041..4181)
+        .unwrap()
+        .into_array();
+    for (column, calls) in [(chunks, 4), (range, 3)] {
+        let array = record(vec![("amount", column)], Validity::NonNullable);
+        check_copy_agreement(&array, None);
+        #[cfg(debug_assertions)]
+        {
+            let counts = super::validation_tests::observe_validation(&array);
+            assert_eq!(counts.decimal_provider_rows, array.len() as u64);
+            assert_eq!(counts.decimal_provider_calls, calls);
+            assert_eq!(counts.decimal_width_proved_rows, array.len() as u64);
+            assert_eq!(counts.decimal_precision_checks, 0);
+        }
+        #[cfg(not(debug_assertions))]
+        let _ = calls;
+    }
+}
+
+#[test]
+fn wrapped_decimal_validation_observes_only_the_selected_span() {
+    use super::validation_tests::{check_copy_agreement, record};
+    use vortex::array::arrays::SliceArray;
+    let part = |values: &[i32]| {
+        DecimalByteParts::try_new(
+            PrimitiveArray::from_iter(values.iter().copied()).into_array(),
+            DecimalDType::new(2, 0),
+        )
+        .unwrap()
+        .into_array()
+    };
+    let parts = vec![part(&[12_345, 99]), part(&[]), part(&[-99, 0, -10_000])];
+    let dtype = parts[0].dtype().clone();
+    let chunks = ChunkedArray::try_new(parts, dtype).unwrap().into_array();
+    for (span, error) in [
+        (1..4, None),
+        (1..5, Some("precision")),
+        (0..4, Some("precision")),
+    ] {
+        let slice = SliceArray::try_new(chunks.clone(), span)
+            .unwrap()
+            .into_array();
+        check_copy_agreement(
+            &record(vec![("amount", slice)], Validity::NonNullable),
+            error,
+        );
+    }
+}
+
+#[test]
 fn discarded_decimal_checks_every_coefficient_without_a_result_validity_buffer() {
     use vortex::buffer::Buffer;
     let session = ResidentVortexSession::new(16 << 20, 1).unwrap();

@@ -109,6 +109,17 @@ pub(crate) struct NativeSqlDeclaration {
 }
 
 impl NativeSqlDeclaration {
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+    pub(crate) fn suggest_projection(
+        &self,
+        columns: &mut Option<std::collections::BTreeSet<String>>,
+    ) -> Option<()> {
+        let SqlDeclarationBody::Canonical { plan, .. } = &self.query else {
+            return None;
+        };
+        plan.suggest_projection(columns)
+    }
+
     pub(crate) fn has_unnamed_aggregate(&self) -> bool {
         match &self.query {
             SqlDeclarationBody::Canonical { plan, .. } => {

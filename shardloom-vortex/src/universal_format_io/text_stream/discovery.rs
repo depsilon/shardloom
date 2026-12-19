@@ -50,6 +50,8 @@ impl ObservedField {
 /// over every row and each position must be reported exactly once in order.
 pub struct TextObservation<'a> {
     fields: std::slice::IterMut<'a, ObservedField>,
+    #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
+    pub(super) capture: Option<&'a mut super::projection::Cells>,
     policy: Option<TextTypePolicy>,
 }
 
@@ -71,11 +73,26 @@ impl TextObservation<'_> {
         Ok(())
     }
 
-    /// Record a checked inferred value, without retaining it.
+    /// Whether this field can also supply a checked, declared scalar to
+    /// the held reader. Reporting only nullability declines the handoff.
+    #[must_use]
+    pub fn requests_value(&self) -> bool {
+        #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
+        if let Some(cells) = &self.capture {
+            return cells.requested(self.fields.len());
+        }
+        false
+    }
+
+    /// Observe a checked inferred value or a requested declared scalar.
     /// # Errors
     /// Rejects excess fields or a type the source cannot merge.
     pub fn inferred(&mut self, value: &ScalarValue) -> Result<()> {
         let policy = self.policy;
+        #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
+        if let Some(cells) = &mut self.capture {
+            cells.observe(self.fields.len(), value);
+        }
         self.next_field()?.observe(value, policy)
     }
 
@@ -212,6 +229,8 @@ impl<'a> Discovery<'a> {
     pub(super) fn positions(&mut self, policy: Option<TextTypePolicy>) -> TextObservation<'_> {
         TextObservation {
             fields: self.fields.iter_mut(),
+            #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
+            capture: None,
             policy,
         }
     }

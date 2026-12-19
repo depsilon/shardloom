@@ -58,16 +58,19 @@ fn read_import(path: &Path, all: bool, rows: usize) -> (u64, u64) {
 fn direct_vortex_import_exposes_independently_readable_fields() {
     let input = Indexed::new();
     let output = Indexed::new();
-    input.write("source.arrow", &[plain(0, 4096), plain(4096, 4097)], None);
+    input.write("source.arrow", &[plain(0, 8192), plain(8192, 1)], None);
     let prepared = input.prepare(|scan| scan);
     let initial = prepared.snapshot().memory.reserved_bytes;
     let path = output.0.join("direct.vortex");
     let written = prepared.write(&path, Format::Vortex, false).unwrap();
     assert_eq!(written.output.rows_written, 8193);
+    assert_eq!(written.execution.max_output_batch_rows, 8192);
     let evidence = written.output.evidence.native_array_sink.unwrap();
     drop(written.execution);
     assert_eq!(prepared.snapshot().memory.reserved_bytes, initial);
-    assert!(evidence.native_arrays_submitted > 1);
+    // The native sink can accept a complete scan batch. Repartitioning it
+    // into public result batches here multiplies the per-field file layouts.
+    assert_eq!(evidence.native_arrays_submitted, 2);
     let layouts = inventory(&path);
     let (narrow_bytes, narrow_segments) = read_import(&path, false, 8193);
     let (all_bytes, all_segments) = read_import(&path, true, 8193);
@@ -82,6 +85,52 @@ fn direct_vortex_import_exposes_independently_readable_fields() {
             .metadata_fidelity
             .contains("native_btrblocks_compression_and_zoned_layout_enabled")
     );
+}
+
+#[test]
+fn direct_vortex_import_exposes_dictionary_values_for_reused_text() {
+    let input = Indexed::new();
+    let output = Indexed::new();
+    let path = output.0.join("labels.vortex");
+    let labels = (0..11)
+        .map(|id| format!("category-{id}-λ-東京-{}", "reuse".repeat(8)))
+        .collect::<Vec<_>>();
+    let expected =
+        |row: usize| (!row.is_multiple_of(19)).then(|| labels[row % labels.len()].as_str());
+    let batches = [0..8192, 8192..16385].map(|range| {
+        RecordBatch::try_from_iter([
+            (
+                "id",
+                Arc::new(Int64Array::from_iter_values(
+                    range.clone().map(|row| i64::try_from(row).unwrap()),
+                )) as arrow_array::ArrayRef,
+            ),
+            (
+                "label",
+                Arc::new(StringArray::from_iter(range.map(expected))),
+            ),
+        ])
+        .unwrap()
+    });
+    input.write("labels.arrow", &batches, None);
+    let prepared = input.prepare(|scan| scan);
+    let initial = prepared.snapshot().memory.reserved_bytes;
+    let written = prepared.write(&path, Format::Vortex, false).unwrap();
+    assert_eq!(written.output.rows_written, 16385);
+    drop(written);
+    assert_eq!(prepared.snapshot().memory.reserved_bytes, initial);
+    let layouts = inventory(&path);
+    assert!(layouts.contains("vortex.dict"), "{layouts}");
+    let rows = super::super::writer_tests::read_rows(
+        &path,
+        Format::Vortex,
+        &prepared.output_dtype().unwrap(),
+    );
+    assert_eq!(rows.len(), 16385);
+    for (i, row) in rows.iter().enumerate() {
+        assert_eq!(row["id"], i);
+        assert_eq!(row["label"], serde_json::json!(expected(i)));
+    }
 }
 
 #[test]
@@ -127,7 +176,7 @@ fn direct_vortex_import_preserves_column_aliases_and_nulls_across_projection_ste
 fn direct_vortex_import_keeps_flat_admission_for_low_memory_and_filtered_rows() {
     let input = Indexed::new();
     let output = Indexed::new();
-    input.write("input.arrow", &[plain(0, 512)], None);
+    input.write("input.arrow", &[plain(0, 4096)], None);
     let mut small = policy();
     small.resource_envelope.memory_budget_bytes = 8 << 20;
     let low_memory = input.with_policy(small, |scan| scan);
@@ -138,11 +187,12 @@ fn direct_vortex_import_keeps_flat_admission_for_low_memory_and_filtered_rows() 
         source.predicate = Some(equal("id", 0));
         scan
     });
-    for (name, prepared, rows) in [("small", low_memory, 512), ("filtered", filtered, 1)] {
+    for (name, prepared, rows) in [("small", low_memory, 4096), ("filtered", filtered, 1)] {
         let path = output.0.join(format!("{name}.vortex"));
         let initial = prepared.snapshot().memory.reserved_bytes;
         let written = prepared.write(&path, Format::Vortex, false).unwrap();
         let evidence = written.output.evidence.native_array_sink.unwrap();
+        assert!(written.execution.max_output_batch_rows <= BATCH_ROWS);
         assert!(!evidence.metadata_fidelity.contains("zoned_layout_enabled"));
         drop(written.execution);
         assert_eq!(prepared.snapshot().memory.reserved_bytes, initial);
@@ -192,7 +242,9 @@ fn direct_vortex_import_keeps_a_wide_fragmented_scan_bounded_and_projectable() {
     );
     drop(written);
     assert_eq!(prepared.snapshot().memory.reserved_bytes, initial);
-    assert!(inventory(&path).contains("vortex.struct"));
+    let layouts = inventory(&path);
+    assert!(layouts.contains("vortex.struct"));
+    assert!(!layouts.contains("vortex.dict"));
     let (id_bytes, _) = read_import(&path, false, 4224);
     let plan = VortexRelationalPlan::Scan(VortexRelationalScan {
         source_uri: DatasetUri::new(path.display().to_string()).unwrap(),

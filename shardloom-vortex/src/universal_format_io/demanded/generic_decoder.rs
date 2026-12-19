@@ -116,7 +116,12 @@ pub(super) fn avro_schema(
             memory: memory.clone(),
             cancellation: cancellation.clone(),
         }))
-        .build(AvroInput::new(super::cursor(input), cancellation, 8192)?)
+        .build(AvroInput::new(
+            super::cursor(input),
+            None,
+            cancellation,
+            8192,
+        )?)
         .map_err(source_error)?;
     let metadata = AvroMetadata {
         header: reader.header_info(),
@@ -129,7 +134,8 @@ pub(super) fn avro_schema(
 
 pub(super) fn avro(
     input: OwnedLocalRead,
-    metadata: Option<&AvroMetadata>,
+    metadata: Option<&arrow_avro::reader::HeaderInfo>,
+    range: Option<std::ops::Range<u64>>,
     projection: Option<Vec<usize>>,
     memory: &LiveMemoryPool,
     cancellation: &CancellationToken,
@@ -152,7 +158,7 @@ pub(super) fn avro(
     // metadata there is no earlier discovery, so the builder reads it here.
     let mut cursor = super::cursor(input);
     if let Some(metadata) = metadata {
-        cursor.position = metadata.header.header_len();
+        cursor.position = metadata.header_len();
     }
     let available = memory.snapshot();
     let headroom = available
@@ -161,9 +167,9 @@ pub(super) fn avro(
     // Keep tiny grants on the original buffer. Larger sequential scans can
     // amortize file identity checks without prefetching an entire OCF block.
     let target = (headroom / 256).clamp(8192, 128 * 1024);
-    let input = AvroInput::new(cursor, cancellation, target)?;
+    let input = AvroInput::new(cursor, range, cancellation, target)?;
     let reader = match metadata {
-        Some(metadata) => builder.build_with_header(input, &metadata.header),
+        Some(metadata) => builder.build_with_header(input, metadata),
         None => builder.build(input),
     }
     .map_err(source_error)?;
@@ -172,20 +178,25 @@ pub(super) fn avro(
 
 /// The actual buffered input allocation, independent of block/schema storage.
 pub(super) struct AvroInput {
-    inner: BufReader<super::ColumnarCursor>,
+    inner: BufReader<std::io::Take<super::ColumnarCursor>>,
     _credit: MemoryLease,
 }
 
 impl AvroInput {
     fn new(
         cursor: super::ColumnarCursor,
+        range: Option<std::ops::Range<u64>>,
         cancellation: &CancellationToken,
         target: u64,
     ) -> Result<Self> {
         cancellation.check()?;
-        let credit = cursor.input.read_buffer_credit(cursor.position, target)?;
+        let input = cursor.bounded(range)?;
+        let cursor = input.get_ref();
+        let credit = cursor
+            .input
+            .read_buffer_credit(cursor.position, target.min(input.limit()))?;
         let inner =
-            BufReader::with_capacity(usize::try_from(credit.bytes()).map_err(failed)?, cursor);
+            BufReader::with_capacity(usize::try_from(credit.bytes()).map_err(failed)?, input);
         Ok(Self {
             inner,
             _credit: credit,

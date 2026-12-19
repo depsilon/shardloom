@@ -1565,50 +1565,6 @@
       ]
     },
     {
-      "name": "crc",
-      "version": "3.4.0",
-      "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "license": "MIT OR Apache-2.0",
-      "repository": "https://github.com/mrhooray/crc-rs.git",
-      "crate_checksum_sha256": "5eb8a2a1cd12ab0d987a5d5e825195d372001a4094a0376319d5a0ad71c1ba0d",
-      "files": [
-        {
-          "text": "texts/3488679340a49ecc34d342c4009d2dabf76f4a21f12aec2ca99b15805d656544.txt",
-          "sha256": "3488679340a49ecc34d342c4009d2dabf76f4a21f12aec2ca99b15805d656544",
-          "bytes": 1074,
-          "crate_path": "LICENSE-MIT"
-        },
-        {
-          "text": "texts/470355a7eed93fcc4281ec2e0f82ca3b94e7af1e4d83629f91de8cfac34d750e.txt",
-          "sha256": "470355a7eed93fcc4281ec2e0f82ca3b94e7af1e4d83629f91de8cfac34d750e",
-          "bytes": 10846,
-          "crate_path": "LICENSE-APACHE"
-        }
-      ]
-    },
-    {
-      "name": "crc-catalog",
-      "version": "2.5.0",
-      "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "license": "MIT OR Apache-2.0",
-      "repository": "https://github.com/akhilles/crc-catalog.git",
-      "crate_checksum_sha256": "217698eaf96b4a3f0bc4f3662aaa55bdf913cd54d7204591faa790070c6d0853",
-      "files": [
-        {
-          "text": "texts/5ef8fcfb6cccec8fcae043c834099a60c8b7406408db576e026d2b7e67dc5cf5.txt",
-          "sha256": "5ef8fcfb6cccec8fcae043c834099a60c8b7406408db576e026d2b7e67dc5cf5",
-          "bytes": 1073,
-          "upstream_url": "https://raw.githubusercontent.com/akhilles/crc-catalog/ed4ad631f22b05055c21a3a4127eb7cf6d75bb62/LICENSES/MIT.txt"
-        },
-        {
-          "text": "texts/d3cdb764b98283ee7c3a3cea8d374e2a2957322374378d1f3263f4d512741fc3.txt",
-          "sha256": "d3cdb764b98283ee7c3a3cea8d374e2a2957322374378d1f3263f4d512741fc3",
-          "bytes": 11346,
-          "upstream_url": "https://raw.githubusercontent.com/akhilles/crc-catalog/ed4ad631f22b05055c21a3a4127eb7cf6d75bb62/LICENSES/Apache-2.0.txt"
-        }
-      ]
-    },
-    {
       "name": "crc32fast",
       "version": "1.5.0",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -9503,7 +9459,7 @@
         "added_files_sha256": {
           "LICENSE": "03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72",
           "NOTICE": "e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6",
-          "README.shardloom.md": "b43c5ac358ebade0c6795a3aa318e3403fb8898aad8f869324f44637f23a4337",
+          "README.shardloom.md": "6e7740da39f212666ae23ad03b92ed5d486dacc2644fbe90220003877ad9abd0",
           "src/compression_reserved.rs": "e3f1ce888222835d4f13830129ab17365d84576ea9c6d30c90b165591e786538",
           "src/compression_reserved_tests.rs": "e8e5f83292a3b6077c7eb589fa631e208b9f9e5084b6b2e8bb3a48ef5281eb7b",
           "src/reader/block_memory.rs": "b5540f2085025411a17ecb65d77853af1a4e9d79e044652f665a765a334bc8f7",
@@ -9566,15 +9522,15 @@
         "license_url": "https://static.crates.io/crates/arrow-avro/arrow-avro-59.3.2.crate#LICENSE.txt",
         "local_changes_documentation": {
           "path": "README.shardloom.md",
-          "sha256": "b43c5ac358ebade0c6795a3aa318e3403fb8898aad8f869324f44637f23a4337"
+          "sha256": "6e7740da39f212666ae23ad03b92ed5d486dacc2644fbe90220003877ad9abd0"
         },
         "migration_status": "retained_local_contract_port",
         "modified_files_sha256": {
-          "Cargo.toml": "44a8634cd7c5c7ae1ec0678e077c7941830d35d74d988eb0eb627055870c930d",
-          "src/compression.rs": "559fbb1ef112997d773db7f264551ae035f6d19a7546e7e682c552cb9f7e7942",
+          "Cargo.toml": "99ac11b587c3fac452355b925ce1e3eac3af24d5726f18f5940dc542990a2a11",
+          "src/compression.rs": "e0a7354a371faba2a81ae0352a6b12cef692188ae6cd9b94bc15d3ef97bef716",
           "src/reader/block.rs": "7ec4d4c21ea4cec35a1752b1a55c28f12c4371b634c967133ba9319095f00d8e",
           "src/reader/cursor.rs": "e5c4b5480ac80df3c2e5028bfa2ae079ed189bc9e3c9e9d4583c2f3837c7805c",
-          "src/reader/header.rs": "baeeefe95b5d2448fb91efcd2008410c1fb04c9494fcbf47430a4e2991efa76e",
+          "src/reader/header.rs": "e82abafe9e15cc1850cb7f8095ffeb0aa8b9b5590615f564e25b0751e2485265",
           "src/reader/mod.rs": "74cb48c9d5290454183c1ffea9ec53cfa1d94f8a23dda15c883e69317542c30c",
           "src/reader/record.rs": "17e211a94247bda59a51e0b1f5678d0eb93ad6fa2052f28c08f793f5f43d2e5d",
           "src/reader/vlq.rs": "86d1859b4f8129bdf3b515f20abb0ad20e84ffef974a65470b7f595b8eb54ce1"

@@ -24,6 +24,11 @@ use shardloom_vortex::universal_format_io::text_stream::{
 use std::{collections::HashMap, path::Path, sync::Arc};
 
 #[cfg(test)]
+thread_local! {
+    static SCALAR_OBSERVATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
 #[path = "text_projection_tests.rs"]
 mod projection_tests;
 
@@ -96,6 +101,10 @@ pub(crate) fn admit(
     fingerprint: bool,
     memory: &LiveMemoryPool,
     cancellation: &CancellationToken,
+    projection: Option<&(
+        shardloom_vortex::resident_session::ResidentVortexSession,
+        std::collections::BTreeSet<String>,
+    )>,
 ) -> Result<Arc<LocalColumnarSource>> {
     cancellation.check()?;
     let metadata = memory.reserve(schema.map_or(4096, |s| s.len() as u64 * 32 + 4096))?;
@@ -110,7 +119,13 @@ pub(crate) fn admit(
         fingerprint,
         memory,
         cancellation,
-        |input| bind_discovery(input, format, &hints, None, memory, cancellation),
+        |input| {
+            let input = match projection {
+                Some((session, names)) => input.with_projection_hint(session, names),
+                None => input,
+            };
+            bind_discovery(input, format, &hints, None, memory, cancellation)
+        },
     )
 }
 
@@ -352,12 +367,23 @@ impl RecordDecoder {
                     };
                 };
                 let name = &self.header[source];
+                if row.requests_value() {
+                    let value = self.declared_scalar(index, name, &delimited::unescape(span))?;
+                    return row.inferred(&value);
+                }
                 let declared = &self.hints.values[index].1;
+                let raw = delimited::inner(span);
                 let null = match declared {
-                    LogicalDType::Utf8 => {
-                        !span.starts_with('"') && super::csv_null_token(span.trim())
+                    LogicalDType::Utf8 if span.starts_with('"') => false,
+                    _ if raw.is_empty() => true,
+                    LogicalDType::Int64
+                        if short_digits(raw.strip_prefix('-').unwrap_or(raw), 18) =>
+                    {
+                        false
                     }
-                    LogicalDType::Binary => super::csv_null_token(delimited::inner(span).trim()),
+                    LogicalDType::UInt64 if short_digits(raw, 19) => false,
+                    LogicalDType::Boolean if matches!(raw, "true" | "false") => false,
+                    LogicalDType::Utf8 | LogicalDType::Binary => super::csv_null_token(raw.trim()),
                     LogicalDType::List => json_record::check_integer_list(
                         &delimited::unescape(span),
                         name,
@@ -375,6 +401,8 @@ impl RecordDecoder {
     }
 
     fn declared_scalar(&self, index: usize, name: &str, raw: &str) -> Result<ScalarValue> {
+        #[cfg(test)]
+        SCALAR_OBSERVATIONS.set(SCALAR_OBSERVATIONS.get() + 1);
         parse_schema_declared_text_scalar(
             raw,
             &self.hints.values[index].1,
@@ -455,6 +483,13 @@ impl RecordDecoder {
             Ok(parse_csv_scalar(raw))
         }
     }
+}
+
+// All 18-digit magnitudes fit i64 and all 19-digit magnitudes fit u64.
+// Do not accept signs alone, whitespace or boundary-width values on this
+// proof. The ordinary scalar codec owns those rules and every diagnostic.
+fn short_digits(raw: &str, max_digits: usize) -> bool {
+    !raw.is_empty() && raw.len() <= max_digits && raw.as_bytes().iter().all(u8::is_ascii_digit)
 }
 
 // Keep the established CSV/JSONL promotion policy. Whole JSON retains strict

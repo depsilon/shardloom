@@ -108,6 +108,10 @@ pub(super) fn inner(raw: &str) -> &str {
 }
 
 pub(super) fn unescape(raw: &str) -> Cow<'_, str> {
+    if !raw.starts_with('"') {
+        // The grammar already rejected any quote in an unquoted field.
+        return Cow::Borrowed(raw);
+    }
     let inner = inner(raw);
     if inner.contains('"') {
         Cow::Owned(inner.replace("\"\"", "\""))

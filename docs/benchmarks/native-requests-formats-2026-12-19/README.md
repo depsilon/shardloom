@@ -5,6 +5,10 @@ results. Direct Vortex completed 158 of 159. The scale window exceeded
 its memory grant. A [separate correctness check](#direct-vortex-window)
 passed after a retention fix. It contributes no timing to this table.
 
+The later [shared-input comparison](shared-inputs/README.md) pairs two
+complete builds on all seven inputs. It includes direct Vortex top-K and
+the window on newly written files. This initial record remains unchanged.
+
 ## Same 159 requests per column
 
 Seconds, summed before rounding. Engine execution and other work inside

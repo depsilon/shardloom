@@ -1,0 +1,88 @@
+{
+  "candidate": {
+    "answer_digest": "0ebd16e7804b2768b24464f0b8323dda8d2d8006120832eeeef16d2d4f15ac29",
+    "archive_evidence": {
+      "export": "2ada31d8e8f972ef24da12b043f394b4c1807fa633540530737251c08b7f1118",
+      "format_seal": "f2d774a5f3029d94ecf1c3019c09c67b7e9efd447c08ab6cf27ce67543e1e31d",
+      "formats": "330c9e4bf33ee8771430843f870338acfbd3b3e943bb2a8ba085a80ebb7d0943",
+      "native": "eb6bd98af5804d4eeb238552a90556059c10294406054d292037e6a0ddcdc784",
+      "native_receipt": "d8e05c3b73616782c0817bace9ad4942ac9324f3887ee3ff3bc3dfe17ccf9f42",
+      "surface_audit": "b9a8d6090e32822f1032a85fe8f589e1d207e917cc60e8e8c946a07e3bb9ea11"
+    },
+    "attempts": 1125,
+    "controls": 212,
+    "files": {
+      "formats.csv": "f41b53241849aced4ef34b7576d4c9285147b06de0abc5146327a75f993db300",
+      "observations.csv": "87b0a41e139811f44b502d43236ac3e4d6dea6b1c2618e395a959b421f91f841",
+      "public-clocks.csv": "a69606048b1645fce62ee85469b40dee611c57e54d8ee47927954bbee793fac6",
+      "source-workers.csv": "28a532002d5dc535e151913b86efb6157b6b5ca41f0f1a21ea8a98daee182ff8",
+      "sources.csv": "7aa9fe0c61fe5226fa37fdf30ec337c26c64f483af63ca552c1a5c4c49d8208d",
+      "vortex.csv": "3cb73ad1f45db1955cf606f5f34894a78a326c8d581f40f4cb5639786ca19630"
+    },
+    "inputs": "1c1116e3fd465dcc2f38e5f4d4e8dbdac3bb5a564ea4e724680606ae2d22f8d4",
+    "native_no_fallback": 1125,
+    "new_polars": 0,
+    "original_seal": "ae9e20c099fdd8be0020da3c41f402f96a4372b52df7d4693517242dfd36a9b2",
+    "passed": 1125,
+    "reused_polars": 318,
+    "revision": "7dcea5bffae9f6858e5c934d56b862fb50b4890b",
+    "runtime": {
+      "binary": "524e0b2cac3fe8e66e0edcd261c2bb96d4fc00f65a97948258bd61ffc5147c88",
+      "library": "af9c1c7081013fcead4f11e55053ce9c95bee250ee25bf4256f5910adbbd8fd5"
+    },
+    "sources": "7aa9fe0c61fe5226fa37fdf30ec337c26c64f483af63ca552c1a5c4c49d8208d",
+    "timeout_seconds": 120,
+    "tolerance_fields": 21,
+    "tree": "e31444dc3e9a1d73b0eef496f7bf75df87c5c171",
+    "two_gib_limit": true,
+    "workers": 2,
+    "writers": {
+      "cramjam": "2.11.0",
+      "fastavro": "1.12.2",
+      "pyarrow": "25.0.1"
+    }
+  },
+  "parent": {
+    "answer_digest": "0ebd16e7804b2768b24464f0b8323dda8d2d8006120832eeeef16d2d4f15ac29",
+    "archive_evidence": {
+      "export": "62cd9fedc60de31d19df91e5d726b8def12e49749fd0f5330fb6413ef399edd5",
+      "format_seal": "ea9855ebca627eaa6e85fff310fdd6a16be7fec140b697eef10fbefe43f7ae26",
+      "formats": "613e6b055d3b808ef19083b33479d1547c0fcdd7292aca656d17dcc7a40127cf",
+      "native": "7556cc46317bc936b87d3bddb355763698b47105a86713ed64bd8be9841eaaa3",
+      "native_receipt": "1f4aeea7f672fe26365181620f32241b17de364bd30819a828756028663a8a1f",
+      "surface_audit": "e7439c33913bbb9f570634d4418929f164ee992f39c42ce59421a2dea575651f"
+    },
+    "attempts": 1125,
+    "controls": 212,
+    "files": {
+      "formats.csv": "e24e3d55cded418266c35b3dbf00f7b3b08ed86a19428ca501148bbb986f53f0",
+      "observations.csv": "5d65f2f32494e8188e066cc4687a4e5ce8cfdd297149c75d87e9de8d25f65149",
+      "public-clocks.csv": "7d5c3a7945372599ce6c25ead16472df0649e8ed46d99afef22b105adb013189",
+      "source-workers.csv": "6966c2c93071fedfdeb20aaa5752bdfa80388f4b94609ca2439079aecc3635f0",
+      "sources.csv": "616d89649e72db639e25031600170d9dfae7abb5e258f2c48f7d3f1ca6f87f7d",
+      "vortex.csv": "8a1f06a9d0dffdfcd755de444d199461fd131b94374c1609e41530bf3e1df629"
+    },
+    "inputs": "05e8505de1a1d03cf61203dbe4e56b67c77c2ebf630ad7687e8dd5ddb1f9b4a9",
+    "native_no_fallback": 1125,
+    "new_polars": 0,
+    "original_seal": "eee5917c1e2d9b464f9462bbcf9942036a3f2c2c64aaea46e07e487d2d554343",
+    "passed": 1125,
+    "reused_polars": 318,
+    "revision": "d6f92162bfba9210a133afbbd725e5a7c13582dc",
+    "runtime": {
+      "binary": "a6584a848ccd8e2c74843843334dfef73dfd5e65adcdcab059a2edb0186271bb",
+      "library": "1ee9c373ada82437f701bea30459fada18989427021c183c42b405b4bfa92c1c"
+    },
+    "sources": "616d89649e72db639e25031600170d9dfae7abb5e258f2c48f7d3f1ca6f87f7d",
+    "timeout_seconds": 120,
+    "tolerance_fields": 21,
+    "tree": "f6907797a8a9144496cd52a8909fa4d5086f4f9e",
+    "two_gib_limit": true,
+    "workers": 2,
+    "writers": {
+      "cramjam": "2.11.0",
+      "fastavro": "1.12.2",
+      "pyarrow": "25.0.1"
+    }
+  }
+}

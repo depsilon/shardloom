@@ -81,6 +81,76 @@ pub(super) struct CanonicalPlan {
     unnamed_measures: Vec<usize>,
 }
 
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+impl CanonicalPlan {
+    /// Lexical names only. Resolving wildcards, names and aliases remains
+    /// the responsibility of the ordinary lowering pass after discovery.
+    pub(super) fn suggest_projection(&self, required: &mut Option<BTreeSet<String>>) -> Option<()> {
+        fn observe(columns: &mut BTreeSet<String>, value: &LogicalExpr) {
+            if let LogicalExpr::Column { name, .. } = value {
+                columns.insert(name.clone());
+            }
+            value.for_each_child(|child| observe(columns, child));
+        }
+        let mut rel = &self.root;
+        loop {
+            rel = match rel {
+                LogicalRelation::Source { .. } => return Some(()),
+                LogicalRelation::Subquery { input, .. } => input,
+                LogicalRelation::Filter { input, predicate } => {
+                    if let Some(names) = required {
+                        observe(names, predicate);
+                    }
+                    input
+                }
+                LogicalRelation::Project { input, items, .. } => {
+                    let mut names = BTreeSet::new();
+                    for item in items {
+                        let LogicalProjectionItem::Expr { expr, .. } = item else {
+                            return None;
+                        };
+                        observe(&mut names, expr);
+                    }
+                    *required = Some(names);
+                    input
+                }
+                LogicalRelation::Aggregate {
+                    input,
+                    group_by,
+                    aggregates,
+                    ..
+                } => {
+                    let mut names = BTreeSet::new();
+                    for item in group_by {
+                        observe(&mut names, item);
+                    }
+                    for measure in aggregates {
+                        for item in measure
+                            .args
+                            .iter()
+                            .chain(&measure.filter)
+                            .chain(measure.order_by.iter().map(|key| &key.expr))
+                        {
+                            observe(&mut names, item);
+                        }
+                    }
+                    *required = Some(names);
+                    input
+                }
+                LogicalRelation::Sort { input, keys } => {
+                    if let Some(names) = required {
+                        for key in keys {
+                            observe(names, &key.expr);
+                        }
+                    }
+                    input
+                }
+                _ => return None,
+            };
+        }
+    }
+}
+
 /// Tests use the same admission decision as native execution.
 #[cfg(test)]
 pub(super) fn parse_canonical_plan(raw: &str) -> Option<Box<CanonicalPlan>> {

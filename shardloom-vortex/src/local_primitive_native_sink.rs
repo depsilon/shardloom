@@ -59,16 +59,11 @@ fn build_native_sink_strategy(
     metadata: &std::sync::Arc<std::sync::Mutex<shardloom_exec::live_memory::MemoryLease>>,
     session: &vortex::session::VortexSession,
 ) -> (std::sync::Arc<dyn vortex::layout::LayoutStrategy>, bool) {
-    use std::num::NonZeroUsize;
     use std::sync::Arc;
     use vortex::compressor::BtrBlocksCompressorBuilder;
     use vortex::layout::layouts::{
-        chunked::writer::ChunkedLayoutStrategy,
-        compressed::CompressingStrategy,
-        flat::writer::FlatLayoutStrategy,
-        repartition::{RepartitionStrategy, RepartitionWriterOptions},
-        table::TableStrategy,
-        zoned::writer::{ZonedLayoutOptions, ZonedStrategy},
+        chunked::writer::ChunkedLayoutStrategy, compressed::CompressingStrategy,
+        flat::writer::FlatLayoutStrategy, table::TableStrategy,
     };
 
     let flat_fallback = || {
@@ -108,16 +103,75 @@ fn build_native_sink_strategy(
     );
     let chunked: Arc<dyn vortex::layout::LayoutStrategy> =
         Arc::new(ChunkedLayoutStrategy::new(Arc::clone(&compressed)));
-    let zoned: Arc<dyn vortex::layout::LayoutStrategy> = Arc::new(ZonedStrategy::new(
-        chunked,
-        compressed,
+    let repartition = zoned_field(Arc::clone(&chunked), Arc::clone(&compressed));
+    let nested_fields = crate::vortex_ingest::nested_layout::field_writers(dtype, session);
+    let table = TableStrategy::new(flat, repartition).with_field_writers(nested_fields);
+    #[cfg(feature = "universal-format-io")]
+    let table = if input.is_local_scan() && fields.fields().any(|d| matches!(d, DType::Utf8(_))) {
+        use vortex::array::dtype::FieldPath;
+        use vortex::layout::layouts::compressed::CompressorPlugin as _;
+        use vortex::layout::layouts::dict::writer::{DictLayoutOptions, DictStrategy};
+        // Keep codes and values independently readable, as on prepared
+        // inputs. Only the held batch participates in the provider's probe.
+        // High-cardinality values can keep the ordinary compressed field.
+        let probe = crate::vortex_ingest::default_layout_probe(session);
+        let dictionary = DictStrategy::new(
+            Arc::clone(&chunked),
+            Arc::clone(&compressed),
+            chunked,
+            DictLayoutOptions {
+                probe_len: SCAN_ROWS,
+                ..Default::default()
+            },
+            Arc::new(
+                move |sample: &vortex::array::ArrayRef, ctx: &mut vortex::array::ExecutionCtx| {
+                    // Do not multiply footer nodes for streams of small fragments.
+                    // A Slice is always a non-Dict probe result, even for an
+                    // input that arrived with an existing dictionary.
+                    if sample.len() < SCAN_ROWS {
+                        use vortex::array::{IntoArray as _, arrays::SliceArray};
+                        Ok(SliceArray::try_new(sample.clone(), 0..sample.len())?.into_array())
+                    } else {
+                        probe.compress_chunk(sample, ctx)
+                    }
+                },
+            ),
+        );
+        let text = zoned_field(Arc::new(dictionary), compressed);
+        table.with_field_writers(
+            fields
+                .names()
+                .iter()
+                .zip(fields.fields())
+                .filter(|(_, dtype)| matches!(dtype, DType::Utf8(_)))
+                .map(|(name, _)| (FieldPath::from_name(name.clone()), Arc::clone(&text))),
+        )
+    } else {
+        table
+    };
+    (Arc::new(table), true)
+}
+
+#[cfg(feature = "vortex-write")]
+fn zoned_field(
+    data: std::sync::Arc<dyn vortex::layout::LayoutStrategy>,
+    statistics: std::sync::Arc<dyn vortex::layout::LayoutStrategy>,
+) -> std::sync::Arc<dyn vortex::layout::LayoutStrategy> {
+    use std::{num::NonZeroUsize, sync::Arc};
+    use vortex::layout::layouts::{
+        repartition::{RepartitionStrategy, RepartitionWriterOptions},
+        zoned::writer::{ZonedLayoutOptions, ZonedStrategy},
+    };
+    let zoned = ZonedStrategy::new(
+        data,
+        statistics,
         ZonedLayoutOptions {
             block_size: NonZeroUsize::new(SCAN_ROWS).expect("SCAN_ROWS is non-zero"),
             concurrency: NonZeroUsize::new(1).expect("concurrency is non-zero"),
             ..Default::default()
         },
-    ));
-    let repartition: Arc<dyn vortex::layout::LayoutStrategy> = Arc::new(RepartitionStrategy::new(
+    );
+    Arc::new(RepartitionStrategy::new(
         zoned,
         RepartitionWriterOptions {
             block_size_minimum: 0,
@@ -125,10 +179,7 @@ fn build_native_sink_strategy(
             block_size_target: None,
             canonicalize: false,
         },
-    ));
-    let nested_fields = crate::vortex_ingest::nested_layout::field_writers(dtype, session);
-    let table = TableStrategy::new(flat, repartition).with_field_writers(nested_fields);
-    (Arc::new(table), true)
+    ))
 }
 
 #[cfg(feature = "vortex-write")]
@@ -241,6 +292,17 @@ impl NativeSinkInput {
     #[cfg(feature = "vortex-write")]
     fn needs_compaction(&self) -> bool {
         matches!(self, Self::Produced { shape, .. } if *shape != ProducerShape::FileProjection)
+    }
+
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+    fn is_local_scan(&self) -> bool {
+        matches!(
+            self,
+            Self::Produced {
+                shape: ProducerShape::LocalScan,
+                ..
+            }
+        )
     }
 
     pub(super) fn with_native_execution_or_admitted<T>(
@@ -489,6 +551,27 @@ fn prepare_source_projection(
 }
 
 impl NativeSinkPlan {
+    /// An unfiltered import already holds the source batch under scan
+    /// admission. Let the native writer consume that batch without first
+    /// cutting it into public result pages. Other producers keep their cap.
+    pub(super) fn relational_batch_limit(
+        &self,
+        format: super::VortexLocalPrimitiveRowExportFormat,
+        result_rows: usize,
+    ) -> usize {
+        #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+        if format == super::VortexLocalPrimitiveRowExportFormat::Vortex
+            && self.source.is_local_scan()
+            && (1..=NATIVE_SINK_ZONED_MAX_COLUMNS).contains(&self.columns.len())
+            && self.session.memory().snapshot().limit_bytes >= NATIVE_SINK_ZONED_MIN_MEMORY_BYTES
+        {
+            return SCAN_ROWS;
+        }
+        #[cfg(not(all(feature = "vortex-write", feature = "universal-format-io")))]
+        let _ = format;
+        result_rows
+    }
+
     #[cfg(feature = "vortex-write")]
     pub(super) fn with_producer_shape(mut self, producer: ProducerShape) -> Self {
         if let NativeSinkInput::Produced { shape, .. } = &mut self.source {
@@ -839,15 +922,7 @@ impl NativeSinkPlan {
     ) -> Result<(std::sync::Arc<dyn vortex::layout::LayoutStrategy>, u64)> {
         use crate::vortex_ingest::bounded_ingest_layout::BoundedIngestLayout;
 
-        if !zoned
-            || !matches!(
-                self.source,
-                NativeSinkInput::Produced {
-                    shape: ProducerShape::LocalScan,
-                    ..
-                }
-            )
-        {
+        if !zoned || !self.source.is_local_scan() {
             return Ok((strategy, 0));
         }
         // Charge the enclosing chunk plus its per-field layouts, segment

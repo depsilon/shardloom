@@ -74,6 +74,13 @@ use stage_timing::{IngestStageTimings, Stage};
 #[cfg(feature = "vortex-write")]
 #[path = "vortex_ingest_numeric_encoding.rs"]
 mod numeric_encoding;
+#[cfg(all(
+    feature = "vortex-write",
+    feature = "universal-format-io",
+    feature = "vortex-local-primitives",
+    unix
+))]
+pub(crate) use numeric_encoding::default_layout_probe;
 
 #[cfg(feature = "vortex-write")]
 #[path = "vortex_ingest_nested_layout.rs"]

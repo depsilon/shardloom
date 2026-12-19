@@ -124,6 +124,19 @@ eight-byte word. It stops on a value boundary. Longer encodings, possible
 overflow and short buffers use the scalar check. Tests compare both the first
 error and cursor position with scalar skipping across every termination mask.
 
+The December 19 range admission uses `HeaderInfo::block_extent` to inspect
+the start of an OCF block with the existing long and Snappy size decoders.
+The result is only a sizing hint for a checked file range. The synchronous
+reader retains all block, sync, checksum and record validation.
+
+For Snappy, the provider uses the existing locked `crc32fast` 1.5.0 package
+(MIT OR Apache-2.0) in place of `crc` and `crc-catalog`. This shares the
+workspace's CRC implementation and its CPU dispatch. Continue checking the
+IEEE CRC of the entire uncompressed block before exposing a single field.
+Write the same four big-endian bytes. An independent bitwise test checks
+short and long blocks, tail lengths, empty input and corrupt checksums.
+The original registry manifest and its digest remain in the upstream record.
+
 All local changes are original integration/correctness work. They add no execution
 engine or fallback. Physical geometry and shared source
 integration are exercised through the workspace's pinned provider graph.

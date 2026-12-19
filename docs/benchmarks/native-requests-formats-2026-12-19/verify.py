@@ -65,7 +65,8 @@ def validate_sources(records, recipe):
     return sizes
 
 
-def validate_requests(base, records):
+def validate_requests(base, records, *, denied=DENIED):
+    """Only the initial extension has an unscored failure. Complete runs pass denied=None."""
     by_slot = {row["seq"]: row for row in base if row["role"] == "prepared"}
     want = {(kind, seq) for kind in EXTRA for seq in by_slot}
     grouped = {kind: {} for kind in EXTRA}
@@ -79,7 +80,7 @@ def validate_requests(base, records):
             if not valid_sha(row[name]) or row[name] in hashes:
                 raise ValueError("missing or duplicate packet identity")
             hashes.add(row[name])
-        if key == DENIED:
+        if key == denied:
             if row["status"] != "engine_error" or any(row[k] for k in (*TIMES, *COUNTERS, "rows", "peak_reserved_bytes")):
                 raise ValueError("original denial must remain unscored")
             continue

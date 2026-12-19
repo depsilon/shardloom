@@ -614,6 +614,78 @@ fn delimited_discovery_profiles_only_the_prefix_and_checks_every_late_cell() {
 }
 
 #[test]
+fn declared_discovery_checks_small_integer_and_boolean_tokens_without_building_values() {
+    use crate::test_dir::TestDir;
+    use shardloom_vortex::universal_format_io::first_batch_profile::MAX_PROFILE_SAMPLE_ROWS;
+
+    let dir = TestDir::new("csv-observation");
+    let path = dir.join("numbers.csv");
+    let pool = LiveMemoryPool::new(16 << 20).unwrap();
+    let token = CancellationToken::default();
+    let hints = Hints::parsed(
+        &[
+            ("b".into(), LogicalDType::Boolean),
+            ("s".into(), LogicalDType::Int64),
+            ("u".into(), LogicalDType::UInt64),
+        ],
+        &pool,
+    )
+    .unwrap();
+    let sample = format!("s,u,b\n{}", "0,123,true\n".repeat(MAX_PROFILE_SAMPLE_ROWS));
+    let tail = "1,0,true\n-123,004,false\n-999999999999999999,9999999999999999999,false\n,,\n";
+    std::fs::write(&path, format!("{sample}{}", tail.repeat(100))).unwrap();
+    SCALAR_OBSERVATIONS.set(0);
+    let source = prepare(&path, "csv", &hints, None, &pool, &token).unwrap();
+    assert_eq!(source.rows(), MAX_PROFILE_SAMPLE_ROWS + 400);
+    assert!(source.schema().fields().iter().all(|f| f.is_nullable()));
+    assert_eq!(SCALAR_OBSERVATIONS.get(), 3 * MAX_PROFILE_SAMPLE_ROWS);
+    drop(source);
+    let decoder = RecordDecoder::bind(
+        Some(','),
+        vec!["s".into(), "u".into(), "b".into()],
+        Arc::clone(&hints),
+        &pool,
+    )
+    .unwrap();
+    let initial = pool.snapshot().reserved_bytes;
+    for last in [
+        "-9223372036854775808,18446744073709551615,true",
+        "9223372036854775807,18446744073709551616,false",
+        "9223372036854775808,4,true",
+        "-9223372036854775809,8,true",
+        "+0,+1,false",
+        "-0,-0,true",
+        "null,NulL,NULL",
+        "1,2,False",
+        " +1 ,34, false ",
+        "\"-1\",\"0001\",\"true\"",
+        "-,1,true",
+        "1,7e2,false",
+        "\"3\"\"0\",2,true",
+        "١,1,true",
+        "0,0000000000000000000000000,true",
+    ] {
+        let full = decoder.decode_delimited(last, ',', None, &token);
+        std::fs::write(&path, format!("{sample}{last}")).unwrap();
+        let discovery = prepare(&path, "csv", &hints, None, &pool, &token);
+        match (full, discovery) {
+            (Err(left), Err(right)) => assert_eq!(left.to_string(), right.to_string(), "{last}"),
+            (Ok(values), Ok(source)) => {
+                for (index, value) in values.iter().enumerate() {
+                    assert_eq!(
+                        source.schema().field(index).is_nullable(),
+                        matches!(value, ScalarValue::Null),
+                        "{last}"
+                    );
+                }
+            }
+            _ => panic!("discovery differed from ordinary decode on {last}"),
+        }
+        assert_eq!(pool.snapshot().reserved_bytes, initial);
+    }
+}
+
+#[test]
 fn demanded_text_exact_types_refuse_invalid_cells_and_restore_credit() {
     use crate::test_dir::TestDir;
     let root = TestDir::new("rejected-typed-cells");
