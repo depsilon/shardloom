@@ -86,6 +86,8 @@ fn direct_vortex_top_k_preserves_rich_values_across_import_boundaries() {
         assert_eq!(counts.sort_numeric_prefixes, 1);
         assert_eq!(counts.sort_streaming_prefix_rows_copied, 34);
         assert_eq!(counts.decimal_width_proved_rows, 8192);
+        assert_eq!(counts.payload_validation_scalar_calls, 0);
+        assert!(counts.payload_validation_nested_proved_rows >= 8192);
         assert!(
             counts.decimal_provider_calls <= 4 + counts.sort_streaming_prefix_rows_copied,
             "reassembled {} decimal rows in {} calls, {} winners",

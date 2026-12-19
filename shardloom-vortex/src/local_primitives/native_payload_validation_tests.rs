@@ -873,3 +873,71 @@ fn recursive_payload_validation_keeps_missing_parent_coordinates_on_original_pat
         assert_eq!(counts.payload_validation_scalar_calls, 6);
     }
 }
+
+#[test]
+fn nullable_record_proof_preserves_complete_masks_and_releases_its_credit() {
+    const ROWS: usize = 8195;
+    let number =
+        PrimitiveArray::from_option_iter((0..ROWS).map(|row| (row % 5 != 0).then_some(row as u64)))
+            .into_array();
+    let flag = BoolArray::from_iter((0..ROWS).map(|row| (row % 7 != 0).then_some(row % 2 == 0)))
+        .into_array();
+    let nested = record(
+        vec![("number", number), ("flag", flag)],
+        Validity::from_iter((0..ROWS).map(|i| i % 3 != 1)),
+    );
+    let array = record(vec![("detail", nested.clone())], Validity::NonNullable);
+    for value in [
+        nested,
+        array,
+        record(
+            vec![(
+                "value",
+                PrimitiveArray::from_iter(0..u32::try_from(ROWS).unwrap()).into_array(),
+            )],
+            Validity::AllInvalid,
+        ),
+    ] {
+        for source in [value.clone(), value.slice(3..ROWS).unwrap()] {
+            check_copy_agreement(&source, None);
+            #[cfg(debug_assertions)]
+            {
+                let counters = observe_validation(&source);
+                assert_eq!(counters.payload_validation_scalar_calls, 0);
+                assert_eq!(
+                    counters.payload_validation_nested_proved_rows,
+                    source.len() as u64
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn nullable_record_proof_needs_no_mixed_parent_index_under_pressure() {
+    let count = 8192;
+    let child = PrimitiveArray::from_iter(0..count).into_array();
+    let parent = record(
+        vec![("visible", child)],
+        Validity::from_iter((0..count).map(|i| i % 5 != 0)),
+    );
+    let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
+    let token = CancellationToken::default();
+    let error = session
+        .with_native_execution_context(&token, |context| {
+            let memory = context.memory();
+            let before = memory.snapshot();
+            let pressure =
+                memory.reserve(before.limit_bytes - before.reserved_bytes - (64 << 10))?;
+            validate_record(&parent, &fields(&parent), context)?;
+            drop(pressure);
+            let after = memory.snapshot();
+            assert_eq!(after.reserved_bytes, before.reserved_bytes);
+            assert_eq!(after.denied_reservations, before.denied_reservations);
+            token.cancel();
+            validate_record(&parent, &fields(&parent), context)
+        })
+        .unwrap_err();
+    assert!(error.to_string().contains("cancel"), "{error}");
+    assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+}
