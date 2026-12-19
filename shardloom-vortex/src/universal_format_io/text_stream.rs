@@ -24,7 +24,10 @@ use std::{
 };
 
 mod discovery;
+#[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
+mod positions;
 mod record;
+const BATCH_BYTES: usize = 1 << 20;
 pub use discovery::TextObservation;
 pub use record::resolve_record_fields;
 
@@ -246,6 +249,18 @@ impl TextDiscovery {
         Ok(Budgeted::new(record.bytes, record.credit))
     }
 
+    fn validate_adapter(&self, adapter: &TextRecords, seed_columns: &[String]) -> Result<()> {
+        match adapter {
+            TextRecords::Positional(_) if seed_columns.is_empty() => {
+                Err(failed("positional text records require a header"))
+            }
+            TextRecords::Named(_) if self.observer.is_some() => Err(failed(
+                "positional text observation requires a positional decoder",
+            )),
+            _ => Ok(()),
+        }
+    }
+
     /// Finish discovery after the adapter binds names and its scalar codecs.
     /// # Errors
     /// Propagates syntax, schema, resource, cancellation and generation errors.
@@ -257,15 +272,7 @@ impl TextDiscovery {
         seed_columns: &[String],
         type_policy: Option<TextTypePolicy>,
     ) -> Result<Arc<TextSource>> {
-        if matches!(&adapter, TextRecords::Positional(_)) {
-            if seed_columns.is_empty() {
-                return Err(failed("positional text records require a header"));
-            }
-        } else if self.observer.is_some() {
-            return Err(failed(
-                "positional text observation requires a positional decoder",
-            ));
-        }
+        self.validate_adapter(&adapter, seed_columns)?;
         let Self {
             identity,
             metrics,
@@ -282,6 +289,13 @@ impl TextDiscovery {
         let metadata = memory.reserve(8192)?;
         let record_expansion = record_expansion(declared);
         let mut discovery = discovery::Discovery::new(declared, seed_columns, metadata)?;
+        #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
+        let mut directory = positions::Directory::for_discovery(
+            &reader,
+            &adapter,
+            max_rows,
+            identity.generation.len,
+        )?;
         let mut rows = 0_usize;
         let mut largest_record_bytes = 0;
         let mut profile_builder =
@@ -324,6 +338,10 @@ impl TextDiscovery {
                 }
             }
             rows = next;
+            #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
+            if let Some(index) = &mut directory {
+                index.observe(rows, &mut reader, &metrics)?;
+            }
         }
         drop(record);
         let (decoder, coerce_field) = adapter.into_replay();
@@ -347,6 +365,8 @@ impl TextDiscovery {
             rows,
             largest_record_bytes,
             record_expansion,
+            #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
+            directory: directory.and_then(|index| index.finish(rows)),
             discovery_bytes: metrics.bytes.load(Ordering::Relaxed),
             type_policy,
             metadata,
@@ -386,6 +406,8 @@ pub struct TextSource {
     rows: usize,
     largest_record_bytes: usize,
     record_expansion: u64,
+    #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
+    directory: Option<positions::Directory>,
     discovery_bytes: u64,
     type_policy: Option<TextTypePolicy>,
     metadata: MemoryLease,
@@ -583,18 +605,28 @@ impl TextSource {
         batch_rows: usize,
         cancellation: &CancellationToken,
         reader: Box<dyn Read + Send>,
+        rows: std::ops::Range<usize>,
     ) -> Result<TextReader> {
         self.identity.validate()?;
+        if rows.start > rows.end
+            || rows.end > self.rows
+            || (rows != (0..self.rows) && self.directory.is_none())
+        {
+            return Err(failed("invalid held text replay extent"));
+        }
         let schema = Arc::new(self.schema.project(projection).map_err(failed)?);
         let frames = Frames::from_reader(
             self.identity.path(),
             reader,
             self.framing,
-            self.skip_first,
+            self.skip_first && rows.start == 0,
             self.metadata.pool(),
             cancellation,
         )?;
-        TextReader::new(Arc::clone(self), schema, projection, frames, batch_rows)
+        let mut reader = TextReader::new(Arc::clone(self), schema, projection, frames, batch_rows)?;
+        reader.rows = rows.start;
+        reader.end_rows = rows.end;
+        Ok(reader)
     }
 }
 
@@ -684,6 +716,7 @@ pub struct TextReader {
     downstream_cost: WorkCost,
     record_workspace: u64,
     rows: usize,
+    end_rows: usize,
     ended: bool,
 }
 
@@ -748,6 +781,7 @@ impl TextReader {
             None
         };
         Ok(Self {
+            end_rows: source.rows,
             source,
             schema,
             binding: ReplayBinding {
@@ -817,7 +851,7 @@ impl TextReader {
             cost,
             WorkLimits {
                 min_units: 1,
-                max_units: (self.source.rows - self.rows).min(self.batch_rows) as u64,
+                max_units: (self.end_rows - self.rows).min(self.batch_rows) as u64,
                 max_in_flight: 1,
             },
         )?;
@@ -846,7 +880,7 @@ impl TextReader {
         }
         self.source.identity.validate()?;
         self.frames.cancellation.check()?;
-        if self.rows == self.source.rows {
+        if self.rows == self.end_rows {
             if self.frames.next_record()?.is_some() {
                 return Err(failed("text replay row count changed"));
             }
@@ -867,7 +901,7 @@ impl TextReader {
         let mut count = 0;
         let mut raw_bytes = 0_usize;
         let mut record = self.frames.new_record()?;
-        while count < target_rows && (count == 0 || raw_bytes < 1 << 20) {
+        while count < target_rows && (count == 0 || raw_bytes < BATCH_BYTES) {
             // End at a record boundary while enough accounted headroom remains
             // for a complete next record. No decoder, callback or input read is
             // replayed after pressure. An irreducible record still fails at its
@@ -881,7 +915,7 @@ impl TextReader {
             }
             if !self.frames.next_into(&mut record)? {
                 self.ended = true;
-                if self.rows != self.source.rows {
+                if self.rows != self.end_rows {
                     return Err(failed("text replay row count changed"));
                 }
                 break;
@@ -1007,6 +1041,8 @@ enum State {
 
 struct Frames {
     reader: BufReader<Box<dyn Read + Send>>,
+    #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
+    direct_offsets: bool,
     // Length excluding LF. A lent row stays in the admitted read buffer until
     // the next mutable access. Empty physical lines are never returned.
     buffered_line: usize,
@@ -1060,10 +1096,12 @@ impl Frames {
             .extension()
             .and_then(|value| value.to_str())
             .unwrap_or("");
-        let input: Box<dyn Read + Send> = if extension.eq_ignore_ascii_case("gz") {
+        let gzip = extension.eq_ignore_ascii_case("gz");
+        let zstd = extension.eq_ignore_ascii_case("zst") || extension.eq_ignore_ascii_case("zstd");
+        let input: Box<dyn Read + Send> = if gzip {
             buffer.resize(65_536 + (1 << 20))?;
             Box::new(flate2::read::MultiGzDecoder::new(input))
-        } else if extension.eq_ignore_ascii_case("zst") || extension.eq_ignore_ascii_case("zstd") {
+        } else if zstd {
             // Limit the provider's window before the first decoded byte. The
             // credited envelope also covers codec state and its input buffer.
             let window = (memory.snapshot().limit_bytes / 8)
@@ -1079,6 +1117,8 @@ impl Frames {
         };
         Ok(Self {
             reader: BufReader::with_capacity(65_536, input),
+            #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
+            direct_offsets: !gzip && !zstd,
             buffered_line: 0,
             framing,
             state: State::Start,

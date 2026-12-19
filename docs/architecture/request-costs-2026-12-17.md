@@ -449,6 +449,26 @@ an unbounded decoder estimate, a reused producer or a partial directory.
 Count directory reads even when range admission declines. Require serial
 answer and first-error agreement, cancellation and credit release.
 
+For uncompressed CSV and TSV only, the held discovery cursor can record
+the byte following a complete record every 8,192 rows. Compute the offset
+from completed input bytes less unread bytes in the same buffer. Keep at
+most 64 starts, doubling the row stride when necessary. Only positional
+decoders without a row cap may publish this index. A quoted line break
+does not advance the row count. Range zero starts before the header and
+only its decoder skips that header. Preserve ordinary replay for compressed
+inputs, named records, small inputs, repeated producers and limited scans.
+Use the same range controller, generation checks, bounded cursor and
+physical row accounting as Avro, with no extra I/O for the directory.
+The original grammar and complete discovery remain authoritative.
+
+In the delimited adapter, keep structural syntax checks independent of
+conversion. Once discovery has filled the profile, a declared integral
+field may establish representability directly from its digit count and
+sign. The ordinary scalar parser handles the remaining cases, including
+limits and diagnostics. Replay must still check syntax and width. No
+delimiter shortcut may turn an invalid hidden field into a successful
+answer. No retained column, inferred schema or cache crosses generations.
+
 ## Verification
 
 The diagnostic used the original frozen inputs, expected answers and

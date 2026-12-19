@@ -20,7 +20,7 @@ use shardloom_exec::{
     live_memory::{LiveMemoryPool, MemoryLease},
 };
 use std::{
-    io::{Seek, SeekFrom},
+    io::{Read, Seek, SeekFrom},
     sync::{Arc, atomic::Ordering},
 };
 
@@ -612,6 +612,11 @@ impl Reader {
                 schema::local_projection(&file.schema, &source.schema, &prepared.projection)
             };
             let input = open(Arc::clone(&file.identity))?;
+            let record_range = if file.text.is_some() || source.format == "avro" {
+                self.record_range(prepared, &input)?
+            } else {
+                None
+            };
             let target = self
                 .binding
                 .target(prepared, &prepared.projection, memory)?;
@@ -680,11 +685,10 @@ impl Reader {
                         (!projection.iter().copied().eq(0..file.schema.fields().len()))
                             .then_some(projection);
                     let metadata = file.avro_header()?;
-                    let range = self.record_range(prepared, &input)?;
                     decoder::avro(
                         input,
                         Some(metadata),
-                        range,
+                        record_range,
                         projection,
                         memory,
                         cancellation,
@@ -720,16 +724,34 @@ impl Reader {
                             .map_err(|error| decoder::source_error(error.into()))?,
                     )
                 }
-                "csv" | "tsv" | "json" | "jsonl" => Decoder::Text(
-                    file.text
+                "csv" | "tsv" | "json" | "jsonl" => {
+                    let text = file
+                        .text
                         .as_ref()
-                        .ok_or_else(|| failed("text provider missing"))?
-                        .open_with_reader(&projection, 8192, cancellation, Box::new(cursor(input)))?
-                        .with_downstream_cost(super::batch_work::alignment_cost(
+                        .ok_or_else(|| failed("text provider missing"))?;
+                    let rows = match self.active_region {
+                        Some(region) => {
+                            usize::try_from(region.first_row).map_err(failed)?
+                                ..usize::try_from(add(region.first_row, region.rows)?)
+                                    .map_err(failed)?
+                        }
+                        None => 0..text.rows(),
+                    };
+                    let input = cursor(input).bounded(record_range)?;
+                    let reader = text.open_with_reader(
+                        &projection,
+                        super::batch_work::MAX_ROWS,
+                        cancellation,
+                        Box::new(input),
+                        rows,
+                    )?;
+                    Decoder::Text(
+                        reader.with_downstream_cost(super::batch_work::alignment_cost(
                             &target.schema,
                             &prepared.source.collection.files[file_index].partitions,
                         )?),
-                ),
+                    )
+                }
                 _ => return Err(failed("generic source adapter missing")),
             };
             // A prefix is already bounded by the shared remaining-row sizing
@@ -818,6 +840,17 @@ impl Reader {
 
 fn cursor(input: OwnedLocalRead) -> ColumnarCursor {
     ColumnarCursor { input, position: 0 }
+}
+
+impl ColumnarCursor {
+    fn bounded(mut self, range: Option<std::ops::Range<u64>>) -> Result<std::io::Take<Self>> {
+        let range = range.unwrap_or(self.position..self.input.len());
+        if range.start < self.position || range.end > self.input.len() || range.end < range.start {
+            return Err(failed("invalid held record stream range"));
+        }
+        self.position = range.start;
+        Ok(self.take(range.end - range.start))
+    }
 }
 
 impl Seek for ColumnarCursor {

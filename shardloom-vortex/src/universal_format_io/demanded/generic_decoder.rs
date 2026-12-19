@@ -184,28 +184,19 @@ pub(super) struct AvroInput {
 
 impl AvroInput {
     fn new(
-        mut cursor: super::ColumnarCursor,
+        cursor: super::ColumnarCursor,
         range: Option<std::ops::Range<u64>>,
         cancellation: &CancellationToken,
         target: u64,
     ) -> Result<Self> {
         cancellation.check()?;
-        let range = range.unwrap_or(cursor.position..cursor.input.len());
-        if range.start < cursor.position
-            || range.end > cursor.input.len()
-            || range.end < range.start
-        {
-            return Err(failed("invalid Avro container range"));
-        }
-        cursor.position = range.start;
-        let bytes = range.end - range.start;
+        let input = cursor.bounded(range)?;
+        let cursor = input.get_ref();
         let credit = cursor
             .input
-            .read_buffer_credit(cursor.position, target.min(bytes))?;
-        let inner = BufReader::with_capacity(
-            usize::try_from(credit.bytes()).map_err(failed)?,
-            cursor.take(bytes),
-        );
+            .read_buffer_credit(cursor.position, target.min(input.limit()))?;
+        let inner =
+            BufReader::with_capacity(usize::try_from(credit.bytes()).map_err(failed)?, input);
         Ok(Self {
             inner,
             _credit: credit,

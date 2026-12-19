@@ -84,7 +84,7 @@ impl PreparedColumnarSource {
     ) -> Result<Option<IndependentRead>> {
         context.check_cancelled()?;
         *directory_bytes = 0;
-        if self.source.format == "avro" {
+        if matches!(self.source.format, "avro" | "csv" | "tsv") {
             return self.record_ranges(context, directory_bytes, can_open);
         }
         let Some(count) = self.independent_group_count() else {

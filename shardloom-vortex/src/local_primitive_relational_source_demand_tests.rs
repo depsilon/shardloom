@@ -78,6 +78,9 @@ mod adaptive_tests;
 #[path = "local_primitive_relational_source_demand_record_tests.rs"]
 mod record_tests;
 
+#[path = "local_primitive_relational_source_demand_delimited_tests.rs"]
+mod delimited_tests;
+
 #[path = "local_primitive_relational_source_demand_decisions_tests.rs"]
 mod decisions_tests;
 

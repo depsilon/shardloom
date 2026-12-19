@@ -53,10 +53,31 @@ impl PreparedColumnarSource {
                     .saturating_mul(super::super::batch_work::MAX_ROWS as u64),
             ),
         );
-        let mut groups = ReservedVec::new(memory)?;
-        let Some(workspace) = self.avro_blocks(context, &mut groups, directory_bytes, workspace)?
-        else {
-            return Ok(None);
+        let (groups, workspace) = if let Some(source) = &file.text {
+            let Some((starts, stride)) = source.record_offsets() else {
+                return Ok(None);
+            };
+            let Some(mut groups) = ReservedVec::try_with_capacity(memory, starts.len())? else {
+                return Ok(None);
+            };
+            for (i, &offset) in starts.iter().enumerate() {
+                let first = i * stride;
+                groups.push(SourceGroup {
+                    file: 0,
+                    index: usize::try_from(offset).map_err(failed)?,
+                    first_row: first as u64,
+                    rows: (source.rows() - first).min(stride) as u64,
+                })?;
+            }
+            (groups, workspace.saturating_add(source.replay_workspace()?))
+        } else {
+            let mut groups = ReservedVec::new(memory)?;
+            let Some(workspace) =
+                self.avro_blocks(context, &mut groups, directory_bytes, workspace)?
+            else {
+                return Ok(None);
+            };
+            (groups, workspace)
         };
         self.source
             .validate_generation_controlled(context.cancellation())?;
