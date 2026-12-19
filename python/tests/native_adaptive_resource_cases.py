@@ -8,10 +8,8 @@ it does not infer allocator/RSS coverage or adaptation from a small fixture.
 
 import csv
 import json
-import os
 from pathlib import Path
 import tempfile
-from unittest.mock import patch
 
 FORMATS = ("vortex", "parquet", "arrow-ipc", "avro", "orc", "csv", "tsv", "json", "jsonl")
 OUTPUTS = tuple(name for name in FORMATS if name != "tsv")
@@ -82,37 +80,36 @@ def declaration(test, sl, client, path, peer=None):
     return frame, relation, sql + " WHERE n >= -3 ORDER BY n"
 
 
+def write_surface(test, owner, declaration, surface, name, destination, memory, lanes):
+    import shardloom as sl
+
+    frame, relation, statement = declaration
+    if surface == "dataframe":
+        fields = frame.write(destination, output_format=name, check=True).envelope.field_map
+    elif surface == "cli_sql":
+        with test.fresh_cli(memory, lanes) as cli:
+            fields = sl.sql(statement, client=cli).write(
+                destination, output_format=name, check=True).envelope.field_map
+    else:
+        arguments = ["sql", "--sql", statement, "--request", "collect", "--bounded", "true",
+                     "--memory-bytes", str(memory), "--max-parallelism", str(lanes)]
+        plan = (owner.plan(relation) if surface == "typed_relation" else
+                owner.sql(statement) if surface == "python_sql" else owner.workflow(arguments))
+        fields = plan.write(destination, "write_" + name.replace("-", "_"))
+    for key, value in checks(memory, lanes).items():
+        test.assertEqual(fields[key], value, (surface, name, key))
+
+
 def write_matrix(test, root, paths, wanted, memory, lanes, owner, client):
     import shardloom as sl
 
-    frame, relation, statement = declaration(test, sl, client, paths["parquet"], paths["arrow-ipc"])
+    plan = declaration(test, sl, client, paths["parquet"], paths["arrow-ipc"])
     expected = sorted(wanted * 2, key=lambda row: row["n"])
-    arguments = ["sql", "--sql", statement, "--request", "collect", "--bounded", "true",
-                 "--memory-bytes", str(memory), "--max-parallelism", str(lanes)]
     for name in OUTPUTS:
-        action = "write_" + name.replace("-", "_")
         for surface in SURFACES:
             destination = root / f"result-{memory}-{surface}.{name}"
             with test.subTest(memory=memory, lanes=lanes, output=name, surface=surface):
-                if surface == "dataframe":
-                    fields = frame.write(destination, output_format=name, check=True).envelope.field_map
-                elif surface == "cli_sql":
-                    with patch("subprocess.Popen", test.real_popen):
-                        cli = sl.ShardLoomClient(binary=os.environ.get("SHARDLOOM_SURFACE_TEST_BINARY"),
-                            transport="subprocess", use_persistent_worker=False,
-                            memory_bytes=memory, max_parallelism=lanes, timeout=30)
-                        try:
-                            fields = sl.sql(statement, client=cli).write(
-                                destination, output_format=name, check=True).envelope.field_map
-                        finally:
-                            cli.close()
-                else:
-                    plan = (owner.plan(relation) if surface == "typed_relation" else
-                            owner.sql(statement) if surface == "python_sql" else owner.workflow(arguments))
-                    fields = plan.write(destination, action)
-                    del plan
-                for key, value in checks(memory, lanes).items():
-                    test.assertEqual(fields[key], value, (surface, name, key))
+                write_surface(test, owner, plan, surface, name, destination, memory, lanes)
                 reopened = owner.sql(f"SELECT n,measure,payload FROM '{destination}'",
                     files=[(str(destination), name, None)]).collect()
                 table = test.table(reopened)
@@ -120,6 +117,60 @@ def write_matrix(test, root, paths, wanted, memory, lanes, owner, client):
                 test.assertEqual(table.schema.names, ["n", "measure", "payload"])
                 del table, reopened
                 destination.unlink()
+
+
+def check_import_columns(test, path, expected, memory, lanes):
+    """Reopen in fresh sessions to exclude segment reuse from read counts."""
+    reads = []
+    for projection in ("n", "*"):
+        session = test.native.Session(test.native.ExecutionResources(memory, lanes))
+        try:
+            result = session.sql(f"SELECT {projection} FROM '{path}'").collect()
+            scans = json.loads(result.report["local_primitive_native_io_file_scans_json"])
+            test.assertEqual(len(scans["sources"]), 1)
+            reads.append(scans["sources"][0]["completed_read_bytes"])
+            table = test.table(result)
+            test.assertEqual(table.schema.names, list(expected[0]) if projection == "*" else ["n"])
+            test.assertEqual(table.to_pylist(), expected if projection == "*" else
+                             [{"n": row["n"]} for row in expected])
+            del result, table
+        finally:
+            session.close()
+    test.assertGreater(reads[0], 0)
+    test.assertLess(reads[0], reads[1])
+
+
+def check_direct_vortex(test):
+    """Write scans and column projections through each public declaration."""
+    import shardloom as sl
+
+    memory, lanes = 128 << 20, 2
+    with tempfile.TemporaryDirectory(prefix="shardloom-direct-write-") as directory:
+        root = Path(directory)
+        paths, rows = fixtures(test, root)
+        expected = rows[1::2] + list(reversed(rows[::2]))
+        client = sl.ShardLoomClient(transport="native", memory_bytes=memory, max_parallelism=lanes)
+        try:
+            for name in ("arrow-ipc", "parquet", "csv", "avro", "orc"):
+                source = paths[name]
+                frame = sl.read(source, client=client)
+                relation = test.native.Relation.scan(str(source))
+                if name == "arrow-ipc":
+                    plan = frame, relation, f"SELECT * FROM '{source}'"
+                    wanted = expected
+                else:
+                    column = test.native.Expression.column
+                    plan = (frame.select(sl.col("payload").alias("label"), "n"),
+                            relation.project([("label", column("payload")), ("n", column("n"))]),
+                            f"SELECT payload AS label, n FROM '{source}'")
+                    wanted = [{"label": row["payload"], "n": row["n"]} for row in expected]
+                for surface in SURFACES:
+                    with test.subTest(source=name, surface=surface):
+                        path = root / f"import-{name}-{surface}.vortex"
+                        write_surface(test, test.session, plan, surface, "vortex", path, memory, lanes)
+                        check_import_columns(test, path, wanted, memory, lanes)
+        finally:
+            client.close()
 
 
 def check_staged_keys(test):

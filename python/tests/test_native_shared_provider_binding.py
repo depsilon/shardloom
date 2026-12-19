@@ -3013,6 +3013,13 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
             from native_adaptive_resource_cases import check_staged_keys
         check_staged_keys(self)
 
+    def test_direct_vortex_imports_leave_columns_readable_separately_on_all_five_surfaces(self):
+        if __package__:
+            from .native_adaptive_resource_cases import check_direct_vortex
+        else:
+            from native_adaptive_resource_cases import check_direct_vortex
+        check_direct_vortex(self)
+
     def test_reader_projection_rebinds_hidden_predicates_across_nine_inputs_and_five_surfaces(self):
         if __package__:
             from .native_adaptive_resource_cases import check_projection

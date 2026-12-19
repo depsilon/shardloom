@@ -51,6 +51,9 @@ mod transfer_tests;
 #[path = "local_primitive_relational_source_demand_indexed_tests.rs"]
 mod indexed;
 
+#[path = "local_primitive_relational_source_demand_import_tests.rs"]
+mod import_tests;
+
 #[path = "local_primitive_relational_source_demand_ranked_tests.rs"]
 mod ranked_tests;
 

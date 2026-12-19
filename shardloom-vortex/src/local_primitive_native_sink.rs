@@ -85,8 +85,13 @@ fn build_native_sink_strategy(
     let Some(fields) = dtype.as_struct_fields_opt() else {
         return flat_fallback();
     };
-    if input.needs_compaction()
-        || force_flat
+    if matches!(
+        input,
+        NativeSinkInput::Produced {
+            shape: ProducerShape::Fragments,
+            ..
+        }
+    ) || force_flat
         || fields.nfields() == 0
         || fields.nfields() > NATIVE_SINK_ZONED_MAX_COLUMNS
         || memory_limit_bytes < NATIVE_SINK_ZONED_MIN_MEMORY_BYTES
@@ -150,6 +155,19 @@ pub(super) struct NativeSinkPlan {
     schema_metadata: shardloom_exec::live_memory::MemoryLease,
 }
 
+/// Classify the complete producer, never a scan below a computed result.
+#[cfg(feature = "vortex-write")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ProducerShape {
+    /// Arbitrary fragments from relational operators or caller-owned batches.
+    Fragments,
+    /// A native file kernel has a proven upper row bound.
+    FileProjection,
+    /// Held, unfiltered local scan. The batch count is not known at bind time.
+    #[cfg(feature = "universal-format-io")]
+    LocalScan,
+}
+
 pub(super) enum NativeSinkInput {
     #[cfg(all(test, feature = "vortex-write"))]
     Source(PreparedVortexSource),
@@ -159,7 +177,7 @@ pub(super) enum NativeSinkInput {
         session: ResidentVortexSession,
         sources: Vec<PreparedVortexSource>,
         #[cfg(feature = "vortex-write")]
-        file_projection: bool,
+        shape: ProducerShape,
         #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
         preparations: Vec<std::sync::Arc<crate::prepared_source_binding::LocalPreparationIdentity>>,
         #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
@@ -222,13 +240,7 @@ impl NativeSinkInput {
 
     #[cfg(feature = "vortex-write")]
     fn needs_compaction(&self) -> bool {
-        matches!(
-            self,
-            Self::Produced {
-                file_projection: false,
-                ..
-            }
-        )
+        matches!(self, Self::Produced { shape, .. } if *shape != ProducerShape::FileProjection)
     }
 
     pub(super) fn with_native_execution_or_admitted<T>(
@@ -477,15 +489,10 @@ fn prepare_source_projection(
 }
 
 impl NativeSinkPlan {
-    /// Preserve the bound file kernel's native batches across terminal
-    /// delivery. Other producers may emit arbitrarily small fragments.
     #[cfg(feature = "vortex-write")]
-    pub(super) fn with_file_projection(mut self, projected: bool) -> Self {
-        if let NativeSinkInput::Produced {
-            file_projection, ..
-        } = &mut self.source
-        {
-            *file_projection = projected;
+    pub(super) fn with_producer_shape(mut self, producer: ProducerShape) -> Self {
+        if let NativeSinkInput::Produced { shape, .. } = &mut self.source {
+            *shape = producer;
         }
         self
     }
@@ -573,7 +580,7 @@ impl NativeSinkPlan {
                 session: session.clone(),
                 sources,
                 #[cfg(feature = "vortex-write")]
-                file_projection: false,
+                shape: ProducerShape::Fragments,
                 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
                 preparations: Vec::new(),
                 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
@@ -821,6 +828,41 @@ impl NativeSinkPlan {
         }
     }
 
+    /// Local scans can deliver an unknown number of bounded batches. Complete
+    /// a columnar subtree before accepting the next one so the compressor
+    /// cannot retain a whole file of source buffers while waiting for EOF.
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+    fn bound_scan_layout(
+        &self,
+        strategy: std::sync::Arc<dyn vortex::layout::LayoutStrategy>,
+        zoned: bool,
+    ) -> Result<(std::sync::Arc<dyn vortex::layout::LayoutStrategy>, u64)> {
+        use crate::vortex_ingest::bounded_ingest_layout::BoundedIngestLayout;
+
+        if !zoned
+            || !matches!(
+                self.source,
+                NativeSinkInput::Produced {
+                    shape: ProducerShape::LocalScan,
+                    ..
+                }
+            )
+        {
+            return Ok((strategy, 0));
+        }
+        // Charge the enclosing chunk plus its per-field layouts, segment
+        // addresses and zone descriptors before submitting a nonempty batch.
+        // The shared ingest layout owns the growing child-reference vector.
+        // The terminal footer check still rejects any excess before publish.
+        let per_batch = u64::try_from(self.columns.len())
+            .ok()
+            .and_then(|fields| fields.checked_mul(1024))
+            .and_then(|bytes| bytes.checked_add(METADATA_BYTES_PER_CHUNK))
+            .ok_or_else(|| sink_error("native scan layout size overflow"))?;
+        let layout = BoundedIngestLayout::new(strategy, 0, self.session.memory().reserve(0)?);
+        Ok((std::sync::Arc::new(layout), per_batch))
+    }
+
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     #[cfg(feature = "vortex-write")]
     pub(super) fn write_produced(
@@ -921,6 +963,8 @@ impl NativeSinkPlan {
                     session,
                 );
                 zoned_btrblocks_used = used_zoned;
+                #[cfg(feature = "universal-format-io")]
+                let (strategy, scan_layout_bytes) = self.bound_scan_layout(strategy, used_zoned)?;
                 #[cfg(feature = "native-binary-objects")]
                 let (strategy, objects) =
                     crate::binary_object::writer::strategy(strategy, &self.dtype, execution)?;
@@ -957,6 +1001,20 @@ impl NativeSinkPlan {
                     #[cfg(feature = "native-binary-objects")]
                     if let Some(objects) = &objects {
                         objects.observe(&array, execution)?;
+                    }
+                    #[cfg(feature = "universal-format-io")]
+                    if scan_layout_bytes != 0 {
+                        let mut credit = metadata
+                            .lock()
+                            .map_err(|_| sink_error("metadata owner poisoned"))?;
+                        let next =
+                            credit
+                                .bytes()
+                                .checked_add(scan_layout_bytes)
+                                .ok_or_else(|| {
+                                    sink_error("native scan metadata reservation overflow")
+                                })?;
+                        credit.resize(next)?;
                     }
                     #[cfg(all(test, feature = "vortex-write"))]
                     let started = overlap_timing::clock();

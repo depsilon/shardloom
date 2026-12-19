@@ -423,10 +423,10 @@ records completed decisions. Preserve the per-request regressions.
       headers and the ORC reader across selected stripes. The
       [reader checks](request-costs-2026-12-17.md#reader-work-at-the-format-boundary)
       cover hidden fields, nullability, serving limits and source order.
-    - [ ] **Check direct Vortex projection ownership.** Trace an ordinary
-      file import through the native writer and verify which fields a
-      subsequent projected query actually reads. Keep the shared operators
-      and preserve the original window failure and separate verification.
+    - [x] **Check direct Vortex projection ownership.** Local imports and
+      column projections use the bounded native table writer when eligible.
+      The [direct Vortex checks](request-costs-2026-12-17.md#direct-vortex-imports)
+      verify narrower reads after reopening files from five public surfaces.
     - [ ] **Reduce remaining first-use work.** Check declaration metadata,
       resource resolution and reusable transformations against the retained
       parent. Preserve public names, typed plans, first errors and installed

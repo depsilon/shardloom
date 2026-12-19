@@ -264,6 +264,27 @@ impl ScanPath<'_, '_> {
     }
 }
 
+/// A local import can rename, reorder, duplicate or drop columns. Filters,
+/// expressions and limits stay on the general result writer, even when the
+/// optimizer has fused adjacent stages or pushed a predicate into the scan.
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+pub(super) fn projected_batch(input: &Node) -> Option<usize> {
+    let source = walk(&input.kind, &input.fields, |step| match step {
+        Step::Project(_, expressions) if transform::column_projection(expressions) => Some(()),
+        _ => None,
+    })?;
+    match source.kind {
+        NodeKind::Scan {
+            source: ScanSource::Batch { index, .. },
+            predicate: None,
+            residual: None,
+            file_expressions: None,
+            ..
+        } => Some(*index),
+        _ => None,
+    }
+}
+
 /// A row-local step can still fail. The caller must consume every
 /// output batch in order and must not move a limit across these steps.
 pub(super) fn is_file_transform(input: &Node) -> bool {
