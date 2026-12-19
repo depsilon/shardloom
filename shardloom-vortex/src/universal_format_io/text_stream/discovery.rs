@@ -51,7 +51,7 @@ impl ObservedField {
 pub struct TextObservation<'a> {
     fields: std::slice::IterMut<'a, ObservedField>,
     #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
-    pub(super) capture: Option<&'a mut super::projection::Cells>,
+    pub(super) capture: Option<&'a mut super::projection::Capture>,
     policy: Option<TextTypePolicy>,
 }
 
@@ -71,6 +71,20 @@ impl TextObservation<'_> {
         field.present += 1;
         field.null |= null;
         Ok(())
+    }
+
+    /// Observe declared UTF-8 while the adapter still borrows the source
+    /// record. The adapter owns quoting, escapes and null recognition.
+    /// A requested column can append immediately to its credited page.
+    ///
+    /// # Errors
+    /// Rejects excess fields or a column that needs type inference.
+    pub fn declared_text(&mut self, value: Option<&str>) -> Result<()> {
+        #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
+        if let Some(capture) = &mut self.capture {
+            capture.observe_text(self.fields.len(), value);
+        }
+        self.declared(value.is_none())
     }
 
     /// Whether this field can also supply a checked, declared scalar to

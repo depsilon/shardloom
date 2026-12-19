@@ -74,6 +74,40 @@ def check_text_projection(test):
                 test.assertFalse((path.parent / ".shardloom").exists())
 
 
+def check_declared_groups(test):
+    """Each entry point must preserve demand through grouping, ordering and a final range."""
+    import shardloom as sl
+
+    client = sl.ShardLoomClient(transport="native", memory_bytes=128 << 20, max_parallelism=2)
+    test.addCleanup(client.close)
+    with tempfile.TemporaryDirectory(prefix="shardloom-declared-groups-") as directory:
+        for kind, delimiter in (("csv", ","), ("tsv", "\t")):
+            with test.subTest(kind=kind):
+                path = Path(directory) / f"groups.{kind}"
+                schema = {"value": "int64", "label": "utf8", "hidden": "int64"}
+                body = 'label|value|hidden\n' + '""|1|7\n"NULL"|2|8\nλ||9\n' * 6101
+                data = body.replace("|", delimiter).encode()
+                path.write_bytes(data)
+                source = sl.read(path, client=client, schema=schema)
+                frame = source.group_by("label").agg(hits="COUNT(value)").sort("label", nulls="last").limit(2)
+                typed = test.native.Relation.scan(str(path)).aggregate(["label"], [("count", "value", "hits")])
+                typed = typed.sort([("label", False, "last")]).limit(2)
+                sql = (f"SELECT label, COUNT(value) AS hits FROM '{path}' "
+                       "GROUP BY label ORDER BY label NULLS LAST LIMIT 2")
+                checks = {
+                    "native_source_demand_formats": kind,
+                    "native_source_demand_projected_columns": "2",
+                    "native_source_demand_schema_discovery_read_bytes": str(len(data)),
+                    "native_source_demand_data_read_bytes": "0",
+                    "native_source_demand_prepared_input_bytes_written": "0",
+                }
+                expected = [{"label": "", "hits": 6101}, {"label": "NULL", "hits": 6101}]
+                for table in test.all_surfaces(frame, typed, sql, checks, file_binding=(path, kind), file_schema=schema):
+                    test.assertEqual(table.to_pylist(), expected)
+                test.assertEqual(path.read_bytes(), data)
+                test.assertFalse((path.parent / ".shardloom").exists())
+
+
 def check_text_discovery_errors(test):
     import shardloom as sl
 

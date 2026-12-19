@@ -81,6 +81,15 @@ fn prepare(path: &std::path::Path, lanes: usize, limit: Option<usize>) -> Prepar
 }
 
 fn suggested(path: &std::path::Path, field: &str, grant: u64) -> PreparedVortexRelational {
+    with_hint(path, "id", field, grant)
+}
+
+fn with_hint(
+    path: &std::path::Path,
+    hint: &str,
+    field: &str,
+    grant: u64,
+) -> PreparedVortexRelational {
     let session = ResidentVortexSession::new(grant, 1).unwrap();
     let policy = VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(1, 2).unwrap();
     prepare_relational_with_schema_in_session(policy, &session, |preparation| {
@@ -91,7 +100,7 @@ fn suggested(path: &std::path::Path, field: &str, grant: u64) -> PreparedVortexR
             &preparation.shared_memory_pool(),
             &preparation.cancellation_token(),
             |input| {
-                let input = input.with_projection_hint(&session, &["id".into()].into());
+                let input = input.with_projection_hint(&session, &[hint.into()].into());
                 let schema = Schema::new(vec![
                     Field::new("id", DataType::Int64, true),
                     Field::new("tag", DataType::Utf8, true),
@@ -108,6 +117,70 @@ fn suggested(path: &std::path::Path, field: &str, grant: u64) -> PreparedVortexR
         }))
     })
     .unwrap()
+}
+
+#[test]
+fn delimited_ranges_retain_text_only_within_page_and_session_credits() {
+    let files = Indexed::new();
+    let path = files.0.join("text.csv");
+    let content = records(ROWS);
+    fs::write(&path, &content).unwrap();
+    let token = CancellationToken::default();
+    let prepared = with_hint(&path, "tag", "tag", 128 << 20);
+    let pool = prepared.session.shared_memory_pool();
+    let start = pool.snapshot().reserved_bytes;
+    assert!(start >= (ROWS * 4 + 70_000) as u64);
+    let result = prepared.collect_jsonl(&token).unwrap();
+    assert_eq!(
+        result
+            .execution
+            .input
+            .as_ref()
+            .unwrap()
+            .columnar_data_read_bytes,
+        0
+    );
+    let replay = prepared.collect_jsonl(&token).unwrap();
+    assert_eq!(
+        replay
+            .execution
+            .input
+            .as_ref()
+            .unwrap()
+            .columnar_data_read_bytes,
+        content.len() as u64
+    );
+    assert_eq!(result.result_jsonl.value(), replay.result_jsonl.value());
+    assert_eq!(
+        json_rows(&result)[8192]["tag"],
+        "\"hello,\"\"λ\"\"\r\n,bye\""
+    );
+    drop((result, replay, prepared));
+    assert_eq!(pool.snapshot().reserved_bytes, 0);
+
+    // The file fits the session. Its text pages alone exceed the optional
+    // sixteenth. Only seven complete pages fit. The eighth starts with
+    // empty lines, which belong to the cursor's unread suffix.
+    let larger = records(10 * 8192 + 1);
+    fs::write(&path, &larger).unwrap();
+    let pressure = with_hint(&path, "tag", "tag", 16 << 20);
+    let pool = pressure.session.shared_memory_pool();
+    let boundary = larger.find("\n\r\n57344,x").unwrap();
+    let mut count = 0;
+    let result = pressure
+        .for_each_batch(&token, |batch, _| {
+            count += batch.len();
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(count, 10 * 8192 + 1);
+    assert_eq!(
+        result.input.as_ref().unwrap().columnar_data_read_bytes,
+        (larger.len() - boundary) as u64
+    );
+    // Execution reports own their metadata independently of the reader.
+    drop((result, pressure));
+    assert_eq!(pool.snapshot().reserved_bytes, 0);
 }
 
 #[test]

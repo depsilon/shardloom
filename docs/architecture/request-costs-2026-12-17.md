@@ -301,7 +301,7 @@ Each reader translates that demand into work on its own physical input.
 
 | Input | Work removed | What still happens |
 | --- | --- | --- |
-| CSV and TSV | Keep discovery on one open source. Bind field types and decimal parameters once. After the profile sample, validate fields without retaining a row of scalar values. | Check every record, including hidden fields and observed nulls. Projected replay still reads the file. Quoted empty strings and unquoted nulls remain distinct. |
+| CSV and TSV | Keep discovery on one open source. Bind field types and decimal parameters once. After the profile sample, validate fields without retaining a row of scalar values. | Check every record, including hidden fields and observed nulls. The reader can reuse fully checked, credited pages on the same held input. Quoted empty strings and unquoted nulls remain distinct. |
 | Avro | Reuse the admitted file header and skip compatible runs of omitted fields in source order. Size sequential reads against available credits and any explicit serving limits. | Read the blocks and traverse the record encoding. Check union tags and boolean bytes, including omitted fields, before returning a batch. |
 | ORC | Move the same projected reader forward to the next admitted stripe, including across a gap. Retain the file schema and reader workspace. | Open stripe streams separately. Reject an unfinished selection, a rewind or a filtered reader. The shared row limit still applies within a stripe. |
 
@@ -469,24 +469,51 @@ limits and diagnostics. Replay must still check syntax and width. No
 delimiter shortcut may turn an invalid hidden field into a successful
 answer. No retained column, inferred schema or cache crosses generations.
 
-For one held, declared delimited source, the typed declaration can also
-suggest a narrow set of fixed-width fields. Use the same backward column
-rules as pruning. A suggestion cannot bind a field, suppress a check, or
-promise that the plan is supported. Admit optional builders only for known
-types and direct byte offsets. Keep the normal sample, observe all later
-fields and finish generation and schema validation before exposing any
-page. The shared source reader must independently match the actual bound
-projection. Feed the usual credited text batches into that reader, with
-the final nullability, output order and adaptive row limits.
+### Reusing declared CSV and TSV columns
+
+A single static input can suggest a narrow set of fields before schema
+discovery. [Typed declarations](../../shardloom-cli/src/sql_native_relational_pruning.rs)
+and [SQL](../../shardloom-cli/src/sql_canonical_projection_hint.rs) share
+the same state across child declarations. An outer positive limit can
+still require a full scan for grouping or a sort. A limit nearer the
+source must have its own proof. Decline plain prefixes, zero or unresolved
+limits, application callbacks and multiple producers. A lone unqualified
+`*` without `DISTINCT` can pass through known demand. It cannot name
+fields on its own. Keep hidden sort keys, window inputs, partition and
+order columns. The hint never resolves a name or authorizes a plan.
+
+The [page owner](../../shardloom-vortex/src/universal_format_io/text_stream/projection.rs)
+reserves the complete buffer capacity before appending values. Integer,
+floating-point, boolean, date, microsecond timestamp and decimal columns
+use their physical widths. Each short UTF-8 column has its own 96 KiB
+payload budget per 8,192-row page, plus offsets, validity and overhead.
+A single field can use the entire payload. After the profile sample,
+the [adapter](../../shardloom-cli/src/sql_local_source_runtime/direct_text.rs)
+passes checked text directly to the builder. Doubled quotes need temporary
+unescaping. Quoted empty strings and literal `"NULL"` stay distinct from
+unquoted nulls in both discovery and replay. Observe all fields and
+finish generation and schema validation before exposing any page. The
+reader independently checks the actual bound projection and applies final
+nullability, output order and adaptive row limits.
 
 Limit this handoff to one operation, one source and one sixteenth of the
 live grant, capped at 128 MiB. Let the session reclaim unread pages. A
-reader that loses the next page can resume at the exact record boundary
-using its original held cursor. Declined, partial, consumed or mismatched
-coverage requires ordinary decoding. This is neither a second binder nor
-cross-operation retention under RFC 0045. Count actual reads at discovery
-and replay separately. Test pressure, cancellation, hidden malformed
-values, generation changes and repeated execution before measuring.
+reader that loses the next page resumes at the exact record boundary on
+its original held cursor. If a value or the next allocation exceeds its
+budget, discard the unfinished page. Retain only preceding complete pages
+and validate the rest of the file. Every missing, consumed or mismatched
+page requires ordinary decoding. No page transfers across operations.
+
+The [credit test](../../shardloom-vortex/src/local_primitive_relational_source_demand_delimited_tests.rs)
+keeps seven complete pages under a 16 MiB grant. The first reader
+reads the 208,915 remaining bytes of a 755,333-byte file. The
+[oversized text test](../../shardloom-cli/src/public_relational_delimited_demand_tests.rs)
+requires the same suffix with one or two workers, checks embedded newlines
+and escaped quotes, then checks a fresh read and a malformed hidden field.
+The [CSV-only comparison](../benchmarks/native-requests-formats-2026-12-19/csv-handoff/README.md)
+checks all 159 frozen requests separately. It records 58 additional
+complete handoffs and one partial handoff. Discovery still visits all
+fields on both builds.
 
 The [paired reader results](../benchmarks/native-requests-formats-2026-12-19/shared-inputs/README.md)
 include validation, retained row, segment and reader byte counts. Each
@@ -514,10 +541,13 @@ the matching extension and CLI binary.
 ```sh
 cargo test -p shardloom-vortex --lib --features release-user-surfaces direct_vortex_top_k_
 cargo test -p shardloom-vortex --lib --features release-user-surfaces delimited_ranges_
+cargo test -p shardloom-cli --lib --features release-user-surfaces format_demand_tests::delimited
+cargo test -p shardloom-cli --lib --features release-user-surfaces direct_text::projection_tests
 cargo test -p shardloom-vortex --lib --features release-user-surfaces avro_ranges_
 cargo test -p shardloom-vortex --lib --features release-user-surfaces avro_directory_
 cargo test -p shardloom-vortex --lib --features release-user-surfaces direct_vortex_import_
 PYTHONPATH=python/src:python/tests SHARDLOOM_REQUIRE_NATIVE_PYTHON=1 python3 -B -m unittest \
+  test_native_shared_provider_binding.NativeSharedProviderBindingTests.test_delimited_discovery_reuses_group_inputs_across_public_surfaces \
   test_native_shared_provider_binding.NativeSharedProviderBindingTests.test_direct_vortex_imports_leave_columns_readable_separately_on_all_five_surfaces
 cargo test -p shardloom-vortex --lib --profile ci-native --features release-user-surfaces native_relational_matches::coverage_tests
 cargo test -p shardloom-vortex --lib --profile ci-native --features release-user-surfaces native_payload::validation_tests
