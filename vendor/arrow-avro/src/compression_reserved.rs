@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Raw Deflate with stack-owned state and credited output as complete history.
+//! Raw Deflate with stack-owned state and the output as complete history.
 
 use crate::{
     errors::AvroError,
@@ -14,7 +14,7 @@ mod tests;
 pub(super) fn deflate(
     block: &[u8],
     encoded_capacity: usize,
-    owner: &dyn BlockMemoryReservation,
+    owner: Option<&dyn BlockMemoryReservation>,
 ) -> Result<Vec<u8>, AvroError> {
     let invalid = || AvroError::ParseError("Invalid or truncated Avro Deflate block".to_string());
     let mut state = core::DecompressorOxide::new();
@@ -38,8 +38,21 @@ pub(super) fn deflate(
             .filter(|position| *position <= output.len())
             .ok_or_else(invalid)?;
         match status {
-            TINFLStatus::Done if input_position == block.len() => {
+            TINFLStatus::Done => {
                 output.truncate(output_position);
+                match &block[input_position..] {
+                    [] => {}
+                    // fastavro 1.13.1 leaves the first three big-endian
+                    // Adler bytes after a complete raw Deflate stream.
+                    suffix @ [_, _, _] => {
+                        let checksum =
+                            miniz_oxide::mz_adler32_oxide(miniz_oxide::MZ_ADLER32_INIT, &output);
+                        if suffix != &checksum.to_be_bytes()[..3] {
+                            return Err(invalid());
+                        }
+                    }
+                    _ => return Err(invalid()),
+                }
                 return Ok(output);
             }
             TINFLStatus::HasMoreOutput => {
@@ -49,7 +62,7 @@ pub(super) fn deflate(
                     output.capacity().checked_mul(2).ok_or_else(invalid)?
                 };
                 // Retain all prior output for codec back-references. No private
-                // heap window is created, and old/new growth overlap is admitted.
+                // heap window is created. A caller credit covers growth overlap.
                 reserve(&mut output, capacity, encoded_capacity, owner)?;
                 output.resize(capacity, 0);
             }

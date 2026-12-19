@@ -75,10 +75,15 @@ impl<'a> AvroCursor<'a> {
 
     #[inline]
     pub(crate) fn get_int(&mut self) -> Result<i32, AvroError> {
-        let varint = self.read_vlq()?;
-        let val: u32 = varint
-            .try_into()
-            .map_err(|_| AvroError::ParseError("varint overflow".to_string()))?;
+        // An int has at most five bytes. An overlong zero can fit u32
+        // numerically and still be invalid on the wire.
+        let (varint, width) = vlq::read_varint(self.buf)
+            .ok_or_else(|| AvroError::ParseError("bad varint".to_string()))?;
+        if width > 5 || varint > u64::from(u32::MAX) {
+            return Err(AvroError::ParseError("varint overflow".to_string()));
+        }
+        self.buf = &self.buf[width..];
+        let val = varint as u32;
         Ok((val >> 1) as i32 ^ -((val & 1) as i32))
     }
 
@@ -132,17 +137,32 @@ impl<'a> AvroCursor<'a> {
         Ok(ret)
     }
 
+    #[inline]
     pub(crate) fn skip_int(&mut self) -> Result<(), AvroError> {
-        let offset = vlq::skip_varint(self.buf)
-            .ok_or_else(|| AvroError::ParseError("bad varint".to_string()))?;
-        // Check if the skipped encoded value would fail a conversion to i32;
-        // skip_varint only cares about fitting in a 64-bit value.
-        match offset {
-            ..5 => {}
-            5 if self.buf[4] < 0x10 => {}
-            _ => return Err(AvroError::ParseError("varint overflow".to_owned())),
+        self.get_int().map(|_| ())
+    }
+
+    // At a value boundary every long ending in the next eight bytes fits:
+    // overflow is possible only in the tenth byte. Consume whole values only,
+    // never a prefix of the next field. The ordinary check handles wide values,
+    // short input, and tails that could reach the next projection.
+    #[inline]
+    pub(crate) fn skip_longs(&mut self, mut count: usize) -> Result<(), AvroError> {
+        while count >= 4 {
+            let Some(bytes) = self.buf.first_chunk::<8>() else {
+                break;
+            };
+            let ends = !u64::from_le_bytes(*bytes) & 0x8080_8080_8080_8080;
+            let values = ends.count_ones() as usize;
+            if values == 0 || values > count {
+                break;
+            }
+            self.buf = &self.buf[8 - ends.leading_zeros() as usize / 8..];
+            count -= values;
         }
-        self.buf = &self.buf[offset..];
+        for _ in 0..count {
+            self.skip_long()?;
+        }
         Ok(())
     }
 

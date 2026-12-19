@@ -21,7 +21,6 @@ use shardloom_exec::{
 };
 use std::{
     io::{Seek, SeekFrom},
-    path::Path,
     sync::{Arc, atomic::Ordering},
 };
 
@@ -37,8 +36,13 @@ pub(super) use table::{FileMapping, Snapshot};
 mod admission;
 pub(super) use admission::{Admission, admit};
 
-type TextFactory<'a> =
-    dyn Fn(&Path, &LiveMemoryPool, &CancellationToken) -> Result<Arc<TextSource>> + 'a;
+type TextFactory<'a> = dyn Fn(
+        &OwnedLocalRead,
+        &LiveMemoryPool,
+        &CancellationToken,
+    ) -> Result<(Arc<TextSource>, Option<String>)>
+    + 'a;
+
 impl LocalColumnarSource {
     pub(super) fn has_deletes(&self) -> bool {
         self.table

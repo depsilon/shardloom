@@ -32,9 +32,9 @@ fn native_owned_ipc_count_proves_only_headers_across_grants_and_reuse() {
     assert!(headers > 0);
     let fixture = Fixture::new(&bytes);
     let token = CancellationToken::default();
-    // A full-byte fingerprint requires its own one-MiB read. Keep that
-    // admission separate from the small-grant header-only count.
-    for (grant, fingerprint) in [(512 << 10, false), (16 << 20, true)] {
+    // The fingerprint is an explicit read of every byte, even when the grant
+    // is smaller than one field. The count itself still reads only headers.
+    for (grant, fingerprint) in [(512 << 10, false), (512 << 10, true), (16 << 20, true)] {
         let session = ResidentVortexSession::new(grant, 1).unwrap();
         let pool = session.shared_memory_pool();
         let source = LocalColumnarSource::admit_with_content_fingerprint(
@@ -75,6 +75,15 @@ fn native_owned_ipc_count_proves_only_headers_across_grants_and_reuse() {
                 if fingerprint { bytes.len() as u64 } else { 0 }
             );
             assert_eq!(report.content_fingerprints.len(), usize::from(fingerprint));
+            if fingerprint {
+                let expected = bytes.iter().fold(0xcbf2_9ce4_8422_2325_u64, |v, &b| {
+                    (v ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+                });
+                assert_eq!(
+                    report.content_fingerprints,
+                    [format!("fnv64:{expected:016x}")]
+                );
+            }
             assert_eq!((report.data_read_bytes, report.data_read_requests), (0, 0));
             assert_eq!((report.rows_decoded, report.projected_columns), (0, 0));
         }

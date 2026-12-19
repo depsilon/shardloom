@@ -19,13 +19,15 @@
 
 use crate::errors::AvroError;
 use arrow_schema::ArrowError;
+#[cfg(any(feature = "zstd", feature = "bzip2", feature = "xz"))]
+use std::io::Read;
 #[cfg(any(
     feature = "deflate",
     feature = "zstd",
     feature = "bzip2",
     feature = "xz"
 ))]
-use std::io::{Read, Write};
+use std::io::Write;
 
 /// The metadata key used for storing the JSON encoded [`CompressionCodec`]
 pub const CODEC_METADATA_KEY: &str = "avro.codec";
@@ -53,13 +55,19 @@ pub enum CompressionCodec {
 }
 
 impl CompressionCodec {
-    /// Synchronous OCF continuation with explicit block-buffer ownership.
-    /// The ordinary unreserved decoder is unchanged for other provider users.
-    pub(crate) fn decompress_reserved(
+    #[cfg(feature = "async")]
+    pub(crate) fn decompress(&self, block: &[u8]) -> Result<Vec<u8>, AvroError> {
+        self.decompress_block(block, block.len(), None)
+    }
+
+    /// The codec validates identical bytes with and without a block owner.
+    /// Only codecs that account for growth may run under a reservation.
+    #[allow(unused_variables)]
+    pub(crate) fn decompress_block(
         &self,
         block: &[u8],
         block_capacity: usize,
-        owner: &dyn crate::reader::BlockMemoryReservation,
+        owner: Option<&dyn crate::reader::BlockMemoryReservation>,
     ) -> Result<Vec<u8>, AvroError> {
         match self {
             #[cfg(feature = "deflate")]
@@ -89,52 +97,18 @@ impl CompressionCodec {
                 }
                 Ok(out)
             }
-            _ => Err(AvroError::NYI(
+            _ if owner.is_some() => Err(AvroError::NYI(
                 "Reserved Avro block decoding requires the deflate or snappy provider feature"
                     .to_string(),
             )),
-        }
-    }
-
-    #[allow(unused_variables)]
-    pub(crate) fn decompress(&self, block: &[u8]) -> Result<Vec<u8>, AvroError> {
-        match self {
-            #[cfg(feature = "deflate")]
-            CompressionCodec::Deflate => {
-                let mut decoder = flate2::read::DeflateDecoder::new(block);
-                let mut out = Vec::new();
-                decoder.read_to_end(&mut out)?;
-                Ok(out)
-            }
             #[cfg(not(feature = "deflate"))]
-            CompressionCodec::Deflate => Err(AvroError::ParseError(
+            Self::Deflate => Err(AvroError::ParseError(
                 "Deflate codec requires deflate feature".to_string(),
             )),
-            #[cfg(feature = "snappy")]
-            CompressionCodec::Snappy => {
-                // Each compressed block is followed by the 4-byte, big-endian CRC32
-                // checksum of the uncompressed data in the block.
-                let split = block.len().checked_sub(4).ok_or_else(|| {
-                    AvroError::ParseError("Truncated Avro Snappy checksum".to_string())
-                })?;
-                let (block, crc) = block.split_at(split);
-
-                let mut decoder = snap::raw::Decoder::new();
-                let decoded = decoder
-                    .decompress_vec(block)
-                    .map_err(|e| AvroError::External(Box::new(e)))?;
-
-                let checksum = crc::Crc::<u32>::new(&crc::CRC_32_ISO_HDLC).checksum(&decoded);
-                if checksum != u32::from_be_bytes(crc.try_into().unwrap()) {
-                    return Err(AvroError::ParseError("Snappy CRC mismatch".to_string()));
-                }
-                Ok(decoded)
-            }
             #[cfg(not(feature = "snappy"))]
-            CompressionCodec::Snappy => Err(AvroError::ParseError(
+            Self::Snappy => Err(AvroError::ParseError(
                 "Snappy codec requires snappy feature".to_string(),
             )),
-
             #[cfg(feature = "zstd")]
             CompressionCodec::ZStandard => {
                 let mut decoder = zstd::Decoder::new(block)?;

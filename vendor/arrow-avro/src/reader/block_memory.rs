@@ -21,7 +21,7 @@ pub(crate) fn reserve(
     buffer: &mut Vec<u8>,
     required: usize,
     other: usize,
-    owner: &dyn BlockMemoryReservation,
+    owner: Option<&dyn BlockMemoryReservation>,
 ) -> Result<(), AvroError> {
     let add = |left: usize, right: usize| {
         left.checked_add(right)
@@ -29,7 +29,9 @@ pub(crate) fn reserve(
     };
     if required > buffer.capacity() {
         // Charge both old and replacement storage before requesting growth.
-        owner.resize(add(add(other, buffer.capacity())?, required)?)?;
+        if let Some(owner) = owner {
+            owner.resize(add(add(other, buffer.capacity())?, required)?)?;
+        }
         buffer
             .try_reserve_exact(required - buffer.len())
             .map_err(|error| AvroError::External(Box::new(error)))?;
@@ -39,6 +41,8 @@ pub(crate) fn reserve(
             ));
         }
     }
-    owner.resize(add(other, buffer.capacity())?)?;
+    if let Some(owner) = owner {
+        owner.resize(add(other, buffer.capacity())?)?;
+    }
     Ok(())
 }

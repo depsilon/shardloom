@@ -183,22 +183,67 @@ impl LocalColumnarSource {
     }
 }
 
-pub(super) fn content_fingerprint(
-    reader: &OwnedLocalRead,
-    cancellation: &CancellationToken,
-) -> Result<String> {
-    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
-    let mut position = 0;
-    while position < reader.len() {
-        cancellation.check()?;
-        let length = usize::try_from((reader.len() - position).min(1 << 20)).map_err(failed)?;
-        let bytes = reader.bytes(position, length)?;
-        for byte in bytes.as_ref() {
-            hash ^= u64::from(*byte);
-            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-        }
-        position += length as u64;
+/// Incremental form of the existing full-file identifier. Readers feeding it
+/// must traverse the held bytes in order, before any decompression.
+struct ContentFingerprint(u64);
+
+impl ContentFingerprint {
+    fn new() -> Self {
+        Self(0xcbf2_9ce4_8422_2325_u64)
     }
-    cancellation.check()?;
-    Ok(format!("fnv64:{hash:016x}"))
+
+    fn update(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.0 ^= u64::from(byte);
+            self.0 = self.0.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+
+    fn finish(&self) -> String {
+        format!("fnv64:{:016x}", self.0)
+    }
+}
+
+/// Only constructed for an explicitly requested digest. The decoder receives
+/// Read alone, so it cannot rewind or skip ranges in the fingerprint stream.
+struct DiscoveryReader {
+    cursor: super::ColumnarCursor,
+    hash: ContentFingerprint,
+    complete: Arc<std::sync::OnceLock<String>>,
+}
+
+impl std::io::Read for DiscoveryReader {
+    fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
+        let count = self.cursor.read(bytes)?;
+        self.hash.update(&bytes[..count]);
+        if self.cursor.position == self.cursor.input.len() {
+            self.complete.get_or_init(|| self.hash.finish());
+        }
+        Ok(count)
+    }
+}
+
+pub(super) fn discovery_reader(
+    cursor: super::ColumnarCursor,
+    fingerprint: bool,
+) -> (
+    Box<dyn std::io::Read + Send>,
+    Option<Arc<std::sync::OnceLock<String>>>,
+) {
+    if !fingerprint {
+        return (Box::new(cursor), None);
+    }
+    let complete = Arc::new(std::sync::OnceLock::new());
+    let reader = DiscoveryReader {
+        cursor,
+        hash: ContentFingerprint::new(),
+        complete: Arc::clone(&complete),
+    };
+    (Box::new(reader), Some(complete))
+}
+
+pub(super) fn content_fingerprint(reader: &OwnedLocalRead) -> Result<String> {
+    let mut hash = ContentFingerprint::new();
+    reader.visit_bytes(|bytes| hash.update(bytes))?;
+    Ok(hash.finish())
 }

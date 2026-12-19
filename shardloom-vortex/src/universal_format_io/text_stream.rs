@@ -18,13 +18,9 @@ use shardloom_exec::{
 };
 use std::{
     collections::HashMap,
-    fs::File,
     io::{BufRead, BufReader, Read},
     path::Path,
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::{Arc, atomic::Ordering},
 };
 
 mod discovery;
@@ -38,6 +34,20 @@ pub enum TextFraming {
     JsonDocument,
     JsonLines,
     Csv,
+}
+
+impl TextFraming {
+    /// Select record boundaries at the format edge for query and preparation.
+    /// # Errors
+    /// Other formats do not use the incremental text reader.
+    pub fn for_format(format: &str) -> Result<Self> {
+        match format {
+            "csv" | "tsv" => Ok(Self::Csv),
+            "json" => Ok(Self::JsonDocument),
+            "jsonl" | "ndjson" => Ok(Self::JsonLines),
+            _ => Err(failed("text source format has no incremental adapter")),
+        }
+    }
 }
 
 /// The decoder must preserve the adapter's existing duplicate/coercion rules.
@@ -130,11 +140,7 @@ pub struct TextTypePolicy {
     pub coerce: fn(ScalarValue, &DataType, &str) -> Result<ScalarValue>,
 }
 
-#[derive(Default)]
-pub struct TextReadMetrics {
-    pub bytes: AtomicU64,
-    pub requests: AtomicU64,
-}
+pub use crate::source_identity::LocalReadMetrics as TextReadMetrics;
 
 /// Read one framed header under the same resource and generation checks.
 /// The count includes actual buffer reads, which may include source read-ahead.
@@ -183,13 +189,37 @@ impl TextDiscovery {
             cancellation,
             Arc::clone(&metrics),
         )?;
-        Ok(Self {
+        Ok(Self::new(identity, metrics, reader))
+    }
+
+    #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
+    pub(super) fn from_reader(
+        identity: Arc<SourceIdentity>,
+        metrics: Arc<TextReadMetrics>,
+        reader: Box<dyn Read + Send>,
+        framing: TextFraming,
+        memory: &LiveMemoryPool,
+        cancellation: &CancellationToken,
+    ) -> Result<Self> {
+        let frames = Frames::from_reader(
+            identity.path(),
+            reader,
+            framing,
+            false,
+            memory,
+            cancellation,
+        )?;
+        Ok(Self::new(identity, metrics, frames))
+    }
+
+    fn new(identity: Arc<SourceIdentity>, metrics: Arc<TextReadMetrics>, reader: Frames) -> Self {
+        Self {
             identity,
             metrics,
             reader,
             skip_first: false,
             observer: None,
-        })
+        }
     }
 
     /// Bind a field observation callback for positional rows after
@@ -259,10 +289,10 @@ impl TextDiscovery {
         let mut record = reader.new_record()?;
         while reader.next_into(&mut record)? {
             cancellation.check()?;
-            largest_record_bytes = largest_record_bytes.max(record.value().len());
-            let _scratch =
-                memory.reserve(record_charge(record.value().len(), record_expansion)?)?;
-            let raw = std::str::from_utf8(record.value()).map_err(failed)?;
+            let bytes = reader.bytes(&record);
+            largest_record_bytes = largest_record_bytes.max(bytes.len());
+            let _scratch = memory.reserve(record_charge(bytes.len(), record_expansion)?)?;
+            let raw = std::str::from_utf8(bytes).map_err(failed)?;
             let next = rows
                 .checked_add(1)
                 .ok_or_else(|| failed("text row count overflow"))?;
@@ -521,8 +551,8 @@ impl TextSource {
         memory.owns(&self.metadata)
     }
 
-    /// Reopen the held generation. Projection avoids output construction, not
-    /// record parsing or the explicit complete schema-discovery pass.
+    /// Start an independent cursor on the held generation. Projection avoids
+    /// output construction. Parsing and full schema discovery still apply.
     /// # Errors
     /// Rejects invalid projection, source changes and denied resource admission.
     pub fn open(
@@ -574,14 +604,79 @@ struct ReplayField {
     occurrence: record::Occurrence,
 }
 
-pub struct TextReader {
-    source: Arc<TextSource>,
-    schema: SchemaRef,
+struct ReplayBinding {
     projection: Vec<usize>,
     source_order: Option<Budgeted<Vec<usize>>>,
     names: Vec<String>,
     positions: Vec<ReplayField>,
     _binding: MemoryLease,
+}
+
+impl ReplayBinding {
+    fn decode_row(
+        &mut self,
+        source: &TextSource,
+        schema: &Schema,
+        cancellation: &CancellationToken,
+        rows: usize,
+        record: &[u8],
+    ) -> Result<Vec<ScalarValue>> {
+        let raw = std::str::from_utf8(record).map_err(failed)?;
+        let replay = TextReplay {
+            source_schema: source.schema.as_ref(),
+            indices: &self.projection,
+            source_order: self
+                .source_order
+                .as_ref()
+                .map(|order| order.value().as_slice()),
+            cancellation,
+            ordinals: &source.ordinals,
+            positions: &self.positions,
+        };
+        let fields = match &source.decoder {
+            ReplayDecoder::Named(decode) => decode(raw, replay)?,
+            ReplayDecoder::Positional(decode) => {
+                let mut values = decode(raw, Some(replay), cancellation)?;
+                if values.len() != self.projection.len() {
+                    return Err(failed(
+                        "text replay width differs from the bound projection",
+                    ));
+                }
+                if let Some(policy) = source.type_policy {
+                    for (slot, value) in values.iter_mut().enumerate() {
+                        let field = schema.field(slot);
+                        let original = std::mem::replace(value, ScalarValue::Null);
+                        *value = (policy.coerce)(original, field.data_type(), field.name())?;
+                    }
+                }
+                return Ok(values);
+            }
+        };
+        let decoded = record::decode(fields, source.coerce_field.as_ref(), |name, next| {
+            let &ordinal = source.ordinals.get(name)?;
+            Some(self.positions[ordinal].occurrence.position(rows, next))
+        })?;
+        let mut values = vec![ScalarValue::Null; self.names.len()];
+        for (name, value) in decoded {
+            let Some(&ordinal) = source.ordinals.get(&name) else {
+                return Err(failed("text replay introduced an undiscovered field"));
+            };
+            if let Some(index) = self.positions[ordinal].output {
+                values[index] = if let Some(policy) = source.type_policy {
+                    (policy.coerce)(value, schema.field(index).data_type(), &name)?
+                } else {
+                    value
+                };
+            }
+        }
+        Ok(values)
+    }
+}
+
+pub struct TextReader {
+    source: Arc<TextSource>,
+    schema: SchemaRef,
+    binding: ReplayBinding,
     frames: Frames,
     batch_rows: usize,
     sizing: AdaptiveWorkSizer,
@@ -655,11 +750,13 @@ impl TextReader {
         Ok(Self {
             source,
             schema,
-            projection: projection.to_vec(),
-            source_order,
-            names,
-            positions,
-            _binding: binding,
+            binding: ReplayBinding {
+                projection: projection.to_vec(),
+                source_order,
+                names,
+                positions,
+                _binding: binding,
+            },
             frames,
             batch_rows: batch_rows.clamp(1, 8192),
             sizing: AdaptiveWorkSizer::default(),
@@ -743,58 +840,6 @@ impl TextReader {
         Ok((selected, capacity, initial))
     }
 
-    fn decode_row(&mut self, record: &[u8]) -> Result<Vec<ScalarValue>> {
-        let raw = std::str::from_utf8(record).map_err(failed)?;
-        let replay = TextReplay {
-            source_schema: self.source.schema.as_ref(),
-            indices: &self.projection,
-            source_order: self
-                .source_order
-                .as_ref()
-                .map(|order| order.value().as_slice()),
-            cancellation: &self.frames.cancellation,
-            ordinals: &self.source.ordinals,
-            positions: &self.positions,
-        };
-        let fields = match &self.source.decoder {
-            ReplayDecoder::Named(decode) => decode(raw, replay)?,
-            ReplayDecoder::Positional(decode) => {
-                let mut values = decode(raw, Some(replay), &self.frames.cancellation)?;
-                if values.len() != self.projection.len() {
-                    return Err(failed(
-                        "text replay width differs from the bound projection",
-                    ));
-                }
-                if let Some(policy) = self.source.type_policy {
-                    for (slot, value) in values.iter_mut().enumerate() {
-                        let field = self.schema.field(slot);
-                        let original = std::mem::replace(value, ScalarValue::Null);
-                        *value = (policy.coerce)(original, field.data_type(), field.name())?;
-                    }
-                }
-                return Ok(values);
-            }
-        };
-        let decoded = record::decode(fields, self.source.coerce_field.as_ref(), |name, next| {
-            let &ordinal = self.source.ordinals.get(name)?;
-            Some(self.positions[ordinal].occurrence.position(self.rows, next))
-        })?;
-        let mut values = vec![ScalarValue::Null; self.names.len()];
-        for (name, value) in decoded {
-            let Some(&ordinal) = self.source.ordinals.get(&name) else {
-                return Err(failed("text replay introduced an undiscovered field"));
-            };
-            if let Some(index) = self.positions[ordinal].output {
-                values[index] = if let Some(policy) = self.source.type_policy {
-                    (policy.coerce)(value, self.schema.field(index).data_type(), &name)?
-                } else {
-                    value
-                };
-            }
-        }
-        Ok(values)
-    }
-
     fn read_batch(&mut self) -> Result<Option<OwnedBatch>> {
         if self.ended {
             return Ok(None);
@@ -815,7 +860,7 @@ impl TextReader {
         let mut credit = self.source.metadata.pool().reserve(initial)?;
         let mut builder = TextRecordBatchBuilder::new(
             Arc::clone(&self.schema),
-            &self.names,
+            &self.binding.names,
             capacity,
             "streaming text source",
         )?;
@@ -846,6 +891,7 @@ impl TextReader {
                 .checked_add(1)
                 .ok_or_else(|| failed("text replay count overflow"))?;
             enforce_rows(self.rows, self.source.max_rows)?;
+            let bytes = self.frames.bytes(&record);
             // Admit raw parsing and growing Arrow builders before the decoder.
             // Large individual records may exceed the soft batch target with
             // complete credit; there is no 64 KiB / 8 MiB value truncation.
@@ -853,16 +899,22 @@ impl TextReader {
                 credit
                     .bytes()
                     .checked_add(
-                        (record.value().len() as u64)
+                        (bytes.len() as u64)
                             .checked_mul(self.source.record_expansion)
                             .ok_or_else(|| failed("text batch capacity overflow"))?,
                     )
                     .ok_or_else(|| failed("text batch capacity overflow"))?,
             )?;
-            let values = self.decode_row(record.value())?;
+            let values = self.binding.decode_row(
+                &self.source,
+                &self.schema,
+                &self.frames.cancellation,
+                self.rows,
+                bytes,
+            )?;
             builder.append_row(&values)?;
             raw_bytes = raw_bytes
-                .checked_add(record.value().len())
+                .checked_add(bytes.len())
                 .ok_or_else(|| failed("text record size overflow"))?;
             count += 1;
         }
@@ -921,26 +973,25 @@ impl RecordBatchReader for TextReader {
 }
 
 struct HeldRead {
-    file: File,
+    position: u64,
     identity: Arc<SourceIdentity>,
     cancellation: CancellationToken,
     metrics: Arc<TextReadMetrics>,
 }
 impl Read for HeldRead {
     fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
-        self.cancellation
-            .check()
-            .and_then(|()| self.identity.validate())
+        let count = self
+            .identity
+            .read_at(
+                bytes,
+                self.position,
+                &self.cancellation,
+                &self.metrics,
+                |_| Ok(()),
+            )
             .map_err(std::io::Error::other)?;
-        let count = self.file.read(bytes)?;
-        self.metrics
-            .bytes
-            .fetch_add(count as u64, Ordering::Relaxed);
-        self.metrics.requests.fetch_add(1, Ordering::Relaxed);
-        self.cancellation
-            .check()
-            .and_then(|()| self.identity.validate())
-            .map_err(std::io::Error::other)?;
+        // The positional read is bounded by the held file length.
+        self.position += count as u64;
         Ok(count)
     }
 }
@@ -956,6 +1007,9 @@ enum State {
 
 struct Frames {
     reader: BufReader<Box<dyn Read + Send>>,
+    // Length excluding LF. A lent row stays in the admitted read buffer until
+    // the next mutable access. Empty physical lines are never returned.
+    buffered_line: usize,
     framing: TextFraming,
     state: State,
     skip_first: bool,
@@ -974,9 +1028,10 @@ impl Frames {
         cancellation: &CancellationToken,
         metrics: Arc<TextReadMetrics>,
     ) -> Result<Self> {
-        let file = identity.open_checked()?;
+        cancellation.check()?;
+        identity.validate()?;
         let input = Box::new(HeldRead {
-            file,
+            position: 0,
             identity: Arc::clone(&identity),
             cancellation: cancellation.clone(),
             metrics,
@@ -1024,6 +1079,7 @@ impl Frames {
         };
         Ok(Self {
             reader: BufReader::with_capacity(65_536, input),
+            buffered_line: 0,
             framing,
             state: State::Start,
             skip_first,
@@ -1054,11 +1110,35 @@ impl Frames {
 
     fn next_record(&mut self) -> Result<Option<Record>> {
         let mut record = self.new_record()?;
-        Ok(self.next_into(&mut record)?.then_some(record))
+        if !self.next_into(&mut record)? {
+            return Ok(None);
+        }
+        // The header may outlive the reader and must own its bytes.
+        if self.buffered_line != 0 {
+            record.extend(&self.reader.buffer()[..self.buffered_line])?;
+            self.consume_buffered();
+        }
+        Ok(Some(record))
+    }
+
+    fn bytes<'a>(&'a self, record: &'a Record) -> &'a [u8] {
+        if self.buffered_line == 0 {
+            record.value()
+        } else {
+            &self.reader.buffer()[..self.buffered_line]
+        }
+    }
+
+    fn consume_buffered(&mut self) {
+        let length = std::mem::take(&mut self.buffered_line);
+        if length != 0 {
+            self.reader.consume(length + 1);
+        }
     }
 
     fn next_into(&mut self, record: &mut Record) -> Result<bool> {
         loop {
+            self.consume_buffered();
             self.cancellation.check()?;
             if matches!(self.state, State::Done) {
                 return Ok(false);
@@ -1179,21 +1259,17 @@ impl Frames {
                     self.state = State::Done;
                     break;
                 }
-                // Work on bounded slices of the admitted reader. Two escaped
-                // quotes cancel, even if a buffer refills between them.
-                let chunk = &available[..available.len().min(4096)];
-                let newline = memchr::memchr(b'\n', chunk);
-                let end = newline.unwrap_or(chunk.len());
-                if matches!(self.framing, TextFraming::Csv) {
-                    quoted ^= !memchr::memchr_iter(b'"', &chunk[..end])
-                        .count()
-                        .is_multiple_of(2);
+                let newline = line_end(available, self.framing, &mut quoted, &self.cancellation)?;
+                let end = newline.unwrap_or(available.len());
+                if newline.is_some() && end != 0 && record.value().is_empty() {
+                    self.buffered_line = end;
+                    break;
                 }
-                let consumed = end + usize::from(newline.is_some());
-                let finished = newline.is_some() && !quoted;
-                record.extend(&chunk[..if finished { end } else { consumed }])?;
-                self.reader.consume(consumed);
-                if finished {
+                // Only a real refill requires staging. Keep quoted newlines
+                // in the staged bytes and consume the row delimiter once.
+                record.extend(&available[..end])?;
+                self.reader.consume(end + usize::from(newline.is_some()));
+                if newline.is_some() {
                     break;
                 }
             }
@@ -1203,15 +1279,17 @@ impl Frames {
             // Delimiters and whitespace fields are data in CSV/TSV. Only an
             // empty physical line (including CRLF) is blank in this framing.
             // JSON Lines retains its whitespace-only-line behavior.
+            let bytes = self.bytes(record);
             let has_record = match self.framing {
-                TextFraming::Csv => record.value().iter().any(|b| *b != b'\r'),
+                TextFraming::Csv => bytes.iter().any(|b| *b != b'\r'),
                 TextFraming::JsonLines | TextFraming::JsonDocument => {
-                    record.value().iter().any(|b| !b.is_ascii_whitespace())
+                    bytes.iter().any(|b| !b.is_ascii_whitespace())
                 }
             };
             if has_record {
                 return Ok(true);
             }
+            self.consume_buffered();
             record.reset()?;
             if matches!(self.state, State::Done) {
                 return Ok(false);
@@ -1225,6 +1303,33 @@ impl Frames {
             credit: self.memory.reserve(0)?,
         })
     }
+}
+
+// Keep cancellation checks independent of the size of a physical record.
+// Two escaped quotes toggle twice, including across a read or scan boundary.
+fn line_end(
+    available: &[u8],
+    framing: TextFraming,
+    quoted: &mut bool,
+    cancellation: &CancellationToken,
+) -> Result<Option<usize>> {
+    let mut start = 0;
+    while start < available.len() {
+        let chunk = &available[start..available.len().min(start + 4096)];
+        let newline = memchr::memchr(b'\n', chunk);
+        let end = newline.unwrap_or(chunk.len());
+        if matches!(framing, TextFraming::Csv) {
+            *quoted ^= !memchr::memchr_iter(b'"', &chunk[..end])
+                .count()
+                .is_multiple_of(2);
+        }
+        if newline.is_some() && !*quoted {
+            return Ok(Some(start + end));
+        }
+        start += end + usize::from(newline.is_some());
+        cancellation.check()?;
+    }
+    Ok(None)
 }
 
 struct Record {

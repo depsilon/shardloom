@@ -9,6 +9,28 @@ use std::{
 
 use shardloom_core::{Result, ShardLoomError};
 
+/// Completed physical reads for one local input stage, before decompression.
+#[cfg(feature = "universal-format-io")]
+#[derive(Default)]
+pub struct LocalReadMetrics {
+    pub requests: std::sync::atomic::AtomicU64,
+    pub bytes: std::sync::atomic::AtomicU64,
+    #[cfg(all(
+        test,
+        feature = "vortex-local-primitives",
+        feature = "vortex-write",
+        unix
+    ))]
+    pub(crate) readers: std::sync::atomic::AtomicU64,
+    #[cfg(all(
+        test,
+        feature = "vortex-local-primitives",
+        feature = "vortex-write",
+        unix
+    ))]
+    pub(crate) completed_ranges: std::sync::OnceLock<std::sync::Mutex<Vec<(u64, u64)>>>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FileGeneration {
     pub(crate) len: u64,
@@ -186,7 +208,8 @@ impl SourceIdentity {
             "changed":self.generation.changed}),
         )
     }
-    /// Capture a generation for a native path that must reopen the source.
+
+    /// Hold the source descriptor and the generation observed at capture.
     #[cfg(any(
         unix,
         feature = "vortex-local-primitives",
@@ -217,7 +240,59 @@ impl SourceIdentity {
         self.origin.validate(&self.generation, Some(&self.file))
     }
 
-    /// Open an independent cursor only after matching it to the held generation.
+    /// Read through the held descriptor only. A resident reader supplies its
+    /// I/O scope here. Standalone text discovery has only its buffer grant.
+    #[cfg(feature = "universal-format-io")]
+    pub(crate) fn read_at<G>(
+        &self,
+        buffer: &mut [u8],
+        start: u64,
+        cancellation: &shardloom_exec::compute_pool::CancellationToken,
+        metrics: &LocalReadMetrics,
+        admit: impl FnOnce(usize) -> Result<G>,
+    ) -> Result<usize> {
+        cancellation.check()?;
+        self.validate()?;
+        let available = self
+            .generation
+            .len
+            .checked_sub(start)
+            .ok_or_else(|| identity_error("source read begins beyond its held length"))?;
+        let length = buffer
+            .len()
+            .min(usize::try_from(available).unwrap_or(usize::MAX));
+        let _job = admit(length)?;
+        let count = self.read_held(&mut buffer[..length], start)?;
+        metrics.requests.fetch_add(1, Ordering::Relaxed);
+        #[cfg(all(
+            test,
+            feature = "vortex-local-primitives",
+            feature = "vortex-write",
+            unix
+        ))]
+        if let Some(ranges) = metrics.completed_ranges.get() {
+            ranges.lock().unwrap().push((start, count as u64));
+        }
+        metrics.bytes.fetch_add(count as u64, Ordering::Relaxed);
+        cancellation.check()?;
+        self.validate()?;
+        Ok(count)
+    }
+
+    #[cfg(all(feature = "universal-format-io", unix))]
+    fn read_held(&self, buffer: &mut [u8], start: u64) -> Result<usize> {
+        use std::os::unix::fs::FileExt as _;
+        self.file.read_at(buffer, start).map_err(identity_error)
+    }
+
+    #[cfg(all(feature = "universal-format-io", not(unix)))]
+    fn read_held(&self, _: &mut [u8], _: u64) -> Result<usize> {
+        Err(identity_error(
+            "resident file generation identity is not supported on this platform",
+        ))
+    }
+
+    /// Parquet APIs that take `File` require an independent seekable cursor.
     #[cfg(feature = "universal-format-io")]
     pub(crate) fn open_checked(&self) -> Result<File> {
         self.validate()?;

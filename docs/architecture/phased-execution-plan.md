@@ -423,6 +423,15 @@ records completed decisions. Preserve the per-request regressions.
       headers and the ORC reader across selected stripes. The
       [reader checks](request-costs-2026-12-17.md#reader-work-at-the-format-boundary)
       cover hidden fields, nullability, serving limits and source order.
+      Built-in text adapters bind to the inventory's held descriptor for
+      query and preparation. Optional content digests reuse discovery bytes.
+      Binary fingerprints reuse a bounded buffer. The same read limits cover
+      streaming adapters and complete ranges. Selected and skipped Avro
+      integers share width checks. The Deflate reader accepts the three-byte
+      suffix produced by fastavro 1.13.1 only when every byte matches the
+      decoded block's checksum. Deflate and Snappy share validation across
+      callers. Projected files and manifest buffers retain their original
+      cursor and parsed Avro header.
     - [x] **Check direct Vortex projection ownership.** Local imports and
       column projections use the bounded native table writer when eligible.
       The [direct Vortex checks](request-costs-2026-12-17.md#direct-vortex-imports)

@@ -4133,52 +4133,30 @@ pub fn read_flat_avro_columnar_source_with_projection(
     max_rows: usize,
     required_columns: &[String],
 ) -> Result<FlatLocalColumnarSource> {
-    let full_file = open_local_source_file(path, "Avro")?;
-    let full_reader = arrow_avro::reader::ReaderBuilder::new()
-        .with_batch_size(max_rows.clamp(1, SCOPED_COMPAT_RECORD_BATCH_ROWS))
-        .build(BufReader::new(full_file))
-        .map_err(|error| {
-            ShardLoomError::InvalidOperation(format!(
-                "failed to create local Avro source reader for '{}': {error}",
-                path.display()
-            ))
-        })?;
-    let schema = full_reader.schema();
-    let header = source_schema_header(path, "Avro", schema.as_ref())?;
-    let column_dtypes = source_schema_column_dtypes(schema.as_ref());
-    let column_arrow_dtypes = source_schema_column_arrow_dtypes(schema.as_ref());
-    let projection_indices = projection_indices_for_header(&header, required_columns);
-    let projected_header = projection_header(&header, &projection_indices);
-    let (reader_projection_indices, reader_projection_columns) = if projection_indices.is_empty() {
-        (vec![0], projection_header(&header, &[0]))
-    } else {
-        (projection_indices, projected_header.clone())
-    };
-    drop(full_reader);
-
     let file = open_local_source_file(path, "Avro")?;
-    let mut reader = arrow_avro::reader::ReaderBuilder::new()
-        .with_batch_size(max_rows.clamp(1, SCOPED_COMPAT_RECORD_BATCH_ROWS))
-        .with_projection(reader_projection_indices)
-        .build(BufReader::new(file))
-        .map_err(|error| {
+    let mut source = budgeted_projection::projected_avro(
+        BufReader::new(file),
+        path,
+        required_columns,
+        |_| max_rows.clamp(1, SCOPED_COMPAT_RECORD_BATCH_ROWS),
+        |stage, error| {
             ShardLoomError::InvalidOperation(format!(
-                "failed to create projected local Avro source reader for '{}': {error}",
+                "failed to create {stage}local Avro source reader for '{}': {error}",
                 path.display()
             ))
-        })?;
-
+        },
+    )?;
     read_flat_record_batch_reader_columnar_with_reader_projection(
-        &mut reader,
+        &mut source.reader,
         path,
         "Avro",
         max_rows,
         FlatColumnarReadSchema {
-            header,
-            column_dtypes,
-            column_arrow_dtypes,
-            materialized_columns: projected_header,
-            reader_projection_columns,
+            header: source.header,
+            column_dtypes: source_schema_column_dtypes(&source.schema),
+            column_arrow_dtypes: source_schema_column_arrow_dtypes(&source.schema),
+            materialized_columns: source.materialized_columns,
+            reader_projection_columns: source.reader_projection_columns,
         },
     )
 }

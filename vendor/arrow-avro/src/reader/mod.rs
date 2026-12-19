@@ -1542,11 +1542,11 @@ impl<R: BufRead> Reader<R> {
                 }
                 let data = block.data;
                 self.block_data = if let Some(ref codec) = self.header.compression()? {
-                    let decoded = if let Some(owner) = self.block_decoder.memory() {
-                        codec.decompress_reserved(&data, data.capacity(), owner)?
-                    } else {
-                        codec.decompress(&data)?
-                    };
+                    let decoded = codec.decompress_block(
+                        &data,
+                        data.capacity(),
+                        self.block_decoder.memory(),
+                    )?;
                     drop(data);
                     decoded
                 } else {

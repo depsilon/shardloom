@@ -459,7 +459,8 @@ pub struct ColumnarReadReport {
     /// Requested source-order prefix, independently of physical chunk bytes.
     pub requested_prefix_rows: Option<u64>,
     pub files: usize,
-    /// Full-byte identity work during admission, separate from demanded reads.
+    /// Additional physical reads for content identity. Bytes already read for
+    /// text discovery count only in `schema_discovery_read_bytes`.
     pub fingerprint_read_bytes: u64,
     pub content_fingerprints: Vec<String>,
     /// Initial source-admission reads plus any IPC headers read to prove

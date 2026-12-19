@@ -314,6 +314,62 @@ credits. The ORC tests cover both contiguous and separated stripes. The text
 tests put malformed values beyond the sample and split escaped quotes at a
 buffer boundary.
 
+The [source inventory](../../shardloom-vortex/src/universal_format_io/demanded/admission.rs)
+supplies the same held file for discovery, preparation and query replay.
+Each cursor owns its position. Optional content fingerprinting uses physical
+text bytes from discovery, before gzip or Zstandard decompression. The
+[public SQL checks](../../shardloom-cli/src/public_relational_format_demand_tests.rs)
+compare the digest with the original file across two actions. Only successful
+discovery of the held generation exposes a digest.
+These bytes count once as schema discovery. Fingerprint read bytes report
+only additional reads, including the separate pass for binary formats.
+The [compressed member checks](../../shardloom-vortex/src/universal_format_io/text_stream/tests.rs)
+compare against an independent digest of the original compressed file.
+Query replay still reads the record stream.
+
+The [held reader](../../shardloom-vortex/src/resident_local_read.rs)
+splits large reads at the session's per-request share. Callers needing a
+complete range still receive the exact bytes. Avro and full-file fingerprint
+reads share buffer sizing and reservation. The [IPC check](../../shardloom-vortex/src/universal_format_io/demanded/ipc_count_tests.rs)
+computes a requested digest for a file with a 1 MiB field under a 512 KiB
+grant. Its count reads only headers. The [serving check](../../shardloom-vortex/src/universal_format_io/demanded/admission_tests.rs)
+replays 12,000 CSV rows with an 8 KiB limit shared by two requests and
+verifies that a 9,000-byte exact range arrives in three reads.
+
+The [text reader](../../shardloom-vortex/src/universal_format_io/text_stream.rs)
+lends CSV, TSV and JSON Lines records to the adapter while the complete
+record and line ending are in the current buffer. The grammar, UTF-8 and
+cancellation checks apply to borrowed and copied bytes. An owned header,
+a record spanning reads or a final record without a line ending still needs
+credited storage. In the [delimited adapter](../../shardloom-cli/src/sql_local_source_runtime/delimited.rs),
+up to 16 selected field spans fit on the stack. Wider requests use the
+same parser and grow with the selected width.
+
+The [Avro controls](../../shardloom-vortex/src/universal_format_io/avro_batch_tests.rs)
+check that a 32-bit integer with more than five bytes fails even when its
+numeric value would fit. This matches the [Apache reader's width check](https://github.com/apache/avro/blob/release-1.12.0/lang/java/avro/src/main/java/org/apache/avro/io/BinaryDecoder.java#L143-L165).
+A run of omitted non-nullable longs may advance several complete values
+per eight bytes. The [cursor tests](../../vendor/arrow-avro/src/reader/record_semantics_tests.rs)
+compare positions and errors with scalar skipping for all 256 combinations
+of continuation bits and for malformed or truncated values.
+
+[Avro Deflate](https://avro.apache.org/docs/1.12.0/specification/#required-codecs)
+uses a single raw stream. The
+[fastavro 1.13.1 writer](https://github.com/fastavro/fastavro/blob/1.13.1/fastavro/_write_py.py#L343-L350)
+can retain the first three big-endian bytes of the Adler-32 checksum.
+The [Deflate reader](../../vendor/arrow-avro/src/compression_reserved.rs)
+accepts that suffix only after a complete stream and only when every byte
+matches the decoded payload. Standard streams skip the checksum calculation.
+Truncation, different lengths and mismatches fail. The three bytes are a
+compatibility check and provide no guarantee of data integrity.
+
+The [codec checks](../../vendor/arrow-avro/src/compression.rs) for Deflate
+and Snappy apply both with and without a block reservation. Discovery for
+[projected Avro files and in-memory manifest bytes](../../shardloom-vortex/src/universal_format_io/budgeted_projection.rs)
+borrows a single cursor. The projected reader keeps the parsed header,
+the cursor and any buffered bytes from the first block. Tests cover a
+one-byte buffer, read-ahead across the header and an empty projection.
+
 These are correctness and work-count checks. They leave the
 [original 636 observations](../benchmarks/native-requests-formats-2026-12-19/README.md)
 unchanged.

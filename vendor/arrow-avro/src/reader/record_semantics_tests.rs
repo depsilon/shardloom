@@ -53,6 +53,51 @@ fn projected_runs_end_at_materialization_width_and_null_order_changes() {
 }
 
 #[test]
+fn run_skips_stop_on_the_same_value_and_byte_as_scalar_validation() {
+    fn check(bytes: &[u8], count: usize) {
+        let mut scalar = AvroCursor::new(bytes);
+        let mut grouped = AvroCursor::new(bytes);
+        let expected = (0..count).try_for_each(|_| scalar.skip_long());
+        let actual = SkipKind::Long(None).skip(count, &mut grouped);
+        assert_eq!(
+            actual.err().map(|e| e.to_string()),
+            expected.err().map(|e| e.to_string())
+        );
+        assert_eq!(scalar.position(), grouped.position(), "{bytes:x?} {count}");
+    }
+
+    // Every possible arrangement of terminators in one word, including a
+    // continuation into the next word, and a requested field just past it.
+    for mask in 0..=u8::MAX {
+        let mut bytes = vec![0x80; 8];
+        for (i, byte) in bytes.iter_mut().enumerate() {
+            if mask & (1 << i) != 0 {
+                *byte = 0x7f;
+            }
+        }
+        bytes.extend_from_slice(&[0x80, 1, 0, 3, 0x81, 1, 0, 0, 0, 0, 0, 0]);
+        for count in 0..=14 {
+            check(&bytes, count);
+        }
+    }
+    // A tenth byte may only be zero or one. Fail on the exact bad
+    // integer, including after a partially consumed word and at EOF.
+    for prefix in 0..=16 {
+        for last in [0, 1, 2, 0x80, 0xff] {
+            let mut bytes = vec![42; prefix];
+            bytes.extend_from_slice(&[0xff; 9]);
+            bytes.push(last);
+            bytes.extend_from_slice(&[6; 12]);
+            for end in prefix..=bytes.len() {
+                for count in [prefix, prefix + 1, prefix + 8] {
+                    check(&bytes[..end], count);
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn dense_union_offsets_restart_for_each_retained_batch() {
     let fields = UnionFields::try_new(
         [2, 7],

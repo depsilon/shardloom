@@ -6,6 +6,7 @@ use super::{
     File, LocalColumnarSource, TextFactory, add, bind_encoded_parquet_metadata, decoder, schema,
     schema_bytes, table,
 };
+use crate::universal_format_io::text_stream::{TextDiscovery, TextFraming, TextSource};
 use crate::{source_identity::SourceIdentity, universal_format_io::local_dataset::LocalDataset};
 use arrow_schema::SchemaRef;
 use shardloom_exec::{
@@ -19,6 +20,9 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
+
+type PathTextFactory<'a> =
+    dyn Fn(&Path, &LiveMemoryPool, &CancellationToken) -> Result<Arc<TextSource>> + 'a;
 
 #[derive(Clone, Copy)]
 pub(in super::super) enum Admission<'a> {
@@ -66,7 +70,7 @@ impl LocalColumnarSource {
         fingerprint: bool,
         memory: &LiveMemoryPool,
         cancellation: &CancellationToken,
-        factory: &TextFactory<'_>,
+        factory: &PathTextFactory<'_>,
     ) -> Result<Arc<Self>> {
         admit(
             path,
@@ -74,7 +78,58 @@ impl LocalColumnarSource {
             fingerprint,
             memory,
             cancellation,
-            Admission::Text(factory),
+            Admission::Text(&|input, pool, token| {
+                Ok((factory(input.identity().path(), pool, token)?, None))
+            }),
+        )
+    }
+
+    /// Bind a text codec to the inventory's held descriptor. The same checked
+    /// positional reader supplies the header and discovery under this grant.
+    /// # Errors
+    /// Rejects incompatible formats, changes of file or pool, and adapter errors.
+    pub fn admit_text_discovery(
+        path: &Path,
+        format: &str,
+        fingerprint: bool,
+        memory: &LiveMemoryPool,
+        cancellation: &CancellationToken,
+        factory: impl Fn(TextDiscovery) -> Result<Arc<TextSource>>,
+    ) -> Result<Arc<Self>> {
+        cancellation.check()?;
+        let framing = TextFraming::for_format(format)?;
+        admit(
+            path,
+            format,
+            fingerprint,
+            memory,
+            cancellation,
+            Admission::Text(&|input, pool, token| {
+                let identity = input.identity();
+                let (reader, digest) =
+                    source::discovery_reader(super::cursor(input.clone()), fingerprint);
+                let discovery = TextDiscovery::from_reader(
+                    Arc::clone(identity),
+                    Arc::clone(input.metrics()),
+                    reader,
+                    framing,
+                    pool,
+                    token,
+                )?;
+                let source = factory(discovery)?;
+                if !Arc::ptr_eq(identity, &source.identity()) {
+                    return Err(failed("text adapter replaced its admitted reader"));
+                }
+                let digest = digest
+                    .map(|result| {
+                        result
+                            .get()
+                            .cloned()
+                            .ok_or_else(|| failed("incomplete text fingerprint"))
+                    })
+                    .transpose()?;
+                Ok((source, digest))
+            }),
         )
     }
 }
@@ -154,7 +209,7 @@ fn admit_collection(
         cancellation.check()?;
         let identity = Arc::new(SourceIdentity::capture(&collected.path)?);
         let input = OwnedLocalRead::metadata(identity, memory, cancellation)?;
-        let mut file = discover(
+        let (mut file, discovery_fingerprint) = discover(
             format,
             admission,
             physical_parquet.then_some(crate::universal_format_io::metadata::MAX_FOOTER_BYTES),
@@ -236,12 +291,18 @@ fn admit_collection(
                 )?);
             }
         }
-        metadata_read_bytes = add(
-            metadata_read_bytes,
-            input.metrics().bytes.load(Ordering::Relaxed),
-        )?;
-        if fingerprint {
-            content_fingerprints.push(source::content_fingerprint(&input, cancellation)?);
+        // The text factory uses this same cursor for discovery. Its bytes
+        // were charged to schema discovery above, before any fingerprint.
+        if file.text.is_none() {
+            metadata_read_bytes = add(
+                metadata_read_bytes,
+                input.metrics().bytes.load(Ordering::Relaxed),
+            )?;
+        }
+        if let Some(digest) = discovery_fingerprint {
+            content_fingerprints.push(digest);
+        } else if fingerprint {
+            content_fingerprints.push(source::content_fingerprint(&input)?);
             fingerprint_read_bytes = add(fingerprint_read_bytes, input.len())?;
         }
         file.identity.validate()?;
@@ -277,7 +338,8 @@ fn discover(
     memory: &LiveMemoryPool,
     cancellation: &CancellationToken,
     credit: &mut MemoryLease,
-) -> Result<File> {
+) -> Result<(File, Option<String>)> {
+    let mut discovery_fingerprint = None;
     let mut identity = Arc::clone(input.identity());
     let mut text = None;
     let mut ipc = None;
@@ -285,7 +347,8 @@ fn discover(
     let mut orc = None;
     let mut avro = None;
     let schema = if let Admission::Text(factory) = admission {
-        let adapter = factory(identity.path(), memory, cancellation)?;
+        let (adapter, digest) = factory(input, memory, cancellation)?;
+        discovery_fingerprint = digest;
         if !adapter.is_owned_by(memory) {
             return Err(failed("text source belongs to a different memory owner"));
         }
@@ -337,17 +400,20 @@ fn discover(
             _ => return Err(failed("missing native source adapter")),
         }
     };
-    Ok(File {
-        identity,
-        schema,
-        text,
-        ipc,
-        parquet,
-        orc,
-        encoded_parquet: None,
-        avro,
-        table: None,
-    })
+    Ok((
+        File {
+            identity,
+            schema,
+            text,
+            ipc,
+            parquet,
+            orc,
+            encoded_parquet: None,
+            avro,
+            table: None,
+        },
+        discovery_fingerprint,
+    ))
 }
 
 fn metadata_workspace(input: &OwnedLocalRead) -> Result<u64> {
