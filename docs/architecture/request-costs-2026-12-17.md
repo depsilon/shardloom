@@ -469,6 +469,25 @@ limits and diagnostics. Replay must still check syntax and width. No
 delimiter shortcut may turn an invalid hidden field into a successful
 answer. No retained column, inferred schema or cache crosses generations.
 
+For one held, declared delimited source, the typed declaration can also
+suggest a narrow set of fixed-width fields. Use the same backward column
+rules as pruning. A suggestion cannot bind a field, suppress a check, or
+promise that the plan is supported. Admit optional builders only for known
+types and direct byte offsets. Keep the normal sample, observe all later
+fields and finish generation and schema validation before exposing any
+page. The shared source reader must independently match the actual bound
+projection. Feed the usual credited text batches into that reader, with
+the final nullability, output order and adaptive row limits.
+
+Limit this handoff to one operation, one source and one sixteenth of the
+live grant, capped at 128 MiB. Let the session reclaim unread pages. A
+reader that loses the next page can resume at the exact record boundary
+using its original held cursor. Declined, partial, consumed or mismatched
+coverage requires ordinary decoding. This is neither a second binder nor
+cross-operation retention under RFC 0045. Count actual reads at discovery
+and replay separately. Test pressure, cancellation, hidden malformed
+values, generation changes and repeated execution before measuring.
+
 ## Verification
 
 The diagnostic used the original frozen inputs, expected answers and

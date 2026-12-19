@@ -742,7 +742,7 @@ impl Reader {
                         &projection,
                         super::batch_work::MAX_ROWS,
                         cancellation,
-                        Box::new(input),
+                        input,
                         rows,
                     )?;
                     Decoder::Text(

@@ -466,6 +466,22 @@ fn resolve_sources(
             native_relational::ResolvedSource::new(vec![DatasetUri::new(&leaf.reference)?], false)
         } else {
             let pool = session.shared_memory_pool();
+            #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+            if declaration.sources.len() == 1
+                && declaration.sources.get(leaf) == Some(&1)
+                && !declaration.dynamic
+                && options.primitive.is_none()
+                && (request.source_schema.is_some()
+                    || request
+                        .source_bindings
+                        .values()
+                        .any(|binding| binding.source_schema.is_some()))
+                && let Ok(raw) = super::declared_reference(leaf, request)
+                && matches!(super::declared_format(raw, request), Some("csv" | "tsv"))
+                && let Some(names) = declaration.suggested_columns()
+            {
+                sources.text_projection = Some((session.clone(), names));
+            }
             let provide =
                 |sources: &mut Sources| sources.resolve(leaf, request, &pool, options.binding);
             #[cfg(test)]

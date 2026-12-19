@@ -364,6 +364,160 @@ fn inferred_text_numeric_promotion_never_rounds_large_integer_values() {
 }
 
 #[test]
+fn declared_discovery_lends_checked_numeric_pages_to_the_first_matching_reader() {
+    use std::fmt::Write;
+    let fixture = Fixture::new();
+    for (format, separator) in [("csv", ','), ("tsv", '\t')] {
+        let path = fixture.0.join(format!("project.{format}"));
+        let mut text = "id|unused|amount|keep\r\n".to_string();
+        for i in 0..24_599 {
+            let amount = if i == 8192 {
+                String::new()
+            } else {
+                (i * 2).to_string()
+            };
+            let unused = if i == 8191 {
+                "\"a\n\"\"b\"\"\""
+            } else {
+                "ignored"
+            };
+            writeln!(text, "{i}|{unused}|{amount}|{}", i % 2 == 0).unwrap();
+        }
+        let text = text.replace('|', &separator.to_string());
+        fs::write(&path, &text).unwrap();
+        for lanes in [1, 2] {
+            let mut request = Fixture::request(
+                &path,
+                format,
+                format!(
+                    "SELECT amount, id FROM '{}' WHERE keep=true AND id>=8190 AND id<8195",
+                    path.display()
+                ),
+            );
+            request.source_schema = Some("keep:bool,amount:int64,id:int64,unused:utf8".into());
+            request.resources.max_parallelism = Some(lanes.to_string());
+            let operation = Fixture::prepare(&request).unwrap();
+            for expected_bytes in [0, text.len() as u64] {
+                let result = operation
+                    .collect_jsonl(&CancellationToken::default())
+                    .unwrap();
+                let rows = result
+                    .result_jsonl
+                    .value()
+                    .lines()
+                    .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    rows,
+                    [
+                        serde_json::json!({"amount":16380, "id":8190}),
+                        serde_json::json!({"amount":null, "id":8192}),
+                        serde_json::json!({"amount":16388, "id":8194}),
+                    ]
+                );
+                assert!(result.execution.native_io_certificate.is_certified());
+                let evidence = result.execution.input.as_ref().unwrap();
+                assert_eq!(evidence.columnar_projected_columns, 3);
+                assert_eq!(
+                    evidence.columnar_schema_discovery_read_bytes,
+                    text.len() as u64
+                );
+                assert_eq!(
+                    evidence.columnar_data_read_bytes, expected_bytes,
+                    "{format} {lanes}"
+                );
+            }
+        }
+        let mut request = Fixture::request(
+            &path,
+            format,
+            format!("SELECT id FROM '{}'", path.display()),
+        );
+        request.source_schema = Some("id:int64,unused:utf8,amount:int64,keep:bool".into());
+        fs::write(
+            &path,
+            format!("{text}24600{separator}x{separator}broken{separator}false\n"),
+        )
+        .unwrap();
+        let error = Fixture::prepare(&request)
+            .err()
+            .expect("bad hidden amount")
+            .to_string();
+        assert!(error.contains("amount"), "{error}");
+    }
+}
+
+#[test]
+fn declared_discovery_carries_typed_slots_through_an_unbound_child() {
+    use shardloom_core::{ColumnRef, ExprId, Expression};
+    use shardloom_vortex::{
+        relational_query::{VortexRelationalPlan as Plan, VortexRelationalProject},
+        resident_session::ResidentVortexSession,
+    };
+    use std::sync::Arc;
+
+    let fixture = Fixture::new();
+    let path = fixture.0.join("typed.csv");
+    let text = format!("n,label\n{}", "17,unselected\n".repeat(9001));
+    fs::write(&path, &text).unwrap();
+    let mut request = Fixture::request(&path, "csv", String::new());
+    request.sql_statement = None;
+    request.source_schema = Some("n:uint64,label:utf8".into());
+    let scan = NativeRelationDeclaration::scan(path.to_str().unwrap()).unwrap();
+    let projected = NativeRelationDeclaration::compose(
+        Plan::Project(Box::new(VortexRelationalProject {
+            input: Plan::Input(0),
+            expressions: vec![(
+                "renamed".into(),
+                Expression::column(ExprId::new("n").unwrap(), ColumnRef::new("n").unwrap()),
+            )],
+        })),
+        vec![Arc::new(scan)],
+    )
+    .unwrap();
+    let declaration = NativeRelationDeclaration::sql(
+        "SELECT sum(renamed) AS total FROM t",
+        vec![("t".into(), Arc::new(projected))],
+    )
+    .unwrap();
+    assert_eq!(declaration.suggested_columns(), Some(["n".into()].into()));
+    let session = ResidentVortexSession::new(64 << 20, 1).unwrap();
+    let token = CancellationToken::default();
+    let (operation, _) = prepare_native_in_session(
+        &declaration,
+        &request,
+        &session,
+        |_| Ok(()),
+        &token,
+        session
+            .reserve_input_scratch(declaration.metadata_bytes as u64)
+            .unwrap(),
+        None,
+    )
+    .unwrap();
+    let result = operation.collect_jsonl(&token).unwrap();
+    let input = result.execution.input.as_ref().unwrap();
+    assert_eq!(
+        input.columnar_schema_discovery_read_bytes,
+        text.len() as u64
+    );
+    assert_eq!(input.columnar_projected_columns, 1);
+    assert_eq!(input.columnar_data_read_bytes, 0);
+    let observed = result.result_jsonl.value().trim();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(observed).unwrap()["total"].as_f64(),
+        Some(153_017.0)
+    );
+    // Compare the exact public representation with normal file replay.
+    let replay = operation.collect_jsonl(&token).unwrap();
+    assert_eq!(replay.result_jsonl.value().trim(), observed);
+    assert_eq!(
+        replay.execution.input.unwrap().columnar_data_read_bytes,
+        text.len() as u64
+    );
+}
+
+#[test]
 fn public_content_digest_charges_each_physical_read_to_one_stage() {
     let fixture = Fixture::new();
     for format in FORMATS {

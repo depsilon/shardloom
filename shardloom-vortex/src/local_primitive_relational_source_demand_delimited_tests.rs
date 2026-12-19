@@ -5,7 +5,14 @@ use crate::universal_format_io::text_stream::{TextDiscovery, TextRecords, TextSo
 
 const ROWS: usize = 4 * 8192 + 9;
 
-fn discover(mut input: TextDiscovery) -> shardloom_core::Result<Arc<TextSource>> {
+fn discover(input: TextDiscovery) -> shardloom_core::Result<Arc<TextSource>> {
+    decode(input, None)
+}
+
+fn decode(
+    mut input: TextDiscovery,
+    declared: Option<&Schema>,
+) -> shardloom_core::Result<Arc<TextSource>> {
     assert_eq!(input.header()?.value(), b"id,tag\r");
     let decoder = TextRecords::Positional(Arc::new(|raw, replay, _| {
         let (id, tag) = raw.trim_end_matches('\r').split_once(',').unwrap();
@@ -19,7 +26,7 @@ fn discover(mut input: TextDiscovery) -> shardloom_core::Result<Arc<TextSource>>
             Some(binding) => binding.indices.iter().copied().map(field).collect(),
         })
     }));
-    input.admit(decoder, None, None, &["id".into(), "tag".into()], None)
+    input.admit(decoder, declared, None, &["id".into(), "tag".into()], None)
 }
 
 fn records(count: usize) -> String {
@@ -71,6 +78,157 @@ fn prepare(path: &std::path::Path, lanes: usize, limit: Option<usize>) -> Prepar
         })
     })
     .unwrap()
+}
+
+fn suggested(path: &std::path::Path, field: &str, grant: u64) -> PreparedVortexRelational {
+    let session = ResidentVortexSession::new(grant, 1).unwrap();
+    let policy = VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(1, 2).unwrap();
+    prepare_relational_with_schema_in_session(policy, &session, |preparation| {
+        let source = LocalColumnarSource::admit_text_discovery(
+            path,
+            "csv",
+            false,
+            &preparation.shared_memory_pool(),
+            &preparation.cancellation_token(),
+            |input| {
+                let input = input.with_projection_hint(&session, &["id".into()].into());
+                let schema = Schema::new(vec![
+                    Field::new("id", DataType::Int64, true),
+                    Field::new("tag", DataType::Utf8, true),
+                ]);
+                decode(input, Some(&schema))
+            },
+        )?;
+        let source_uri = DatasetUri::new(path.display().to_string())?;
+        preparation.register_local_source(source_uri.clone(), source)?;
+        Ok(VortexRelationalPlan::Scan(VortexRelationalScan {
+            source_uri,
+            projection: ProjectionRequest::Columns(vec![ColumnRef::new(field)?]),
+            predicate: None,
+        }))
+    })
+    .unwrap()
+}
+
+#[test]
+fn delimited_ranges_reclaim_resumes_after_the_last_complete_record() {
+    let files = Indexed::new();
+    let path = files.0.join("rows.csv");
+    let content = records(ROWS);
+    fs::write(&path, &content).unwrap();
+    let token = CancellationToken::default();
+    let prepared = suggested(&path, "id", 128 << 20);
+    let source = prepared.batch_sources[0].local.as_ref().unwrap();
+    let pool = prepared.session.shared_memory_pool();
+    let initial = pool.snapshot().reserved_bytes;
+    prepared
+        .session
+        .with_native_execution_context(&token, |context| {
+            let mut reader = source.open(context)?;
+            let mut rows = 0;
+            while let Some((batch, start)) =
+                reader.next_native_located(&prepared.session, context)?
+            {
+                assert_eq!(start, rows);
+                rows += batch.row_count() as u64;
+                if start == 0 {
+                    let before = pool.snapshot().reserved_bytes;
+                    prepared.session.reclaim_optional_memory();
+                    assert!(pool.snapshot().reserved_bytes + 3 * 8192 * 8 < before);
+                }
+            }
+            assert_eq!(rows, ROWS as u64);
+            let offset = content.find("\n\r\n8192,").unwrap();
+            assert_eq!(
+                reader.report()?.data_read_bytes,
+                (content.len() - offset) as u64
+            );
+            Ok(())
+        })
+        .unwrap();
+    let result = prepared.collect_jsonl(&token).unwrap();
+    assert!(
+        json_rows(&result)
+            .iter()
+            .enumerate()
+            .all(|(i, row)| row["id"] == i)
+    );
+    assert_eq!(
+        result
+            .execution
+            .input
+            .as_ref()
+            .unwrap()
+            .columnar_data_read_bytes,
+        content.len() as u64
+    );
+    drop(result);
+    assert!(pool.snapshot().reserved_bytes < initial);
+}
+
+#[test]
+fn delimited_ranges_cancel_releases_unread_pages_before_reexecution() {
+    let files = Indexed::new();
+    let path = files.0.join("rows.csv");
+    let content = records(ROWS);
+    fs::write(&path, &content).unwrap();
+    let prepared = suggested(&path, "id", 128 << 20);
+    let token = CancellationToken::default();
+    let pool = prepared.session.shared_memory_pool();
+    let before = pool.snapshot().reserved_bytes;
+    let error = prepared
+        .for_each_batch(&token, |_, _| {
+            token.cancel();
+            Ok(())
+        })
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(error.contains("cancel"), "{error}");
+    assert!(pool.snapshot().reserved_bytes + ROWS as u64 * 8 < before);
+    let result = prepared
+        .collect_jsonl(&CancellationToken::default())
+        .unwrap();
+    assert_eq!(
+        result
+            .execution
+            .input
+            .as_ref()
+            .unwrap()
+            .columnar_data_read_bytes,
+        content.len() as u64
+    );
+    assert!(
+        json_rows(&result)
+            .iter()
+            .enumerate()
+            .all(|(i, row)| row["id"] == i)
+    );
+}
+
+#[test]
+fn delimited_ranges_decline_mismatched_projection_pressure_and_changed_generation() {
+    let files = Indexed::new();
+    let path = files.0.join("rows.csv");
+    let content = records(ROWS);
+    fs::write(&path, &content).unwrap();
+    for (field, grant) in [("tag", 128 << 20), ("id", 15 << 20)] {
+        let prepared = suggested(&path, field, grant);
+        let execution = prepared
+            .for_each_batch(&CancellationToken::default(), |_, _| Ok(()))
+            .unwrap();
+        assert_eq!(
+            execution.input.unwrap().columnar_data_read_bytes,
+            content.len() as u64
+        );
+    }
+    let prepared = suggested(&path, "id", 128 << 20);
+    fs::write(&path, b"id,tag\n1,new\n").unwrap();
+    assert!(
+        prepared
+            .collect_jsonl(&CancellationToken::default())
+            .is_err()
+    );
 }
 
 #[test]

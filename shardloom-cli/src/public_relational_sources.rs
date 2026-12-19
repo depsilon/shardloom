@@ -510,6 +510,11 @@ struct Sources {
     bound: BTreeMap<String, native_relational::ResolvedSource>,
     metadata: Option<shardloom_exec::live_memory::MemoryLease>,
     normalized: usize,
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+    text_projection: Option<(
+        shardloom_vortex::resident_session::ResidentVortexSession,
+        std::collections::BTreeSet<String>,
+    )>,
     has_collections: bool,
     cancellation: CancellationToken,
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
@@ -650,6 +655,7 @@ impl Sources {
                     fingerprint,
                     memory,
                     &self.cancellation,
+                    self.text_projection.take().as_ref(),
                 )?
             } else {
                 shardloom_vortex::universal_format_io::demanded::LocalColumnarSource::admit_with_content_fingerprint(

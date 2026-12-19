@@ -1,7 +1,8 @@
 //! Incremental text framing, exact schema discovery, and generation-held replay.
 //!
 //! Syntax and coercion remain the caller's existing adapter. This owner retains
-//! one framed record during discovery and one credited output batch on replay.
+//! one framed record at a time. Declared sources may lend optional, bounded
+//! fixed-width pages to their first held reader.
 //! A schema-free document is scanned twice; the first pass is reported explicitly.
 
 use super::owned_batch::{BatchResult, OwnedBatch};
@@ -26,6 +27,8 @@ use std::{
 mod discovery;
 #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
 mod positions;
+#[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
+mod projection;
 mod record;
 const BATCH_BYTES: usize = 1 << 20;
 pub use discovery::TextObservation;
@@ -169,6 +172,8 @@ pub struct TextDiscovery {
     reader: Frames,
     skip_first: bool,
     observer: Option<TextPositionalObserver>,
+    #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
+    hint: Option<projection::Hint>,
 }
 
 impl TextDiscovery {
@@ -222,6 +227,8 @@ impl TextDiscovery {
             reader,
             skip_first: false,
             observer: None,
+            #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
+            hint: None,
         }
     }
 
@@ -279,6 +286,8 @@ impl TextDiscovery {
             mut reader,
             skip_first,
             observer,
+            #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
+            hint,
         } = self;
         let framing = reader.framing;
         let token = reader.cancellation.clone();
@@ -296,10 +305,22 @@ impl TextDiscovery {
             max_rows,
             identity.generation.len,
         )?;
+        #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
+        let capture = directory
+            .as_ref()
+            .and_then(|_| projection::Capture::start(hint?, declared?, seed_columns));
         let mut rows = 0_usize;
         let mut largest_record_bytes = 0;
-        let mut profile_builder =
-            super::first_batch_profile::DynamicFirstBatchProfileBuilder::new();
+        let mut records = DiscoveryRows {
+            adapter: &adapter,
+            observer: observer.as_ref(),
+            type_policy,
+            max_rows,
+            seed_columns,
+            profile: super::first_batch_profile::DynamicFirstBatchProfileBuilder::new(),
+            #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
+            capture,
+        };
         let mut record = reader.new_record()?;
         while reader.next_into(&mut record)? {
             cancellation.check()?;
@@ -310,50 +331,29 @@ impl TextDiscovery {
             let next = rows
                 .checked_add(1)
                 .ok_or_else(|| failed("text row count overflow"))?;
-            match &adapter {
-                TextRecords::Named(adapter) => {
-                    let decoded = discovery.resolve(
-                        (adapter.discover)(raw)?,
-                        adapter.coerce_field.as_ref(),
-                        rows,
-                    )?;
-                    profile_builder.observe_named_row(&decoded);
-                    enforce_rows(next, max_rows)?;
-                    discovery.observe(&decoded, type_policy)?;
-                }
-                TextRecords::Positional(decode) => {
-                    if rows >= super::first_batch_profile::MAX_PROFILE_SAMPLE_ROWS
-                        && let Some(observe) = &observer
-                    {
-                        let mut row = discovery.positions(type_policy);
-                        observe(raw, &mut row, cancellation)?;
-                        enforce_rows(next, max_rows)?;
-                        row.finish()?;
-                    } else {
-                        let values = decode(raw, None, cancellation)?;
-                        profile_builder.observe_fields(seed_columns.iter().zip(&values));
-                        enforce_rows(next, max_rows)?;
-                        discovery.observe_positions(&values, type_policy)?;
-                    }
-                }
-            }
+            records.observe(&mut discovery, raw, next, cancellation)?;
             rows = next;
             #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
-            if let Some(index) = &mut directory {
-                index.observe(rows, &mut reader, &metrics)?;
-            }
+            records.complete_row(rows, &mut reader, &metrics, &mut directory)?;
         }
         drop(record);
+        let profile = records.profile;
+        #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
+        let coverage = records
+            .capture
+            .and_then(|active| active.finish(rows, identity.generation.len));
         let (decoder, coerce_field) = adapter.into_replay();
         let discovery::Discovered {
             schema,
             ordinals,
             metadata,
         } = discovery.finish(rows)?;
-        let first_batch_profile = (rows > 0).then(|| profile_builder.finish(schema.as_ref()));
+        let first_batch_profile = (rows > 0).then(|| profile.finish(schema.as_ref()));
         identity.validate()?;
         cancellation.check()?;
         Ok(Arc::new(TextSource {
+            #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
+            coverage,
             identity,
             schema,
             ordinals,
@@ -372,6 +372,93 @@ impl TextDiscovery {
             metadata,
             first_batch_profile,
         }))
+    }
+}
+
+struct DiscoveryRows<'a> {
+    adapter: &'a TextRecords,
+    observer: Option<&'a TextPositionalObserver>,
+    type_policy: Option<TextTypePolicy>,
+    max_rows: Option<usize>,
+    seed_columns: &'a [String],
+    profile: super::first_batch_profile::DynamicFirstBatchProfileBuilder,
+    #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
+    capture: Option<projection::Capture>,
+}
+
+impl DiscoveryRows<'_> {
+    #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
+    fn complete_row(
+        &mut self,
+        rows: usize,
+        reader: &mut Frames,
+        metrics: &TextReadMetrics,
+        directory: &mut Option<positions::Directory>,
+    ) -> Result<()> {
+        if let Some(active) = &mut self.capture
+            && active.append(rows, reader, metrics).is_none()
+        {
+            self.capture = None;
+        }
+        if let Some(index) = directory {
+            index.observe(rows, reader, metrics)?;
+        }
+        Ok(())
+    }
+
+    fn observe(
+        &mut self,
+        discovery: &mut discovery::Discovery<'_>,
+        raw: &str,
+        next: usize,
+        cancellation: &CancellationToken,
+    ) -> Result<()> {
+        let rows = next - 1;
+        match self.adapter {
+            TextRecords::Named(adapter) => {
+                let decoded = discovery.resolve(
+                    (adapter.discover)(raw)?,
+                    adapter.coerce_field.as_ref(),
+                    rows,
+                )?;
+                self.profile.observe_named_row(&decoded);
+                enforce_rows(next, self.max_rows)?;
+                discovery.observe(&decoded, self.type_policy)?;
+            }
+            TextRecords::Positional(decode) => {
+                if rows >= super::first_batch_profile::MAX_PROFILE_SAMPLE_ROWS
+                    && let Some(observe) = self.observer
+                {
+                    let mut row = discovery.positions(self.type_policy);
+                    #[cfg(all(
+                        feature = "vortex-local-primitives",
+                        feature = "vortex-write",
+                        unix
+                    ))]
+                    if let Some(active) = &mut self.capture {
+                        row.capture = Some(&mut active.cells);
+                    }
+                    observe(raw, &mut row, cancellation)?;
+                    enforce_rows(next, self.max_rows)?;
+                    row.finish()?;
+                } else {
+                    let values = decode(raw, None, cancellation)?;
+                    self.profile
+                        .observe_fields(self.seed_columns.iter().zip(&values));
+                    enforce_rows(next, self.max_rows)?;
+                    discovery.observe_positions(&values, self.type_policy)?;
+                    #[cfg(all(
+                        feature = "vortex-local-primitives",
+                        feature = "vortex-write",
+                        unix
+                    ))]
+                    if let Some(active) = &mut self.capture {
+                        active.sample(&values);
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -408,6 +495,8 @@ pub struct TextSource {
     record_expansion: u64,
     #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
     directory: Option<positions::Directory>,
+    #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
+    coverage: Option<projection::Coverage>,
     discovery_bytes: u64,
     type_policy: Option<TextTypePolicy>,
     metadata: MemoryLease,
@@ -559,6 +648,10 @@ impl TextSource {
     pub fn set_replay_decoder(source: &mut Arc<Self>, decoder: TextReplayDecoder) -> Result<()> {
         let source =
             Arc::get_mut(source).ok_or_else(|| failed("text descriptor is already shared"))?;
+        #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
+        {
+            source.coverage = None;
+        }
         source.decoder = ReplayDecoder::Named(decoder);
         Ok(())
     }
@@ -604,7 +697,7 @@ impl TextSource {
         projection: &[usize],
         batch_rows: usize,
         cancellation: &CancellationToken,
-        reader: Box<dyn Read + Send>,
+        reader: std::io::Take<super::demanded::ColumnarCursor>,
         rows: std::ops::Range<usize>,
     ) -> Result<TextReader> {
         self.identity.validate()?;
@@ -615,15 +708,24 @@ impl TextSource {
             return Err(failed("invalid held text replay extent"));
         }
         let schema = Arc::new(self.schema.project(projection).map_err(failed)?);
+        let replay = self
+            .coverage
+            .as_ref()
+            .and_then(|coverage| coverage.bind(projection, rows.start));
+        let input: Box<dyn Read + Send> = match &replay {
+            Some(active) => active.deferred(reader),
+            None => Box::new(reader),
+        };
         let frames = Frames::from_reader(
             self.identity.path(),
-            reader,
+            input,
             self.framing,
             self.skip_first && rows.start == 0,
             self.metadata.pool(),
             cancellation,
         )?;
         let mut reader = TextReader::new(Arc::clone(self), schema, projection, frames, batch_rows)?;
+        reader.replay = replay.map(Box::new);
         reader.rows = rows.start;
         reader.end_rows = rows.end;
         Ok(reader)
@@ -710,6 +812,8 @@ pub struct TextReader {
     schema: SchemaRef,
     binding: ReplayBinding,
     frames: Frames,
+    #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
+    replay: Option<Box<projection::Replay>>,
     batch_rows: usize,
     sizing: AdaptiveWorkSizer,
     cost: WorkCost,
@@ -792,6 +896,8 @@ impl TextReader {
                 _binding: binding,
             },
             frames,
+            #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
+            replay: None,
             batch_rows: batch_rows.clamp(1, 8192),
             sizing: AdaptiveWorkSizer::default(),
             cost,
@@ -881,6 +987,11 @@ impl TextReader {
         self.source.identity.validate()?;
         self.frames.cancellation.check()?;
         if self.rows == self.end_rows {
+            #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
+            if self.replay.is_some() {
+                self.ended = true;
+                return Ok(None);
+            }
             if self.frames.next_record()?.is_some() {
                 return Err(failed("text replay row count changed"));
             }
@@ -891,6 +1002,29 @@ impl TextReader {
         }
         let (selected, capacity, initial) = self.batch_geometry()?;
         let target_rows = usize::try_from(selected.units()).map_err(failed)?;
+        #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
+        if let (Some(replay), Some(coverage)) = (&mut self.replay, &self.source.coverage) {
+            if let Some(batch) = replay.read(coverage, &self.schema, self.rows, target_rows)? {
+                self.rows += batch.num_rows();
+                self.sizing.complete(selected, None);
+                self.source.identity.validate()?;
+                self.frames.cancellation.check()?;
+                return Ok(Some(batch));
+            }
+            // The held cursor will start after the last fully delivered page.
+            self.frames.skip_first &= self.rows == 0;
+            self.replay = None;
+        }
+        self.decode_batch(selected, target_rows, capacity, initial)
+    }
+
+    fn decode_batch(
+        &mut self,
+        selected: WorkShape,
+        target_rows: usize,
+        capacity: usize,
+        initial: u64,
+    ) -> Result<Option<OwnedBatch>> {
         let mut credit = self.source.metadata.pool().reserve(initial)?;
         let mut builder = TextRecordBatchBuilder::new(
             Arc::clone(&self.schema),

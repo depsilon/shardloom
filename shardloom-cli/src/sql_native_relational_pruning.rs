@@ -21,6 +21,65 @@ pub(super) fn aggregate_inputs(aggregate: &super::Aggregate) -> impl Iterator<It
     )
 }
 
+fn project_inputs(items: &[(String, Expression)]) -> Columns {
+    items
+        .iter()
+        .flat_map(|(_, expression)| expression_source_columns(expression))
+        .collect()
+}
+
+fn aggregate_columns(aggregate: &super::Aggregate) -> Columns {
+    aggregate_inputs(aggregate)
+        .map(|column| column.as_str().to_owned())
+        .collect()
+}
+
+fn sort_columns(sort: &super::Sort, required: &mut Option<Columns>) {
+    if let Some(required) = required {
+        required.extend(sort.keys.iter().map(|key| key.column.as_str().to_owned()));
+    }
+}
+
+/// Walk only an unambiguous unary chain. This is a storage hint before
+/// schema discovery. Actual pruning and name resolution still run in full.
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+pub(crate) fn suggest_projection<'a>(
+    mut plan: &'a Plan,
+    required: &mut Option<Columns>,
+) -> Option<&'a Plan> {
+    loop {
+        plan = match plan {
+            Plan::Input(_) | Plan::Scan(_) => return Some(plan),
+            Plan::Filter(filter) => {
+                add_expression(required, &filter.predicate);
+                &filter.input
+            }
+            Plan::Sort(sort) => {
+                sort_columns(sort, required);
+                &sort.input
+            }
+            Plan::Project(project) => {
+                *required = Some(project_inputs(&project.expressions));
+                &project.input
+            }
+            Plan::Aggregate(aggregate) => {
+                *required = Some(aggregate_columns(aggregate));
+                &aggregate.input
+            }
+            Plan::Pipeline(pipeline) => {
+                for stage in pipeline.stages.iter().rev() {
+                    if matches!(stage, Stage::Limit { .. } | Stage::ApplicationBatch(_)) {
+                        return None;
+                    }
+                    pipeline_columns(stage, required);
+                }
+                &pipeline.input
+            }
+            _ => return None,
+        };
+    }
+}
+
 /// SQL supplies a namespace of possible join outputs. A typed join supplies
 /// its SELECT list. Carry the latter as relational references to the join's
 /// own output slots until backward demand reaches that declaration. This
@@ -168,11 +227,7 @@ impl Lowerer<'_, '_> {
             Plan::Project(project) => {
                 // Do not remove an explicitly written expression: all its names,
                 // types and supported operations still require native admission.
-                let needed = project
-                    .expressions
-                    .iter()
-                    .flat_map(|(_, expression)| expression_source_columns(expression))
-                    .collect();
+                let needed = project_inputs(&project.expressions);
                 self.prune_at(&mut project.input, Some(needed), outer, depth + 1)
             }
             Plan::Filter(filter) => {
@@ -180,9 +235,7 @@ impl Lowerer<'_, '_> {
                 self.prune_at(&mut filter.input, required, outer, depth + 1)
             }
             Plan::Sort(sort) => {
-                if let Some(required) = &mut required {
-                    required.extend(sort.keys.iter().map(|key| key.column.as_str().to_owned()));
-                }
+                sort_columns(sort, &mut required);
                 self.prune_at(&mut sort.input, required, outer, depth + 1)
             }
             Plan::Limit(limit) => self.prune_at(&mut limit.input, required, outer, depth + 1),
@@ -214,9 +267,7 @@ impl Lowerer<'_, '_> {
                 self.prune_at(&mut fill.input, None, outer, depth + 1)
             }
             Plan::Aggregate(aggregate) => {
-                let needed = aggregate_inputs(aggregate)
-                    .map(|column| column.as_str().to_owned())
-                    .collect();
+                let needed = aggregate_columns(aggregate);
                 self.prune_at(&mut aggregate.input, Some(needed), outer, depth + 1)
             }
             Plan::Join(join) => self.prune_join(join, required.as_ref(), outer, depth),
@@ -413,12 +464,7 @@ fn join_demand<'a>(
 fn pipeline_columns(stage: &Stage, required: &mut Option<Columns>) {
     match stage {
         Stage::Project(expressions) => {
-            *required = Some(
-                expressions
-                    .iter()
-                    .flat_map(|(_, expression)| expression_source_columns(expression))
-                    .collect(),
-            );
+            *required = Some(project_inputs(expressions));
         }
         Stage::Filter(predicate) => add_expression(required, predicate),
         // The complete declared input is observable by application code. Output

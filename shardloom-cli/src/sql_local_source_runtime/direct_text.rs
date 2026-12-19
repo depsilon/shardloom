@@ -101,6 +101,10 @@ pub(crate) fn admit(
     fingerprint: bool,
     memory: &LiveMemoryPool,
     cancellation: &CancellationToken,
+    projection: Option<&(
+        shardloom_vortex::resident_session::ResidentVortexSession,
+        std::collections::BTreeSet<String>,
+    )>,
 ) -> Result<Arc<LocalColumnarSource>> {
     cancellation.check()?;
     let metadata = memory.reserve(schema.map_or(4096, |s| s.len() as u64 * 32 + 4096))?;
@@ -115,7 +119,13 @@ pub(crate) fn admit(
         fingerprint,
         memory,
         cancellation,
-        |input| bind_discovery(input, format, &hints, None, memory, cancellation),
+        |input| {
+            let input = match projection {
+                Some((session, names)) => input.with_projection_hint(session, names),
+                None => input,
+            };
+            bind_discovery(input, format, &hints, None, memory, cancellation)
+        },
     )
 }
 
@@ -357,6 +367,10 @@ impl RecordDecoder {
                     };
                 };
                 let name = &self.header[source];
+                if row.requests_value() {
+                    let value = self.declared_scalar(index, name, &delimited::unescape(span))?;
+                    return row.inferred(&value);
+                }
                 let declared = &self.hints.values[index].1;
                 let raw = delimited::inner(span);
                 let null = match declared {

@@ -7,7 +7,7 @@ use super::{
 };
 
 const STARTS: usize = 64;
-const INITIAL_ROWS: usize = 8192;
+pub(super) const INITIAL_ROWS: usize = 8192;
 
 /// All but the final group have exactly `stride` rows. Keep only a bounded
 /// number of starts, independent of the number or width of the records.
@@ -84,12 +84,7 @@ impl Directory {
         if !rows.is_multiple_of(self.starts.stride) {
             return Ok(());
         }
-        reader.consume_buffered();
-        let next = metrics
-            .bytes
-            .load(Ordering::Relaxed)
-            .checked_sub(reader.reader.buffer().len() as u64)
-            .ok_or_else(|| failed("text reader consumed more than its input"))?;
+        let next = reader.completed_offset(metrics)?;
         self.starts.append(rows, next);
         Ok(())
     }
@@ -98,6 +93,17 @@ impl Directory {
         // There may be only blanks or EOF after the final boundary.
         self.starts.len = rows.div_ceil(self.starts.stride);
         (self.starts.len > 1).then_some(self)
+    }
+}
+
+impl Frames {
+    pub(super) fn completed_offset(&mut self, metrics: &TextReadMetrics) -> Result<u64> {
+        self.consume_buffered();
+        metrics
+            .bytes
+            .load(Ordering::Relaxed)
+            .checked_sub(self.reader.buffer().len() as u64)
+            .ok_or_else(|| failed("text reader consumed more than its input"))
     }
 }
 

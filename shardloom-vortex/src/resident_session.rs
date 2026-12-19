@@ -914,6 +914,15 @@ impl ResidentVortexSession {
         }
     }
 
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io", unix))]
+    pub(crate) fn register_discovery(
+        &self,
+        source: &Arc<SourceIdentity>,
+        owner: std::sync::Weak<dyn shardloom_exec::live_memory::OptionalMemoryReclaimer>,
+    ) -> bool {
+        self.0.source_segments.register_discovery(source, owner)
+    }
+
     /// Release optional session-retained caches without blocking on lock
     /// contention or affecting caller-owned retained results.
     pub fn reclaim_optional_memory(&self) {

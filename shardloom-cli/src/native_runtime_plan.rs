@@ -70,6 +70,44 @@ impl<'a> SqlSourceScope<'a> {
 }
 
 impl NativeRelationDeclaration {
+    /// A single, static source may use these names to avoid re-decoding
+    /// declared columns. They never supply a schema or rewrite the plan.
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+    pub(crate) fn suggested_columns(&self) -> Option<std::collections::BTreeSet<String>> {
+        use crate::sql_local_source_runtime::native_relational::suggest_projection;
+        use shardloom_plan::ProjectionRequest;
+        let mut required = None;
+        let mut node = self;
+        loop {
+            node = match &node.body {
+                Body::Typed(plan) => match suggest_projection(plan, &mut required)? {
+                    Plan::Scan(scan) => {
+                        if let ProjectionRequest::Columns(columns) = &scan.projection {
+                            required.get_or_insert_with(|| {
+                                columns
+                                    .iter()
+                                    .map(|column| column.as_str().to_owned())
+                                    .collect()
+                            });
+                        }
+                        break;
+                    }
+                    Plan::Input(slot) => node.inputs.get(slot)?,
+                    _ => return None,
+                },
+                Body::Sql(sql) => {
+                    sql.suggest_projection(&mut required)?;
+                    match node.inputs.len() {
+                        0 => break,
+                        1 => node.inputs.values().next()?,
+                        _ => return None,
+                    }
+                }
+            };
+        }
+        required.filter(|names| !names.is_empty())
+    }
+
     /// Evidence counts distinct source references, regardless of quoting.
     pub(crate) fn source_count(&self) -> usize {
         let mut previous = None;
