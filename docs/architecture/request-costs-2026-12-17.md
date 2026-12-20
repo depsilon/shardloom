@@ -640,8 +640,10 @@ A complete block fits within a three-byte block allocation in addition
 to the input buffer. Splitting its final sync byte requires twelve bytes
 for the first block. A two-byte grant rejects both cases. Cross-check
 the [actual file reads](../../shardloom-vortex/src/universal_format_io/demanded/avro_block_tests.rs)
-under pressure, with serving limits and with a one-row prefix. A change
-in storage or request count requires a separate Avro measurement.
+under pressure, with serving limits and with a one-row prefix.
+[The paired Avro runs](../benchmarks/native-requests-formats-2026-12-19/avro-buffer/README.md)
+record 127,253 and 32,002 data reads for the same bytes, rows and batches.
+Keep the block loan and buffer limit together for this trial.
 
 ### Recording delimited file boundaries
 
