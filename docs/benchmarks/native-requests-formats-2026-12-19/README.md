@@ -8,6 +8,8 @@ passed after a retention fix. It contributes no timing to this table.
 The later [shared-input comparison](shared-inputs/README.md) pairs two
 complete builds on all seven inputs. It includes direct Vortex top-K and
 the window on newly written files. This initial record remains unchanged.
+The [ORC stripe comparison](orc-stripes/README.md) updates just the ORC
+column after the shared reader admitted independent stripe ranges.
 
 ## Same 159 requests per column
 

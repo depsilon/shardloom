@@ -436,7 +436,10 @@ complete blocks in the current partition. Also check
 [near matches and exclusions](../../shardloom-vortex/src/local_primitive_relational_window_shared_tests.rs)
 and [denial, cancellation and retry](../../shardloom-vortex/src/local_primitive_relational_window_frame_tests.rs).
 
-**Scheduling.** Keep the existing worker grant and queue. A
+**Scheduling.** The [ORC stripe run](../benchmarks/native-requests-formats-2026-12-19/orc-stripes/README.md)
+used a second reader on 53 requests without changing which stripes were
+read. Only 32 also gained an operator worker. Keep those two counts
+separate when evaluating the existing grant and queue. A
 [partition with a seven-row tail](../../shardloom-vortex/src/local_primitive_relational_window_worker_tests.rs)
 must keep the tail and release the grant. The [pool tests](../../shardloom-exec/src/compute_pool_wait_tests.rs)
 separate idle workers from blocked admission and result retention.
