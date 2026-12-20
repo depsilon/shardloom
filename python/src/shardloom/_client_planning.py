@@ -3,6 +3,9 @@
 
 from __future__ import annotations
 
+from typing import Any
+
+from . import models as _models
 from ._client_fields import (
     _csv_values,
     _envelope_external_engine_invoked,
@@ -10,6 +13,169 @@ from ._client_fields import (
 )
 from ._compat import dataclass
 from .models import OutputEnvelope
+
+
+@dataclass(frozen=True, slots=True)
+class PublicWorkflowRoute:
+    """Typed view over the side-effect-free public workflow route envelope."""
+
+    envelope: OutputEnvelope
+
+    @property
+    def schema_version(self) -> str:
+        """Return the public workflow route schema version."""
+
+        return _required_field(self.envelope, "public_workflow_route_schema_version")
+
+    @property
+    def route_id(self) -> str:
+        """Return the resolved public route identifier."""
+
+        return _required_field(self.envelope, "route_id")
+
+    @property
+    def route_status(self) -> str:
+        """Return the route admission status."""
+
+        return _required_field(self.envelope, "route_status")
+
+    @property
+    def resolved_internal_command(self) -> str:
+        """Return the internal ShardLoom command selected for admitted execution."""
+
+        return _required_field(self.envelope, "resolved_internal_command")
+
+    @property
+    def surface(self) -> str:
+        """Return the public surface that requested the route."""
+
+        return _required_field(self.envelope, "surface")
+
+    @property
+    def start_state(self) -> str:
+        """Return the declared route start state."""
+
+        return _required_field(self.envelope, "start_state")
+
+    @property
+    def vortex_normalization_point(self) -> str:
+        """Return the route's Vortex normalization boundary."""
+
+        return _required_field(self.envelope, "vortex_normalization_point")
+
+    @property
+    def execution_mode(self) -> str:
+        """Return the internal execution mode selected by the route."""
+
+        return _required_field(self.envelope, "execution_mode")
+
+    @property
+    def preparation_included(self) -> bool:
+        """Whether compatibility preparation is part of the route."""
+
+        return self.envelope.field_bool("preparation_included", False) is True
+
+    @property
+    def query_timing_starts_after_preparation(self) -> bool:
+        """Whether query timing starts after preparation for this route."""
+
+        return (
+            self.envelope.field_bool("query_timing_starts_after_preparation", False)
+            is True
+        )
+
+    @property
+    def fanout_output_count(self) -> int:
+        """Return the number of fanout outputs declared on the route."""
+
+        return self.envelope.field_int("fanout_output_count", 0) or 0
+
+    @property
+    def fanout_outputs(self) -> tuple[str, ...]:
+        """Return declared fanout targets as ``format=path`` entries."""
+
+        value = self.envelope.field("fanout_outputs")
+        return () if value in {None, "", "none"} else tuple(value.split(";"))
+
+    @property
+    def vortex_primitive(self) -> str | None:
+        """Return the declared native Vortex primitive payload, if present."""
+
+        value = self.envelope.field("vortex_primitive")
+        return None if value in {None, "", "none"} else value
+
+    @property
+    def vortex_predicate(self) -> str | None:
+        """Return the declared native Vortex predicate payload, if present."""
+
+        value = self.envelope.field("vortex_predicate")
+        return None if value in {None, "", "none"} else value
+
+    @property
+    def vortex_columns(self) -> tuple[str, ...]:
+        """Return declared native Vortex projection columns."""
+
+        value = self.envelope.field("vortex_columns")
+        return () if value in {None, "", "none"} else _csv_values(value)
+
+    @property
+    def fallback_attempted(self) -> bool:
+        """Whether the route inspection attempted fallback execution."""
+
+        return self.envelope.field_bool("fallback_attempted", False) is True
+
+    @property
+    def external_engine_invoked(self) -> bool:
+        """Whether the route inspection invoked an external engine."""
+
+        return _envelope_external_engine_invoked(self.envelope)
+
+    @property
+    def blocker_id(self) -> str | None:
+        """Return the deterministic blocker ID when the route is blocked."""
+
+        value = self.envelope.field("blocker_id")
+        if value in {None, "", "none"}:
+            return None
+        return value
+
+    @property
+    def activation_summary(self) -> _models.RuntimeActivationSummary:
+        """Return compact runtime activation evidence for this route inspection."""
+
+        return self.envelope.activation_summary
+
+    @property
+    def side_effect_free(self) -> bool:
+        """Whether the route command reports side-effect-free planning."""
+
+        return self.envelope.field_bool("route_side_effect_free", False) is True
+
+    def as_dict(self) -> dict[str, Any]:
+        """Return a compact dictionary for notebooks and simple integrations."""
+
+        return {
+            "schema_version": self.schema_version,
+            "route_id": self.route_id,
+            "route_status": self.route_status,
+            "resolved_internal_command": self.resolved_internal_command,
+            "surface": self.surface,
+            "start_state": self.start_state,
+            "vortex_normalization_point": self.vortex_normalization_point,
+            "execution_mode": self.execution_mode,
+            "preparation_included": self.preparation_included,
+            "query_timing_starts_after_preparation": self.query_timing_starts_after_preparation,
+            "fanout_output_count": self.fanout_output_count,
+            "fanout_outputs": self.fanout_outputs,
+            "vortex_primitive": self.vortex_primitive,
+            "vortex_predicate": self.vortex_predicate,
+            "vortex_columns": self.vortex_columns,
+            "fallback_attempted": self.fallback_attempted,
+            "external_engine_invoked": self.external_engine_invoked,
+            "blocker_id": self.blocker_id,
+            "side_effect_free": self.side_effect_free,
+            "activation_summary": self.activation_summary.as_dict(),
+        }
 
 
 @dataclass(frozen=True, slots=True)

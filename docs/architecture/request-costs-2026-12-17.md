@@ -327,6 +327,18 @@ inspection and summary models load when requested. The 343 ordinary
 declarations match the parent. No new workflow timing follows from that
 check.
 
+The next [import checks](../../python/tests/test_public_exports.py) keep
+process binary discovery, command routing, incremental batch consumers
+and optional expression constructors out of a plain file declaration.
+All file-specific names still call the same
+[source declaration](../../python/src/shardloom/query.py). Loading a
+constructor resolves the original function through the existing export
+table. No file, command or native session is opened by discovery.
+Compare the old and new declarations, return annotations, pickled names,
+limits and result ownership before using fresh-process measurements.
+The setup comparison requires the same native executable and extension
+for all paired requests.
+
 The [structural research](native-execution-structural-research-2026-12-12.md#decisions-in-order-of-value)
 records the underlying sources. The [component inventory](source-aware-execution-review-2026-12-13.md#what-an-ordinary-request-can-use)
 distinguishes applied behavior from advice. These are decisions about

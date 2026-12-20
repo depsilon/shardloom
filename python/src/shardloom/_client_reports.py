@@ -16,6 +16,7 @@ if TYPE_CHECKING:
         WorkflowReadinessSmokeReport as WorkflowReadinessSmokeReport,
     )
     from ._client_planning import (
+        PublicWorkflowRoute as PublicWorkflowRoute,
         EngineSelectionPlan as EngineSelectionPlan,
         EngineCapabilityMatrix as EngineCapabilityMatrix,
         WorkloadCertificationDossier as WorkloadCertificationDossier,
@@ -73,6 +74,7 @@ _OWNERS = {
     "CompatibilitySourceSmokeReport": "_client_ingest",
     "WorkflowReadinessPlan": "_client_ingest",
     "WorkflowReadinessSmokeReport": "_client_ingest",
+    "PublicWorkflowRoute": "_client_planning",
     "EngineSelectionPlan": "_client_planning",
     "EngineCapabilityMatrix": "_client_planning",
     "WorkloadCertificationDossier": "_client_planning",

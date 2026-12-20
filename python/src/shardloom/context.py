@@ -19,7 +19,6 @@ from .client import (
     Binary,
     DEFAULT_PROFILE_ORDER,
     PublicWorkflowExecution,
-    PublicWorkflowRoute,
     ShardLoomClient,
 )
 from .models import Diagnostic, OutputEnvelope
@@ -303,7 +302,7 @@ class ShardLoomContext:
         max_parallelism: int | None = None,
         resources: ExecutionResources | None = None,
         check: bool = True,
-    ) -> PublicWorkflowRoute:
+    ) -> _client.PublicWorkflowRoute:
         """Return the shared public route envelope before execution."""
 
         allocation = local_declaration(
@@ -2536,6 +2535,7 @@ if _TYPE_CHECKING:
         from_arrow_table as from_arrow_table, from_arrow_ipc as from_arrow_ipc,
     )
     from .client import (
+        PublicWorkflowRoute as PublicWorkflowRoute,
         ClaimGateCloseoutReport as ClaimGateCloseoutReport,
         ComputeCapabilityMatrix as ComputeCapabilityMatrix,
         EngineCapabilityMatrix as EngineCapabilityMatrix,
@@ -2593,6 +2593,7 @@ __getattr__, __dir__, __all__ = _deferred_exports(
         "ComputeCapabilityMatrix": "client",
         "EngineCapabilityMatrix": "client",
         "EngineSelectionPlan": "client",
+        "PublicWorkflowRoute": "client",
         "HybridOverlayRunReport": "client",
         "LiveChangeContractPlan": "client",
         "LiveFixtureRunReport": "client",

@@ -10,6 +10,8 @@ from . import _client_reports as _reports
 from ._version import __version__
 from .client import (
     CommandPart,
+    FanoutOutputs,
+    PublicWorkflowExecution,
     _BoundCommand,
     DEFAULT_COMPATIBILITY_SOURCE_SMOKE_INPUTS,
     DEFAULT_VORTEX_COMMIT_INTENT_SIGNALS,
@@ -32,6 +34,92 @@ from .models import OutputEnvelope
 
 class ClientCommands:
     """Optional command methods bound directly to the requesting client."""
+
+    def public_workflow_route(
+        self,
+        surface: str,
+        *,
+        input_uri: str | os.PathLike[str] | None = None,
+        input_format: str | None = None,
+        source_schema: Mapping[str, object] | Sequence[tuple[str, object]] | str | None = None,
+        source_bindings: Mapping[str, Mapping[str, object]] | None = None,
+        sql_statement: str | None = None,
+        plan_summary: str | None = None,
+        requested_output: str = "collect",
+        output_ref: str | os.PathLike[str] | None = None,
+        execution_policy: str = "vortex_middle",
+        materialization_policy: str = "bounded",
+        evidence_level: str = "runtime_smoke",
+        bounded: bool | None = None,
+        fanout_outputs: FanoutOutputs | None = None,
+        native_vortex_operation_family: str | None = None,
+        native_vortex_right_input: str | os.PathLike[str] | None = None,
+        vortex_primitive: str | None = None,
+        vortex_predicate: str | None = None,
+        vortex_columns: str | Sequence[str] | None = None,
+        vortex_source_order_limit: int | None = None,
+        vortex_sample_seed: int | None = None,
+        vortex_sample_fraction: float | None = None,
+        vortex_sample_replacement: bool = False,
+        vortex_sample_weight_column: str | None = None,
+        vortex_duplicate_keep: str | None = None,
+        vortex_deduplicate_key_columns: str | Sequence[str] | None = None,
+        vortex_expression_projection: str | None = None,
+        vortex_melt_projection: str | None = None,
+        vortex_explode_projection: str | None = None,
+        vortex_pivot_projection: str | None = None,
+        vortex_rolling_window: str | None = None,
+        vortex_sort_rows: str | None = None,
+        vortex_aggregate: str | None = None,
+        memory_gb: int | None = None,
+        memory_bytes: int | None = None,
+        resources: ExecutionResources | None = None,
+        max_parallelism: int | None = None,
+        spill: Mapping[str, object] | str | None = None,
+        check: bool = True,
+    ) -> _reports.PublicWorkflowRoute:
+        """Return the side-effect-free public route envelope for a declared workflow."""
+
+        options = dict(locals())
+        del options["self"], options["check"]
+        args = self._public_workflow_facade_args("route", **options)
+        return _reports.PublicWorkflowRoute(self.run(args, check=check))
+
+    def public_workflow_prepare(
+        self,
+        surface: str,
+        *,
+        input_uri: str | os.PathLike[str],
+        output_ref: str | os.PathLike[str],
+        input_format: str | None = None,
+        source_schema: Mapping[str, object] | Sequence[tuple[str, object]] | str | None = None,
+        plan_summary: str | None = None,
+        evidence_level: str = "runtime_smoke",
+        memory_gb: int | None = None,
+        memory_bytes: int | None = None,
+        resources: ExecutionResources | None = None,
+        max_parallelism: int | None = None,
+        check: bool = True,
+    ) -> PublicWorkflowExecution:
+        """Prepare an admitted public workflow input through the shared route facade."""
+
+        args = self._public_workflow_facade_args(
+            "prepare",
+            surface,
+            input_uri=input_uri,
+            input_format=input_format,
+            source_schema=source_schema,
+            plan_summary=plan_summary,
+            requested_output="prepare",
+            output_ref=output_ref,
+            execution_policy="prepare_once",
+            materialization_policy="bounded",
+            evidence_level=evidence_level,
+            bounded=True,
+            memory_gb=memory_gb, memory_bytes=memory_bytes, resources=resources,
+            max_parallelism=max_parallelism,
+        )
+        return PublicWorkflowExecution(self.run(args, check=check))
 
     def status(self, *, check: bool = True) -> OutputEnvelope:
         """Return the CLI status envelope."""

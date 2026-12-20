@@ -443,6 +443,74 @@ assert ref() is None
         )
         self.assertEqual(completed.returncode, 0, completed.stderr)
 
+    def test_file_plan_avoids_optional_commands_batches_and_expression_owners(self) -> None:
+        script = r'''
+from importlib import import_module
+import pickle
+import sys
+from typing import get_type_hints
+
+import shardloom as sl
+from shardloom import client, functions as f, query
+
+optional = {f"shardloom._{name}" for name in (
+    "client_binary", "client_commands", "client_planning", "file_sources", "native_batches",
+    "projection_expressions", "temporal_expressions", "window_expressions",
+)}
+configured = sl.ShardLoomClient(binary=["unresolved"], transport="native")
+frame = sl.read("absent.parquet", client=configured)
+other = sl.read("absent.vortex", client=configured)
+frame.join(other, on="id").filter(f.col("id") > 0).select("id").limit(1)
+assert "read_csv" in dir(query) and "row_number" in dir(f)
+assert "PublicWorkflowRoute" in dir(client) and "over" in dir(sl.ColumnExpression)
+assert not optional.intersection(sys.modules), optional.intersection(sys.modules)
+
+for label, kind in (
+    ("read_csv", "csv"), ("read_json", "json"), ("read_tsv", "tsv"),
+    ("read_parquet", "parquet"), ("read_arrow_ipc", "arrow-ipc"),
+    ("read_avro", "avro"), ("read_orc", "orc"), ("read_vortex", "vortex"),
+):
+    declaring = getattr(query, label)
+    assert declaring is getattr(sl, label)
+    assert get_type_hints(declaring)["return"] is sl.LazyFrame
+    assert declaring("absent", client=configured).source.source_format == kind
+    assert pickle.loads(f"cshardloom.query\n{label}\n.".encode()) is declaring
+assert optional.intersection(sys.modules) == {"shardloom._file_sources"}
+
+for method, name, result in (
+    ("interval_days", "IntervalLiteral", f.interval_days(1)),
+    ("array", "ComplexProjectionExpression", f.array(1, None)),
+    ("row_number", "WindowExpression", f.row_number(order_by="id")),
+):
+    cls = getattr(query, name)
+    assert type(result) is cls and pickle.loads(pickle.dumps(result)) == result
+    assert pickle.loads(f"cshardloom.query\n{name}\n.".encode()) is cls
+    assert getattr(sl, method) is getattr(query, method) is getattr(f, method)
+assert f.struct is sl.struct and f.typed_scalar_udf is sl.typed_scalar_udf
+assert f.case_when is sl.case_when and f.count_distinct is sl.count_distinct
+assert get_type_hints(sl.ColumnExpression.over)["return"] is sl.WindowExpression
+assert "shardloom._client_binary" not in sys.modules
+assert configured.binary_command() == ("unresolved",)
+assert "shardloom._client_binary" in sys.modules
+assert "shardloom._native_batches" not in sys.modules
+backend = import_module("shardloom._native_backend")
+assert backend.NativeResultBatch is import_module("shardloom._native_batches").NativeResultBatch
+assert pickle.loads(b"cshardloom._native_backend\nNativeBatchIterator\n.") is backend.NativeBatchIterator
+assert "shardloom._client_planning" not in sys.modules
+assert pickle.loads(b"cshardloom.client\nPublicWorkflowRoute\n.") is client.PublicWorkflowRoute
+assert get_type_hints(client.ShardLoomClient.public_workflow_route)["return"] is query.PublicWorkflowRoute
+assert import_module("shardloom.context").PublicWorkflowRoute is client.PublicWorkflowRoute
+assert configured._native_backend is None and configured._worker_process is None
+configured.close()
+assert "shardloom._native" not in sys.modules
+'''
+        environment = dict(os.environ, PYTHONPATH=str(PACKAGE.parent))
+        completed = subprocess.run(
+            [sys.executable, "-B", "-c", script], cwd=ROOT, env=environment,
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+
     def test_expression_families_load_independently_and_keep_public_owners(self) -> None:
         script = r'''
 import inspect

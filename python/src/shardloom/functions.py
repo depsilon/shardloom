@@ -14,15 +14,7 @@ from typing import TYPE_CHECKING as _TYPE_CHECKING
 
 from ._exports import deferred_exports as _deferred_exports
 
-from .query import (
-    _decimal_controls,
-    ColumnExpression, PredicateExpression, array, case_when,
-    col, column, count_distinct, dense_rank,
-    interval_days, interval_hours, interval_minutes, interval_seconds,
-    rank, row_number,
-    ComplexProjectionExpression,
-    struct, typed_scalar_udf,
-)
+from .query import ColumnExpression, PredicateExpression, _decimal_controls, col, column
 
 __all__ = (
     "grouping", "grouping_id",
@@ -680,6 +672,12 @@ if _TYPE_CHECKING:
     )
     from .query import (
         outer as outer, scalar_subquery as scalar_subquery, row_in as row_in,
+        ComplexProjectionExpression as ComplexProjectionExpression,
+        interval_days as interval_days, interval_hours as interval_hours,
+        interval_minutes as interval_minutes, interval_seconds as interval_seconds,
+        array as array, struct as struct, typed_scalar_udf as typed_scalar_udf,
+        case_when as case_when, count_distinct as count_distinct,
+        rank as rank, dense_rank as dense_rank, row_number as row_number,
         row_not_in as row_not_in, row_in_source as row_in_source,
         row_not_in_source as row_not_in_source, any_source as any_source, all_source as all_source,
         exists_source as exists_source, not_exists_source as not_exists_source,
@@ -689,6 +687,9 @@ __getattr__, __dir__, _ = _deferred_exports(
     globals(),
     {
         **dict.fromkeys((
+            "ComplexProjectionExpression", "interval_days", "interval_hours",
+            "interval_minutes", "interval_seconds", "array", "struct", "typed_scalar_udf",
+            "case_when", "count_distinct", "rank", "dense_rank", "row_number",
             "outer", "scalar_subquery", "row_in", "row_not_in", "row_in_source", "row_not_in_source",
             "any_source", "all_source", "exists_source", "not_exists_source",
         ), "query"),

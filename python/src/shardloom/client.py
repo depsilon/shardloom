@@ -157,169 +157,6 @@ def _env_truthy(value: str) -> bool:
 
 
 @dataclass(frozen=True, slots=True)
-class PublicWorkflowRoute:
-    """Typed view over the side-effect-free public workflow route envelope."""
-
-    envelope: OutputEnvelope
-
-    @property
-    def schema_version(self) -> str:
-        """Return the public workflow route schema version."""
-
-        return _required_field(self.envelope, "public_workflow_route_schema_version")
-
-    @property
-    def route_id(self) -> str:
-        """Return the resolved public route identifier."""
-
-        return _required_field(self.envelope, "route_id")
-
-    @property
-    def route_status(self) -> str:
-        """Return the route admission status."""
-
-        return _required_field(self.envelope, "route_status")
-
-    @property
-    def resolved_internal_command(self) -> str:
-        """Return the internal ShardLoom command selected for admitted execution."""
-
-        return _required_field(self.envelope, "resolved_internal_command")
-
-    @property
-    def surface(self) -> str:
-        """Return the public surface that requested the route."""
-
-        return _required_field(self.envelope, "surface")
-
-    @property
-    def start_state(self) -> str:
-        """Return the declared route start state."""
-
-        return _required_field(self.envelope, "start_state")
-
-    @property
-    def vortex_normalization_point(self) -> str:
-        """Return the route's Vortex normalization boundary."""
-
-        return _required_field(self.envelope, "vortex_normalization_point")
-
-    @property
-    def execution_mode(self) -> str:
-        """Return the internal execution mode selected by the route."""
-
-        return _required_field(self.envelope, "execution_mode")
-
-    @property
-    def preparation_included(self) -> bool:
-        """Whether compatibility preparation is part of the route."""
-
-        return self.envelope.field_bool("preparation_included", False) is True
-
-    @property
-    def query_timing_starts_after_preparation(self) -> bool:
-        """Whether query timing starts after preparation for this route."""
-
-        return (
-            self.envelope.field_bool("query_timing_starts_after_preparation", False)
-            is True
-        )
-
-    @property
-    def fanout_output_count(self) -> int:
-        """Return the number of fanout outputs declared on the route."""
-
-        return self.envelope.field_int("fanout_output_count", 0) or 0
-
-    @property
-    def fanout_outputs(self) -> tuple[str, ...]:
-        """Return declared fanout targets as ``format=path`` entries."""
-
-        value = self.envelope.field("fanout_outputs")
-        return () if value in {None, "", "none"} else tuple(value.split(";"))
-
-    @property
-    def vortex_primitive(self) -> str | None:
-        """Return the declared native Vortex primitive payload, if present."""
-
-        value = self.envelope.field("vortex_primitive")
-        return None if value in {None, "", "none"} else value
-
-    @property
-    def vortex_predicate(self) -> str | None:
-        """Return the declared native Vortex predicate payload, if present."""
-
-        value = self.envelope.field("vortex_predicate")
-        return None if value in {None, "", "none"} else value
-
-    @property
-    def vortex_columns(self) -> tuple[str, ...]:
-        """Return declared native Vortex projection columns."""
-
-        value = self.envelope.field("vortex_columns")
-        return () if value in {None, "", "none"} else _csv_values(value)
-
-    @property
-    def fallback_attempted(self) -> bool:
-        """Whether the route inspection attempted fallback execution."""
-
-        return self.envelope.field_bool("fallback_attempted", False) is True
-
-    @property
-    def external_engine_invoked(self) -> bool:
-        """Whether the route inspection invoked an external engine."""
-
-        return _envelope_external_engine_invoked(self.envelope)
-
-    @property
-    def blocker_id(self) -> str | None:
-        """Return the deterministic blocker ID when the route is blocked."""
-
-        value = self.envelope.field("blocker_id")
-        if value in {None, "", "none"}:
-            return None
-        return value
-
-    @property
-    def activation_summary(self) -> _models.RuntimeActivationSummary:
-        """Return compact runtime activation evidence for this route inspection."""
-
-        return self.envelope.activation_summary
-
-    @property
-    def side_effect_free(self) -> bool:
-        """Whether the route command reports side-effect-free planning."""
-
-        return self.envelope.field_bool("route_side_effect_free", False) is True
-
-    def as_dict(self) -> dict[str, Any]:
-        """Return a compact dictionary for notebooks and simple integrations."""
-
-        return {
-            "schema_version": self.schema_version,
-            "route_id": self.route_id,
-            "route_status": self.route_status,
-            "resolved_internal_command": self.resolved_internal_command,
-            "surface": self.surface,
-            "start_state": self.start_state,
-            "vortex_normalization_point": self.vortex_normalization_point,
-            "execution_mode": self.execution_mode,
-            "preparation_included": self.preparation_included,
-            "query_timing_starts_after_preparation": self.query_timing_starts_after_preparation,
-            "fanout_output_count": self.fanout_output_count,
-            "fanout_outputs": self.fanout_outputs,
-            "vortex_primitive": self.vortex_primitive,
-            "vortex_predicate": self.vortex_predicate,
-            "vortex_columns": self.vortex_columns,
-            "fallback_attempted": self.fallback_attempted,
-            "external_engine_invoked": self.external_engine_invoked,
-            "blocker_id": self.blocker_id,
-            "side_effect_free": self.side_effect_free,
-            "activation_summary": self.activation_summary.as_dict(),
-        }
-
-
-@dataclass(frozen=True, slots=True)
 class PublicWorkflowExecution:
     """Typed view over a public workflow run/prepare envelope with attached route metadata."""
 
@@ -498,12 +335,25 @@ class PublicWorkflowExecution:
 
 
 if _TYPE_CHECKING:
-    from ._client_commands import ClientCommands as _ClientCommands
+    from ._client_binary import BinaryResolution as _BinaryResolution
+    from ._client_commands import ClientCommands as _Commands
+
+    class _ClientCommands(_Commands, _BinaryResolution):
+        pass
 else:
     class _ClientCommands:
         """Expose the typed command methods without compiling them at startup."""
 
         __slots__ = ()
+
+        _binary_parts = _DeferredMethod("_client_binary", "BinaryResolution")
+        _resolved_binary = _DeferredMethod("_client_binary", "BinaryResolution")
+        _resolve_configured_binary = _DeferredMethod("_client_binary", "BinaryResolution")
+        _repo_binary_candidate = _DeferredMethod("_client_binary", "BinaryResolution")
+        _bundled_binary_candidate = _DeferredMethod("_client_binary", "BinaryResolution")
+
+        public_workflow_route = _DeferredMethod("_client_commands", "ClientCommands")
+        public_workflow_prepare = _DeferredMethod("_client_commands", "ClientCommands")
 
         status = _DeferredMethod("_client_commands", "ClientCommands")
         doctor = _DeferredMethod("_client_commands", "ClientCommands")
@@ -771,56 +621,6 @@ class ShardLoomClient(_ClientCommands):
             args.append(surface)
         return _reports.EvidenceSchemaRegistryReport(self.run(args, check=check))
 
-    def public_workflow_route(
-        self,
-        surface: str,
-        *,
-        input_uri: str | os.PathLike[str] | None = None,
-        input_format: str | None = None,
-        source_schema: Mapping[str, object] | Sequence[tuple[str, object]] | str | None = None,
-        source_bindings: Mapping[str, Mapping[str, object]] | None = None,
-        sql_statement: str | None = None,
-        plan_summary: str | None = None,
-        requested_output: str = "collect",
-        output_ref: str | os.PathLike[str] | None = None,
-        execution_policy: str = "vortex_middle",
-        materialization_policy: str = "bounded",
-        evidence_level: str = "runtime_smoke",
-        bounded: bool | None = None,
-        fanout_outputs: FanoutOutputs | None = None,
-        native_vortex_operation_family: str | None = None,
-        native_vortex_right_input: str | os.PathLike[str] | None = None,
-        vortex_primitive: str | None = None,
-        vortex_predicate: str | None = None,
-        vortex_columns: str | Sequence[str] | None = None,
-        vortex_source_order_limit: int | None = None,
-        vortex_sample_seed: int | None = None,
-        vortex_sample_fraction: float | None = None,
-        vortex_sample_replacement: bool = False,
-        vortex_sample_weight_column: str | None = None,
-        vortex_duplicate_keep: str | None = None,
-        vortex_deduplicate_key_columns: str | Sequence[str] | None = None,
-        vortex_expression_projection: str | None = None,
-        vortex_melt_projection: str | None = None,
-        vortex_explode_projection: str | None = None,
-        vortex_pivot_projection: str | None = None,
-        vortex_rolling_window: str | None = None,
-        vortex_sort_rows: str | None = None,
-        vortex_aggregate: str | None = None,
-        memory_gb: int | None = None,
-        memory_bytes: int | None = None,
-        resources: ExecutionResources | None = None,
-        max_parallelism: int | None = None,
-        spill: Mapping[str, object] | str | None = None,
-        check: bool = True,
-    ) -> PublicWorkflowRoute:
-        """Return the side-effect-free public route envelope for a declared workflow."""
-
-        options = dict(locals())
-        del options["self"], options["check"]
-        args = self._public_workflow_facade_args("route", **options)
-        return PublicWorkflowRoute(self.run(args, check=check))
-
     def public_workflow_run(
         self,
         surface: str,
@@ -930,42 +730,6 @@ class ShardLoomClient(_ClientCommands):
         args = self._public_workflow_facade_args("run", surface, **kwargs)
         validate_inputs(kwargs.get("source_bindings"), input_batches)
         return ResultBatchIterator(self, args, inputs=input_batches, batch_rows=batch_rows)
-
-    def public_workflow_prepare(
-        self,
-        surface: str,
-        *,
-        input_uri: str | os.PathLike[str],
-        output_ref: str | os.PathLike[str],
-        input_format: str | None = None,
-        source_schema: Mapping[str, object] | Sequence[tuple[str, object]] | str | None = None,
-        plan_summary: str | None = None,
-        evidence_level: str = "runtime_smoke",
-        memory_gb: int | None = None,
-        memory_bytes: int | None = None,
-        resources: ExecutionResources | None = None,
-        max_parallelism: int | None = None,
-        check: bool = True,
-    ) -> PublicWorkflowExecution:
-        """Prepare an admitted public workflow input through the shared route facade."""
-
-        args = self._public_workflow_facade_args(
-            "prepare",
-            surface,
-            input_uri=input_uri,
-            input_format=input_format,
-            source_schema=source_schema,
-            plan_summary=plan_summary,
-            requested_output="prepare",
-            output_ref=output_ref,
-            execution_policy="prepare_once",
-            materialization_policy="bounded",
-            evidence_level=evidence_level,
-            bounded=True,
-            memory_gb=memory_gb, memory_bytes=memory_bytes, resources=resources,
-            max_parallelism=max_parallelism,
-        )
-        return PublicWorkflowExecution(self.run(args, check=check))
 
     def _public_workflow_facade_args(
         self, command: str, surface: str, *, memory_gb: int | None = None,
@@ -1180,116 +944,12 @@ class ShardLoomClient(_ClientCommands):
                 except OSError:
                     pass
 
-    def _binary_parts(self) -> list[str]:
-        binary = self._resolved_binary()
-        if isinstance(binary, (str, os.PathLike)):
-            return [str(binary)]
-        if not binary:
-            raise ValueError("ShardLoom binary command cannot be empty")
-        return [str(part) for part in binary]
-
-    def _resolved_binary(self) -> Binary:
-        if self._binary is not None:
-            return self._binary
-        if self._resolved_binary_cache is not None:
-            return self._resolved_binary_cache
-
-        effective_env = self._effective_env()
-        env_binary = effective_env.get(ENV_BINARY)
-        if env_binary:
-            self._resolved_binary_cache = self._resolve_configured_binary(
-                env_binary, effective_env
-            )
-            return self._resolved_binary_cache
-
-        if self._repo_root is not None:
-            candidate = self._repo_binary_candidate()
-            if candidate is not None:
-                self._resolved_binary_cache = candidate
-                return self._resolved_binary_cache
-
-        bundled_binary = self._bundled_binary_candidate()
-        if bundled_binary is not None:
-            self._resolved_binary_cache = bundled_binary
-            return self._resolved_binary_cache
-
-        import shutil
-
-        path_binary = shutil.which("shardloom", path=effective_env.get("PATH"))
-        if path_binary is not None:
-            self._resolved_binary_cache = path_binary
-            return self._resolved_binary_cache
-
-        raise ShardLoomBinaryNotFoundError(
-            "ShardLoom CLI binary could not be resolved. Install a supported "
-            "ShardLoom wheel with a bundled CLI, install the ShardLoom CLI "
-            "package, put `shardloom` on PATH, set SHARDLOOM_BIN to a valid "
-            "binary, or set SHARDLOOM_REPO_ROOT to a checkout with "
-            "target/release or target/debug binaries."
-        )
-
     def _effective_env(self) -> Mapping[str, str]:
         if self._env is None:
             return os.environ
         effective_env = dict(os.environ)
         effective_env.update(self._env)
         return effective_env
-
-    def _resolve_configured_binary(self, value: str, env: Mapping[str, str]) -> str:
-        configured = value.strip()
-        if configured == "":
-            raise ShardLoomBinaryNotFoundError(f"{ENV_BINARY} must not be empty")
-        if _looks_like_path(configured):
-            candidate = Path(configured).expanduser()
-            if not candidate.is_absolute():
-                candidate = (self._cwd or Path.cwd()) / candidate
-            if candidate.is_file():
-                return str(candidate)
-            raise ShardLoomBinaryNotFoundError(
-                f"{ENV_BINARY} points to {configured!r}, but that file does "
-                "not exist. Set SHARDLOOM_BIN to the compiled ShardLoom CLI "
-                "binary or remove it to use PATH discovery."
-            )
-        import shutil
-
-        resolved = shutil.which(configured, path=env.get("PATH"))
-        if resolved is not None:
-            return resolved
-        raise ShardLoomBinaryNotFoundError(
-            f"{ENV_BINARY}={configured!r} was not found on PATH. Install the "
-            "ShardLoom CLI package, put the binary on PATH, or set "
-            "SHARDLOOM_BIN to an absolute binary path."
-        )
-
-    def _repo_binary_candidate(self) -> Path | None:
-        suffixes = (".exe", "") if os.name == "nt" else ("",)
-        for profile in self._profile_order:
-            for suffix in suffixes:
-                candidate = self._repo_root / "target" / profile / f"shardloom{suffix}"
-                if candidate.is_file():
-                    return candidate
-        return None
-
-    def _bundled_binary_candidate(self) -> str | None:
-        from importlib import resources as importlib_resources
-
-        executable = "shardloom.exe" if os.name == "nt" else "shardloom"
-        for tag in _bundled_cli_platform_tags():
-            resource = importlib_resources.files("shardloom").joinpath(
-                BUNDLED_CLI_RESOURCE_DIR,
-                tag,
-                executable,
-            )
-            try:
-                if not resource.is_file():
-                    continue
-                with importlib_resources.as_file(resource) as candidate:
-                    candidate_path = Path(candidate)
-                    if _is_executable_file(candidate_path):
-                        return str(candidate_path)
-            except (FileNotFoundError, ModuleNotFoundError, OSError):
-                continue
-        return None
 
     @staticmethod
     def _append_json_format(command: list[str]) -> None:
@@ -1417,56 +1077,6 @@ def _jsonl_object_rows(value: str, *, field_name: str) -> tuple[Mapping[str, Any
     return tuple(rows)
 
 
-def _bundled_cli_platform_tags() -> tuple[str, ...]:
-    system = _normalized_bundled_cli_system_tag()
-    arch = _normalized_bundled_cli_arch_tag()
-    primary = f"{system}-{arch}"
-    aliases: list[str] = [primary]
-    if system == "macos" and arch == "aarch64":
-        aliases.append("macos-arm64")
-    if system == "windows":
-        aliases.append(f"win-{arch}")
-    return tuple(dict.fromkeys(aliases))
-
-
-def _normalized_bundled_cli_system_tag() -> str:
-    import platform
-
-    raw = platform.system().strip().lower()
-    if raw == "darwin":
-        return "macos"
-    if raw.startswith("msys") or raw.startswith("mingw") or raw == "windows":
-        return "windows"
-    return raw or "unknown"
-
-
-def _normalized_bundled_cli_arch_tag() -> str:
-    import platform
-
-    raw = platform.machine().strip().lower()
-    if raw in {"amd64", "x64"}:
-        return "x86_64"
-    if raw == "arm64":
-        return "aarch64"
-    return raw or "unknown"
-
-
-def _is_executable_file(path: Path) -> bool:
-    if not path.is_file():
-        return False
-    if os.name == "nt":
-        return True
-    return os.access(path, os.X_OK)
-
-
-def _looks_like_path(value: str) -> bool:
-    path = Path(value)
-    separators = [os.sep]
-    if os.altsep is not None:
-        separators.append(os.altsep)
-    return path.is_absolute() or any(separator in value for separator in separators)
-
-
 def _profile_order_from_env(env: Mapping[str, str]) -> tuple[str, ...]:
     raw = env.get(ENV_PROFILE_ORDER)
     if raw is None or raw.strip() == "":
@@ -1500,6 +1110,10 @@ __getattr__, __dir__, __all__ = _deferred_exports(
     globals(), {
         **_models._SUMMARY_TYPES,
         **dict.fromkeys(_reports._OWNERS, "_client_reports"),
+        **dict.fromkeys((
+            "_bundled_cli_platform_tags", "_normalized_bundled_cli_system_tag",
+            "_normalized_bundled_cli_arch_tag", "_is_executable_file", "_looks_like_path",
+        ), "_client_binary"),
         "merge_resource_limits": "execution_resources",
     },
     modules={
