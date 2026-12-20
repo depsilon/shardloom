@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Shared, inert source and output declarations for both workflow transports."""
+"""Shared, inert source declarations for both workflow transports."""
 
 from __future__ import annotations
 
@@ -178,54 +178,3 @@ def _workflow_source_bindings(
             batches[source.uri] = source.batch_input
         bindings[source.uri] = binding
     return bindings
-
-
-def _normalize_optional_quarantine_output_format(
-    target_uri: str | os.PathLike[str] | None, output_format: str | None,
-) -> str | None:
-    if output_format is not None:
-        return _normalize_local_output_format(output_format)
-    if target_uri is None:
-        return None
-    suffix = Path(target_uri).suffix.lower()
-    if suffix in {".csv", ".parquet", ".arrow", ".ipc", ".feather", ".avro", ".orc", ".vortex", ".vtx"}:
-        return _LOCAL_FORMATS[suffix]
-    return "jsonl"
-
-
-def _normalize_local_output_format(value: str) -> str:
-    normalized = value.strip().lower()
-    if normalized in {"json", "json-array"}:
-        return "json"
-    if normalized in {"jsonl", "json-lines", "ndjson", "inline-jsonl"}:
-        return "jsonl"
-    if normalized == "csv":
-        return "csv"
-    if normalized == "parquet":
-        return "parquet"
-    if normalized in {"arrow", "arrow-ipc", "arrow_ipc", "ipc", "feather"}:
-        return "arrow-ipc"
-    if normalized == "avro":
-        return "avro"
-    if normalized == "orc":
-        return "orc"
-    if normalized in {"vortex", "vtx"}:
-        return "vortex"
-    raise ValueError(
-        "scoped local writes currently support local JSON arrays, JSONL, CSV, and feature-gated "
-        "Parquet/Arrow IPC/Avro/ORC/Vortex only"
-    )
-
-
-def _public_write_request_for_format(output_format: str) -> str:
-    normalized = _normalize_local_output_format(output_format)
-    return {
-        "json": "write_json",
-        "jsonl": "write_jsonl",
-        "csv": "write_csv",
-        "parquet": "write_parquet",
-        "arrow-ipc": "write_arrow_ipc",
-        "avro": "write_avro",
-        "orc": "write_orc",
-        "vortex": "write_vortex",
-    }[normalized]

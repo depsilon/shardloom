@@ -102,12 +102,12 @@ class NativeResultBatch:
         return restore_arrow_schema(table, self.result_schema, pyarrow)
 
     def to_pandas(self):
-        from .query import _result_to_pandas
+        from ._result_exports import _result_to_pandas
         import pandas
         return _result_to_pandas(self, pandas)
 
     def to_numpy(self):
-        from .query import _result_to_numpy
+        from ._result_exports import _result_to_numpy
         import numpy
         return _result_to_numpy(self, numpy)
 

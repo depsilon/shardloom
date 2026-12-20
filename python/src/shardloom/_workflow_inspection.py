@@ -17,7 +17,7 @@ from ._query_reports import (
     WorkflowSchemaValidationReport,
     _WorkflowDataQualityCheckSpec,
 )
-from ._workflow_io import _normalize_optional_quarantine_output_format
+from ._write_options import _normalize_optional_quarantine_output_format
 from .execution_resources import ExecutionResources, local_resources
 
 

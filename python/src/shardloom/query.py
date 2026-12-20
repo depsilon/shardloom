@@ -14,7 +14,7 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path as Path  # Preserve the historical module export.
 from typing import TYPE_CHECKING as _TYPE_CHECKING
-from typing import Any, Iterable, Mapping, Sequence, Union, cast
+from typing import Any, Iterable, Mapping, Sequence, Union as Union, cast
 
 from ._compat import dataclass
 from . import _deferred_expression as _deferred
@@ -22,13 +22,13 @@ from . import _workflow_reports as _reports
 from ._native_backend import NativePlanState
 from ._workflow_io import (
     SUPPORTED_SOURCE_FORMATS, _TABLE_SELECTORS, _embedded_vortex_input_uri,
-    _is_declared_local_source, _is_local_vortex_source_ref, _normalize_local_output_format,
+    _is_declared_local_source, _is_local_vortex_source_ref,
     _prepare_vortex_schema_hints,
     _public_workflow_default_execution_policy, _public_workflow_input_format,
-    _public_write_request_for_format, _source_format_for_local_source_ref,
+    _source_format_for_local_source_ref,
     _source_format_for_sql_input_ref, _source_kind_from_path, _workflow_source_bindings,
 )
-from ._result_schema import ResultType, arrow_table, python_rows, schema_fields
+from ._result_schema import ResultType, arrow_table as arrow_table, python_rows, schema_fields
 from ._temporal import parse_temporal_declaration
 from .errors import ShardLoomProtocolError
 from . import client as _client
@@ -38,7 +38,7 @@ from ._exports import (
 )
 from .client import (
     Binary,
-    CommandPart,
+    CommandPart as CommandPart,
     DEFAULT_PROFILE_ORDER,
     PublicWorkflowExecution,
     ShardLoomClient,
@@ -56,12 +56,6 @@ _NATIVE_USIZE_MAX = (1 << 64) - 1
 MAX_DATE_ARITHMETIC_DAYS = 366_000
 MAX_TIMESTAMP_ARITHMETIC_SECONDS = MAX_DATE_ARITHMETIC_DAYS * 86_400
 _SORT_NULLS_TOKEN_PREFIX = "__sort_nulls__:"
-_SET_OPERATORS = {
-    "union-all": ("UNION ALL", "union_all"),
-    "union": ("UNION", "union_distinct"),
-    "intersect": ("INTERSECT", "intersect"),
-    "except": ("EXCEPT", "except"),
-}
 _RAW_SQL_FRAGMENT_BREAKOUT_KEYWORDS = (
     "select",
     "from",
@@ -522,6 +516,7 @@ else:
     class _ResultDetails:
         __slots__ = ()
 
+        observations = _DeferredProperty("_workflow_details", "ResultDetails")
         output_path = _DeferredProperty("_workflow_details", "ResultDetails")
         output_format = _DeferredProperty("_workflow_details", "ResultDetails")
         rows_written = _DeferredProperty("_workflow_details", "ResultDetails")
@@ -659,45 +654,25 @@ class Result(_ResultDetails):
             return tuple(self.native_result.row_export()[0])
         return tuple(python_rows(self.result_rows, self.result_schema))
 
-    @property
-    def observations(self) -> Mapping[str, Mapping[str, Any]]:
-        """Complete typed metrics from this action, without another input pass.
-
-        Failed or cancelled actions expose no complete observations. A write
-        exposes them only after publication; use its receipt for output status.
-        """
-        if self.envelope.status != "success" or not self.envelope.field_bool(
-            "relational_observation_data_completed", False
-        ):
-            return {}
-        count = self.envelope.field_int("relational_observation_count", 0)
-        observations = {}
-        for index in builtins.range(count):
-            prefix = f"relational_observation_{index}"
-            name = _required_field(self.envelope, prefix + "_name")
-            schema = schema_fields(_required_field(self.envelope, prefix + "_schema_json"), "vortex.dtype.serde.v1")
-            rows = _jsonl_object_rows(_required_field(self.envelope, prefix + "_result_jsonl"), field_name=prefix)
-            if len(rows) != 1 or name in observations:
-                raise ShardLoomProtocolError("observations require unique names and one completed metric row")
-            observations[name] = tuple(python_rows(rows, schema))[0]
-        return observations
-
     def to_arrow(self):
         """Export completed data without rerunning its query."""
 
         import pyarrow
+        from ._result_exports import _result_to_arrow_table
         return _result_to_arrow_table(self, pyarrow)
 
     def to_pandas(self):
         """Construct the existing exact object-column pandas representation."""
 
         import pandas
+        from ._result_exports import _result_to_pandas
         return _result_to_pandas(self, pandas)
 
     def to_numpy(self):
         """Construct the existing exact two-dimensional object representation."""
 
         import numpy
+        from ._result_exports import _result_to_numpy
         return _result_to_numpy(self, numpy)
 
     def __arrow_c_stream__(self, requested_schema=None):
@@ -740,17 +715,43 @@ VortexWorkflowExecutionReport = Result
 
 
 if _TYPE_CHECKING:
+    from ._batch_declarations import FrameBatches as _FrameBatches
+    from ._frame_joins import FrameJoins as _FrameJoins
+    from ._frame_sets import FrameSets as _FrameSets
+    from ._native_inspection import FrameSchema as _FrameSchema
     from ._frame_outputs import FrameOutputs as _FrameOutputs
     from ._frame_inspection import FrameInspection as _FrameInspection
     from ._frame_transforms import FrameTransforms as _FrameTransforms
 
-    class _FrameMethods(_FrameOutputs, _FrameInspection, _FrameTransforms):
+    class _FrameMethods(
+        _FrameOutputs, _FrameInspection, _FrameTransforms, _FrameBatches,
+        _FrameJoins, _FrameSets, _FrameSchema,
+    ):
         pass
 else:
     class _FrameMethods:
         """Keep optional frame methods discoverable before their first use."""
 
         __slots__ = ()
+
+        join = _DeferredMethod("_frame_joins", "FrameJoins")
+        join_asof = _DeferredMethod("_frame_joins", "FrameJoins")
+        _join_inputs = _DeferredMethod("_frame_joins", "FrameJoins")
+        _join_reference = _DeferredMethod("_frame_joins", "FrameJoins")
+        _joined_frame = _DeferredMethod("_frame_joins", "FrameJoins")
+
+        union = _DeferredMethod("_frame_sets", "FrameSets")
+        union_all = _DeferredMethod("_frame_sets", "FrameSets")
+        intersect = _DeferredMethod("_frame_sets", "FrameSets")
+        except_ = _DeferredMethod("_frame_sets", "FrameSets")
+        except_rows = _DeferredMethod("_frame_sets", "FrameSets")
+        subtract = _DeferredMethod("_frame_sets", "FrameSets")
+        _union = _DeferredMethod("_frame_sets", "FrameSets")
+        _set_operation = _DeferredMethod("_frame_sets", "FrameSets")
+        _explicit_set_operation_projection_columns = _DeferredMethod("_frame_sets", "FrameSets")
+
+        iter_batches = _DeferredMethod("_batch_declarations", "FrameBatches")
+        schema = _DeferredMethod("_native_inspection", "FrameSchema")
 
         write = _DeferredMethod("_frame_outputs", "FrameOutputs")
         write_jsonl = _DeferredMethod("_frame_outputs", "FrameOutputs")
@@ -1064,81 +1065,12 @@ class LazyFrame(_FrameMethods):
 
         return self._append(WorkflowOperation("distinct", ()))
 
-    def union(
-        self,
-        other: "LazyFrame",
-        *,
-        check: bool = False,
-    ) -> "LazyFrame | _reports.UnsupportedWorkflowOperationReport":
-        """Return a scoped SQL `UNION` workflow over two local-source plans."""
-
-        return self._union(other, union_all=False, check=check)
-
-    def union_all(
-        self,
-        other: "LazyFrame",
-        *,
-        check: bool = False,
-    ) -> "LazyFrame | _reports.UnsupportedWorkflowOperationReport":
-        """Return a scoped SQL `UNION ALL` workflow over two local-source plans."""
-
-        return self._union(other, union_all=True, check=check)
-
-    def intersect(
-        self,
-        other: "LazyFrame",
-        *,
-        check: bool = False,
-    ) -> "LazyFrame | _reports.UnsupportedWorkflowOperationReport":
-        """Return a scoped SQL `INTERSECT` workflow over two local-source plans."""
-
-        return self._set_operation(
-            other,
-            operation="intersect",
-            check=check,
-        )
-
-    def except_(
-        self,
-        other: "LazyFrame",
-        *,
-        check: bool = False,
-    ) -> "LazyFrame | _reports.UnsupportedWorkflowOperationReport":
-        """Return a scoped SQL `EXCEPT` workflow over two local-source plans."""
-
-        return self.except_rows(other, check=check)
-
-    def except_rows(
-        self,
-        other: "LazyFrame",
-        *,
-        check: bool = False,
-    ) -> "LazyFrame | _reports.UnsupportedWorkflowOperationReport":
-        """Return a scoped SQL `EXCEPT` workflow over two local-source plans."""
-
-        return self._set_operation(
-            other,
-            operation="except",
-            check=check,
-        )
-
-    def subtract(
-        self,
-        other: "LazyFrame",
-        *,
-        check: bool = False,
-    ) -> "LazyFrame | _reports.UnsupportedWorkflowOperationReport":
-        """Alias for `except_rows(...)` using familiar DataFrame naming."""
-
-        return self.except_rows(other, check=check)
-
     def limit(self, count: int, *, offset: int = 0) -> "LazyFrame":
         """Return a lazy plan with an added count and optional row offset."""
 
         count, offset = _normalize_limit_range(count, offset)
         values = (str(count),) if offset == 0 else (str(count), str(offset))
         return self._append(WorkflowOperation("limit", values))
-
 
     def collect(
         self,
@@ -1175,36 +1107,6 @@ class LazyFrame(_FrameMethods):
             return Result(self, "collect", execution.envelope)
         return _frame_action(self, "collect", execute, reuse=reuse)
 
-    def iter_batches(
-        self, *, batch_rows: int = 2048,
-        memory_gb: int | None = None,
-        memory_bytes: int | None = None,
-        resources: ExecutionResources | None = None,
-        max_parallelism: int | None = None,
-        spill: Mapping[str, object] | str | None = None,
-        output_window_bytes: int = 0,
-    ):
-        """Consume native batches incrementally; use a with block for early close.
-
-        Opt into native two-batch delivery with ``output_window_bytes=4194304``;
-        zero keeps ordinary demand. Other plans keep ordinary delivery when the
-        native memory scan/projection policy does not admit a window.
-
-        The final iterator report establishes completion. Retained native batch
-        buffers remain charged to the original grant until their last owner is
-        released; separate Python and consumer allocations use caller memory.
-        Supported local files use the shared direct readers for batch consumption.
-        """
-        inputs = self._action_inputs()
-        if inputs is None:
-            raise ValueError("batch consumption requires an admitted native SQL declaration")
-        return self.client.public_workflow_batches(
-            self._surface, batch_rows=batch_rows, **inputs,
-            output_window_bytes=output_window_bytes,
-            evidence_level="production_admitted_local_workflow",
-            **_terminal_resource_kwargs(memory_gb, max_parallelism, spill, inherited=self.resources, limits=self.resource_limits, memory_bytes=memory_bytes, resources=resources),
-        )
-
     def count(
         self,
         *,
@@ -1239,153 +1141,6 @@ class LazyFrame(_FrameMethods):
             LazyFrame, statement, self.client, relations={name: self}, parameters=parameters,
             resources=self.resources, resource_limits=self.resource_limits, session=self.source._session,
         )
-
-    def join_asof(
-        self,
-        other: "LazyFrame",
-        *,
-        on: str | None = None,
-        left_on: str | None = None,
-        right_on: str | None = None,
-        by: str | Sequence[str] | None = None,
-        left_by: str | Sequence[str] | None = None,
-        right_by: str | Sequence[str] | None = None,
-        strategy: str = "backward",
-        tolerance: int | None = None,
-        allow_exact_matches: bool = True,
-    ) -> "LazyFrame":
-        """Match one right row per left row, preserving left order.
-
-        Inputs may be unsorted. ``by`` keys use ordinary SQL NULL semantics.
-        Tolerance is inclusive in ordering-key ticks (date32 days, date64
-        milliseconds, otherwise the type's unit). Temporal metadata must agree.
-        Backward chooses the last equal right key; forward the first. Nearest
-        prefers backward on a distance tie. Output names use ``f.`` and ``d.``
-        for the left and right fields, as in :meth:`join`.
-        """
-        if not isinstance(other, LazyFrame):
-            raise TypeError("join_asof() requires another LazyFrame")
-        if other.client is not self.client:
-            raise ValueError("joined relation belongs to another context")
-        if on is not None:
-            if left_on is not None or right_on is not None:
-                raise ValueError("join_asof() accepts on= or left_on=/right_on=")
-            left_on = right_on = on
-        if left_on is None or right_on is None:
-            raise ValueError("join_asof() requires on= or both left_on= and right_on=")
-        left_key = _normalize_output_column_name(left_on)
-        right_key = _normalize_output_column_name(right_on)
-        if by is not None:
-            if left_by is not None or right_by is not None:
-                raise ValueError("join_asof() accepts by= or left_by=/right_by=")
-            left_by = right_by = by
-        def keys(value: str | Sequence[str] | None) -> tuple[str, ...]:
-            return () if value is None else tuple(
-                _normalize_output_column_name(name) for name in _normalize_columns((value,))
-            )
-        left_keys, right_keys = keys(left_by), keys(right_by)
-        if len(left_keys) != len(right_keys):
-            raise ValueError("join_asof() requires equally many left and right partition keys")
-        if strategy not in {"backward", "forward", "nearest"}:
-            raise ValueError("as-of strategy must be backward, forward or nearest")
-        if type(allow_exact_matches) is not bool:
-            raise TypeError("allow_exact_matches must be a bool")
-        if tolerance is not None and (type(tolerance) is not int or not 0 <= tolerance <= (1 << 64) - 1):
-            raise ValueError("as-of tolerance must be a nonnegative uint64 number of ordering-key ticks")
-        right_statement = other._join_reference()
-        if right_statement is None or not self._can_pass_relation():
-            raise ValueError("join_asof() requires two admitted native relations")
-        sources, limits = self._join_inputs(other)
-        return self._append(WorkflowOperation(
-            "join_asof",
-            (other.source.uri, left_key, right_key, ",".join(left_keys), ",".join(right_keys),
-             strategy, "" if tolerance is None else str(tolerance), "true" if allow_exact_matches else "false"),
-            source_bindings=sources, right_statement=right_statement,
-            resource_limits=limits, right_frame=other,
-        ))
-
-    def join(
-        self,
-        other: "LazyFrame | str",
-        *,
-        on: str | Sequence[str] | None = None,
-        condition: object | None = None,
-        how: str = "inner",
-        check: bool = False,
-    ) -> "LazyFrame | _reports.UnsupportedWorkflowOperationReport":
-        """Return a scoped local-source join workflow when admitted."""
-
-        normalized_how = _normalize_join_how(how)
-        if on is not None and condition is not None:
-            raise ValueError("join() accepts either on= equi keys or condition=, not both")
-        normalized_condition = (
-            None if condition is None else _normalize_join_condition(condition)
-        )
-        if normalized_how == "cross" and normalized_condition is not None:
-            raise ValueError("cross joins do not accept condition=; use filter() after join()")
-        columns = "" if on is None else _join_key_names(on)
-        joined = self._joined_frame(other, columns, normalized_how, normalized_condition, condition)
-        if joined is not None:
-            return joined
-        right_summary = _workflow_target_summary(other)
-        target = f"{normalized_how}:{columns}:{normalized_condition or ''}:{right_summary}"
-        right_vortex = (
-            other.source.source_format == "vortex" if isinstance(other, LazyFrame)
-            else _is_local_vortex_source_ref(right_summary)
-        )
-        if self.source.source_format == "vortex" or right_vortex:
-            return self._unsupported_operation("native-vortex-join", target, check=check)
-        return self._unsupported_operation("join", target, check=check)
-
-    def _join_inputs(self, other, condition=None):
-        # The native binder already holds the right frame. Only the
-        # condition can require another source name for the same frame.
-        if getattr(self.client, "transport", None) == "native":
-            sources, limits = _expression_inputs(condition)
-            if isinstance(other, LazyFrame):
-                limits = merge_resource_limits(other.resource_limits, limits)
-            return sources, limits
-        return _expression_inputs(other, condition)
-
-    def _join_reference(self) -> str | None:
-        # The native binder retains the frame. Never expand its stages here.
-        if getattr(self.client, "transport", None) == "native":
-            return f"SELECT * FROM {self._bound_relation_source().uri}"
-        return self._relation_statement()
-
-    def _joined_frame(
-        self,
-        other: "LazyFrame | str",
-        columns: str,
-        how: str,
-        predicate: str | None = None,
-        condition: object | None = None,
-    ) -> "LazyFrame | None":
-        right_statement = None
-        if isinstance(other, LazyFrame):
-            if other.client is not self.client:
-                raise ValueError("joined relation belongs to another context")
-            right_uri = other.source.uri
-            rendered = other._join_reference()
-            if rendered is None:
-                return None
-            if (other.operations or other.source.relation is not None
-                    or getattr(self.client, "transport", None) == "native"):
-                right_statement = rendered
-        else:
-            right_uri = _require_non_empty("join right source", other)
-            if not (_source_format_for_local_source_ref(right_uri) or _is_local_vortex_source_ref(right_uri)):
-                return None
-        if not (columns or predicate is not None or how == "cross") or not self._can_pass_relation():
-            return None
-        sources, limits = self._join_inputs(other, condition)
-        return self._append(WorkflowOperation(
-            "join", (right_uri, columns, columns, how, "f", "d", predicate or ""),
-            source_bindings=sources,
-            right_statement=right_statement,
-            resource_limits=limits,
-            right_frame=other if isinstance(other, LazyFrame) else None,
-        ))
 
     def group_by(self, *columns: object) -> "_deferred.GroupedLazyFrame":
         """Return a grouped lazy workflow handle for scoped aggregation."""
@@ -1497,31 +1252,6 @@ class LazyFrame(_FrameMethods):
             return self._append(WorkflowOperation("window", values, sources, resource_limits=limits))
         return self._unsupported_operation("window", ",".join(values), check=check)
 
-    def schema(
-        self,
-        *,
-        check: bool = False,
-        memory_gb: int | None = None,
-        memory_bytes: int | None = None,
-        max_parallelism: int | None = None,
-        resources: ExecutionResources | None = None,
-    ) -> tuple[tuple[str, ResultType], ...]:
-        """Inspect typed native metadata without sampling rows or opening producers.
-
-        Data-dependent schemas are available on the completed Result. Explicit
-        sampled diagnostics remain available through describe_schema().
-        """
-
-        allocation = local_resources(
-            memory_gb=memory_gb, memory_bytes=memory_bytes,
-            max_parallelism=max_parallelism, resources=resources,
-            inherited=self.resources, limits=self.resource_limits,
-        )
-        self.client._ensure_open()
-        if getattr(self.client, "transport", "subprocess") != "native":
-            raise ValueError("metadata schema inspection requires the in-process native transport")
-        return self.client._native_backend_for().schema(self, allocation)
-
     def _append(self, operation: WorkflowOperation, *following: WorkflowOperation) -> "LazyFrame":
         return self._extend((operation, *following), self.engine_mode)
 
@@ -1556,59 +1286,6 @@ class LazyFrame(_FrameMethods):
         # Keep placement explicit and leave admitted rewrites to native planning.
         return self._append(WorkflowOperation("filter", (predicate,)))
 
-    def _union(
-        self,
-        other: "LazyFrame",
-        *,
-        union_all: bool,
-        check: bool,
-    ) -> "LazyFrame | _reports.UnsupportedWorkflowOperationReport":
-        operation = "union-all" if union_all else "union"
-        return self._set_operation(other, operation=operation, check=check)
-
-    def _set_operation(
-        self,
-        other: "LazyFrame",
-        *,
-        operation: str,
-        check: bool,
-    ) -> "LazyFrame | _reports.UnsupportedWorkflowOperationReport":
-        if isinstance(other, LazyFrame):
-            keyword, kind = _SET_OPERATORS[operation]
-            if getattr(self.client, "transport", "subprocess") == "native":
-                if other.client is not self.client:
-                    raise ValueError("relation belongs to another context; use the same execution owner")
-                self.client._ensure_open()
-                # Both operands participate, so their ceilings are already
-                # known. Only user SQL needs lexical binding to identify them.
-                relation = _deferred.SqlRelation(
-                    f"SELECT * FROM __sl_left {keyword} SELECT * FROM __sl_right",
-                    relations=(("__sl_left", self), ("__sl_right", other)),
-                )
-                source = WorkflowSource(
-                    "sql", "", relation=_deferred.attach(relation, kind), _session=self.source._session,
-                )
-                return LazyFrame(
-                    source, self.client, resources=self.resources, resource_limits=merge_resource_limits(self.resource_limits, other.resource_limits),
-                )
-            from ._relational_sql import render_frame
-
-            left = render_frame(self, set_side="left")
-            right = render_frame(other, set_side="right")
-            if left is not None and right is not None:
-                from ._sql_sources import declare_sql
-
-                return declare_sql(
-                    LazyFrame, f"{left} {keyword} {right}", self.client,
-                    source_bindings=(*self._declared_sources(), *other._declared_sources()),
-                    resources=self.resources, session=self.source._session,
-                    resource_limits=merge_resource_limits(self.resource_limits, other.resource_limits),
-                )
-            target = f"{self.operation_summary};{other.operation_summary}"
-        else:
-            target = str(other)
-        return self._unsupported_operation(operation, target, check=check)
-
     def _unsupported_operation(
         self,
         operation: str,
@@ -1628,19 +1305,6 @@ class LazyFrame(_FrameMethods):
             operation=operation,
             envelope=envelope,
         )
-
-    def _explicit_set_operation_projection_columns(self) -> tuple[str, ...] | None:
-        projection: tuple[str, ...] | None = None
-        for operation in self.operations:
-            if operation.kind == "filter":
-                continue
-            if operation.kind == "select" and projection is None:
-                if any(not _is_sql_identifier(column) for column in operation.values):
-                    return None
-                projection = operation.values
-                continue
-            return None
-        return projection
 
     def _can_append_sort(self, columns: tuple[str, ...]) -> bool:
         return bool(columns) and len(set(columns)) == len(columns) and self._can_pass_relation()
@@ -1790,7 +1454,6 @@ def _normalize_positive_int(name: str, value: object) -> int:
     return value
 
 
-
 def _validate_positive_row_count(name: str, value: object) -> None:
     if isinstance(value, bool) or not isinstance(value, int):
         raise TypeError(f"{name} must be an integer")
@@ -1886,12 +1549,12 @@ def _client_from_config(
             client._ensure_open()
         return client
     config = dict(client_config)
-    binary = config.pop("binary", None)
-    env = config.pop("env", None)
-    cwd = config.pop("cwd", None)
+    binary = cast("Binary | None", config.pop("binary", None))
+    env = cast("Mapping[str, str] | None", config.pop("env", None))
+    cwd = cast("str | os.PathLike[str] | None", config.pop("cwd", None))
     repo_root = config.pop("repo_root", None)
-    profile_order = config.pop("profile_order", None)
-    timeout = config.pop("timeout", None)
+    profile_order = cast("Sequence[str] | None", config.pop("profile_order", None))
+    timeout = cast("float | None", config.pop("timeout", None))
     from ._native_backend import application_transport
     transport = application_transport(config.pop("transport", None), binary=binary, repo_root=repo_root, env=env)
     if config:
@@ -1900,19 +1563,19 @@ def _client_from_config(
     if repo_root is not None:
         return ShardLoomClient.from_repo(
             repo_root,
-            binary=_optional_binary(binary),
-            env=_optional_env(env),
-            cwd=_optional_path(cwd),
-            profile_order=_optional_profile_order(profile_order) or DEFAULT_PROFILE_ORDER,
-            timeout=_optional_timeout(timeout),
+            binary=binary,
+            env=env,
+            cwd=cwd,
+            profile_order=profile_order or DEFAULT_PROFILE_ORDER,
+            timeout=timeout,
             transport=transport,
         )
     return ShardLoomClient.from_env(
-        env=_optional_env(env),
-        binary=_optional_binary(binary),
-        cwd=_optional_path(cwd),
-        profile_order=_optional_profile_order(profile_order),
-        timeout=_optional_timeout(timeout),
+        env=env,
+        binary=binary,
+        cwd=cwd,
+        profile_order=profile_order,
+        timeout=timeout,
         transport=transport,
     )
 
@@ -2007,36 +1670,6 @@ def _normalize_optional_columns(columns: object | None) -> tuple[str, ...]:
     if columns is None:
         return ()
     return _normalize_columns((columns,))
-
-
-def _join_key_names(value: object) -> str:
-    return ",".join(_normalize_output_column_name(name) for name in _normalize_columns((value,)))
-
-
-def _normalize_join_how(value: object) -> str:
-    normalized = _require_non_empty("join how", value).lower().replace("-", "_")
-    aliases = {
-        "inner": "inner",
-        "inner_equi": "inner",
-        "left": "left",
-        "left_outer": "left",
-        "right": "right",
-        "right_outer": "right",
-        "full": "full",
-        "full_outer": "full",
-        "outer": "full",
-        "semi": "semi",
-        "left_semi": "semi",
-        "anti": "anti",
-        "left_anti": "anti",
-        "cross": "cross",
-    }
-    try:
-        return aliases[normalized]
-    except KeyError as exc:
-        raise ValueError(
-            "join how must be one of inner, left, right, full, semi, anti, or cross"
-        ) from exc
 
 
 def _require_non_empty(name: str, value: object) -> str:
@@ -2488,13 +2121,6 @@ def _quote_sql_local_source_path(value: str) -> str:
     return _sql_string_literal(path)
 
 
-def _normalize_join_condition(value: object) -> str:
-    condition = _predicate_sql(value)
-    if ";" in condition:
-        raise ValueError("join condition cannot contain statement separators")
-    return condition
-
-
 def _normalize_sort_nulls(value: object | None) -> str | None:
     if value is None:
         return None
@@ -2544,18 +2170,6 @@ def _format_order_by_clause(
     return f" ORDER BY {keys}"
 
 
-def _sql_join_keyword(how: str) -> str:
-    return {
-        "inner": "INNER JOIN",
-        "left": "LEFT JOIN",
-        "right": "RIGHT JOIN",
-        "full": "FULL JOIN",
-        "semi": "LEFT SEMI JOIN",
-        "anti": "LEFT ANTI JOIN",
-        "cross": "CROSS JOIN",
-    }[how]
-
-
 def _optional_module(module_name: str) -> object | None:
     try:
         return importlib.import_module(module_name)
@@ -2563,99 +2177,8 @@ def _optional_module(module_name: str) -> object | None:
         return None
 
 
-def _result_to_pandas(report: Result, pandas: object) -> object:
-    # Object columns preserve NULL and full-width integers without float coercion.
-    return getattr(pandas, "DataFrame")(report.python_objects, columns=report.result_columns, dtype=object)
-
-
-def _result_to_arrow_table(report: Result, pyarrow: object) -> object:
-    if getattr(report, "native_result", None) is not None:
-        from ._tensor import restore_arrow_schema
-        table = pyarrow.RecordBatchReader.from_stream(report.native_result).read_all()
-        return restore_arrow_schema(table, report.result_schema, pyarrow)
-    return arrow_table(report.result_rows, report.result_schema, pyarrow)
-
-
-def _result_to_arrow_ipc(report: Result, pyarrow: object) -> bytes:
-    table = _result_to_arrow_table(report, pyarrow)
-    sink = getattr(pyarrow, "BufferOutputStream")()
-    with pyarrow.ipc.new_stream(sink, table.schema) as writer:
-        writer.write_table(table)
-    return sink.getvalue().to_pybytes()
-
-
-def _result_to_numpy(report: Result, numpy: object) -> object:
-    rows, columns = report.python_objects, report.result_columns
-    # Assign whole cells to keep mixed scalars and nested values in two axes.
-    values = getattr(numpy, "empty")((len(rows), len(columns)), dtype=object)
-    for index, row in enumerate(rows):
-        for column_index, column in enumerate(columns):
-            values[index, column_index] = row[column]
-    return values
-
-
-def _normalize_fanout_outputs(
-    outputs: Mapping[str, CommandPart] | Sequence[tuple[str, CommandPart]],
-) -> tuple[tuple[str, CommandPart], ...]:
-    if isinstance(outputs, Mapping):
-        items = outputs.items()
-    elif _is_non_string_sequence(outputs):
-        items = outputs
-    else:
-        raise TypeError("fanout outputs must be a mapping or sequence of (format, path) pairs")
-
-    normalized: list[tuple[str, CommandPart]] = []
-    for item in items:
-        if not _is_non_string_sequence(item) or len(item) != 2:
-            raise ValueError("fanout outputs must contain (format, path) pairs")
-        output_format, output_path = item
-        if not isinstance(output_format, str):
-            raise TypeError("fanout output format names must be strings")
-        if not isinstance(output_path, (str, os.PathLike)):
-            raise TypeError("fanout output paths must be strings or path-like objects")
-        normalized.append(
-            (
-                _normalize_local_output_format(output_format),
-                _require_non_empty("fanout output path", output_path),
-            )
-        )
-    if not normalized:
-        raise ValueError("fanout outputs must not be empty")
-    return tuple(normalized)
-
-
 def _is_non_string_sequence(value: object) -> bool:
     return isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray))
-
-
-def _optional_binary(value: object) -> Binary | None:
-    if value is None:
-        return None
-    return cast(Binary, value)
-
-
-def _optional_env(value: object) -> Mapping[str, str] | None:
-    if value is None:
-        return None
-    return cast(Mapping[str, str], value)
-
-
-def _optional_path(value: object) -> str | os.PathLike[str] | None:
-    if value is None:
-        return None
-    return cast(Union[str, os.PathLike[str]], value)
-
-
-def _optional_profile_order(value: object) -> Sequence[str] | None:
-    if value is None:
-        return None
-    return cast(Sequence[str], value)
-
-
-def _optional_timeout(value: object) -> float | None:
-    if value is None:
-        return None
-    return cast(float, value)
 
 
 # Keep existing module imports available without loading reports on every request.
@@ -2730,6 +2253,23 @@ if _TYPE_CHECKING:
         WorkflowSchemaValidationReport as WorkflowSchemaValidationReport,
         _WorkflowDataQualityCheckSpec as _WorkflowDataQualityCheckSpec,
     )
+    from ._frame_joins import (
+        _join_key_names as _join_key_names, _normalize_join_how as _normalize_join_how,
+        _normalize_join_condition as _normalize_join_condition,
+        _sql_join_keyword as _sql_join_keyword,
+    )
+    from ._frame_sets import (
+        _SET_OPERATORS as _SET_OPERATORS,
+    )
+    from ._result_exports import (
+        _result_to_pandas as _result_to_pandas, _result_to_arrow_table as _result_to_arrow_table,
+        _result_to_arrow_ipc as _result_to_arrow_ipc, _result_to_numpy as _result_to_numpy,
+    )
+    from ._write_options import (
+        _normalize_fanout_outputs as _normalize_fanout_outputs,
+        _normalize_local_output_format as _normalize_local_output_format,
+        _public_write_request_for_format as _public_write_request_for_format,
+    )
     from ._reductions import GroupedLazyFrame as GroupedLazyFrame
     from ._unsupported_operation import UnsupportedWorkflowOperationReport as UnsupportedWorkflowOperationReport
     from ._sql_sources import (
@@ -2746,6 +2286,20 @@ __getattr__, __dir__, __all__ = _deferred_exports(
     {
         **_models._SUMMARY_TYPES,
         **_reports._REPORTS,
+        **dict.fromkeys((
+            "_join_key_names", "_normalize_join_how", "_normalize_join_condition",
+            "_sql_join_keyword",
+        ), "_frame_joins"),
+        **dict.fromkeys((
+            "_SET_OPERATORS",
+        ), "_frame_sets"),
+        **dict.fromkeys((
+            "_result_to_pandas", "_result_to_arrow_table", "_result_to_arrow_ipc",
+            "_result_to_numpy",
+        ), "_result_exports"),
+        **dict.fromkeys((
+            "_normalize_fanout_outputs", "_normalize_local_output_format", "_public_write_request_for_format",
+        ), "_write_options"),
         "GroupedLazyFrame": "_reductions",
         **dict.fromkeys((
             "SqlRelation", "sql", "sql_literal_select", "sql_values", "_normalize_sql_workflow_input",

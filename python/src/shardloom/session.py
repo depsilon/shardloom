@@ -22,12 +22,7 @@ from .execution_resources import (
     ExecutionResourceLimits, ExecutionResources, _LocalRequest, local_declaration, local_resources,
     merge_resource_limits,
 )
-from .query import (
-    LazyFrame,
-    Result,
-    _normalize_fanout_outputs,
-    _normalize_local_output_format,
-)
+from .query import LazyFrame, Result
 
 
 @dataclass(frozen=True, slots=True, init=False)
@@ -487,7 +482,7 @@ class ShardLoomSession(_LocalScope):
             resources=resources, inherited=self.resources or frame.resources,
             limits=merge_resource_limits(self.resource_limits, frame.resource_limits),
         )
-        normalized_output_format = _normalize_local_output_format(output_format)
+        normalized_output_format = _query._normalize_local_output_format(output_format)
         return _session_frame(self, frame).write(
             target_uri, output_format=normalized_output_format,
             allow_overwrite=allow_overwrite, check=check, reuse=reuse,
@@ -516,7 +511,7 @@ class ShardLoomSession(_LocalScope):
             resources=resources, inherited=self.resources or frame.resources,
             limits=merge_resource_limits(self.resource_limits, frame.resource_limits),
         )
-        normalized_outputs = _normalize_fanout_outputs(outputs)
+        normalized_outputs = _query._normalize_fanout_outputs(outputs)
         return _session_frame(self, frame).fanout(
             normalized_outputs, allow_overwrite=allow_overwrite,
             check=check, reuse=reuse,
@@ -759,6 +754,10 @@ def _require_non_empty(label: str, value: str) -> str:
 
 # Keep existing module imports available without loading reports on every request.
 if _TYPE_CHECKING:
+    from ._write_options import (
+        _normalize_fanout_outputs as _normalize_fanout_outputs,
+        _normalize_local_output_format as _normalize_local_output_format,
+    )
     from .query import (
         read as read_source, read_arrow_ipc as read_arrow_ipc, read_avro as read_avro,
         read_csv as read_csv, read_json as read_json, read_orc as read_orc,
@@ -778,6 +777,8 @@ if _TYPE_CHECKING:
 __getattr__, __dir__, __all__ = _deferred_exports(
     globals(),
     {
+        "_normalize_fanout_outputs": "_write_options",
+        "_normalize_local_output_format": "_write_options",
         "UnsupportedWorkflowOperationReport": "query",
         "read_source": ("query", "read"),
         **dict.fromkeys((

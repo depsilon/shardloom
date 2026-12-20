@@ -147,6 +147,8 @@ def python_reference(root: Path) -> tuple[list[dict], dict[str, str]]:
         "_extension_ids", "_input_schema", "_native_batches",
         "_client_commands", "_workflow_arguments", "_native_backend",
         "_frame_outputs", "_frame_inspection", "_frame_transforms", "_scope",
+        "_frame_joins", "_frame_sets", "_batch_declarations", "_native_inspection", "_write_options",
+        "_native_memory", "_result_exports", "_scalar_functions", "_temporal_functions", "_window_functions",
         "_native_inputs", "_native_request", "_batch_input", "_scalar_expressions", "_aggregate_functions",
         "_window", "_window_expressions", "_catalog",
         "_deferred_expression", "_workflow_io", "_sql_sources", "_workflow_stages",

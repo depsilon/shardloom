@@ -44,31 +44,6 @@ def _column(value):
     return value if isinstance(value, ColumnExpression) else col(value)
 
 
-def decimal_rescale(value, precision, scale, rounding) -> ColumnExpression:
-    """Declare native decimal rescaling with explicit precision and rounding."""
-    return _column(value).decimal_rescale(precision, scale, rounding)
-
-
-def decimal_add(left, right, precision, scale, rounding) -> ColumnExpression:
-    """Declare native decimal addition with explicit output controls."""
-    return _column(left).decimal_add(_column(right), precision, scale, rounding)
-
-
-def decimal_subtract(left, right, precision, scale, rounding) -> ColumnExpression:
-    """Declare native decimal subtraction with explicit output controls."""
-    return _column(left).decimal_subtract(_column(right), precision, scale, rounding)
-
-
-def decimal_multiply(left, right, precision, scale, rounding) -> ColumnExpression:
-    """Declare native decimal multiplication with explicit output controls."""
-    return _column(left).decimal_multiply(_column(right), precision, scale, rounding)
-
-
-def decimal_divide(left, right, precision, scale, rounding) -> ColumnExpression:
-    """Declare native decimal division with explicit output controls."""
-    return _column(left).decimal_divide(_column(right), precision, scale, rounding)
-
-
 def catalog() -> tuple[dict, ...]:
     """Inspect native scalar names, aliases, argument counts and type/null rules.
 
@@ -112,323 +87,36 @@ def lit(value) -> ColumnExpression:
     return deferred.attach(result, deferred.literal(value))
 
 
-def abs(value) -> ColumnExpression:
-    """Declare checked absolute value over a column or expression."""
-    return _column(value).abs()
-
-
-def floor(value) -> ColumnExpression:
-    """Declare rounding toward negative infinity."""
-    return _column(value).floor()
-
-
-def ceil(value) -> ColumnExpression:
-    """Declare rounding toward positive infinity."""
-    return _column(value).ceil()
-
-
-def round(value) -> ColumnExpression:
-    """Declare integer rounding with halfway values away from zero."""
-    return _column(value).round()
-
-
-def length(value) -> ColumnExpression:
-    """Count Unicode code points in a column or expression."""
-    return _column(value).length()
-
-
-def byte_length(value) -> ColumnExpression:
-    """Count bytes in a UTF8 or binary column or expression."""
-    return _column(value).byte_length()
-
-
-def unhex(value) -> ColumnExpression:
-    """Declare hexadecimal text decoding to binary."""
-    return _column(value).unhex()
-
-
-def from_base64(value) -> ColumnExpression:
-    """Declare Base64 text decoding to binary."""
-    return _column(value).from_base64()
-
-
-def concat(*values) -> ColumnExpression:
-    """Concatenate columns or expressions; use lit() for string constants."""
-    return _call("CONCAT", *(_column(value) for value in values))
-
-
-def substr(value, start, length) -> ColumnExpression:
-    """Take a Unicode substring with SQL start/length semantics."""
-    return _column(value).substr(start, length)
-
-
-substring = substr
-
-
-def left(value, count) -> ColumnExpression:
-    """Take a UTF8 prefix by code-point count."""
-    return _column(value).left(count)
-
-
-def right(value, count) -> ColumnExpression:
-    """Take a UTF8 suffix by code-point count."""
-    return _column(value).right(count)
-
-
-def replace(value, needle, replacement) -> ColumnExpression:
-    """Replace literal substrings in a column or expression."""
-    return _column(value).replace(needle, replacement)
-
-
-def null_if(value, other) -> ColumnExpression:
-    """Return null when a column/expression equals another expression or literal."""
-    return _column(value).null_if(other)
-
-
-def try_cast(value, dtype) -> ColumnExpression:
-    """Declare native conversion that maps malformed values to null."""
-    return _column(value).try_cast(dtype)
-
-
-def coalesce(*values) -> ColumnExpression:
-    """Declare the first non-null expression; use lit() for scalar constants."""
-    if not values:
-        raise ValueError("coalesce requires at least one expression")
-    return _call("COALESCE", *(_column(value) for value in values))
-
-
-def cast(value, dtype) -> ColumnExpression:
-    """Declare a checked native cast to a supported type."""
-    return _column(value).cast(dtype)
-
-
-def lower(value) -> ColumnExpression:
-    """Declare native lowercase conversion."""
-    return _column(value).lower()
-
-
-def upper(value) -> ColumnExpression:
-    """Declare native uppercase conversion."""
-    return _column(value).upper()
-
-
-def trim(value) -> ColumnExpression:
-    """Declare native whitespace trimming."""
-    return _column(value).trim()
-
-
-def is_null(value):
-    """Declare a boolean null check."""
-    return _column(value).is_null()
-
-
-def is_nan(value) -> PredicateExpression:
-    """Classify floating NaN values, propagating NULL validity."""
-    return _column(value).is_nan()
-
-
-def is_infinite(value) -> PredicateExpression:
-    """Classify either floating infinity, propagating NULL validity."""
-    return _column(value).is_infinite()
-
-
-def is_finite(value) -> PredicateExpression:
-    """Classify finite floating values, propagating NULL validity."""
-    return _column(value).is_finite()
-
-
-def signbit(value) -> PredicateExpression:
-    """Observe a floating sign bit, including zero and NaN, with NULL propagation."""
-    return _column(value).signbit()
-
-
-def is_not_null(value):
-    """Declare a boolean non-null check."""
-    return _column(value).is_not_null()
-
-
-def first_value(value) -> ColumnExpression:
-    """Select the first value of the frame supplied with over()."""
-    return _call("FIRST_VALUE", _column(value))
-
-
-def last_value(value) -> ColumnExpression:
-    """Select the last value of the frame supplied with over()."""
-    return _call("LAST_VALUE", _column(value))
-
-
-def nth_value(value, position: int) -> ColumnExpression:
-    """Select a value by its one-based position in the frame supplied with over()."""
-    if type(position) is not int or not 1 <= position <= (1 << 64) - 1:
-        raise ValueError("nth_value position must be a positive UInt64")
-    return _call("NTH_VALUE", _column(value), lit(position))
-
-
-def lag(value, offset: int = 1) -> ColumnExpression:
-    """Select an earlier ordered value; admitted offsets are 1 through 50000."""
-    return _offset_value("LAG", value, offset)
-
-
-def lead(value, offset: int = 1) -> ColumnExpression:
-    """Select a later ordered value; admitted offsets are 1 through 50000."""
-    return _offset_value("LEAD", value, offset)
-
-
-def regex_match(value, pattern) -> PredicateExpression:
-    """Match UTF8 with a literal native regular expression."""
-    return _predicate("REGEX_MATCH", value, pattern)
-
-
-def not_regex_match(value, pattern) -> PredicateExpression:
-    """Return a scoped UTF-8 regex negation."""
-    return ~regex_match(value, pattern)
-
-
-def contains(value, needle) -> PredicateExpression:
-    """Match a literal UTF8 substring, including percent and underscore characters."""
-    return _predicate("CONTAINS", value, needle)
-
-
-def starts_with(value, prefix) -> PredicateExpression:
-    """Match a literal UTF8 prefix."""
-    return _predicate("STARTS_WITH", value, prefix)
-
-
-def ends_with(value, suffix) -> PredicateExpression:
-    """Match a literal UTF8 suffix."""
-    return _predicate("ENDS_WITH", value, suffix)
-
-
-def _predicate(name, value, pattern):
-    expression = _call(name, _column(value), lit(pattern))
-    return PredicateExpression(expression.sql, expression.source_bindings,
-        resource_limits=expression.resource_limits)
-
-
-def regexp_replace(value, pattern, replacement) -> ColumnExpression:
-    """Apply the admitted fixed HTTP(S) domain pattern and capture replacement."""
-    return _call("REGEXP_REPLACE", _column(value), lit(pattern), lit(replacement))
-
-
-def url_domain(value) -> ColumnExpression:
-    """Return the native URL-domain extraction expression."""
-    return _column(value).url_domain()
-
-
-def regex_domain(value) -> ColumnExpression:
-    """Apply the fixed HTTP(S) domain-replacement expression."""
-    return _column(value).regex_domain()
-
-
-def date_add_days(value, days) -> ColumnExpression:
-    """Return a scoped Date32 day-add expression."""
-    return _column(value).date_add_days(days)
-
-
-def date_sub_days(value, days) -> ColumnExpression:
-    """Return a scoped Date32 day-subtract expression."""
-    return _column(value).date_sub_days(days)
-
-
-def timestamp_add_seconds(value, seconds) -> ColumnExpression:
-    """Return a scoped timestamp second-add expression."""
-    return _column(value).timestamp_add_seconds(seconds)
-
-
-def timestamp_sub_seconds(value, seconds) -> ColumnExpression:
-    """Return a scoped timestamp second-subtract expression."""
-    return _column(value).timestamp_sub_seconds(seconds)
-
-
-def date_diff_days(value, other) -> ColumnExpression:
-    """Return a scoped Date32 day-difference expression."""
-    return _column(value).date_diff_days(other)
-
-
-def timestamp_diff_seconds(value, other) -> ColumnExpression:
-    """Return a scoped timestamp second-difference expression."""
-    return _column(value).timestamp_diff_seconds(other)
-
-
-def date_year(value) -> ColumnExpression:
-    """Return a scoped Date32 year-extract expression."""
-    return _column(value).date_year()
-
-
-def date_month(value) -> ColumnExpression:
-    """Return a scoped Date32 month-extract expression."""
-    return _column(value).date_month()
-
-
-def date_day(value) -> ColumnExpression:
-    """Return a scoped Date32 day-of-month extract expression."""
-    return _column(value).date_day()
-
-
-def timestamp_year(value) -> ColumnExpression:
-    """Return a scoped timestamp year-extract expression."""
-    return _column(value).timestamp_year()
-
-
-def timestamp_month(value) -> ColumnExpression:
-    """Return a scoped timestamp month-extract expression."""
-    return _column(value).timestamp_month()
-
-
-def timestamp_day(value) -> ColumnExpression:
-    """Return a scoped timestamp day-of-month extract expression."""
-    return _column(value).timestamp_day()
-
-
-def timestamp_hour(value) -> ColumnExpression:
-    """Return a scoped timestamp hour-extract expression."""
-    return _column(value).timestamp_hour()
-
-
-def timestamp_minute(value) -> ColumnExpression:
-    """Return a scoped timestamp minute-extract expression."""
-    return _column(value).timestamp_minute()
-
-
-def timestamp_second(value) -> ColumnExpression:
-    """Return a scoped timestamp second-extract expression."""
-    return _column(value).timestamp_second()
-
-
-def extract_minute(value) -> ColumnExpression:
-    """Extract a minute from integer epoch seconds or timestamp text."""
-    return _column(value).extract_minute()
-
-
-def date_trunc_minute(value) -> ColumnExpression:
-    """Truncate integer epoch seconds or timestamp text to the minute."""
-    return _column(value).date_trunc_minute()
-
-
-def json_extract(value, path) -> ColumnExpression:
-    """Extract JSON using a native literal path."""
-    return _call("JSON_EXTRACT", _column(value), lit(path))
-
-
-def strptime(value, format) -> ColumnExpression:
-    """Parse timestamp text using a native literal format."""
-    return _call("STRPTIME", _column(value), lit(format))
-
-
-def try_strptime(value, format) -> ColumnExpression:
-    """Parse timestamp text with a native literal format, yielding null on parse failure."""
-    return _call("TRY_STRPTIME", _column(value), lit(format))
-
-
-def _offset_value(name, value, offset):
-    if type(offset) is not int or not 1 <= offset <= 50_000:
-        raise ValueError("LAG/LEAD window offset must be between 1 and 50000")
-    from ._window_expressions import _function
-    source = _column(value)
-    return _function(_call(name, source, lit(offset)), name, source, offset)
-
-
 if _TYPE_CHECKING:
+    from ._scalar_functions import (
+        decimal_rescale as decimal_rescale, decimal_add as decimal_add,
+        decimal_subtract as decimal_subtract, decimal_multiply as decimal_multiply,
+        decimal_divide as decimal_divide, abs as abs, floor as floor, ceil as ceil, round as round,
+        length as length, byte_length as byte_length, unhex as unhex, from_base64 as from_base64,
+        concat as concat, substr as substr, substring as substring, left as left, right as right,
+        replace as replace, null_if as null_if, try_cast as try_cast, coalesce as coalesce,
+        cast as cast, lower as lower, upper as upper, trim as trim, is_null as is_null,
+        is_nan as is_nan, is_infinite as is_infinite, is_finite as is_finite, signbit as signbit,
+        is_not_null as is_not_null, regex_match as regex_match, not_regex_match as not_regex_match,
+        contains as contains, starts_with as starts_with, ends_with as ends_with,
+        _predicate as _predicate, regexp_replace as regexp_replace, url_domain as url_domain,
+        regex_domain as regex_domain, json_extract as json_extract,
+    )
+    from ._temporal_functions import (
+        date_add_days as date_add_days, date_sub_days as date_sub_days,
+        timestamp_add_seconds as timestamp_add_seconds,
+        timestamp_sub_seconds as timestamp_sub_seconds, date_diff_days as date_diff_days,
+        timestamp_diff_seconds as timestamp_diff_seconds, date_year as date_year,
+        date_month as date_month, date_day as date_day, timestamp_year as timestamp_year,
+        timestamp_month as timestamp_month, timestamp_day as timestamp_day,
+        timestamp_hour as timestamp_hour, timestamp_minute as timestamp_minute,
+        timestamp_second as timestamp_second, extract_minute as extract_minute,
+        date_trunc_minute as date_trunc_minute, strptime as strptime, try_strptime as try_strptime,
+    )
+    from ._window_functions import (
+        first_value as first_value, last_value as last_value, nth_value as nth_value, lag as lag,
+        lead as lead, _offset_value as _offset_value,
+    )
     import math as math
     from collections.abc import Iterable as Iterable
     from ._aggregate_functions import (
@@ -473,6 +161,25 @@ __getattr__, __dir__, _ = _deferred_exports(
     globals(),
     {
         "_decimal_controls": "_scalar_expressions",
+        **dict.fromkeys((
+            "decimal_rescale", "decimal_add", "decimal_subtract", "decimal_multiply",
+            "decimal_divide", "abs", "floor", "ceil", "round", "length", "byte_length", "unhex",
+            "from_base64", "concat", "substr", "substring", "left", "right", "replace", "null_if",
+            "try_cast", "coalesce", "cast", "lower", "upper", "trim", "is_null", "is_nan",
+            "is_infinite", "is_finite", "signbit", "is_not_null", "regex_match", "not_regex_match",
+            "contains", "starts_with", "ends_with", "_predicate", "regexp_replace", "url_domain",
+            "regex_domain", "json_extract",
+        ), "_scalar_functions"),
+        **dict.fromkeys((
+            "date_add_days", "date_sub_days", "timestamp_add_seconds", "timestamp_sub_seconds",
+            "date_diff_days", "timestamp_diff_seconds", "date_year", "date_month", "date_day",
+            "timestamp_year", "timestamp_month", "timestamp_day", "timestamp_hour",
+            "timestamp_minute", "timestamp_second", "extract_minute", "date_trunc_minute",
+            "strptime", "try_strptime",
+        ), "_temporal_functions"),
+        **dict.fromkeys((
+            "first_value", "last_value", "nth_value", "lag", "lead", "_offset_value",
+        ), "_window_functions"),
         **dict.fromkeys((
             "_aggregate", "sum", "sum_distinct", "min", "max",
             "_normalize_aggregate_order_by", "_ordered_aggregate", "first", "last", "arg_min",

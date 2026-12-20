@@ -7,10 +7,13 @@ execute a plan or request values from a retained native result.
 
 from __future__ import annotations
 
-from typing import Any, Sequence
+from typing import Any, Mapping, Sequence
 
 from . import models as _models
 from ._client_fields import _csv_values, _envelope_external_engine_invoked, _required_field
+from ._result_schema import python_rows, schema_fields
+from .client import _jsonl_object_rows
+from .errors import ShardLoomProtocolError
 from .models import OutputEnvelope
 
 
@@ -52,6 +55,29 @@ def _any_true_field(envelope: OutputEnvelope, keys: Sequence[str]) -> bool:
 class ResultDetails:
     __slots__ = ()
     envelope: OutputEnvelope
+
+    @property
+    def observations(self) -> Mapping[str, Mapping[str, Any]]:
+        """Complete typed metrics from this action, without another input pass.
+
+        Failed or cancelled actions expose no complete observations. A write
+        exposes them only after publication; use its receipt for output status.
+        """
+        if self.envelope.status != "success" or not self.envelope.field_bool(
+            "relational_observation_data_completed", False
+        ):
+            return {}
+        count = self.envelope.field_int("relational_observation_count", 0)
+        observations = {}
+        for index in range(count):
+            prefix = f"relational_observation_{index}"
+            name = _required_field(self.envelope, prefix + "_name")
+            schema = schema_fields(_required_field(self.envelope, prefix + "_schema_json"), "vortex.dtype.serde.v1")
+            rows = _jsonl_object_rows(_required_field(self.envelope, prefix + "_result_jsonl"), field_name=prefix)
+            if len(rows) != 1 or name in observations:
+                raise ShardLoomProtocolError("observations require unique names and one completed metric row")
+            observations[name] = tuple(python_rows(rows, schema))[0]
+        return observations
 
     @property
     def output_path(self) -> str | None:
