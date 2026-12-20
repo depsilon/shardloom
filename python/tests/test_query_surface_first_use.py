@@ -91,6 +91,58 @@ class FirstUseEvidenceTests(unittest.TestCase):
         table = self.verify["report"](owners=True).split("\n\n")[0]
         self.assertIn(table, (owners / "README.md").read_text(encoding="utf8"))
 
+    def test_import_savings_must_last_through_result_delivery(self):
+        verify = self.verify["verified"]
+        _, dropped, first = verify(report_imports=True)
+        _, kept, second = verify(row_delivery=True)
+        self.assertEqual(dropped["dataframe"].faster[4], 0)
+        self.assertLess(dropped["all"].delta[0], 0)
+        self.assertGreater(dropped["all"].delta[-1], 0)
+        self.assertEqual(kept["dataframe"].faster[0], 456)
+        self.assertEqual(kept["all"].faster[-1], 449)
+        for name in ("matched", "prepared", "all"):
+            self.assertLess(kept[name].delta[-1], 0)
+        controls = self.verify["delivery_controls"]()
+        self.assertEqual(len(controls), 489)
+        retained, ordinary = [], []
+        for (control, before, after), (_, old, _), (row, new, combined) in zip(
+            controls, first, second, strict=True
+        ):
+            self.assertEqual((old, new), (before, after))
+            self.assertEqual(row["seq"], control["seq"])
+            retained.append(combined[-1] - before[-1])
+            if row["role"] != "interface":
+                ordinary.append(retained[-1])
+        self.assertEqual(sum(delta < 0 for delta in retained), 426)
+        self.assertLess(sum(retained), 0)
+        self.assertLess(sum(ordinary), 0)
+        doc = (HERE / "row-delivery.md").read_text(encoding="utf8")
+        for flag in ("report_imports", "row_delivery"):
+            report = self.verify["report"](regressions=True, **{flag: True})
+            self.assertIn(report.split("\n\n")[0], doc)
+        with self.assertRaises(ValueError):
+            verify(report_imports=True, row_delivery=True)
+
+    def test_exporter_controls_require_a_shared_executable_and_new_extension(self):
+        old, new = (json.loads((HERE / name / "runs.json").read_bytes())
+                    for name in ("report-imports", "row-delivery"))
+        check = self.verify["check_delivery_controls"]
+        check(old, new)
+        for key, value in (("binary", "a" * 64), ("library", old["parent"]["runtime"]["library"])):
+            changed = deepcopy(new)
+            changed["parent"]["runtime"][key] = value
+            with self.assertRaisesRegex(ValueError, "unmatched exporter"):
+                check(old, changed)
+        for key in ("installed_packages", "checks"):
+            changed = deepcopy(new)
+            changed[key]["declarations" if key == "checks" else "files"] = None
+            with self.assertRaisesRegex(ValueError, "unmatched exporter"):
+                check(old, changed)
+        changed = deepcopy(new)
+        changed["parent"]["answer_digest"] = "a" * 64
+        with self.assertRaisesRegex(ValueError, "unmatched exporter"):
+            check(old, changed)
+
     def test_workflow_uses_all_489_slots_once_and_keeps_the_engine_increase(self):
         current, changes, pairs = self.verify["verified"]()
         self.assertEqual(len(pairs), 489)

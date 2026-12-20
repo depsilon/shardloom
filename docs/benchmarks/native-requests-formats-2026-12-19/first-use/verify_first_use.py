@@ -18,6 +18,8 @@ SOURCES = {
 }
 OWNERS = HERE / "optional-owners"
 OWNER_RUNS = "0fa5e544856ba5027555e024997216f1d19382b02b88b6ff4592034952c33577"
+REPORT_RUNS = "81f758f27d2583befec4560821058d265e9cf235cce4862a6741742f1e87adf3"
+DELIVERY_RUNS = "0c61a9cadec7437653044d15ec4ea0614d594537b7881894e690b475ec985faa"
 OFFSETS = "6672b668f6fc521987625f7bd83b0e530e5efb99f8e6e8ddc68c8630bf291ca8"
 
 
@@ -85,10 +87,63 @@ def check_extension(main, extra, workers):
     return formats.validate_requests(main, extra, denied=None)
 
 
-def verified(*, owners=False):
-    folder, digest = (OWNERS, OWNER_RUNS) if owners else (HERE, RUNS)
+def check_delivery_controls(prior, updated):
+    """The two parent blocks use the same Python source and different native exporters."""
+    first, second = prior["parent"], updated["parent"]
+    if (first["runtime"]["binary"] != second["runtime"]["binary"]
+            or first["runtime"]["library"] == second["runtime"]["library"]
+            or first["answer_digest"] != second["answer_digest"]
+            or prior["installed_packages"] != updated["installed_packages"]
+            or prior["checks"]["declarations"] != updated["checks"]["declarations"]):
+        raise ValueError("unmatched exporter controls")
+
+
+def delivery_controls():
+    """Show both parent blocks without changing their original prior fields."""
+    runs = []
+    observations = []
+    for name, digest in (("report-imports", REPORT_RUNS), ("row-delivery", DELIVERY_RUNS)):
+        folder = HERE / name
+        record = json.loads(formats.checked(folder / "runs.json", digest))
+        check_builds(record, owners=True)
+        runs.append(record)
+        files = record["parent"]["files"]
+        rows, public = (formats.rows(folder / "parent" / f, files[f])
+                        for f in ("observations.csv", "public-clocks.csv"))
+        clocks.compare(rows, public, formats.rows(clocks.SAVED / "lifecycle.csv", clocks.POLARS_LIFECYCLE))
+        observations.append([(r, clocks.phases(r, p)) for r, p in zip(rows, public, strict=True)])
+    check_delivery_controls(*runs)
+    pairs = []
+    seen = set()
+    for (left, before), (right, after) in zip(*observations, strict=True):
+        if any(left[k] != right[k] for k in (*KEYS, "role", "polars_saved_seq", "polars_collect_s")):
+            raise ValueError("exporter controls cover different requests")
+        seen.update((left["current_packet_sha256"], right["current_packet_sha256"]))
+        pairs.append((right, before, after))
+    if len(seen) != 978 or not all(map(formats.valid_sha, seen)):
+        raise ValueError("missing exporter control")
+    return pairs
+
+
+def comparison(*, owners, report_imports, row_delivery):
+    if sum([owners, report_imports, row_delivery]) > 1:
+        raise ValueError("choose one first-use comparison")
+    if row_delivery:
+        return HERE / "row-delivery", DELIVERY_RUNS, True
+    if report_imports:
+        return HERE / "report-imports", REPORT_RUNS, False
+    if owners:
+        return OWNERS, OWNER_RUNS, True
+    return HERE, RUNS, True
+
+
+def verified(*, owners=False, report_imports=False, row_delivery=False):
+    folder, digest, retained = comparison(
+        owners=owners, report_imports=report_imports, row_delivery=row_delivery,
+    )
+    current_writer = folder != HERE
     runs = json.loads(formats.checked(folder / "runs.json", digest))
-    check_builds(runs, owners=owners)
+    check_builds(runs, owners=current_writer)
     baseline = formats.rows(formats.BASE / "observations.csv", formats.BASE_OBSERVATIONS)
     partners = formats.rows(clocks.SAVED / "lifecycle.csv", clocks.POLARS_LIFECYCLE)
     packets = set()
@@ -107,10 +162,10 @@ def verified(*, owners=False):
     left, before, previous = load("parent")
     right, after, current = load("candidate")
     changes = clocks.paired_changes(left, before, right, after)
-    if (changes["all"].delta[-1] >= 0 or any(previous[k] != current[k]
-                                            for k in ("polars-parquet", "polars-arrow-ipc"))):
+    if ((changes["all"].delta[-1] < 0) != retained or any(
+            previous[k] != current[k] for k in ("polars-parquet", "polars-arrow-ipc"))):
         raise ValueError("recorded retention or saved partner differs")
-    check_sources(rows("candidate", "sources.csv"), owners=owners)
+    check_sources(rows("candidate", "sources.csv"), owners=current_writer)
     extra = rows("candidate", "formats.csv")
     current.update(check_extension(right, extra, rows("candidate", "source-workers.csv")))
     packets.update(r["packet_sha256"] for r in extra)
@@ -121,22 +176,42 @@ def verified(*, owners=False):
     return current, changes, pairs
 
 
-def report(*, regressions=False, owners=False):
-    totals, changes, pairs = verified(owners=owners)
-    lines = [clocks.table(totals, columns=formats.COLUMNS), "", "Original 489, including controls"]
+def _clock_lines(pairs):
     for i, clock in enumerate(clocks.CLOCKS):
         a, b = (sum(pair[j][i] for pair in pairs) for j in (1, 2))
-        lines.append(f"{clock}  {a:.6f} → {b:.6f}  {changes['all'].faster[i]} faster")
+        faster = sum(after[i] < before[i] for _, before, after in pairs)
+        yield f"{clock}  {a:.6f} → {b:.6f}  {faster} faster"
+
+
+def report(*, regressions=False, owners=False, report_imports=False, row_delivery=False):
+    totals, changes, pairs = verified(
+        owners=owners, report_imports=report_imports, row_delivery=row_delivery,
+    )
+    lines = [clocks.table(totals, columns=formats.COLUMNS), "", "Original 489, including controls"]
+    lines.extend(_clock_lines(pairs))
     for name, group in changes.items():
         lines.append(f"{name} ({group.count})  engine {group.delta[1]:+.6f}  workflow {group.delta[5]:+.6f}")
     frames = [p for p in pairs if p[0]["role"] != "interface" and p[0]["surface"] == "dataframe"]
     medians = [median(p[j][0] for p in frames) * 1000 for j in (1, 2)]
     lines.append(f"DataFrame setup median  {medians[0]:.3f} → {medians[1]:.3f} ms")
+    if row_delivery:
+        controls = delivery_controls()
+        lines.extend(["", "Rust exporter, prior and current controls on unchanged Python"])
+        lines.extend(_clock_lines(controls))
+        combined = [(row, prior, after)
+                    for (_, prior, _), (row, _, after) in zip(controls, pairs, strict=True)]
+        lines.extend(["", "Combined change against the previous retained source"])
+        lines.extend(_clock_lines(combined))
     if regressions:
-        for row, left, right in pairs:
-            for label, a, b in zip(clocks.CLOCKS, left, right, strict=True):
-                if b > a:
-                    lines.append(f"{row['seq']} {row['format']} {row['query']} {label} +{b-a}")
+        comparisons = [("Setup", pairs)]
+        if row_delivery:
+            comparisons.extend([("Exporter", controls), ("Combined", combined)])
+        for name, records in comparisons:
+            lines.extend(["", name])
+            for row, left, right in records:
+                for label, a, b in zip(clocks.CLOCKS, left, right, strict=True):
+                    if b > a:
+                        lines.append(f"{row['seq']} {row['format']} {row['query']} {label} +{b-a}")
     return "\n".join(lines)
 
 
@@ -145,5 +220,8 @@ if __name__ == "__main__":
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--regressions", action="store_true", help="Show every slower clock and request.")
-    parser.add_argument("--owners", action="store_true", help="Verify deferred Python owners on the new writer.")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--report-imports", action="store_true", help="Verify the dropped report import change.")
+    group.add_argument("--row-delivery", action="store_true", help="Verify setup with the new Rust row exporter.")
+    group.add_argument("--owners", action="store_true", help="Verify deferred Python owners on the new writer.")
     print(report(**vars(parser.parse_args())))

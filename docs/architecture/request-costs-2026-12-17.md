@@ -342,6 +342,15 @@ the reduction inside collection. The 477 workflows outside the interface
 controls also improved. Keep the engine increase of 0.020552 seconds
 visible and preserve the native references.
 
+The [delivery check](../benchmarks/native-requests-formats-2026-12-19/first-use/row-delivery.md)
+found a cost that moved from setup to export. Loading specialized
+codecs on demand saved setup work. Exporting a plain integer still
+loaded UUID support in Rust. The retained exporter resolves Python
+constructors per batch on the first value that needs them and reuses
+column names across independent output dictionaries. Preserve the
+separate lost observation, the slower Rust control and both earlier
+engine references.
+
 The [structural research](native-execution-structural-research-2026-12-12.md#decisions-in-order-of-value)
 records the underlying sources. The [component inventory](source-aware-execution-review-2026-12-13.md#what-an-ordinary-request-can-use)
 distinguishes applied behavior from advice. These are decisions about
