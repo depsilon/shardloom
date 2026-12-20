@@ -1,0 +1,147 @@
+{
+  "admission": "b4ec5428b71af491d1aefd508506bb1a3b48a7a6ee97e94bc34ca0d87c228504",
+  "candidate": {
+    "answer_digest": "0ebd16e7804b2768b24464f0b8323dda8d2d8006120832eeeef16d2d4f15ac29",
+    "archive_evidence": {
+      "checks": "d93e5b8815d118036ad6a1037829e9eccf564e702021995ec159f0cfc4261c93",
+      "export": "9941bb21809ecf34b8a1a5726c7613a60f5855f35a683604b2cfe947ffb0f478",
+      "format_seal": "012585eee017521250728f4834912d6ea0082792234e26c7ac710116d6a50f6a",
+      "formats": "4b0bae8da33949564f81de369fe30dce13e64378e28d2508a6c440de777143d5",
+      "native": "42c5b62e31380440ecccf97b39b0e8ff944a05f3f241bccdcc05c57ecfc9f8b4",
+      "native_receipt": "0530da901f7a0e1bcb31f2ad3c5aeec746355d30e3b95c427277d5565f1c5038",
+      "packages": "d78820f1eead83dddae94888ba00ba4129e5b505488341fca588428e6f5d2489",
+      "programs": "5b80161af4b035bf514a578983bad1d9ee30e73443f3f58a1fc54b12dbd1a7bf",
+      "runner": "636802820fc9f54d70d893ecdee34147b584ce5160633e32b422512cdb09f5e4",
+      "surface_audit": "72826224cf62166eab57befe7b0df759052b1fb1d2aea98dc232f3cc54077796"
+    },
+    "attempts": 1125,
+    "controls": 212,
+    "files": {
+      "formats.csv": "cd9d79d1adba7b66dbdcbe734d16d8b11412b70987ec05d95399b35f57d305fa",
+      "observations.csv": "19df63ef4f2f7d2b4fbc45832d9f27c3b4c7a4b79b2c8d158d087a159390336f",
+      "public-clocks.csv": "a95573232c05505c99a9eb9c679d786f2323136f3af6bc5c6e906ac04120e520",
+      "source-workers.csv": "28a532002d5dc535e151913b86efb6157b6b5ca41f0f1a21ea8a98daee182ff8",
+      "sources.csv": "2bff010ad532f55ecd3a836bb0f6e66fe2bf93c547d60c47ed431bec83dc31a9"
+    },
+    "inputs": "47f6626a3b84da69f60e7c67aa9067040669dc256d21e388df1d70d74216447f",
+    "native_no_fallback": 1125,
+    "new_polars": 0,
+    "original_seal": "5d2b2347762bb885637046e56cf5d30d8a85103a2767b19b0161744c51312183",
+    "paired_digest": "33f514780b114337214e7951bdd82c46fda60be5456a16acf22ae8a2498136b2",
+    "passed": 1125,
+    "reused_polars": 318,
+    "revision": "8b648806f5c4efc9ff524f0d570fe4db2ef60ea4",
+    "runtime": {
+      "binary": "b1f984ced4991e0061125fd2ce2d4e53c90aaa70e14d3884a9923fb66a1a448a",
+      "library": "8710b4db9352e03e49c1cf390d74d176e861e9f94c15f14b27ca3c513a837791"
+    },
+    "sources": "2bff010ad532f55ecd3a836bb0f6e66fe2bf93c547d60c47ed431bec83dc31a9",
+    "timeout_seconds": 120,
+    "tolerance_fields": 21,
+    "tree": "6a2a108116d3f18c8d2e61b0546c90a87d297402",
+    "two_gib_limit": true,
+    "workers": 2,
+    "writers": {
+      "cramjam": "2.11.0",
+      "fastavro": "1.12.2",
+      "pyarrow": "25.0.1"
+    }
+  },
+  "checks": {
+    "core": {
+      "ran": 1003,
+      "reported_skips": 80
+    },
+    "declarations": {
+      "count": 343,
+      "sha256": "29cf595342d375bba840434ec6a4deef6eebceb2edc596151607a783c67e694a"
+    },
+    "joins": {
+      "ran": 121,
+      "reported_skips": 0
+    },
+    "methods": {
+      "ran": 372,
+      "reported_skips": 0
+    },
+    "precheck": {
+      "ran": 2,
+      "reported_skips": 0
+    },
+    "public": {
+      "ran": 579,
+      "reported_skips": 2
+    },
+    "reports": {
+      "ran": 273,
+      "reported_skips": 0
+    },
+    "safety": {
+      "ran": 91,
+      "reported_skips": 0
+    },
+    "schemas": {
+      "ran": 96,
+      "reported_skips": 0
+    },
+    "wheel": {
+      "errors": 0,
+      "failures": 0,
+      "skipped": 0,
+      "status": "passed",
+      "tests": 638
+    }
+  },
+  "controls": 105,
+  "freeze": [
+    489,
+    636
+  ],
+  "installed_packages": {
+    "artifacts": 41,
+    "files": 992,
+    "inventory": "25399d02262dca7b895ba504db662bca56c6d4c33ab98889c81c1a7138b33abd"
+  },
+  "parent": {
+    "answer_digest": "33f514780b114337214e7951bdd82c46fda60be5456a16acf22ae8a2498136b2",
+    "archive_evidence": {
+      "checks": "acd4300ae98c2315926a78a42419457fa8aa745637f762f444c264f4bc1edea3",
+      "native": "6edc200366e5327755ad5af18d5c8ae8a35fb9f259f729e3f93937415a8111cb",
+      "native_receipt": "7f8201c004a80efa91d93b896badef86bacadbfe804f40d4ae20c42ea225265a",
+      "packages": "c1154aa4d34c6e1fd753d14750384c9881aba1a123f84e16ec5c122258b2bb19",
+      "programs": "8736335fe49ea3d760b0e903178a5823015c1fd2a87f775bcd45cbf91afc0094",
+      "runner": "7b90c3520c50f87fc552e7674d4a96254b8d05ab2ca8c06093dc528a6d98394d",
+      "surface_audit": "670bdb890b08ac7555ab259d101d66f9368578cb6f5299f37bd849b2348757f0"
+    },
+    "attempts": 489,
+    "files": {
+      "observations.csv": "dab8b9619b57f44a210052a26e5dc3fd2ea4cdccca22544266009ea341494680",
+      "public-clocks.csv": "a05b14207f42a1e4a11aea82b89ce3883e55299b97b2104cbbfdb34e589a8f15"
+    },
+    "native_no_fallback": 489,
+    "new_polars": 0,
+    "original_seal": "b74120c1c72a3e811a3a1252963df0c79a0ebfc4b9484d2af36b16550c5d798c",
+    "paired_digest": "33f514780b114337214e7951bdd82c46fda60be5456a16acf22ae8a2498136b2",
+    "passed": 489,
+    "reused_polars": 318,
+    "revision": "6094f36f3c1c5c0b57ddd113637c09a38e81b576",
+    "runtime": {
+      "binary": "b1f984ced4991e0061125fd2ce2d4e53c90aaa70e14d3884a9923fb66a1a448a",
+      "library": "8710b4db9352e03e49c1cf390d74d176e861e9f94c15f14b27ca3c513a837791"
+    },
+    "timeout_seconds": 120,
+    "tolerance_fields": 9,
+    "tree": "9ca94d20b802f0c20fff11ce979096445b073ff5",
+    "two_gib_limit": true,
+    "workers": 2
+  },
+  "retained_record": "0c61a9cadec7437653044d15ec4ea0614d594537b7881894e690b475ec985faa",
+  "reused_native": 489,
+  "unchanged_format_files": {
+    "avro": 20,
+    "csv": 20,
+    "direct-vortex": 16,
+    "orc": 20
+  },
+  "workspace_tests": 3436
+}
