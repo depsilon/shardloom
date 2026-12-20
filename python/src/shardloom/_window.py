@@ -3,10 +3,12 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from enum import Enum
 import math
+
+from ._deferred_expression import ExpressionInputs
 
 
 class _Unbounded(Enum):
@@ -74,8 +76,12 @@ def _bound(value, unit, *, start):
     return f"{_sql_literal(magnitude)} {'PRECEDING' if value < 0 else 'FOLLOWING'}"
 
 
+_Inputs = tuple[tuple, object]
+_EMPTY_INPUTS = ((), None)
+
+
 @dataclass(frozen=True, slots=True)
-class WindowSpec:
+class WindowSpec(ExpressionInputs):
     """Window partition/order/frame metadata, reusable across expressions."""
 
     _partition: tuple[str, ...] = ()
@@ -84,19 +90,55 @@ class WindowSpec:
     _exclusion: str | None = None
     source_bindings: tuple = ()
     resource_limits: object = None
+    # Direct constructor inputs are inherited. Replacing one SQL clause
+    # must release only its own sources and ceiling, even across frame edits.
+    _inputs: tuple[_Inputs, _Inputs, _Inputs] | None = field(
+        default=None, init=False, repr=False, compare=False,
+    )
+
+    def _with_keys(self, columns: tuple[object, ...], suffix: str = "") -> "WindowSpec":
+        from .execution_resources import merge_resource_limits
+        from .query import _column_inputs, _column_items
+
+        items = _column_items(columns)
+        values = tuple(text + suffix for text, _ in items)
+        inputs = _column_inputs(items)
+        keys = {"_order": values} if suffix else {"_partition": values}
+        # Older pickled declarations have no per-clause metadata. Treat
+        # their combined inputs as explicit, preserving the original limits.
+        previous = getattr(self, "_inputs", None)
+        if previous is None and inputs == _EMPTY_INPUTS and self.resource_limits is None:
+            return replace(self, **keys)
+
+        inherited, partition, order = previous or (
+            (self.source_bindings, self.resource_limits), _EMPTY_INPUTS, _EMPTY_INPUTS,
+        )
+        if suffix:
+            order = inputs
+        else:
+            partition = inputs
+        clauses = (inherited, partition, order)
+        updated = replace(
+            self, **keys,
+            source_bindings=tuple(source for sources, _ in clauses for source in sources),
+            resource_limits=merge_resource_limits(*(limit for _, limit in clauses)),
+        )
+        object.__setattr__(updated, "_inputs", clauses)
+        return updated
+
+    def _with_frame(self, **changes) -> "WindowSpec":
+        updated = replace(self, **changes)
+        object.__setattr__(updated, "_inputs", getattr(self, "_inputs", None))
+        return updated
 
     def partition_by(self, *columns) -> "WindowSpec":
-        from .query import _normalize_columns, _predicate_sources, _predicate_limits
-        return replace(self, _partition=_normalize_columns(columns),
-            source_bindings=_predicate_sources(self, columns), resource_limits=_predicate_limits(self, columns))
+        return self._with_keys(columns)
 
     def order_by(self, *columns, descending: bool = False, nulls: str | None = None) -> "WindowSpec":
-        from .query import _normalize_columns, _predicate_sources, _predicate_limits
         if type(descending) is not bool or nulls not in (None, "first", "last"):
             raise ValueError("window order requires a bool direction and nulls='first' or 'last'")
         suffix = (" DESC" if descending else " ASC") + ("" if nulls is None else f" NULLS {nulls.upper()}")
-        return replace(self, _order=tuple(column + suffix for column in _normalize_columns(columns)),
-            source_bindings=_predicate_sources(self, columns), resource_limits=_predicate_limits(self, columns))
+        return self._with_keys(columns, suffix)
 
     def _between(self, unit, start, end) -> "WindowSpec":
         left, right = _bound(start, unit, start=True), _bound(end, unit, start=False)
@@ -113,7 +155,7 @@ class WindowSpec:
                 raise ValueError("window frame start must not follow its end")
         elif type(start) in (int, float, Decimal) and type(end) in (int, float, Decimal) and start > end:
             raise ValueError("window frame start must not follow its end")
-        return replace(self, _frame=f"{unit} BETWEEN {left} AND {right}")
+        return self._with_frame(_frame=f"{unit} BETWEEN {left} AND {right}")
 
     def rows_between(self, start, end) -> "WindowSpec":
         return self._between("ROWS", start, end)
@@ -127,7 +169,7 @@ class WindowSpec:
     def exclude(self, value: str) -> "WindowSpec":
         if value not in ("current_row", "group", "ties", "no_others"):
             raise ValueError("window exclusion must be current_row, group, ties or no_others")
-        return replace(self, _exclusion=value.replace("_", " ").upper())
+        return self._with_frame(_exclusion=value.replace("_", " ").upper())
 
     @property
     def sql(self) -> str:

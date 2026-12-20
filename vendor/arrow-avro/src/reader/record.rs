@@ -1,4 +1,4 @@
-// Modified by ShardLoom on 2026-11-08: preserve the local provider contracts.
+// Modified by ShardLoom for bounded collection decoding and projection.
 // See README.shardloom.md and upstream-provenance.json for the retained changes.
 // Licensed to the Apache Software Foundation (ASF) under one
 // or more contributor license agreements.  See the NOTICE file
@@ -49,7 +49,6 @@ use arrow_select::take::{TakeOptions, take};
 use strum_macros::AsRefStr;
 use uuid::Uuid;
 
-use std::cmp::Ordering;
 use std::mem;
 use std::sync::Arc;
 
@@ -234,6 +233,7 @@ pub(super) fn structure_unit_bytes() -> usize {
 #[derive(Debug, AsRefStr)]
 enum Decoder {
     Null(usize),
+    EmptyFixed(usize),
     Boolean(Bits),
     Int32(Values<i32>),
     Int64(Values<i64>),
@@ -411,6 +411,7 @@ impl Decoder {
             (Codec::IntervalMonthDayNano, _) => Self::IntervalMonthDayNano(Values::new()),
             #[cfg(feature = "avro_custom_types")]
             (Codec::IntervalDayTime, _) => Self::IntervalDayTime(Values::new()),
+            (Codec::Fixed(0), _) => Self::EmptyFixed(0),
             (Codec::Fixed(sz), _) => Self::Fixed(*sz, Values::new()),
             (Codec::Decimal(precision, scale, size), _) => {
                 let p = *precision;
@@ -627,7 +628,7 @@ impl Decoder {
     /// Append a null record
     fn append_null(&mut self) -> Result<(), AvroError> {
         match self {
-            Self::Null(count) => *count += 1,
+            Self::Null(count) | Self::EmptyFixed(count) => *count += 1,
             Self::Boolean(b) => b.append(false)?,
             Self::Int32(v) | Self::Date32(v) | Self::TimeMillis(v) => v.push(0)?,
             Self::Int64(v)
@@ -1024,6 +1025,19 @@ impl Decoder {
                     "Default for uuid must be string".to_string(),
                 )),
             },
+            Self::EmptyFixed(count) => match lit {
+                AvroLiteral::Bytes(bytes) if bytes.is_empty() => {
+                    *count += 1;
+                    Ok(())
+                }
+                AvroLiteral::Bytes(bytes) => Err(AvroError::InvalidArgument(format!(
+                    "Fixed default length {} does not match size 0",
+                    bytes.len()
+                ))),
+                _ => Err(AvroError::InvalidArgument(
+                    "Default for fixed must be bytes".to_string(),
+                )),
+            },
             Self::Fixed(sz, accum) => match lit {
                 AvroLiteral::Bytes(b) => {
                     if b.len() != *sz as usize {
@@ -1157,10 +1171,50 @@ impl Decoder {
         }
     }
 
+    // A successful decode with no cursor movement can still inject
+    // projected defaults. Only repeat the count if every child stores
+    // just a length. A nullable tag always needs its own wire check.
+    fn stores_only_counts(&self) -> bool {
+        match self {
+            Self::Null(_) | Self::EmptyFixed(_) => true,
+            Self::Record(_, fields, ..) => fields.iter().all(Self::stores_only_counts),
+            _ => false,
+        }
+    }
+
+    fn repeat_counted(&mut self, additional: usize) -> Result<(), AvroError> {
+        let length = match self {
+            Self::Null(n) | Self::EmptyFixed(n) => n,
+            Self::Record(_, fields, _, _, rows) => {
+                for field in fields {
+                    field.repeat_counted(additional)?;
+                }
+                rows
+            }
+            _ => unreachable!("only length counters are repeated"),
+        };
+        *length = length.checked_add(additional).ok_or_else(|| {
+            AvroError::ParseError("Avro collection element count overflow".to_string())
+        })?;
+        Ok(())
+    }
+
+    fn decode_run(&mut self, block: &mut AvroCursor, count: usize) -> Result<(), AvroError> {
+        let before = block.position();
+        self.decode(block)?;
+        if count > 1 && block.position() == before && self.stores_only_counts() {
+            return self.repeat_counted(count - 1);
+        }
+        for _ in 1..count {
+            self.decode(block)?;
+        }
+        Ok(())
+    }
+
     /// Decode a single record from `buf`
     fn decode(&mut self, buf: &mut AvroCursor<'_>) -> Result<(), AvroError> {
         match self {
-            Self::Null(x) => *x += 1,
+            Self::Null(x) | Self::EmptyFixed(x) => *x += 1,
             Self::Boolean(values) => values.append(buf.get_bool()?)?,
             Self::Int32(values) | Self::Date32(values) | Self::TimeMillis(values) => {
                 values.push(buf.get_int()?)?
@@ -1282,7 +1336,8 @@ impl Decoder {
                 values.extend_from_slice(uuid.as_bytes())?;
             }
             Self::Array(_, off, encoding) => {
-                let total_items = read_blocks(buf, |cursor| encoding.decode(cursor))?;
+                let total_items =
+                    read_block_runs(buf, |block, count| encoding.decode_run(block, count))?;
                 off.push_length(total_items)?;
             }
             Self::Record(_, encodings, _, None, rows) => {
@@ -1483,6 +1538,12 @@ impl Decoder {
         Ok(match self {
             Self::Nullable(_, n, e) => e.flush(n.finish())?,
             Self::Null(size) => Arc::new(NullArray::new(std::mem::replace(size, 0))),
+            Self::EmptyFixed(rows) => Arc::new(FixedSizeBinaryArray::try_new_with_len(
+                0,
+                Buffer::default(),
+                nulls,
+                std::mem::take(rows),
+            )?),
             Self::Boolean(b) => Arc::new(BooleanArray::new(b.finish(), nulls)),
             Self::Int32(values) => Arc::new(flush_primitive::<Int32Type>(values, nulls)),
             Self::Date32(values) => Arc::new(flush_primitive::<Date32Type>(values, nulls)),
@@ -2237,24 +2298,6 @@ impl UnionDecoderBuilder {
     }
 }
 
-#[derive(Debug, Copy, Clone)]
-enum NegativeBlockBehavior {
-    ProcessItems,
-    SkipBySize,
-}
-
-#[inline]
-fn skip_blocks(
-    buf: &mut AvroCursor,
-    mut skip_item: impl FnMut(&mut AvroCursor) -> Result<(), AvroError>,
-) -> Result<usize, AvroError> {
-    process_blockwise(
-        buf,
-        move |c| skip_item(c),
-        NegativeBlockBehavior::SkipBySize,
-    )
-}
-
 #[inline]
 fn flush_dict(
     indices: &mut Values<i32>,
@@ -2281,78 +2324,55 @@ fn flush_dict(
         .map(|arr| Arc::new(arr) as ArrayRef)
 }
 
+/// Selected and skipped arrays and maps have the same count, bounds and
+/// first-error contract. A negative count limits the cursor to the following
+/// byte extent. It does not certify the omitted values inside it.
 #[inline]
 fn read_blocks(
     buf: &mut AvroCursor,
-    decode_entry: impl FnMut(&mut AvroCursor) -> Result<(), AvroError>,
+    mut read_item: impl FnMut(&mut AvroCursor) -> Result<(), AvroError>,
 ) -> Result<usize, AvroError> {
-    process_blockwise(buf, decode_entry, NegativeBlockBehavior::ProcessItems)
+    read_block_runs(buf, |block, count| {
+        for _ in 0..count {
+            read_item(block)?;
+        }
+        Ok(())
+    })
 }
 
 #[inline]
-fn process_blockwise(
+fn read_block_runs(
     buf: &mut AvroCursor,
-    mut on_item: impl FnMut(&mut AvroCursor) -> Result<(), AvroError>,
-    negative_behavior: NegativeBlockBehavior,
+    mut read_run: impl FnMut(&mut AvroCursor, usize) -> Result<(), AvroError>,
 ) -> Result<usize, AvroError> {
     let mut total = 0usize;
     loop {
-        // Read the block count
-        //  positive = that many items
-        //  negative = that many items + read block size
-        //  See: https://avro.apache.org/docs/1.11.1/specification/#maps
-        let block_count = buf.get_long()?;
-        match block_count.cmp(&0) {
-            Ordering::Equal => break,
-            Ordering::Less => {
-                // `unsigned_abs` avoids overflowing `-block_count` for `i64::MIN` (#10235)
-                let count = block_count.unsigned_abs() as usize;
-                // A negative count is followed by a long of the size in bytes
-                let raw_size = buf.get_long()?;
-                let size_in_bytes = usize::try_from(raw_size).map_err(|_| {
-                    AvroError::ParseError(format!("Block size cannot be negative, got {raw_size}"))
-                })?;
-                match negative_behavior {
-                    NegativeBlockBehavior::ProcessItems => {
-                        // Process items one-by-one after reading size
-                        total = process_block_items(buf, count, total, &mut on_item)?;
-                    }
-                    NegativeBlockBehavior::SkipBySize => {
-                        // Skip the entire block payload at once
-                        let _ = buf.get_fixed(size_in_bytes)?;
-                        total = total.saturating_add(count);
-                    }
-                }
-            }
-            Ordering::Greater => {
-                let count = block_count as usize;
-                total = process_block_items(buf, count, total, &mut on_item)?;
-            }
+        let raw_count = buf.get_long()?;
+        if raw_count == 0 {
+            return Ok(total);
+        }
+        // Account before iterating. Null elements need no input bytes, and
+        // even i64::MIN must fail with a checked Arrow offset on every host.
+        let overflow = || {
+            AvroError::ParseError(
+                "Capacity overflow when decoding array/map item blocks".to_string(),
+            )
+        };
+        let count = usize::try_from(raw_count.unsigned_abs()).map_err(|_| overflow())?;
+        total = total
+            .checked_add(count)
+            .filter(|&n| n <= i32::MAX as usize)
+            .ok_or_else(overflow)?;
+        if raw_count < 0 {
+            let raw_size = buf.get_long()?;
+            let size = usize::try_from(raw_size).map_err(|_| {
+                AvroError::ParseError(format!("Block size cannot be negative, got {raw_size}"))
+            })?;
+            buf.sized_block(size, |block| read_run(block, count))?;
+        } else {
+            read_run(buf, count)?;
         }
     }
-    Ok(total)
-}
-
-/// Decode `count` items, capping the running total at `i32::MAX` (the largest index
-/// an Arrow list/map offset holds). Otherwise a crafted `i64::MAX` count of a zero-byte
-/// item like `null` spins the loop forever (#10235); byte-consuming items self-terminate
-/// on cursor exhaustion, so valid blocks (including `array<null>`) are unaffected.
-#[inline]
-fn process_block_items(
-    buf: &mut AvroCursor,
-    count: usize,
-    total: usize,
-    on_item: &mut impl FnMut(&mut AvroCursor) -> Result<(), AvroError>,
-) -> Result<usize, AvroError> {
-    let Some(new_total) = total.checked_add(count).filter(|&t| t <= i32::MAX as usize) else {
-        return Err(AvroError::ParseError(
-            "Capacity overflow when decoding array/map item blocks".to_string(),
-        ));
-    };
-    for _ in 0..count {
-        on_item(buf)?;
-    }
-    Ok(new_total)
 }
 
 #[inline]
@@ -2802,11 +2822,22 @@ impl Skipper {
                 Ok(())
             }
             Self::List(item) => {
-                skip_blocks(buf, |c| item.skip(c))?;
+                read_block_runs(buf, |block, count| {
+                    // Only an omitted value with a fixed zero-byte encoding
+                    // can succeed without advancing. Do not walk such a run.
+                    let before = block.position();
+                    item.skip(block)?;
+                    if block.position() != before {
+                        for _ in 1..count {
+                            item.skip(block)?;
+                        }
+                    }
+                    Ok(())
+                })?;
                 Ok(())
             }
             Self::Map(value) => {
-                skip_blocks(buf, |c| {
+                read_blocks(buf, |c| {
                     c.get_bytes()?; // key
                     value.skip(c)
                 })?;
@@ -3525,7 +3556,8 @@ mod tests {
         let list_dt = avro_from_codec(Codec::List(Arc::new(item_dt)));
         let mut decoder = Decoder::try_new(&list_dt).unwrap();
         let mut data = encode_avro_long(-3);
-        data.extend_from_slice(&encode_avro_long(12));
+        // Three one-byte zigzag integers, excluding the terminating zero.
+        data.extend_from_slice(&encode_avro_long(3));
         data.extend_from_slice(&encode_avro_int(1));
         data.extend_from_slice(&encode_avro_int(2));
         data.extend_from_slice(&encode_avro_int(3));
@@ -4397,7 +4429,7 @@ mod tests {
     }
 
     #[test]
-    fn test_skip_writer_array_with_negative_block_count_fast() {
+    fn test_skip_writer_array_with_negative_block_count() {
         let mut dec = make_record_resolved_decoder(
             &[("id", DataType::Int32, false)],
             vec![
@@ -4431,7 +4463,7 @@ mod tests {
     }
 
     #[test]
-    fn test_skip_writer_map_with_negative_block_count_fast() {
+    fn test_skip_writer_map_with_negative_block_count() {
         let mut dec = make_record_resolved_decoder(
             &[("id", DataType::Int32, false)],
             vec![

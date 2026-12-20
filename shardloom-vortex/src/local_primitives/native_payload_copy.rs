@@ -391,6 +391,30 @@ fn enter_struct<'a, const RETAIN: bool>(
     // Only mixed presence needs explicit child coordinates.
     let mut active = Coordinates::Missing(0);
     let mut valid = OutputValidity::new::<RETAIN>(&visit.dtype, rows.len(), context.memory())?;
+    // A complete record can prove its resident children against the
+    // parent mask directly. Keep missing or reordered coordinates and
+    // retained values with the existing ordered traversal.
+    if !RETAIN
+        && visit.copy.policy == CopyPolicy::ValidateValues
+        && visit.copy.unobserved_fields.is_empty()
+        && visit.dtype.is_nullable()
+        && fields.nfields() != 0
+        && let Rows::All(len) = rows
+        && let Some(record) = selected.as_ref()
+        && record.len() == len
+        && record.dtype() == &visit.dtype
+        && super::validation::prove_nested(record.as_ref(), rows, context)?
+    {
+        let mut children = ReservedVec::new(context.memory())?;
+        children.reserve(fields.nfields())?;
+        for (i, child) in fields.fields().enumerate() {
+            check(i, context)?;
+            children
+                .values
+                .push(super::validated_leaf(&child, &visit.allocator)?);
+        }
+        return finish_struct::<false>(&visit, children, &valid, len).map(Start::Complete);
+    }
     // Nonnullable records already prove every parent present. In this
     // case the output needs no validity mask.
     // Missing coordinates, nullable outputs and masked parents still use

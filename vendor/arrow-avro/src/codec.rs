@@ -1,3 +1,5 @@
+// Modified by ShardLoom to preserve Avro null-only fields in nested Arrow arrays.
+// See README.shardloom.md and upstream-provenance.json for the retained changes.
 // Licensed to the Apache Software Foundation (ASF) under one
 // or more contributor license agreements.  See the NOTICE file
 // distributed with this work for additional information
@@ -217,7 +219,8 @@ impl AvroDataType {
 
     /// Returns an arrow [`Field`] with the given name
     pub(crate) fn field_with_name(&self, name: &str) -> Field {
-        let mut nullable = self.nullability.is_some();
+        // Null-only fields carry no union tag, but every logical value is null.
+        let mut nullable = self.nullability.is_some() || matches!(self.codec(), Codec::Null);
         if !nullable {
             if let Codec::Union(children, _, _) = self.codec() {
                 // If any encoded branch is `null`, mark field as nullable
@@ -1215,7 +1218,16 @@ fn union_branch_name(dt: &AvroDataType) -> String {
 fn build_union_fields(encodings: &[AvroDataType]) -> Result<UnionFields, ArrowError> {
     let arrow_fields: Vec<Field> = encodings
         .iter()
-        .map(|encoding| encoding.field_with_name(&union_branch_name(encoding)))
+        .map(|encoding| {
+            let field = encoding.field_with_name(&union_branch_name(encoding));
+            // A union already carries nullability on the enclosing field.
+            // Preserve the existing schema of the branch selected by its tag.
+            if matches!(encoding.codec(), Codec::Null) {
+                field.with_nullable(false)
+            } else {
+                field
+            }
+        })
         .collect();
     let type_ids: Vec<i8> = (0..arrow_fields.len()).map(|i| i as i8).collect();
     UnionFields::try_new(type_ids, arrow_fields)

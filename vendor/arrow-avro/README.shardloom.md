@@ -124,6 +124,26 @@ eight-byte word. It stops on a value boundary. Longer encodings, possible
 overflow and short buffers use the scalar check. Tests compare both the first
 error and cursor position with scalar skipping across every termination mask.
 
+Array and map blocks with a negative item count carry a byte extent
+under the [Avro binary encoding](https://avro.apache.org/docs/1.12.0/specification/#arrays).
+Avro permits skipping that extent on projection. ShardLoom also checks
+omitted boolean bytes, union tags and integer encodings. Both selected
+and omitted items therefore use the same bounded cursor. A block must
+consume exactly the declared bytes, without reading a following field.
+A run of omitted zero-byte items needs only one check. For selected
+items the decoder can repeat a length only after proving that the first
+item consumed no bytes and every output child stores only a count.
+Nulls, fixed values of size zero and records made from them preserve
+their lengths across flushes. A nullable tag or a projected writer field
+that consumes bytes still needs validation for each item. A null-only
+field is nullable in a record, list or map. A tagged union keeps the
+nullability of its enclosing field and its original branch schema.
+The same checked offset limit applies to selected and skipped runs.
+These item blocks are inside a record and do not change OCF scheduling
+or checksums.
+The array fixture with three one-byte integers now declares three payload
+bytes. Its previous length of twelve was inconsistent with the encoding.
+
 The December 19 range admission uses `HeaderInfo::block_extent` to inspect
 the start of an OCF block with the existing long and Snappy size decoders.
 The result is only a sizing hint for a checked file range. The synchronous

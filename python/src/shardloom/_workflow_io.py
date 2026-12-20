@@ -7,8 +7,6 @@ import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Iterable
 
-from . import _sql_ast
-
 if TYPE_CHECKING:
     from .query import WorkflowSource
 
@@ -72,7 +70,9 @@ def _is_local_vortex_source_ref(value: str) -> bool:
 
 
 def _embedded_vortex_input_uri(statement: str) -> str | None:
-    refs = tuple(dict.fromkeys(_sql_ast.extract_source_refs(statement)))
+    from ._sql_ast import extract_source_refs
+
+    refs = tuple(dict.fromkeys(extract_source_refs(statement)))
     return refs[0] if len(refs) == 1 and _is_local_vortex_source_ref(refs[0]) else None
 
 

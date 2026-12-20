@@ -16,7 +16,7 @@ from .client import (
     FanoutOutputs,
     ShardLoomClient,
 )
-from .models import RuntimeEnvelopeValidationReport
+from . import models as _models
 from .execution_resources import (
     ExecutionResourceLimits, ExecutionResources, _LocalRequest, local_declaration, local_resources,
     merge_resource_limits,
@@ -159,7 +159,7 @@ class SessionPreparedState:
         return self.report.claim_gate_status
 
     @property
-    def runtime_validation(self) -> RuntimeEnvelopeValidationReport:
+    def runtime_validation(self) -> _models.RuntimeEnvelopeValidationReport:
         """Validate the prepared-state envelope before using it as runtime evidence."""
 
         return self.report.envelope.runtime_execution_validation(
@@ -299,7 +299,7 @@ class SessionSqlResult(Result):
         return self.report.envelope.field("execution_certificate_ref")
 
     @property
-    def runtime_validation(self) -> RuntimeEnvelopeValidationReport:
+    def runtime_validation(self) -> _models.RuntimeEnvelopeValidationReport:
         """Validate the SQL/result envelope before using it as runtime evidence."""
 
         return self.report.envelope.runtime_execution_validation(
@@ -1139,6 +1139,7 @@ def _require_non_empty(label: str, value: str) -> str:
 
 # Keep existing module imports available without loading reports on every request.
 if _TYPE_CHECKING:
+    from .models import RuntimeEnvelopeValidationReport as RuntimeEnvelopeValidationReport
     from .client import (
         VortexIngestSmokeReport as VortexIngestSmokeReport,
     )
@@ -1147,5 +1148,6 @@ __getattr__, __dir__, __all__ = _deferred_exports(
     globals(),
     {
         "VortexIngestSmokeReport": "client",
+        "RuntimeEnvelopeValidationReport": "models",
     },
 )

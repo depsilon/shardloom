@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import html
-from typing import TYPE_CHECKING, Any, Mapping
+from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
 from ._compat import dataclass
 from .models import ClaimSummary, EvidenceSummary
@@ -444,6 +444,21 @@ class WorkflowQuarantineReport:
         return self.quality_report.schema_report.smoke_report.claim_summary
 
 
+def _row_field_order(rows: Sequence[Mapping[str, Any]]) -> tuple[str, ...]:
+    fields: list[str] = []
+    for row in rows:
+        for key in row:
+            if key not in fields:
+                fields.append(str(key))
+    return tuple(fields)
+
+
+def _display_cell(value: object) -> str:
+    if value is None:
+        return ""
+    return str(value)
+
+
 @dataclass(frozen=True, slots=True)
 class WorkflowNotebookPreview:
     """Bounded notebook/display preview with explicit materialization evidence."""
@@ -497,8 +512,6 @@ class WorkflowNotebookPreview:
 
     def to_html(self) -> str:
         """Render a small HTML table for notebook frontends."""
-
-        from .query import _display_cell, _row_field_order
 
         columns = _row_field_order(self.rows)
         if not columns:

@@ -25,6 +25,13 @@ fn payload_validation_preserves_utf8_error_coordinates_and_hidden_values() {
         Validity::from_iter([false, true, false]),
     );
     check_copy_agreement(&hidden, None);
+    #[cfg(debug_assertions)]
+    {
+        let observed = super::validation_tests::observe_validation(&hidden);
+        assert_eq!(observed.payload_validation_nested_proved_rows, 3);
+        assert_eq!(observed.payload_validation_utf8_checks, 1);
+        assert_eq!(observed.payload_validation_scalar_calls, 0);
+    }
     let visible = record(
         vec![("text", text.clone())],
         Validity::from_iter([false, true, true]),

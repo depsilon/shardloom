@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from . import client as _client
@@ -12,12 +13,62 @@ from .client import CommandPart
 from .execution_resources import ExecutionResources, local_resources
 from .query import (
     LazyFrame, Result, UnsupportedWorkflowOperationReport, _frame_action,
-    _generated_prepared_vortex_target_path, _is_declared_local_source,
-    _normalize_fanout_outputs, _normalize_local_output_format, _prepare_vortex_schema_hints,
-    _prepared_vortex_target_path, _public_write_request_for_format, _result_to_arrow_ipc,
+    _is_declared_local_source, _normalize_fanout_outputs, _normalize_local_output_format,
+    _prepare_vortex_schema_hints, _public_write_request_for_format, _result_to_arrow_ipc,
     _result_to_arrow_table, _result_to_numpy, _result_to_pandas, _terminal_resource_kwargs,
     _validate_positive_row_count,
 )
+
+
+def _prepared_vortex_target_path(
+    source_uri: str,
+    *,
+    target_vortex_path: str | os.PathLike[str] | None,
+    workspace: str | os.PathLike[str] | None,
+) -> str | os.PathLike[str]:
+    if target_vortex_path is not None and workspace is not None:
+        raise ValueError(
+            "prepare_vortex accepts either target_vortex_path or workspace, not both"
+        )
+    if target_vortex_path is not None:
+        return target_vortex_path
+    if workspace is None:
+        raise ValueError(
+            "prepare_vortex requires target_vortex_path or workspace=... so the "
+            "caller-owned VortexPreparedState artifact location is explicit"
+        )
+    source_name = Path(source_uri).name or "source"
+    stem = Path(source_name).stem or "source"
+    return Path(workspace).expanduser() / f"{stem}.vortex"
+
+
+def _generated_prepared_vortex_target_path(
+    stem: str,
+    *,
+    target_vortex_path: str | os.PathLike[str] | None,
+    workspace: str | os.PathLike[str] | None,
+) -> str | os.PathLike[str]:
+    if target_vortex_path is not None and workspace is not None:
+        raise ValueError(
+            "generated prepare_vortex accepts either target_vortex_path or workspace, not both"
+        )
+    if target_vortex_path is not None:
+        return target_vortex_path
+    if workspace is None:
+        raise ValueError(
+            "generated prepare_vortex requires target_vortex_path or workspace=... so the "
+            "caller-owned VortexPreparedState artifact location is explicit"
+        )
+    return Path(workspace).expanduser() / f"{_safe_generated_vortex_stem(stem)}.vortex"
+
+
+def _safe_generated_vortex_stem(stem: str) -> str:
+    normalized = "".join(
+        char.lower() if char.isalnum() else "-" for char in str(stem).strip()
+    ).strip("-")
+    while "--" in normalized:
+        normalized = normalized.replace("--", "-")
+    return normalized or "generated-source"
 
 
 class FrameOutputs:

@@ -56,6 +56,88 @@ class ExecutionResourcesTests(unittest.TestCase):
         self.assertEqual(inherited.max_parallelism, 8)
         self.assertEqual(resolve_resources(inherited=changed, origin="session"), changed)
 
+    def test_unchanged_allocation_is_reused_only_after_validation(self):
+        limits = ExecutionResourceLimits(800, 8)
+        base = ExecutionResources(400, 2, "context", "session", limits)
+        self.assertIs(resolve_resources(inherited=base), base)
+        self.assertIs(local_declaration(inherited=base, resources=base, limits=limits), base)
+        self.assertIs(merge_resource_limits(limits, limits), limits)
+        with self.assertRaises(ShardLoomResourceConfigurationError):
+            resolve_resources(inherited=base, origin="missing")
+        with self.assertRaises(ShardLoomResourceConfigurationError):
+            resolve_resources(inherited=base, resources=base, max_parallelism=False)
+        override = resolve_resources(inherited=base, resources=base, max_parallelism=2)
+        self.assertEqual(override.parallelism_origin, "execution_call")
+        self.assertEqual(override.memory_origin, "context")
+        self.assertIsNot(override, base)
+        tight = ExecutionResourceLimits(600, 4)
+        changed = resolve_resources(inherited=base, resources=base, limits=tight)
+        self.assertEqual(changed.limits, tight)
+        self.assertEqual(base.limits, limits)
+        with self.assertRaises(ShardLoomResourceConfigurationError):
+            resolve_resources(inherited=changed, resources=ExecutionResources(700, 2))
+        with self.assertRaises(ShardLoomResourceConfigurationError):
+            resolve_resources(inherited=base, resources=base, limits=ExecutionResourceLimits(399, 2))
+
+    def test_pending_local_reuse_cannot_complete_or_override_a_managed_request(self):
+        limits = ExecutionResourceLimits(1024, 8)
+        pending = local_declaration(memory_bytes=512, limits=limits)
+        self.assertIs(local_declaration(resources=pending), pending)
+        self.assertIs(local_resources(inherited=pending, limits=limits), pending)
+        self.assertIsNone(pending.max_parallelism)
+        with self.assertRaisesRegex(ShardLoomResourceConfigurationError, "max_parallelism"):
+            resolve_resources(inherited=pending)
+        with self.assertRaisesRegex(ShardLoomResourceConfigurationError, "max_parallelism"):
+            local_resources(inherited=pending, origin="platform")
+        changed = local_resources(inherited=pending, origin="context")
+        self.assertEqual(changed.memory_origin, "execution_call")
+        self.assertEqual(changed.parallelism_origin, "context")
+        self.assertIsNone(changed.max_parallelism)
+        complete = local_resources(resources=pending, inherited=ExecutionResources(768, 4))
+        self.assertIsInstance(complete, ExecutionResources)
+        self.assertEqual((complete.memory_bytes, complete.max_parallelism), (512, 4))
+        with self.assertRaisesRegex(ShardLoomResourceConfigurationError, "memory_bytes ceiling"):
+            local_resources(resources=pending, limits=ExecutionResourceLimits(511))
+        object.__setattr__(pending, "memory_bytes", False)
+        with self.assertRaises(ShardLoomResourceConfigurationError):
+            local_declaration(inherited=pending)
+
+    def test_untrusted_allocations_cannot_bypass_validation_by_reuse(self):
+        class ExternalAllocation(ExecutionResources):
+            pass
+
+        external = ExternalAllocation(400, 2)
+        self.assertIs(type(resolve_resources(inherited=external)), ExecutionResources)
+        damaged = ExecutionResources(400, 2)
+        object.__setattr__(damaged, "max_parallelism", False)
+        for args in (dict(inherited=damaged), dict(resources=damaged)):
+            with self.subTest(args=args), self.assertRaises(ShardLoomResourceConfigurationError):
+                resolve_resources(**args)
+        limits = ExecutionResourceLimits(500, 3)
+        inherited = ExecutionResources(400, 2, limits=limits)
+        object.__setattr__(limits, "memory_bytes", float("inf"))
+        with self.assertRaises(ShardLoomResourceConfigurationError):
+            resolve_resources(inherited=inherited, limits=limits)
+
+    def test_invalid_ceiling_cannot_be_hidden_by_a_tighter_valid_value(self):
+        for name, invalid in (("memory_bytes", float("inf")), ("max_parallelism", True)):
+            limits = ExecutionResourceLimits(500, 4)
+            grant = ExecutionResources(400, 1, limits=limits)
+            object.__setattr__(limits, name, invalid)
+            tighter = ExecutionResourceLimits(450, 1)
+            for check in (
+                lambda: merge_resource_limits(limits),
+                lambda: merge_resource_limits(tighter, limits),
+                lambda: merge_resource_limits(limits, tighter),
+                lambda: local_declaration(limits=limits),
+                lambda: local_resources(inherited=grant, limits=tighter),
+                lambda: resolve_resources(inherited=grant, memory_bytes=400),
+            ):
+                with self.subTest(name=name, check=check), self.assertRaisesRegex(
+                    ShardLoomResourceConfigurationError, name + " ceiling",
+                ):
+                    check()
+
     def test_inherited_ceilings_cannot_be_removed_or_raised(self):
         inherited = ExecutionResources.from_gib(1, 2, origin="platform",
             limits=ExecutionResourceLimits(2 * BYTES_PER_GIB, 4))

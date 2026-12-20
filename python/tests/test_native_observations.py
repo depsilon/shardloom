@@ -136,12 +136,18 @@ class NativeObservationTests(unittest.TestCase):
                 self.assertEqual(result.observations, {"before": {"rows": 2}, "after": {"rows": 1}})
 
     def test_invalid_and_duplicate_metrics_fail_without_opening_input(self):
+        from collections import UserList
+
         ctx, f = self.context(), self.f
         opened = []
         def producer():
             opened.append(True)
             yield [{"id": 1}]
         source = ctx.from_batches(producer, schema={"id": "int64"}, streaming=True)
+        external = self.sl.scalar_subquery(ctx.read_parquet("absent.parquet").select("id").limit(1))
+        with self.assertRaisesRegex(ValueError, "cannot read another relation"):
+            source.observe("cross_relation", UserList([f.sum(external)]))
+        self.assertEqual(opened, [])
         for metric in ("id", "COUNT(DISTINCT id)", "AVG(id)", "SUM((SELECT 1 AS x))"):
             with self.subTest(metric=metric), self.assertRaises((ValueError, self.sl.ShardLoomCommandError)):
                 source.observe("invalid", metric)

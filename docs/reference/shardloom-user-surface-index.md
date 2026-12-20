@@ -65,7 +65,7 @@ Point, LineString and Polygon columns, coordinate metadata and the shared
 `ST_*` function family in published 1.3.0 and current source builds.
 
 <!-- BEGIN GENERATED APPLICATION REFERENCE -->
-Source identity: `3676a21e627e1ff1e17fe66dd74bc49631b530e75cb7e7e23e30c7959a778705` (SHA-256 of the listed source inputs).
+Source identity: `180e28bd3210a3881a00ac9077f5d5382c84a1f71b0fedbff2c38f01d69419f0` (SHA-256 of the listed source inputs).
 This reference describes the listed source inputs; published package availability is tracked in the [selected-channel package readiness matrix](../release/package-channel-readiness-matrix.md).
 
 ### Python application exports
@@ -113,7 +113,7 @@ Method contracts are available on the linked classes; normal use starts with `co
 | [`ceil`](../../python/src/shardloom/query.py) | function | Return a scoped `CEIL(column)` numeric rounding expression. |
 | [`col`](../../python/src/shardloom/query.py) | function | Return a scoped column expression for local ShardLoom predicates. |
 | [`column`](../../python/src/shardloom/query.py) | function | Alias for `col(...)`. |
-| [`column_transform`](../../python/src/shardloom/query.py) | function | Declare scoped column rewrites for `map`, `applymap`, or `transform`. |
+| [`column_transform`](../../python/src/shardloom/_frame_transforms.py) | function | Declare scoped column rewrites for `map`, `applymap`, or `transform`. |
 | [`concat`](../../python/src/shardloom/_text_expressions.py) | function | Return a scoped `CONCAT(column-or-string-literal, ...)` expression. |
 | [`context`](../../python/src/shardloom/context.py) | function | Return a side-effect-free ShardLoom context. |
 | [`count_distinct`](../../python/src/shardloom/query.py) | function | Declare exact COUNT DISTINCT through the shared native aggregate binder. |
@@ -138,7 +138,7 @@ Method contracts are available on the linked classes; normal use starts with `co
 | [`not_exists_source`](../../python/src/shardloom/_subquery_predicates.py) | function | Return a scoped local-source `NOT EXISTS (SELECT ... FROM ...)` predicate. |
 | [`null_if`](../../python/src/shardloom/query.py) | function | Return a scoped `NULLIF(column, literal)` computed-column expression. |
 | [`outer`](../../python/src/shardloom/_subquery_predicates.py) | function | Return the reserved outer-row column expression for correlated source predicates. |
-| [`plan_transform`](../../python/src/shardloom/query.py) | function | Declare a workflow-level transform admitted by `LazyFrame.pipe(...)`. |
+| [`plan_transform`](../../python/src/shardloom/_frame_transforms.py) | function | Declare a workflow-level transform admitted by `LazyFrame.pipe(...)`. |
 | [`range`](../../python/src/shardloom/_memory_sources.py) | function | Declare a native integer input with an exclusive end for the shared engine. |
 | [`rank`](../../python/src/shardloom/query.py) | function | Return a scoped `RANK() OVER (...) AS alias` expression. |
 | [`read`](../../python/src/shardloom/query.py) | function | Declare a lazy local source, with an explicit format for folders or manifests. |
@@ -158,7 +158,7 @@ Method contracts are available on the linked classes; normal use starts with `co
 | [`row_not_in`](../../python/src/shardloom/_subquery_predicates.py) | function | Return a scoped bounded row-value `NOT IN ((...),...)` predicate. |
 | [`row_not_in_source`](../../python/src/shardloom/_subquery_predicates.py) | function | Return a scoped bounded row-value local-source `NOT IN (SELECT ...)` predicate. |
 | [`row_number`](../../python/src/shardloom/query.py) | function | Return a scoped `ROW_NUMBER() OVER (...) AS alias` expression. |
-| [`row_transform`](../../python/src/shardloom/query.py) | function | Declare scoped row-shaped rewrites for `map_rows`. |
+| [`row_transform`](../../python/src/shardloom/_frame_transforms.py) | function | Declare scoped row-shaped rewrites for `map_rows`. |
 | [`scalar_subquery`](../../python/src/shardloom/_subquery_predicates.py) | function | Declare a scalar query expression without executing its source. |
 | [`sequence`](../../python/src/shardloom/_memory_sources.py) | function | Alias for the native integer range, including its exclusive end. |
 | [`sql`](../../python/src/shardloom/query.py) | function | Create a scoped SQL workflow over currently admitted ShardLoom SQL paths. |

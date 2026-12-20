@@ -32,15 +32,10 @@ from .errors import (
     ShardLoomProtocolError,
     ShardLoomTimeoutError,
 )
-from .models import (
-    ClaimSummary,
-    Diagnostic,
-    EvidenceSummary,
-    OutputEnvelope,
-    RuntimeActivationSummary,
-)
+from . import models as _models
+from .models import Diagnostic, OutputEnvelope
 from .execution_resources import (
-    ExecutionResourceLimits, ExecutionResources, _LocalRequest, local_declaration, merge_resource_limits,
+    ExecutionResourceLimits, ExecutionResources, _LocalRequest, local_declaration,
     local_resources, resource_command_args,
 )
 
@@ -286,7 +281,7 @@ class PublicWorkflowRoute:
         return value
 
     @property
-    def activation_summary(self) -> RuntimeActivationSummary:
+    def activation_summary(self) -> _models.RuntimeActivationSummary:
         """Return compact runtime activation evidence for this route inspection."""
 
         return self.envelope.activation_summary
@@ -467,7 +462,7 @@ class PublicWorkflowExecution:
         return value
 
     @property
-    def activation_summary(self) -> RuntimeActivationSummary:
+    def activation_summary(self) -> _models.RuntimeActivationSummary:
         """Return compact runtime activation evidence for this public workflow."""
 
         return self.envelope.activation_summary
@@ -645,9 +640,7 @@ class ShardLoomClient(_ClientCommands):
             memory_gb=memory_gb, memory_bytes=memory_bytes, max_parallelism=max_parallelism,
             resources=resources, limits=resource_limits,
         )
-        self._resource_limits = merge_resource_limits(
-            resource_limits, self._resources.limits if self._resources is not None else None,
-        )
+        self._resource_limits = self._resources.limits if self._resources is not None else resource_limits
         self._binary = binary
         self._env = dict(env) if env is not None else None
         self._cwd = Path(cwd) if cwd is not None else None
@@ -885,7 +878,9 @@ class ShardLoomClient(_ClientCommands):
                 max_parallelism=max_parallelism, resources=resources,
                 inherited=self.resources, limits=self.resource_limits,
             )
-            return self._native_backend_for(allocation).execute(request, allocation, check=check)
+            # Both terminal adapters just validated the exact grant with
+            # this client. Other callers may still bring an outside grant.
+            return self._native_backend_for().execute(request, allocation, check=check)
         for name in ("check", "_native_plan", "_native_frame", "input_batches"):
             del request[name]
         args = self._public_workflow_facade_args("run", **request)
@@ -918,7 +913,7 @@ class ShardLoomClient(_ClientCommands):
                 max_parallelism=kwargs.get("max_parallelism"), resources=kwargs.get("resources"),
                 inherited=self.resources, limits=self.resource_limits,
             )
-            iterator = self._native_backend_for(allocation).batches(request, allocation, batch_rows)
+            iterator = self._native_backend_for().batches(request, allocation, batch_rows)
             with self._native_backend_lock:
                 self._ensure_open()
                 iterator._client = self
@@ -1493,10 +1488,20 @@ def _timeout_from_env(env: Mapping[str, str]) -> float | None:
 # Keep the original shardloom.client import surface. Ordinary SQL and
 # DataFrame requests only need the workflow route and execution envelopes.
 if _TYPE_CHECKING:
+    from .execution_resources import merge_resource_limits as merge_resource_limits
+    from .models import (
+        ClaimSummary as ClaimSummary,
+        EvidenceSummary as EvidenceSummary,
+        RuntimeActivationSummary as RuntimeActivationSummary,
+    )
     from ._client_reports import *  # noqa: F403
 
 __getattr__, __dir__, __all__ = _deferred_exports(
-    globals(), dict.fromkeys(_reports._OWNERS, "_client_reports"),
+    globals(), {
+        **_models._SUMMARY_TYPES,
+        **dict.fromkeys(_reports._OWNERS, "_client_reports"),
+        "merge_resource_limits": "execution_resources",
+    },
     modules={
         "math": "math", "csv": "csv", "platform": "platform", "selectors": "selectors", "shutil": "shutil",
         "time": "time", "importlib_resources": "importlib.resources",

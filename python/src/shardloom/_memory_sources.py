@@ -324,6 +324,30 @@ def from_batches(
     )
 
 
+def _python_object_boundary_ref(kind: str, value: object) -> str:
+    value_type = type(value)
+    return f"{kind}:{value_type.__module__}.{value_type.__qualname__}"
+
+
+def _pandas_like_records(dataframe: object) -> Sequence[Mapping[str, object]] | None:
+    to_dict = getattr(dataframe, "to_dict", None)
+    if not callable(to_dict):
+        return None
+    try:
+        rows = to_dict(orient="records")
+    except TypeError:
+        rows = to_dict("records")
+    return rows if _is_mapping_sequence(rows) else None
+
+
+def _is_mapping_sequence(value: object) -> bool:
+    return (
+        isinstance(value, Sequence)
+        and not isinstance(value, (str, bytes, bytearray))
+        and all(isinstance(row, Mapping) for row in value)
+    )
+
+
 def from_pandas(
     dataframe: object,
     *,
@@ -335,28 +359,22 @@ def from_pandas(
 ) -> LazyFrame | UnsupportedWorkflowOperationReport:
     """Create a scoped generated-row source from a pandas DataFrame-like object."""
     resolved_client, resources, resource_limits = q._source_configuration(client, client_config, required=True)
-    workflow = q._materialized_boundary_workflow(
-        "pandas",
-        q._python_object_boundary_ref("pandas", dataframe),
-        client=resolved_client,
-        engine_mode=engine_mode,
-        resources=resources,
-        resource_limits=resource_limits,
+    mode = q._normalize_engine_mode(engine_mode)
+    rows = _pandas_like_records(dataframe)
+    if rows is not None:
+        try:
+            return _memory_rows_source(
+                rows, client=resolved_client, schema=schema, engine_mode=mode,
+                resources=resources, resource_limits=resource_limits,
+            )
+        except (TypeError, ValueError):
+            pass
+    target = _python_object_boundary_ref("pandas", dataframe)
+    workflow = LazyFrame(
+        q.WorkflowSource("pandas", target), resolved_client, engine_mode=mode,
+        resources=resources, resource_limits=resource_limits,
     )
-    rows = q._pandas_like_records(dataframe)
-    if rows is None:
-        return workflow._unsupported_operation("from-pandas", workflow.uri, check=check)
-    try:
-        return _memory_rows_source(
-            rows,
-            client=resolved_client,
-            schema=schema,
-            engine_mode=engine_mode,
-            resources=resources,
-            resource_limits=resource_limits,
-        )
-    except (TypeError, ValueError):
-        return workflow._unsupported_operation("from-pandas", workflow.uri, check=check)
+    return workflow._unsupported_operation("from-pandas", target, check=check)
 
 
 def _native_input_frame(owner, *, client, engine_mode, resources, resource_limits, schema=None):
@@ -487,9 +505,10 @@ def _arrow_input_source(
     def unsupported(reason: str | None = None) -> q.UnsupportedWorkflowOperationReport:
         kind = "arrow_ipc" if ipc else "arrow_table"
         target = (os.fsdecode(source) if ipc and isinstance(source, (str, os.PathLike))
-                  else q._python_object_boundary_ref(kind, source))
-        workflow = q._materialized_boundary_workflow(
-            kind, target, client=client, engine_mode=mode, resources=resources, resource_limits=limits,
+                  else _python_object_boundary_ref(kind, source))
+        workflow = LazyFrame(
+            q.WorkflowSource(kind, target), client, engine_mode=mode,
+            resources=resources, resource_limits=limits,
         )
         return workflow._unsupported_operation(
             "from-arrow-ipc" if ipc else "from-arrow-table", reason or workflow.uri, check=check,
