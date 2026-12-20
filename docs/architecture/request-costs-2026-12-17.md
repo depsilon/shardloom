@@ -314,6 +314,14 @@ credits. The ORC tests cover both contiguous and separated stripes. The text
 tests put malformed values beyond the sample and split escaped quotes at a
 buffer boundary.
 
+For an Avro array or map, a negative count supplies the byte length of
+one block of items. The [reader](../../vendor/arrow-avro/src/reader/record.rs)
+checks the count and lends only that extent to the item decoder, including
+when the field is omitted. A short or oversized payload cannot shift
+the next field. The [literal container tests](../../shardloom-vortex/src/universal_format_io/avro_batch_tests.rs)
+check projections against the complete read, including the first bad
+boolean or nullable tag, terminal failure and full memory release.
+
 The [source inventory](../../shardloom-vortex/src/universal_format_io/demanded/admission.rs)
 supplies the same held file for discovery, preparation and query replay.
 Each cursor owns its position. Optional content fingerprinting uses physical

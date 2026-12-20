@@ -42,6 +42,26 @@ impl<'a> AvroCursor<'a> {
         self.start_len - self.buf.len()
     }
 
+    /// A sized array or map block lends only its payload to the item
+    /// decoder. Preserve the first failing cursor, including nested blocks.
+    pub(crate) fn sized_block(
+        &mut self,
+        size: usize,
+        read: impl FnOnce(&mut Self) -> Result<(), AvroError>,
+    ) -> Result<(), AvroError> {
+        let mut block = Self::new(&self.buf[..size.min(self.buf.len())]);
+        let result = read(&mut block);
+        let consumed = block.position();
+        self.buf = &self.buf[consumed..];
+        result?;
+        if consumed != size {
+            return Err(AvroError::ParseError(format!(
+                "Avro collection block declared {size} bytes but consumed {consumed}"
+            )));
+        }
+        Ok(())
+    }
+
     /// Read a single `u8`
     #[inline]
     pub(crate) fn get_u8(&mut self) -> Result<u8, AvroError> {
