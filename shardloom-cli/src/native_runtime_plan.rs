@@ -549,6 +549,7 @@ impl NativeRelationDeclaration {
             Plan::Sort(node) => &node.input,
             Plan::Limit(node) => &node.input,
             Plan::Aggregate(node) => &node.input,
+            Plan::Window(node) => &node.input,
             Plan::Unary(node) => &node.input,
             Plan::Pipeline(node)
                 if matches!(
@@ -1479,6 +1480,81 @@ mod tests {
         }
         assert_eq!(session.snapshot().prepared_source_opens, 0);
         observed.unwrap()
+    }
+
+    #[test]
+    fn typed_window_validates_hidden_columns_before_outer_pruning() {
+        use shardloom_core::{ColumnRef, ExecutionResourceOrigin};
+        use shardloom_vortex::relational_query::{
+            VortexRelationalOrderKey, VortexRelationalWindow, VortexRelationalWindowExpression,
+            VortexRelationalWindowFunction,
+        };
+
+        let parent = Arc::new(
+            NativeRelationDeclaration::sql("SELECT 1 AS k,2 AS x,3 AS ord", vec![]).unwrap(),
+        );
+        let build = |column: &str, partition: &str, order: &str, value: &str| {
+            let window = NativeRelationDeclaration::compose(
+                Plan::Window(Box::new(VortexRelationalWindow {
+                    input: Plan::Input(0),
+                    columns: vec![ColumnRef::new(column).unwrap()],
+                    expressions: vec![VortexRelationalWindowExpression {
+                        output_column: "previous".into(),
+                        partition_by: vec![ColumnRef::new(partition).unwrap()],
+                        order_by: vec![VortexRelationalOrderKey {
+                            column: ColumnRef::new(order).unwrap(),
+                            descending: false,
+                            nulls: None,
+                        }],
+                        function: VortexRelationalWindowFunction::Lag {
+                            column: ColumnRef::new(value).unwrap(),
+                            offset: 1,
+                        },
+                        frame: None,
+                    }],
+                })),
+                vec![Arc::clone(&parent)],
+            )
+            .unwrap();
+            assert!(window.direct_stage());
+            NativeRelationDeclaration::sql(
+                "SELECT previous FROM w",
+                vec![("w".into(), Arc::new(window))],
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            collect(&build("x", "k", "ord", "x")),
+            serde_json::json!([{"previous": null}])
+        );
+        let resources =
+            ExecutionResources::from_bytes(64 << 20, 2, ExecutionResourceOrigin::Context).unwrap();
+        let session = ResidentVortexSession::new(64 << 20, 2).unwrap();
+        for (declaration, expected) in [
+            (build("missing", "k", "ord", "x"), "missing"),
+            (
+                build("missing", "bad_partition", "bad_order", "bad_value"),
+                "bad_partition",
+            ),
+            (build("missing", "k", "bad_order", "bad_value"), "bad_order"),
+            (build("missing", "k", "ord", "bad_value"), "bad_value"),
+            (
+                build("previous", "k", "ord", "x"),
+                "duplicate projected column name",
+            ),
+        ] {
+            let error = declaration
+                .prepare(
+                    resources,
+                    &session,
+                    &[],
+                    None,
+                    &CancellationToken::default(),
+                )
+                .err()
+                .expect("invalid window must fail before demand pruning");
+            assert!(error.to_string().contains(expected), "{error}");
+        }
     }
 
     #[test]
