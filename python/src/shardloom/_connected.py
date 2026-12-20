@@ -10,10 +10,8 @@ from decimal import Decimal
 from typing import NamedTuple
 
 from ._temporal import temporal_parts
-from ._workflow_io import (
-    _TABLE_SELECTORS, _prepare_vortex_schema_hints, _public_workflow_input_format,
-    input_columns, unique_sources,
-)
+from ._workflow_io import input_columns, unique_sources
+from ._native_inputs import graph_arguments as _input_arguments
 from ._workflow_stages import computed_columns, output_columns, stage_groups, unary_request
 
 
@@ -177,42 +175,6 @@ class Catalog:
     def clear(self):
         with self._lock:
             self._views.clear()
-
-
-def _input_arguments(sources, binding_for, *, relations=()):
-    from ._native_backend import _native_fields, _range_declaration
-    from .client import _schema_command_arg
-
-    files, tables, owners, batches, ranges = [], [], [], [], []
-    relations = list(relations)
-    seen = set()
-    for source in sources:
-        if source.uri in seen:
-            continue
-        seen.add(source.uri)
-        if source._bound_frame is not None:
-            relations.append((source.uri, binding_for(source._bound_frame).plan))
-        elif source.native_input is not None:
-            owners.append((source.uri, source.native_input))
-        elif source.memory_input:
-            memory = dict(source.memory_input)
-            if memory["kind"] == "range":
-                ranges.append(_range_declaration(source.uri, memory))
-            elif memory["kind"] == "batches":
-                producer = source.batch_input
-                batches.append((source.uri, producer, _native_fields(producer._types), memory.get("streaming", False)))
-            else:
-                raise ValueError("native object input requires an owned native source")
-        else:
-            format_name = _public_workflow_input_format(source)
-            if format_name in _TABLE_SELECTORS:
-                selection = dict(source.table_snapshot)
-                tables.append((source.uri, format_name, selection.get("snapshot_id"),
-                               selection.get("version"), selection.get("instant")))
-            else:
-                hints = _prepare_vortex_schema_hints(source)
-                files.append((source.uri, format_name, _schema_command_arg(hints)))
-    return dict(files=files, tables=tables, sources=owners, batches=batches, ranges=ranges, relations=relations)
 
 
 def _dependencies(frame, declared):

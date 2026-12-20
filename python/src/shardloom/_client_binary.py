@@ -5,14 +5,44 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Mapping
+from typing import Mapping, Sequence
 
-from .client import BUNDLED_CLI_RESOURCE_DIR, ENV_BINARY, Binary
+from .client import BUNDLED_CLI_RESOURCE_DIR, ENV_BINARY, ENV_PERSISTENT_WORKER, Binary, CommandPart, _env_truthy
 from .errors import ShardLoomBinaryNotFoundError
 
 
 class BinaryResolution:
     """Search once per client, honoring explicit configuration first."""
+
+    def _command(self, args: Sequence[CommandPart]) -> list[str]:
+        command = self._binary_parts()
+        command.extend(self._command_args(args))
+        return command
+
+    def _command_args(self, args: Sequence[CommandPart]) -> list[str]:
+        command_args = [str(arg) for arg in args]
+        if any(arg == "--float-policy" or arg.startswith("--float-policy=") for arg in command_args):
+            raise ValueError("--float-policy is fixed by the ShardLoomClient configuration")
+        if any(arg == "--recursion-limit" or arg.startswith("--recursion-limit=") for arg in command_args):
+            raise ValueError("--recursion-limit is fixed by the ShardLoomClient configuration")
+        if self.float_policy != "strict":
+            command_args.extend(("--float-policy", self.float_policy))
+        if self.recursion_limit != 1000:
+            command_args.extend(("--recursion-limit", str(self.recursion_limit)))
+        self._append_json_format(command_args)
+        return command_args
+
+    def _worker_enabled(self) -> bool:
+        if self._worker_disabled:
+            return False
+        if self._timeout is not None and os.name == "nt":
+            return False
+        configured = self._effective_env().get(ENV_PERSISTENT_WORKER)
+        if configured is not None:
+            return _env_truthy(configured)
+        if self._use_persistent_worker is not None:
+            return self._use_persistent_worker
+        return True
 
     def _binary_parts(self) -> list[str]:
         binary = self._resolved_binary()

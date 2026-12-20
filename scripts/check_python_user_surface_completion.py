@@ -347,11 +347,13 @@ REQUIRED_SOURCE_MARKERS = {
         "def sql(",
     ],
     "python/src/shardloom/_memory_sources.py": ["def from_rows(", "def from_batches("],
+    "python/src/shardloom/_unsupported_operation.py": ["class UnsupportedWorkflowOperationReport", "external_engine_invoked"],
+    "python/src/shardloom/_sql_sources.py": ["def sql(", "class SqlRelation", "LazyFrame.from_sql("],
     "python/src/shardloom/query.py": [
-        "class UnsupportedWorkflowOperationReport",
+        "_reports.UnsupportedWorkflowOperationReport(",
         "def to_pandas(",
         "from_rows as from_rows",
-        "def sql(",
+        "def from_sql(",
         "external_engine_invoked",
     ],
 }

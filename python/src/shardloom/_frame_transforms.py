@@ -3,16 +3,78 @@
 
 from __future__ import annotations
 
+from datetime import date
+from decimal import Decimal
 from typing import Iterable, Mapping, Sequence, cast
 
 from ._compat import dataclass
+from . import _deferred_expression as _deferred
 from . import _workflow_reports as _reports
 from .query import (
-    GroupedLazyFrame, LazyFrame, Result, UnsupportedWorkflowOperationReport,
+    ColumnExpression, GroupedLazyFrame, LazyFrame, PredicateExpression, Result,
+    UnsupportedWorkflowOperationReport, _expression_inputs, _is_non_string_sequence,
     WorkflowOperation, _column_inputs, _column_items, _normalize_extra_kwargs,
-    _normalize_named_projection_items, _normalize_output_column_name, _require_non_empty,
+    _normalize_output_column_name, _require_non_empty, _sql_computed_projection_expression,
+    _sql_literal, _sql_text_looks_like_cast,
     _validate_positive_row_count, col,
 )
+
+
+def _normalize_named_projection_items(
+    context: str,
+    columns: Mapping[str, object] | Sequence[tuple[object, object]] | None,
+    named_expressions: Mapping[str, object],
+) -> tuple[tuple[str, object], ...]:
+    """Normalize ordered alias/expression pairs for multi-column projection helpers."""
+
+    raw_items: list[tuple[object, object]] = []
+    if columns is not None:
+        if isinstance(columns, Mapping):
+            raw_items.extend(columns.items())
+        elif _is_non_string_sequence(columns):
+            for item in columns:
+                if not _is_non_string_sequence(item) or len(item) != 2:
+                    raise ValueError(
+                        f"{context} sequence entries must be (name, expression) pairs"
+                    )
+                name, expression = item
+                raw_items.append((name, expression))
+        else:
+            raise TypeError(
+                f"{context} columns must be a mapping or sequence of (name, expression) pairs"
+            )
+    raw_items.extend(named_expressions.items())
+    if not raw_items:
+        raise ValueError(f"{context} expressions must not be empty")
+
+    normalized: list[tuple[str, object]] = []
+    seen: set[str] = set()
+    for name, expression in raw_items:
+        column_name = _normalize_output_column_name(name)
+        if column_name in seen:
+            raise ValueError(f"{context} output column names must be unique")
+        seen.add(column_name)
+        normalized.append((column_name, expression))
+    return tuple(normalized)
+
+
+def _grouping_frame(frame: LazyFrame, kind: str, units: tuple[object, ...], *, distinct: bool = False) -> GroupedLazyFrame:
+    if not isinstance(distinct, bool):
+        raise TypeError("distinct must be a Boolean")
+    if kind == "GROUPING SETS" and not units:
+        raise ValueError("grouping_sets requires at least one set; use [] for the total")
+    keys: list[str] = []
+    rendered: list[str] = []
+    inputs = []
+    for unit in units:
+        values = (unit,) if isinstance(unit, (str, ColumnExpression)) else tuple(unit)
+        items = _column_items(values) if values else ()
+        inputs.extend(value for _, value in items)
+        normalized = tuple(dict.fromkeys(text for text, _ in items))
+        keys.extend(name for name in normalized if name not in keys)
+        rendered.append("(" + ",".join(normalized) + ")" if kind == "GROUPING SETS" or len(normalized) != 1 else normalized[0])
+    clause = ("DISTINCT " if distinct else "") + f"{kind}({','.join(rendered)})"
+    return GroupedLazyFrame(frame, tuple(keys), *_expression_inputs(*inputs), clause)
 
 
 def _normalize_temporal_grid_keys(by: object, time_column: str) -> tuple[str, ...]:
@@ -324,6 +386,108 @@ class RollingFrame:
 
 class FrameTransforms:
     """Optional transformations on the shared lazy frame."""
+
+    def with_column(
+        self,
+        name: str,
+        expression: object,
+        *,
+        check: bool = False,
+    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
+        """Return a scoped computed-column workflow when admitted."""
+
+        from ._projection_expressions import _generated_literal_expression
+
+        column_name = _normalize_output_column_name(name)
+        expression_sources, expression_limits = _expression_inputs(expression)
+        try:
+            literal = (
+                expression
+                if isinstance(expression, (Decimal, bytes, bytearray, date))
+                else _generated_literal_expression(expression)
+            )
+            expression_sql = "NULL" if literal is None else _sql_literal(literal)
+        except (TypeError, ValueError):
+            try:
+                expression_sql = _sql_computed_projection_expression(expression)
+            except (TypeError, ValueError):
+                expression_text = _require_non_empty("column expression", expression)
+                if self.source.source_format == "vortex" and _sql_text_looks_like_cast(
+                    expression_text
+                ):
+                    return self._append(
+                        WorkflowOperation("with_column", (column_name, expression_text), expression_sources, resource_limits=expression_limits)
+                    )
+                return self._unsupported_operation(
+                    "with-column",
+                    f"{column_name}={expression_text}",
+                    check=check,
+                )
+        if self._can_pass_relation():
+            operation = WorkflowOperation(
+                "with_column", (column_name, expression_sql), expression_sources,
+                resource_limits=expression_limits,
+            )
+            if (not expression_sources and isinstance(expression, (ColumnExpression, PredicateExpression))
+                    and expression_sql == expression.sql):
+                node = _deferred.alias(expression._declaration, column_name)
+                if node is not None:
+                    _deferred.attach(operation, (node,))
+            return self._append(operation)
+        return self._unsupported_operation(
+            "with-column",
+            f"{column_name}={expression_sql}",
+            check=check,
+        )
+
+    def with_columns(
+        self,
+        columns: Mapping[str, object] | Sequence[tuple[object, object]] | None = None,
+        *,
+        check: bool = False,
+        **named_expressions: object,
+    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
+        """Return a workflow with multiple scoped computed columns.
+
+        This is a convenience alias over repeated `with_column(...)` calls. It
+        does not widen expression semantics or introduce another execution path.
+        """
+
+        items = _normalize_named_projection_items(
+            "with_columns",
+            columns,
+            named_expressions,
+        )
+        workflow: LazyFrame | UnsupportedWorkflowOperationReport = self
+        for name, expression in items:
+            if isinstance(workflow, UnsupportedWorkflowOperationReport):
+                return workflow
+            workflow = workflow.with_column(name, expression, check=check)
+        return workflow
+
+    def assign(
+        self,
+        **named_expressions: object,
+    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
+        """Alias for `with_columns(...)` using pandas-style naming."""
+
+        return self.with_columns(**named_expressions)
+
+    def grouping_sets(self, *sets: object, distinct: bool = False) -> "GroupedLazyFrame":
+        """Group over explicit key sets; an empty tuple/list denotes the total.
+
+        Example: frame.grouping_sets(["region", "currency"], ["region"], []).agg(...).
+        Duplicate sets are retained unless distinct=True.
+        """
+        return _grouping_frame(self, "GROUPING SETS", sets, distinct=distinct)
+
+    def rollup(self, *columns: object) -> "GroupedLazyFrame":
+        """Group over key prefixes; a tuple/list of keys is one rollup unit."""
+        return _grouping_frame(self, "ROLLUP", columns)
+
+    def cube(self, *columns: object) -> "GroupedLazyFrame":
+        """Group over key subsets; expansion is admitted by the native memory owner."""
+        return _grouping_frame(self, "CUBE", columns)
 
     def rolling(
         self,

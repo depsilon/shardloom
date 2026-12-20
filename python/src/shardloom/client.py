@@ -1,11 +1,9 @@
-"""Subprocess client for ShardLoom's CLI JSON protocol."""
+"""One client lifecycle for the native and explicit CLI transports."""
 
 from __future__ import annotations
 
 import json
 import os
-import re
-import subprocess
 import threading
 from pathlib import Path
 from typing import TYPE_CHECKING as _TYPE_CHECKING
@@ -30,7 +28,6 @@ from .errors import (
     ShardLoomBinaryNotFoundError,
     ShardLoomCommandError,
     ShardLoomProtocolError,
-    ShardLoomTimeoutError,
 )
 from . import models as _models
 from .models import Diagnostic, OutputEnvelope
@@ -133,10 +130,6 @@ DEFAULT_VORTEX_LOCAL_COMMIT_RECOVERY_SIGNALS = (
     "local-workspace",
     "cleanup-allowed",
 )
-_URI_WITH_AUTHORITY_RE = re.compile(
-    r"(?P<scheme>[A-Za-z][A-Za-z0-9+.-]*)://(?P<body>[^\s'\"<>)\],;]+)"
-)
-_MAX_COMMAND_PART_REDACTION_CHARS = 16_384
 
 
 class _BoundCommand(tuple):
@@ -205,6 +198,9 @@ else:
 
         __slots__ = ()
 
+        _command = _DeferredMethod("_client_binary", "BinaryResolution")
+        _command_args = _DeferredMethod("_client_binary", "BinaryResolution")
+        _worker_enabled = _DeferredMethod("_client_binary", "BinaryResolution")
         _binary_parts = _DeferredMethod("_client_binary", "BinaryResolution")
         _resolved_binary = _DeferredMethod("_client_binary", "BinaryResolution")
         _resolve_configured_binary = _DeferredMethod("_client_binary", "BinaryResolution")
@@ -745,63 +741,13 @@ class ShardLoomClient(_ClientCommands):
 
         return run_worker(self, args, check=check)
 
-    def _command(self, args: Sequence[CommandPart]) -> list[str]:
-        command = self._binary_parts()
-        command.extend(self._command_args(args))
-        return command
-
-    def _command_args(self, args: Sequence[CommandPart]) -> list[str]:
-        command_args = [str(arg) for arg in args]
-        if any(arg == "--float-policy" or arg.startswith("--float-policy=") for arg in command_args):
-            raise ValueError("--float-policy is fixed by the ShardLoomClient configuration")
-        if any(arg == "--recursion-limit" or arg.startswith("--recursion-limit=") for arg in command_args):
-            raise ValueError("--recursion-limit is fixed by the ShardLoomClient configuration")
-        if self.float_policy != "strict":
-            command_args.extend(("--float-policy", self.float_policy))
-        if self.recursion_limit != 1000:
-            command_args.extend(("--recursion-limit", str(self.recursion_limit)))
-        self._append_json_format(command_args)
-        return command_args
-
-    def _worker_enabled(self) -> bool:
-        if self._worker_disabled:
-            return False
-        if self._timeout is not None and os.name == "nt":
-            return False
-        configured = self._effective_env().get(ENV_PERSISTENT_WORKER)
-        if configured is not None:
-            return _env_truthy(configured)
-        if self._use_persistent_worker is not None:
-            return self._use_persistent_worker
-        return True
-
     def _close_worker(self) -> None:
         process = self._worker_process
         self._worker_process = None
         self._worker_stdout_buffer = b""
-        if process is None:
-            return
-        if process.stdin is not None:
-            try:
-                process.stdin.close()
-            except OSError:
-                pass
-        if process.poll() is None:
-            try:
-                process.wait(timeout=0.2)
-            except subprocess.TimeoutExpired:
-                process.terminate()
-                try:
-                    process.wait(timeout=0.5)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait(timeout=0.5)
-        for pipe in (process.stdout, process.stderr):
-            if pipe is not None:
-                try:
-                    pipe.close()
-                except OSError:
-                    pass
+        if process is not None:
+            from ._client_process import finish_worker
+            finish_worker(process)
 
     def _effective_env(self) -> Mapping[str, str]:
         if self._env is None:
@@ -842,43 +788,6 @@ class ShardLoomClient(_ClientCommands):
             return OutputEnvelope.from_json(payload)
         except ValueError as exc:
             raise ShardLoomProtocolError(str(exc)) from exc
-
-
-def _redact_command_for_error(command: Sequence[str]) -> tuple[str, ...]:
-    return tuple(_redact_command_part_for_error(part) for part in command)
-
-
-def _redact_command_part_for_error(part: str) -> str:
-    if len(part) > _MAX_COMMAND_PART_REDACTION_CHARS:
-        return f"<redacted-large-arg:{len(part)}chars>"
-    return _URI_WITH_AUTHORITY_RE.sub(_redact_uri_match_for_error, part)
-
-
-def _redact_uri_match_for_error(match: re.Match[str]) -> str:
-    scheme = match.group("scheme")
-    body = match.group("body")
-    body_without_query = re.split(r"[?#]", body, maxsplit=1)[0]
-    authority, separator, path = body_without_query.partition("/")
-    redacted_authority = _redact_uri_authority_for_error(scheme, authority)
-    return f"{scheme}://{redacted_authority}{separator}{path}"
-
-
-def _redact_uri_authority_for_error(scheme: str, authority: str) -> str:
-    normalized_scheme = scheme.lower()
-    if normalized_scheme in {"abfs", "abfss"} and not _adls_authority_has_userinfo(
-        authority
-    ):
-        return authority
-    if "@" not in authority:
-        return authority
-    return "<redacted>@" + authority.rsplit("@", 1)[1]
-
-
-def _adls_authority_has_userinfo(authority: str) -> bool:
-    if authority.count("@") > 1:
-        return True
-    container, separator, _account = authority.partition("@")
-    return bool(separator and ":" in container)
 
 
 def _iter_fanout_outputs(
@@ -957,6 +866,9 @@ def _timeout_from_env(env: Mapping[str, str]) -> float | None:
 # Keep the original shardloom.client import surface. Ordinary SQL and
 # DataFrame requests only need the workflow route and execution envelopes.
 if _TYPE_CHECKING:
+    import re as re
+    import subprocess as subprocess
+    from .errors import ShardLoomTimeoutError as ShardLoomTimeoutError
     from .execution_resources import merge_resource_limits as merge_resource_limits
     from .models import (
         ClaimSummary as ClaimSummary,
@@ -974,8 +886,15 @@ __getattr__, __dir__, __all__ = _deferred_exports(
             "_normalized_bundled_cli_arch_tag", "_is_executable_file", "_looks_like_path",
         ), "_client_binary"),
         "merge_resource_limits": "execution_resources",
+        "ShardLoomTimeoutError": "errors",
+        **dict.fromkeys((
+            "_redact_command_for_error", "_redact_command_part_for_error", "_redact_uri_match_for_error",
+            "_redact_uri_authority_for_error", "_adls_authority_has_userinfo",
+            "_URI_WITH_AUTHORITY_RE", "_MAX_COMMAND_PART_REDACTION_CHARS",
+        ), "_client_process"),
     },
     modules={
+        "re": "re", "subprocess": "subprocess",
         "math": "math", "csv": "csv", "platform": "platform", "selectors": "selectors", "shutil": "shutil",
         "time": "time", "importlib_resources": "importlib.resources",
     },

@@ -3,11 +3,62 @@
 
 from __future__ import annotations
 
+import ast
+import math
+
 from ._compat import dataclass
 from .query import (
     ColumnExpression, _expression_inputs, _is_non_string_sequence, _normalize_expression_column,
     _predicate_sql, _require_non_empty, _sql_case_branch, _sql_literal, col,
 )
+
+
+def _memory_value_type(value: object) -> str:
+    if value is None or isinstance(value, bool):
+        return "bool"
+    if isinstance(value, int):
+        if not -(1 << 63) <= value < (1 << 63):
+            raise ValueError("native row integers must fit int64")
+        return "int64"
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError("float native row values must be finite")
+        return "float64"
+    if isinstance(value, str):
+        return "utf8"
+    raise TypeError(
+        "native row values must be None, bool, int, float, or str"
+    )
+
+
+def _generated_literal_expression(expression: object) -> object:
+    if isinstance(expression, str):
+        text = expression.strip()
+        if not text:
+            raise ValueError("literal with_column expression must not be empty")
+        if not (text.startswith("lit(") and text.endswith(")")):
+            raise ValueError(
+                "literal with_column currently supports only lit(...) expressions "
+                "or direct Python bool/int/float literals"
+            )
+        inner = text[4:-1].strip()
+        if not inner:
+            raise ValueError("lit(...) expression must include a value")
+        lowered = inner.lower()
+        if lowered in {"true", "false"}:
+            return lowered == "true"
+        if lowered in {"null", "none"}:
+            return None
+        try:
+            parsed = ast.literal_eval(inner)
+        except (SyntaxError, ValueError) as exc:
+            raise ValueError(
+                "lit(...) expression must contain a bool, int, float, or quoted string"
+            ) from exc
+        _memory_value_type(parsed)
+        return parsed
+    _memory_value_type(expression)
+    return expression
 
 
 @dataclass(frozen=True, slots=True)

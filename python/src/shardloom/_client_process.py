@@ -5,12 +5,13 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import selectors
 import subprocess
 import time
 from typing import Sequence
 
-from .client import CommandPart, ShardLoomClient, _ShardLoomWorkerStartupError, _redact_command_for_error
+from .client import CommandPart, ShardLoomClient, _ShardLoomWorkerStartupError
 from .errors import (
     ShardLoomBinaryNotFoundError,
     ShardLoomCommandError,
@@ -18,6 +19,73 @@ from .errors import (
     ShardLoomTimeoutError,
 )
 from .models import OutputEnvelope
+
+
+_URI_WITH_AUTHORITY_RE = re.compile(
+    r"(?P<scheme>[A-Za-z][A-Za-z0-9+.-]*)://(?P<body>[^\s'\"<>)\],;]+)"
+)
+_MAX_COMMAND_PART_REDACTION_CHARS = 16_384
+
+
+def _redact_command_for_error(command: Sequence[str]) -> tuple[str, ...]:
+    return tuple(_redact_command_part_for_error(part) for part in command)
+
+
+def _redact_command_part_for_error(part: str) -> str:
+    if len(part) > _MAX_COMMAND_PART_REDACTION_CHARS:
+        return f"<redacted-large-arg:{len(part)}chars>"
+    return _URI_WITH_AUTHORITY_RE.sub(_redact_uri_match_for_error, part)
+
+
+def _redact_uri_match_for_error(match: re.Match[str]) -> str:
+    scheme = match.group("scheme")
+    body = match.group("body")
+    body_without_query = re.split(r"[?#]", body, maxsplit=1)[0]
+    authority, separator, path = body_without_query.partition("/")
+    redacted_authority = _redact_uri_authority_for_error(scheme, authority)
+    return f"{scheme}://{redacted_authority}{separator}{path}"
+
+
+def _redact_uri_authority_for_error(scheme: str, authority: str) -> str:
+    normalized_scheme = scheme.lower()
+    if normalized_scheme in {"abfs", "abfss"} and not _adls_authority_has_userinfo(
+        authority
+    ):
+        return authority
+    if "@" not in authority:
+        return authority
+    return "<redacted>@" + authority.rsplit("@", 1)[1]
+
+
+def _adls_authority_has_userinfo(authority: str) -> bool:
+    if authority.count("@") > 1:
+        return True
+    container, separator, _account = authority.partition("@")
+    return bool(separator and ":" in container)
+
+
+def finish_worker(process) -> None:
+    if process.stdin is not None:
+        try:
+            process.stdin.close()
+        except OSError:
+            pass
+    if process.poll() is None:
+        try:
+            process.wait(timeout=0.2)
+        except subprocess.TimeoutExpired:
+            process.terminate()
+            try:
+                process.wait(timeout=0.5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=0.5)
+    for pipe in (process.stdout, process.stderr):
+        if pipe is not None:
+            try:
+                pipe.close()
+            except OSError:
+                pass
 
 
 def run_subprocess(

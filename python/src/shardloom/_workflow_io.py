@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import TYPE_CHECKING, Iterable
+from typing import TYPE_CHECKING, Iterable, Mapping
 
 if TYPE_CHECKING:
     from .query import WorkflowSource
@@ -23,6 +23,35 @@ _TEXT = frozenset(("csv", "tsv", "json", "jsonl", "ndjson"))
 _TABLE_SELECTORS = {"iceberg": "snapshot_id", "delta": "version", "hudi": "instant"}
 SUPPORTED_SOURCE_FORMATS = ("vortex", "csv", "tsv", "json", "jsonl", "parquet", "arrow-ipc",
                             "avro", "orc", *_TABLE_SELECTORS)
+
+
+def table_snapshot(format_name, selection):
+    """Validate one explicit snapshot without inspecting a table or its schema."""
+    if format_name not in _TABLE_SELECTORS:
+        raise ValueError("table_snapshot requires an Iceberg, Delta, or Hudi source")
+    if not isinstance(selection, Mapping):
+        raise TypeError("table_snapshot must be a mapping")
+    if set(selection).difference(_TABLE_SELECTORS.values()):
+        raise ValueError("table_snapshot contains unknown selectors")
+    expected = _TABLE_SELECTORS[format_name]
+    if any(value is not None and name != expected for name, value in selection.items()):
+        raise ValueError(f"{format_name} sources accept only {expected}= as a snapshot selector")
+    selected = selection.get(expected)
+    if selected is None:
+        return ()
+    if expected == "instant":
+        if not isinstance(selected, str):
+            raise TypeError("instant must be a string")
+        if not selected or len(selected) > 32 or not selected.isascii() or not selected.isdigit():
+            raise ValueError("instant must contain 1 to 32 ASCII digits")
+    else:
+        if isinstance(selected, bool) or not isinstance(selected, int):
+            raise TypeError(f"{expected} must be an integer")
+        if expected == "snapshot_id" and not -(1 << 63) <= selected < 1 << 63:
+            raise ValueError("snapshot_id must fit in a signed 64-bit integer")
+        if expected == "version" and not 0 <= selected < 1 << 64:
+            raise ValueError("version must fit in an unsigned 64-bit integer")
+    return ((expected, selected),)
 
 
 def _remote(uri: str) -> bool:

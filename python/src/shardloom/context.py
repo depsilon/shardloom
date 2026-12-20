@@ -3,18 +3,15 @@
 from __future__ import annotations
 
 import os
-import json
 from datetime import date
-from hashlib import sha256
 from pathlib import Path
-from time import time_ns
 from typing import TYPE_CHECKING as _TYPE_CHECKING
 from typing import Mapping, Sequence
 
 from ._compat import dataclass
 from . import client as _client
 from . import _context_reports as _reports
-from ._exports import deferred_exports as _deferred_exports
+from ._exports import DeferredMethod as _DeferredMethod, deferred_exports as _deferred_exports
 from .client import (
     Binary,
     DEFAULT_PROFILE_ORDER,
@@ -29,23 +26,11 @@ from .execution_resources import (
 from . import query as _query
 from .query import (
     LazyFrame,
-    UnsupportedWorkflowOperationReport,
     Result,
     WorkflowSource,
-    read as read_source,
-    read_arrow_ipc,
-    read_avro,
-    sql_literal_select as generated_sql_literal_select,
-    sql_values as generated_sql_values,
-    read_csv,
-    read_tsv,
-    read_json,
-    read_orc,
-    read_parquet,
-    read_vortex,
-    sql as sql_workflow,
 )
-from .session import ShardLoomSession
+from ._scope import LocalScope as _LocalScope
+from . import diagnostics as _diagnostics
 
 DEFAULT_CAPABILITY_SCOPES = (
     "python",
@@ -65,12 +50,20 @@ DEFAULT_CAPABILITY_SCOPES = (
     "cross-cg",
 )
 SUPPORTED_ENGINE_MODES = ("auto", "batch", "live", "hybrid")
-_OBJECT_STORE_GENERATED_OUTPUT_DEFAULT_ROWS: tuple[Mapping[str, object], ...] = (
-    {"value": 1},
-)
 
 
-class ShardLoomContext:
+if _TYPE_CHECKING:
+    from ._context_outputs import GeneratedOutputs as _GeneratedOutputs
+else:
+    class _GeneratedOutputs:
+        __slots__ = ()
+
+        generated_output_to_object_store = _DeferredMethod("_context_outputs", "GeneratedOutputs")
+        generated_output_to_partitioned_object_store = _DeferredMethod("_context_outputs", "GeneratedOutputs")
+        foundry_generated_output = _DeferredMethod("_context_outputs", "GeneratedOutputs")
+
+
+class ShardLoomContext(_LocalScope, _GeneratedOutputs):
     """High-level Python context for side-effect-free discovery and explicit work.
 
     Constructing a context does not run the ShardLoom CLI, inspect datasets, probe
@@ -122,10 +115,6 @@ class ShardLoomContext:
         )
         self.engine = _normalize_engine_mode(engine)
         self._preparation_session: ShardLoomSession | None = None
-        from ._connected import Catalog
-        self.catalog = Catalog(self.client)
-        from ._batch_function import BatchFunctionRegistry
-        self.batch_functions = BatchFunctionRegistry(self.client)
 
     @property
     def resources(self) -> ExecutionResources | _LocalRequest | None:
@@ -167,8 +156,7 @@ class ShardLoomContext:
 
     def close(self) -> None:
         """Revoke new work and close shared session state, preserving completed data."""
-        self.catalog.clear()
-        self.batch_functions.clear()
+        self._clear_registries()
         if self._preparation_session is not None:
             self._preparation_session.close()
         else:
@@ -741,7 +729,7 @@ class ShardLoomContext:
         statement: str,
         *,
         check: bool = False,
-    ) -> UnsupportedWorkflowOperationReport:
+    ) -> _query.UnsupportedWorkflowOperationReport:
         """Return the unsupported report for SQL parsing."""
 
         return self._sql_unsupported("sql-parse", statement, check=check)
@@ -751,7 +739,7 @@ class ShardLoomContext:
         statement: str,
         *,
         check: bool = False,
-    ) -> UnsupportedWorkflowOperationReport:
+    ) -> _query.UnsupportedWorkflowOperationReport:
         """Return the unsupported report for SQL binding."""
 
         return self._sql_unsupported("sql-bind", statement, check=check)
@@ -761,7 +749,7 @@ class ShardLoomContext:
         statement: str,
         *,
         check: bool = False,
-    ) -> UnsupportedWorkflowOperationReport:
+    ) -> _query.UnsupportedWorkflowOperationReport:
         """Return the unsupported report for SQL planning."""
 
         return self._sql_unsupported("sql-plan", statement, check=check)
@@ -771,7 +759,7 @@ class ShardLoomContext:
         statement: str,
         *,
         check: bool = False,
-    ) -> UnsupportedWorkflowOperationReport:
+    ) -> _query.UnsupportedWorkflowOperationReport:
         """Return the unsupported report for SQL execution."""
 
         return self._sql_unsupported("sql-execute", statement, check=check)
@@ -789,13 +777,9 @@ class ShardLoomContext:
         """Bind SQL to immutable catalog/query-local plans and typed parameters."""
 
         _ = check
-        return sql_workflow(
-            statement,
-            input=input,
-            input_format=input_format,
-            parameters=parameters, relations=self.catalog.bindings(relations),
-            client=self.client,
-            resources=self.resources, resource_limits=self.resource_limits,
+        return self._sql_frame(
+            statement, input=input, input_format=input_format,
+            parameters=parameters, relations=relations,
         )
 
     def register(self, name: str, frame: LazyFrame, *, replace: bool = False) -> LazyFrame:
@@ -837,7 +821,7 @@ class ShardLoomContext:
     ) -> LazyFrame:
         """Create a scoped SQL VALUES generated source for local output runtime."""
 
-        return generated_sql_values(
+        return _query.sql_values(
             values_clause,
             client=self.client,
             resources=self.resources, resource_limits=self.resource_limits,
@@ -849,7 +833,7 @@ class ShardLoomContext:
     ) -> LazyFrame:
         """Create a scoped SQL literal SELECT generated source for local output runtime."""
 
-        return generated_sql_literal_select(
+        return _query.sql_literal_select(
             expression,
             client=self.client,
             resources=self.resources, resource_limits=self.resource_limits,
@@ -906,270 +890,6 @@ class ShardLoomContext:
             expression,
             client=self.client,
             resources=allocation,
-        )
-
-    def generated_output_to_object_store(
-        self,
-        target_uri: str | os.PathLike[str],
-        *,
-        rows: Sequence[Mapping[str, object]] | None = None,
-        staging_path: str | os.PathLike[str] | None = None,
-        output_format: str = "jsonl",
-        profile: str = "local-emulator",
-        idempotency_key: str | None = None,
-        allow_overwrite: bool = False,
-        rollback_after_commit: bool = False,
-        verify_recovery: bool = True,
-        memory_gb: int | None = None,
-        memory_bytes: int | None = None,
-        max_parallelism: int | None = None,
-        resources: ExecutionResources | None = None,
-        check: bool = True,
-    ) -> _reports.GeneratedObjectStoreOutputReport | UnsupportedWorkflowOperationReport:
-        """Write generated rows through the scoped local-emulator object-store route."""
-
-        target_ref = _require_non_empty_text("object-store target URI", target_uri)
-        normalized_profile = _require_non_empty_text("object-store profile", profile)
-        if _object_store_generated_output_requires_report_only(
-            target_ref,
-            normalized_profile,
-        ):
-            return self._source_free_unsupported(
-                "object-store-generated-output",
-                "object_store_generated_output",
-                target_ref,
-                check=check,
-            )
-
-        allocation = resolve_resources(
-            memory_gb=memory_gb, memory_bytes=memory_bytes, max_parallelism=max_parallelism,
-            resources=resources, inherited=self.resources, limits=self.resource_limits,
-        )
-        normalized_format = _normalize_generated_object_store_output_format(output_format)
-        staging_ref = (
-            _require_non_empty_text("object-store generated-output staging path", staging_path)
-            if staging_path is not None
-            else _generated_object_store_staging_path(target_ref, normalized_format)
-        )
-        generated_rows = (
-            _OBJECT_STORE_GENERATED_OUTPUT_DEFAULT_ROWS if rows is None else rows
-        )
-        generated_report = _query.from_rows(
-            generated_rows,
-            client=self.client,
-            resources=allocation,
-        ).write(
-            staging_ref,
-            output_format=normalized_format,
-            allow_overwrite=True,
-            check=check,
-        )
-        object_store_report = self.client.object_store_write_smoke(
-            generated_report.output_path,
-            target_ref,
-            profile=normalized_profile,
-            idempotency_key=idempotency_key,
-            allow_overwrite=allow_overwrite,
-            rollback_after_commit=rollback_after_commit,
-            resources=allocation,
-            check=check,
-        )
-        object_store_recovery_report = None
-        if (
-            verify_recovery
-            and object_store_report.status == "success"
-            and object_store_report.field("object_store_write_status") == "committed"
-        ):
-            object_store_recovery_report = self.client.object_store_write_recovery_smoke(
-                target_ref,
-                profile=normalized_profile,
-                idempotency_key=idempotency_key,
-                resources=allocation,
-                check=check,
-            )
-        return _reports.GeneratedObjectStoreOutputReport(
-            target_uri=target_ref,
-            staging_path=generated_report.output_path,
-            output_format=normalized_format,
-            provider_profile=normalized_profile,
-            generated_report=generated_report,
-            object_store_report=object_store_report,
-            object_store_recovery_report=object_store_recovery_report,
-        )
-
-    def generated_output_to_partitioned_object_store(
-        self,
-        partition_root_uri: str | os.PathLike[str],
-        *,
-        partition_values: Mapping[str, object],
-        rows: Sequence[Mapping[str, object]] | None = None,
-        staging_path: str | os.PathLike[str] | None = None,
-        output_format: str = "jsonl",
-        profile: str = "local-emulator",
-        output_file_name: str | os.PathLike[str] | None = None,
-        idempotency_key: str | None = None,
-        allow_overwrite: bool = False,
-        rollback_after_commit: bool = False,
-        verify_recovery: bool = True,
-        memory_gb: int | None = None,
-        memory_bytes: int | None = None,
-        max_parallelism: int | None = None,
-        resources: ExecutionResources | None = None,
-        check: bool = True,
-    ) -> _reports.GeneratedPartitionedObjectStoreOutputReport | UnsupportedWorkflowOperationReport:
-        """Write generated rows into a local-emulator partition path and verify discovery."""
-
-        root_ref = _require_non_empty_text(
-            "partitioned object-store generated-output root URI",
-            partition_root_uri,
-        )
-        normalized_profile = _require_non_empty_text("object-store profile", profile)
-        if _object_store_generated_output_requires_report_only(root_ref, normalized_profile):
-            return self._source_free_unsupported(
-                "object-store-generated-output",
-                "object_store_generated_output",
-                root_ref,
-                check=check,
-            )
-
-        allocation = resolve_resources(
-            memory_gb=memory_gb, memory_bytes=memory_bytes, max_parallelism=max_parallelism,
-            resources=resources, inherited=self.resources, limits=self.resource_limits,
-        )
-        normalized_format = _normalize_generated_object_store_output_format(output_format)
-        partition_segments = _normalize_generated_output_partition_segments(partition_values)
-        file_name = _generated_partition_output_file_name(output_file_name, normalized_format)
-        target_ref = str(Path(root_ref).joinpath(*partition_segments, file_name))
-        generated_object_store_report = self.generated_output_to_object_store(
-            target_ref,
-            rows=rows,
-            staging_path=staging_path,
-            output_format=normalized_format,
-            profile=normalized_profile,
-            idempotency_key=idempotency_key,
-            allow_overwrite=allow_overwrite,
-            rollback_after_commit=rollback_after_commit,
-            verify_recovery=verify_recovery,
-            resources=allocation,
-            check=check,
-        )
-        if isinstance(generated_object_store_report, UnsupportedWorkflowOperationReport):
-            return generated_object_store_report
-
-        partition_discovery_report = self.object_store_partition_discovery_smoke(
-            root_ref,
-            profile=normalized_profile,
-            partition_columns=tuple(
-                segment.split("=", 1)[0] for segment in partition_segments
-            ),
-            resources=allocation,
-            check=check,
-        )
-        return _reports.GeneratedPartitionedObjectStoreOutputReport(
-            partition_root_uri=root_ref,
-            partition_values={
-                key: value
-                for key, value in (
-                    segment.split("=", 1) for segment in partition_segments
-                )
-            },
-            partitioned_target_uri=target_ref,
-            generated_object_store_report=generated_object_store_report,
-            partition_discovery_report=partition_discovery_report,
-        )
-
-    def foundry_generated_output(
-        self,
-        output_ref: str | os.PathLike[str],
-        *,
-        rows: Sequence[Mapping[str, object]] | None = None,
-        evidence_ref: str | os.PathLike[str] | None = None,
-        allow_overwrite: bool = False,
-        memory_gb: int | None = None,
-        memory_bytes: int | None = None,
-        max_parallelism: int | None = None,
-        resources: ExecutionResources | None = None,
-        check: bool = False,
-    ) -> _reports.FoundryGeneratedOutputReport | UnsupportedWorkflowOperationReport:
-        """Write generated rows through the local Foundry-style dataset proof route."""
-
-        result_ref = _require_non_empty_text("Foundry output reference", output_ref)
-        if _foundry_generated_output_requires_report_only(result_ref):
-            return self._source_free_unsupported(
-                "foundry-generated-output",
-                "foundry_generated_output",
-                result_ref,
-                check=check,
-            )
-
-        allocation = resolve_resources(
-            memory_gb=memory_gb, memory_bytes=memory_bytes, max_parallelism=max_parallelism,
-            resources=resources, inherited=self.resources, limits=self.resource_limits,
-        )
-        result_dataset = Path(result_ref)
-        evidence_dataset = (
-            Path(_require_non_empty_text("Foundry evidence dataset reference", evidence_ref))
-            if evidence_ref is not None
-            else _default_foundry_evidence_dataset_path(result_dataset)
-        )
-        generated_rows = _OBJECT_STORE_GENERATED_OUTPUT_DEFAULT_ROWS if rows is None else rows
-        result_part = result_dataset / "part-00000.jsonl"
-        generated_report = _query.from_rows(
-            generated_rows,
-            client=self.client,
-            resources=allocation,
-        ).write(
-            result_part,
-            output_format="jsonl",
-            allow_overwrite=allow_overwrite,
-            check=check,
-        )
-        if (not isinstance(generated_report, Result)
-                or generated_report.status != "success"
-                or generated_report.rows_written is None):
-            raise ValueError("generated result sink did not report a successful native write")
-        result_dataset_report = _write_foundry_style_dataset_metadata(
-            result_dataset,
-            result_part,
-            dataset_role="result_dataset",
-            row_count=generated_report.rows_written,
-            content_digest=generated_report.output_sha256,
-            metadata={
-                "source_kind": "memory_rows",
-                "output_commit_status": generated_report.output_commit_status,
-                "output_native_io_certificate_status": (
-                    generated_report.native_io_certificate_status
-                ),
-            },
-        )
-        evidence_dataset_report = _write_foundry_style_dataset(
-            evidence_dataset,
-            (
-                {
-                    "proof_step": "generated_output",
-                    "command": generated_report.envelope.command,
-                    "status": generated_report.envelope.status,
-                    "fields": generated_report.envelope.field_map,
-                    "evidence_summary": generated_report.evidence_summary.as_dict(),
-                    "claim_summary": generated_report.claim_summary.as_dict(),
-                },
-            ),
-            dataset_role="evidence_dataset",
-            metadata={
-                "result_dataset_ref": str(result_dataset),
-                "output_commit_status": generated_report.output_commit_status,
-                "output_native_io_certificate_status": (
-                    generated_report.native_io_certificate_status
-                ),
-            },
-        )
-        return _reports.FoundryGeneratedOutputReport(
-            output_ref=result_ref,
-            result_dataset_path=str(result_dataset),
-            evidence_dataset_path=str(evidence_dataset),
-            generated_report=generated_report,
-            result_dataset_report=result_dataset_report,
-            evidence_dataset_report=evidence_dataset_report,
         )
 
     def rest_api_contract_plan(self, *, check: bool = True) -> _client.RestApiContractPlan:
@@ -1371,88 +1091,7 @@ class ShardLoomContext:
     ) -> LazyFrame:
         """Declare a lazy native Vortex source using this context's client."""
 
-        return read_vortex(uri, schema=schema, client=self.client, engine_mode=self.engine, resources=self.resources, resource_limits=self.resource_limits)
-
-    def read(
-        self,
-        uri: str | os.PathLike[str],
-        *,
-        input_format: str | None = None,
-        schema: Mapping[str, object] | None = None,
-    ) -> LazyFrame:
-        """Declare a lazy local source with an optional explicit collection format."""
-
-        return read_source(uri, input_format=input_format, schema=schema, client=self.client, engine_mode=self.engine, resources=self.resources, resource_limits=self.resource_limits)
-
-    def read_csv(
-        self,
-        uri: str | os.PathLike[str],
-        *,
-        schema: Mapping[str, object] | None = None,
-    ) -> LazyFrame:
-        """Declare a lazy CSV source using this context's execution settings."""
-
-        return read_csv(uri, schema=schema, client=self.client, engine_mode=self.engine, resources=self.resources, resource_limits=self.resource_limits)
-
-    def read_tsv(
-        self,
-        uri: str | os.PathLike[str],
-        *,
-        schema: Mapping[str, object] | None = None,
-    ) -> LazyFrame:
-        """Declare a lazy quoted TAB-delimited source using this context's execution settings."""
-
-        return read_tsv(uri, schema=schema, client=self.client, engine_mode=self.engine, resources=self.resources, resource_limits=self.resource_limits)
-
-    def read_json(
-        self,
-        uri: str | os.PathLike[str],
-        *,
-        schema: Mapping[str, object] | None = None,
-    ) -> LazyFrame:
-        """Declare a lazy JSON/NDJSON source using this context's execution settings."""
-
-        return read_json(uri, schema=schema, client=self.client, engine_mode=self.engine, resources=self.resources, resource_limits=self.resource_limits)
-
-    def read_parquet(
-        self,
-        uri: str | os.PathLike[str],
-        *,
-        schema: Mapping[str, object] | None = None,
-    ) -> LazyFrame:
-        """Declare a lazy Parquet source using this context's execution settings."""
-
-        return read_parquet(uri, schema=schema, client=self.client, engine_mode=self.engine, resources=self.resources, resource_limits=self.resource_limits)
-
-    def read_arrow_ipc(
-        self,
-        uri: str | os.PathLike[str],
-        *,
-        schema: Mapping[str, object] | None = None,
-    ) -> LazyFrame:
-        """Declare a lazy Arrow IPC source using this context's execution settings."""
-
-        return read_arrow_ipc(uri, schema=schema, client=self.client, engine_mode=self.engine, resources=self.resources, resource_limits=self.resource_limits)
-
-    def read_avro(
-        self,
-        uri: str | os.PathLike[str],
-        *,
-        schema: Mapping[str, object] | None = None,
-    ) -> LazyFrame:
-        """Declare a lazy Avro source using this context's execution settings."""
-
-        return read_avro(uri, schema=schema, client=self.client, engine_mode=self.engine, resources=self.resources, resource_limits=self.resource_limits)
-
-    def read_orc(
-        self,
-        uri: str | os.PathLike[str],
-        *,
-        schema: Mapping[str, object] | None = None,
-    ) -> LazyFrame:
-        """Declare a lazy ORC source using this context's execution settings."""
-
-        return read_orc(uri, schema=schema, client=self.client, engine_mode=self.engine, resources=self.resources, resource_limits=self.resource_limits)
+        return self._read_file("vortex", uri, schema)
 
     def prepare_vortex(
         self,
@@ -1741,7 +1380,7 @@ class ShardLoomContext:
         resource_limits: ExecutionResourceLimits | None = None,
         float_policy: str | None = None,
         recursion_limit: int | None = None,
-    ) -> ShardLoomSession:
+    ) -> _diagnostics.ShardLoomSession:
         """Return a compatibility session sharing this context's lifetime.
 
         The unconfigured session also owns this context's prepared-artifact
@@ -1767,6 +1406,8 @@ class ShardLoomContext:
             max_parallelism=max_parallelism, resources=resources,
             inherited=self.resources, limits=merge_resource_limits(self.resource_limits, resource_limits), origin="session",
         )
+        from .session import ShardLoomSession
+
         result = ShardLoomSession(
             self.client,
             engine=self.engine,
@@ -1925,7 +1566,7 @@ class ShardLoomContext:
         memory_bytes: int | None = None,
         max_parallelism: int | None = None,
         resources: ExecutionResources | None = None,
-    ) -> LazyFrame | UnsupportedWorkflowOperationReport:
+    ) -> LazyFrame | _query.UnsupportedWorkflowOperationReport:
         """Normalize a bounded pandas input into native scalar rows."""
         allocation = local_resources(
             memory_gb=memory_gb, memory_bytes=memory_bytes, max_parallelism=max_parallelism,
@@ -1951,7 +1592,7 @@ class ShardLoomContext:
         memory_bytes: int | None = None,
         max_parallelism: int | None = None,
         resources: ExecutionResources | None = None,
-    ) -> LazyFrame | UnsupportedWorkflowOperationReport:
+    ) -> LazyFrame | _query.UnsupportedWorkflowOperationReport:
         """Import a columnar input directly when using the native transport.
 
         Native results from the same session retain their existing owner.
@@ -2001,7 +1642,7 @@ class ShardLoomContext:
         memory_bytes: int | None = None,
         max_parallelism: int | None = None,
         resources: ExecutionResources | None = None,
-    ) -> LazyFrame | UnsupportedWorkflowOperationReport:
+    ) -> LazyFrame | _query.UnsupportedWorkflowOperationReport:
         """Import a snapshot of an Arrow IPC file or stream under the current grant."""
         allocation = local_resources(
             memory_gb=memory_gb, memory_bytes=memory_bytes, max_parallelism=max_parallelism,
@@ -2030,7 +1671,7 @@ class ShardLoomContext:
         statement: str,
         *,
         check: bool,
-    ) -> UnsupportedWorkflowOperationReport:
+    ) -> _query.UnsupportedWorkflowOperationReport:
         workflow = LazyFrame(
             source=WorkflowSource("sql", "sql:statement"),
             client=self.client,
@@ -2043,7 +1684,7 @@ class ShardLoomContext:
             statement,
             check=check,
         )
-        return UnsupportedWorkflowOperationReport(
+        return _query.UnsupportedWorkflowOperationReport(
             workflow=workflow,
             operation=operation,
             envelope=envelope,
@@ -2056,7 +1697,7 @@ class ShardLoomContext:
         target_ref: str,
         *,
         check: bool,
-    ) -> UnsupportedWorkflowOperationReport:
+    ) -> _query.UnsupportedWorkflowOperationReport:
         workflow = LazyFrame(
             source=WorkflowSource("generated_source", f"source_free:{source_free_case}"),
             client=self.client,
@@ -2069,7 +1710,7 @@ class ShardLoomContext:
             target_ref,
             check=check,
         )
-        return UnsupportedWorkflowOperationReport(
+        return _query.UnsupportedWorkflowOperationReport(
             workflow=workflow,
             operation=operation,
             envelope=envelope,
@@ -2165,7 +1806,7 @@ def session(
     resource_limits: ExecutionResourceLimits | None = None,
     float_policy: str | None = None,
     recursion_limit: int | None = None,
-) -> ShardLoomSession:
+) -> _diagnostics.ShardLoomSession:
     """Return a caller-owned local ShardLoom session.
 
     This is a convenience wrapper over `context(...).session(...)`; constructing
@@ -2194,246 +1835,6 @@ def session(
     ).session(session_id=session_id)
 
 
-def _require_non_empty_text(label: str, value: object) -> str:
-    text = str(value).strip()
-    if not text:
-        raise ValueError(f"{label} must not be empty")
-    return text
-
-
-def _object_store_generated_output_requires_report_only(
-    target_ref: str,
-    profile: str,
-) -> bool:
-    if profile != "local-emulator":
-        return True
-    _scheme, separator, _rest = target_ref.partition("://")
-    return bool(separator)
-
-
-def _normalize_generated_object_store_output_format(output_format: str) -> str:
-    normalized = output_format.strip().lower()
-    aliases = {
-        "json-array": "json",
-        "json-lines": "jsonl",
-        "ndjson": "jsonl",
-        "inline-jsonl": "jsonl",
-        "arrow": "arrow-ipc",
-        "arrow_ipc": "arrow-ipc",
-        "ipc": "arrow-ipc",
-        "feather": "arrow-ipc",
-        "vtx": "vortex",
-    }
-    normalized = aliases.get(normalized, normalized)
-    if normalized in {"json", "jsonl", "csv", "parquet", "arrow-ipc", "avro", "orc", "vortex"}:
-        return normalized
-    raise ValueError(
-        "object-store generated output currently supports JSON arrays, JSONL, CSV, and "
-        "feature-gated Parquet/Arrow IPC/Avro/ORC/Vortex staging formats"
-    )
-
-
-def _generated_object_store_staging_path(target_ref: str, output_format: str) -> str:
-    target_path = Path(target_ref)
-    parent = target_path.parent
-    staging_parent = (
-        parent / ".shardloom-generated-output-staging"
-        if str(parent) not in {"", "."}
-        else Path(".shardloom-generated-output-staging")
-    )
-    target_name = target_path.name or "generated-output"
-    digest = sha256(f"{target_ref}|{output_format}".encode("utf-8")).hexdigest()[:16]
-    extension = {
-        "json": "json",
-        "jsonl": "jsonl",
-        "csv": "csv",
-        "parquet": "parquet",
-        "arrow-ipc": "arrow",
-        "avro": "avro",
-        "orc": "orc",
-        "vortex": "vortex",
-    }[output_format]
-    return str(staging_parent / f"{target_name}.{digest}.{extension}")
-
-
-def _normalize_generated_output_partition_segments(
-    partition_values: Mapping[str, object],
-) -> tuple[str, ...]:
-    if not partition_values:
-        raise ValueError("partition_values must include at least one key=value partition")
-    segments: list[str] = []
-    for key, value in partition_values.items():
-        normalized_key = _require_safe_partition_path_part("partition key", key)
-        normalized_value = _require_safe_partition_path_part("partition value", value)
-        if "=" in normalized_key:
-            raise ValueError("partition key must not contain '='")
-        segments.append(f"{normalized_key}={normalized_value}")
-    return tuple(segments)
-
-
-def _require_safe_partition_path_part(label: str, value: object) -> str:
-    text = _require_non_empty_text(label, value)
-    if any(separator in text for separator in ("/", "\\")):
-        raise ValueError(f"{label} must not contain path separators")
-    return text
-
-
-def _generated_partition_output_file_name(
-    output_file_name: str | os.PathLike[str] | None,
-    output_format: str,
-) -> str:
-    if output_file_name is not None:
-        return _require_safe_partition_path_part("partition output file name", output_file_name)
-    extension = {
-        "json": "json",
-        "jsonl": "jsonl",
-        "csv": "csv",
-        "parquet": "parquet",
-        "arrow-ipc": "arrow",
-        "avro": "avro",
-        "orc": "orc",
-        "vortex": "vortex",
-    }[output_format]
-    return f"part-00000.{extension}"
-
-
-def _foundry_generated_output_requires_report_only(output_ref: str) -> bool:
-    _scheme, separator, _rest = output_ref.partition("://")
-    return bool(separator)
-
-
-def _default_foundry_evidence_dataset_path(result_dataset: Path) -> Path:
-    if result_dataset.name == "result-dataset":
-        return result_dataset.parent / "evidence-dataset"
-    return result_dataset.parent / f"{result_dataset.name}-evidence"
-
-
-def _write_foundry_style_dataset_metadata(
-    dataset_path: Path,
-    part_path: Path,
-    *,
-    dataset_role: str,
-    row_count: int,
-    content_digest: str | None,
-    metadata: Mapping[str, object],
-) -> Mapping[str, object]:
-    dataset_path.mkdir(parents=True, exist_ok=True)
-    report: dict[str, object] = {
-        "schema_version": "shardloom.python.foundry_style_dataset_output.v1",
-        "dataset_role": dataset_role,
-        "dataset_api": "local_foundry_style_output_dataset_api",
-        "dataset_path": str(dataset_path),
-        "part_path": str(part_path),
-        "row_count": row_count,
-        "content_digest": content_digest,
-        "foundry_runtime_invoked": False,
-        "foundry_compute_invoked": False,
-        "foundry_spark_invoked": False,
-        "foundry_output_api_invoked": False,
-        "foundry_style_output_api_invoked": True,
-        "direct_s3_write_invoked": False,
-        "object_store_write_invoked": False,
-        "fallback_attempted": False,
-        "external_engine_invoked": False,
-        "claim_gate_status": "not_claim_grade",
-        "metadata": dict(metadata),
-    }
-    _write_text_workspace_safe(
-        dataset_path / "_dataset_metadata.json",
-        json.dumps(report, indent=2, sort_keys=True) + "\n",
-    )
-    return report
-
-
-def _write_foundry_style_dataset(
-    dataset_path: Path,
-    rows: Sequence[Mapping[str, object]],
-    *,
-    dataset_role: str,
-    metadata: Mapping[str, object],
-) -> Mapping[str, object]:
-    dataset_path.mkdir(parents=True, exist_ok=True)
-    part_path = dataset_path / "part-00000.jsonl"
-    normalized_rows = [dict(row) for row in rows]
-    part_text = "".join(
-        json.dumps(row, sort_keys=True) + "\n" for row in normalized_rows
-    )
-    _write_text_workspace_safe(part_path, part_text)
-    digest = "sha256:" + sha256(part_text.encode("utf-8")).hexdigest()
-    return _write_foundry_style_dataset_metadata(
-        dataset_path,
-        part_path,
-        dataset_role=dataset_role,
-        row_count=len(normalized_rows),
-        content_digest=digest,
-        metadata=metadata,
-    )
-
-
-def _write_text_workspace_safe(
-    path: Path,
-    content: str,
-    *,
-    allow_overwrite: bool = True,
-) -> None:
-    _reject_workspace_unsafe_path(path)
-    if not allow_overwrite and (path.exists() or path.is_symlink()):
-        raise FileExistsError(f"workspace-safe output target already exists: {path}")
-    _ensure_workspace_safe_directory(path.parent)
-    _reject_workspace_unsafe_path(path)
-    staging_path = path.with_name(
-        f".{path.name}.shardloom-tmp-{os.getpid()}-{time_ns()}"
-    )
-    _reject_workspace_unsafe_path(staging_path)
-    try:
-        fd = os.open(
-            staging_path,
-            os.O_WRONLY | os.O_CREAT | os.O_EXCL,
-            0o666,
-        )
-        with os.fdopen(fd, "w", encoding="utf-8") as staged:
-            staged.write(content)
-            staged.flush()
-            os.fsync(staged.fileno())
-        _reject_workspace_unsafe_path(path)
-        if not allow_overwrite and (path.exists() or path.is_symlink()):
-            raise FileExistsError(f"workspace-safe output target already exists: {path}")
-        os.replace(staging_path, path)
-    except Exception:
-        try:
-            staging_path.unlink()
-        except FileNotFoundError:
-            pass
-        raise
-
-
-def _ensure_workspace_safe_directory(path: Path) -> None:
-    _reject_workspace_unsafe_path(path)
-    path.mkdir(parents=True, exist_ok=True)
-    _reject_workspace_unsafe_path(path)
-    if not path.is_dir():
-        raise NotADirectoryError(f"workspace-safe output parent is not a directory: {path}")
-
-
-def _reject_workspace_unsafe_path(path: Path) -> None:
-    if ".." in path.parts:
-        raise ValueError(f"workspace-safe output path must not contain '..': {path}")
-    absolute = path if path.is_absolute() else Path.cwd() / path
-    for candidate in (absolute, *absolute.parents):
-        if candidate.is_symlink():
-            raise ValueError(
-                f"workspace-safe output path crosses symlink component: {candidate}"
-            )
-        if candidate.exists():
-            break
-    if path.exists() and not path.is_dir():
-        stat_result = path.stat()
-        if getattr(stat_result, "st_nlink", 1) > 1:
-            raise ValueError(
-                f"workspace-safe output target has multiple hardlinks: {path}"
-            )
-
-
 def _normalize_engine_mode(engine: str) -> str:
     normalized = engine.strip().lower().replace("_", "-")
     if normalized not in SUPPORTED_ENGINE_MODES:
@@ -2443,6 +1844,17 @@ def _normalize_engine_mode(engine: str) -> str:
 
 # Keep existing module imports available without loading reports on every request.
 if _TYPE_CHECKING:
+    from .query import (
+        read as read_source, read_arrow_ipc as read_arrow_ipc, read_avro as read_avro,
+        read_csv as read_csv, read_json as read_json, read_orc as read_orc,
+        read_parquet as read_parquet, read_tsv as read_tsv, read_vortex as read_vortex,
+    )
+    from .query import UnsupportedWorkflowOperationReport as UnsupportedWorkflowOperationReport, sql as sql_workflow
+    from .query import sql_literal_select as generated_sql_literal_select, sql_values as generated_sql_values
+    import json as json
+    from time import time_ns as time_ns
+    from hashlib import sha256 as sha256
+    from .session import ShardLoomSession as ShardLoomSession
     from ._context_reports import (
         CapabilityPosture as CapabilityPosture, CapabilityView as CapabilityView,
         ContextCapabilities as ContextCapabilities,
@@ -2575,7 +1987,33 @@ if _TYPE_CHECKING:
 __getattr__, __dir__, __all__ = _deferred_exports(
     globals(),
     {
+        "UnsupportedWorkflowOperationReport": "query",
+        "read_source": ("query", "read"),
+        **dict.fromkeys((
+            "read_arrow_ipc", "read_avro", "read_csv", "read_json", "read_orc", "read_parquet", "read_tsv", "read_vortex",
+        ), "query"),
+        "sql_workflow": ("query", "sql"),
+        **dict.fromkeys((
+            "_OBJECT_STORE_GENERATED_OUTPUT_DEFAULT_ROWS",
+            "_require_non_empty_text",
+            "_object_store_generated_output_requires_report_only",
+            "_normalize_generated_object_store_output_format",
+            "_generated_object_store_staging_path",
+            "_normalize_generated_output_partition_segments",
+            "_require_safe_partition_path_part",
+            "_generated_partition_output_file_name",
+            "_foundry_generated_output_requires_report_only",
+            "_default_foundry_evidence_dataset_path",
+            "_write_foundry_style_dataset_metadata",
+            "_write_foundry_style_dataset",
+            "_write_text_workspace_safe",
+            "_ensure_workspace_safe_directory",
+            "_reject_workspace_unsafe_path",
+        ), "_context_outputs"),
+        "generated_sql_literal_select": ("query", "sql_literal_select"),
+        "generated_sql_values": ("query", "sql_values"),
         **_reports._REPORTS,
+        "ShardLoomSession": "session",
         "from_batches": "query",
         "from_rows": "query",
         "generated_literal_table": ("query", "literal_table"),
@@ -2621,4 +2059,5 @@ __getattr__, __dir__, __all__ = _deferred_exports(
         "USER_ROUTE_CAPABILITY_ROWS": "_workflow_catalog",
         "ETL_WORKFLOW_CAPABILITY_ROWS": "_workflow_catalog",
     },
+    modules={"json": "json", "time_ns": ("time", "time_ns"), "sha256": ("hashlib", "sha256")},
 )

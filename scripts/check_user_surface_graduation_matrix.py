@@ -140,29 +140,49 @@ def public_methods(repo_root: Path, relative: str, class_name: str) -> list[str]
         return [
             item.name
             for node in root.body if isinstance(node, ast.ClassDef) and node.name == name
-            for item in node.body if isinstance(item, ast.FunctionDef) and not item.name.startswith("_")
+            for item in node.body if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and not item.name.startswith("_")
         ]
 
     names = methods(tree, class_name)
-    if class_name == "ShardLoomClient":
+    if class_name == "ShardLoomContext":
+        # Count inherited readers only when the context actually imports and
+        # inherits this owner. Shadowing one would restore two public routes.
+        bases = [base.id for node in tree.body if isinstance(node, ast.ClassDef)
+                 and node.name == class_name for base in node.bases if isinstance(base, ast.Name)]
+        imported = [alias.asname or alias.name for node in tree.body if isinstance(node, ast.ImportFrom)
+                    and node.level == 1 and node.module == "_scope"
+                    for alias in node.names if alias.name == "LocalScope"]
+        readers = methods(ast.parse(read_text(path.with_name("_scope.py"))), "LocalScope")
+        if (len(imported) != 1 or imported[0] not in bases or not readers
+                or set(readers).intersection(names) or len(readers) != len(set(readers))):
+            raise ValueError("context readers differ from their shared public methods")
+        names.extend(readers)
+    deferred = {
+        "ShardLoomClient": ("_ClientCommands", "_client_commands", "ClientCommands"),
+        "ShardLoomContext": ("_GeneratedOutputs", "_context_outputs", "GeneratedOutputs"),
+    }
+    if class_name in deferred:
         # Direct class and instance access expose these methods through the
         # same public API. A stale declaration must fail the inventory check.
-        commands = ast.parse(read_text(path.with_name("_client_commands.py")))
-        owners = methods(commands, "ClientCommands")
+        mixin, module, owner = deferred[class_name]
+        public = [node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == class_name]
+        if len(public) != 1 or not any(isinstance(base, ast.Name) and base.id == mixin for base in public[0].bases):
+            raise ValueError(f"{class_name} must inherit its declared {mixin} methods")
+        owners = methods(ast.parse(read_text(path.with_name(module + ".py"))), owner)
         bindings = [
             target.id
             for group in ast.walk(tree)
-            if isinstance(group, ast.ClassDef) and group.name == "_ClientCommands"
+            if isinstance(group, ast.ClassDef) and group.name == mixin
             for node in group.body
             if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call)
             and isinstance(node.value.func, ast.Name) and node.value.func.id == "_DeferredMethod"
             and len(node.value.args) == 2 and not node.value.keywords
             and all(isinstance(arg, ast.Constant) for arg in node.value.args)
-            and [arg.value for arg in node.value.args] == ["_client_commands", "ClientCommands"]
+            and [arg.value for arg in node.value.args] == [module, owner]
             for target in node.targets if isinstance(target, ast.Name)
         ]
-        if Counter(bindings) != Counter(owners) or set(bindings).intersection(names):
-            raise ValueError("client command declarations differ from their public methods")
+        if not owners or Counter(bindings) != Counter(owners) or set(bindings).intersection(names):
+            raise ValueError(f"{class_name} declarations differ from their public methods in {module}")
         names.extend(bindings)
     return names
 
