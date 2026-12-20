@@ -1159,7 +1159,7 @@ class FrameTransforms:
         the action, and metrics become available on its completed Result.
         Scalar expressions inside aggregates use native type and null rules.
         """
-        from ._connected import identifier
+        from ._catalog import identifier
         name = identifier(name, label="observation name")
         if getattr(self.client, "transport", "subprocess") != "native":
             raise ValueError("observations require the in-process native transport")

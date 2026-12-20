@@ -6,7 +6,9 @@ use super::{
     Lowerer, NativeResult, NativeWindowFunction, Plan, Project, ProjectionRequest, Side, Subquery,
     SubqueryKind, Window, expression_source_columns, unsupported_sql_error,
 };
-use shardloom_vortex::relational_query::VortexRelationalStage as Stage;
+use shardloom_vortex::relational_query::{
+    VortexRelationalFrameFunction as FrameFunction, VortexRelationalStage as Stage,
+};
 
 type Columns = BTreeSet<String>;
 
@@ -164,41 +166,43 @@ impl ProjectionHint {
     }
 }
 
-fn window_columns(window: &Window, required: Option<&Columns>) -> Columns {
-    let mut needed = window
+/// Keep name resolution, reader hints and pruning on the same Vortex
+/// dependencies. Pass-through fields are resolved before outer demand can
+/// remove them. Partition, ordering and measure fields always drive the window.
+pub(super) fn window_inputs<'a>(
+    window: &'a Window,
+    required: Option<&'a Columns>,
+) -> impl Iterator<Item = &'a ColumnRef> {
+    let columns = window
         .columns
         .iter()
-        .filter(|column| required.is_none_or(|names| names.contains(column.as_str())))
+        .filter(move |column| required.is_none_or(|names| names.contains(column.as_str())));
+    // Match SQL diagnostics when more than one reference is invalid.
+    let dependencies = window.expressions.iter().flat_map(|expression| {
+        let source = match &expression.function {
+            NativeWindowFunction::Lag { column, .. }
+            | NativeWindowFunction::Lead { column, .. }
+            | NativeWindowFunction::Fill { column, .. } => Some(column),
+            _ => None,
+        };
+        let frame = match &expression.function {
+            NativeWindowFunction::Framed(function) => Some(function),
+            _ => None,
+        };
+        expression
+            .partition_by
+            .iter()
+            .chain(expression.order_by.iter().map(|key| &key.column))
+            .chain(source)
+            .chain(frame.into_iter().flat_map(FrameFunction::input_columns))
+    });
+    dependencies.chain(columns)
+}
+
+fn window_columns(window: &Window, required: Option<&Columns>) -> Columns {
+    window_inputs(window, required)
         .map(|column| column.as_str().to_owned())
-        .collect::<Columns>();
-    for expression in &window.expressions {
-        needed.extend(
-            expression
-                .partition_by
-                .iter()
-                .map(|column| column.as_str().to_owned()),
-        );
-        needed.extend(
-            expression
-                .order_by
-                .iter()
-                .map(|key| key.column.as_str().to_owned()),
-        );
-        if let NativeWindowFunction::Lag { column, .. }
-        | NativeWindowFunction::Lead { column, .. }
-        | NativeWindowFunction::Fill { column, .. } = &expression.function
-        {
-            needed.insert(column.as_str().to_owned());
-        }
-        if let NativeWindowFunction::Framed(function) = &expression.function {
-            needed.extend(
-                function
-                    .input_columns()
-                    .map(|column| column.as_str().to_owned()),
-            );
-        }
-    }
-    needed
+        .collect()
 }
 
 /// SQL supplies a namespace of possible join outputs. A typed join supplies

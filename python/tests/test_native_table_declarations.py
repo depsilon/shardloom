@@ -156,7 +156,7 @@ class NativeTableDeclarationTests(unittest.TestCase):
         factory.assert_not_called()
 
     def test_process_and_native_input_reject_wrong_snapshot_domains(self):
-        from shardloom._native_inputs import request_arguments
+        from shardloom._native_request import request_arguments
         from shardloom._workflow_arguments import _source_bindings_command_arg
 
         for fmt, selection, error in (

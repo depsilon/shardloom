@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Reusable immutable window declarations for the shared native SQL binder."""
+"""Reusable immutable window declarations for the shared native binder."""
 
 from __future__ import annotations
 
@@ -96,39 +96,54 @@ class WindowSpec(ExpressionInputs):
         default=None, init=False, repr=False, compare=False,
     )
 
-    def _with_keys(self, columns: tuple[object, ...], suffix: str = "") -> "WindowSpec":
+    # Only methods that receive the original operands can supply native
+    # keys and frame bounds. Replacing SQL fields drops these proofs.
+    _keys: tuple | None = field(default=None, init=False, repr=False, compare=False)
+    _rows: tuple | None = field(default=None, init=False, repr=False, compare=False)
+
+    def _with_keys(self, columns: tuple[object, ...], order_by=None) -> "WindowSpec":
         from .execution_resources import merge_resource_limits
         from .query import _column_inputs, _column_items
+        from ._window_expressions import _key_names
 
         items = _column_items(columns)
-        values = tuple(text + suffix for text, _ in items)
+        names = _key_names(items)
+        partition_keys, order_keys = getattr(self, "_keys", None) or (None, None)
+        if order_by is None:
+            keys = {"_partition": tuple(text for text, _ in items)}
+            partition_keys = names
+        else:
+            descending, nulls = order_by
+            suffix = (" DESC" if descending else " ASC") + ("" if nulls is None else f" NULLS {nulls.upper()}")
+            keys = {"_order": tuple(text + suffix for text, _ in items)}
+            order_keys = None
+            if names and (nulls is None or type(nulls) is str):
+                order_keys = tuple((name, descending, nulls) for name in names)
         inputs = _column_inputs(items)
-        keys = {"_order": values} if suffix else {"_partition": values}
         # Older pickled declarations have no per-clause metadata. Treat
         # their combined inputs as explicit, preserving the original limits.
         previous = getattr(self, "_inputs", None)
-        if previous is None and inputs == _EMPTY_INPUTS and self.resource_limits is None:
-            return replace(self, **keys)
-
-        inherited, partition, order = previous or (
-            (self.source_bindings, self.resource_limits), _EMPTY_INPUTS, _EMPTY_INPUTS,
-        )
-        if suffix:
-            order = inputs
-        else:
-            partition = inputs
-        clauses = (inherited, partition, order)
-        updated = replace(
-            self, **keys,
-            source_bindings=tuple(source for sources, _ in clauses for source in sources),
-            resource_limits=merge_resource_limits(*(limit for _, limit in clauses)),
-        )
+        clauses = None
+        if previous is not None or inputs != _EMPTY_INPUTS or self.resource_limits is not None:
+            inherited, partition, order = previous or (
+                (self.source_bindings, self.resource_limits), _EMPTY_INPUTS, _EMPTY_INPUTS,
+            )
+            clauses = (inherited, partition, inputs) if order_by else (inherited, inputs, order)
+            keys.update(
+                source_bindings=tuple(source for sources, _ in clauses for source in sources),
+                resource_limits=merge_resource_limits(*(limit for _, limit in clauses)),
+            )
+        updated = replace(self, **keys)
         object.__setattr__(updated, "_inputs", clauses)
+        object.__setattr__(updated, "_keys", (partition_keys, order_keys))
+        object.__setattr__(updated, "_rows", getattr(self, "_rows", None))
         return updated
 
-    def _with_frame(self, **changes) -> "WindowSpec":
+    def _with_frame(self, *, rows=None, **changes) -> "WindowSpec":
         updated = replace(self, **changes)
         object.__setattr__(updated, "_inputs", getattr(self, "_inputs", None))
+        object.__setattr__(updated, "_keys", getattr(self, "_keys", None))
+        object.__setattr__(updated, "_rows", rows)
         return updated
 
     def partition_by(self, *columns) -> "WindowSpec":
@@ -137,8 +152,7 @@ class WindowSpec(ExpressionInputs):
     def order_by(self, *columns, descending: bool = False, nulls: str | None = None) -> "WindowSpec":
         if type(descending) is not bool or nulls not in (None, "first", "last"):
             raise ValueError("window order requires a bool direction and nulls='first' or 'last'")
-        suffix = (" DESC" if descending else " ASC") + ("" if nulls is None else f" NULLS {nulls.upper()}")
-        return self._with_keys(columns, suffix)
+        return self._with_keys(columns, (descending, nulls))
 
     def _between(self, unit, start, end) -> "WindowSpec":
         left, right = _bound(start, unit, start=True), _bound(end, unit, start=False)
@@ -155,7 +169,10 @@ class WindowSpec(ExpressionInputs):
                 raise ValueError("window frame start must not follow its end")
         elif type(start) in (int, float, Decimal) and type(end) in (int, float, Decimal) and start > end:
             raise ValueError("window frame start must not follow its end")
-        return self._with_frame(_frame=f"{unit} BETWEEN {left} AND {right}")
+        rows = None
+        if unit == "ROWS" and all(type(v) is not int or abs(v) < 1 << 63 for v in (start, end)):
+            rows = tuple(v if type(v) is int else None for v in (start, end))
+        return self._with_frame(_frame=f"{unit} BETWEEN {left} AND {right}", rows=rows)
 
     def rows_between(self, start, end) -> "WindowSpec":
         return self._between("ROWS", start, end)

@@ -7,7 +7,7 @@ import threading
 import weakref
 from dataclasses import dataclass, field
 
-from ._connected import identifier
+from ._catalog import identifier
 
 
 def _schema_fields(fields):

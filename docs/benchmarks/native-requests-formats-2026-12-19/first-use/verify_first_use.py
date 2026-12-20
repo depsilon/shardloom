@@ -22,55 +22,62 @@ REPORT_RUNS = "81f758f27d2583befec4560821058d265e9cf235cce4862a6741742f1e87adf3"
 DELIVERY_RUNS = "0c61a9cadec7437653044d15ec4ea0614d594537b7881894e690b475ec985faa"
 BINDING_RUNS = "f8838b10eade685d7c313189ffc307c09c41cb26df6e465e4f79c3235e81aa05"
 DECLARATION_RUNS = "3e68a8ee7a00e2c8926abca341b1070fe1e4be7219acb5dacce976ffde680127"
+WINDOW_RUNS = "b50a38b0b85960b7be03ff045f38ce057d3e0482bd686c3e6d4704500621d693"
 ARCHIVED = {
-    "request-binding": (BINDING_RUNS, False),
-    "thin-declarations": (DECLARATION_RUNS, True),
+    # Receipt, retention, and the exact retained parent used for its 489 controls.
+    "request-binding": (BINDING_RUNS, False, "row-delivery", DELIVERY_RUNS),
+    "thin-declarations": (DECLARATION_RUNS, True, "row-delivery", DELIVERY_RUNS),
+    "window-declarations": (WINDOW_RUNS, True, "thin-declarations", DECLARATION_RUNS),
 }
 OFFSETS = "6672b668f6fc521987625f7bd83b0e530e5efb99f8e6e8ddc68c8630bf291ca8"
 
 
 def check_archived_parent(runs):
     """The prior candidate supplied 489 controls. Its 636 extra formats stay separate."""
-    saved = json.loads(formats.checked(HERE / "row-delivery/runs.json", DELIVERY_RUNS))
-    check_builds(saved, owners=True)
+    for name, (digest, _, folder, previous) in ARCHIVED.items():
+        trial = json.loads(formats.checked(HERE / name / "runs.json", digest))
+        if trial["candidate"]["revision"] == runs["candidate"]["revision"]:
+            break
+    else:
+        raise ValueError("unrecognized archived comparison")
+    if trial != runs:
+        raise ValueError("changed candidate, parent or checks for the archived comparison")
+    saved = json.loads(formats.checked(HERE / folder / "runs.json", previous))
+    check_builds(saved, owners=True, archived=folder in ARCHIVED)
     parent, original = runs["parent"], saved["candidate"]
     pairs = ("observations.csv", "public-clocks.csv")
     evidence = ("checks", "native", "native_receipt", "packages", "programs", "runner", "surface_audit")
-    if (runs["retained_record"] != DELIVERY_RUNS or runs["reused_native"] != 489
+    if (runs["retained_record"] != previous or runs["reused_native"] != 489
             or runs["installed_packages"] != saved["installed_packages"]
             or runs["checks"]["declarations"] != saved["checks"]["declarations"]
             or any(parent[k] != original[k] for k in ("revision", "tree", "runtime", "original_seal", "paired_digest"))
             or parent["files"] != {k: original["files"][k] for k in pairs}
             or parent["archive_evidence"] != {k: original["archive_evidence"][k] for k in evidence}):
         raise ValueError("archived parent differs from the retained 489")
+    return name
 
 
 def check_builds(runs, *, owners=False, archived=False):
     parent, candidate = runs["parent"], runs["candidate"]
-    if archived:
-        check_archived_parent(runs)
+    comparison_name = check_archived_parent(runs) if archived else None
+    window_trial = comparison_name == "window-declarations"
+    binaries = {"binary", "library"}
+    if set(parent["runtime"]) != binaries or set(candidate["runtime"]) != binaries:
+        raise ValueError("missing native executable or library")
+    if any((parent["runtime"][key] != candidate["runtime"][key]) != window_trial for key in binaries):
+        raise ValueError("unexpected change to native runtime")
     schedule = [489, 636] if archived else [489, 489, 636]
-    if (runs["freeze"] != schedule or runs["controls"] != 105
+    if (runs["freeze"] != schedule or runs["controls"] != (210 if window_trial else 105)
             or runs["installed_packages"]["files"] != 992 or runs["installed_packages"]["artifacts"] != 41
             or not formats.valid_sha(runs["installed_packages"]["inventory"])
             or parent["revision"] == candidate["revision"] or parent["tree"] == candidate["tree"]
-            or parent["runtime"] != candidate["runtime"] or set(parent["runtime"]) != {"binary", "library"}
             or parent["paired_digest"] != parent["answer_digest"]
             or candidate["paired_digest"] != parent["answer_digest"]):
         raise ValueError("unpaired source, native binaries, dependencies or answers")
     # The archived pair copied the same files from different venv paths.
     # check_archived_parent checks their normalized inventory and declarations.
-    if archived:
-        recorded = None
-        for folder, (digest, _) in ARCHIVED.items():
-            trial = json.loads(formats.checked(HERE / folder / "runs.json", digest))
-            if trial["candidate"]["revision"] == candidate["revision"]:
-                recorded = trial
-                break
-        if recorded is None or any(
-                recorded[key] != runs[key] for key in ("admission", "workspace_tests", "checks", "candidate")):
-            raise ValueError("changed candidate or checks for the archived comparison")
-    elif any(candidate["archive_evidence"][key] != parent["archive_evidence"][key] for key in ("checks", "packages")):
+    if not archived and any(candidate["archive_evidence"][key] != parent["archive_evidence"][key]
+                            for key in ("checks", "packages")):
         raise ValueError("checks or installed package manifest differ")
     for side, size in ((parent, 489), (candidate, 1125)):
         digests = [side["original_seal"], side["answer_digest"], *side["archive_evidence"].values(),
@@ -161,13 +168,15 @@ def delivery_controls():
     return pairs
 
 
-def comparison(*, owners, report_imports, row_delivery, request_binding, thin_declarations):
-    if sum([owners, report_imports, row_delivery, request_binding, thin_declarations]) > 1:
+def comparison(*, owners, report_imports, row_delivery, request_binding, thin_declarations, window_declarations):
+    trials = {"request-binding": request_binding, "thin-declarations": thin_declarations,
+              "window-declarations": window_declarations}
+    if sum([owners, report_imports, row_delivery, *trials.values()]) > 1:
         raise ValueError("choose one first-use comparison")
-    if request_binding or thin_declarations:
-        name = "request-binding" if request_binding else "thin-declarations"
-        digest, retained = ARCHIVED[name]
-        return HERE / name, digest, retained
+    for name, selected in trials.items():
+        if selected:
+            digest, retained, _, _ = ARCHIVED[name]
+            return HERE / name, digest, retained
     if row_delivery:
         return HERE / "row-delivery", DELIVERY_RUNS, True
     if report_imports:
@@ -178,10 +187,10 @@ def comparison(*, owners, report_imports, row_delivery, request_binding, thin_de
 
 
 def verified(*, owners=False, report_imports=False, row_delivery=False,
-             request_binding=False, thin_declarations=False):
+             request_binding=False, thin_declarations=False, window_declarations=False):
     folder, digest, retained = comparison(
         owners=owners, report_imports=report_imports, row_delivery=row_delivery,
-        request_binding=request_binding, thin_declarations=thin_declarations,
+        request_binding=request_binding, thin_declarations=thin_declarations, window_declarations=window_declarations,
     )
     current_writer = folder != HERE
     runs = json.loads(formats.checked(folder / "runs.json", digest))
@@ -192,7 +201,9 @@ def verified(*, owners=False, report_imports=False, row_delivery=False,
     packets = set()
 
     def rows(side, name):
-        path = HERE / "row-delivery/candidate" if archived and side == "parent" else folder / side
+        path = folder / side
+        if archived and side == "parent":
+            path = HERE / ARCHIVED[folder.name][2] / "candidate"
         return formats.rows(path / name, runs[side]["files"][name])
 
     def load(side):
@@ -220,6 +231,39 @@ def verified(*, owners=False, report_imports=False, row_delivery=False,
     return current, changes, pairs
 
 
+def cli_history():
+    """Each original first-use run once. Later pairs reuse an earlier parent."""
+    inputs = [
+        (HERE, RUNS), (OWNERS, OWNER_RUNS), (HERE / "report-imports", REPORT_RUNS),
+        (HERE / "row-delivery", DELIVERY_RUNS), (HERE / "request-binding", BINDING_RUNS),
+        (HERE / "thin-declarations", DECLARATION_RUNS), (HERE / "window-declarations", WINDOW_RUNS),
+    ]
+    history = []
+    seen = set()
+    for folder, digest in inputs:
+        record = json.loads(formats.checked(folder / "runs.json", digest))
+        for side in (("candidate",) if folder.name in ARCHIVED else ("parent", "candidate")):
+            run = record[side]
+            rows = formats.rows(folder / side / "observations.csv", run["files"]["observations.csv"])
+            public = formats.rows(folder / side / "public-clocks.csv", run["files"]["public-clocks.csv"])
+            controls = []
+            for row, extra in zip(rows, public, strict=True):
+                if row["surface"] != "cli_sql":
+                    continue
+                packet = row["current_packet_sha256"]
+                if (row["role"] != "interface" or row["current_status"] != "passed"
+                        or packet in seen or packet != extra["current_packet_sha256"]
+                        or row["seq"] != extra["seq"] or not formats.valid_sha(packet)):
+                    raise ValueError("changed CLI observation")
+                seen.add(packet)
+                controls.append((row["seq"], row["query"], clocks.phases(row, extra)[2]))
+            if [(seq, query) for seq, query, _ in controls] != [
+                    ("795", "join"), ("799", "top_k"), ("803", "window")]:
+                raise ValueError("missing CLI launch control or changed order")
+            history.append((run["runtime"]["binary"], run["revision"], [v for _, _, v in controls]))
+    return history
+
+
 def _clock_lines(pairs):
     for i, clock in enumerate(clocks.CLOCKS):
         a, b = (sum(pair[j][i] for pair in pairs) for j in (1, 2))
@@ -228,10 +272,10 @@ def _clock_lines(pairs):
 
 
 def report(*, regressions=False, owners=False, report_imports=False, row_delivery=False,
-           request_binding=False, thin_declarations=False):
+           request_binding=False, thin_declarations=False, window_declarations=False):
     totals, changes, pairs = verified(
         owners=owners, report_imports=report_imports, row_delivery=row_delivery,
-        request_binding=request_binding, thin_declarations=thin_declarations,
+        request_binding=request_binding, thin_declarations=thin_declarations, window_declarations=window_declarations,
     )
     lines = [clocks.table(totals, columns=formats.COLUMNS), "", "Original 489, including controls"]
     lines.extend(_clock_lines(pairs))
@@ -240,6 +284,11 @@ def report(*, regressions=False, owners=False, report_imports=False, row_deliver
     frames = [p for p in pairs if p[0]["role"] != "interface" and p[0]["surface"] == "dataframe"]
     medians = [median(p[j][0] for p in frames) * 1000 for j in (1, 2)]
     lines.append(f"DataFrame setup median  {medians[0]:.3f} → {medians[1]:.3f} ms")
+    if window_declarations:
+        lines.extend(["", "CLI time outside the engine in public collection (ms)",
+                      "Executable   Source       795 join   799 top-K   803 window"])
+        for binary, source, values in cli_history():
+            lines.append(f"{binary[:10]}   {source[:10]} " + " ".join(f"{v * 1000:10.3f}" for v in values))
     if row_delivery:
         controls = delivery_controls()
         lines.extend(["", "Rust exporter, prior and current controls on unchanged Python"])
@@ -271,5 +320,6 @@ if __name__ == "__main__":
     group.add_argument("--row-delivery", action="store_true", help="Verify setup with the new Rust row exporter.")
     group.add_argument("--request-binding", action="store_true", help="Compare request binding with the retained build.")
     group.add_argument("--thin-declarations", action="store_true", help="Verify the shared declaration trial.")
+    group.add_argument("--window-declarations", action="store_true", help="Verify typed windows and first collection.")
     group.add_argument("--owners", action="store_true", help="Verify deferred Python owners on the new writer.")
     print(report(**vars(parser.parse_args())))

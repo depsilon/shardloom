@@ -10,7 +10,9 @@ slower CLI observation in its total. The [setup analysis](setup-profile/README.m
 follows the retained build through first use, repeated declarations
 and consumption across eight Python entry points. The
 [shared declaration comparison](thin-declarations/README.md) records
-the next retained source and its collection costs.
+the next retained source and its collection costs. The
+[typed window comparison](window-declarations/README.md) follows
+those costs into the first action and checks all prior CLI launches.
 
 This check compares the local Python changes with `f891ca925`. It starts
 no native session, opens no dataset and takes no timings. The [first-use

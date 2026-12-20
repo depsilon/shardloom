@@ -64,7 +64,8 @@ class NativeResourceTransportTests(unittest.TestCase):
         from types import SimpleNamespace
         from weakref import WeakSet
 
-        from shardloom._native_backend import NativeBackend, NativePlanState
+        from shardloom._native_backend import NativePlanState
+        from shardloom._native_request import workflow_plan
 
         # Capture the actual call into the native session without loading a
         # binary or creating sources, sinks or a spill workspace.
@@ -92,13 +93,13 @@ class NativeResourceTransportTests(unittest.TestCase):
             request = dict(surface="python", **options, bounded=True, **self.resources)
             self.client.public_workflow_run(**request)
             native_request = dict(request, _native_plan=NativePlanState(), check=True)
-            plan = NativeBackend._workflow_plan(backend, native_request, allocation)
-            self.assertIs(plan, NativeBackend._workflow_plan(backend, native_request, allocation))
+            plan = workflow_plan(backend, native_request, allocation)
+            self.assertIs(plan, workflow_plan(backend, native_request, allocation))
             self.assertEqual(self.commands[-1], ["run", *calls[-1]])
             self.assert_resources(self.commands[-1])
         self.assertEqual(len(calls), 2)
         with self.assertRaisesRegex(ValueError, "memory inputs require a complete SQL declaration"):
-            NativeBackend._workflow_plan(
+            workflow_plan(
                 backend, {"source_bindings": {"memory:x": {"native_input": object()}}}, allocation,
             )
         self.assertEqual(len(calls), 2)

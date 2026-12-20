@@ -379,13 +379,15 @@ records completed decisions. Preserve the per-request regressions.
     1. **Shared request setup and delivery.** Follow the
        [first-use breakdown](../benchmarks/native-requests-formats-2026-12-19/first-use/setup-profile/README.md).
        The [shared declaration change](../benchmarks/native-requests-formats-2026-12-19/first-use/thin-declarations/README.md)
-       reduced first use. Account for the remaining cost inside the
-       first collection, including newly loaded source helpers. Keep
-       the first CLI launch visible separately. Check source and
-       installed imports, new and cached bindings and complete delivery.
+       reduced first use. The [typed window and binding change](../benchmarks/native-requests-formats-2026-12-19/first-use/window-declarations/README.md)
+       cut work inside first collection. Keep the first CLI observation
+       in the total and show it separately. Its variation remains unexplained.
+       Continue checking source and installed imports, new and cached
+       bindings and complete delivery.
     2. **Typed declarations.** Reuse known expression identities with the
        existing Rust binder where a new frame repeats SQL fragment work.
-       Start with explicit join keys, projections and window definitions.
+       Factory window keys, bounds and aliases now reach Rust. Next
+       reuse explicit join keys and named projections at the same boundary.
        Keep raw SQL on its admitted binder and preserve name resolution,
        error order, source identity, grants and cancellation. Check the
        same physical work across SQL, CLI, typed and DataFrame requests.
