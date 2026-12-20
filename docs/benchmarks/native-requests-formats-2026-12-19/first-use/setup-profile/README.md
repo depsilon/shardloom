@@ -8,7 +8,7 @@ in place.
 
 ## How often setup matters
 
-On the [retained build](../row-delivery.md) the 489 original workflows
+On the [profiled build](../row-delivery.md) the 489 original workflows
 took 27.983679 s, including 11.556064 s in setup (41.3%). DataFrame
 accounts for 11.311072 s of setup (97.9%). The rest was Python SQL
 (21 requests, 0.152282 s), CLI SQL (3, 0.071769 s), typed relations
@@ -110,6 +110,42 @@ On the wheel, SQL fragment work was 0.180 ms of the 0.252 ms mean bind.
 That is material to repeated declarations but small relative to first use.
 The [single-pass tokenizer trial](../request-binding/README.md) did not
 improve the complete decision cohort.
+
+### When a typed declaration helps
+
+The installed wheel on `6094f36f3` gives a useful control. Top-K already
+lowers its sort, limit and projection using typed operations. Its binding
+needs no SQL fragment processing. For joins and windows, rendering and
+validating SQL fragments consumes most of a new binding on an existing
+client. The SQL column is part of bind. Tokenizations count calls during
+binding only. The cached column reuses exactly the same declaration.
+
+| Wheel, reused client | Count | Frame ms | Bind ms | SQL fragments ms | Share of bind | Tokenizations | Cached bind ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| join | 10 | 0.171 | 0.461 | 0.339 | 73.4% | 84 | 0.003 |
+| top_k | 10 | 0.072 | 0.032 | 0.000 | 0.0% | 0 | 0.003 |
+| window | 10 | 0.089 | 0.387 | 0.311 | 80.3% | 28 | 0.003 |
+| scan_sum | 4 | 0.056 | 0.130 | 0.079 | 60.5% | 14 | 0.003 |
+| selective_filter | 4 | 0.072 | 0.140 | 0.085 | 60.8% | 14 | 0.003 |
+| high_cardinality_group | 4 | 0.080 | 0.175 | 0.108 | 61.5% | 28 | 0.003 |
+
+Joins and windows account for 6.495 of 7.581 ms in SQL fragment work across
+the 42 bindings (85.7%). They comprise 20 of the 42 observations. These are
+diagnostic totals for the selected mixture. They do not estimate the fraction
+of time spent on binding across the full series. In particular the join
+figure of 0.339 ms describes work exposed to an optimization. It is much
+smaller than the 24.390 ms first-use source setup.
+
+Keep the [public DataFrame builder](../../../../../python/src/shardloom/query.py)
+on one [binding path](../../../../../python/src/shardloom/_connected.py).
+The [Rust relation](../../../../../shardloom-python/src/relation.rs) can
+already represent joins and windows. Test typed composition when the
+caller supplies keys, sides, aliases and output columns explicitly.
+Left and right wildcards, ambiguous names and raw SQL expressions must
+retain their existing resolution and errors. Compare output, grants,
+source demand, cancellation and error timing across SQL, DataFrame
+and typed calls. The [next trial](../thin-declarations/README.md)
+addresses loading common and optional owners before changing the binder.
 
 ## First use from an application
 

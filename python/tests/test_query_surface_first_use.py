@@ -175,6 +175,38 @@ class FirstUseEvidenceTests(unittest.TestCase):
         self.assertIn("795 parquet join Public `collect()` +", report)
         self.assertIn(report.split("\n\n")[0], (path / "README.md").read_text(encoding="utf8"))
 
+    def test_thin_declarations_keep_only_the_retained_control_and_count_first_collect(self):
+        path = HERE / "thin-declarations"
+        saved = json.loads((path / "runs.json").read_bytes())
+        rejected = json.loads((HERE / "request-binding/runs.json").read_bytes())
+        self.assertEqual(saved["parent"], rejected["parent"])
+        self.assertNotEqual(saved["candidate"]["revision"], rejected["candidate"]["revision"])
+        check = self.verify["check_builds"]
+        for key in ("checks", "candidate", "admission", "workspace_tests"):
+            changed = deepcopy(saved)
+            if key == "candidate":
+                changed[key]["archive_evidence"]["checks"] = rejected[key]["archive_evidence"]["checks"]
+            elif key == "workspace_tests":
+                changed[key] -= 1
+            else:
+                changed[key] = rejected[key]
+            with self.assertRaises(ValueError, msg=key):
+                check(changed, owners=True, archived=True)
+        with self.assertRaises(ValueError):
+            self.verify["verified"](request_binding=True, thin_declarations=True)
+        _, changes, pairs = self.verify["verified"](thin_declarations=True)
+        self.assertEqual(len(pairs), 489)
+        self.assertEqual(changes["dataframe"].faster, (458, 220, 0, 36, 182, 451))
+        self.assertEqual(changes["all"].faster[-1], 466)
+        for name in ("matched", "prepared", "all"):
+            self.assertLess(changes[name].delta[-1], 0)
+            self.assertGreater(changes[name].delta[1], 0)
+            self.assertGreater(changes[name].delta[3], 0)
+        self.assertGreater(changes["interface"].delta[-1], 0)
+        report = self.verify["report"](regressions=True, thin_declarations=True)
+        self.assertIn("795 parquet join Public `collect()` +0.572469", report)
+        self.assertIn(report.split("\n\n")[0], (path / "README.md").read_text(encoding="utf8"))
+
     def test_setup_diagnostic_checks_all_answers_and_declarations_outside_scoring(self):
         folder = HERE / "setup-profile"
         profile = runpy.run_path(str(folder / "verify_profile.py"))
