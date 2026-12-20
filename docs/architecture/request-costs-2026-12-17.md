@@ -709,8 +709,10 @@ including when reading a later record fails. A partial schema, compressed
 input, row limit, one lane or insufficient headroom keeps the ordinary
 cursor. An oversized record must continue at that exact position.
 Keep the existing page, generation, cancellation and replay contracts.
-A change in the work split needs separate CSV measurements before a
-performance claim.
+The [CSV-only pass](../benchmarks/native-requests-formats-2026-12-19/declared-pages/README.md)
+checked the same input bytes, rows and batches. Keep the ordered split.
+Every public collection improved, with most of the savings before or
+after the engine clock. No TSV timing was taken.
 
 ## Verification
 
