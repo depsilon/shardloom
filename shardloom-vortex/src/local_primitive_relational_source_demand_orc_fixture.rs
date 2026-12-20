@@ -18,6 +18,10 @@ impl Fixture {
     }
 
     pub(super) fn from_batch(batch: RecordBatch, statistics: bool) -> Self {
+        Self::striped(batch, statistics, 4)
+    }
+
+    pub(super) fn striped(batch: RecordBatch, statistics: bool, stripe_rows: usize) -> Self {
         let directory = ParquetFixture::new();
         let path = directory.0.join("input.orc");
         let rows = batch.num_rows();
@@ -25,9 +29,9 @@ impl Fixture {
         let mut writer = orc_rust::ArrowWriterBuilder::new(&mut bytes, batch.schema())
             .try_build()
             .unwrap();
-        for start in (0..rows).step_by(4) {
+        for start in (0..rows).step_by(stripe_rows) {
             writer
-                .write(&batch.slice(start, (rows - start).min(4)))
+                .write(&batch.slice(start, (rows - start).min(stripe_rows)))
                 .unwrap();
             writer.flush_stripe().unwrap();
         }

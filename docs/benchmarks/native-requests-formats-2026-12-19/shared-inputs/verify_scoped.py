@@ -31,15 +31,34 @@ def check_files(kind, files, sources):
 
 
 def check_trace(kind, trace, observations, workers):
-    if kind not in ("csv", "avro") or len(trace) != 159:
+    check_reader_counters(kind, trace, observations)
+    for row, lane in zip(trace, workers, strict=True):
+        if any(row[k] != lane[k] for k in ("format", "seq", "source_workers")):
+            raise ValueError("reader counters differ from the recorded request")
+
+
+def check_reader_counters(kind, trace, observations):
+    if kind not in ("csv", "avro", "orc") or len(trace) != 159:
         raise ValueError("missing reader record or unexpected format")
-    for row, result, lane in zip(trace, observations, workers, strict=True):
+    for row, result in zip(trace, observations, strict=True):
         discovery = int(row["schema_discovery_read_bytes"])
+        # A pruned ORC scan can finish with no data reader.
+        decoded = int(row["rows_decoded"])
+        metadata_count = kind == "orc" and result["query"] == "global_count_star"
+        minimum_projection = 0 if metadata_count else 1
+        minimum_batches = 0 if kind == "orc" else 1
+        if kind == "orc":
+            idle = decoded == 0
+            if ((metadata_count and not idle)
+                    or (row["projected_columns"] == "0") != metadata_count
+                    or any(int(row[k]) not in range(3) for k in ("source_workers", "operator_workers"))
+                    or any((int(row[k]) == 0) != idle for k in (
+                        "source_workers", "operator_workers", "data_read_requests", "input_batches", "row_groups_read"))):
+                raise ValueError("inconsistent ORC worker or stripe coverage")
         if (row["format"] != kind or result["format"] != kind or row["seq"] != result["seq"]
                 or any(row[k] != result[k] for k in formats.COUNTERS)
-                or any(row[k] != lane[k] for k in ("format", "seq", "source_workers"))
-                or not 0 < int(row["projected_columns"]) <= int(row["available_columns"])
-                or not 0 < int(row["input_batches"]) <= int(row["rows_decoded"])
+                or not minimum_projection <= int(row["projected_columns"]) <= int(row["available_columns"])
+                or not minimum_batches <= int(row["input_batches"]) <= decoded
                 or not 0 <= int(row["row_groups_read"]) <= int(row["row_groups_total"])
                 or (discovery <= 0 if kind == "csv" else discovery != 0)
                 or int(row["data_read_requests"]) < 0

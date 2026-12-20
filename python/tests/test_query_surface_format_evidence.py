@@ -40,6 +40,51 @@ class FormatEvidenceTests(unittest.TestCase):
         self.rows = records(ROOT / "observations.csv")
         self.failure = next(row for row in self.rows if row["status"] != "passed")
 
+    def test_orc_range_trial_counts_all_workers_and_retains_the_slower_requests(self):
+        directory = ROOT / "orc-stripes"
+        verifier = scoped_verifier(directory / "verify_orc.py")
+        table = verifier["report"]()
+        self.assertIn(table, (directory / "README.md").read_text(encoding="utf8"))
+        totals, pairs = verifier["verified"]()
+        self.assertEqual(len(pairs), 159)
+        changed = [row for row in pairs if row[3]]
+        self.assertEqual(len(changed), 53)
+        self.assertTrue(all(new[i] < old[i] for _, old, new, _ in changed for i in (1, 5)))
+        self.assertEqual(sum(new[5] < old[5] for _, old, new, _ in pairs), 55)
+        self.assertEqual(totals["orc"][5], sum(new[5] for _, _, new, _ in pairs))
+        self.assertIn("715 million set_union_all_reduction Engine execution +",
+                      verifier["report"](regressions=True))
+
+    def test_orc_range_trial_rejects_mixed_counters_and_changed_coverage(self):
+        directory = ROOT / "orc-stripes"
+        verifier = scoped_verifier(directory / "verify_orc.py")
+        parent = verifier["PARENT"] / "candidate"
+        before = [r for r in records(parent / "formats.csv") if r["format"] == "orc"]
+        lanes = [r for r in records(parent / "source-workers.csv") if r["format"] == "orc"]
+        after = records(directory / "observations.csv")
+        prior = records(directory / "prior-reader.csv")
+        current = records(directory / "reader.csv")
+        compare = verifier["compare"]
+        self.assertEqual(len(compare(before, after, prior, current, lanes)), 159)
+        for seq, change in (
+            ("791", dict(operator_workers="3")), ("791", dict(source_workers="1")),
+            ("792", dict(operator_workers="2")), ("792", dict(source_workers="1")),
+            ("792", dict(data_read_requests="1")), ("792", dict(row_groups_read="0")),
+            ("792", dict(input_batches="1")), ("792", dict(projected_columns="0")),
+            ("238", dict(source_workers="1")), ("238", dict(projected_columns="0")),
+            ("242", dict(projected_columns="1")), ("242", dict(operator_workers="1")),
+        ):
+            modified = [dict(row, **change) if row["seq"] == seq else row for row in current]
+            with self.subTest(seq=seq, change=change), self.assertRaises(ValueError):
+                compare(before, after, prior, modified, lanes)
+        for bad in (current[:-1], current[::-1], current[1:] + [current[-1]], prior):
+            with self.assertRaises(ValueError):
+                compare(before, after, prior, bad, lanes)
+        with self.assertRaises(ValueError):
+            compare(before, after, prior, current, current)
+        with self.assertRaises(ValueError):
+            compare(before, before, prior, current, lanes)
+
     def test_scoped_direct_record_requires_paired_answers_and_the_entire_format(self):
         directory = ROOT / "direct-dictionary"
         verifier = scoped_verifier(directory / "verify_direct.py")

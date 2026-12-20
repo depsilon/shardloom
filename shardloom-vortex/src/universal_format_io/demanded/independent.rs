@@ -20,7 +20,7 @@ impl PreparedColumnarSource {
             return None;
         }
         let source = &self.source;
-        if self.is_parquet() {
+        if self.has_bound_regions() {
             return Some(self.row_groups.len()).filter(|&n| n > 1);
         }
         if source.format != "arrow-ipc" || source.table.is_some() {
@@ -93,10 +93,16 @@ impl PreparedColumnarSource {
         if !context.memory().owns(&self.metadata) {
             return Err(failed("independent input changed its memory owner"));
         }
-        if self.is_parquet() {
+        if self.has_bound_regions() {
+            // These files already have an immutable directory after pruning.
+            let workspace = if self.is_parquet() {
+                self.max_selected_row_group_workspace_estimate()
+            } else {
+                super::orc::range_workspace(self, context.cancellation())?
+            };
             return Ok(Some(IndependentRead {
                 source: Arc::clone(self),
-                workspace: self.max_selected_row_group_workspace_estimate(),
+                workspace,
             }));
         }
         // No coordinates are inferred from a footer. Reject an unproductive
