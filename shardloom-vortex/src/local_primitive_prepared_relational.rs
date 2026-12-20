@@ -92,7 +92,7 @@ mod plan_observation;
 #[path = "local_primitive_relational_provider.rs"]
 mod provider;
 #[path = "local_primitive_relational_ranges.rs"]
-pub(super) mod ranges;
+pub(crate) mod ranges;
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 #[path = "local_primitive_relational_ranked.rs"]
 mod ranked;

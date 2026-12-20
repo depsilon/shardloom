@@ -85,8 +85,12 @@ impl Directory {
             return Ok(());
         }
         let next = reader.completed_offset(metrics)?;
-        self.starts.append(rows, next);
+        self.observe_offset(rows, next);
         Ok(())
+    }
+
+    pub(super) fn observe_offset(&mut self, rows: usize, next: u64) {
+        self.starts.append(rows, next);
     }
 
     pub(super) fn finish(mut self, rows: usize) -> Option<Self> {

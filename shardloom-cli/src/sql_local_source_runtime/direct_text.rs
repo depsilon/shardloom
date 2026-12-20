@@ -121,7 +121,9 @@ pub(crate) fn admit(
         cancellation,
         |input| {
             let input = match projection {
-                Some((session, names)) => input.with_projection_hint(session, names),
+                Some((session, names)) => input
+                    .with_declared_workers(session)
+                    .with_projection_hint(session, names),
                 None => input,
             };
             bind_discovery(input, format, &hints, None, memory, cancellation)

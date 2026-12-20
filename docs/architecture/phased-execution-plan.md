@@ -456,7 +456,14 @@ records completed decisions. Preserve the per-request regressions.
       values, partial page refusal, repeated execution and one or two
       workers. The [CSV comparison](../benchmarks/native-requests-formats-2026-12-19/csv-handoff/README.md)
       checks 159 answers and both sets of reader counters. Keep the
-      bounded pages. Defer more discovery work pending separate evidence.
+      bounded pages.
+    - [x] **Share validation across declared delimited pages.** Use
+      [one framing cursor](request-costs-2026-12-17.md#checking-declared-records-on-the-admitted-workers)
+      and the session's existing workers. Check error order, credit,
+      observed nulls, prefix replay and public entry points. The
+      [CSV comparison](../benchmarks/native-requests-formats-2026-12-19/declared-pages/README.md)
+      reduced engine time across all 159 calls in aggregate. Each public
+      collection improved. Retain the change and record the 23 engine increases.
     - [x] **Size Avro batches from admitted blocks.** Preserve the shared
       [decoder limits](request-costs-2026-12-17.md#sizing-avro-batches),
       ordered errors and incremental growth under pressure. The

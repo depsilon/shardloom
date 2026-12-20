@@ -17,7 +17,7 @@ fn declared_discovery_lends_checked_numeric_pages_to_the_first_matching_reader()
             let unused = if i == 8191 {
                 "\"a\n\"\"b\"\"\""
             } else {
-                "ignored"
+                "ignored-padding-constant-ignored-padding-constant"
             };
             writeln!(text, "{i}|{unused}|{amount}|{}", i % 2 == 0).unwrap();
         }
@@ -33,6 +33,7 @@ fn declared_discovery_lends_checked_numeric_pages_to_the_first_matching_reader()
                 ),
             );
             request.source_schema = Some("keep:bool,amount:int64,id:int64,unused:utf8".into());
+            request.resources.memory_bytes = Some((256_u64 << 20).to_string());
             request.resources.max_parallelism = Some(lanes.to_string());
             let operation = Fixture::prepare(&request).unwrap();
             for expected_bytes in [0, text.len() as u64] {
@@ -162,7 +163,7 @@ fn declared_discovery_lends_exact_decimals_dates_and_quoted_text() {
         "0",
         "雪",
     ];
-    for id in 0..17_003 {
+    for id in 0..25_003 {
         let label = labels[id % labels.len()];
         let cost = if id % 8 == 1 {
             ""
@@ -187,6 +188,7 @@ fn declared_discovery_lends_exact_decimals_dates_and_quoted_text() {
     request.source_schema = Some(
         "cost:decimal128(18,2),ts:timestamp_micros,id:int64,d:date32,s:utf8,hidden:int64".into(),
     );
+    request.resources.memory_bytes = Some((256_u64 << 20).to_string());
     request.resources.max_parallelism = Some("2".to_owned());
     let operation = Fixture::prepare(&request).unwrap();
     let token = CancellationToken::default();
@@ -215,7 +217,7 @@ fn declared_discovery_lends_exact_decimals_dates_and_quoted_text() {
     drop((first.result_jsonl, again.result_jsonl, operation));
     fs::write(
         &path,
-        format!("{text}17003,x,1970-01-01,1970-01-01T00:00:00Z,0.00,broken\n"),
+        format!("{text}25003,x,1970-01-01,1970-01-01T00:00:00Z,0.00,broken\n"),
     )
     .unwrap();
     let error = Fixture::prepare(&request)
@@ -286,6 +288,113 @@ fn declared_discovery_resumes_at_the_first_uncovered_page_after_overflow() {
             .err()
             .expect("invalid guard after overflow");
         assert!(err.to_string().contains("guard"));
+    }
+}
+
+#[test]
+fn declared_discovery_stops_retaining_at_first_rejected_page_with_busy_later_page() {
+    use std::fmt::Write;
+    let fixture = Fixture::new();
+    for (format, separator) in [("csv", ','), ("tsv", '\t')] {
+        let path = fixture.0.join(format!("prefix.{format}"));
+        let mut text = "id|label|guard|padding\r\n".to_string();
+        let mut first_missing = 0;
+        for i in 0..25_000 {
+            if i == 8192 {
+                first_missing = text.len();
+                text.push_str("\r\n");
+            }
+            let label = match i {
+                0..8192 => "aa",
+                // Each cell fits, but the cumulative page payload does not.
+                8192..16384 => "this exceeds twelve bytes",
+                16_384 => "\"two\"\"words\n雪\"",
+                _ => "bb",
+            };
+            writeln!(text, "{i}|{label}|1|{}", "p".repeat(48)).unwrap();
+        }
+        let text = text.replace('|', &separator.to_string());
+        fs::write(&path, &text).unwrap();
+        let mut request = Fixture::request(
+            &path,
+            format,
+            format!(
+                "SELECT label FROM '{}' WHERE id>=16383 AND id<=16385 ORDER BY id",
+                path.display()
+            ),
+        );
+        request.resources.memory_bytes = Some((256_u64 << 20).to_string());
+        request.source_schema = Some("label:utf8,id:int64,guard:int64,padding:utf8".into());
+        for lanes in ["1", "2"] {
+            request.resources.max_parallelism = Some(lanes.into());
+            let operation = Fixture::prepare(&request).unwrap();
+            for expected in [text.len() - first_missing, text.len()] {
+                let result = operation
+                    .collect_jsonl(&CancellationToken::default())
+                    .unwrap();
+                let rows: Vec<_> = result
+                    .result_jsonl
+                    .value()
+                    .lines()
+                    .map(|row| serde_json::from_str::<serde_json::Value>(row).unwrap())
+                    .collect();
+                assert_eq!(
+                    rows,
+                    [
+                        serde_json::json!({"label":"this exceeds twelve bytes"}),
+                        serde_json::json!({"label":"two\"words\n雪"}),
+                        serde_json::json!({"label":"bb"}),
+                    ]
+                );
+                let input = result.execution.input.unwrap();
+                assert_eq!(
+                    input.columnar_schema_discovery_read_bytes,
+                    text.len() as u64
+                );
+                assert_eq!(
+                    input.columnar_data_read_bytes, expected as u64,
+                    "{format} {lanes}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn declared_discovery_keeps_source_order_for_hidden_codecs_invalid_utf8_and_quotes() {
+    let fixture = Fixture::new();
+    let path = fixture.0.join("errors.csv");
+    let ordinary =
+        "1,23,true,unchanged-padding-unchanged-padding-unchanged-padding-unchanged-padding\n";
+    let prefix = format!(
+        "id,a,b,s\n{}1,bad,true,z\n{}",
+        ordinary.repeat(16_383),
+        ordinary.repeat(10)
+    );
+    let mut request = Fixture::request(
+        &path,
+        "csv",
+        format!("SELECT SUM(id) FROM '{}'", path.display()),
+    );
+    request.resources.memory_bytes = Some((256_u64 << 20).to_string());
+    request.source_schema = Some("id:int64,s:utf8,a:int64,b:bool".into());
+    for suffix in [
+        b"1,1,wrong,x\n".as_slice(),
+        b"1,1,true,\"",
+        b"1,\x80,true,x\n",
+        b"1,1\n",
+    ] {
+        fs::write(&path, [prefix.as_bytes(), suffix].concat()).unwrap();
+        let mut error = |lanes: &str| {
+            request.resources.max_parallelism = Some(lanes.into());
+            Fixture::prepare(&request)
+                .err()
+                .expect("invalid hidden value")
+                .to_string()
+        };
+        let first = error("1");
+        assert!(first.contains("column 'a'"), "{first}");
+        assert_eq!(first, error("2"));
     }
 }
 
