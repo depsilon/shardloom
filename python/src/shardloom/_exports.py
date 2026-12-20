@@ -305,10 +305,10 @@ def resolve_export(name: str) -> object:
 
 
 class DeferredMethod:
-    """Bind the original Python function when a method is first requested.
+    """Bind the original function or property on first access.
 
-    Only the function lives on the descriptor. The client, frame and any
-    native owners belong to the bound method returned to the caller.
+    Store only the unbound descriptor. It owns neither the instance nor
+    a result. Class access continues to return the function or property.
     """
 
     __slots__ = ("module", "owner", "name", "function")
@@ -328,6 +328,18 @@ class DeferredMethod:
             function = getattr(getattr(source, self.owner), self.name)
             self.function = function
         return function.__get__(instance, owner)
+
+
+class DeferredProperty(DeferredMethod):
+    """Preserve data-descriptor precedence on subclasses with an instance dictionary."""
+
+    __slots__ = ()
+
+    def __set__(self, instance, value):
+        self.__get__(None, type(instance)).__set__(instance, value)
+
+    def __delete__(self, instance):
+        self.__get__(None, type(instance)).__delete__(instance)
 
 
 def deferred_exports(

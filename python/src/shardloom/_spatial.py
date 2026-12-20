@@ -5,8 +5,8 @@ import json
 import math
 from typing import Mapping, Sequence
 
-KINDS = frozenset({"point", "linestring", "polygon"})
-IDS = {kind: "geoarrow." + kind for kind in KINDS}
+from ._extension_ids import SPATIAL_IDS as IDS, SPATIAL_KINDS as KINDS
+
 MAX_METADATA_BYTES = 8 << 20
 
 

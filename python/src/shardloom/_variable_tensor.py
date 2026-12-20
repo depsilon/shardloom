@@ -6,9 +6,9 @@ import json
 import sys
 from typing import Mapping, Sequence
 
+from ._extension_ids import VARIABLE_TENSOR_ID as EXTENSION_ID
 from ._tensor import ELEMENT_TYPES, metadata_json
 
-EXTENSION_ID = "shardloom.variable_shape_tensor.v1"
 ARROW_EXTENSION_ID = "arrow.variable_shape_tensor"
 
 

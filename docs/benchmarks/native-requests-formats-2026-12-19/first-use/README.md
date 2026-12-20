@@ -2,7 +2,9 @@
 
 The subsequent [deferred import comparison](optional-owners/README.md)
 uses the integrated CSV, Avro and Vortex build. The measurements below
-remain tied to the earlier input files and native revisions.
+remain tied to the earlier input files and native revisions. See also
+[report imports and Rust row delivery](row-delivery.md) for the two
+later comparisons, including the dropped first attempt.
 
 This check compares the local Python changes with `f891ca925`. It starts
 no native session, opens no dataset and takes no timings. The [first-use

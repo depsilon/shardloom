@@ -910,15 +910,11 @@ class NativeBindingTests(unittest.TestCase):
         env["SHARDLOOM_NATIVE_TEST_LIBRARY"] = library
         env["SHARDLOOM_REQUIRE_NATIVE_PYTHON"] = "1"
         script = r'''
-import importlib, importlib.util, os, sys
-from pathlib import Path
+import sys
 import pyarrow as pa
-import shardloom
-path = Path(os.environ["SHARDLOOM_NATIVE_TEST_LIBRARY"])
-spec = importlib.util.spec_from_file_location("shardloom._native", path)
-module = importlib.util.module_from_spec(spec)
-sys.modules[spec.name] = module
-spec.loader.exec_module(module)
+sys.path.insert(0, sys.argv[1])
+from test_native_binding import _load_native
+module = _load_native()
 resources = module.ExecutionResources(64 << 20, 1)
 session = module.Session(resources)
 table = pa.table({"inner": [1, 2]})
@@ -939,7 +935,7 @@ later = session.from_arrow(table)
 assert later.row_count == 2
 '''
         completed = subprocess.run(
-            [sys.executable, "-c", script],
+            [sys.executable, "-c", script, str(Path(__file__).resolve().parent)],
             check=False,
             capture_output=True,
             text=True,
@@ -1001,7 +997,8 @@ assert later.row_count == 2
         fields = schema_fields(result.schema_json, "vortex.dtype.serde.v1")
         self.assertEqual([name for name, _ in fields], batch.schema.names)
         self.assertEqual(dict(fields)["amount"].parameters, (38, 2))
-        wire_rows, wire_report = result.row_export(wire_values=True)
+        with patch.dict(sys.modules, dict.fromkeys(("decimal", "datetime", "shardloom._result_schema"))):
+            wire_rows, wire_report = result.row_export(wire_values=True)
         self.assertEqual([row["payload"] for row in wire_rows], ["00ff", None, ""])
         self.assertEqual([row["amount"] for row in wire_rows], [
             "decimal128(38,2):99999999999999999999999999999999999999",
@@ -1011,6 +1008,33 @@ assert later.row_count == 2
         self.assertEqual([row["stamp"] for row in wire_rows], timestamps)
         self.assertEqual(python_rows(wire_rows, fields), rows)
         self.assertTrue(wire_report["complete"])
+
+    def test_plain_row_exports_do_not_resolve_unused_python_types(self):
+        session = self.session(64 << 20, 2)
+        source = session.from_range("id", 0, 1, 5)
+        plan = session.sql("SELECT id FROM 'memory://rows'", sources=[("memory://rows", source)])
+        result = plan.collect()
+        batches = list(plan.iter_batches())
+        before = session.snapshot()["completed_executions"]
+        expected = [{"id": i} for i in range(5)]
+        # Preloaded modules must not mask an import. Cover both consumers of
+        # the shared converter, including a retained slice and an empty batch.
+        unavailable = dict.fromkeys(("uuid", "decimal", "datetime", "shardloom._result_schema"))
+        with patch.dict(sys.modules, unavailable):
+            for wire in (False, True):
+                rows, report = result.row_export(wire_values=wire)
+                self.assertEqual(rows, expected)
+                self.assertTrue(report["complete"])
+                self.assertLessEqual(len({id(next(iter(row))) for row in rows}), report["output_batches"])
+                rows[0]["id"] = -1
+                self.assertEqual(rows[1:], expected[1:])
+                self.assertEqual(
+                    [row for batch in batches for row in batch.row_export(wire_values=wire)],
+                    expected,
+                )
+                self.assertEqual(batches[0].slice(0, 1).row_export(wire_values=wire), expected[:1])
+                self.assertEqual(batches[0].slice(0, 0).row_export(wire_values=wire), [])
+        self.assertEqual(session.snapshot()["completed_executions"], before)
 
     def test_incremental_execution_waits_for_demand_and_reports_only_complete_results(self):
         pa = self.arrow()

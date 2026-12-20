@@ -7,6 +7,7 @@ import threading
 import time
 
 from . import _native_backend as _backend
+from ._extension_ids import SPATIAL_KINDS, VECTOR_KINDS
 
 
 def _batch_schema(fields):
@@ -14,7 +15,7 @@ def _batch_schema(fields):
 
     def dtype(value):
         name = value["type"]
-        if name in {"point", "linestring", "polygon"}:
+        if name in SPATIAL_KINDS:
             from . import _spatial
             storage = dtype(value["storage"])
             metadata = _spatial.decode_metadata(value["metadata"])
@@ -34,7 +35,7 @@ def _batch_schema(fields):
             elif name == "fixed_shape_tensor":
                 from ._tensor import decode_metadata
                 parameters += (decode_metadata(value["metadata"]),)
-        elif name in {"sparse_vector", "quantized_vector"}:
+        elif name in VECTOR_KINDS:
             from . import _vector
             storage = ResultType("struct", value["nullable"], tuple(
                 (field_name, dtype(field)) for field_name, field in value["fields"]))

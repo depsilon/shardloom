@@ -143,7 +143,8 @@ def python_reference(root: Path) -> tuple[list[dict], dict[str, str]]:
         })
     for owner in (
         "_exports", "_client_fields", "_client_reports", "_client_process",
-        "_runtime_activation", "_runtime_validation", "_workflow_reports",
+        "_runtime_activation", "_runtime_validation", "_workflow_reports", "_workflow_details",
+        "_extension_ids", "_input_schema", "_native_batches",
         "_client_commands", "_workflow_arguments", "_native_backend",
         "_frame_outputs", "_frame_inspection", "_frame_transforms",
         "_text_expressions", "_temporal_expressions", "_subquery_predicates", "_specialized_functions",

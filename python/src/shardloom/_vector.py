@@ -6,11 +6,10 @@ import math
 from typing import Mapping, Sequence
 
 from ._embedding import _IDENTITY_FIELDS, metadata_json, normalize_metadata as identity_metadata
+from ._extension_ids import VECTOR_IDS as IDS, VECTOR_KINDS as KINDS
 
-KINDS = frozenset({"sparse_vector", "quantized_vector"})
 INTEGERS = frozenset({f"{prefix}int{width}" for prefix in ("", "u") for width in (8, 16, 32, 64)})
 FLOATS = frozenset({"float16", "float32", "float64"})
-IDS = {name: f"shardloom.{name}.v1" for name in KINDS}
 
 
 def uint64(value: object, name: str, *, positive=False) -> int:

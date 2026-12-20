@@ -473,8 +473,13 @@ class OutputEnvelope:
         command evidence as key/value fields but not the full CLI envelope.
         """
 
+        # Rust reports already contain strings. Keep the public conversion
+        # rules for mixed mappings, including customized string subclasses.
         result_fields = [
-            {"key": str(key), "value": _field_value_to_str(value)}
+            {
+                "key": key if type(key) is str else str(key),
+                "value": value if type(value) is str else _field_value_to_str(value),
+            }
             for key, value in fields.items()
             if value is not None
         ]
@@ -538,7 +543,7 @@ class OutputEnvelope:
             self.lifecycle,
             self.capability_snapshot,
         ):
-            merged.update(_typed_payload_field_map(payload))
+            _typed_payload_field_map(payload, into=merged)
         object.__setattr__(self, "_field_map_cache", merged)
         return merged
 
@@ -753,12 +758,18 @@ def _field_value_to_str(value: Any) -> str:
     return str(value)
 
 
-def _typed_payload_field_map(payload: Mapping[str, Any]) -> dict[str, str]:
-    return {
-        str(item.get("key", "")): str(item.get("value", ""))
-        for item in _sequence(payload.get("fields"))
-        if isinstance(item, Mapping)
-    }
+def _typed_payload_field_map(
+    payload: Mapping[str, Any], *, into: dict[str, str] | None = None,
+) -> dict[str, str]:
+    """Merge one typed payload in wire order, with the last value taking precedence."""
+    result = {} if into is None else into
+    for item in _sequence(payload.get("fields")):
+        if type(item) is dict or isinstance(item, Mapping):
+            key = item.get("key", "")
+            name = key if type(key) is str else str(key)
+            value = item.get("value", "")
+            result[name] = value if type(value) is str else str(value)
+    return result
 
 
 # Preserve direct imports, discovery and pickles from shardloom.models.

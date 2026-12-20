@@ -11,18 +11,12 @@ import struct
 from typing import Mapping, Sequence
 
 from ._result_schema import ResultType
-from ._embedding import EXTENSION_ID, normalize_metadata, metadata_json
-from . import _tensor
-from . import _variable_tensor
-from . import _vector
-from . import _spatial
+from . import _extension_ids as _ids
 from ._temporal import (
     TemporalTicks, parse_temporal_declaration, encode_temporal_dtype, temporal_parts, validate_temporal_ticks,
 )
 
 _ENCODING = "vortex.dtype.serde.v1"
-_BINARY_OBJECT_EXTENSION_ID = "shardloom.binary-object.v1"
-_BINARY_OBJECT_METADATA = b'{"version":1}'
 MAX_PROCESS_ROWS = 65_536
 _MAX_BYTES = 8 << 20
 _LEGACY = {"int64", "float64", "bool", "utf8"}
@@ -111,10 +105,12 @@ def _result_type_parameters(dtype: ResultType) -> dict[str, object]:
     ):
         raise ValueError("ResultType has invalid parameters")
     value: dict[str, object] = {"type": dtype.name, "nullable": dtype.nullable}
-    if dtype.name in _spatial.KINDS:
+    if dtype.name in _ids.SPATIAL_KINDS:
+        from . import _spatial
         storage, metadata = dtype.parameters
         value.update({"storage": storage, "metadata": json.loads(_spatial.decode_metadata(metadata))})
     elif dtype.name == "fixed_shape_tensor":
+        from . import _tensor
         metadata = dtype.parameters[2]
         if (not isinstance(metadata, tuple) or any(not isinstance(pair, tuple) or len(pair) != 2
                 or not isinstance(pair[1], tuple) for pair in metadata)):
@@ -136,7 +132,7 @@ def _result_type_parameters(dtype: ResultType) -> dict[str, object]:
         if len(fields) != len(metadata):
             raise ValueError("duplicate variable tensor metadata field")
         value.update({"storage": storage, "metadata": fields})
-    elif dtype.name in _vector.KINDS:
+    elif dtype.name in _ids.VECTOR_KINDS:
         storage, metadata = dtype.parameters
         if not isinstance(metadata, tuple) or any(not isinstance(pair, tuple) or len(pair) != 2 for pair in metadata):
             raise ValueError("ResultType vector requires immutable metadata pairs")
@@ -215,10 +211,10 @@ def _parse_type(specification: object, depth: int, budget: list[int]) -> ResultT
         allowed.update(("shape", "dim_names", "permutation"))
     if token == "variable_shape_tensor":
         allowed.update(("storage", "metadata", "item", "ndim", "dim_names", "permutation", "uniform_shape"))
-    if token in _vector.KINDS:
+    if token in _ids.VECTOR_KINDS:
         allowed.update(("storage", "metadata", "uniform_size"))
         allowed.update(("item", "index", "index_policy") if token == "sparse_vector" else ("code", "scale", "block_size"))
-    if token in _spatial.KINDS:
+    if token in _ids.SPATIAL_KINDS:
         allowed.update(("storage", "metadata"))
     if token == "struct":
         allowed.add("fields")
@@ -226,7 +222,8 @@ def _parse_type(specification: object, depth: int, budget: list[int]) -> ResultT
         raise ValueError("unknown native input type parameters")
     if temporal is not None or token in _PRIMITIVES | {"bool", "utf8", "binary", "binary_object"}:
         return ResultType(token, nullable)
-    if token in _spatial.KINDS:
+    if token in _ids.SPATIAL_KINDS:
+        from . import _spatial
         storage = _parse_type(parameters.get("storage", _spatial.storage_type(token, nullable)), depth + 1, budget)
         if storage.nullable != nullable:
             raise ValueError("spatial storage nullability must match the geometry declaration")
@@ -235,6 +232,7 @@ def _parse_type(specification: object, depth: int, budget: list[int]) -> ResultT
         _schema_wire_add(budget, len(metadata.encode("utf-8")))
         return ResultType(token, nullable, (storage, metadata))
     if token == "fixed_shape_tensor":
+        from . import _tensor
         if "item" not in parameters:
             raise ValueError("tensor input requires an item type")
         child = _parse_type(parameters["item"], depth + 1, budget)
@@ -246,6 +244,7 @@ def _parse_type(specification: object, depth: int, budget: list[int]) -> ResultT
         size = _tensor.shape_size(dict(metadata)["shape"])
         return ResultType(token, nullable, (child, size, metadata))
     if token == "variable_shape_tensor":
+        from . import _variable_tensor
         explicit = "storage" in parameters or "metadata" in parameters
         simple = "item" in parameters or "ndim" in parameters or any(
             key in parameters for key in ("dim_names", "permutation", "uniform_shape"))
@@ -274,7 +273,9 @@ def _parse_type(specification: object, depth: int, budget: list[int]) -> ResultT
         metadata = _variable_tensor.normalize_metadata(metadata_value, rank)
         _schema_wire_add(budget, len(_variable_tensor.metadata_json(metadata).encode("utf-8")))
         return ResultType(token, nullable, (storage, metadata))
-    if token in _vector.KINDS:
+    if token in _ids.VECTOR_KINDS:
+        from . import _vector
+        from ._embedding import normalize_metadata
         if "storage" in parameters:
             if set(parameters) != {"type", "nullable", "storage", "metadata"} and set(parameters) != {"type", "storage", "metadata"}:
                 raise ValueError("explicit vector declarations require only storage, metadata and nullability")
@@ -331,6 +332,7 @@ def _parse_type(specification: object, depth: int, budget: list[int]) -> ResultT
         if type(size) is not int or not 0 <= size <= (1 << 32) - 1:
             raise ValueError("fixed-size list width must be a uint32")
         if token == "embedding":
+            from ._embedding import metadata_json, normalize_metadata
             if not size or child.name not in {"float16", "float32", "float64"}:
                 raise ValueError("embedding requires a positive fixed-size Float16/Float32/Float64 list")
             metadata = normalize_metadata(parameters.get("metadata"))
@@ -369,38 +371,43 @@ def wire_schema(fields: Sequence[tuple[str, ResultType]]) -> tuple[tuple[str, ob
 
 def _wire_type(dtype: ResultType) -> object:
     name, nullable = dtype.name, dtype.nullable
-    if name in _spatial.KINDS:
-        return {"Extension": {"id": _spatial.IDS[name],
+    if name in _ids.SPATIAL_KINDS:
+        from . import _spatial
+        return {"Extension": {"id": _ids.SPATIAL_IDS[name],
             "metadata": list(_spatial.decode_metadata(dtype.parameters[1]).encode("utf-8")),
             "storage_dtype": _wire_type(dtype.parameters[0])}}
-    if name in _vector.KINDS:
-        return {"Extension": {"id": _vector.IDS[name],
+    if name in _ids.VECTOR_KINDS:
+        from . import _vector
+        return {"Extension": {"id": _ids.VECTOR_IDS[name],
             "metadata": list(_vector.metadata_json(dtype.parameters[1]).encode("utf-8")),
             "storage_dtype": _wire_type(dtype.parameters[0])}}
     if name == "fixed_shape_tensor":
+        from . import _tensor
         return {"Extension": {
-            "id": _tensor.EXTENSION_ID,
+            "id": _ids.FIXED_TENSOR_ID,
             "metadata": list(_tensor.metadata_json(dtype.parameters[2]).encode("utf-8")),
             "storage_dtype": {"FixedSizeList": [
                 _wire_type(dtype.parameters[0]), dtype.parameters[1], nullable]},
         }}
     if name == "variable_shape_tensor":
+        from . import _variable_tensor
         return {"Extension": {
-            "id": _variable_tensor.EXTENSION_ID,
+            "id": _ids.VARIABLE_TENSOR_ID,
             "metadata": list(_variable_tensor.metadata_json(dtype.parameters[1]).encode("utf-8")),
             "storage_dtype": _wire_type(dtype.parameters[0]),
         }}
     if name == "embedding":
+        from ._embedding import metadata_json
         return {"Extension": {
-            "id": EXTENSION_ID,
+            "id": _ids.EMBEDDING_ID,
             "metadata": list(metadata_json(dtype.parameters[2]).encode("utf-8")),
             "storage_dtype": {"FixedSizeList": [
                 _wire_type(dtype.parameters[0]), dtype.parameters[1], nullable]},
         }}
     if name == "binary_object":
         return {"Extension": {
-            "id": _BINARY_OBJECT_EXTENSION_ID,
-            "metadata": list(_BINARY_OBJECT_METADATA),
+            "id": _ids.BINARY_OBJECT_ID,
+            "metadata": list(_ids.BINARY_OBJECT_METADATA),
             "storage_dtype": {"Binary": nullable},
         }}
     if name in _PRIMITIVES:
@@ -537,14 +544,17 @@ def _value(value: object, dtype: ResultType, budget: list[int]) -> object:
         if len(value) > _MAX_BYTES - budget[0]:
             raise ValueError("native input value exceeds 8 MiB")
         return [_value(child, dtype.parameters[0], budget) for child in value]
-    if name in _vector.KINDS:
+    if name in _ids.VECTOR_KINDS:
+        from . import _vector
         storage, metadata = dtype.parameters
         _vector.validate_value(name, value, storage, metadata)
         return _value(value, storage, budget)
-    if name in _spatial.KINDS:
+    if name in _ids.SPATIAL_KINDS:
+        from . import _spatial
         _spatial.validate_value(name, value)
         return _value(value, dtype.parameters[0], budget)
     if name == "variable_shape_tensor":
+        from . import _variable_tensor
         storage, metadata = dtype.parameters
         _variable_tensor.validate_value(value, storage, metadata)
         return _value(value, storage, budget)

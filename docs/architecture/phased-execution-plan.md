@@ -374,6 +374,27 @@ records completed decisions. Preserve the per-request regressions.
     and Vortex encodings before conversion. Keep Capillary credit until
     consumption. PulseWeave advice needs an applied grant and evidence of
     imbalance. Preserve separate diagnostic, engine and public clocks.
+  - Work in this order. Include every affected input in checks of a shared
+    change. Finish the common work before opening either reader trial.
+    1. **Result delivery.** Follow the first ordinary and rich values through
+       the Rust exporter and the public envelope. Include explicit export,
+       nulls, diagnostics, cancellation and ownership in the check.
+    2. **Shared request setup.** Compare the first import, declarations,
+       binding and a repeated action across DataFrame, SQL, typed and CLI
+       entry points. Remove unused work at its owner. Keep one Rust binder
+       and one execution policy.
+    3. **Source-aware execution.** Follow a selection through FileKernel,
+       the Vortex provider and the consuming join, group or window. Require
+       measured repeated work and an exact owner before reusing coverage.
+    4. **Scheduling, memory and writers.** Check blocked consumers, worker
+       imbalance, Capillary credit and applied PulseWeave limits. Compare
+       writer probes with the complete ingest and real file readback.
+    5. **CSV and TSV.** Separate discovery, parsing, validation and repeated
+       work outside the engine clock. Preserve raw token spelling, bounded
+       handoff, quoted fields, source order and first errors.
+    6. **Avro.** Reconcile remaining block, skip and decode costs against the
+       [projection controls](../benchmarks/native-requests-formats-2026-12-19/input-work/README.md).
+       Preserve full validation and memory accounting on skipped fields.
   - Execution checklist:
     - [x] **Attribute the hidden conversions.** The [separate field trace](request-costs-2026-12-17.md#which-values-converted)
       reconciles all 6,898 calls in join 791. One build label accounts
@@ -508,6 +529,12 @@ records completed decisions. Preserve the per-request regressions.
       The 489 paired workflows saved 0.532421 s on identical native
       binaries. Keep both engine increases, the earlier native references
       and the 636 additional candidate observations separate.
+    - [x] **Check imports through explicit row delivery.** The
+      [two comparisons](../benchmarks/native-requests-formats-2026-12-19/first-use/row-delivery.md)
+      drop the version that moved UUID setup to export. Keep the
+      combined constructor, column name and report changes. The original
+      489 workflows improved with and without the interface controls.
+      Preserve the two native references.
     - [x] **Test shared operator work.** The [results](operator-experiments-2026-12-17.md#results-on-the-retained-build)
       map all thirty proposals to their trials or inspection evidence.
       Stable integer placement avoided comparisons across shuffled
@@ -682,20 +709,15 @@ compiled `_connected.py` on first use in this source checkout.
 Installed packages and reused processes can behave differently.
 These counts do not assign a duration to any step.
 
-1. Resolve the action budget once per owner. The
-   [terminal action](../../python/src/shardloom/query.py) combines
-   frame resources with overrides. The
-   [client](../../python/src/shardloom/client.py) applies its deployment
-   ceiling in `public_workflow_run`. Its immediate call to
-   `_native_backend_for` checks the resulting allocation against the
-   same client again. A separate run of the control above changed the
-   second call to one lane and got the same row. Both client checks
-   saw one lane. Requesting zero lanes then failed at the terminal
-   check before any native plan call. Test whether the two adjacent
-   client checks can share one resolution. Other callers still need
-   [their own validation](../../python/src/shardloom/execution_resources.py).
-   Preserve fresh authorization, aliases, replacement generations,
-   one-shot producers, conflicting overrides and stricter limits.
+1. The client check identified above was consolidated in `5ba6a4372`.
+   The [terminal action](../../python/src/shardloom/query.py) still combines
+   frame resources with overrides. The [client](../../python/src/shardloom/client.py)
+   resolves the allocation against its current deployment ceiling once
+   for both collection and batches. It passes the grant to the selected
+   backend. A caller bringing an outside grant to `_native_backend_for`
+   still needs [independent validation](../../python/src/shardloom/execution_resources.py).
+   Preserve [fresh checks](../../python/tests/test_workflow_resource_composition.py)
+   for stricter limits, conflicting overrides, replacements and aliases.
 2. When a sequence still crosses the Python boundary for every
    operation, give the existing Rust binder a typed batch of the
    same declarations. Keep SQL and typed operations under one

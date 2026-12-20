@@ -443,6 +443,95 @@ assert ref() is None
         )
         self.assertEqual(completed.returncode, 0, completed.stderr)
 
+    def test_report_properties_and_value_codecs_load_on_explicit_use(self) -> None:
+        script = r'''
+import inspect
+import json
+import pickle
+import sys
+from typing import get_type_hints
+
+import shardloom as sl
+from shardloom import client, models, query
+from shardloom._exports import DeferredMethod
+from shardloom._input_schema import _wire_type, normalize_schema
+from shardloom._native_batches import _batch_schema
+from shardloom._result_schema import ResultType, python_rows, schema_fields
+
+codecs = {"shardloom." + name for name in (
+    "_embedding", "_tensor", "_variable_tensor", "_spatial", "_vector",
+)}
+plain = ResultType("int64", False)
+assert sl.ResultType is ResultType and plain.label == "int64"
+assert pickle.loads(pickle.dumps(plain)) == plain
+assert _batch_schema([("id", {"type": "int64", "nullable": False})]) == (("id", plain),)
+assert normalize_schema({"id": plain}) == (("id", plain),)
+wire = {"Struct": [{"names": ["id"], "dtypes": [_wire_type(plain)]}, False]}
+fields = schema_fields(json.dumps(wire), "vortex.dtype.serde.v1")
+assert fields == (("id", plain),) and python_rows([{"id": 3}], fields) == [{"id": 3}]
+assert not codecs.intersection(sys.modules), codecs.intersection(sys.modules)
+assert "shardloom._workflow_details" not in sys.modules
+
+user = sl.ShardLoomClient(transport="native")
+frame = sl.read("missing.parquet", client=user).select("id")
+envelope = models.OutputEnvelope.from_field_mapping({
+    "output_row_count": 3, "local_primitive_rows_scanned": 5,
+    "public_workflow_route_attached": True, "fallback_attempted": False,
+})
+result = query.Result(frame, "collect", envelope)
+execution = client.PublicWorkflowExecution(envelope)
+assert result.details is execution.envelope is envelope
+assert "rows_scanned" in dir(result) and "route_attached" in dir(execution)
+assert not hasattr(result, "__dict__") and not hasattr(execution, "__dict__")
+assert "shardloom._workflow_details" not in sys.modules
+class Child(query.Result):
+    pass
+
+child = Child(frame, "collect", envelope)
+child.__dict__["rows_scanned"] = -1
+assert child.rows_scanned == 5
+assert result.rows_scanned == 5 and result.output_row_count == 3
+assert execution.route_attached and not execution.fallback_attempted
+assert "shardloom._workflow_details" in sys.modules
+
+from shardloom import _workflow_details
+for public, instance, owner in (
+    (query.Result, result, _workflow_details.ResultDetails),
+    (client.PublicWorkflowExecution, execution, _workflow_details.ExecutionDetails),
+):
+    exposed = set()
+    for name, entry in vars(public.__base__).items():
+        if not isinstance(entry, DeferredMethod):
+            continue
+        exposed.add(name)
+        member = getattr(public, name)
+        assert member is getattr(public, name) and entry.function is member
+        if isinstance(member, property):
+            assert member.fget.__name__ == name and member.fset is None
+            get_type_hints(member.fget)
+        else:
+            assert inspect.isfunction(member) and getattr(instance, name).__func__ is member
+            get_type_hints(member)
+    assert exposed == {name for name, member in vars(owner).items()
+                       if isinstance(member, property) or inspect.isfunction(member)}
+assert pickle.loads(b"cshardloom.query\nVortexWorkflowExecutionReport\n.") is query.Result
+assert not codecs.intersection(sys.modules)
+raw = {"Extension": {"id": "vortex.uuid", "metadata": [],
+       "storage_dtype": {"FixedSizeList": [{"Primitive": ["u8", False]}, 16, False]}}}
+wire["Struct"][0]["dtypes"] = [raw]
+schema = schema_fields(json.dumps(wire), "vortex.dtype.serde.v1")
+value = "00112233-4455-6677-8899-aabbccddeeff"
+assert str(python_rows([{"id": value}], schema)[0]["id"]) == value
+assert "uuid" in sys.modules and not codecs.intersection(sys.modules)
+assert user._native_backend is None and user._worker_process is None
+user.close()
+'''
+        completed = subprocess.run(
+            [sys.executable, "-IB", "-c", f"import sys\nsys.path.insert(0, {str(PACKAGE.parent)!r})\n" + script],
+            cwd=ROOT, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+
     def test_file_plan_avoids_optional_commands_batches_and_expression_owners(self) -> None:
         script = r'''
 from importlib import import_module
