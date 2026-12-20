@@ -17,7 +17,10 @@ The [named join trial](join-declarations/README.md) used fewer SQL
 calls but increased the complete workflow. The next retained change,
 [selected dictionary codes](selected-codes/README.md), uses the window
 build as its parent. It compares prepared and direct Vortex joins
-separately with the same declarations and Python source.
+separately with the same declarations and Python source. The
+[shared worker comparison](worker-grants/README.md) checks worker
+ceilings and memory ownership against this build, using the intervening
+[ORC reader measurements](../orc-stripes/README.md) for ORC only.
 
 This check compares the local Python changes with `f891ca925`. It starts
 no native session, opens no dataset and takes no timings. The [first-use

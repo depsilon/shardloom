@@ -56,6 +56,21 @@ scheduler tests exercise the v2 plan and a separate synthetic applied decision.
 The latter proves that an explicit caller can narrow the grant and release it.
 No automatic SQL feedback controller is active.
 
+A shared pool may outlive a smaller operation. The [operation grant](../../shardloom-exec/src/compute_pool_group.rs)
+limits that operation's background jobs independently of the number
+of queued tasks and physical worker indices. The caller keeps its
+lane when merging chunks or consuming ordered output. Other eligible
+jobs still use the same queue and memory owner. This ceiling enforces
+the existing resource decision.
+
+The [opt-in worker observation](../../shardloom-exec/src/compute_pool_observation.rs)
+counts worker sleeps at entry, producer capacity waits and completed
+queue intervals when unused workers cannot start any job. The interval
+also covers new work behind a limit while idle workers remain asleep.
+A held result can still consume memory after a worker finishes. These
+overlapping observations cannot be added together or used alone to
+increase a grant. See the [controls and measured scope](../benchmarks/native-requests-formats-2026-12-19/first-use/worker-grants/README.md).
+
 The v2 contract records a `policy_plan`, proposal admission, estimated task
 counts and prerequisite evidence. It leaves task lifecycle observations
 unavailable and reports `runtime_decision_applied=false`,

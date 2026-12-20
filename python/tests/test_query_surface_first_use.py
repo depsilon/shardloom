@@ -22,7 +22,7 @@ class FirstUseEvidenceTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         with patch.dict(sys.modules), patch.object(sys, "path", sys.path.copy()):
-            for key in ("verify_inputs", "verify", "native_request_clocks"):
+            for key in ("verify_scoped", "verify_inputs", "verify", "native_request_clocks"):
                 sys.modules.pop(key, None)
             cls.verify = runpy.run_path(str(HERE / "verify_first_use.py"))
 
@@ -299,7 +299,7 @@ class FirstUseEvidenceTests(unittest.TestCase):
         for i in (1, 5):
             self.assertEqual(changes["all"].delta[i],
                              sum(changes[k].delta[i] for k in ("matched", "prepared", "interface")))
-        launches = self.verify["cli_history"]()
+        launches = self.verify["cli_history"](through="selected-codes")
         self.assertEqual(len(launches), 13)
         self.assertEqual(launches[-2][1], rejected["candidate"]["revision"])
         for side, name in enumerate(("parent", "candidate"), 1):
@@ -314,6 +314,59 @@ class FirstUseEvidenceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             list(self.verify["_join_lines"](path, shuffled))
         self.assertIn(report.split("\n\n")[0], (path / "README.md").read_text(encoding="utf8"))
+
+    def test_shared_worker_controls_keep_the_full_489_and_latest_reader_evidence(self):
+        path = HERE / "worker-grants"
+        record = json.loads((path / "runs.json").read_bytes())
+        prior = json.loads((HERE / "selected-codes/runs.json").read_bytes())
+        self.assertEqual(record["retained_record"], self.verify["CODE_RUNS"])
+        self.assertEqual(record["candidate"]["answer_digest"], prior["candidate"]["answer_digest"])
+        self.assertEqual(record["checks"]["window_declarations"], prior["checks"]["window_declarations"])
+        self.assertEqual(record["controls"], 560)
+        for key in ("revision", "runtime", "paired_digest"):
+            self.assertEqual(record["parent"][key], prior["candidate"][key])
+        for key in ("binary", "library"):
+            self.assertNotEqual(record["candidate"]["runtime"][key], record["parent"]["runtime"][key])
+        _, changes, pairs = self.verify["verified"](worker_grants=True)
+        self.assertEqual(changes["all"].faster, (235, 202, 158, 202, 230, 221))
+        self.assertEqual(len(pairs), 489)
+        self.assertGreater(changes["interface"].delta[1], 0)
+        self.assertLess(changes["all"].delta[-1], 0)
+        launches = self.verify["cli_history"](through="worker-grants")
+        self.assertEqual(len(launches), 14)
+        self.assertEqual(launches[-1][2], [new[2] for r, _, new in pairs if r["surface"] == "cli_sql"])
+        report = self.verify["report"](regressions=True, worker_grants=True)
+        self.assertIn("26.138783 → 26.023470", report)
+        self.assertIn("791 vortex join Engine execution +", report)
+        self.assertIn("69.519429 → 69.891299", report)
+        self.assertIn("33.208562 → 33.522653", report)
+        self.assertIn("5.015003 → 4.926974", report)
+        self.assertIn("147.995864 → 148.185387", report)
+        self.assertIn("62.846086 → 62.848710", report)
+        self.assertIn(report.split("\n\n")[0], (path / "README.md").read_text(encoding="utf8"))
+
+    def test_worker_comparison_rejects_an_outdated_or_mixed_reader_control(self):
+        folder = HERE / "worker-grants/candidate"
+        with (folder / "formats.csv").open(encoding="utf8", newline="") as f:
+            rows = list(csv.DictReader(f))
+        with (folder / "source-workers.csv").open(encoding="utf8", newline="") as f:
+            lanes = list(csv.DictReader(f))
+        read = self.verify["_supplemental_parent"]
+        prior, workers = read("worker-grants")
+        compare = self.verify["compare_readers"]
+        groups = compare(prior, workers, rows, lanes)
+        self.assertEqual({k: len(v) for k, v in groups.items()},
+                         dict.fromkeys(("orc", "avro", "csv", "direct-vortex"), 159))
+        with (HERE / "selected-codes/candidate/source-workers.csv").open(encoding="utf8", newline="") as f:
+            stale = list(csv.DictReader(f))
+        self.assertEqual(sum(x["source_workers"] != y["source_workers"]
+                             for x, y in zip(stale, workers, strict=True)), 53)
+        with self.assertRaises(ValueError):
+            compare(prior, stale, rows, lanes)
+        for changed in (dict(data_read_bytes="-1"), dict(packet_sha256=prior[1]["packet_sha256"]),
+                        dict(rows="1"), dict(rows_decoded="0")):
+            with self.assertRaises(ValueError):
+                compare(prior, workers, [dict(rows[0], **changed), *rows[1:]], lanes)
 
     def test_setup_diagnostic_checks_all_answers_and_declarations_outside_scoring(self):
         folder = HERE / "setup-profile"

@@ -1,0 +1,163 @@
+{
+  "admission": "31ca605dedad62aa6a8c82b17dda1a7b56ff65dd456048c584fe136021e0c55a",
+  "candidate": {
+    "answer_digest": "0ebd16e7804b2768b24464f0b8323dda8d2d8006120832eeeef16d2d4f15ac29",
+    "archive_evidence": {
+      "checks": "6ec501036b9af66e986f2f14a55310215d4f0c3585836df66019df5ed5f226a7",
+      "export": "13802db4a0cdf76c7e6d0adb880ff6e7cf4725443a02782e8366cc579a04c471",
+      "format_seal": "34adf0a7424534a3aab8ffc4d0c910573f7d495402ee1df9cdb4256146d15523",
+      "formats": "1a9102afbdbe592505300678cb8882735cbd02262bc32e8b6dfd11322bd3a98c",
+      "native": "9bd1a4342cae7632350dcc6a826faba561202152b6900cce83edbc904528f760",
+      "native_receipt": "38fe23382ca5eeb279ca003cbe8ea14534b583c93a4687af9fd327419aebeb99",
+      "packages": "1ee0fa7dd9be7bc2cd37d4b05137a19b5ad41b1e75dc335d019210ed5469be24",
+      "programs": "c295148a1b2f1470066270adeac12c1b6f09dd5537eb284911d3d93cc1cb7139",
+      "runner": "19d3ffbcab9ed779e0a8d06a228b0338df36343ce0bae32a696b8197d44adcef",
+      "surface_audit": "5aa4dcd7d750f5fd14b3ca12c00539b8c36f37767b5af64d1d25947d89f9e960"
+    },
+    "attempts": 1125,
+    "controls": 212,
+    "files": {
+      "formats.csv": "a947643b0617ac2adb3bc77afebbc662c02a50bf1297c2833c12117c14f7fa6e",
+      "observations.csv": "21dc612a355fd857507c1214324e3dd7d62fdc97ccae5f5c52b77cca34df007a",
+      "public-clocks.csv": "f96d21777aa3c5197b2957c12ce3c52cbba851e355368b128481c68cbe1b4a81",
+      "source-workers.csv": "6d4d7cef148a7754e2e51668e6673086089340c172c525f4a50c27a81f4678b9",
+      "sources.csv": "c9eeef2b0952a52bb561edb67ebade0402b7f5c4016c754233d1db93d5e7977c"
+    },
+    "inputs": "a712dd44879c550bd1488c86eb8384b38a260b58341508dea121ed37d7b17768",
+    "native_no_fallback": 1125,
+    "new_polars": 0,
+    "original_seal": "7d8758ca0f3078852e8916682a1d5ce974934dc4c3cef75a1f4412319d41a8ef",
+    "paired_digest": "33f514780b114337214e7951bdd82c46fda60be5456a16acf22ae8a2498136b2",
+    "passed": 1125,
+    "reused_polars": 318,
+    "revision": "8ab8c06bbb5e5d37c96f2e29c038a9e77db6996e",
+    "runtime": {
+      "binary": "a59e3bfc9ea5cb8fbbda0756a55790117bf03d5f67da9a283aed59a77c7a7e08",
+      "library": "7070aea915e53a4686183b08b1e9e58c2063a3af8e311c0fe3a4c68d11efd1ed"
+    },
+    "sources": "c9eeef2b0952a52bb561edb67ebade0402b7f5c4016c754233d1db93d5e7977c",
+    "timeout_seconds": 120,
+    "tolerance_fields": 21,
+    "tree": "c7de3806edeea53a8df492ae5f1dd0435b002aa8",
+    "two_gib_limit": true,
+    "workers": 2,
+    "writers": {
+      "cramjam": "2.11.0",
+      "fastavro": "1.12.2",
+      "pyarrow": "25.0.1"
+    }
+  },
+  "checks": {
+    "core": {
+      "ran": 1013,
+      "reported_skips": 81
+    },
+    "declarations": {
+      "count": 343,
+      "sha256": "29cf595342d375bba840434ec6a4deef6eebceb2edc596151607a783c67e694a"
+    },
+    "io": {
+      "ran": 186,
+      "reported_skips": 0
+    },
+    "joins": {
+      "ran": 120,
+      "reported_skips": 0
+    },
+    "matrices": {
+      "ran": 12,
+      "reported_skips": 0
+    },
+    "methods": {
+      "ran": 368,
+      "reported_skips": 0
+    },
+    "new": {
+      "ran": 48,
+      "reported_skips": 0
+    },
+    "public": {
+      "ran": 585,
+      "reported_skips": 2
+    },
+    "safety": {
+      "ran": 90,
+      "reported_skips": 0
+    },
+    "schemas": {
+      "ran": 96,
+      "reported_skips": 0
+    },
+    "stores": {
+      "ran": 118,
+      "reported_skips": 2
+    },
+    "wheel": {
+      "errors": 0,
+      "failures": 0,
+      "skipped": 0,
+      "status": "passed",
+      "tests": 645
+    },
+    "wheel_declarations": {
+      "pairs": 18,
+      "sha256": "e751012926861adcac7a20a9bfc38a4be0e7f0101f98bdf1f00750f24a858401"
+    },
+    "window_declarations": {
+      "typed_sha256": "2be3d40aa968e5b77c1f382cee7aff135a997a6e1fb6d9f2a0d22a14aaca0e98",
+      "typed_windows": 28
+    }
+  },
+  "controls": 560,
+  "freeze": [
+    489,
+    636
+  ],
+  "installed_packages": {
+    "artifacts": 41,
+    "files": 992,
+    "inventory": "25399d02262dca7b895ba504db662bca56c6d4c33ab98889c81c1a7138b33abd"
+  },
+  "parent": {
+    "answer_digest": "33f514780b114337214e7951bdd82c46fda60be5456a16acf22ae8a2498136b2",
+    "archive_evidence": {
+      "checks": "4a6f6d817fa5344a6e0682d54edbf33e37dfa457d5de80738a725fcb4fdec51b",
+      "native": "b410c12b39997074cd4b925fbe25cf7ae9da42b85870e3a7ff77201dd0f1b1e6",
+      "native_receipt": "f572a67a4d65b58247f9bb80691e1417ddaa29a4cbe60fb157f75bf254cab8b3",
+      "packages": "2bcbfe85d2ed7d7ba970e0a66576c50337bb95036ae2c9b37911a1a9e0d653ad",
+      "programs": "d8a15e4384ce2590a19045cbee7260d19b7e151ab37539ec51c620434ea23e1c",
+      "runner": "3fb1c16c3b74a39fe44b14711d0e7f63e209399abc23ab5f916d131d8538c8bd",
+      "surface_audit": "f0b0050a5d84e8596eda96fa57a597e14f4e998d08f7624e5d6b7e7f885c1ce7"
+    },
+    "attempts": 489,
+    "files": {
+      "observations.csv": "f253f41596ada28c7c9b36b0d9ce3982bc49d2545be20e0c9408edda7b12f3be",
+      "public-clocks.csv": "87a9078d7f8ec1bf141ec6ddcd8125d934fe74187eeb7166c129e5707bf88106"
+    },
+    "native_no_fallback": 489,
+    "new_polars": 0,
+    "original_seal": "00498bbf3de313454ed3023c259199f27b43622b2ea3212572027f81a2927c58",
+    "paired_digest": "33f514780b114337214e7951bdd82c46fda60be5456a16acf22ae8a2498136b2",
+    "passed": 489,
+    "reused_polars": 318,
+    "revision": "79822429436f1788c130deee28900e060e996fbc",
+    "runtime": {
+      "binary": "9d5601e8491035eae4f4465527a0b4a343d752e50f95ca3fdc9fb3fec11489c8",
+      "library": "edadc01fa4e88915c06efb8126a437190bfe0c48cf82aaab3e56fd12a5ad068c"
+    },
+    "timeout_seconds": 120,
+    "tolerance_fields": 9,
+    "tree": "19b8d3b24b3ebb1e0e2c49bddb535e0ce167aa59",
+    "two_gib_limit": true,
+    "workers": 2
+  },
+  "retained_record": "7cec8ddfa1e5126131980d9d8159368d8d662e0067e61041d64c07101b043984",
+  "reused_native": 489,
+  "unchanged_format_files": {
+    "avro": 20,
+    "csv": 20,
+    "direct-vortex": 16,
+    "orc": 20
+  },
+  "workspace_tests": 3442
+}

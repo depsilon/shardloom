@@ -8,6 +8,7 @@ import sys
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "shared-inputs"))
 from verify_inputs import KEYS, clocks, formats, index
+from verify_scoped import check_reader_counters, validate_pair
 
 RUNS = "e4b257192d1c611a98cc4fbbf86f92db96b1af1fb6259431d3deafcccac9ea1f"
 SOURCES = {
@@ -25,6 +26,8 @@ DECLARATION_RUNS = "3e68a8ee7a00e2c8926abca341b1070fe1e4be7219acb5dacce976ffde68
 WINDOW_RUNS = "b50a38b0b85960b7be03ff045f38ce057d3e0482bd686c3e6d4704500621d693"
 JOIN_RUNS = "4fec6ef2550d878d6e95771b790f2b73f3b961831297590230ec5edf4a8029a2"
 CODE_RUNS = "7cec8ddfa1e5126131980d9d8159368d8d662e0067e61041d64c07101b043984"
+GRANT_RUNS = "bc915afc66bebadd30969a2408a2be28e68f4cdab641c6f20b8d6f1885444973"
+ORC_PAIR = "cada7954e156122a76466a3bd336a53db1798495c8d9ce56fbd42830c59a92b5"
 ARCHIVED = {
     # Receipt, retention, and the exact retained parent used for its 489 controls.
     "request-binding": (BINDING_RUNS, False, "row-delivery", DELIVERY_RUNS),
@@ -32,6 +35,7 @@ ARCHIVED = {
     "window-declarations": (WINDOW_RUNS, True, "thin-declarations", DECLARATION_RUNS),
     "join-declarations": (JOIN_RUNS, False, "window-declarations", WINDOW_RUNS),
     "selected-codes": (CODE_RUNS, True, "window-declarations", WINDOW_RUNS),
+    "worker-grants": (GRANT_RUNS, True, "selected-codes", CODE_RUNS),
 }
 OFFSETS = "6672b668f6fc521987625f7bd83b0e530e5efb99f8e6e8ddc68c8630bf291ca8"
 
@@ -53,6 +57,7 @@ def check_archived_parent(runs):
     evidence = ("checks", "native", "native_receipt", "packages", "programs", "runner", "surface_audit")
     if (runs["retained_record"] != previous or runs["reused_native"] != 489
             or runs["installed_packages"] != saved["installed_packages"]
+            or runs["candidate"]["answer_digest"] != saved["candidate"]["answer_digest"]
             or runs["checks"]["declarations"] != saved["checks"]["declarations"]
             or any(parent[k] != original[k] for k in ("revision", "tree", "runtime", "original_seal", "paired_digest"))
             or parent["files"] != {k: original["files"][k] for k in pairs}
@@ -65,7 +70,9 @@ def check_builds(runs, *, owners=False, archived=False):
     parent, candidate = runs["parent"], runs["candidate"]
     comparison_name = check_archived_parent(runs) if archived else None
     # Native changes name their control count. Other trials changed only Python.
-    native_trials = {"window-declarations": 210, "join-declarations": 560, "selected-codes": 560}
+    native_trials = {
+        "window-declarations": 210, "join-declarations": 560, "selected-codes": 560, "worker-grants": 560,
+    }
     binaries = {"binary", "library"}
     if set(parent["runtime"]) != binaries or set(candidate["runtime"]) != binaries:
         raise ValueError("missing native executable or library")
@@ -133,6 +140,67 @@ def check_extension(main, extra, workers):
             or any(int(r["source_workers"]) not in range(3) for r in workers)):
         raise ValueError("worker coverage or limit differs")
     return formats.validate_requests(main, extra, denied=None)
+
+
+def _supplemental_parent(name):
+    """Use the retained 636 observations, including any intervening reader-only change."""
+    prior = ARCHIVED[name][2]
+    digest = ARCHIVED[name][3]
+    saved = json.loads(formats.checked(HERE / prior / "runs.json", digest))["candidate"]
+
+    def read(file):
+        return formats.rows(HERE / prior / "candidate" / file, saved["files"][file])
+
+    rows, lanes = read("formats.csv"), read("source-workers.csv")
+    if name == "worker-grants":
+        # The intervening ORC change did not execute the original 489.
+        path = HERE.parent / "orc-stripes"
+        proof = json.loads(formats.checked(path / "verified.json", ORC_PAIR))
+        run = json.loads(formats.checked(path / "run.json", proof["manifest"]))
+        validate_pair(proof, run, saved, "orc")
+        fresh = formats.rows(path / "observations.csv", run["observations"])
+        trace = formats.rows(path / "reader.csv", proof["trace"])
+        check_reader_counters("orc", trace, fresh)
+
+        def replace_orc(original, replacement):
+            by_key = index(replacement, "format", "seq")
+            expected = {(r["format"], r["seq"]) for r in original if r["format"] == "orc"}
+            if by_key.keys() != expected:
+                raise ValueError("unpaired ORC reader control")
+            return [by_key.get((r["format"], r["seq"]), r) for r in original]
+
+        rows, lanes = replace_orc(rows, fresh), replace_orc(lanes, trace)
+    return rows, lanes
+
+
+def supplemental_changes(name, main):
+    """Keep all slower supplementary clocks separate from the 489 decision."""
+    previous, workers = _supplemental_parent(name)
+    check_extension(main, previous, workers)
+    record = json.loads(formats.checked(HERE / name / "runs.json", ARCHIVED[name][0]))["candidate"]
+
+    def read(file):
+        return formats.rows(HERE / name / "candidate" / file, record["files"][file])
+
+    rows, lanes = read("formats.csv"), read("source-workers.csv")
+    check_extension(main, rows, lanes)
+    return compare_readers(previous, workers, rows, lanes)
+
+
+def compare_readers(previous, workers, rows, lanes):
+    if len(workers) != 477 or any(a[k] != b[k] for a, b in zip(workers, lanes, strict=True)
+                                  for k in ("format", "seq", "source_workers")):
+        raise ValueError("source worker coverage changed")
+    prior_packets = {row["packet_sha256"] for row in previous}
+    pairs = {key: [] for key in formats.EXTRA}
+    for old, new in zip(previous, rows, strict=True):
+        if (new["packet_sha256"] in prior_packets
+                or any(old[k] != new[k] for k in (*KEYS, *formats.COUNTERS))):
+            raise ValueError("reused observation or changed reader work")
+        pairs[new["format"]].append((new, clocks.phases(old, old), clocks.phases(new, new)))
+    if any(len(group) != 159 for group in pairs.values()):
+        raise ValueError("incomplete supplementary comparison")
+    return pairs
 
 
 def check_delivery_controls(prior, updated):
@@ -233,7 +301,7 @@ def verified(**options):
     return current, changes, pairs
 
 
-def cli_history(*, through="selected-codes"):
+def cli_history(*, through="worker-grants"):
     """Each original first-use run once. Later pairs reuse an earlier parent."""
     inputs = [
         (HERE, RUNS), (OWNERS, OWNER_RUNS), (HERE / "report-imports", REPORT_RUNS),
@@ -314,7 +382,17 @@ def report(*, regressions=False, **options):
         lines.extend(_clock_lines(joined))
     if folder.name == "selected-codes":
         lines.extend(_join_lines(folder, pairs))
-    if folder.name in {"window-declarations", "join-declarations", "selected-codes"}:
+    supplementary = {}
+    if folder.name == "worker-grants":
+        supplementary = supplemental_changes(folder.name, [r for r, _, _ in pairs])
+        reduced = [p for p in pairs if p[0]["seq"] != "795"]
+        lines.extend(["", "Sensitivity only, first CLI launch removed (488)", *_clock_lines(reduced)])
+        for name, records in supplementary.items():
+            lines.extend(["", f"{name} supplementary ({len(records)})", *_clock_lines(records)])
+        extra = [p for records in supplementary.values() for p in records]
+        lines.extend(["", "Supplementary only (636)", *_clock_lines(extra),
+                      "", "All requests against the latest input controls (1125)", *_clock_lines(pairs + extra)])
+    if folder.name in {"window-declarations", "join-declarations", "selected-codes", "worker-grants"}:
         lines.extend(["", "CLI time outside the engine in public collection (ms)",
                       "Executable   Source       795 join   799 top-K   803 window"])
         for binary, source, values in cli_history(through=folder.name):
@@ -328,7 +406,7 @@ def report(*, regressions=False, **options):
         lines.extend(["", "Combined change against the previous retained source"])
         lines.extend(_clock_lines(combined))
     if regressions:
-        comparisons = [("Setup", pairs)]
+        comparisons = [("Original 489" if supplementary else "Setup", pairs), *supplementary.items()]
         if row_delivery:
             comparisons.extend([("Exporter", controls), ("Combined", combined)])
         for name, records in comparisons:
@@ -353,5 +431,6 @@ if __name__ == "__main__":
     group.add_argument("--window-declarations", action="store_true", help="Verify typed windows and first collection.")
     group.add_argument("--join-declarations", action="store_true", help="Verify named join declarations.")
     group.add_argument("--selected-codes", action="store_true", help="Verify reference checks on discarded text.")
+    group.add_argument("--worker-grants", action="store_true", help="Verify shared worker and reader controls.")
     group.add_argument("--owners", action="store_true", help="Verify deferred Python owners on the new writer.")
     print(report(**vars(parser.parse_args())))
