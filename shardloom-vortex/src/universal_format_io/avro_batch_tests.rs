@@ -315,6 +315,95 @@ fn avro_projection_checks_nullable_tags_and_boolean_bytes_in_source_order() {
 }
 
 #[test]
+fn avro_sized_collections_keep_projection_boundaries_and_first_errors() {
+    const LIST: &str = r#"{"type":"array","items":"boolean"}"#;
+    const MAP: &str = r#"{"type":"map","values":"boolean"}"#;
+    const NESTED: &str = r#"{"type":"array","items":["null","long"]}"#;
+    const EMPTY: &str = r#"{"type":"array","items":{"type":"record","name":"empty","fields":[{"name":"n","type":"null"},{"name":"z","type":{"type":"fixed","name":"zero","size":0}}]}}"#;
+    let rows: &[(&str, &[u8], Option<&str>)] = &[
+        // An ordinary block, two sized elements, then the list terminator.
+        (LIST, &[2, 1, 3, 4, 1, 0, 0], None),
+        (MAP, &[1, 6, 2, b'k', 1, 0], None),
+        (NESTED, &[3, 6, 0, 2, 18, 0], None),
+        (EMPTY, &[2, 3, 0, 0], None),
+        (EMPTY, &[3, 2, 0, 0], Some("declared 1 bytes")),
+        (LIST, &[1, 1, 0], Some("Block size cannot be negative")),
+        (LIST, &[1, 2, 7, 0], Some("boolean byte 7")),
+        (MAP, &[1, 6, 2, b'k', 7, 0], Some("boolean byte 7")),
+        (NESTED, &[1, 2, 4, 0], Some("union branch")),
+        // The next field must never supply bytes to an unfinished block.
+        (LIST, &[3, 2, 1, 0], Some("EOF")),
+        (MAP, &[1, 4, 2, b'k', 0], Some("EOF")),
+        (LIST, &[1, 4, 1, 0, 0], Some("declared 2 bytes")),
+        (MAP, &[1, 8, 2, b'k', 0, 0, 0], Some("declared 4 bytes")),
+    ];
+    for &(dtype, body, diagnostic) in rows {
+        let schema = format!(
+            r#"{{"type":"record","name":"r","fields":[{{"name":"x","type":{dtype}}},{{"name":"id","type":"long"}},{{"name":"last","type":"boolean"}}]}}"#
+        );
+        let mut input = header(&schema);
+        let mut payload = body.to_vec();
+        long(-123, &mut payload);
+        // A second error after the projection cannot replace the first.
+        payload.push(if diagnostic.is_some() { 9 } else { 1 });
+        block(1, &payload, &mut input);
+        let mut expected_error = None;
+        for projection in [None, Some(vec![0]), Some(vec![1])] {
+            let pool = LiveMemoryPool::new(4 << 20).unwrap();
+            let mut builder = ReaderBuilder::new()
+                .with_block_memory_reservation(Arc::new(Credit(Mutex::new(
+                    pool.reserve(0).unwrap(),
+                ))))
+                .with_decoder_memory(Arc::new(Records(pool.clone())));
+            if let Some(indices) = projection {
+                builder = builder.with_projection(indices);
+            }
+            let mut reader = builder
+                .build(BufReader::with_capacity(3, Cursor::new(&input)))
+                .unwrap();
+            let batch = reader.next().unwrap();
+            if let Some(expected) = diagnostic {
+                let error = batch.unwrap_err().to_string();
+                assert!(error.contains(expected), "{dtype} {body:?} {error}");
+                assert_eq!(&error, expected_error.get_or_insert_with(|| error.clone()));
+            } else {
+                let batch = batch.unwrap();
+                assert_eq!(batch.num_rows(), 1);
+                if dtype == EMPTY
+                    && let Some(column) = batch.column_by_name("x")
+                {
+                    let list = column
+                        .as_any()
+                        .downcast_ref::<arrow_array::ListArray>()
+                        .unwrap();
+                    assert_eq!(list.value_length(0), 3);
+                    let record = list
+                        .values()
+                        .as_any()
+                        .downcast_ref::<arrow_array::StructArray>()
+                        .unwrap();
+                    assert_eq!(record.column(0).len(), 3);
+                    assert_eq!(record.column(1).len(), 3);
+                }
+                if let Some(column) = batch.column_by_name("id") {
+                    assert_eq!(
+                        column
+                            .as_any()
+                            .downcast_ref::<Int64Array>()
+                            .unwrap()
+                            .value(0),
+                        -123
+                    );
+                }
+            }
+            assert!(reader.next().is_none());
+            drop(reader);
+            assert_eq!(pool.snapshot().reserved_bytes, 0);
+        }
+    }
+}
+
+#[test]
 fn avro_int_checks_the_same_range_in_hidden_and_selected_fields() {
     let schema = r#"{"type":"record","name":"r","fields":[{"name":"x","type":"int"},{"name":"id","type":"long"}]}"#;
     for (encoded, expected) in [

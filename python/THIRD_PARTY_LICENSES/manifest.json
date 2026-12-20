@@ -9459,16 +9459,16 @@
         "added_files_sha256": {
           "LICENSE": "03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72",
           "NOTICE": "e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6",
-          "README.shardloom.md": "cc094afea50497299ee51cd15f46fa581739c6adbb04b2a1af0b49e3f200032b",
+          "README.shardloom.md": "f78c5bfa6312f4bdf3579d705710bcc3faf5dbe6ffffbdb95f375054366321e6",
           "src/compression_reserved.rs": "e3f1ce888222835d4f13830129ab17365d84576ea9c6d30c90b165591e786538",
           "src/compression_reserved_tests.rs": "e8e5f83292a3b6077c7eb589fa631e208b9f9e5084b6b2e8bb3a48ef5281eb7b",
           "src/reader/block_memory.rs": "b5540f2085025411a17ecb65d77853af1a4e9d79e044652f665a765a334bc8f7",
           "src/reader/decoder_memory.rs": "18f9dd46b694ad18e8ff74230590a2be334514a35f65f10be6f491e1058402fb",
           "src/reader/header_memory_tests.rs": "aea4b6b4470f6f252d17b7ea2b34292a0a26607c1661d256398e58690f7a99bf",
-          "src/reader/record_admission.rs": "97afe5d94a9ef4fb25c5d29773b71997c5dfc9c76dd408d7c8cde97efba9ee9e",
+          "src/reader/record_admission.rs": "5adf44902cbbc28107b1338d2620529dfa82cc208b70e045ee77c2112ee49469",
           "src/reader/record_buffers.rs": "0b7365dea9b623bb3b8262101903c09ea984214f8e07de0fa4bac5cf2cad9ae2",
           "src/reader/record_memory_tests.rs": "193cfd02242d5ee2c453cb4b0a48a8ad616aacf4a7b8d5c6b743a3159837a0cc",
-          "src/reader/record_semantics_tests.rs": "53ae705bbd9edd3ef6136e82a9a038c58a6caf9e6ed4c6fcb786d51f58308bfd",
+          "src/reader/record_semantics_tests.rs": "512a6caea109976bc5ea1c92919a1aa751bb2edb7aafb0e2c76ee818105ff9c6",
           "src/reader/schema_memory.rs": "ac5be8206ce9258d854f6538e5ea846515dd18f50e01a29abd1f82e00c821831",
           "src/reader/schema_memory_tests.rs": "da104acfa45bbbeb1eae90f2588bacc193a5fdcd4293a2393fca21a2499bca1a",
           "src/reader/structure_memory.rs": "81b06627c265ded97cc72319ec769720119e8281f7b5297a9b708fd59136a85d",
@@ -9522,17 +9522,18 @@
         "license_url": "https://static.crates.io/crates/arrow-avro/arrow-avro-59.3.2.crate#LICENSE.txt",
         "local_changes_documentation": {
           "path": "README.shardloom.md",
-          "sha256": "cc094afea50497299ee51cd15f46fa581739c6adbb04b2a1af0b49e3f200032b"
+          "sha256": "f78c5bfa6312f4bdf3579d705710bcc3faf5dbe6ffffbdb95f375054366321e6"
         },
         "migration_status": "retained_local_contract_port",
         "modified_files_sha256": {
           "Cargo.toml": "99ac11b587c3fac452355b925ce1e3eac3af24d5726f18f5940dc542990a2a11",
+          "src/codec.rs": "9c9e260bd5bfdabba94ac2369592abaa14fb3cdaefa9e148896eba352d8fd9d6",
           "src/compression.rs": "e0a7354a371faba2a81ae0352a6b12cef692188ae6cd9b94bc15d3ef97bef716",
           "src/reader/block.rs": "7ec4d4c21ea4cec35a1752b1a55c28f12c4371b634c967133ba9319095f00d8e",
-          "src/reader/cursor.rs": "e5c4b5480ac80df3c2e5028bfa2ae079ed189bc9e3c9e9d4583c2f3837c7805c",
+          "src/reader/cursor.rs": "9cf1c59fb400f0900d226156b9dff80798c4764aabe8cc4f4e8f329727013c17",
           "src/reader/header.rs": "e82abafe9e15cc1850cb7f8095ffeb0aa8b9b5590615f564e25b0751e2485265",
           "src/reader/mod.rs": "fbeeb47f3f4ba79825c62ef34f25503bd369a9ec6dd3d86101d59b7c2cda119b",
-          "src/reader/record.rs": "17e211a94247bda59a51e0b1f5678d0eb93ad6fa2052f28c08f793f5f43d2e5d",
+          "src/reader/record.rs": "d700a15999a9bf1dc064a8a2d3fadd71661c001fc7913b349562fcb28333b1e5",
           "src/reader/vlq.rs": "86d1859b4f8129bdf3b515f20abb0ad20e84ffef974a65470b7f595b8eb54ce1"
         },
         "notice_sha256": "e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6",

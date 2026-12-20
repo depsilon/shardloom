@@ -53,7 +53,7 @@ impl Decoder {
 
     pub(super) fn set_memory(&mut self, memory: &Memory) -> Result<(), AvroError> {
         match self {
-            Self::Null(_) => Ok(()),
+            Self::Null(_) | Self::EmptyFixed(_) => Ok(()),
             Self::Boolean(values) => values.set_memory(memory),
             Self::Int32(v) | Self::Date32(v) | Self::TimeMillis(v) => v.set_memory(memory),
             Self::Int64(v)
