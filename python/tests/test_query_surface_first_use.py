@@ -207,6 +207,43 @@ class FirstUseEvidenceTests(unittest.TestCase):
         self.assertIn("795 parquet join Public `collect()` +0.572469", report)
         self.assertIn(report.split("\n\n")[0], (path / "README.md").read_text(encoding="utf8"))
 
+    def test_window_trial_uses_the_real_predecessor_and_keeps_first_launch_in_the_sum(self):
+        path = HERE / "window-declarations"
+        saved = json.loads((path / "runs.json").read_bytes())
+        previous = json.loads((HERE / "thin-declarations/runs.json").read_bytes())
+        check = self.verify["check_builds"]
+        check(saved, owners=True, archived=True)
+        self.assertEqual(saved["parent"]["revision"], previous["candidate"]["revision"])
+        self.assertEqual(saved["checks"]["window_declarations"]["typed_windows"], 28)
+        self.assertEqual(saved["controls"], 210)
+        with self.assertRaises(ValueError):
+            check(dict(saved, parent=previous["parent"]), owners=True, archived=True)
+        with self.assertRaises(ValueError):
+            check(dict(saved, retained_record=previous["retained_record"]), owners=True, archived=True)
+        for key in ("binary", "library"):
+            changed = deepcopy(saved)
+            self.assertNotEqual(saved["parent"]["runtime"][key], saved["candidate"]["runtime"][key])
+            changed["candidate"]["runtime"][key] = saved["parent"]["runtime"][key]
+            with self.assertRaises(ValueError):
+                check(changed, owners=True, archived=True)
+        with self.assertRaises(ValueError):
+            self.verify["verified"](window_declarations=True, thin_declarations=True)
+        _, changes, pairs = self.verify["verified"](window_declarations=True)
+        self.assertEqual(len(pairs), 489)
+        self.assertEqual(changes["all"].faster, (328, 295, 485, 450, 292, 445))
+        self.assertLess(changes["all"].delta[-1], 0)
+        self.assertEqual(changes["all"].delta[-1],
+                         sum(changes[k].delta[-1] for k in ("matched", "prepared", "interface")))
+        launches = self.verify["cli_history"]()
+        self.assertEqual(len(launches), 11)
+        self.assertEqual(len({binary for binary, _, _ in launches}), 4)
+        self.assertEqual([s for _, s, _ in launches[-2:]],
+                         [saved[k]["revision"] for k in ("parent", "candidate")])
+        for side, (_, _, times) in enumerate(launches[-2:], 1):
+            self.assertEqual(times, [pair[side][2] for pair in pairs if pair[0]["surface"] == "cli_sql"])
+        report = self.verify["report"](regressions=True, window_declarations=True)
+        self.assertIn(report.split("\n\n")[0], (path / "README.md").read_text(encoding="utf8"))
+
     def test_setup_diagnostic_checks_all_answers_and_declarations_outside_scoring(self):
         folder = HERE / "setup-profile"
         profile = runpy.run_path(str(folder / "verify_profile.py"))
