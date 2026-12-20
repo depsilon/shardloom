@@ -46,6 +46,48 @@ slot 466, the grouped anti join (+0.155 ms), and slot 719, top K (+0.135 ms).
 Keep both runs and the earlier [cross-format reference](../first-use/README.md)
 separate. There was no new Polars run.
 
+## Projected integer and list validation
+
+Drop this follow-up. The [integrated parent](../first-use/optional-owners/README.md)
+used 1.018364 fewer engine seconds across the same 159 requests. Only six
+engine times improved. The million and scale profiles contributed 0.547682
+and 0.429042 seconds of the increase. Request 792 had the largest increase
+at 60.285 ms. One observation per request cannot separate the effects of
+the changes or explain the regression.
+
+| Clock | Control | Candidate | Lower on |
+| --- | ---: | ---: | ---: |
+| Setup and declaration | 3.924901 | 3.915917 | 102 |
+| Engine execution | 29.066577 | 30.084941 | 6 |
+| Other work inside `collect()` | 0.986583 | 0.972857 | 135 |
+| Public `collect()` | 30.053161 | 31.057798 | 27 |
+| Result delivery | 0.020673 | 0.019907 | 125 |
+| Complete workflow | 33.998735 | 34.993623 | 39 |
+
+The trial searched a word for a variable-width integer terminator,
+checked homogeneous list children in runs and inlined the byte accessor.
+The parent keeps its original code and the borrowed block optimization.
+The new tests check truncated integers, tenth-byte overflow, both null
+orders and list block extents against scalar cursor advancement and errors.
+
+The [candidate manifest](projection/run.json) identifies the local trial
+`7a2da75c3` against `3cafc30a7`. Its [receipt](projection/verified.json)
+binds both sets of declared requests, answers and reader counters. All
+20 regenerated files matched byte for byte. Both traces match the same
+[record](projection/reader.csv) with 32,002 data reads, 154,301 batches
+and 115,007,550 rows decoded. These are reader counters, not counts of
+integer validation instructions.
+
+The workload guard stopped an earlier build before measurement.
+After a clean rebuild, 53 controls passed and each Avro request ran once
+with the same two workers, 2 GiB limit and 120-second deadline. No other
+format or external baseline ran. The first-use parent observations were
+reused. Reconcile the saved comparison from this directory with
+`python3 -IB verify_buffer.py --projection`. Add `--regressions` to
+list increases for engine time, public collection and complete workflow.
+The rejected runtime code stays out of the build. The compact records
+support an offline audit, not a reconstruction of that binary.
+
 ## Reproduction and limits
 
 Use the [format protocol](../README.md) with only Avro selected at parent

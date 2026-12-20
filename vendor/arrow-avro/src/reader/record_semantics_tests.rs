@@ -290,6 +290,79 @@ fn run_skips_stop_on_the_same_value_and_byte_as_scalar_validation() {
 }
 
 #[test]
+fn projected_long_width_matches_scalar_decode_at_every_possible_terminator() {
+    let mut bytes = [0xff; 12];
+    for mask in 0..1024 {
+        for (i, byte) in bytes[..10].iter_mut().enumerate() {
+            *byte = if mask & (1 << i) == 0 { 0xff } else { 0x01 };
+        }
+        for end in 0..=bytes.len() {
+            let data = &bytes[..end];
+            let mut decoded = AvroCursor::new(data);
+            let mut skipped = AvroCursor::new(data);
+            let wanted = decoded.get_long().map(|_| ()).map_err(|e| e.to_string());
+            let actual = skipped.skip_long().map_err(|e| e.to_string());
+            assert_eq!(wanted, actual, "{data:x?}");
+            assert_eq!(decoded.position(), skipped.position(), "{data:x?}");
+        }
+    }
+    for last in 0..=u8::MAX {
+        let mut data = [0x80; 11];
+        data[9] = last;
+        let mut cur = AvroCursor::new(&data);
+        assert_eq!(cur.skip_long().is_ok(), last <= 1, "last byte {last}");
+        assert_eq!(cur.position(), if last <= 1 { 10 } else { 0 });
+    }
+}
+
+#[test]
+fn projected_list_runs_match_individual_items_through_sized_and_unsized_blocks() {
+    // Two items, then a sized two-item block, terminator and a projected field.
+    for (item, payload) in [
+        (Skipper::Int64, vec![2, 0x81, 1]),
+        (Skipper::String, vec![0, 2, b'a']),
+        (
+            Skipper::Nullable(Nullability::NullFirst, Box::new(Skipper::Int64)),
+            vec![0, 2, 6],
+        ),
+        (
+            Skipper::Nullable(Nullability::NullSecond, Box::new(Skipper::String)),
+            vec![0, 2, b'q', 2],
+        ),
+    ] {
+        let list = Skipper::List(Box::new(item));
+        let Skipper::List(child) = &list else {
+            unreachable!()
+        };
+        let mut bytes = vec![4];
+        bytes.extend_from_slice(&payload);
+        bytes.extend_from_slice(&[3, (payload.len() as u8) * 2]);
+        bytes.extend_from_slice(&payload);
+        bytes.extend_from_slice(&[0, 22]);
+        let mut cur = AvroCursor::new(&bytes);
+        list.skip(&mut cur).unwrap();
+        assert_eq!(cur.get_long().unwrap(), 11);
+        for i in 0..bytes.len() - 1 {
+            for b in [0, 2, 4, 0x80, 0xff] {
+                let mut changed = bytes.clone();
+                changed[i] = b;
+                for end in i..=changed.len() {
+                    let mut a = AvroCursor::new(&changed[..end]);
+                    let mut b = AvroCursor::new(&changed[..end]);
+                    let expected = read_blocks(&mut a, |c| child.skip(c)).map(|_| ());
+                    let actual = list.skip(&mut b);
+                    assert_eq!(
+                        expected.err().map(|e| e.to_string()),
+                        actual.err().map(|e| e.to_string())
+                    );
+                    assert_eq!(a.position(), b.position());
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn dense_union_offsets_restart_for_each_retained_batch() {
     let fields = UnionFields::try_new(
         [2, 7],

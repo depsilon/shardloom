@@ -11,7 +11,7 @@
     "src/reader/record_admission.rs": "5adf44902cbbc28107b1338d2620529dfa82cc208b70e045ee77c2112ee49469",
     "src/reader/record_buffers.rs": "0b7365dea9b623bb3b8262101903c09ea984214f8e07de0fa4bac5cf2cad9ae2",
     "src/reader/record_memory_tests.rs": "193cfd02242d5ee2c453cb4b0a48a8ad616aacf4a7b8d5c6b743a3159837a0cc",
-    "src/reader/record_semantics_tests.rs": "512a6caea109976bc5ea1c92919a1aa751bb2edb7aafb0e2c76ee818105ff9c6",
+    "src/reader/record_semantics_tests.rs": "958e68e89595c7571a138e8bc64d39977ad6723c835aabe8f8f86dea37bb19e6",
     "src/reader/schema_memory.rs": "ac5be8206ce9258d854f6538e5ea846515dd18f50e01a29abd1f82e00c821831",
     "src/reader/schema_memory_tests.rs": "da104acfa45bbbeb1eae90f2588bacc193a5fdcd4293a2393fca21a2499bca1a",
     "src/reader/structure_memory.rs": "81b06627c265ded97cc72319ec769720119e8281f7b5297a9b708fd59136a85d",
