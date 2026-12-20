@@ -385,14 +385,13 @@ records completed decisions. Preserve the per-request regressions.
       column. Request 791 fell from 1.310147 s to 0.622285 s. Retain
       checks for unproved values, changed owners, unmatched rows,
       cancellation, memory refusal, UTF-8 seams and first errors.
-    - [ ] **Collapse redundant declarations.** [Batching adjacent calls](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#adjacent-dataframe-declarations)
-      lost. Avoid constructing redundant declarations at their source.
-      Account for the three typed and three SQL stages on each traced join.
-      Separate required stages from rendering and rebinding in the [graph binder](../../python/src/shardloom/_connected.py).
-      Carry representable arguments to the same Rust binder. Compare
-      requests 20, 797 and 798 and the two other interface triples.
-      Check one action, matching plans, fields and rows, parameters,
-      alias errors, fresh resource overrides and one-shot ownership.
+    - [x] **Collapse redundant join declarations.** [Batching adjacent calls](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#adjacent-dataframe-declarations)
+      lost. The [shared stage builder](request-costs-2026-12-17.md#binding-named-join-outputs)
+      now declares the visible output at the join. For the traced join
+      shape, the three typed stages remain and SQL calls fall from three
+      to two. Check all three interface triples, one action, fields, rows,
+      parameters, alias errors, resource overrides and one-shot ownership.
+      Measure the combined Python change under the first-use item below.
     - [x] **Separate validation from retained output.** The [14 top-k traces](request-costs-2026-12-17.md#what-the-top-k-copies-did)
       reconcile every copier call. In 792, checking rich records took
       430.665 ms and gathering the changed prefix took 147.885 ms.
