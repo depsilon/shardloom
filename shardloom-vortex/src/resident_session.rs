@@ -473,7 +473,35 @@ impl ResidentVortexSession {
         execute: impl FnOnce(&NativeExecutionContext<'_>) -> Result<T>,
     ) -> Result<T> {
         let context = self.0.enter(CallClass::General, cancellation.clone())?;
-        let result = execute(&context);
+        Self::finish_construction(&context, execute)
+    }
+
+    #[cfg(all(
+        feature = "vortex-local-primitives",
+        feature = "vortex-write",
+        feature = "universal-format-io",
+        unix
+    ))]
+    pub(crate) fn try_with_input_workers(
+        &self,
+        cancellation: &CancellationToken,
+        execute: impl FnOnce(&NativeExecutionContext<'_>) -> Result<()>,
+    ) -> Result<()> {
+        if let Some(context) = self.0.try_enter_construction(cancellation)? {
+            Self::finish_construction(&context, execute)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(all(
+        any(feature = "vortex-write", feature = "vortex-local-primitives"),
+        unix
+    ))]
+    fn finish_construction<T>(
+        context: &NativeExecutionContext<'_>,
+        execute: impl FnOnce(&NativeExecutionContext<'_>) -> Result<T>,
+    ) -> Result<T> {
+        let result = execute(context);
         let completion = context.finish_opened_sources();
         let result = result?;
         completion?;

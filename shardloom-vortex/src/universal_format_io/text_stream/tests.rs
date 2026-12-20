@@ -3,6 +3,8 @@ use arrow_array::{Array as _, Int64Array, StringArray};
 use std::{fs, path::PathBuf, sync::atomic::AtomicU64};
 
 mod adaptive;
+#[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
+mod declared_pages;
 
 struct Fixture(PathBuf);
 impl Fixture {

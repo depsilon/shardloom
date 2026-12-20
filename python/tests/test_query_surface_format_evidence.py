@@ -26,7 +26,8 @@ def scoped_verifier(path):
     before = sys.path[:]
     try:
         with patch.dict(sys.modules):
-            for name in ("verify_avro", "verify_csv", "verify_direct", "verify_scoped", "verify_inputs", "verify"):
+            for name in ("verify_avro", "verify_csv", "verify_direct", "verify_scoped",
+                         "verify_inputs", "verify", "verify_first_use"):
                 sys.modules.pop(name, None)
             return runpy.run_path(str(path))
     finally:
@@ -58,6 +59,26 @@ class FormatEvidenceTests(unittest.TestCase):
                        dict(declaration_sha256="1" * 64), dict(parent_manifest="9" * 64)):
             with self.assertRaises(ValueError):
                 verifier["validate_pair"]({**pair, **change}, run, parent)
+
+    def test_checked_pages_verify_both_reader_traces_and_the_saved_parent(self):
+        directory = ROOT / "declared-pages"
+        verifier = scoped_verifier(directory / "verify_pages.py")
+        self.assertIn(verifier["report"](), (directory / "README.md").read_text(encoding="utf8"))
+        parent = ROOT / "first-use/candidate"
+        old = [r for r in records(parent / "formats.csv") if r["format"] == "csv"]
+        lanes = [r for r in records(parent / "source-workers.csv") if r["format"] == "csv"]
+        current = records(directory / "observations.csv")
+        trace = records(directory / "reader.csv")
+        check = verifier["check_pages"]
+        self.assertEqual(len(check(old, current, trace, lanes)), 159)
+        for change in (dict(packet_sha256=old[0]["packet_sha256"]), dict(rows="0"),
+                       dict(rows_decoded="1"), dict(seq=current[1]["seq"])):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                check(old, [dict(current[0], **change), *current[1:]], trace, lanes)
+        with self.assertRaises(ValueError):
+            check(old[:-1], current, trace, lanes)
+        with self.assertRaises(ValueError):
+            check(old, current, [dict(trace[0], data_read_requests="1"), *trace[1:]], lanes)
 
     def test_csv_handoff_preserves_sources_and_pairs_each_reader_with_its_answer(self):
         directory = ROOT / "csv-handoff"

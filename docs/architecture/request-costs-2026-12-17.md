@@ -721,6 +721,29 @@ include validation, retained row, segment and reader byte counts. Each
 profile uses the ordinary execution path. The work on CSV and Avro also
 applies to callers that use the same Rust reader through SQL or the CLI.
 
+### Checking declared records on the admitted workers
+
+The discovery cursor is the only authority for complete records, source
+offsets, read counts and the optional fingerprint. Keep the profile and
+the first page in file order. When the header has a declaration at every
+position, subsequent pages have no cross-row type decisions. The same
+positional observer can validate a bounded group of complete records
+independently. Use the session's ordered range workers, including the
+calling lane, under the current CPU limit. Keep temporary records,
+validation scratch and projected values under the source's memory grant.
+
+Combine presence and null observations in source order. Publish a page
+only after every preceding page succeeded. If retention stops, discard
+later speculative pages and keep validating. Preserve the first error,
+including when reading a later record fails. A partial schema, compressed
+input, row limit, one lane or insufficient headroom keeps the ordinary
+cursor. An oversized record must continue at that exact position.
+Keep the existing page, generation, cancellation and replay contracts.
+The [CSV-only pass](../benchmarks/native-requests-formats-2026-12-19/declared-pages/README.md)
+checked the same input bytes, rows and batches. Keep the ordered split.
+Every public collection improved, with most of the savings before or
+after the engine clock. No TSV timing was taken.
+
 ## Verification
 
 The diagnostic used the original frozen inputs, expected answers and

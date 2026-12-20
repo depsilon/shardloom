@@ -28,9 +28,9 @@ const BOUNDED_CHANNEL_DEPTH: usize = 2;
 pub(super) const ORDERED_BATCHES_PER_READER: u64 = BOUNDED_CHANNEL_DEPTH as u64 + 2;
 pub(in crate::local_primitives) const MIN_PARALLEL_ROWS: u64 = 16_384;
 
-pub(in crate::local_primitives) struct Admission {
+pub(crate) struct Admission {
     pool: Arc<ComputePool>,
-    pub(in crate::local_primitives) workers: usize,
+    pub(crate) workers: usize,
     // This is a sizing estimate only. Actual units can have unequal lengths.
     pub(super) mean_rows: usize,
     ranges: Vec<Range<usize>>,
@@ -47,7 +47,7 @@ pub(super) fn worker_capacity(
     context.cpu_lanes().min(units).min(by_memory)
 }
 
-pub(in crate::local_primitives) fn admit(
+pub(crate) fn admit(
     session: &ResidentVortexSession,
     rows: u64,
     units: usize,
@@ -166,6 +166,52 @@ impl<B, T> Pending<B, T> {
 impl Admission {
     pub(super) fn task_count(&self) -> usize {
         self.ranges.len()
+    }
+
+    /// Run at most one pre-framed unit on each admitted lane. EOF or a
+    /// record that needs the cursor can shorten the last window. Keep
+    /// the caller as its final lane and publish in original input order.
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+    pub(crate) fn run_units<U, T>(
+        mut self,
+        session: &ResidentVortexSession,
+        context: &NativeExecutionContext<'_>,
+        units: Vec<U>,
+        worker: impl Fn(U, &NativeExecutionContext<'_>) -> Result<T> + Send + Sync + 'static,
+        merge: impl FnMut(T) -> Result<()>,
+    ) -> Result<()>
+    where
+        U: Send + 'static,
+        T: Send + 'static,
+    {
+        if units.is_empty() {
+            return Ok(());
+        }
+        if units.len() > self.workers {
+            return Err(failed("input window exceeds its admitted lanes"));
+        }
+        self.workers = units.len();
+        self.ranges.clear();
+        self.ranges.extend((0..self.workers).map(|i| i..i + 1));
+        // A slot hands over sole ownership once. No work runs under the lock.
+        let units = units
+            .into_iter()
+            .map(|unit| std::sync::Mutex::new(Some(unit)))
+            .collect::<Vec<_>>();
+        self.run::<(), _, _>(
+            session,
+            context,
+            move |range, ctx, _| {
+                let unit = units[range.start]
+                    .lock()
+                    .map_err(|_| failed("input unit owner poisoned"))?
+                    .take()
+                    .ok_or_else(|| failed("input unit already consumed"))?;
+                worker(unit, ctx)
+            },
+            None,
+            merge,
+        )
     }
 
     /// No output channel is allocated for a worker returning only a partial.
