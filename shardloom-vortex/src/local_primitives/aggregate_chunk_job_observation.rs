@@ -1,7 +1,7 @@
 //! Test-only bounded end-of-owner capture; no per-row trace or scheduling choice.
 
 use serde_json::{Value, json};
-use shardloom_exec::compute_pool::ComputePoolSnapshot;
+use shardloom_exec::compute_pool::{ComputePoolSnapshot, ComputePoolWorkerObservation};
 use std::cell::RefCell;
 
 thread_local! {
@@ -12,6 +12,8 @@ struct State {
     observe_waits: bool,
     records: Vec<Record>,
 }
+
+pub(super) type PoolRecord = (ComputePoolSnapshot, Option<ComputePoolWorkerObservation>);
 
 #[derive(Debug)]
 pub(in super::super) struct Record {
@@ -28,6 +30,7 @@ pub(in super::super) struct Record {
     pub inline_busy_nanos: u128,
     pub join_wait_nanos: u128,
     pub pool: Option<ComputePoolSnapshot>,
+    pub workers: Option<ComputePoolWorkerObservation>,
 }
 
 impl Record {
@@ -44,6 +47,7 @@ impl Record {
         if parallelism == 1 {
             assert!(self.pool.is_none());
         }
+        assert_eq!(self.workers.is_some(), self.pool.is_some() && observe_waits);
         if let Some(pool) = self.pool {
             assert!(pool.queue_closed);
             assert_eq!(pool.active_workers, 0);
@@ -55,6 +59,15 @@ impl Record {
             assert_eq!(pool.waits.is_some(), observe_waits);
             if let Some(waits) = pool.waits {
                 assert_eq!(waits.waiting_workers, 0);
+                let workers = self.workers.unwrap();
+                assert_eq!(workers.queued_at_limit, 0);
+                assert_eq!(workers.active_worker_limit, pool.workers_created);
+                assert!(workers.workers_with_work <= pool.workers_created);
+                assert_eq!(workers.workers_with_work == 0, pool.completed_jobs == 0);
+                assert!(workers.min_worker_jobs <= workers.max_worker_jobs);
+                assert!(workers.max_worker_jobs <= pool.completed_jobs);
+                assert!(workers.min_worker_busy_nanos <= workers.max_worker_busy_nanos);
+                assert!(workers.max_worker_busy_nanos <= pool.worker_busy_nanos);
             }
         }
         json!({
@@ -70,12 +83,12 @@ impl Record {
             "worker_busy_nanos": self.worker_busy_nanos,
             "inline_busy_nanos": u64::try_from(self.inline_busy_nanos).unwrap(),
             "join_wait_nanos": u64::try_from(self.join_wait_nanos).unwrap(),
-            "closed_pool": self.pool.map(pool_json),
+            "closed_pool": self.pool.map(|pool| pool_json(pool, self.workers)),
         })
     }
 }
 
-fn pool_json(pool: ComputePoolSnapshot) -> Value {
+fn pool_json(pool: ComputePoolSnapshot, workers: Option<ComputePoolWorkerObservation>) -> Value {
     json!({
         "workers_created": pool.workers_created,
         "active_workers": pool.active_workers,
@@ -89,6 +102,20 @@ fn pool_json(pool: ComputePoolSnapshot) -> Value {
         "enqueue_wait_nanos": pool.enqueue_wait_nanos,
         "waiting_producers": pool.waiting_producers,
         "queue_closed": pool.queue_closed,
+        "workers": workers.map(|worker| json!({
+            "completed_limit_waits": worker.completed_limit_waits,
+            "limit_wait_nanos": worker.limit_wait_nanos,
+            "completed_limited_intervals": worker.completed_limited_intervals,
+            "limited_queue_nanos": worker.limited_queue_nanos,
+            "queued_at_limit": worker.queued_at_limit,
+            "peak_queued_at_limit": worker.peak_queued_at_limit,
+            "active_worker_limit": worker.active_worker_limit,
+            "workers_with_work": worker.workers_with_work,
+            "min_worker_jobs": worker.min_worker_jobs,
+            "max_worker_jobs": worker.max_worker_jobs,
+            "min_worker_busy_nanos": worker.min_worker_busy_nanos,
+            "max_worker_busy_nanos": worker.max_worker_busy_nanos,
+        })),
         "waits": pool.waits.map(|waits| json!({
             "completed_empty_queue_waits": waits.completed_empty_queue_waits,
             "empty_queue_wait_nanos": waits.empty_queue_wait_nanos,

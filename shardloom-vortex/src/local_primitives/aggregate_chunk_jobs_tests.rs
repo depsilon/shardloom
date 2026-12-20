@@ -380,6 +380,78 @@ fn try_submit_preserves_execution_errors_despite_coincident_capacity_denial() {
 }
 
 #[test]
+fn shared_pool_preserves_the_chunk_cpu_ceiling_and_other_callers_progress() {
+    // This is the one-worker dictionary-preparation shape. Another session
+    // stage may concurrently use the remaining background workers.
+    use std::time::Duration;
+    let memory = LiveMemoryPool::new(4096).unwrap();
+    let pool =
+        Arc::new(ComputePool::with_wait_observation(3, 4, 4096, memory.clone(), true).unwrap());
+    let observed = memory.snapshot().reserved_bytes;
+    let mut jobs =
+        AggregateChunkJobs::for_operation_with_pool(2, 2, 4096, memory.clone(), None, Some(&pool))
+            .unwrap();
+    let with_grant = memory.snapshot().reserved_bytes;
+    assert!(with_grant > observed);
+    let (entered, started) = mpsc::sync_channel(1);
+    let (release, resume) = mpsc::sync_channel(1);
+    let overlap = Arc::new(AtomicUsize::new(0));
+    let active = Arc::clone(&overlap);
+    jobs.submit(64, move |_, _| {
+        active.fetch_add(1, Ordering::SeqCst);
+        entered.send(()).unwrap();
+        resume.recv_timeout(Duration::from_secs(5)).unwrap();
+        active.fetch_sub(1, Ordering::SeqCst);
+        Ok(7_u64)
+    })
+    .unwrap();
+    started.recv_timeout(Duration::from_secs(5)).unwrap();
+    let (second, at_second) = mpsc::sync_channel(1);
+    jobs.submit(64, move |_, _| {
+        second.send(overlap.load(Ordering::SeqCst)).unwrap();
+        Ok(9)
+    })
+    .unwrap();
+    // Sibling work must be able to pass the blocked job in the same
+    // queue. It must not have to start another pool or wait for our merge.
+    let (sibling, progress) = mpsc::sync_channel(1);
+    let other = pool
+        .submit(
+            Budgeted::new(
+                move |_: &WorkerContext, _: &mut MemoryLease| {
+                    sibling.send(()).unwrap();
+                    Ok(11_u64)
+                },
+                memory.reserve(32).unwrap(),
+            ),
+            CancellationToken::default(),
+        )
+        .unwrap();
+    progress.recv_timeout(Duration::from_secs(5)).unwrap();
+    drop(other.join().unwrap());
+    let queued = pool.snapshot().queued_jobs;
+    release.send(()).unwrap();
+    let overlap = at_second.recv_timeout(Duration::from_secs(5)).unwrap();
+    let first = jobs.join_next().unwrap().unwrap();
+    let second = jobs.join_next().unwrap().unwrap();
+    assert_eq!(overlap, 0, "two chunk workers ran under a one-worker grant");
+    assert_eq!(queued, 1, "the pool must retain the limited job");
+    assert_eq!(first.ordinal(), 0);
+    assert_eq!(second.ordinal(), 1);
+    assert_eq!(jobs.outstanding(), 2);
+    assert_eq!(memory.snapshot().reserved_bytes, with_grant + 128);
+    assert!(jobs.is_full());
+    assert_eq!(first.consume(|value| Ok(*value)).unwrap(), 7);
+    assert_eq!(second.consume(|value| Ok(*value)).unwrap(), 9);
+    jobs.retire().unwrap();
+    assert_eq!(memory.snapshot().reserved_bytes, observed);
+    assert_eq!(pool.active_worker_limit(), 3);
+    let (snapshot, _) = Arc::try_unwrap(pool).ok().unwrap().close_and_observe();
+    assert_eq!(snapshot.completed_jobs, 3);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn completed_results_keep_window_and_memory_until_ordered_merge_finishes() {
     for parallelism in [1, 2, 4, 8, 12] {
         let memory = LiveMemoryPool::new(1024).unwrap();
@@ -417,6 +489,21 @@ fn completed_results_keep_window_and_memory_until_ordered_merge_finishes() {
         let report = records[0].completed_json(parallelism, true);
         assert_eq!(report["submitted"], 3);
         assert_eq!(report["peak_outstanding"], 2);
+        let pool = &report["closed_pool"];
+        if parallelism == 1 {
+            assert!(pool.is_null());
+        } else {
+            let workers = &pool["workers"];
+            assert_eq!(workers["active_worker_limit"], pool["workers_created"]);
+            assert_eq!(workers["completed_limit_waits"], 0);
+            assert_eq!(workers["completed_limited_intervals"], 0);
+            assert_eq!(workers["peak_queued_at_limit"], 0);
+            assert!((1..=3).contains(&workers["workers_with_work"].as_u64().unwrap()));
+            if pool["workers_created"].as_u64().unwrap() > 3 {
+                assert_eq!(workers["min_worker_jobs"], 0);
+                assert_eq!(workers["min_worker_busy_nanos"], 0);
+            }
+        }
         assert_eq!(memory.snapshot().reserved_bytes, 0);
     }
 }

@@ -115,6 +115,76 @@ fn ordered_ranges_honor_grants_and_release_blocked_senders_before_joining() {
 }
 
 #[test]
+fn memory_limited_ranges_keep_the_callers_lane_on_a_larger_pool() {
+    use std::time::Duration;
+    let session = ResidentVortexSession::new(32 << 20, 4).unwrap();
+    let memory = session.memory().clone();
+    let Some(pool) = session.shared_compute_pool(4).unwrap() else {
+        return;
+    };
+    if pool.worker_count() < 2 {
+        return;
+    }
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let available = memory.snapshot().limit_bytes - memory.snapshot().reserved_bytes;
+            let plan = admit(&session, 32_768, 20, available / 2, 2, context)?.unwrap();
+            assert_eq!(plan.workers, 2);
+            assert_eq!(plan.task_count(), 4);
+            let before = memory.snapshot().reserved_bytes;
+            let events = Arc::new(AtomicUsize::new(0));
+            let entered = Arc::clone(&events);
+            let (progress, sibling) = mpsc::sync_channel(1);
+            let mut emitted = Vec::new();
+            let mut merged = Vec::new();
+            plan.run(
+                &session,
+                context,
+                move |range, _, emit| {
+                    entered.fetch_add(1, Ordering::SeqCst);
+                    for value in range.clone() {
+                        emit(value)?;
+                    }
+                    Ok(range)
+                },
+                Some(&mut |value| {
+                    if value == 0 {
+                        // The first range is blocked by a full channel. A
+                        // sibling behind the second range must still run.
+                        let progress = progress.clone();
+                        let task = pool.submit(
+                            Budgeted::new(
+                                move |_: &WorkerContext, _: &mut MemoryLease| {
+                                    progress.send(()).unwrap();
+                                    Ok(())
+                                },
+                                memory.reserve(8)?,
+                            ),
+                            CancellationToken::default(),
+                        )?;
+                        sibling.recv_timeout(Duration::from_secs(5)).unwrap();
+                        drop(task.join()?);
+                        assert_eq!(events.load(Ordering::SeqCst), 1);
+                    }
+                    emitted.push(value);
+                    Ok(())
+                }),
+                |range| {
+                    merged.push(range);
+                    Ok(())
+                },
+            )?;
+            assert_eq!(emitted, (0..20).collect::<Vec<_>>());
+            assert_eq!(merged, [0..5, 5..10, 10..15, 15..20]);
+            assert_eq!(memory.snapshot().reserved_bytes, before);
+            Ok(())
+        })
+        .unwrap();
+    drop((pool, session));
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn summary_only_ranges_use_the_calling_lane_under_a_single_pool_worker_grant() {
     let session = ResidentVortexSession::new(32 << 20, 4).unwrap();
     let memory = session.memory().clone();

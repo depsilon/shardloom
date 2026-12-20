@@ -6,7 +6,7 @@
 use super::{NativeExecutionContext, Result, failed};
 use crate::resident_session::{ResidentVortexSession, WorkerExecutionDelta};
 use shardloom_exec::{
-    compute_pool::{CancellationToken, ComputePool, ComputeTask, WorkerContext},
+    compute_pool::{CancellationToken, ComputePool, ComputePoolGroup, ComputeTask, WorkerContext},
     live_memory::{Budgeted, MemoryLease},
 };
 use std::{
@@ -245,6 +245,15 @@ impl Admission {
             tasks: VecDeque::with_capacity(self.workers),
             cancel,
         };
+        // The caller drains ordered batches. When a wider session owns the
+        // pool, queued ranges must not consume that lane too. In a summary
+        // window the caller already runs the final task itself.
+        let background = if consume.is_some() {
+            self.workers.saturating_sub(1)
+        } else {
+            self.pool.worker_count()
+        };
+        let pool = ComputePoolGroup::new(self.pool, background)?;
         let worker = Arc::new(worker);
         for (index, range) in self.ranges.into_iter().enumerate() {
             if active.tasks.len() == self.workers {
@@ -302,7 +311,7 @@ impl Admission {
                 }
                 Completion::Caller(Box::new(result))
             } else {
-                Completion::Pool(self.pool.submit(
+                Completion::Pool(pool.submit(
                     Budgeted::new(move |_: &WorkerContext, _: &mut MemoryLease| run(), lease),
                     // A failed task cancels its own token. A later range must
                     // not turn an earlier failure into cancellation.

@@ -5,7 +5,7 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         Arc, Condvar, Mutex,
-        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, Ordering},
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -17,6 +17,15 @@ use std::sync::mpsc;
 use shardloom_core::{Result, ShardLoomError};
 
 use crate::live_memory::{Budgeted, LiveMemoryPool, MemoryLease};
+
+#[path = "compute_pool_group.rs"]
+mod group;
+pub use group::ComputePoolGroup;
+use group::GroupLimit;
+#[path = "compute_pool_observation.rs"]
+mod observation;
+pub use observation::ComputePoolWorkerObservation;
+use observation::WaitStats;
 
 /// Select local CPU lanes within the supplied maximum and process capacity.
 ///
@@ -162,9 +171,10 @@ impl WorkerContext {
     }
 }
 
-type Job = Box<dyn FnOnce(usize, &Shared) + Send>;
+type Job = Box<dyn FnOnce(usize, &Shared, Option<Arc<GroupLimit>>) + Send>;
 
 struct QueuedJob {
+    limit: Option<Arc<GroupLimit>>,
     bytes: u64,
     run: Job,
 }
@@ -177,6 +187,9 @@ struct Queue {
     peak_jobs: usize,
     active: usize,
     peak_active: usize,
+    completed: u64,
+    worker_busy_nanos: u64,
+    enqueue_wait_nanos: u64,
     configured_worker_limit: usize,
     // Scopes overlap across callers and can be released in any order.
     // Each distinct requested ceiling owns a count, bounded by pool size.
@@ -185,6 +198,7 @@ struct Queue {
     idle_workers: usize,
     waiting_producers: usize,
     closed: bool,
+    waits: Option<Box<WaitStats>>,
 }
 
 struct Shared {
@@ -196,10 +210,6 @@ struct Shared {
     queue_limit: usize,
     queue_byte_limit: u64,
     shutdown: CancellationToken,
-    completed: AtomicU64,
-    worker_busy_nanos: AtomicU64,
-    enqueue_wait_nanos: AtomicU64,
-    waits: Option<Box<WaitStats>>,
 }
 
 struct OneshotInner<T> {
@@ -248,40 +258,9 @@ impl<T> Drop for OneshotSender<T> {
     }
 }
 
-struct WaitStats {
-    empty_queue_waits: AtomicU64,
-    empty_queue_wait_nanos: AtomicU64,
-    capacity_waits: AtomicU64,
-    capacity_wait_nanos: AtomicU64,
-    waiting_workers: AtomicUsize,
-    _lease: MemoryLease,
-}
-
-impl WaitStats {
-    fn new(memory: &LiveMemoryPool) -> Result<Box<Self>> {
-        let lease = memory.reserve(size_of::<Self>() as u64)?;
-        Ok(Box::new(Self {
-            empty_queue_waits: AtomicU64::new(0),
-            empty_queue_wait_nanos: AtomicU64::new(0),
-            capacity_waits: AtomicU64::new(0),
-            capacity_wait_nanos: AtomicU64::new(0),
-            waiting_workers: AtomicUsize::new(0),
-            _lease: lease,
-        }))
-    }
-
-    fn snapshot(&self) -> ComputePoolWaitObservation {
-        ComputePoolWaitObservation {
-            completed_empty_queue_waits: self.empty_queue_waits.load(Ordering::Relaxed),
-            empty_queue_wait_nanos: self.empty_queue_wait_nanos.load(Ordering::Relaxed),
-            completed_capacity_waits: self.capacity_waits.load(Ordering::Relaxed),
-            capacity_wait_nanos: self.capacity_wait_nanos.load(Ordering::Relaxed),
-            waiting_workers: self.waiting_workers.load(Ordering::Relaxed),
-        }
-    }
-}
-
 /// Opt-in condition-variable observations, separate from submission overhead.
+/// Empty waits began without work. A worker that parks with a nonempty
+/// queue is counted by `ComputePoolWorkerObservation` instead.
 /// Counts include spurious wakeups. Open waits contribute elapsed time only
 /// after returning; worker elapsed times overlap and are not CPU or engine time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -303,7 +282,10 @@ pub struct ComputePoolSnapshot {
     pub queued_bytes: u64,
     pub peak_queued_bytes: u64,
     pub completed_jobs: u64,
+    /// Summed job elapsed time through result construction. This excludes
+    /// sending the result and may overlap across workers.
     pub worker_busy_nanos: u64,
+    /// Admission through insertion, before releasing the queue lock.
     pub enqueue_wait_nanos: u64,
     pub waiting_producers: usize,
     pub queue_closed: bool,
@@ -348,12 +330,15 @@ impl ComputePool {
         if queue_byte_limit > memory.snapshot().limit_bytes {
             return Err(pool_error("queue byte limit exceeds shared memory budget"));
         }
-        let waits = observe_waits.then(|| WaitStats::new(&memory)).transpose()?;
+        let waits = observe_waits
+            .then(|| WaitStats::new(&memory, workers))
+            .transpose()?;
         let mut pool = Self {
             shared: Arc::new(Shared {
                 queue: Mutex::new(Queue {
                     configured_worker_limit: workers,
                     active_worker_limit: workers,
+                    waits,
                     ..Queue::default()
                 }),
                 worker_ready: Condvar::new(),
@@ -363,10 +348,6 @@ impl ComputePool {
                 queue_limit,
                 queue_byte_limit,
                 shutdown: CancellationToken::default(),
-                completed: AtomicU64::new(0),
-                worker_busy_nanos: AtomicU64::new(0),
-                enqueue_wait_nanos: AtomicU64::new(0),
-                waits,
             }),
             workers: Vec::with_capacity(workers),
         };
@@ -425,6 +406,7 @@ impl ComputePool {
                     limit.min(queue.configured_worker_limit)
                 });
             queue.active_worker_limit = current;
+            queue.observe_limit();
             let should_wake =
                 current > previous && !queue.jobs.is_empty() && queue.idle_workers > 0;
             (previous, current, should_wake)
@@ -494,13 +476,41 @@ impl ComputePool {
             peak_queued_jobs: queue.peak_jobs,
             queued_bytes: queue.bytes,
             peak_queued_bytes: queue.peak_bytes,
-            completed_jobs: self.shared.completed.load(Ordering::Relaxed),
-            worker_busy_nanos: self.shared.worker_busy_nanos.load(Ordering::Relaxed),
-            enqueue_wait_nanos: self.shared.enqueue_wait_nanos.load(Ordering::Relaxed),
+            completed_jobs: queue.completed,
+            worker_busy_nanos: queue.worker_busy_nanos,
+            enqueue_wait_nanos: queue.enqueue_wait_nanos,
             waiting_producers: queue.waiting_producers,
             queue_closed: queue.closed,
-            waits: self.shared.waits.as_ref().map(|waits| waits.snapshot()),
+            waits: queue
+                .waits
+                .as_ref()
+                .map(|waits| waits.wait_snapshot(queue.idle_workers)),
         }
+    }
+
+    /// Inspect queue limits and completed work across all observed workers.
+    /// This optional summary scans worker counters only on explicit request.
+    #[must_use]
+    pub fn worker_observation(&self) -> Option<ComputePoolWorkerObservation> {
+        let queue = self
+            .shared
+            .queue
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        queue
+            .waits
+            .as_ref()
+            .map(|waits| waits.worker_snapshot(&queue))
+    }
+
+    /// Close the owner and return both the ordinary snapshot and optional
+    /// worker summary. Outstanding results retain their own independent leases.
+    #[must_use]
+    pub fn close_and_observe(
+        mut self,
+    ) -> (ComputePoolSnapshot, Option<ComputePoolWorkerObservation>) {
+        self.close();
+        (self.snapshot(), self.worker_observation())
     }
 
     /// Perform the same cancellation and joins as Drop, then capture the closed
@@ -522,6 +532,7 @@ impl ComputePool {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             queue.closed = true;
+            queue.observe_limit();
         }
         self.shared.worker_ready.notify_all();
         self.shared.producer_ready.notify_all();
@@ -541,6 +552,19 @@ impl ComputePool {
         &self,
         work: Budgeted<F>,
         cancellation: CancellationToken,
+    ) -> Result<ComputeTask<T>>
+    where
+        T: Send + 'static,
+        F: FnOnce(&WorkerContext, &mut MemoryLease) -> Result<T> + Send + 'static,
+    {
+        self.submit_job(work, cancellation, None)
+    }
+
+    fn submit_job<T, F>(
+        &self,
+        work: Budgeted<F>,
+        cancellation: CancellationToken,
+        limit: Option<Arc<GroupLimit>>,
     ) -> Result<ComputeTask<T>>
     where
         T: Send + 'static,
@@ -570,7 +594,8 @@ impl ComputePool {
         };
         let enqueue_cancellation = cancellation.clone();
         let token = cancellation;
-        let run = Box::new(move |worker_index, shared: &Shared| {
+        let run = Box::new(move |worker_index, shared: &Shared, grant| {
+            let started = Instant::now();
             let context = WorkerContext {
                 worker_index,
                 memory: shared.memory.clone(),
@@ -587,9 +612,12 @@ impl ComputePool {
             if result.is_err() {
                 token.cancel();
             }
+            // Return the worker slot before the receiver can retire the
+            // stage. Result bytes stay with the independent output lease.
+            shared.complete(worker_index, elapsed_nanos(started), grant);
             sender.send(result);
         });
-        let queued = QueuedJob { bytes, run };
+        let queued = QueuedJob { limit, bytes, run };
         let started = Instant::now();
         let wake_worker = {
             let mut queue = self
@@ -609,7 +637,7 @@ impl ComputePool {
                 }
                 // Timed waiting makes cancellation observable even when no worker frees a slot.
                 queue.waiting_producers += 1;
-                let wait_started = self.shared.waits.as_ref().map(|_| Instant::now());
+                let wait_started = queue.waits.as_ref().map(|_| Instant::now());
                 queue = self
                     .shared
                     .producer_ready
@@ -617,22 +645,23 @@ impl ComputePool {
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .0;
                 queue.waiting_producers -= 1;
-                if let (Some(waits), Some(started)) = (&self.shared.waits, wait_started) {
-                    waits.capacity_waits.fetch_add(1, Ordering::Relaxed);
-                    waits
-                        .capacity_wait_nanos
-                        .fetch_add(elapsed_nanos(started), Ordering::Relaxed);
+                if let (Some(waits), Some(started)) = (&mut queue.waits, wait_started) {
+                    waits.producer_woke(started);
                 }
             }
             queue.bytes += bytes;
+            let ready = queue.idle_workers > 0
+                && queue.active < queue.active_worker_limit
+                && queued.eligible();
             queue.jobs.push_back(queued);
             queue.peak_bytes = queue.peak_bytes.max(queue.bytes);
             queue.peak_jobs = queue.peak_jobs.max(queue.jobs.len());
-            queue.idle_workers > 0 && (queue.closed || queue.active < queue.active_worker_limit)
+            queue.observe_limit();
+            queue.enqueue_wait_nanos = queue
+                .enqueue_wait_nanos
+                .saturating_add(elapsed_nanos(started));
+            ready
         };
-        self.shared
-            .enqueue_wait_nanos
-            .fetch_add(elapsed_nanos(started), Ordering::Relaxed);
         if wake_worker {
             self.shared.worker_ready.notify_one();
         }
@@ -713,9 +742,10 @@ fn worker_loop(index: usize, shared: &Shared) {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             loop {
                 if queue.closed || queue.active < queue.active_worker_limit {
-                    if let Some(job) = queue.jobs.pop_front() {
+                    if let Some(job) = queue.pop_ready() {
                         queue.bytes -= job.bytes;
                         queue.active += 1;
+                        queue.observe_limit();
                         queue.peak_active = queue.peak_active.max(queue.active);
                         debug_assert!(queue.active <= shared.worker_count);
                         let wake_producers = queue.waiting_producers > 0;
@@ -730,41 +760,44 @@ fn worker_loop(index: usize, shared: &Shared) {
                     }
                 }
                 queue.idle_workers += 1;
-                let wait_started = shared.waits.as_ref().map(|waits| {
-                    waits.waiting_workers.fetch_add(1, Ordering::Relaxed);
-                    Instant::now()
-                });
+                let wait_started = queue
+                    .waits
+                    .as_ref()
+                    .map(|_| (Instant::now(), queue.jobs.is_empty()));
                 queue = shared
                     .worker_ready
                     .wait(queue)
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 queue.idle_workers -= 1;
-                if let (Some(waits), Some(started)) = (&shared.waits, wait_started) {
-                    waits.waiting_workers.fetch_sub(1, Ordering::Relaxed);
-                    waits.empty_queue_waits.fetch_add(1, Ordering::Relaxed);
-                    waits
-                        .empty_queue_wait_nanos
-                        .fetch_add(elapsed_nanos(started), Ordering::Relaxed);
+                if let (Some(waits), Some((started, empty))) = (&mut queue.waits, wait_started) {
+                    waits.worker_woke(started, empty);
                 }
             }
         };
-        let started = Instant::now();
-        (job.run)(index, shared);
-        shared
-            .worker_busy_nanos
-            .fetch_add(elapsed_nanos(started), Ordering::Relaxed);
-        shared.completed.fetch_add(1, Ordering::Relaxed);
-        let mut queue = shared
+        (job.run)(index, shared, job.limit);
+    }
+}
+
+impl Shared {
+    fn complete(&self, index: usize, busy: u64, grant: Option<Arc<GroupLimit>>) {
+        let mut queue = self
             .queue
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        queue.active -= 1;
-        let wake_worker = !queue.jobs.is_empty()
+        queue.finish_job(grant.as_deref());
+        queue.completed = queue.completed.saturating_add(1);
+        queue.worker_busy_nanos = queue.worker_busy_nanos.saturating_add(busy);
+        if let Some(waits) = &mut queue.waits {
+            waits.completed_job(index, busy);
+            queue.observe_limit();
+        }
+        let wake_worker = queue.idle_workers > 0
             && (queue.closed || queue.active < queue.active_worker_limit)
-            && queue.idle_workers > 0;
+            && queue.jobs.iter().any(QueuedJob::eligible);
         drop(queue);
+        drop(grant);
         if wake_worker {
-            shared.worker_ready.notify_one();
+            self.worker_ready.notify_one();
         }
     }
 }
@@ -776,6 +809,10 @@ fn elapsed_nanos(started: Instant) -> u64 {
 fn pool_error(message: &str) -> ShardLoomError {
     ShardLoomError::InvalidOperation(format!("{message}; fallback execution was not attempted"))
 }
+
+#[cfg(test)]
+#[path = "compute_pool_group_tests.rs"]
+mod group_tests;
 
 #[cfg(test)]
 #[path = "compute_pool_wait_tests.rs"]
