@@ -13,6 +13,8 @@ and consumption across eight Python entry points. The
 the next retained source and its collection costs. The
 [typed window comparison](window-declarations/README.md) follows
 those costs into the first action and checks all prior CLI launches.
+The [named join trial](join-declarations/README.md) used fewer SQL
+calls but increased the complete workflow. Keep the window build.
 
 This check compares the local Python changes with `f891ca925`. It starts
 no native session, opens no dataset and takes no timings. The [first-use

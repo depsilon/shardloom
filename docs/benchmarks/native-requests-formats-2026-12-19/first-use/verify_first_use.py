@@ -23,11 +23,13 @@ DELIVERY_RUNS = "0c61a9cadec7437653044d15ec4ea0614d594537b7881894e690b475ec985fa
 BINDING_RUNS = "f8838b10eade685d7c313189ffc307c09c41cb26df6e465e4f79c3235e81aa05"
 DECLARATION_RUNS = "3e68a8ee7a00e2c8926abca341b1070fe1e4be7219acb5dacce976ffde680127"
 WINDOW_RUNS = "b50a38b0b85960b7be03ff045f38ce057d3e0482bd686c3e6d4704500621d693"
+JOIN_RUNS = "4fec6ef2550d878d6e95771b790f2b73f3b961831297590230ec5edf4a8029a2"
 ARCHIVED = {
     # Receipt, retention, and the exact retained parent used for its 489 controls.
     "request-binding": (BINDING_RUNS, False, "row-delivery", DELIVERY_RUNS),
     "thin-declarations": (DECLARATION_RUNS, True, "row-delivery", DELIVERY_RUNS),
     "window-declarations": (WINDOW_RUNS, True, "thin-declarations", DECLARATION_RUNS),
+    "join-declarations": (JOIN_RUNS, False, "window-declarations", WINDOW_RUNS),
 }
 OFFSETS = "6672b668f6fc521987625f7bd83b0e530e5efb99f8e6e8ddc68c8630bf291ca8"
 
@@ -60,14 +62,15 @@ def check_archived_parent(runs):
 def check_builds(runs, *, owners=False, archived=False):
     parent, candidate = runs["parent"], runs["candidate"]
     comparison_name = check_archived_parent(runs) if archived else None
-    window_trial = comparison_name == "window-declarations"
+    # Native changes name their control count. Other trials changed only Python.
+    native_trials = {"window-declarations": 210, "join-declarations": 560}
     binaries = {"binary", "library"}
     if set(parent["runtime"]) != binaries or set(candidate["runtime"]) != binaries:
         raise ValueError("missing native executable or library")
-    if any((parent["runtime"][key] != candidate["runtime"][key]) != window_trial for key in binaries):
+    if any((parent["runtime"][key] != candidate["runtime"][key]) != (comparison_name in native_trials) for key in binaries):
         raise ValueError("unexpected change to native runtime")
     schedule = [489, 636] if archived else [489, 489, 636]
-    if (runs["freeze"] != schedule or runs["controls"] != (210 if window_trial else 105)
+    if (runs["freeze"] != schedule or runs["controls"] != native_trials.get(comparison_name, 105)
             or runs["installed_packages"]["files"] != 992 or runs["installed_packages"]["artifacts"] != 41
             or not formats.valid_sha(runs["installed_packages"]["inventory"])
             or parent["revision"] == candidate["revision"] or parent["tree"] == candidate["tree"]
@@ -168,9 +171,10 @@ def delivery_controls():
     return pairs
 
 
-def comparison(*, owners, report_imports, row_delivery, request_binding, thin_declarations, window_declarations):
+def comparison(*, owners, report_imports, row_delivery, request_binding, thin_declarations, window_declarations,
+               join_declarations=False):
     trials = {"request-binding": request_binding, "thin-declarations": thin_declarations,
-              "window-declarations": window_declarations}
+              "window-declarations": window_declarations, "join-declarations": join_declarations}
     if sum([owners, report_imports, row_delivery, *trials.values()]) > 1:
         raise ValueError("choose one first-use comparison")
     for name, selected in trials.items():
@@ -187,10 +191,11 @@ def comparison(*, owners, report_imports, row_delivery, request_binding, thin_de
 
 
 def verified(*, owners=False, report_imports=False, row_delivery=False,
-             request_binding=False, thin_declarations=False, window_declarations=False):
+             request_binding=False, thin_declarations=False, window_declarations=False, join_declarations=False):
     folder, digest, retained = comparison(
         owners=owners, report_imports=report_imports, row_delivery=row_delivery,
         request_binding=request_binding, thin_declarations=thin_declarations, window_declarations=window_declarations,
+        join_declarations=join_declarations,
     )
     current_writer = folder != HERE
     runs = json.loads(formats.checked(folder / "runs.json", digest))
@@ -231,12 +236,12 @@ def verified(*, owners=False, report_imports=False, row_delivery=False,
     return current, changes, pairs
 
 
-def cli_history():
+def cli_history(*, through="join-declarations"):
     """Each original first-use run once. Later pairs reuse an earlier parent."""
     inputs = [
         (HERE, RUNS), (OWNERS, OWNER_RUNS), (HERE / "report-imports", REPORT_RUNS),
-        (HERE / "row-delivery", DELIVERY_RUNS), (HERE / "request-binding", BINDING_RUNS),
-        (HERE / "thin-declarations", DECLARATION_RUNS), (HERE / "window-declarations", WINDOW_RUNS),
+        (HERE / "row-delivery", DELIVERY_RUNS),
+        *((HERE / name, digest) for name, (digest, *_) in ARCHIVED.items()),
     ]
     history = []
     seen = set()
@@ -261,7 +266,9 @@ def cli_history():
                     ("795", "join"), ("799", "top_k"), ("803", "window")]:
                 raise ValueError("missing CLI launch control or changed order")
             history.append((run["runtime"]["binary"], run["revision"], [v for _, _, v in controls]))
-    return history
+        if folder.name == through:
+            return history
+    raise ValueError("unknown first-use comparison")
 
 
 def _clock_lines(pairs):
@@ -272,10 +279,11 @@ def _clock_lines(pairs):
 
 
 def report(*, regressions=False, owners=False, report_imports=False, row_delivery=False,
-           request_binding=False, thin_declarations=False, window_declarations=False):
+           request_binding=False, thin_declarations=False, window_declarations=False, join_declarations=False):
     totals, changes, pairs = verified(
         owners=owners, report_imports=report_imports, row_delivery=row_delivery,
         request_binding=request_binding, thin_declarations=thin_declarations, window_declarations=window_declarations,
+        join_declarations=join_declarations,
     )
     lines = [clocks.table(totals, columns=formats.COLUMNS), "", "Original 489, including controls"]
     lines.extend(_clock_lines(pairs))
@@ -284,10 +292,15 @@ def report(*, regressions=False, owners=False, report_imports=False, row_deliver
     frames = [p for p in pairs if p[0]["role"] != "interface" and p[0]["surface"] == "dataframe"]
     medians = [median(p[j][0] for p in frames) * 1000 for j in (1, 2)]
     lines.append(f"DataFrame setup median  {medians[0]:.3f} → {medians[1]:.3f} ms")
-    if window_declarations:
+    if join_declarations:
+        joined = [p for p in frames if p[0]["family"] in {"joins", "multiway_joins"}]
+        lines.extend(["", f"DataFrame named joins ({len(joined)})"])
+        lines.extend(_clock_lines(joined))
+    if window_declarations or join_declarations:
         lines.extend(["", "CLI time outside the engine in public collection (ms)",
                       "Executable   Source       795 join   799 top-K   803 window"])
-        for binary, source, values in cli_history():
+        through = "join-declarations" if join_declarations else "window-declarations"
+        for binary, source, values in cli_history(through=through):
             lines.append(f"{binary[:10]}   {source[:10]} " + " ".join(f"{v * 1000:10.3f}" for v in values))
     if row_delivery:
         controls = delivery_controls()
@@ -321,5 +334,6 @@ if __name__ == "__main__":
     group.add_argument("--request-binding", action="store_true", help="Compare request binding with the retained build.")
     group.add_argument("--thin-declarations", action="store_true", help="Verify the shared declaration trial.")
     group.add_argument("--window-declarations", action="store_true", help="Verify typed windows and first collection.")
+    group.add_argument("--join-declarations", action="store_true", help="Verify named join declarations.")
     group.add_argument("--owners", action="store_true", help="Verify deferred Python owners on the new writer.")
     print(report(**vars(parser.parse_args())))

@@ -386,14 +386,20 @@ records completed decisions. Preserve the per-request regressions.
        bindings and complete delivery.
     2. **Typed declarations.** Reuse known expression identities with the
        existing Rust binder where a new frame repeats SQL fragment work.
-       Factory window keys, bounds and aliases now reach Rust. Next
-       reuse explicit join keys and named projections at the same boundary.
+       Factory window keys, bounds and aliases now reach Rust. The
+       [named join trial](../benchmarks/native-requests-formats-2026-12-19/first-use/join-declarations/README.md)
+       saved 13 SQL calls per format but lost 0.235171 s on the full 489.
+       Keep the window build. Revisit joins only with a different way
+       to avoid work before binding.
        Keep raw SQL on its admitted binder and preserve name resolution,
        error order, source identity, grants and cancellation. Check the
        same physical work across SQL, CLI, typed and DataFrame requests.
     3. **Source-aware execution.** Follow a selection through FileKernel,
-       the Vortex provider and the consuming join, group or window. Require
-       measured repeated work and an exact owner before reusing coverage.
+       the Vortex provider and the consuming join, group or window. Check
+       for repeated gathers of selected dictionary codes in hidden fields.
+       Require measured repeated work and an exact owner before reusing
+       coverage. Preserve selection order, validity, cancellation and
+       the original diagnostic for every unproved value.
     4. **Scheduling, memory and writers.** Check blocked consumers, worker
        imbalance, Capillary credit and applied PulseWeave limits. Compare
        writer probes with the complete ingest and real file readback.

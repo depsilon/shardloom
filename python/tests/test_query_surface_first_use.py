@@ -234,7 +234,7 @@ class FirstUseEvidenceTests(unittest.TestCase):
         self.assertLess(changes["all"].delta[-1], 0)
         self.assertEqual(changes["all"].delta[-1],
                          sum(changes[k].delta[-1] for k in ("matched", "prepared", "interface")))
-        launches = self.verify["cli_history"]()
+        launches = self.verify["cli_history"](through="window-declarations")
         self.assertEqual(len(launches), 11)
         self.assertEqual(len({binary for binary, _, _ in launches}), 4)
         self.assertEqual([s for _, s, _ in launches[-2:]],
@@ -242,6 +242,37 @@ class FirstUseEvidenceTests(unittest.TestCase):
         for side, (_, _, times) in enumerate(launches[-2:], 1):
             self.assertEqual(times, [pair[side][2] for pair in pairs if pair[0]["surface"] == "cli_sql"])
         report = self.verify["report"](regressions=True, window_declarations=True)
+        self.assertIn(report.split("\n\n")[0], (path / "README.md").read_text(encoding="utf8"))
+
+    def test_named_join_trial_checks_every_affected_format_and_the_retained_window_parent(self):
+        path = HERE / "join-declarations"
+        saved = json.loads((path / "runs.json").read_bytes())
+        previous = json.loads((HERE / "window-declarations/runs.json").read_bytes())
+        check = self.verify["check_builds"]
+        check(saved, owners=True, archived=True)
+        self.assertEqual(saved["controls"], 560)
+        self.assertEqual(saved["parent"]["revision"], previous["candidate"]["revision"])
+        for key in ("declarations", "window_declarations"):
+            self.assertEqual(saved["checks"][key], previous["checks"][key])
+        for change in (dict(controls=210), dict(parent=previous["parent"]),
+                       dict(checks=previous["checks"]), dict(candidate=previous["candidate"])):
+            with self.assertRaises(ValueError):
+                check(dict(saved, **change), owners=True, archived=True)
+        with self.assertRaises(ValueError):
+            self.verify["verified"](join_declarations=True, window_declarations=True)
+        _, changes, pairs = self.verify["verified"](join_declarations=True)
+        self.assertEqual(changes["all"].faster, (250, 98, 138, 106, 39, 138))
+        self.assertGreaterEqual(changes["all"].delta[-1], 0)
+        self.assertEqual(changes["all"].delta[-1],
+                         sum(changes[k].delta[-1] for k in ("matched", "prepared", "interface")))
+        launches = self.verify["cli_history"]()
+        self.assertEqual(len(launches), 12)
+        self.assertEqual([source for _, source, _ in launches[-2:]],
+                         [saved[key]["revision"] for key in ("parent", "candidate")])
+        for side, (_, _, times) in enumerate(launches[-2:], 1):
+            self.assertEqual(times, [pair[side][2] for pair in pairs if pair[0]["surface"] == "cli_sql"])
+        report = self.verify["report"](regressions=True, join_declarations=True)
+        self.assertIn("DataFrame named joins (102)", report)
         self.assertIn(report.split("\n\n")[0], (path / "README.md").read_text(encoding="utf8"))
 
     def test_setup_diagnostic_checks_all_answers_and_declarations_outside_scoring(self):
