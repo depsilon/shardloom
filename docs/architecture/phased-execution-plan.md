@@ -387,8 +387,8 @@ records completed decisions. Preserve the per-request regressions.
       cancellation, memory refusal, UTF-8 seams and first errors.
     - [x] **Collapse redundant join declarations.** [Batching adjacent calls](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#adjacent-dataframe-declarations)
       lost. The [shared stage builder](request-costs-2026-12-17.md#binding-named-join-outputs)
-      now declares the visible output at the join. For the traced join
-      shape, the three typed stages remain and SQL calls fall from three
+      keeps the join scope and names its outputs in the same statement.
+      The three typed stages remain and SQL calls fall from three
       to two. Check all three interface triples, one action, fields, rows,
       parameters, alias errors, resource overrides and one-shot ownership.
       Measure the combined Python change under the first-use item below.

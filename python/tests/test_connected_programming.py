@@ -423,8 +423,8 @@ class ConnectedProgrammingTests(unittest.TestCase):
             self.assertEqual(session.sql.call_count, 2)
             join, grouped = session.sql.call_args_list
             self.assertEqual(join.args[0], (
-                "SELECT d.label AS category,f.amount AS qty FROM __sl_input AS f "
-                "LEFT JOIN __sl_right AS d ON f.id = d.id"
+                "SELECT d.label AS category,f.amount AS qty FROM "
+                "(SELECT * FROM __sl_input AS f LEFT JOIN __sl_right AS d ON f.id = d.id)"
             ))
             self.assertEqual([name for name, _ in join.kwargs["relations"]], ["__sl_input", "__sl_right"])
             self.assertEqual(grouped.args[0], "SELECT category,SUM(qty) AS units FROM __sl_input GROUP BY category")
@@ -452,6 +452,7 @@ class ConnectedProgrammingTests(unittest.TestCase):
         semi = left.join(right, condition="f.missing = d.id", how="semi")
         for source, items, message in (
             (bad_key, ("f.id AS id", "d.id AS id"), 'column "f.missing"'),
+            (bad_key, ("f.invalid AS value",), 'column "f.missing"'),
             (semi, ("d.label AS other",), 'column "f.missing"'),
             (joined, ("id AS key",), 'column "id" is ambiguous'),
             (joined, ("f.id AS id", "d.id AS id"), "duplicate projected column"),
@@ -462,6 +463,8 @@ class ConnectedProgrammingTests(unittest.TestCase):
                 with self.assertRaisesRegex(self.sl.ShardLoomCommandError, message):
                     source.select(*items).collect()
 
+        disjunction = left.join(right, condition="f.id = d.id OR f.amount < d.id", how="left")
+        self.assertEqual(disjunction.select("d.label AS value").collect().to_rows(), ({"value": "one"},))
         invalid = left.join(right, condition="f.id =")
         with self.assertRaises(self.sl.ShardLoomCommandError) as prior:
             invalid.collect()
@@ -469,7 +472,7 @@ class ConnectedProgrammingTests(unittest.TestCase):
             invalid.select("f.id AS from").collect()
         self.assertEqual(str(prior.exception), str(after.exception))
         for items in (("*",), ("f.id AS n", "d.label"), ("f.id+1 AS seq",),
-                      ("f.as AS value",), ("f.id AS n", "n AS next")):
+                      ("f.as AS value",), ("f.id AS n", "n AS next"), ("f.over AS n",), ("f.in AS n",)):
             with self.subTest(items=items):
                 scopes = [tuple(op.kind for op in group)
                           for _, group in stage_groups(joined.select(*items).operations)]
@@ -500,7 +503,7 @@ class ConnectedProgrammingTests(unittest.TestCase):
             self.assertEqual(session.sql.call_count, 2)
             first, second = session.sql.call_args_list
             self.assertIs(first.kwargs["relations"][1][1], second.kwargs["relations"][1][1])
-            self.assertIn("ASOF LEFT JOIN __sl_right AS d", first.args[0])
+            self.assertIn("ASOF LEFT JOIN (SELECT * FROM __sl_right) AS d", first.args[0])
             self.assertIn("LEFT JOIN __sl_right AS d ON f.key = d.id", second.args[0])
             self.assertEqual(joined.sort("id").collect().to_rows(), (
                 {"id": 1, "exact": "a", "nearest": "b"},

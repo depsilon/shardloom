@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 
 
 def _named_join_columns(join: WorkflowOperation, projection: WorkflowOperation) -> bool:
-    """Share a scope only for explicit renames of the join's visible fields."""
+    """Group simple renames without changing which scope owns validation."""
     if (projection.kind != "select" or projection._declaration or projection.source_bindings
             or projection.projection_sql is not None or not projection.values):
         return False
@@ -30,6 +30,12 @@ def _named_join_columns(join: WorkflowOperation, projection: WorkflowOperation) 
         if len(join.values) not in (6, 7):
             return False
         how, left, right = join.values[3:6]
+        # Predicate expressions keep their own declaration. Do not change
+        # the grammar or move their diagnostics behind a SELECT clause.
+        if len(join.values) == 7 and join.values[6] and not re.fullmatch(
+            r"f\.[a-zA-Z_]\w*\s*=\s*d\.[a-zA-Z_]\w*", join.values[6], re.ASCII,
+        ):
+            return False
         sides = (left,) if how in {"semi", "anti"} else (left, right)
     names = set()
     for item in projection.values:
@@ -41,7 +47,7 @@ def _named_join_columns(join: WorkflowOperation, projection: WorkflowOperation) 
         side, field, name = match.groups()
         # A rejected fragment or duplicate name must not preempt a join error.
         if side not in sides or name in names or any(
-            token == "as" or token in _RAW_SQL_FRAGMENT_BREAKOUT_KEYWORDS
+            token in {"as", "in", "over"} or token in _RAW_SQL_FRAGMENT_BREAKOUT_KEYWORDS
             for token in (side.lower(), field.lower(), name.lower())
         ):
             return False
@@ -50,7 +56,7 @@ def _named_join_columns(join: WorkflowOperation, projection: WorkflowOperation) 
 
 
 def stage_groups(operations: tuple[WorkflowOperation, ...]):
-    """Keep operations that share one SQL scope together on both transports."""
+    """Share declaration boundaries across native and portable rendering."""
     index = 0
     while index < len(operations):
         start = index

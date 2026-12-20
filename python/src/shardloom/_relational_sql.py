@@ -112,7 +112,9 @@ def _joined_source(source: str, operation: WorkflowOperation, bound_right: str |
     if operation.kind == "join_asof":
         if len(values) != 8:
             return None
-        return _asof_source(source, _right_source(operation, bound_right), values)
+        # Preserve the derived inputs used for as-of key resolution.
+        right = f"(SELECT * FROM {bound_right})" if bound_right else _right_source(operation, None)
+        return _asof_source(source, right, values)
     if len(values) not in (6, 7):
         return None
     _, left_keys, right_keys, how, left_alias, right_alias = values[:6]
@@ -237,7 +239,19 @@ def _render_group(
             or (kind == "expression_project" and operation.projection_sql is not None)):
         # A bound source already owns its scope. A join supplies its own aliases.
         if kind in {"join", "join_asof"}:
-            source = bound_source or f"({statement})"
+            source = bound_source if bound_source and kind == "join" else f"({statement})"
+            if len(group) > 1:
+                # The DataFrame join publishes all visible fields before a
+                # consumer can trim them. Keep that scope for validation of
+                # discarded Vortex values and for ordering probe filters.
+                joined = _joined_source(source, operation, bound_right)
+                if joined is None:
+                    return None
+                # Keep the published side qualifiers for ordinary joins.
+                # ASOF requires an explicit derived-table alias.
+                alias = f" AS _sl_stage_{index}" if kind == "join_asof" else ""
+                source = f"(SELECT * FROM {joined}){alias}"
+                return _select(source, group[1:], None)
         elif bound_source and kind in {"aggregate", "group_by", "select", "expression_project"}:
             source = bound_source
         else:

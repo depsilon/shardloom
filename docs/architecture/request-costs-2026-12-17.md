@@ -137,15 +137,21 @@ collection across interfaces. Compare the complete action as well.
 
 #### Binding named join outputs
 
-In the [shared stage builder](../../python/src/shardloom/_workflow_stages.py)
-a join can declare its own output when each item names a visible side,
-an existing field to resolve and a distinct output alias. This includes
-as-of joins. Wildcards, computed expressions, separate typed operations,
-additional owners and ambiguous names keep their scope. If a clause or
-duplicate alias could mask an earlier error the stages stay separate.
-The [renderer](../../python/src/shardloom/_relational_sql.py) passes
-the original expressions on to Rust. Bound inputs already have names.
-They need no synthetic subquery or replacement copy of the operation.
+The [shared stage builder](../../python/src/shardloom/_workflow_stages.py)
+can send a join and a list of explicit output aliases together. The
+[renderer](../../python/src/shardloom/_relational_sql.py) keeps the
+join's wildcard inside the statement. Rust still resolves a field on
+the output of that join. Putting the aliases directly on the join lost
+[required checks on hidden Vortex values](../../python/tests/native_join_selection_cases.py)
+and moved a probe filter ahead of those checks. A discarded field can
+still [contain an invalid matched value](../../python/tests/test_native_shared_provider_binding.py).
+
+Ordinary joins can use the two bound source names directly. As-of
+joins keep their derived inputs and explicit scope. Predicate
+expressions beyond a simple equality retain their own declaration.
+Wildcards, computed expressions, additional owners, rejected fragments,
+invisible sides and duplicate aliases also keep separate declarations.
+The original expression strings still reach Rust.
 
 For the join in request 20, two typed scans still own their inputs. The
 join and its named projection now use one SQL declaration. The grouped

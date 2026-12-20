@@ -12,7 +12,7 @@ to these operations and CPython 3.13.13.
 | Stage | Modules before | Modules after | Unique dataclasses before | Unique dataclasses after | Source bytes before | Source bytes after |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Through the join declaration | 24 | 23 | 40 | 25 | 485,070 | 440,017 |
-| Including context construction | 31 | 29 | 45 | 30 | 704,619 | 627,355 |
+| Including context construction | 31 | 29 | 45 | 30 | 704,619 | 629,067 |
 
 Source bytes sum the sizes of the imported ShardLoom Python files.
 They do not measure physical reads, interpreter work or elapsed time.
