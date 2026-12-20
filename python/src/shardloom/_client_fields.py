@@ -6,7 +6,7 @@ from __future__ import annotations
 from typing import Any, Mapping, Sequence
 
 from .errors import ShardLoomProtocolError
-from .models import OutputEnvelope
+from .models import OutputEnvelope, _typed_payload_field_map
 
 
 def _required_field(envelope: OutputEnvelope, key: str, *, allow_empty: bool = False) -> str:
@@ -157,17 +157,6 @@ def _artifact_payload_field_map(artifact: Mapping[str, Any]) -> dict[str, str]:
     if not isinstance(payload, Mapping):
         return {}
     return _typed_payload_field_map(payload)
-
-
-def _typed_payload_field_map(payload: Mapping[str, Any]) -> dict[str, str]:
-    fields = payload.get("fields")
-    if not isinstance(fields, list):
-        return {}
-    out: dict[str, str] = {}
-    for field in fields:
-        if isinstance(field, Mapping):
-            out[str(field.get("key", ""))] = str(field.get("value", ""))
-    return out
 
 
 def _typed_payload_field_bool(

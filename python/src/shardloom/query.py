@@ -33,7 +33,10 @@ from ._result_schema import ResultType, arrow_table, python_rows, schema_fields
 from ._temporal import parse_temporal_declaration
 from .errors import ShardLoomProtocolError
 from . import client as _client
-from ._exports import DeferredMethod as _DeferredMethod, deferred_exports as _deferred_exports
+from ._exports import (
+    DeferredMethod as _DeferredMethod, DeferredProperty as _DeferredProperty,
+    deferred_exports as _deferred_exports,
+)
 from .client import (
     Binary,
     CommandPart,
@@ -41,8 +44,8 @@ from .client import (
     PublicWorkflowExecution,
     ShardLoomClient,
     _jsonl_object_rows,
-    _required_field,
 )
+from ._client_fields import _required_field
 from . import models as _models
 from .models import Diagnostic, OutputEnvelope
 from .execution_resources import (
@@ -712,8 +715,66 @@ class UnsupportedWorkflowOperationReport:
         return self.envelope.claim_summary
 
 
+if _TYPE_CHECKING:
+    from ._workflow_details import ResultDetails as _ResultDetails
+else:
+    class _ResultDetails:
+        __slots__ = ()
+
+        output_path = _DeferredProperty("_workflow_details", "ResultDetails")
+        output_format = _DeferredProperty("_workflow_details", "ResultDetails")
+        rows_written = _DeferredProperty("_workflow_details", "ResultDetails")
+        output_row_count = _DeferredProperty("_workflow_details", "ResultDetails")
+        output_sha256 = _DeferredProperty("_workflow_details", "ResultDetails")
+        output_commit_status = _DeferredProperty("_workflow_details", "ResultDetails")
+        native_io_certificate_status = _DeferredProperty("_workflow_details", "ResultDetails")
+        output_replay_verified = _DeferredProperty("_workflow_details", "ResultDetails")
+        command = _DeferredProperty("_workflow_details", "ResultDetails")
+        status = _DeferredProperty("_workflow_details", "ResultDetails")
+        mode = _DeferredProperty("_workflow_details", "ResultDetails")
+        primitive = _DeferredProperty("_workflow_details", "ResultDetails")
+        execution = _DeferredProperty("_workflow_details", "ResultDetails")
+        result_known = _DeferredProperty("_workflow_details", "ResultDetails")
+        rows_scanned = _DeferredProperty("_workflow_details", "ResultDetails")
+        rows_selected = _DeferredProperty("_workflow_details", "ResultDetails")
+        rows_projected = _DeferredProperty("_workflow_details", "ResultDetails")
+        projected_columns = _DeferredProperty("_workflow_details", "ResultDetails")
+        fallback_attempted = _DeferredProperty("_workflow_details", "ResultDetails")
+        external_engine_invoked = _DeferredProperty("_workflow_details", "ResultDetails")
+        runtime_execution = _DeferredProperty("_workflow_details", "ResultDetails")
+        data_read = _DeferredProperty("_workflow_details", "ResultDetails")
+        data_decoded = _DeferredProperty("_workflow_details", "ResultDetails")
+        data_materialized = _DeferredProperty("_workflow_details", "ResultDetails")
+        write_io = _DeferredProperty("_workflow_details", "ResultDetails")
+        output_io_performed = _DeferredProperty("_workflow_details", "ResultDetails")
+        claim_gate_status = _DeferredProperty("_workflow_details", "ResultDetails")
+        evidence_summary = _DeferredProperty("_workflow_details", "ResultDetails")
+        activation_summary = _DeferredProperty("_workflow_details", "ResultDetails")
+        claim_summary = _DeferredProperty("_workflow_details", "ResultDetails")
+        vortex_ingest_performed = _DeferredProperty("_workflow_details", "ResultDetails")
+        prepared_vortex_path = _DeferredProperty("_workflow_details", "ResultDetails")
+        source_state_id = _DeferredProperty("_workflow_details", "ResultDetails")
+        source_state_digest = _DeferredProperty("_workflow_details", "ResultDetails")
+        source_state_contract_schema_version = _DeferredProperty("_workflow_details", "ResultDetails")
+        source_state_read_plan = _DeferredProperty("_workflow_details", "ResultDetails")
+        source_state_projection_pushdown_status = _DeferredProperty("_workflow_details", "ResultDetails")
+        _preparation_field = _DeferredMethod("_workflow_details", "ResultDetails")
+        parquet_parallel_workers = _DeferredProperty("_workflow_details", "ResultDetails")
+        parquet_parallel_range_tasks = _DeferredProperty("_workflow_details", "ResultDetails")
+        parquet_persistent_aggregate_states = _DeferredProperty("_workflow_details", "ResultDetails")
+        parquet_aggregate_partial_groups_emitted = _DeferredProperty("_workflow_details", "ResultDetails")
+        parquet_aggregate_partial_groups_merged = _DeferredProperty("_workflow_details", "ResultDetails")
+        parquet_aggregate_final_groups = _DeferredProperty("_workflow_details", "ResultDetails")
+        parquet_key_filter_rows_decoded = _DeferredProperty("_workflow_details", "ResultDetails")
+        parquet_key_filter_rows_selected = _DeferredProperty("_workflow_details", "ResultDetails")
+        parquet_payload_rows_decoded = _DeferredProperty("_workflow_details", "ResultDetails")
+        parquet_payload_skipped_row_groups = _DeferredProperty("_workflow_details", "ResultDetails")
+        source_workers = _DeferredProperty("_workflow_details", "ResultDetails")
+        operator_workers = _DeferredProperty("_workflow_details", "ResultDetails")
+
+
 @dataclass(frozen=True, slots=True)
-class Result:
+class Result(_ResultDetails):
     """Completed data and its existing native owner, or a completed write receipt.
 
     Collection does not export Python rows. ``to_rows`` and the optional
@@ -871,395 +932,6 @@ class Result:
         if not reasons and self.is_error and self.envelope.human_text:
             return (self.envelope.human_text,)
         return reasons
-
-    @property
-    def output_path(self) -> str | None:
-        """Return the primary artifact path reported by the native sink."""
-
-        return self.envelope.field("native_vortex_result_export_path")
-
-    @property
-    def output_format(self) -> str | None:
-        return self.envelope.field("native_vortex_result_export_format")
-
-    @property
-    def rows_written(self) -> int | None:
-        return self.envelope.field_int("native_vortex_result_export_rows_written")
-
-    @property
-    def output_row_count(self) -> int | None:
-        """Return the engine's complete output count when it was reported."""
-
-        return _first_int_field(self.envelope, (
-            "output_row_count", "native_vortex_result_export_rows_written",
-            "rows_projected", "local_primitive_rows_selected",
-        ))
-
-    @property
-    def output_sha256(self) -> str | None:
-        """Return the native writer's digest when that writer reports one."""
-
-        return self.envelope.field("native_vortex_array_sink_output_sha256")
-
-    @property
-    def output_commit_status(self) -> str | None:
-        """Report completion only when every declared sink was committed."""
-
-        committed = self.envelope.field_bool("native_vortex_result_export_all_targets_committed")
-        if committed is None:
-            return None
-        return "committed" if committed else "not_committed"
-
-    @property
-    def native_io_certificate_status(self) -> str | None:
-        return self.envelope.field("local_primitive_native_io_certificate_status")
-
-    @property
-    def output_replay_verified(self) -> bool:
-        """A recorded row count or successful commit does not establish replay."""
-
-        return self.envelope.field_bool("native_vortex_result_export_replay_verified", False) is True
-
-    @property
-    def command(self) -> str:
-        """Return the CLI command used for the admitted Vortex primitive."""
-
-        return self.envelope.field("public_workflow_resolved_internal_command") or self.envelope.command
-
-    @property
-    def status(self) -> str:
-        """Return the CLI command status."""
-
-        return self.envelope.status
-
-    @property
-    def mode(self) -> str | None:
-        """Return the reported Vortex primitive mode."""
-
-        return self.envelope.field("mode")
-
-    @property
-    def primitive(self) -> str | None:
-        """Return the reported Vortex primitive name."""
-
-        return self.envelope.field("primitive")
-
-    @property
-    def execution(self) -> str | None:
-        """Return the reported execution path label."""
-
-        return self.envelope.field("execution")
-
-    @property
-    def result_known(self) -> bool:
-        """Whether the primitive emitted a known result cardinality."""
-
-        return self.envelope.field_bool("result_known", False) is True or _any_true_field(
-            self.envelope,
-            (
-                "filtered_count_local_execution_result_known",
-                "project_local_execution_result_known",
-                "filter_project_local_execution_result_known",
-                "filter_local_execution_result_known",
-            ),
-        )
-
-    @property
-    def rows_scanned(self) -> int | None:
-        """Return the reported local Vortex rows scanned, when present."""
-
-        return _first_int_field(
-            self.envelope,
-            (
-                "local_primitive_rows_scanned",
-                "filtered_count_local_execution_rows_scanned",
-                "filter_local_execution_rows_scanned",
-                "project_local_execution_rows_scanned",
-                "filter_project_local_execution_rows_scanned",
-            ),
-        )
-
-    @property
-    def rows_selected(self) -> int | None:
-        """Return the reported selected row count, when present."""
-
-        return _first_int_field(
-            self.envelope,
-            (
-                "rows_selected",
-                "local_primitive_rows_selected",
-                "filtered_count_local_execution_rows_selected",
-                "filter_local_execution_rows_selected",
-                "filter_project_local_execution_rows_selected",
-            ),
-        )
-
-    @property
-    def rows_projected(self) -> int | None:
-        """Return the reported projected row count, when present."""
-
-        return _first_int_field(
-            self.envelope,
-            (
-                "rows_projected",
-                "project_local_execution_rows_projected",
-                "filter_project_local_execution_rows_projected",
-            ),
-        )
-
-    @property
-    def projected_columns(self) -> tuple[str, ...]:
-        """Return projected columns reported by the primitive."""
-
-        value = _first_string_field(
-            self.envelope,
-            (
-                "local_primitive_projected_columns",
-                "project_local_execution_projected_columns",
-                "filter_project_local_execution_projected_columns",
-                "columns",
-            ),
-        )
-        if not value:
-            return ()
-        return tuple(part.strip() for part in value.split(",") if part.strip())
-
-    @property
-    def fallback_attempted(self) -> bool:
-        """Whether this primitive path attempted fallback execution."""
-
-        if self.envelope.fallback.attempted:
-            return True
-        return _any_true_field(
-            self.envelope,
-            (
-                "fallback_attempted",
-                "local_primitive_native_io_fallback_attempted",
-                "local_primitive_execution_certificate_fallback_attempted",
-                "filtered_count_local_execution_fallback_attempted",
-                "filter_local_execution_fallback_attempted",
-                "project_local_execution_fallback_attempted",
-                "filter_project_local_execution_fallback_attempted",
-            ),
-        )
-
-    @property
-    def external_engine_invoked(self) -> bool:
-        """Whether this primitive path invoked an external execution engine."""
-
-        return self.envelope.field_bool("external_engine_invoked", False) is True
-
-    @property
-    def runtime_execution(self) -> bool:
-        """Whether the report represents actual local Vortex runtime execution."""
-
-        return _any_true_field(
-            self.envelope,
-            (
-                "runtime_execution",
-                "local_primitive_report_present",
-                "filtered_count_local_execution_result_known",
-                "project_local_execution_result_known",
-                "filter_project_local_execution_result_known",
-                "filter_local_execution_result_known",
-            ),
-        )
-
-    @property
-    def data_read(self) -> bool:
-        """Whether the primitive read Vortex data."""
-
-        return _any_true_field(
-            self.envelope,
-            (
-                "data_read",
-                "data_io_performed",
-                "filtered_count_local_execution_data_read",
-                "filter_local_execution_data_read",
-                "project_local_execution_data_read",
-                "filter_project_local_execution_data_read",
-            ),
-        )
-
-    @property
-    def data_decoded(self) -> bool:
-        """Whether the primitive reported decoded-data work."""
-
-        return self.envelope.field_bool("data_decoded", False) is True
-
-    @property
-    def data_materialized(self) -> bool:
-        """Whether the primitive reported materialized-data work."""
-
-        return self.envelope.field_bool("data_materialized", False) is True
-
-    @property
-    def write_io(self) -> bool:
-        """Whether the primitive wrote data."""
-
-        return self.output_io_performed or self.envelope.field_bool("write_io", False) is True
-
-    @property
-    def output_io_performed(self) -> bool:
-        """Whether the primitive/export report wrote a local output artifact."""
-
-        return self.envelope.field_bool("output_io_performed", False) is True
-
-    @property
-    def claim_gate_status(self) -> str | None:
-        """Return the most specific claim gate status reported by the primitive."""
-
-        return _first_string_field(
-            self.envelope,
-            (
-                "filter_project_local_execution_claim_gate_status",
-                "filter_local_execution_claim_gate_status",
-                "project_local_execution_claim_gate_status",
-                "why_claim_gate_status",
-                "claim_gate_status",
-            ),
-        )
-
-    @property
-    def evidence_summary(self) -> _models.EvidenceSummary:
-        """Return compact evidence from the backing Vortex primitive."""
-
-        return self.envelope.evidence_summary
-
-    @property
-    def activation_summary(self) -> _models.RuntimeActivationSummary:
-        """Return compact runtime activation evidence for this Vortex workflow."""
-
-        return self.envelope.activation_summary
-
-    @property
-    def claim_summary(self) -> _models.ClaimSummary:
-        """Return compact claim posture from the backing Vortex primitive."""
-
-        return self.envelope.claim_summary
-
-    @property
-    def vortex_ingest_performed(self) -> bool:
-        """Whether this execution used the source-preparation path.
-
-        Inspect the preparation details to distinguish newly loaded data from
-        reused data; this flag alone does not establish a fresh import.
-        """
-
-        return self.envelope.field_bool(
-            "public_workflow_preparation_vortex_ingest_performed", False
-        ) is True
-
-    @property
-    def prepared_vortex_path(self) -> str | None:
-        """Return the Vortex file path for prepared source data, when present."""
-
-        return self.envelope.field("public_workflow_local_source_prepared_vortex_path")
-
-    @property
-    def source_state_id(self) -> str | None:
-        """Return the prepared input SourceState id, when the preparation reported one."""
-
-        return self._preparation_field("source_state_id")
-
-    @property
-    def source_state_digest(self) -> str | None:
-        """Return the prepared input SourceState digest, when available."""
-
-        return self._preparation_field("source_state_digest")
-
-    @property
-    def source_state_contract_schema_version(self) -> str | None:
-        """Return the prepared input SourceState contract version, when available."""
-
-        return self._preparation_field("source_state_contract_schema_version")
-
-    @property
-    def source_state_read_plan(self) -> str | None:
-        """Return the prepared input SourceState read plan, when available."""
-
-        return self._preparation_field("source_state_read_plan")
-
-    @property
-    def source_state_projection_pushdown_status(self) -> str | None:
-        """Return the prepared input SourceState projection status, when available."""
-
-        return self._preparation_field("source_state_projection_pushdown_status")
-
-    def _preparation_field(self, key: str) -> str | None:
-        return self.envelope.field(f"public_workflow_preparation_{key}") or self.envelope.field(key)
-
-    @property
-    def parquet_parallel_workers(self) -> int | None:
-        """Return bounded worker-pool lanes admitted for Parquet demand, when present."""
-
-        return self.envelope.field_int("native_input_parquet_parallel_workers")
-
-    @property
-    def parquet_parallel_range_tasks(self) -> int | None:
-        """Return row-group range tasks executed concurrently for Parquet demand, when present."""
-
-        return self.envelope.field_int("native_input_parquet_parallel_range_tasks")
-
-    @property
-    def parquet_persistent_aggregate_states(self) -> int | None:
-        """Return worker-local persistent aggregate states merged for Parquet demand, when present."""
-
-        return self.envelope.field_int("native_input_parquet_persistent_aggregate_states")
-
-    @property
-    def parquet_aggregate_partial_groups_emitted(self) -> int | None:
-        """Return worker partial groups emitted before range-order merging, when present."""
-
-        return self.envelope.field_int("native_input_parquet_aggregate_partial_groups_emitted")
-
-    @property
-    def parquet_aggregate_partial_groups_merged(self) -> int | None:
-        """Return worker partial groups processed during range-order merging, when present."""
-
-        return self.envelope.field_int("native_input_parquet_aggregate_partial_groups_merged")
-
-    @property
-    def parquet_aggregate_final_groups(self) -> int | None:
-        """Return final groups produced after ordered partial-state merge, when present."""
-
-        return self.envelope.field_int("native_input_parquet_aggregate_final_groups")
-
-    @property
-    def parquet_key_filter_rows_decoded(self) -> int | None:
-        """Return Stage-1 key/filter rows decoded for early runtime filtering, when present."""
-
-        return self.envelope.field_int("native_input_parquet_key_filter_rows_decoded")
-
-    @property
-    def parquet_key_filter_rows_selected(self) -> int | None:
-        """Return Stage-1 key/filter surviving rows passed to Stage-2 payload decode, when present."""
-
-        return self.envelope.field_int("native_input_parquet_key_filter_rows_selected")
-
-    @property
-    def parquet_payload_rows_decoded(self) -> int | None:
-        """Return Stage-2 payload rows decoded after early key filtering, when present."""
-
-        return self.envelope.field_int("native_input_parquet_payload_rows_decoded")
-
-    @property
-    def parquet_payload_skipped_row_groups(self) -> int | None:
-        """Return row groups whose payload chunks were skipped completely due to zero Stage-1 survivors."""
-
-        return self.envelope.field_int("native_input_parquet_payload_skipped_row_groups")
-
-    @property
-    def source_workers(self) -> int | None:
-        """Return native scan/source worker lanes admitted across all sources, when present."""
-
-        return self.envelope.field_int("native_relational_source_workers")
-
-    @property
-    def operator_workers(self) -> int | None:
-        """Return native operator worker lanes admitted across parallel operators, when present."""
-
-        return self.envelope.field_int("native_relational_operator_workers")
 
 
 # Compatibility name: retained until an announced breaking release.
@@ -2680,40 +2352,6 @@ def _normalize_positive_int(name: str, value: object) -> int:
         raise ValueError(f"{name} must be positive")
     return value
 
-
-def _first_string_field(envelope: OutputEnvelope, keys: Sequence[str]) -> str | None:
-    for key in keys:
-        value = envelope.field(key)
-        if value is None:
-            continue
-        normalized = value.strip()
-        if not normalized or normalized.lower() in {"none", "unknown"}:
-            continue
-        return normalized
-    return None
-
-
-def _first_int_field(envelope: OutputEnvelope, keys: Sequence[str]) -> int | None:
-    for key in keys:
-        value = envelope.field(key)
-        if value is None:
-            continue
-        normalized = value.strip().lower()
-        if not normalized or normalized in {"none", "unknown"}:
-            continue
-        try:
-            return int(normalized)
-        except ValueError:
-            continue
-    return None
-
-
-def _any_true_field(envelope: OutputEnvelope, keys: Sequence[str]) -> bool:
-    for key in keys:
-        value = envelope.field(key)
-        if value is not None and value.strip().lower() == "true":
-            return True
-    return False
 
 
 def _validate_positive_row_count(name: str, value: object) -> None:

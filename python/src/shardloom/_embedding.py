@@ -5,7 +5,8 @@ from __future__ import annotations
 import json
 from typing import Mapping
 
-EXTENSION_ID = "shardloom.embedding.v1"
+from ._extension_ids import EMBEDDING_ID as EXTENSION_ID
+
 _IDENTITY_FIELDS = frozenset({
     "space_id", "model_id", "model_version", "representation_version",
     "normalization", "preprocessing_id", "source_provenance",

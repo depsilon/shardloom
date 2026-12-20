@@ -938,6 +938,42 @@ class ShardLoomClientTests(unittest.TestCase):
         self.assertEqual(result.lifecycle["fields"][0]["value"], "report_only")
         self.assertEqual(result.capability_snapshot["fields"][0]["value"], "status")
 
+    def test_field_mapping_keeps_exact_strings_and_converts_custom_values(self) -> None:
+        from unittest.mock import patch
+        from shardloom import models
+
+        class Label(str):
+            def __str__(self):
+                return self.upper()
+
+        fields = {"native": "False", Label("custom"): Label("raw"), "bool": True, "absent": None}
+        with patch.object(models, "_field_value_to_str", wraps=models._field_value_to_str) as convert:
+            envelope = OutputEnvelope.from_field_mapping(fields)
+        self.assertEqual([call.args[0] for call in convert.call_args_list], ["raw", True])
+        self.assertEqual(envelope.field_map, {"native": "False", "CUSTOM": "RAW", "bool": "true"})
+        self.assertEqual(OutputEnvelope.from_json(envelope.raw).field_map, envelope.field_map)
+
+    def test_typed_fields_keep_lazy_mutation_order_and_one_shared_mapper(self) -> None:
+        from collections import UserDict
+        from shardloom import _client_fields, models
+
+        self.assertIs(_client_fields._typed_payload_field_map, models._typed_payload_field_map)
+        envelope = OutputEnvelope.from_field_mapping({"initial": False, "drop": None, "key": 1})
+        envelope.raw["result"]["fields"].append(UserDict(key="key", value="last result"))
+        envelope.raw["policy"]["fields"].extend([None, {"key": "key", "value": "policy"}])
+        envelope.lifecycle["fields"].append({"key": "key", "value": "lifecycle"})
+        envelope.capability_snapshot["fields"].extend([{}, {"key": 42, "value": 17}])
+        actual = envelope.field_map
+        self.assertEqual(list(actual.items()), [
+            ("initial", "false"), ("key", "lifecycle"), ("", ""), ("42", "17"),
+        ])
+        self.assertEqual(_client_fields._typed_payload_field_map(envelope.result),
+                         {"initial": "false", "key": "last result"})
+        envelope.raw["result"]["fields"].clear()
+        self.assertIs(actual, envelope.field_map)
+        self.assertEqual(envelope.field("initial"), "false")
+        self.assertEqual(models._typed_payload_field_map({"fields": {"wrong": 1}}), {})
+
     def test_typed_payload_fields_are_primary_field_map(self) -> None:
         binary = self.fake_cli(
             textwrap.dedent(

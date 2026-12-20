@@ -11,15 +11,10 @@ import datetime as dt
 from decimal import Decimal
 import json
 import math
-import uuid
 from typing import Any, Callable, Mapping, Sequence
 
 from .errors import ShardLoomProtocolError
-from ._embedding import EXTENSION_ID, decode_metadata, metadata_json
-from . import _tensor
-from . import _variable_tensor
-from . import _vector
-from . import _spatial
+from . import _extension_ids as _ids
 from ._temporal import decode_temporal_dtype, temporal_parts, validate_temporal_ticks, arrow_temporal_type
 
 _PRIMITIVES = {
@@ -27,8 +22,6 @@ _PRIMITIVES = {
     "u8": "uint8", "u16": "uint16", "u32": "uint32", "u64": "uint64",
     "f16": "float16", "f32": "float32", "f64": "float64",
 }
-_BINARY_OBJECT_EXTENSION_ID = "shardloom.binary-object.v1"
-_BINARY_OBJECT_METADATA = b'{"version":1}'
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,11 +32,10 @@ class ResultType:
 
     @property
     def label(self) -> str:
-        if self.name in _vector.KINDS:
-            return self.name
         if self.name == "fixed_shape_tensor":
             return f"fixed_shape_tensor<{self.parameters[0].label},{dict(self.parameters[2])['shape']}>"
         if self.name == "variable_shape_tensor":
+            from . import _variable_tensor
             storage, _ = self.parameters
             rank = _variable_tensor.storage_rank(storage)
             return f"variable_shape_tensor<{storage.parameters[0][1].parameters[0].label},{rank}>"
@@ -83,12 +75,13 @@ def _dtype(wire: Any, depth: int) -> ResultType:
         if not isinstance(payload, dict):
             raise ValueError("invalid extension dtype parameters")
         storage = _dtype(payload["storage_dtype"], depth + 1)
-        if payload.get("id") in _spatial.IDS.values():
+        if payload.get("id") in _ids.SPATIAL_IDS.values():
+            from . import _spatial
             raw = payload.get("metadata")
             if (set(payload) != {"id", "metadata", "storage_dtype"} or not isinstance(raw, list)
                     or any(type(byte) is not int or not 0 <= byte <= 255 for byte in raw)):
                 raise ValueError("spatial metadata requires UTF8 bytes")
-            name = next(name for name, identity in _spatial.IDS.items() if identity == payload["id"])
+            name = next(name for name, identity in _ids.SPATIAL_IDS.items() if identity == payload["id"])
             metadata = _spatial.decode_metadata(bytes(raw).decode("utf-8"))
             _spatial.validate_storage(name, storage)
             return ResultType(name, storage.nullable, (storage, metadata))
@@ -99,28 +92,30 @@ def _dtype(wire: Any, depth: int) -> ResultType:
                     or storage.parameters[0] != ResultType("uint8", False)):
                 raise ValueError("UUID requires empty metadata and sixteen nonnullable UInt8 bytes")
             return ResultType("uuid", storage.nullable)
-        if payload.get("id") in _vector.IDS.values():
+        if payload.get("id") in _ids.VECTOR_IDS.values():
+            from . import _vector
             raw = payload.get("metadata")
             if (set(payload) != {"id", "metadata", "storage_dtype"} or not isinstance(raw, list)
                     or any(type(byte) is not int or not 0 <= byte <= 255 for byte in raw)):
                 raise ValueError("vector metadata requires UTF8 bytes")
-            name = next(name for name, identity in _vector.IDS.items() if identity == payload["id"])
+            name = next(name for name, identity in _ids.VECTOR_IDS.items() if identity == payload["id"])
             metadata = _vector.decode_metadata(name, bytes(raw).decode("utf-8"))
             if list(_vector.metadata_json(metadata).encode("utf-8")) != raw:
                 raise ValueError("native vector metadata requires its canonical encoding")
             _vector.storage_fields(name, storage, metadata)
             return ResultType(name, storage.nullable, (storage, metadata))
-        if payload.get("id") == _BINARY_OBJECT_EXTENSION_ID:
+        if payload.get("id") == _ids.BINARY_OBJECT_ID:
             raw = payload.get("metadata")
             if (set(payload) != {"id", "metadata", "storage_dtype"}
                     or not isinstance(raw, list)
                     or any(type(byte) is not int for byte in raw)
-                    or raw != list(_BINARY_OBJECT_METADATA)):
+                    or raw != list(_ids.BINARY_OBJECT_METADATA)):
                 raise ValueError("binary_object requires canonical version 1 metadata bytes")
             if storage.name != "binary":
                 raise ValueError("binary_object storage must be Binary")
             return ResultType("binary_object", storage.nullable)
-        if payload.get("id") == EXTENSION_ID:
+        if payload.get("id") == _ids.EMBEDDING_ID:
+            from ._embedding import decode_metadata, metadata_json
             raw = payload.get("metadata")
             if (set(payload) != {"id", "metadata", "storage_dtype"} or not isinstance(raw, list)
                     or any(type(byte) is not int or not 0 <= byte <= 255 for byte in raw)):
@@ -132,7 +127,8 @@ def _dtype(wire: Any, depth: int) -> ResultType:
             if list(metadata_json(metadata).encode("utf-8")) != raw:
                 raise ValueError("native embedding metadata requires its canonical encoding")
             return ResultType("embedding", storage.nullable, (*storage.parameters, metadata))
-        if payload.get("id") == _tensor.EXTENSION_ID:
+        if payload.get("id") == _ids.FIXED_TENSOR_ID:
+            from . import _tensor
             raw = payload.get("metadata")
             if (set(payload) != {"id", "metadata", "storage_dtype"} or not isinstance(raw, list)
                     or any(type(byte) is not int or not 0 <= byte <= 255 for byte in raw)):
@@ -145,7 +141,8 @@ def _dtype(wire: Any, depth: int) -> ResultType:
                     or storage.parameters[1] != _tensor.shape_size(dict(metadata)["shape"])):
                 raise ValueError("invalid tensor storage or shape product")
             return ResultType("fixed_shape_tensor", storage.nullable, (*storage.parameters, metadata))
-        if payload.get("id") == _variable_tensor.EXTENSION_ID:
+        if payload.get("id") == _ids.VARIABLE_TENSOR_ID:
+            from . import _variable_tensor
             raw = payload.get("metadata")
             if (set(payload) != {"id", "metadata", "storage_dtype"} or not isinstance(raw, list)
                     or any(type(byte) is not int or not 0 <= byte <= 255 for byte in raw)):
@@ -216,6 +213,7 @@ def _python_value(value: Any, dtype: ResultType, temporal: bool, variant_scalars
         if dtype.name == "null":
             raise ValueError("a null dtype requires a NULL value")
         if dtype.name == "uuid":
+            import uuid
             if not isinstance(value, str):
                 raise ValueError("UUID result requires a canonical hyphenated string")
             result = uuid.UUID(value)
@@ -258,14 +256,17 @@ def _python_value(value: Any, dtype: ResultType, temporal: bool, variant_scalars
             if not isinstance(value, list) or (dtype.name != "list" and len(value) != dtype.parameters[1]):
                 raise ValueError("invalid native list payload")
             return [_python_value(item, dtype.parameters[0], temporal, variant_scalars) for item in value]
-        if dtype.name in _vector.KINDS:
+        if dtype.name in _ids.VECTOR_KINDS:
+            from . import _vector
             storage, metadata = dtype.parameters
             _vector.validate_value(dtype.name, value, storage, metadata)
             return _python_value(value, storage, temporal, variant_scalars)
-        if dtype.name in _spatial.KINDS:
+        if dtype.name in _ids.SPATIAL_KINDS:
+            from . import _spatial
             _spatial.validate_value(dtype.name, value)
             return _python_value(value, dtype.parameters[0], temporal, variant_scalars)
         if dtype.name == "variable_shape_tensor":
+            from . import _variable_tensor
             storage, metadata = dtype.parameters
             _variable_tensor.validate_value(value, storage, metadata)
             return _python_value(value, storage, temporal, variant_scalars)
@@ -332,25 +333,29 @@ def _arrow_array(values: Sequence[Any], dtype: ResultType, pyarrow: Any) -> Any:
 
 def _arrow_field(name: str, dtype: ResultType, pyarrow: Any) -> Any:
     metadata = None
-    if dtype.name in _spatial.KINDS:
-        metadata = {b"ARROW:extension:name": _spatial.IDS[dtype.name].encode("utf-8")}
+    if dtype.name in _ids.SPATIAL_KINDS:
+        metadata = {b"ARROW:extension:name": _ids.SPATIAL_IDS[dtype.name].encode("utf-8")}
         if dtype.parameters[1] != "{}":
             metadata[b"ARROW:extension:metadata"] = dtype.parameters[1].encode("utf-8")
-    if dtype.name in _vector.KINDS:
-        metadata = {b"ARROW:extension:name": _vector.IDS[dtype.name].encode("utf-8"),
+    if dtype.name in _ids.VECTOR_KINDS:
+        from . import _vector
+        metadata = {b"ARROW:extension:name": _ids.VECTOR_IDS[dtype.name].encode("utf-8"),
                     b"ARROW:extension:metadata": _vector.metadata_json(dtype.parameters[1]).encode("utf-8")}
     elif dtype.name == "fixed_shape_tensor":
+        from . import _tensor
         metadata = {b"ARROW:extension:name": _tensor.ARROW_EXTENSION_ID.encode("utf-8"),
                     b"ARROW:extension:metadata": _tensor.metadata_json(dtype.parameters[2]).encode("utf-8")}
     elif dtype.name == "variable_shape_tensor":
+        from . import _variable_tensor
         metadata = {b"ARROW:extension:name": _variable_tensor.ARROW_EXTENSION_ID.encode("utf-8"),
                     b"ARROW:extension:metadata": _variable_tensor.metadata_json(dtype.parameters[1]).encode("utf-8")}
     elif dtype.name == "embedding":
-        metadata = {b"ARROW:extension:name": EXTENSION_ID.encode("utf-8"),
+        from ._embedding import metadata_json
+        metadata = {b"ARROW:extension:name": _ids.EMBEDDING_ID.encode("utf-8"),
                     b"ARROW:extension:metadata": metadata_json(dtype.parameters[2]).encode("utf-8")}
     elif dtype.name == "binary_object":
-        metadata = {b"ARROW:extension:name": _BINARY_OBJECT_EXTENSION_ID.encode("utf-8"),
-                    b"ARROW:extension:metadata": _BINARY_OBJECT_METADATA}
+        metadata = {b"ARROW:extension:name": _ids.BINARY_OBJECT_ID.encode("utf-8"),
+                    b"ARROW:extension:metadata": _ids.BINARY_OBJECT_METADATA}
     elif dtype.name == "variant":
         metadata = {b"ARROW:extension:name": b"arrow.parquet.variant",
                     b"ARROW:extension:metadata": b""}
@@ -358,9 +363,9 @@ def _arrow_field(name: str, dtype: ResultType, pyarrow: Any) -> Any:
 
 
 def _arrow_type(dtype: ResultType, pyarrow: Any) -> Any:
-    if dtype.name in _spatial.KINDS:
+    if dtype.name in _ids.SPATIAL_KINDS:
         return _arrow_type(dtype.parameters[0], pyarrow)
-    if dtype.name == "variable_shape_tensor" or dtype.name in _vector.KINDS:
+    if dtype.name == "variable_shape_tensor" or dtype.name in _ids.VECTOR_KINDS:
         return _arrow_type(dtype.parameters[0], pyarrow)
     if dtype.name == "struct":
         return pyarrow.struct([_arrow_field(name, child, pyarrow)
@@ -407,7 +412,7 @@ def _needs_arrow_custom_conversion(dtype: ResultType) -> bool:
         return True
     if dtype.name in {"list", "fixed_size_list", "embedding", "fixed_shape_tensor", "variable_shape_tensor"}:
         return _needs_arrow_custom_conversion(dtype.parameters[0])
-    if dtype.name in _vector.KINDS or dtype.name in _spatial.KINDS:
+    if dtype.name in _ids.VECTOR_KINDS or dtype.name in _ids.SPATIAL_KINDS:
         return _needs_arrow_custom_conversion(dtype.parameters[0])
     if dtype.name == "struct":
         return any(_needs_arrow_custom_conversion(child) for _, child in dtype.parameters)
@@ -433,9 +438,10 @@ def _arrow_array_python_values(
         array = array.storage
     if pyarrow.types.is_null(array.type):
         return [None] * len(array)
-    if dtype.name in {"variable_shape_tensor", *_vector.KINDS, *_spatial.KINDS}:
+    if dtype.name == "variable_shape_tensor" or dtype.name in _ids.VECTOR_KINDS or dtype.name in _ids.SPATIAL_KINDS:
         return _arrow_array_python_values(array, dtype.parameters[0], pyarrow, temporal_value)
     if dtype.name == "uuid":
+        import uuid
         return [
             None if raw is None else (raw if isinstance(raw, uuid.UUID) else uuid.UUID(bytes=raw))
             for raw in array.to_pylist()

@@ -12,7 +12,10 @@ from typing import TYPE_CHECKING as _TYPE_CHECKING
 from typing import Any, Mapping, Sequence, Union
 
 from . import _client_reports as _reports
-from ._exports import DeferredMethod as _DeferredMethod, deferred_exports as _deferred_exports
+from ._exports import (
+    DeferredMethod as _DeferredMethod, DeferredProperty as _DeferredProperty,
+    deferred_exports as _deferred_exports,
+)
 from ._client_fields import (
     ABSENT_REFERENCE_VALUES,
     BLOCKER_FIELDS,
@@ -20,9 +23,6 @@ from ._client_fields import (
     LOCAL_VORTEX_FALLBACK_ATTEMPTED_FIELDS,
     NO_WRITE_FALSE_FIELDS,
     REPORT_ONLY_EXECUTION_VALUES,
-    _csv_values,
-    _envelope_external_engine_invoked,
-    _required_field,
 )
 from ._compat import dataclass
 from ._version import __version__
@@ -156,182 +156,41 @@ def _env_truthy(value: str) -> bool:
     return value.strip().lower() not in {"", "0", "false", "no", "off", "disabled"}
 
 
+if _TYPE_CHECKING:
+    from ._workflow_details import ExecutionDetails as _ExecutionDetails
+else:
+    class _ExecutionDetails:
+        __slots__ = ()
+
+        schema_version = _DeferredProperty("_workflow_details", "ExecutionDetails")
+        facade_command = _DeferredProperty("_workflow_details", "ExecutionDetails")
+        route_attached = _DeferredProperty("_workflow_details", "ExecutionDetails")
+        route_id = _DeferredProperty("_workflow_details", "ExecutionDetails")
+        route_status = _DeferredProperty("_workflow_details", "ExecutionDetails")
+        resolved_internal_command = _DeferredProperty("_workflow_details", "ExecutionDetails")
+        vortex_normalization_point = _DeferredProperty("_workflow_details", "ExecutionDetails")
+        execution_mode = _DeferredProperty("_workflow_details", "ExecutionDetails")
+        runtime_execution = _DeferredProperty("_workflow_details", "ExecutionDetails")
+        preparation_included = _DeferredProperty("_workflow_details", "ExecutionDetails")
+        fanout_output_count = _DeferredProperty("_workflow_details", "ExecutionDetails")
+        fanout_outputs = _DeferredProperty("_workflow_details", "ExecutionDetails")
+        vortex_primitive = _DeferredProperty("_workflow_details", "ExecutionDetails")
+        vortex_predicate = _DeferredProperty("_workflow_details", "ExecutionDetails")
+        vortex_columns = _DeferredProperty("_workflow_details", "ExecutionDetails")
+        fallback_attempted = _DeferredProperty("_workflow_details", "ExecutionDetails")
+        external_engine_invoked = _DeferredProperty("_workflow_details", "ExecutionDetails")
+        public_workflow_fallback_attempted = _DeferredProperty("_workflow_details", "ExecutionDetails")
+        public_workflow_external_engine_invoked = _DeferredProperty("_workflow_details", "ExecutionDetails")
+        blocker_id = _DeferredProperty("_workflow_details", "ExecutionDetails")
+        activation_summary = _DeferredProperty("_workflow_details", "ExecutionDetails")
+        as_dict = _DeferredMethod("_workflow_details", "ExecutionDetails")
+
+
 @dataclass(frozen=True, slots=True)
-class PublicWorkflowExecution:
+class PublicWorkflowExecution(_ExecutionDetails):
     """Typed view over a public workflow run/prepare envelope with attached route metadata."""
 
     envelope: OutputEnvelope
-
-    @property
-    def schema_version(self) -> str:
-        """Return the public workflow facade schema version."""
-
-        return _required_field(self.envelope, "public_workflow_facade_schema_version")
-
-    @property
-    def facade_command(self) -> str:
-        """Return the high-level facade command that emitted the envelope."""
-
-        return _required_field(self.envelope, "public_workflow_facade_command")
-
-    @property
-    def route_attached(self) -> bool:
-        """Whether a public route envelope was attached to this execution."""
-
-        return self.envelope.field_bool("public_workflow_route_attached", False) is True
-
-    @property
-    def route_id(self) -> str:
-        """Return the public route identifier attached to execution."""
-
-        return _required_field(self.envelope, "public_workflow_route_id")
-
-    @property
-    def route_status(self) -> str:
-        """Return the attached route admission status."""
-
-        return _required_field(self.envelope, "public_workflow_route_status")
-
-    @property
-    def resolved_internal_command(self) -> str:
-        """Return the internal command selected by the route."""
-
-        return _required_field(self.envelope, "public_workflow_resolved_internal_command")
-
-    @property
-    def vortex_normalization_point(self) -> str:
-        """Return the attached Vortex normalization boundary."""
-
-        return _required_field(self.envelope, "public_workflow_vortex_normalization_point")
-
-    @property
-    def execution_mode(self) -> str:
-        """Return the attached execution mode."""
-
-        return _required_field(self.envelope, "public_workflow_execution_mode")
-
-    @property
-    def runtime_execution(self) -> bool:
-        """Whether the emitted envelope reports runtime execution."""
-
-        return self.envelope.field_bool("runtime_execution", False) is True
-
-    @property
-    def preparation_included(self) -> bool:
-        """Whether route preparation is part of this facade request."""
-
-        return (
-            self.envelope.field_bool("public_workflow_preparation_included", False)
-            is True
-        )
-
-    @property
-    def fanout_output_count(self) -> int:
-        """Return the number of fanout outputs declared on the public workflow."""
-
-        return self.envelope.field_int("public_workflow_fanout_output_count", 0) or 0
-
-    @property
-    def fanout_outputs(self) -> tuple[str, ...]:
-        """Return declared public workflow fanout targets as ``format=path`` entries."""
-
-        value = self.envelope.field("public_workflow_fanout_outputs")
-        return () if value in {None, "", "none"} else tuple(value.split(";"))
-
-    @property
-    def vortex_primitive(self) -> str | None:
-        """Return the declared public native Vortex primitive payload."""
-
-        value = self.envelope.field("public_workflow_vortex_primitive")
-        return None if value in {None, "", "none"} else value
-
-    @property
-    def vortex_predicate(self) -> str | None:
-        """Return the declared public native Vortex predicate payload."""
-
-        value = self.envelope.field("public_workflow_vortex_predicate")
-        return None if value in {None, "", "none"} else value
-
-    @property
-    def vortex_columns(self) -> tuple[str, ...]:
-        """Return declared public native Vortex projection columns."""
-
-        value = self.envelope.field("public_workflow_vortex_columns")
-        return () if value in {None, "", "none"} else _csv_values(value)
-
-    @property
-    def fallback_attempted(self) -> bool:
-        """Whether fallback execution was attempted."""
-
-        return self.envelope.field_bool("fallback_attempted", False) is True
-
-    @property
-    def external_engine_invoked(self) -> bool:
-        """Whether an external engine was invoked."""
-
-        return _envelope_external_engine_invoked(self.envelope)
-
-    @property
-    def public_workflow_fallback_attempted(self) -> bool:
-        """Whether the attached public route reports fallback attempted."""
-
-        return (
-            self.envelope.field_bool("public_workflow_fallback_attempted", False)
-            is True
-        )
-
-    @property
-    def public_workflow_external_engine_invoked(self) -> bool:
-        """Whether the attached public route reports external engine invocation."""
-
-        return (
-            self.envelope.field_bool("public_workflow_external_engine_invoked", False)
-            is True
-        )
-
-    @property
-    def blocker_id(self) -> str | None:
-        """Return the attached route blocker ID when blocked."""
-
-        value = self.envelope.field("public_workflow_blocker_id")
-        if value in {None, "", "none"}:
-            return None
-        return value
-
-    @property
-    def activation_summary(self) -> _models.RuntimeActivationSummary:
-        """Return compact runtime activation evidence for this public workflow."""
-
-        return self.envelope.activation_summary
-
-    def as_dict(self) -> dict[str, Any]:
-        """Return a compact dictionary for notebooks and simple integrations."""
-
-        return {
-            "schema_version": self.schema_version,
-            "facade_command": self.facade_command,
-            "route_attached": self.route_attached,
-            "route_id": self.route_id,
-            "route_status": self.route_status,
-            "resolved_internal_command": self.resolved_internal_command,
-            "vortex_normalization_point": self.vortex_normalization_point,
-            "execution_mode": self.execution_mode,
-            "runtime_execution": self.runtime_execution,
-            "preparation_included": self.preparation_included,
-            "fanout_output_count": self.fanout_output_count,
-            "fanout_outputs": self.fanout_outputs,
-            "vortex_primitive": self.vortex_primitive,
-            "vortex_predicate": self.vortex_predicate,
-            "vortex_columns": self.vortex_columns,
-            "fallback_attempted": self.fallback_attempted,
-            "external_engine_invoked": self.external_engine_invoked,
-            "public_workflow_fallback_attempted": self.public_workflow_fallback_attempted,
-            "public_workflow_external_engine_invoked": (
-                self.public_workflow_external_engine_invoked
-            ),
-            "blocker_id": self.blocker_id,
-            "activation_summary": self.activation_summary.as_dict(),
-        }
 
 
 if _TYPE_CHECKING:
