@@ -9,7 +9,7 @@ use super::{
 use crate::{
     resident_session::ResidentVortexSession, universal_format_io::demanded::ColumnarCursor,
 };
-use arrow_array::builder::{StringBuilder, make_builder};
+use arrow_array::builder::{ArrayBuilder, Int64Builder, ListBuilder, StringBuilder, make_builder};
 use arrow_schema::TimeUnit;
 use shardloom_exec::live_memory::OptionalMemoryReclaimer;
 use std::{
@@ -29,10 +29,16 @@ const METADATA: u64 = 32 << 10;
 // Reserve its payload and offsets before constructing a builder. A single
 // long value is fine when the total fits. No growable, uncredited tail.
 const TEXT_BYTES: usize = ROWS * 12;
+// Bound child storage across the whole page, independently of row lengths.
+// A page that cannot fit is read in full from its original record boundary.
+const LIST_VALUES: usize = ROWS * 2;
 
 struct Page {
     batch: Arc<OwnedBatch>,
     next: u64,
+    // Only the discovery queue counts against the session's retention
+    // allowance. The underlying buffers hold live credit through delivery.
+    _retained: MemoryLease,
 }
 
 #[derive(Default)]
@@ -60,10 +66,13 @@ pub(super) struct Hint {
     names: BTreeSet<String>,
     pages: Arc<Pages>,
     credit: MemoryLease,
+    retained: MemoryLease,
 }
 
 impl TextDiscovery {
-    /// Suggest bounded columns for a single consumer of this held source.
+    /// Suggest bounded columns for a single reader of this held source.
+    /// An explicit empty projection requests the first physical field as
+    /// a row carrier for cardinality-only plans.
     /// Only fully checked pages matching the actual projection can be consumed.
     #[must_use]
     pub fn with_projection_hint(
@@ -75,7 +84,7 @@ impl TextDiscovery {
         if self.reader.direct_offsets
             && matches!(self.reader.framing, super::TextFraming::Csv)
             && self.identity.generation.len >= 65_536
-            && (1..=MAX_FIELDS).contains(&names.len())
+            && names.len() <= MAX_FIELDS
             && names.iter().all(|name| name.len() <= MAX_NAME)
             && pool.owns_same_pool(&session.shared_memory_pool())
             && available(pool) >= 1 << 20
@@ -83,11 +92,16 @@ impl TextDiscovery {
         {
             let pages = Arc::new(Pages::default());
             let endpoint: Arc<dyn OptionalMemoryReclaimer> = pages.clone();
-            if session.register_discovery(&self.identity, Arc::downgrade(&endpoint)) {
+            let limit = (pool.snapshot().limit_bytes / 16).min(MAX_BYTES);
+            if let Some(budget) =
+                session.register_discovery(&self.identity, Arc::downgrade(&endpoint), limit)
+                && let Ok(Some(retained)) = budget.try_reserve(METADATA)
+            {
                 self.hint = Some(Hint {
                     names: names.clone(),
                     pages,
                     credit,
+                    retained,
                 });
             }
         }
@@ -110,7 +124,6 @@ pub(super) struct Capture {
     coverage: Coverage,
     building: Option<PageBuilder>,
     page_bytes: u64,
-    used: u64,
 }
 
 // One producer owns the checked values of a single page. Only the
@@ -120,10 +133,15 @@ pub(super) struct PageBuilder {
     next: usize,
     builder: TextRecordBatchBuilder,
     credit: MemoryLease,
+    retained: MemoryLease,
 }
 
 impl Capture {
-    pub(super) fn start(hint: Hint, declared: &Schema, header: &[String]) -> Option<Self> {
+    pub(super) fn start(mut hint: Hint, declared: &Schema, header: &[String]) -> Option<Self> {
+        if hint.names.is_empty() {
+            let first = header.first().filter(|name| name.len() <= MAX_NAME)?;
+            hint.names.insert(first.clone());
+        }
         if declared.fields().len() != header.len() {
             return None;
         }
@@ -143,6 +161,11 @@ impl Capture {
                     DataType::Boolean => ROWS / 8,
                     DataType::Decimal128(_, _) => ROWS * 16,
                     DataType::Utf8 => (ROWS + 1) * 4 + TEXT_BYTES,
+                    DataType::List(field)
+                        if field.is_nullable() && field.data_type() == &DataType::Int64 =>
+                    {
+                        (ROWS + 1) * 4 + LIST_VALUES * 8 + LIST_VALUES.div_ceil(8) + 2048
+                    }
                     _ => return None,
                 };
                 // Include validity plus the builder, finished array and owner.
@@ -164,10 +187,10 @@ impl Capture {
                 ordinals,
                 pages: hint.pages,
                 credit: hint.credit,
+                retained: hint.retained,
             },
             building: None,
             page_bytes,
-            used: METADATA,
         };
         capture.building = Some(capture.new_page()?);
         Some(capture)
@@ -175,14 +198,18 @@ impl Capture {
 
     pub(super) fn new_page(&mut self) -> Option<PageBuilder> {
         let pool = self.coverage.credit.pool();
-        let total = self.used.checked_add(self.page_bytes)?;
         let live = pool.snapshot();
-        if total > (live.limit_bytes / 16).min(MAX_BYTES)
-            || live.limit_bytes.saturating_sub(live.reserved_bytes) < self.page_bytes * 4
+        if live.limit_bytes.saturating_sub(live.reserved_bytes) < self.page_bytes * 4
             || self.coverage.pages.abandoned.load(Ordering::Acquire)
         {
             return None;
         }
+        let retained = self
+            .coverage
+            .retained
+            .pool()
+            .try_reserve(self.page_bytes)
+            .ok()??;
         let lease = pool.try_reserve(self.page_bytes).ok()??;
         let builder = TextRecordBatchBuilder::with_builders(
             Arc::clone(&self.schema),
@@ -191,16 +218,21 @@ impl Capture {
             "text discovery",
             |dtype, rows| match dtype {
                 DataType::Utf8 => Box::new(StringBuilder::with_capacity(rows, TEXT_BYTES)),
+                DataType::List(field) => Box::new(
+                    ListBuilder::with_capacity(Int64Builder::with_capacity(LIST_VALUES), rows)
+                        .with_field(Arc::clone(field)),
+                ),
                 _ => make_builder(dtype, rows),
             },
         )
         .ok()?;
-        self.used = total;
+
         Some(PageBuilder {
             remaining: Arc::clone(&self.remaining),
             next: 0,
             builder,
             credit: lease,
+            retained,
         })
     }
 
@@ -249,7 +281,10 @@ impl Capture {
 
     fn store(&self, page: PageBuilder, rows: usize, next: u64) -> Option<()> {
         let PageBuilder {
-            builder, credit, ..
+            builder,
+            credit,
+            retained,
+            ..
         } = page;
         let batch = builder.finish().ok()?;
         if batch.get_array_memory_size() as u64 > credit.bytes()
@@ -259,6 +294,7 @@ impl Capture {
         }
         let page = Page {
             batch: Arc::new(credited_batch(batch, credit).ok()?),
+            _retained: retained,
             next,
         };
         let mut pages = self.coverage.pages.pages.lock().ok()?;
@@ -336,6 +372,32 @@ impl PageBuilder {
             return;
         };
         let field = batch.schema.field(slot);
+        if matches!(field.data_type(), DataType::List(_)) {
+            let Some(list) = batch.builders[slot]
+                .as_any_mut()
+                .downcast_mut::<ListBuilder<Int64Builder>>()
+            else {
+                return;
+            };
+            match value {
+                ScalarValue::Null => list.append(false),
+                ScalarValue::List(values)
+                    if values.len() <= LIST_VALUES.saturating_sub(list.values_ref().len()) =>
+                {
+                    for value in values {
+                        match value {
+                            ScalarValue::Int64(n) => list.values().append_value(*n),
+                            ScalarValue::Null => list.values().append_null(),
+                            _ => return,
+                        }
+                    }
+                    list.append(true);
+                }
+                _ => return,
+            }
+            self.next += 1;
+            return;
+        }
         if super::super::append_scalar_to_arrow_builder(
             batch.builders[slot].as_mut(),
             field.data_type(),
@@ -354,6 +416,7 @@ pub(super) struct Coverage {
     ordinals: Vec<usize>,
     pages: Arc<Pages>,
     credit: MemoryLease,
+    retained: MemoryLease,
 }
 
 // The original admitted cursor is untouched until a page is missing. Seek

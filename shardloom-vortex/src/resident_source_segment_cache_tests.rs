@@ -5,6 +5,49 @@ use vortex::buffer::Alignment;
 use vortex::io::runtime::{BlockingRuntime as _, current::CurrentThreadRuntime};
 use vortex::layout::segments::{SegmentFuture, SegmentSource};
 
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io", unix))]
+#[test]
+fn delimited_discovery_grants_are_shared_and_retire_per_held_identity() {
+    #[derive(Debug, Default)]
+    struct Owner(AtomicBool);
+
+    impl OptionalMemoryReclaimer for Owner {
+        fn reclaim_optional_memory(&self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+
+    let memory = LiveMemoryPool::new(32 << 20).unwrap();
+    let store = Store::new(&memory).unwrap();
+    let register = |file, owner: &Arc<Owner>, limit| {
+        let endpoint: Arc<dyn OptionalMemoryReclaimer> = owner.clone();
+        store.register_discovery(file, Arc::downgrade(&endpoint), limit)
+    };
+    let sources: Vec<_> = (0..9).map(|_| source()).collect();
+    let owners: Vec<_> = (0..9).map(|_| Arc::new(Owner::default())).collect();
+    let granted = register(&sources[0], &owners[0], 4096).unwrap();
+    let first = granted.reserve(3072).unwrap();
+    assert!(register(&sources[0], &owners[1], 4096).is_none());
+    assert!(register(&sources[1], &owners[1], 2048).is_none());
+    for i in 1..8 {
+        let grant = register(&sources[i], &owners[i], 4096).unwrap();
+        assert!(grant.owns_same_pool(&granted));
+        assert!(grant.try_reserve(1025).unwrap().is_none());
+    }
+    assert!(register(&sources[8], &owners[8], 4096).is_none());
+    // Even identical paths belong to independent held generations.
+    store.invalidate_source(&sources[0], false);
+    assert!(owners[0].0.load(Ordering::Acquire));
+    assert!(owners[1..].iter().all(|p| !p.0.load(Ordering::Acquire)));
+    drop(first);
+    let grant = register(&sources[8], &owners[8], 2048).unwrap();
+    assert_eq!(grant.snapshot().limit_bytes, 2048);
+    store.reclaim_optional_memory();
+    assert!(owners.iter().all(|p| p.0.load(Ordering::Acquire)));
+    assert_eq!(granted.snapshot().reserved_bytes, 0);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
 #[test]
 fn source_segment_cache_empty_call_drop_revokes_pending_copy_admission() {
     let memory = LiveMemoryPool::new(8 << 20).unwrap();

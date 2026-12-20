@@ -70,42 +70,84 @@ impl<'a> SqlSourceScope<'a> {
 }
 
 impl NativeRelationDeclaration {
-    /// A single, static source may use these names to avoid re-decoding
-    /// declared columns. They never supply a schema or rewrite the plan.
+    /// Optional columns by held leaf. Declared fields are checked in full
+    /// before an ordinary scan can use any of these values. Repeated references
+    /// contribute to the same projection, never to separate page owners.
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-    pub(crate) fn suggested_columns(&self) -> Option<std::collections::BTreeSet<String>> {
+    pub(crate) fn suggested_columns(
+        &self,
+    ) -> BTreeMap<ParsedRelationLeaf, std::collections::BTreeSet<String>> {
         use crate::sql_local_source_runtime::native_relational::ProjectionHint;
         use shardloom_plan::ProjectionRequest;
-        let mut hint = ProjectionHint::default();
-        let mut node = self;
-        loop {
-            node = match &node.body {
-                Body::Typed(plan) => match hint.suggest_projection(plan)? {
-                    Plan::Scan(scan) => {
-                        if let ProjectionRequest::Columns(columns) = &scan.projection {
-                            hint.columns.get_or_insert_with(|| {
-                                columns
-                                    .iter()
-                                    .map(|column| column.as_str().to_owned())
-                                    .collect()
-                            });
-                        }
-                        break;
-                    }
-                    Plan::Input(slot) => node.inputs.get(slot)?,
-                    _ => return None,
-                },
-                Body::Sql(sql) => {
-                    sql.suggest_projection(&mut hint)?;
-                    match node.inputs.len() {
-                        0 => break,
-                        1 => node.inputs.values().next()?,
-                        _ => return None,
-                    }
+        use std::collections::BTreeSet;
+        // Counts in sources saturate at two. Bound work on a shared declaration
+        // DAG independently of its number of distinct sources. Exhausting this
+        // optional walk does not restrict execution of the actual declaration.
+        const MAX_VISITS: usize = 256;
+        let mut output: BTreeMap<_, (u8, Option<BTreeSet<String>>)> = BTreeMap::new();
+        if self.dynamic || self.outer || self.sources.len() > 8 {
+            return BTreeMap::new();
+        }
+        let mut suggest = |leaf, hint: ProjectionHint| {
+            let (uses, names) = output.entry(leaf).or_insert((0, Some(BTreeSet::new())));
+            *uses = (*uses + 1).min(2);
+            if let (Some(columns), Some(requested)) = (names.as_mut(), hint.finish()) {
+                columns.extend(requested);
+            } else {
+                *names = None;
+            }
+        };
+        let mut pending = vec![(self, None, ProjectionHint::default())];
+        let mut visits = 0;
+        while let Some((node, next, mut hint)) = pending.pop() {
+            visits += 1;
+            if visits > MAX_VISITS || pending.len() >= MAX_VISITS {
+                return BTreeMap::new();
+            }
+            let mut child = |index: usize, hint| {
+                if let Some(input) = node.inputs.get(&index)
+                    && pending.len() <= MAX_VISITS
+                {
+                    pending.push((input.as_ref(), None, hint));
                 }
             };
+            let typed = match (&node.body, next) {
+                (_, Some(plan)) => plan,
+                (Body::Typed(plan), None) => plan.as_ref(),
+                (Body::Sql(sql), None) => {
+                    sql.suggest_projection(hint, &mut suggest, child);
+                    continue;
+                }
+            };
+            let Some(branch) = hint.suggest_projection(typed) else {
+                continue;
+            };
+            match branch {
+                Plan::Scan(scan) => {
+                    if let ProjectionRequest::Columns(columns) = &scan.projection {
+                        hint.columns.get_or_insert_with(|| {
+                            columns
+                                .iter()
+                                .map(|column| column.as_str().to_owned())
+                                .collect()
+                        });
+                    }
+                    suggest(lowering::leaf(&scan.source_uri), hint);
+                }
+                Plan::Input(slot) => child(*slot, hint),
+                _ => {
+                    if let Some(sides) = hint.branches(branch) {
+                        pending.extend(sides.map(|(plan, side)| (node, Some(plan), side)));
+                    }
+                }
+            }
         }
-        hint.finish()
+        output
+            .into_iter()
+            .filter_map(|(leaf, (uses, names))| {
+                (self.sources.get(&leaf) == Some(&uses)).then_some((leaf, names?))
+            })
+            .collect()
     }
 
     /// Evidence counts distinct source references, regardless of quoting.

@@ -513,7 +513,7 @@ struct Sources {
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
     text_projection: Option<(
         shardloom_vortex::resident_session::ResidentVortexSession,
-        std::collections::BTreeSet<String>,
+        Option<std::collections::BTreeSet<String>>,
     )>,
     has_collections: bool,
     cancellation: CancellationToken,

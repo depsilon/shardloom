@@ -44,7 +44,7 @@ fn sort_columns(sort: &super::Sort, required: &mut Option<Columns>) {
 /// precludes speculative retention unless a lower operation still has to
 /// consume its input. A second limit below that operation starts over.
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct ProjectionHint {
     pub(crate) columns: Option<Columns>,
     pending_limit: bool,
@@ -62,56 +62,104 @@ impl ProjectionHint {
     }
 
     pub(crate) fn finish(self) -> Option<Columns> {
-        self.columns
-            .filter(|names| !self.pending_limit && !names.is_empty())
+        // An empty set still needs the first row-bearing field, as in prune_at.
+        self.columns.filter(|_| !self.pending_limit)
     }
 
-    /// Walk only an unambiguous unary chain. This is a storage hint before
-    /// schema discovery. Actual pruning and name resolution still run in full.
+    /// Named projections below a row-identity operator must include every
+    /// input field of that operator, even after a narrower outer SELECT.
+    pub(crate) fn branches<'a>(&self, plan: &'a Plan) -> Option<[(&'a Plan, Self); 2]> {
+        let (left, right, names) = match plan {
+            Plan::Join(join) => {
+                let mut inputs = join_inputs(&join.columns, join.keys.iter());
+                condition_columns(&mut inputs, join.condition.as_ref()).ok()?;
+                (&join.left, &join.right, inputs)
+            }
+            Plan::AsOfJoin(join) => {
+                let keys = join.by.iter().chain(std::iter::once(&join.on));
+                (&join.left, &join.right, join_inputs(&join.columns, keys))
+            }
+            Plan::Set(set) => {
+                return Some([
+                    (&set.left, self.whole_row()),
+                    (&set.right, self.whole_row()),
+                ]);
+            }
+            _ => return None,
+        };
+        let side = |columns| Self {
+            columns: Some(columns),
+            pending_limit: self.pending_limit,
+        };
+        Some([(left, side(names.0)), (right, side(names.1))])
+    }
+
+    pub(super) fn whole_row(&self) -> Self {
+        Self {
+            columns: None,
+            pending_limit: self.pending_limit,
+        }
+    }
+
+    /// Follow a unary chain until the source, input or next branch. Actual
+    /// pruning and name resolution still run in full after discovery.
     pub(crate) fn suggest_projection<'a>(&mut self, mut plan: &'a Plan) -> Option<&'a Plan> {
         loop {
-            plan = match plan {
-                Plan::Input(_) | Plan::Scan(_) => return Some(plan),
-                Plan::Filter(filter) => {
-                    add_expression(&mut self.columns, &filter.predicate);
-                    &filter.input
-                }
-                Plan::Limit(limit) => {
-                    self.limit(limit.count)?;
-                    &limit.input
-                }
-                Plan::Sort(sort) => {
-                    if !sort.keys.is_empty() {
-                        self.consumes_input();
+            plan =
+                match plan {
+                    Plan::Input(_)
+                    | Plan::Scan(_)
+                    | Plan::Join(_)
+                    | Plan::AsOfJoin(_)
+                    | Plan::Set(_) => return Some(plan),
+                    Plan::Unary(unary)
+                        if matches!(unary.request.kind,
+                    shardloom_vortex::query_primitive::VortexQueryPrimitiveKind::DistinctRows
+                        | shardloom_vortex::query_primitive::VortexQueryPrimitiveKind::ExplodeRows) =>
+                    {
+                        self.columns = None;
+                        &unary.input
                     }
-                    sort_columns(sort, &mut self.columns);
-                    &sort.input
-                }
-                Plan::Project(project) => {
-                    self.columns = Some(project_inputs(&project.expressions));
-                    &project.input
-                }
-                Plan::Aggregate(aggregate) => {
-                    self.consumes_input();
-                    self.columns = Some(aggregate_columns(aggregate));
-                    &aggregate.input
-                }
-                Plan::Window(window) => {
-                    self.columns = Some(window_columns(window, self.columns.as_ref()));
-                    &window.input
-                }
-                Plan::Pipeline(pipeline) => {
-                    for stage in pipeline.stages.iter().rev() {
-                        match stage {
-                            Stage::Limit { count, .. } => self.limit(*count)?,
-                            Stage::ApplicationBatch(_) => return None,
-                            _ => pipeline_columns(stage, &mut self.columns),
+                    Plan::Filter(filter) => {
+                        add_expression(&mut self.columns, &filter.predicate);
+                        &filter.input
+                    }
+                    Plan::Limit(limit) => {
+                        self.limit(limit.count)?;
+                        &limit.input
+                    }
+                    Plan::Sort(sort) => {
+                        if !sort.keys.is_empty() {
+                            self.consumes_input();
                         }
+                        sort_columns(sort, &mut self.columns);
+                        &sort.input
                     }
-                    &pipeline.input
-                }
-                _ => return None,
-            };
+                    Plan::Project(project) => {
+                        self.columns = Some(project_inputs(&project.expressions));
+                        &project.input
+                    }
+                    Plan::Aggregate(aggregate) => {
+                        self.consumes_input();
+                        self.columns = Some(aggregate_columns(aggregate));
+                        &aggregate.input
+                    }
+                    Plan::Window(window) => {
+                        self.columns = Some(window_columns(window, self.columns.as_ref()));
+                        &window.input
+                    }
+                    Plan::Pipeline(pipeline) => {
+                        for stage in pipeline.stages.iter().rev() {
+                            match stage {
+                                Stage::Limit { count, .. } => self.limit(*count)?,
+                                Stage::ApplicationBatch(_) => return None,
+                                _ => pipeline_columns(stage, &mut self.columns),
+                            }
+                        }
+                        &pipeline.input
+                    }
+                    _ => return None,
+                };
         }
     }
 }
@@ -403,20 +451,9 @@ impl Lowerer<'_, '_> {
         outer: &mut Columns,
         depth: usize,
     ) -> NativeResult<()> {
-        let (mut left, mut right) = join_demand(&mut join.columns, required, join.keys.iter());
-        if let Some(condition) = &join.condition {
-            for name in expression_source_columns(condition) {
-                if let Some(name) = name.strip_prefix("left.") {
-                    left.insert(name.to_owned());
-                } else if let Some(name) = name.strip_prefix("right.") {
-                    right.insert(name.to_owned());
-                } else {
-                    return Err(unsupported_sql_error(
-                        "native JOIN ON column has no input side",
-                    ));
-                }
-            }
-        }
+        let mut inputs = join_demand(&mut join.columns, required, join.keys.iter());
+        condition_columns(&mut inputs, join.condition.as_ref())?;
+        let (left, right) = inputs;
         self.prune_at(&mut join.left, Some(left), outer, depth + 1)?;
         self.prune_at(&mut join.right, Some(right), outer, depth + 1)
     }
@@ -487,6 +524,33 @@ fn join_demand<'a>(
             columns.extend(row_field);
         }
     }
+    join_inputs(columns, keys)
+}
+
+fn condition_columns(
+    (left, right): &mut (Columns, Columns),
+    condition: Option<&Expression>,
+) -> NativeResult<()> {
+    if let Some(condition) = condition {
+        for name in expression_source_columns(condition) {
+            if let Some(name) = name.strip_prefix("left.") {
+                left.insert(name.to_owned());
+            } else if let Some(name) = name.strip_prefix("right.") {
+                right.insert(name.to_owned());
+            } else {
+                return Err(unsupported_sql_error(
+                    "native JOIN ON column has no input side",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn join_inputs<'a>(
+    columns: &[JoinColumn],
+    keys: impl Iterator<Item = &'a JoinKey>,
+) -> (Columns, Columns) {
     let mut left = Columns::new();
     let mut right = Columns::new();
     for key in keys {

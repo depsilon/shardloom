@@ -455,6 +455,8 @@ fn resolve_sources(
         ..Sources::default()
     };
     let mut resolved = BTreeMap::new();
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+    let mut projections = None;
     for leaf in declaration.sources.keys() {
         cancellation.check()?;
         let source = if let Some(uri) = options
@@ -475,15 +477,15 @@ fn resolve_sources(
                 && let Ok(raw) = super::declared_reference(leaf, request)
                 && matches!(super::declared_format(raw, request), Some("csv" | "tsv"))
             {
-                // Full validation can share the session even for several
-                // sources. Retained values still require one known consumer.
-                let names = (declaration.sources.len() == 1
-                    && declaration.sources.get(leaf) == Some(&1)
-                    && !declaration.dynamic
-                    && options.primitive.is_none())
-                .then(|| declaration.suggested_columns())
-                .flatten()
-                .unwrap_or_default();
+                // Traverse only once, and only for declared delimited sources.
+                // Workers can still validate fields when no pages are retained.
+                let names = if options.primitive.is_none() {
+                    projections
+                        .get_or_insert_with(|| declaration.suggested_columns())
+                        .remove(leaf)
+                } else {
+                    None
+                };
                 sources.text_projection = Some((session.clone(), names));
             }
             let provide =

@@ -22,7 +22,10 @@ fn project(
 ) -> Option<()> {
     // A sole unqualified star passes through the child's columns. It
     // cannot supply names itself. DISTINCT needs the entire row identity.
-    if !distinct && matches!(items, [LogicalProjectionItem::Wildcard { qualifier: None }]) {
+    if matches!(items, [LogicalProjectionItem::Wildcard { qualifier: None }]) {
+        if distinct {
+            hint.columns = None;
+        }
         if let Some(names) = &mut hint.columns {
             for key in keys {
                 observe(names, &key.expr);
@@ -59,13 +62,72 @@ fn project(
 }
 
 impl CanonicalPlan {
-    /// Lexical names only. Resolving wildcards, names and aliases remains
-    /// the responsibility of the ordinary lowering pass after discovery.
-    pub(in super::super) fn suggest_projection(&self, hint: &mut ProjectionHint) -> Option<()> {
-        let mut rel = &self.root;
+    /// Follow each branch to its original lexical binding. Names on an
+    /// unbound join are a superset. The declared header will intersect them,
+    /// and the physical reader must prove it covers the actual bound demand.
+    pub(in super::super) fn suggest_projection(
+        &self,
+        hint: ProjectionHint,
+        bindings: &super::SourceBindings,
+        mut source: impl FnMut(super::ParsedRelationLeaf, ProjectionHint),
+        mut input: impl FnMut(usize, ProjectionHint),
+    ) {
+        let mut pending = vec![(&self.root, hint)];
+        while let Some((start, mut hint)) = pending.pop() {
+            let Some(branch) = Self::suggest_chain(start, &mut hint) else {
+                continue;
+            };
+            match branch {
+                LogicalRelation::Source {
+                    reference,
+                    quoted_path,
+                    ..
+                } => {
+                    let resolved = super::Target::<usize>::resolve(
+                        reference,
+                        *quoted_path,
+                        &super::BTreeMap::new(),
+                        &bindings.names,
+                    );
+                    match resolved {
+                        Ok(super::Target::Leaf(leaf)) => source(leaf, hint),
+                        Ok(super::Target::Input(slot)) => input(slot, hint),
+                        _ => {}
+                    }
+                }
+                LogicalRelation::Join {
+                    left,
+                    right,
+                    on,
+                    match_condition,
+                    ..
+                } => {
+                    if let Some(names) = &mut hint.columns {
+                        for condition in on.iter().chain(match_condition) {
+                            observe(names, condition);
+                        }
+                    }
+                    pending.push((right.as_ref(), hint.clone()));
+                    pending.push((left.as_ref(), hint));
+                }
+                LogicalRelation::SetOperation { left, right, .. } => {
+                    pending.push((right.as_ref(), hint.whole_row()));
+                    pending.push((left.as_ref(), hint.whole_row()));
+                }
+                _ => unreachable!("projection chain stops only at inputs and branches"),
+            }
+        }
+    }
+
+    fn suggest_chain<'a>(
+        mut rel: &'a LogicalRelation,
+        hint: &mut ProjectionHint,
+    ) -> Option<&'a LogicalRelation> {
         loop {
             rel = match rel {
-                LogicalRelation::Source { .. } => return Some(()),
+                LogicalRelation::Source { .. }
+                | LogicalRelation::Join { .. }
+                | LogicalRelation::SetOperation { .. } => return Some(rel),
                 LogicalRelation::Subquery { input, .. } => input,
                 LogicalRelation::Filter { input, predicate } => {
                     if let Some(names) = &mut hint.columns {
