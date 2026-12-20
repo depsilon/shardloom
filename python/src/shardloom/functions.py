@@ -90,9 +90,9 @@ def catalog() -> tuple[dict, ...]:
 
 
 def _call(name, *expressions):
-    from .query import _predicate_sources, _predicate_limits
+    from .query import _expression_inputs
     return ColumnExpression(f"{name}({','.join(str(value) for value in expressions)})",
-        _predicate_sources(expressions), resource_limits=_predicate_limits(expressions))
+        *_expression_inputs(expressions))
 
 
 def grouping(*columns) -> ColumnExpression:
@@ -213,10 +213,10 @@ def _aggregate(name, *values, distinct=False, level=None, precision=None, scale=
         output = _decimal_controls(*controls)
         arguments = (*arguments, *(lit(value) for value in output))
     if distinct:
-        from .query import _predicate_limits, _predicate_sources
+        from .query import _expression_inputs
         result = ColumnExpression(
             f"{name}(DISTINCT {', '.join(str(argument) for argument in arguments)})",
-            _predicate_sources(arguments), resource_limits=_predicate_limits(arguments),
+            *_expression_inputs(arguments),
         )
         name += "_distinct"
     else:
@@ -287,12 +287,11 @@ def _ordered_aggregate(name, arguments, order_by, *, separator=None) -> ColumnEx
                 term += f" NULLS {nulls.upper()}"
             terms.append(term)
         body += " ORDER BY " + ",".join(terms)
-    from .query import _predicate_limits, _predicate_sources
+    from .query import _expression_inputs
     dependencies = (*expressions, *(column for column, _, _ in ordering))
     result = ColumnExpression(
         f"{name}({body})",
-        _predicate_sources(dependencies),
-        resource_limits=_predicate_limits(dependencies),
+        *_expression_inputs(dependencies),
     )
     from . import _reductions
     return _reductions.declare(result, name, *expressions, order_by=ordering, separator=separator)

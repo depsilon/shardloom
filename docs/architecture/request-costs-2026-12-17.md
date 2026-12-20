@@ -135,6 +135,49 @@ collection across interfaces. Compare the complete action as well.
 | 805 SQL window | 0.898 | 0.599 | 0.875 | 0.004 | 0.192 |
 | 806 typed window | 0.798 | 0.502 | 0.904 | 0.004 | 0.196 |
 
+#### Binding named join outputs
+
+The [shared stage builder](../../python/src/shardloom/_workflow_stages.py)
+can send a join and a list of explicit output aliases together. The
+[renderer](../../python/src/shardloom/_relational_sql.py) keeps the
+join's wildcard inside the statement. Rust still resolves a field on
+the output of that join. Putting the aliases directly on the join lost
+[required checks on hidden Vortex values](../../python/tests/native_join_selection_cases.py)
+and moved a probe filter ahead of those checks. A discarded field can
+still [contain an invalid matched value](../../python/tests/test_native_shared_provider_binding.py).
+
+Ordinary joins can use the two bound source names directly. As-of
+joins keep their derived inputs and explicit scope. Predicate
+expressions beyond a simple equality retain their own declaration.
+Wildcards, computed expressions, additional owners, rejected fragments,
+invisible sides and duplicate aliases also keep separate declarations.
+The original expression strings still reach Rust.
+
+For the join in request 20, two typed scans still own their inputs. The
+join and its named projection now use one SQL declaration. The grouped
+aggregate needs the resulting aliases and keeps its own declaration.
+The last typed relation applies the order and limit. A single public
+action still reaches the same Rust binder.
+
+Across the 13 small DataFrame join shapes on each of seven inputs, the
+15 joins per input included two second joins and two as-of joins.
+SQL declarations per input fell from 43 to 28. Typed declarations
+remained at 50. Each count comes from wrapping the native session during
+declaration on nonexistent paths. The depth of the graph and its
+immediate child count can change. Source references, repeated uses and
+the visible schema still have to agree.
+
+The [graph checks](../../python/tests/test_connected_programming.py)
+cover one-shot ownership, reused right inputs, late overrides,
+parameterized SQL and first errors, including a missing key before a
+duplicate projection. The [three interface checks](../../python/tests/test_native_join_demand_binding.py)
+compare source declarations for the join, window and top-k above on all
+seven inputs without starting the resident runtime. Fresh input checks
+also compare complete answers with independent references. The
+[first-use comparison](../benchmarks/native-requests-formats-2026-12-19/first-use/README.md#decision-on-the-integrated-reader-build)
+measured this change together with declaration inputs, resource checks
+and optional imports. It does not isolate the cost of one SQL call.
+
 ## Inside the public action
 
 The balanced subset contains 72 DataFrame requests. Each of six shapes ran
@@ -273,6 +316,16 @@ on 458 of 459 DataFrame requests. Complete workflow time fell by 2.095168 s
 across the 489 requests. Both engine observations increased with
 byte-identical binaries. Retain the change under the [complete workflow rule](../skills/benchmarking.md#python-setup-on-the-frozen-request-series)
 and keep the native references unchanged.
+
+The [declaration check](../benchmarks/native-requests-formats-2026-12-19/first-use/README.md)
+covers the next change. Carry source bindings and ceilings from the same
+rendered values. Preserve the immutable prefix's effective limit and
+admit only new operations against it and the current client policy.
+A replaced window key releases only its own inputs. Explicit constraints
+and live, source-free subqueries still apply. Optional transforms,
+inspection and summary models load when requested. The 343 ordinary
+declarations match the parent. No new workflow timing follows from that
+check.
 
 The [structural research](native-execution-structural-research-2026-12-12.md#decisions-in-order-of-value)
 records the underlying sources. The [component inventory](source-aware-execution-review-2026-12-13.md#what-an-ordinary-request-can-use)

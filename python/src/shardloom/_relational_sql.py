@@ -77,13 +77,47 @@ def render_frame(frame: LazyFrame, *, set_side: str | None = None) -> str | None
     return result.statement
 
 
-def _joined_source(source: str, operation: WorkflowOperation) -> str | None:
+def _right_source(operation: WorkflowOperation, bound_right: str | None) -> str:
+    if bound_right is not None:
+        return bound_right
+    if operation.right_statement is not None:
+        return f"({operation.right_statement})"
+    from .query import _quote_sql_local_source_path
+    return _quote_sql_local_source_path(operation.values[0])
+
+
+def _asof_source(source: str, right_source: str, values: tuple[str, ...]) -> str | None:
+    _, left_key, right_key, left_by, right_by, strategy, tolerance, exact = values
+    if strategy == "nearest":
+        match = f"NEAREST(f.{left_key},d.{right_key},{exact.upper()})"
+    else:
+        comparison = ">" if strategy == "backward" else "<"
+        if exact == "true":
+            comparison += "="
+        match = f"f.{left_key} {comparison} d.{right_key}"
+    partitions = ""
+    if left_by:
+        partitions = " ON " + " AND ".join(
+            f"f.{left} = d.{right}" for left, right in zip(left_by.split(","), right_by.split(","))
+        )
+    bound = f" TOLERANCE {tolerance}" if tolerance else ""
+    return (f"{source} AS f ASOF LEFT JOIN {right_source} AS d "
+            f"MATCH_CONDITION ({match}){partitions}{bound}")
+
+
+def _joined_source(source: str, operation: WorkflowOperation, bound_right: str | None) -> str | None:
     from . import query as q
 
     values = operation.values
+    if operation.kind == "join_asof":
+        if len(values) != 8:
+            return None
+        # Preserve the derived inputs used for as-of key resolution.
+        right = f"(SELECT * FROM {bound_right})" if bound_right else _right_source(operation, None)
+        return _asof_source(source, right, values)
     if len(values) not in (6, 7):
         return None
-    right, left_keys, right_keys, how, left_alias, right_alias = values[:6]
+    _, left_keys, right_keys, how, left_alias, right_alias = values[:6]
     condition = values[6] if len(values) == 7 else ""
     if how == "cross":
         if left_keys or right_keys or condition:
@@ -101,15 +135,13 @@ def _joined_source(source: str, operation: WorkflowOperation) -> str | None:
             f"{left_alias}.{l} = {right_alias}.{r}"
             for l, r in zip(left, right_columns)
         )
-    right_source = (
-        f"({operation.right_statement})" if operation.right_statement is not None
-        else q._quote_sql_local_source_path(right)
-    )
+    right_source = _right_source(operation, bound_right)
     return f"{source} AS {left_alias} {q._sql_join_keyword(how)} {right_source} AS {right_alias}{on}"
 
 
 def _select(
     source: str, operations: tuple[WorkflowOperation, ...], columns: tuple[str, ...] | None,
+    *, bound_right: str | None = None,
 ) -> RenderedStages | None:
     """Render one ordered SELECT, whether flat, nested or over a bound relation."""
     from . import query as q
@@ -131,8 +163,8 @@ def _select(
         projected = projection(operation, columns, group_by or ())
         if projected is not None:
             items = projected
-        if kind == "join":
-            joined = _joined_source(source, operation)
+        if kind in {"join", "join_asof"}:
+            joined = _joined_source(source, operation, bound_right)
             if joined is None:
                 return None
             source, columns = joined, None
@@ -190,7 +222,7 @@ def _render_stages(
 
 def _render_group(
     statement: str, group: tuple[WorkflowOperation, ...], columns: tuple[str, ...] | None,
-    index: int, *, bound_source: str | None = None,
+    index: int, *, bound_source: str | None = None, bound_right: str | None = None,
 ) -> RenderedStages | None:
     from . import query as q
 
@@ -203,16 +235,28 @@ def _render_group(
         statement = "SELECT * FROM APPLICATION_BATCH_LOCAL_HANDLE_REQUIRED()"
         columns = output_columns(operation, columns)
         return RenderedStages(statement, columns)
-    if ((kind in _CLAUSE_ORDER and kind != "distinct") or kind == "with_column"
+    if ((kind in _CLAUSE_ORDER and kind != "distinct") or kind in {"with_column", "join_asof"}
             or (kind == "expression_project" and operation.projection_sql is not None)):
         # A bound source already owns its scope. A join supplies its own aliases.
-        if kind == "join":
-            source = f"({statement})"
+        if kind in {"join", "join_asof"}:
+            source = bound_source if bound_source and kind == "join" else f"({statement})"
+            if len(group) > 1:
+                # The DataFrame join publishes all visible fields before a
+                # consumer can trim them. Keep that scope for validation of
+                # discarded Vortex values and for ordering probe filters.
+                joined = _joined_source(source, operation, bound_right)
+                if joined is None:
+                    return None
+                # Keep the published side qualifiers for ordinary joins.
+                # ASOF requires an explicit derived-table alias.
+                alias = f" AS _sl_stage_{index}" if kind == "join_asof" else ""
+                source = f"(SELECT * FROM {joined}){alias}"
+                return _select(source, group[1:], None)
         elif bound_source and kind in {"aggregate", "group_by", "select", "expression_project"}:
             source = bound_source
         else:
             source = f"({statement}) AS _sl_stage_{index}"
-        return _select(source, group, columns)
+        return _select(source, group, columns, bound_right=bound_right)
     elif request := unary_request(operation):
         argument = (request.options if kind == "tail" else q._sql_string_literal(request.options))
         if request.keep is not None:
@@ -222,22 +266,20 @@ def _render_group(
     elif kind == "gap_fill":
         if len(values) != 9:
             return None
+        from . import _frame_transforms as transforms
+
         time, every, unit, by, start, end, origin, month_end, ambiguity = values
         try:
-            time = q._normalize_temporal_grid_column(time, "time")
+            time = transforms._normalize_temporal_grid_column(time, "time")
             spacing = int(every)
             if str(spacing) != every or not 0 < spacing <= (1 << 63) - 1:
                 return None
-            if q._normalize_temporal_grid_unit(unit) != unit:
+            if transforms._normalize_temporal_grid_unit(unit) != unit:
                 return None
             keys = tuple(by.split(",")) if by else ()
-            normalized_keys = tuple(
-                q._normalize_temporal_grid_column(key, "partition key") for key in keys
-            )
-            if (normalized_keys != keys or len(set(keys)) != len(keys)
-                    or time in keys):
+            if transforms._normalize_temporal_grid_keys(keys, time) != keys:
                 return None
-            if q._normalize_temporal_grid_policies(month_end, ambiguity) != (
+            if transforms._normalize_temporal_grid_policies(month_end, ambiguity) != (
                 month_end, ambiguity,
             ):
                 return None
@@ -264,28 +306,6 @@ def _render_group(
             q._sql_string_literal(ambiguity),
         ))
         statement = f"SELECT * FROM GAP_FILL(({statement}), {argument}) AS _sl_stage_{index}"
-    elif kind == "join_asof":
-        if len(values) != 8:
-            return None
-        right, left_key, right_key, left_by, right_by, strategy, tolerance, exact = values
-        if strategy == "nearest":
-            match = f"NEAREST(f.{left_key},d.{right_key},{exact.upper()})"
-        else:
-            comparison = ">" if strategy == "backward" else "<"
-            if exact == "true":
-                comparison += "="
-            match = f"f.{left_key} {comparison} d.{right_key}"
-        partitions = ""
-        if left_by:
-            partitions = " ON " + " AND ".join(
-                f"f.{left} = d.{right}" for left, right in zip(left_by.split(","), right_by.split(","))
-            )
-        bound = f" TOLERANCE {tolerance}" if tolerance else ""
-        right_source = (f"({operation.right_statement})" if operation.right_statement is not None
-                        else q._quote_sql_local_source_path(right))
-        statement = (f"SELECT * FROM ({statement}) AS f ASOF LEFT JOIN {right_source} AS d "
-                     f"MATCH_CONDITION ({match}){partitions}{bound}")
-        columns = None
     else:
         return None
     return RenderedStages(statement, columns)

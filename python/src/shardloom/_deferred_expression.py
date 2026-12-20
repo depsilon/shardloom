@@ -15,6 +15,12 @@ from typing import Callable
 from ._compat import dataclass
 
 
+class ExpressionInputs:
+    """Common marker for declarations carrying sources and execution limits."""
+
+    __slots__ = ()
+
+
 @dataclass(frozen=True, slots=True)
 class Scalar:
     constructor: Callable

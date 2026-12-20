@@ -261,6 +261,59 @@ client.close()
         )
         self.assertEqual(completed.returncode, 0, completed.stderr)
 
+    def test_summary_types_load_on_demand_and_keep_legacy_references(self) -> None:
+        script = r'''
+import inspect
+import pickle
+import sys
+from typing import get_type_hints
+import shardloom as sl
+from shardloom import client, models, query
+from importlib import import_module
+session = import_module("shardloom.session")
+assert query.re is import_module("re")
+assert query.Path is import_module("pathlib").Path
+assert client.merge_resource_limits is import_module("shardloom.execution_resources").merge_resource_limits
+user = sl.ShardLoomClient(transport="native")
+frame = sl.context(client=user).read("absent.vortex").select("id")
+envelope = models.OutputEnvelope.from_field_mapping({"fallback_attempted": "false"})
+result = query.Result(frame, "collect", envelope)
+assert result.details.field_bool("fallback_attempted") is False
+assert "shardloom._model_reports" not in sys.modules
+assert all(name not in vars(models) for name in ("EvidenceSummary", "ClaimSummary"))
+assert not {"shardloom._runtime_validation", "shardloom._runtime_activation"}.intersection(sys.modules)
+
+for name, summary in (("EvidenceSummary", "evidence_summary"), ("ClaimSummary", "claim_summary"),
+                      ("RuntimeActivationSummary", "activation_summary")):
+    cls = get_type_hints(getattr(query.Result, summary).fget)["return"]
+    assert cls is get_type_hints(getattr(models.OutputEnvelope, summary).fget)["return"]
+    assert cls is getattr(sl.diagnostics, name) is getattr(sl, name)
+    for owner in (models, client, query):
+        assert name in dir(owner) and name in owner.__all__
+        assert cls is getattr(owner, name)
+        assert pickle.loads(f"c{owner.__name__}\n{name}\n.".encode()) is cls
+    value = getattr(result, summary)
+    assert type(value) is cls and pickle.loads(pickle.dumps(value)) == value
+    assert cls.__name__ in inspect.getsource(cls)
+assert get_type_hints(client.PublicWorkflowRoute.activation_summary.fget)["return"] is models.RuntimeActivationSummary
+assert "shardloom._runtime_validation" not in sys.modules
+assert get_type_hints(models.validate_runtime_execution_fields)["return"] is models.RuntimeEnvelopeValidationReport
+assert session.RuntimeEnvelopeValidationReport is models.RuntimeEnvelopeValidationReport
+assert get_type_hints(session.SessionSqlResult.runtime_validation.fget)["return"] is models.RuntimeEnvelopeValidationReport
+namespace = {}
+exec("from shardloom.models import *", namespace)
+for name in ("RuntimeEnvelopeValidationReport", "RuntimeEnvelopeValidationIssue"):
+    assert namespace[name] is getattr(sl.diagnostics, name)
+    assert pickle.loads(f"cshardloom.models\n{name}\n.".encode()) is namespace[name]
+assert "shardloom._native" not in sys.modules and user._native_backend is None
+user.close()
+'''
+        completed = subprocess.run(
+            [sys.executable, "-B", "-c", script], cwd=ROOT, capture_output=True, text=True,
+            env=dict(os.environ, PYTHONPATH=str(PACKAGE.parent)), check=False,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+
     def test_client_defers_process_io_and_runtime_reports_until_requested(self) -> None:
         script = r'''
 import sys
@@ -504,6 +557,50 @@ client = sl.ShardLoomClient(transport="native", memory_bytes=1 << 27, max_parall
 ctx = sl.context(client=client)
 frame = ctx.read_parquet("absent.parquet").select("value")
 assert frame.client is client and callable(sl.context)
+frame = frame.filter(sl.col("value") > 1)
+assert {"shardloom._input_schema", "shardloom._window", "shardloom._sql_ast"}.isdisjoint(sys.modules)
+assert frame.filter("value > 2").client is client
+assert "shardloom._sql_ast" in sys.modules and "shardloom._window" not in sys.modules
+assert isinstance(sl.Window.partition_by("value"), sl.WindowSpec)
+assert "shardloom._window" in sys.modules
+args = dict(input_schema={}, output_schema={}, version="1", max_output_bytes=1024, workspace_bytes=0)
+try:
+    ctx.batch_functions.register("identity", lambda batch, invocation: batch, **args)
+except ValueError as error:
+    assert "trusted" in str(error)
+else:
+    raise AssertionError("missing trust declaration")
+assert "shardloom._input_schema" not in sys.modules
+try:
+    ctx.batch_functions.register("identity", lambda batch, invocation: batch, trusted=True, rowwise=True, **args)
+except ValueError as error:
+    assert "nonempty" in str(error)
+else:
+    raise AssertionError("empty schema")
+assert "shardloom._input_schema" in sys.modules
+
+from shardloom import query
+
+transforms = {"WorkflowPlanTransform", "WorkflowColumnTransform", "WorkflowRowTransform",
+              "plan_transform", "column_transform", "row_transform", "RollingFrame"}
+inspection = {"UnsupportedWorkflowReport", "WorkflowCertificationReport"}
+assert (transforms | inspection) <= set(dir(query))
+assert "shardloom._frame_transforms" not in sys.modules
+assert "shardloom._frame_inspection" not in sys.modules
+assert isinstance(frame.rolling(2), query.RollingFrame)
+assert "shardloom._frame_transforms" in sys.modules
+assert "shardloom._frame_inspection" not in sys.modules
+for name in transforms | inspection:
+    value = getattr(query, name)
+    assert name in query.__all__
+    if name in sl._exports.EXPORTS:
+        assert value is getattr(sl, name)
+    assert pickle.loads(f"cshardloom.query\n{name}\n.".encode()) is value
+    assert pickle.loads(pickle.dumps(value)) is value
+    get_type_hints(value)
+assert "shardloom._frame_inspection" in sys.modules
+assert get_type_hints(sl.LazyFrame.certify)["return"] is query.WorkflowCertificationReport
+
 families = {"shardloom._context_" + name for name in (
     "capabilities", "outputs", "routes", "compatibility", "evidence",
 )}

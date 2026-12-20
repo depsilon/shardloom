@@ -60,8 +60,8 @@ class NativeArrowIpcInputTests(unittest.TestCase):
                         self.subTest(kind=kind, rows=len(part)),
                         patch("shardloom._arrow_ipc.read_rows", side_effect=AssertionError("Python rows")),
                         patch("shardloom._memory_sources._memory_rows_source", side_effect=AssertionError("row input")),
-                        patch("shardloom.query._materialized_boundary_workflow",
-                              side_effect=AssertionError("unused input declaration")),
+                        patch.object(self.sl.LazyFrame, "__post_init__", autospec=True,
+                                     side_effect=self.sl.LazyFrame.__post_init__) as admitted,
                         patch("shardloom.client.subprocess.run", side_effect=AssertionError("subprocess")),
                         patch("shardloom.client.subprocess.Popen", side_effect=AssertionError("subprocess")),
                     ):
@@ -69,6 +69,11 @@ class NativeArrowIpcInputTests(unittest.TestCase):
                                   self.sl.from_arrow_ipc(memoryview(mutable), client=ctx.client,
                                                          resources=ctx.resources, check=True),
                                   ctx.from_arrow_ipc(handle, check=True)]
+                        # Each IPC input should build only the frame returned
+                        # to the caller, including for a typed empty payload.
+                        self.assertEqual(admitted.call_count, len(frames))
+                        for call, frame in zip(admitted.call_args_list, frames):
+                            self.assertIs(call.args[0], frame)
                         path.unlink()
                         mutable[:] = bytes(len(mutable))
                         self.assertFalse(handle.closed)

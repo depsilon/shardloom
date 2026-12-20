@@ -69,6 +69,27 @@ class ConnectedProgrammingTests(unittest.TestCase):
         query = context.sql("SELECT value FROM restricted", relations={"restricted": local})
         self.assertEqual(query.collect().to_rows(), ({"value": 11},))
 
+    def test_replacing_a_window_key_detaches_its_relation_and_grant(self):
+        context = self.context(128 << 20)
+        limited = context.session(
+            memory_bytes=16 << 20, max_parallelism=1,
+            resource_limits=self.sl.ExecutionResourceLimits(16 << 20, 1),
+        )
+        restricted = self.sl.scalar_subquery(limited.sql("SELECT 1 AS value"))
+        frame = context.from_rows([{"id": 2}, {"id": 1}])
+        for spec, edit in (
+            (self.sl.Window.partition_by(restricted).order_by("id"), "partition_by"),
+            (self.sl.Window.order_by(restricted).partition_by("id"), "order_by"),
+        ):
+            with self.subTest(edit=edit):
+                with self.assertRaises(self.sl.ShardLoomResourceConfigurationError):
+                    frame.window(self.sl.functions.rank().over(spec).alias("pos"))
+                changed = getattr(spec, edit)("id")
+                query = frame.window(self.sl.functions.rank().over(changed).alias("pos"))
+                self.assertEqual(query._declared_sources(), (frame.source,))
+                self.assertEqual(query.resources, context.resources)
+                self.assertEqual(query.collect(check=True).to_rows(), ({"id": 2, "pos": 1}, {"id": 1, "pos": 1}))
+
     def test_referenced_source_free_relation_keeps_resource_ceilings_before_execution(self):
         context = self.context(128 << 20)
         limited = context.session(
@@ -374,6 +395,121 @@ class ConnectedProgrammingTests(unittest.TestCase):
             {"value": 2, "amount": 12, "label": 102},
             {"value": 3, "amount": 13, "label": 103},
         ))
+
+    def test_join_output_is_bound_once_before_grouping_and_ordering(self):
+        client = self.sl.ShardLoomClient(transport="native", memory_bytes=64 << 20, max_parallelism=2)
+        self.addCleanup(client.close)
+        context = self.sl.context(client=client)
+        opened = []
+
+        def batches():
+            opened.append("orders")
+            yield [{"id": 1, "amount": 2}, {"id": 2, "amount": None}]
+            yield [{"id": 1, "amount": 5}, {"id": 3, "amount": 11}]
+
+        orders = context.from_batches(batches, schema={"id": "int64", "amount": "int64"})
+        labels = context.from_rows([{"id": 1, "label": "港"}, {"id": 2, "label": "a"}])
+        joined = orders.join(labels, condition="f.id = d.id", how="left")
+        selected = joined.select("d.label AS category", "f.amount AS qty")
+        frame = selected.group_by("category").agg("SUM(qty) AS units").sort(
+            "category", nulls="last",
+        ).limit(3)
+        backend = client._native_backend_for()
+        with patch.object(backend, "session", wraps=backend.session) as session:
+            plan = backend.declaration(frame)
+            self.assertIs(plan, backend.declaration(frame))
+            self.assertEqual(opened, [])
+            self.assertEqual(session.plan.call_count, 3)
+            self.assertEqual(session.sql.call_count, 2)
+            join, grouped = session.sql.call_args_list
+            self.assertEqual(join.args[0], (
+                "SELECT d.label AS category,f.amount AS qty FROM "
+                "(SELECT * FROM __sl_input AS f LEFT JOIN __sl_right AS d ON f.id = d.id)"
+            ))
+            self.assertEqual([name for name, _ in join.kwargs["relations"]], ["__sl_input", "__sl_right"])
+            self.assertEqual(grouped.args[0], "SELECT category,SUM(qty) AS units FROM __sl_input GROUP BY category")
+            result = frame.collect(memory_bytes=32 << 20, max_parallelism=1)
+            self.assertEqual(result.result_columns, ("category", "units"))
+            self.assertEqual(result.to_rows(), (
+                {"category": "a", "units": None},
+                {"category": "港", "units": 7.0},
+                {"category": None, "units": 11.0},
+            ))
+            self.assertEqual(opened, ["orders"])
+            self.assertEqual(session.sql.call_count, 2)
+            self.assertEqual(session.plan.call_count, 3)
+            self.assertFalse(result.external_engine_invoked)
+            self.assertFalse(result.fallback_attempted)
+
+    def test_join_projection_keeps_prior_errors_and_expression_scopes(self):
+        from shardloom._workflow_stages import stage_groups
+
+        context = self.context()
+        left = context.from_rows([{"id": 1, "amount": 7}])
+        right = context.from_rows([{"id": 1, "label": "one"}])
+        joined = left.join(right, on="id")
+        bad_key = left.join(right, condition="f.missing = d.id")
+        semi = left.join(right, condition="f.missing = d.id", how="semi")
+        for source, items, message in (
+            (bad_key, ("f.id AS id", "d.id AS id"), 'column "f.missing"'),
+            (bad_key, ("f.invalid AS value",), 'column "f.missing"'),
+            (semi, ("d.label AS other",), 'column "f.missing"'),
+            (joined, ("id AS key",), 'column "id" is ambiguous'),
+            (joined, ("f.id AS id", "d.id AS id"), "duplicate projected column"),
+            (joined, ("f.missing AS value",), 'column "f.missing"'),
+            (joined, ("x.id AS unknown",), 'column "x.id"'),
+        ):
+            with self.subTest(items=items, message=message):
+                with self.assertRaisesRegex(self.sl.ShardLoomCommandError, message):
+                    source.select(*items).collect()
+
+        disjunction = left.join(right, condition="f.id = d.id OR f.amount < d.id", how="left")
+        self.assertEqual(disjunction.select("d.label AS value").collect().to_rows(), ({"value": "one"},))
+        invalid = left.join(right, condition="f.id =")
+        with self.assertRaises(self.sl.ShardLoomCommandError) as prior:
+            invalid.collect()
+        with self.assertRaises(self.sl.ShardLoomCommandError) as after:
+            invalid.select("f.id AS from").collect()
+        self.assertEqual(str(prior.exception), str(after.exception))
+        for items in (("*",), ("f.id AS n", "d.label"), ("f.id+1 AS seq",),
+                      ("f.as AS value",), ("f.id AS n", "n AS next"), ("f.over AS n",), ("f.in AS n",)):
+            with self.subTest(items=items):
+                scopes = [tuple(op.kind for op in group)
+                          for _, group in stage_groups(joined.select(*items).operations)]
+                self.assertEqual(scopes, [("join",), ("select",)])
+        self.assertEqual(joined.select("f.id+1 AS seq").collect().to_rows(), ({"seq": 2},))
+        self.assertEqual(joined.select("*").collect().result_columns, ("f.id", "f.amount", "d.id", "d.label"))
+
+    def test_named_join_projection_retains_asof_and_repeated_right_owners(self):
+        from shardloom._workflow_stages import visible_columns
+
+        context = self.context()
+        left = context.from_rows([{"id": 1}, {"id": 2}, {"id": 3}])
+        right = context.from_rows([{"id": 1, "name": "a"}, {"id": 2, "name": "b"}])
+        lookup = left.join_asof(
+            right, on="id", strategy="nearest", allow_exact_matches=False, tolerance=1,
+        ).select("f.id AS key", "d.name AS nearest")
+        joined = lookup.join(right, condition="f.key = d.id", how="left").select(
+            "f.key AS id", "d.name AS exact", "f.nearest AS nearest",
+        )
+        self.assertEqual(visible_columns(lookup), ("key", "nearest"))
+        self.assertEqual(visible_columns(joined), ("id", "exact", "nearest"))
+        backend = context.client._native_backend_for()
+        with patch.object(backend, "session", wraps=backend.session) as session:
+            plan = backend.declaration(joined)
+            fields = plan.declaration_fields()
+            self.assertEqual(fields["source_count"], "2")
+            self.assertEqual(fields["repeated_source_count"], "1")
+            self.assertEqual(session.sql.call_count, 2)
+            first, second = session.sql.call_args_list
+            self.assertIs(first.kwargs["relations"][1][1], second.kwargs["relations"][1][1])
+            self.assertIn("ASOF LEFT JOIN (SELECT * FROM __sl_right) AS d", first.args[0])
+            self.assertIn("LEFT JOIN __sl_right AS d ON f.key = d.id", second.args[0])
+            self.assertEqual(joined.sort("id").collect().to_rows(), (
+                {"id": 1, "exact": "a", "nearest": "b"},
+                {"id": 2, "exact": "b", "nearest": "a"},
+                {"id": 3, "exact": None, "nearest": "b"},
+            ))
 
     def test_joined_typed_stages_resolve_only_visible_names_before_pruning(self):
         from shardloom._relational_sql import _render_stages

@@ -9,7 +9,7 @@ from datetime import date, datetime
 from .query import (
     ColumnExpression, IntervalLiteral, MAX_DATE_ARITHMETIC_DAYS, MAX_TIMESTAMP_ARITHMETIC_SECONDS,
     _INTERVAL_SECOND_MULTIPLIERS, _interval_literal, _normalize_interval_unit, _normalize_timestamp_literal,
-    _predicate_limits, _predicate_sources, _require_non_empty, _sql_computed_projection_expression, _sql_literal,
+    _expression_inputs, _require_non_empty, _sql_computed_projection_expression, _sql_literal,
 )
 
 
@@ -20,21 +20,20 @@ class TemporalExpressions:
         """Return a scoped typed-date day-add expression; native admission checks its domain."""
 
         normalized_days = _normalize_date_arithmetic_days(days)
-        return ColumnExpression(f"DATE_ADD_DAYS({self.sql}, {normalized_days})", _predicate_sources(self, days), resource_limits=_predicate_limits(self, days))
+        return ColumnExpression(f"DATE_ADD_DAYS({self.sql}, {normalized_days})", *_expression_inputs(self, days))
 
     def date_sub_days(self, days: object) -> "ColumnExpression":
         """Return a scoped typed-date day-subtract expression; native admission checks its domain."""
 
         normalized_days = _normalize_date_arithmetic_days(days)
-        return ColumnExpression(f"DATE_SUB_DAYS({self.sql}, {normalized_days})", _predicate_sources(self, days), resource_limits=_predicate_limits(self, days))
+        return ColumnExpression(f"DATE_SUB_DAYS({self.sql}, {normalized_days})", *_expression_inputs(self, days))
 
     def timestamp_add_seconds(self, seconds: object) -> "ColumnExpression":
         """Return a scoped typed-timestamp second-add expression; native admission checks its domain."""
 
         normalized_seconds = _normalize_timestamp_arithmetic_seconds(seconds)
         return ColumnExpression(
-            f"TIMESTAMP_ADD_SECONDS({self.sql}, {normalized_seconds})", _predicate_sources(self, seconds),
-            resource_limits=_predicate_limits(self, seconds),
+            f"TIMESTAMP_ADD_SECONDS({self.sql}, {normalized_seconds})", *_expression_inputs(self, seconds),
         )
 
     def timestamp_sub_seconds(self, seconds: object) -> "ColumnExpression":
@@ -42,8 +41,7 @@ class TemporalExpressions:
 
         normalized_seconds = _normalize_timestamp_arithmetic_seconds(seconds)
         return ColumnExpression(
-            f"TIMESTAMP_SUB_SECONDS({self.sql}, {normalized_seconds})", _predicate_sources(self, seconds),
-            resource_limits=_predicate_limits(self, seconds),
+            f"TIMESTAMP_SUB_SECONDS({self.sql}, {normalized_seconds})", *_expression_inputs(self, seconds),
         )
 
     def date_diff_days(self, other: object) -> "ColumnExpression":
@@ -51,8 +49,7 @@ class TemporalExpressions:
 
         return ColumnExpression(
             f"DATE_DIFF_DAYS({self.sql}, {_sql_temporal_difference_arg(other, 'date32')})",
-            _predicate_sources(self, other),
-            resource_limits=_predicate_limits(self, other),
+            *_expression_inputs(self, other),
         )
 
     def timestamp_diff_seconds(self, other: object) -> "ColumnExpression":
@@ -60,8 +57,7 @@ class TemporalExpressions:
 
         return ColumnExpression(
             f"TIMESTAMP_DIFF_SECONDS({self.sql}, {_sql_temporal_difference_arg(other, 'timestamp_micros')})",
-            _predicate_sources(self, other),
-            resource_limits=_predicate_limits(self, other),
+            *_expression_inputs(self, other),
         )
 
     def date_year(self) -> "ColumnExpression":
@@ -219,7 +215,7 @@ class TemporalExpressions:
     ) -> "ColumnExpression":
         sql = f"{name.upper()}({', '.join((self.sql, *arguments))})"
         values = (self, *sources)
-        return ColumnExpression(sql, _predicate_sources(*values), resource_limits=_predicate_limits(*values))
+        return ColumnExpression(sql, *_expression_inputs(*values))
 
 
 def _normalize_date_arithmetic_days(value: object) -> str:

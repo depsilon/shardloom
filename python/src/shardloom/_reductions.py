@@ -141,8 +141,7 @@ def aggregate(frame, expressions, named, *, check, grouped=None):
     if not admitted:
         return _unsupported(frame, grouped, named, ",".join(target), check)
 
-    sources = q._predicate_sources(expressions, named)
-    limits = q._predicate_limits(expressions, named)
+    sources, limits = q._column_inputs(items, named)
     if grouped is not None:
         sources = (*grouped.source_bindings, *sources)
         limits = q.merge_resource_limits(grouped.resource_limits, limits)

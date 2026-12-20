@@ -124,6 +124,219 @@ class WorkflowResourceCompositionTests(unittest.TestCase):
                     self.assert_policy(left.filter(predicate))
                     self.assert_policy(left.filter(sl.exists_source(right, where=sl.col("id") > 0)))
 
+    def test_simple_sources_resolve_inherited_settings_once(self):
+        from unittest.mock import patch
+        from shardloom import execution_resources
+
+        for config in ({"resource_limits": self.left_limits},
+                       {"memory_bytes": 8 << 20}, {"memory_bytes": 8 << 20, "max_parallelism": 1}):
+            client = sl.ShardLoomClient(binary="unresolved", **config)
+            self.addCleanup(client.close)
+            for declare in (lambda: sl.read("absent.avro", client=client),
+                            lambda: sl.read_vortex("absent.vtx", client=client),
+                            lambda: sl.sql("SELECT 1", client=client),
+                            lambda: sl.range(0, 3, client=client)):
+                with self.subTest(config=config), patch.object(
+                    execution_resources, "_resolve", wraps=execution_resources._resolve,
+                ) as resolve:
+                    frame = declare()
+                    self.assertIs(frame.resources, client.resources)
+                    self.assertIs(frame.resource_limits, client.resource_limits)
+                    self.assertEqual(resolve.call_count, int(client.resources is not None))
+            self.assertIsNone(client._native_backend)
+            client.close()
+            with self.assertRaises(sl.ShardLoomClosedError):
+                sl.read("absent.vtx", client=client)
+
+    def test_new_declarations_and_actions_recheck_the_current_client_ceiling(self):
+        client = sl.ShardLoomClient(binary="unresolved", memory_bytes=16 << 20, max_parallelism=1)
+        self.addCleanup(client.close)
+        frame = sl.read_parquet("absent.parquet", client=client)
+        client._resource_limits = sl.ExecutionResourceLimits(8 << 20, 1)
+        for operation in (lambda: frame.limit(1), lambda: frame.with_engine("batch"),
+                          lambda: sl.read_parquet("absent.parquet", client=client), frame.collect):
+            with self.subTest(operation=operation), self.assertRaisesRegex(
+                sl.ShardLoomResourceConfigurationError, "memory_bytes ceiling",
+            ):
+                operation()
+        override = sl.read_parquet("absent.parquet", client=client, memory_bytes=6 << 20)
+        self.assertEqual(override.resources.memory_bytes, 6 << 20)
+        self.assertEqual(override.resources.max_parallelism, 1)
+        self.assertEqual(override.resources.limits, client.resource_limits)
+        self.assertEqual(frame.resources.memory_bytes, 16 << 20)
+        self.assertIsNone(client._native_backend)
+
+    def test_extensions_check_only_the_new_operations_and_keep_the_prior_ceiling(self):
+        from dataclasses import replace
+        from unittest.mock import patch
+        from shardloom import query
+
+        base = self.workflow("frame", "left")
+        constrained = base._append(query.WorkflowOperation(
+            "filter", ("id > 0",), resource_limits=self.right_limits,
+        ))
+        original = constrained.operations
+        parent_plan = constrained._native_plan
+        calls = []
+        merge = query.merge_resource_limits
+
+        def record_limits(*limits):
+            calls.append(len(limits))
+            return merge(*limits)
+
+        with patch.object(query, "merge_resource_limits", record_limits):
+            extended = constrained
+            for _ in range(64):
+                extended = extended.filter(sl.col("id") > 0)
+        # A growing operations tuple must not make the resource walk quadratic.
+        self.assertLessEqual(sum(calls), 64 * 6)
+        self.assertEqual(len(extended.operations), len(original) + 64)
+        self.assertIs(constrained.operations, original)
+        self.assertIsNot(extended._native_plan, parent_plan)
+        self.assertIs(extended.source, base.source)
+        self.assertEqual(extended.resource_limits, self.combined_limits)
+        self.assertEqual(base.resource_limits, self.left_limits)
+        self.assertEqual(self.calls, [])
+
+        first = query.WorkflowOperation("select", ("id",))
+        denied = query.WorkflowOperation("limit", ("1",),
+                                         resource_limits=sl.ExecutionResourceLimits(1, 1))
+        for create in (
+            lambda: extended._append(first, denied),
+            lambda: replace(base, operations=(first, denied)),
+            lambda: query.LazyFrame(base.source, base.client, (denied,), resources=base.resources),
+        ):
+            with self.assertRaisesRegex(ValueError, "memory_bytes ceiling"):
+                create()
+        self.assertEqual(self.calls, [])
+
+    def test_a_mutable_operation_collection_cannot_change_an_admitted_frame(self):
+        from shardloom import query
+
+        base = self.workflow("frame", "left")
+        operations = list(base.operations)
+        declared = query.LazyFrame(base.source, base.client, operations, resources=base.resources)
+        operations.append(query.WorkflowOperation("limit", ("1",),
+                                                  resource_limits=sl.ExecutionResourceLimits(1, 1)))
+        self.assertEqual(declared.operations, base.operations)
+        self.assertEqual(declared.limit(1).operations, base.limit(1).operations)
+        self.assertEqual(self.calls, [])
+
+    def test_expression_metadata_uses_the_same_values_for_bindings_and_ceilings(self):
+        from shardloom.query import _expression_inputs
+
+        left = self.workflow("frame", "left")
+        right = self.workflow("frame", "right")
+        scalar = sl.scalar_subquery(right.limit(1))
+        source_free = sl.scalar_subquery(self.workflow("sql", "left", source_free=True))
+
+        class NamedExpressions(dict):
+            calls = 0
+
+            def values(self):
+                self.calls += 1
+                if self.calls > 1:
+                    raise AssertionError("a second walk could observe different values")
+                return super().values()
+
+        named = NamedExpressions(total=[scalar, (source_free, scalar)])
+        sources, limits = _expression_inputs((named, left))
+        self.assertEqual(named.calls, 1)
+        self.assertEqual(sources, (*scalar.source_bindings, *scalar.source_bindings, *left._declared_sources()))
+        self.assertEqual(limits, self.combined_limits)
+        self.assertEqual(self.calls, [])
+
+    def test_expression_sequences_use_the_objects_rendered_in_the_statement(self):
+        from collections import UserList
+
+        left = self.workflow("frame", "left")
+        right = sl.scalar_subquery(self.workflow("frame", "right").limit(1))
+        for build in (
+            lambda: left.select(UserList([right])),
+            lambda: left.group_by(UserList([right])).count(),
+            lambda: left.sort(UserList([right])),
+            lambda: left.aggregate(UserList([sl.count_distinct(right)])),
+            lambda: left.window(UserList([sl.row_number(order_by=right)])),
+            lambda: left.window(sl.functions.rank().over(sl.Window.order_by(UserList([right])))),
+            lambda: left.grouping_sets(iter([right]), []).count(),
+            lambda: left.rollup(iter([right])).count(),
+            lambda: left.cube(iter([right])).count(),
+        ):
+            with self.subTest(source=build.__code__.co_firstlineno):
+                query = build()
+                self.assertEqual(query._declared_sources(), (*left._declared_sources(), *right.source_bindings))
+                self.assert_policy(query)
+
+        class Once(list):
+            visits = 0
+
+            def __iter__(self):
+                self.visits += 1
+                if self.visits > 1:
+                    raise AssertionError("do not reread a mutable list after rendering")
+                return super().__iter__()
+
+        for build in (left.select, left.sort, left.group_by, sl.Window.order_by):
+            with self.subTest(method=build.__name__):
+                columns = Once([right])
+                declaration = build(columns)
+                self.assertEqual(columns.visits, 1)
+                self.assertIsNotNone(declaration.resource_limits)
+
+    def test_window_partition_and_order_keep_sources_and_source_free_limits(self):
+        left = self.workflow("frame", "left")
+        scalar = sl.scalar_subquery(left.limit(1))
+        tighter = sl.scalar_subquery(self.workflow("sql", "right", source_free=True))
+        spec = sl.Window.partition_by(scalar).order_by(tighter)
+        self.assertEqual(spec.source_bindings, scalar.source_bindings)
+        self.assertEqual(spec.resource_limits, self.combined_limits)
+        self.assert_policy(left.window(sl.functions.rank().over(spec).alias("position")))
+
+    def test_window_replacement_keeps_only_live_inputs_in_sql_order(self):
+        from copy import copy
+        import pickle
+
+        left = sl.scalar_subquery(self.workflow("frame", "left").limit(1))
+        right = sl.scalar_subquery(self.workflow("frame", "right").limit(1))
+        restricted = sl.scalar_subquery(self.workflow("sql", "right", source_free=True))
+        spec = sl.Window.order_by(right).partition_by(left).rows_between(-1, 0).exclude("ties")
+        self.assertEqual(spec.source_bindings, left.source_bindings + right.source_bindings)
+        self.assertEqual(spec.resource_limits, self.combined_limits)
+        # A file declaration owns a process-local plan lock. Only the
+        # source-free window is portable across processes.
+        portable = sl.Window.partition_by(restricted).order_by("id")
+        restored = pickle.loads(pickle.dumps(portable))
+        self.assertEqual(restored.resource_limits, self.right_limits)
+        self.assertIsNone(restored.partition_by("id").resource_limits)
+        for original in (spec, copy(spec)):
+            ordered = original.partition_by("id")
+            self.assertEqual(ordered.source_bindings, right.source_bindings)
+            self.assertEqual(ordered.resource_limits, self.right_limits)
+            self.assertIn("EXCLUDE TIES", ordered.sql)
+            repeated = original.order_by(left)
+            self.assertEqual(repeated.source_bindings, left.source_bindings * 2)
+            self.assertEqual(repeated.resource_limits, self.left_limits)
+            free = repeated.order_by(restricted)
+            self.assertEqual(free.source_bindings, left.source_bindings)
+            self.assertEqual(free.resource_limits, self.combined_limits)
+            self.assertEqual(free.order_by("id").resource_limits, self.left_limits)
+            cleared = ordered.order_by("id")
+            self.assertEqual(cleared.source_bindings, ())
+            self.assertIsNone(cleared.resource_limits)
+        self.assertEqual(spec.resource_limits, self.combined_limits)
+        self.assertEqual(self.calls, [])
+
+    def test_explicit_window_bindings_and_limits_remain_inherited(self):
+        left = sl.scalar_subquery(self.workflow("frame", "left").limit(1))
+        explicit = sl.WindowSpec(source_bindings=left.source_bindings, resource_limits=self.left_limits)
+        right = sl.scalar_subquery(self.workflow("frame", "right").limit(1))
+        both = explicit.partition_by(right).order_by("id")
+        self.assertEqual(both.source_bindings, left.source_bindings + right.source_bindings)
+        self.assertEqual(both.resource_limits, self.combined_limits)
+        edited = both.partition_by("id")
+        self.assertEqual(edited.source_bindings, left.source_bindings)
+        self.assertEqual(edited.resource_limits, self.left_limits)
+
     def test_source_free_subquery_still_carries_its_execution_ceiling(self):
         left = self.workflow("sql", "left", source_free=True)
         right = self.workflow("sql", "right", source_free=True)

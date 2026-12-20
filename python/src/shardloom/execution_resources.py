@@ -62,15 +62,25 @@ class ExecutionResourceLimits:
     def intersect(self, other: ExecutionResourceLimits) -> ExecutionResourceLimits:
         """Tighten an existing ceiling without removing or increasing it."""
 
+        if not isinstance(other, ExecutionResourceLimits):
+            raise ShardLoomResourceConfigurationError("limits must be ExecutionResourceLimits")
+        ExecutionResourceLimits.__post_init__(self)
+        if self is other and type(self) is ExecutionResourceLimits:
+            return self
+        ExecutionResourceLimits.__post_init__(other)
+
         def smaller(left: int | None, right: int | None) -> int | None:
             if left is None:
                 return right
             return left if right is None else min(left, right)
 
-        return ExecutionResourceLimits(
-            smaller(self.memory_bytes, other.memory_bytes),
-            smaller(self.max_parallelism, other.max_parallelism),
-        )
+        memory = smaller(self.memory_bytes, other.memory_bytes)
+        lanes = smaller(self.max_parallelism, other.max_parallelism)
+        for ceiling in (self, other):
+            if (type(ceiling) is ExecutionResourceLimits
+                    and memory == ceiling.memory_bytes and lanes == ceiling.max_parallelism):
+                return ceiling
+        return ExecutionResourceLimits(memory, lanes)
 
 
 @dataclass(frozen=True, slots=True)
@@ -196,6 +206,11 @@ def _resolve(
     if max_parallelism is not None:
         max_parallelism = _positive_int("max_parallelism", max_parallelism, MAX_EXECUTION_LANES)
 
+    # A numeric override must take its own origin even if the value is
+    # identical. Otherwise try to carry the existing immutable declaration
+    # through the same resolution used for new allocations.
+    reuse = memory_bytes is None and max_parallelism is None
+    allocation = resources if resources is not None else inherited
     for value in (resources, inherited):
         if value is None:
             continue
@@ -203,19 +218,30 @@ def _resolve(
             memory_bytes, memory_origin = value.memory_bytes, value.memory_origin
         if max_parallelism is None and value.max_parallelism is not None:
             max_parallelism, parallelism_origin = value.max_parallelism, value.parallelism_origin
-    if memory_bytes is not None and max_parallelism is not None:
-        return ExecutionResources(memory_bytes, max_parallelism, memory_origin, parallelism_origin, limits)
 
-    if local and origin not in ("platform", "environment"):
-        return _LocalRequest(memory_bytes, max_parallelism, memory_origin, parallelism_origin, limits)
-    missing = []
-    if memory_bytes is None:
-        missing.append("memory_gb (or memory_bytes)")
-    if max_parallelism is None:
-        missing.append("max_parallelism")
-    raise ShardLoomResourceConfigurationError(
-        "missing required execution resources: " + " and ".join(missing)
-    )
+    if memory_bytes is not None and max_parallelism is not None:
+        declaration = ExecutionResources
+    elif local and origin not in ("platform", "environment"):
+        declaration = _LocalRequest
+    else:
+        missing = []
+        if memory_bytes is None:
+            missing.append("memory_gb (or memory_bytes)")
+        if max_parallelism is None:
+            missing.append("max_parallelism")
+        raise ShardLoomResourceConfigurationError(
+            "missing required execution resources: " + " and ".join(missing)
+        )
+
+    if (
+        reuse and type(allocation) is declaration and limits is allocation.limits
+        and (limits is None or type(limits) is ExecutionResourceLimits)
+        and memory_bytes is allocation.memory_bytes and max_parallelism is allocation.max_parallelism
+        and memory_origin == allocation.memory_origin and parallelism_origin == allocation.parallelism_origin
+    ):
+        allocation.__post_init__()
+        return allocation
+    return declaration(memory_bytes, max_parallelism, memory_origin, parallelism_origin, limits)
 
 
 def resolve_resources(
@@ -260,7 +286,13 @@ def merge_resource_limits(
         if value is not None:
             if not isinstance(value, ExecutionResourceLimits):
                 raise ShardLoomResourceConfigurationError("limits must be ExecutionResourceLimits")
-            result = value if result is None else result.intersect(value)
+            if result is None:
+                # Validate before comparing. A smaller, valid peer could mask
+                # an invalid value in a deserialized declaration.
+                ExecutionResourceLimits.__post_init__(value)
+                result = value
+            elif result is not value:
+                result = result.intersect(value)
     return result
 
 
