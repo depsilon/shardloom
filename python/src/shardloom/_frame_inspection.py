@@ -6,18 +6,115 @@ from __future__ import annotations
 import os
 from typing import Mapping
 
+from ._compat import dataclass
 from . import _workflow_reports as _reports
 from . import client as _client
 from .client import PublicWorkflowExecution, PublicWorkflowRoute
 from .execution_resources import ExecutionResources, local_resources
-from .models import OutputEnvelope
+from .models import Diagnostic, OutputEnvelope
 from .query import (
-    Result, UnsupportedWorkflowOperationReport, UnsupportedWorkflowReport,
-    WorkflowCertificationReport, WorkflowSource, _is_declared_local_source,
+    LazyFrame, Result, UnsupportedWorkflowOperationReport, WorkflowSource, _is_declared_local_source,
     _prepare_vortex_schema_hints, _public_workflow_input_format, _source_format_for_local_source_ref,
     _sql_filter_looks_like_substring_contains, _sql_text_looks_like_cast,
     _terminal_resource_kwargs, _validate_positive_row_count, _workflow_has_top_n_shape,
 )
+
+
+@dataclass(frozen=True, slots=True)
+class WorkflowCertificationReport:
+    """Report-only certificate surfaces for a lazy workflow."""
+
+    workflow: "LazyFrame"
+    execution_certificate_plan: OutputEnvelope
+    native_io_envelope_plan: OutputEnvelope
+    certification_capabilities: OutputEnvelope
+
+    @property
+    def envelopes(self) -> tuple[OutputEnvelope, ...]:
+        """Return all certificate-related envelopes."""
+
+        return (
+            self.execution_certificate_plan,
+            self.native_io_envelope_plan,
+            self.certification_capabilities,
+        )
+
+    @property
+    def fallback_attempted(self) -> bool:
+        """Whether any certificate surface attempted fallback execution."""
+
+        return any(envelope.fallback.attempted for envelope in self.envelopes)
+
+    @property
+    def diagnostics(self) -> tuple[Diagnostic, ...]:
+        """Return certificate and capability diagnostics."""
+
+        return tuple(
+            diagnostic
+            for envelope in self.envelopes
+            for diagnostic in envelope.diagnostics
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class UnsupportedWorkflowReport:
+    """Aggregated diagnostics for report-only lazy workflow inspection."""
+
+    workflow: "LazyFrame"
+    input_plan: OutputEnvelope
+    explain: OutputEnvelope
+    estimate: OutputEnvelope
+    certification: WorkflowCertificationReport
+
+    @property
+    def envelopes(self) -> tuple[OutputEnvelope, ...]:
+        """Return all envelopes collected for the report."""
+
+        return (
+            self.input_plan,
+            self.explain,
+            self.estimate,
+            *self.certification.envelopes,
+        )
+
+    @property
+    def diagnostics(self) -> tuple[Diagnostic, ...]:
+        """Return all diagnostics across the collected envelopes."""
+
+        return tuple(
+            diagnostic
+            for envelope in self.envelopes
+            for diagnostic in envelope.diagnostics
+        )
+
+    @property
+    def fallback_attempted(self) -> bool:
+        """Whether any inspected surface attempted fallback execution."""
+
+        return any(envelope.fallback.attempted for envelope in self.envelopes)
+
+    @property
+    def unsupported_reasons(self) -> tuple[str, ...]:
+        """Return stable unsupported diagnostic reasons/messages."""
+
+        reasons: list[str] = []
+        for diagnostic in self.diagnostics:
+            if diagnostic.reason:
+                reasons.append(diagnostic.reason)
+            elif diagnostic.message:
+                reasons.append(diagnostic.message)
+        return tuple(dict.fromkeys(reasons))
+
+    @property
+    def materialization_boundaries(self) -> tuple[str, ...]:
+        """Return materialization-related fields from collected envelopes."""
+
+        boundaries: list[str] = []
+        for envelope in self.envelopes:
+            for key, value in envelope.field_map.items():
+                if "materialization" in key and value not in {"", "false", "none"}:
+                    boundaries.append(f"{envelope.command}:{key}={value}")
+        return tuple(dict.fromkeys(boundaries))
 
 
 class FrameInspection:

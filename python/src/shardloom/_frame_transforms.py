@@ -3,21 +3,342 @@
 
 from __future__ import annotations
 
-from typing import Iterable, Mapping, Sequence
+from typing import Iterable, Mapping, Sequence, cast
 
+from ._compat import dataclass
 from . import _workflow_reports as _reports
 from .query import (
     GroupedLazyFrame, LazyFrame, Result, UnsupportedWorkflowOperationReport,
-    WorkflowColumnTransform, WorkflowOperation, WorkflowPlanTransform, WorkflowRowTransform,
-    _format_named_aggregate, _normalize_callable_transform_target, _normalize_columns,
-    _normalize_temporal_grid_column, _normalize_temporal_grid_int, _normalize_temporal_grid_keys,
-    _normalize_temporal_grid_policies, _normalize_temporal_grid_unit, _predicate_limits,
-    _predicate_sources, _validate_positive_row_count, col,
+    WorkflowOperation, _column_inputs, _column_items, _normalize_extra_kwargs,
+    _normalize_named_projection_items, _normalize_output_column_name, _require_non_empty,
+    _validate_positive_row_count, col,
 )
+
+
+def _normalize_temporal_grid_keys(by: object, time_column: str) -> tuple[str, ...]:
+    if isinstance(by, str):
+        raw_keys: tuple[object, ...] = (by,)
+    elif by is None:
+        raise TypeError("temporal grid partition keys must be a string or iterable of strings")
+    else:
+        try:
+            raw_keys = tuple(cast(Iterable[object], by))
+        except TypeError as exc:
+            raise TypeError(
+                "temporal grid partition keys must be a string or iterable of strings"
+            ) from exc
+    keys = tuple(_normalize_temporal_grid_column(key, "partition key") for key in raw_keys)
+    if len(set(keys)) != len(keys):
+        raise ValueError("temporal grid partition keys must be unique")
+    if time_column in keys:
+        raise ValueError("temporal grid partition keys must not include the time column")
+    return keys
+
+
+def _normalize_temporal_grid_column(value: object, name: str) -> str:
+    if not isinstance(value, str):
+        raise TypeError(f"temporal grid {name} must be a string identifier")
+    return _normalize_output_column_name(value)
+
+
+def _normalize_temporal_grid_int(
+    name: str, value: object | None, *, required: bool = False,
+) -> int | None:
+    if value is None and not required:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError(f"temporal grid {name} requires signed 64-bit integer ticks")
+    if not -(1 << 63) <= value <= (1 << 63) - 1:
+        raise ValueError(f"temporal grid {name} must fit signed 64-bit ticks")
+    return value
+
+
+def _normalize_temporal_grid_unit(unit: object) -> str:
+    if not isinstance(unit, str):
+        raise TypeError("temporal grid unit must be a string literal")
+    if unit not in {"s", "ms", "us", "ns", "calendar_days", "calendar_months"}:
+        raise ValueError("temporal grid unit is not supported")
+    return unit
+
+
+def _normalize_temporal_grid_policies(
+    month_end: object, ambiguity: object,
+) -> tuple[str, str]:
+    if not isinstance(month_end, str):
+        raise TypeError("temporal month_end must be a string literal")
+    if month_end not in {"reject", "clamp"}:
+        raise ValueError("temporal month_end must be 'reject' or 'clamp'")
+    if not isinstance(ambiguity, str):
+        raise TypeError("temporal ambiguity must be a string literal")
+    if ambiguity not in {"reject", "earlier", "later"}:
+        raise ValueError("temporal ambiguity must be 'reject', 'earlier', or 'later'")
+    return month_end, ambiguity
+
+
+def _format_named_aggregate(name: object, expression: object) -> str:
+    alias = _normalize_output_column_name(name)
+    aggregate_expression = _require_non_empty("aggregate expression", expression)
+    return f"{aggregate_expression} AS {alias}"
+
+
+@dataclass(frozen=True, slots=True)
+class WorkflowPlanTransform:
+    """Caller-declared plan transform accepted by `LazyFrame.pipe(...)`.
+
+    This is a plan-construction helper, not a data UDF. The callable receives a
+    `LazyFrame` and must return a `LazyFrame`; terminal execution still goes
+    through ShardLoom's normal no-fallback Vortex-prepared/native routes.
+    """
+
+    name: str
+    function: object
+
+    def apply(self, frame: "LazyFrame", *args: object, **kwargs: object) -> object:
+        """Apply the caller-owned transform to a lazy ShardLoom plan."""
+
+        result = self.function(frame, *args, **kwargs)  # type: ignore[misc]
+        if isinstance(result, LazyFrame) and result.client is not frame.client:
+            raise ValueError("plan transform returned a DataFrame from another context")
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class WorkflowColumnTransform:
+    """Caller-declared column transform accepted by scoped map/applymap/transform paths."""
+
+    items: tuple[tuple[str, object], ...]
+
+
+@dataclass(frozen=True, slots=True)
+class WorkflowRowTransform:
+    """Caller-declared row transform accepted by scoped map_rows paths."""
+
+    items: tuple[tuple[str, object], ...]
+
+
+def plan_transform(
+    function: object | None = None,
+    *,
+    name: object | None = None,
+) -> object:
+    """Declare a workflow-level transform admitted by `LazyFrame.pipe(...)`.
+
+    The wrapped callable runs only during lazy plan construction. It must
+    return a `LazyFrame`; data execution remains inside ShardLoom's terminal
+    Vortex-prepared/native routes.
+    """
+
+    if function is None:
+
+        def decorator(candidate: object) -> WorkflowPlanTransform:
+            return plan_transform(candidate, name=name)  # type: ignore[return-value]
+
+        return decorator
+    if not callable(function):
+        raise TypeError("plan_transform requires a callable")
+    default_name = getattr(function, "__name__", "plan_transform")
+    transform_name = _normalize_plan_transform_name(
+        default_name if name is None else name,
+    )
+    return WorkflowPlanTransform(transform_name, function)
+
+
+def column_transform(
+    columns: Mapping[str, object] | Sequence[tuple[object, object]] | None = None,
+    **named_expressions: object,
+) -> WorkflowColumnTransform:
+    """Declare scoped column rewrites for `map`, `applymap`, or `transform`.
+
+    The wrapper is declarative. It does not execute Python row/cell functions;
+    terminal execution still lowers through ShardLoom's native/prepared routes.
+    """
+
+    return WorkflowColumnTransform(
+        _normalize_named_projection_items(
+            "column_transform",
+            columns,
+            named_expressions,
+        )
+    )
+
+
+def row_transform(
+    columns: Mapping[str, object] | Sequence[tuple[object, object]] | None = None,
+    **named_expressions: object,
+) -> WorkflowRowTransform:
+    """Declare scoped row-shaped rewrites for `map_rows`.
+
+    The wrapper is declarative and may reference columns through ShardLoom
+    expressions. It does not execute Python row functions; terminal execution
+    still lowers through native/prepared Vortex expression-project routes.
+    """
+
+    return WorkflowRowTransform(
+        _normalize_named_projection_items(
+            "row_transform",
+            columns,
+            named_expressions,
+        )
+    )
+
+
+def _normalize_callable_transform_target(
+    context: str,
+    function: object,
+    args: Sequence[object],
+    kwargs: Mapping[str, object],
+) -> str:
+    parts = [f"callable={_stable_callable_name(function)}"]
+    if args:
+        parts.append(f"arg_count={len(args)}")
+    parts.extend(_normalize_extra_kwargs(context, kwargs))
+    return ";".join(parts)
+
+
+def _normalize_plan_transform_name(value: object) -> str:
+    text = _require_non_empty("plan transform name", value)
+    if any(char in text for char in (";", "\n", "\r", "\t")):
+        raise ValueError("plan transform name must be a compact label")
+    return text
+
+
+def _stable_callable_name(function: object) -> str:
+    if isinstance(function, str):
+        return _require_non_empty("callable expression", function)
+    name = getattr(function, "__name__", None)
+    if isinstance(name, str) and name.strip():
+        return name.strip()
+    type_name = type(function).__name__
+    if type_name:
+        return type_name
+    return _require_non_empty("callable", function)
+
+
+@dataclass(frozen=True, slots=True)
+class RollingFrame:
+    """Scoped source-order rolling builder for admitted native Vortex windows."""
+
+    frame: "LazyFrame"
+    window: int
+    min_periods: int
+    center: bool = False
+
+    def _aggregate(
+        self,
+        aggregate: str,
+        column: object,
+        *,
+        alias: object | None = None,
+        check: bool = False,
+        **kwargs: object,
+    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
+        from ._workflow_reshape import _normalize_rolling_aggregate_target, _vortex_rolling_window_payload
+        target_ref = _normalize_rolling_aggregate_target(
+            aggregate,
+            column,
+            alias=alias,
+            kwargs=kwargs,
+        )
+        if kwargs:
+            return self.frame._unsupported_operation(
+                f"rolling-{aggregate}",
+                target_ref,
+                check=check,
+            )
+        payload = _vortex_rolling_window_payload(
+            column,
+            output_column=alias,
+            window_size=self.window,
+            min_periods=self.min_periods,
+            aggregate=aggregate,
+            center=self.center,
+        )
+        if payload is None:
+            return self.frame._unsupported_operation(
+                f"rolling-{aggregate}",
+                target_ref,
+                check=check,
+            )
+        return self.frame._append(WorkflowOperation("rolling_window", (payload,)))
+
+    def sum(
+        self,
+        column: object,
+        *,
+        alias: object | None = None,
+        check: bool = False,
+        **kwargs: object,
+    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
+        """Return a scoped source-order rolling sum over one numeric column."""
+
+        return self._aggregate("sum", column, alias=alias, check=check, **kwargs)
+
+    def mean(
+        self,
+        column: object,
+        *,
+        alias: object | None = None,
+        check: bool = False,
+        **kwargs: object,
+    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
+        """Return a scoped source-order rolling mean over one numeric column."""
+
+        return self._aggregate("mean", column, alias=alias, check=check, **kwargs)
+
+    def count(
+        self,
+        column: object,
+        *,
+        alias: object | None = None,
+        check: bool = False,
+        **kwargs: object,
+    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
+        """Return a scoped source-order rolling row count over one scalar column."""
+
+        return self._aggregate("count", column, alias=alias, check=check, **kwargs)
+
+    def min(
+        self,
+        column: object,
+        *,
+        alias: object | None = None,
+        check: bool = False,
+        **kwargs: object,
+    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
+        """Return a scoped source-order rolling minimum over one numeric column."""
+
+        return self._aggregate("min", column, alias=alias, check=check, **kwargs)
+
+    def max(
+        self,
+        column: object,
+        *,
+        alias: object | None = None,
+        check: bool = False,
+        **kwargs: object,
+    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
+        """Return a scoped source-order rolling maximum over one numeric column."""
+
+        return self._aggregate("max", column, alias=alias, check=check, **kwargs)
 
 
 class FrameTransforms:
     """Optional transformations on the shared lazy frame."""
+
+    def rolling(
+        self,
+        window: object,
+        *,
+        min_periods: int | None = None,
+        center: bool = False,
+        check: bool = False,
+        **kwargs: object,
+    ) -> "RollingFrame | UnsupportedWorkflowOperationReport":
+        """Return a scoped source-order rolling builder when admitted."""
+        from . import _workflow_reshape
+        return _workflow_reshape.rolling(
+            self, window, min_periods=min_periods, center=center, check=check, **kwargs,
+        )
 
     def rename(
         self,
@@ -678,13 +999,15 @@ class FrameTransforms:
         name = identifier(name, label="observation name")
         if getattr(self.client, "transport", "subprocess") != "native":
             raise ValueError("observations require the in-process native transport")
-        values = list(_normalize_columns(expressions)) if expressions else []
+        items = _column_items(expressions) if expressions else ()
+        values = [text for text, _ in items]
         values.extend(_format_named_aggregate(alias, expression) for alias, expression in named_expressions.items())
         if not values:
             raise ValueError("observation requires at least one aggregate")
-        if _predicate_sources(expressions, named_expressions):
+        sources, limits = _column_inputs(items, named_expressions)
+        if sources:
             raise ValueError("observation metrics cannot read another relation")
         frame = self._append(WorkflowOperation("observe", (name, *values),
-            resource_limits=_predicate_limits(expressions, named_expressions)))
+            resource_limits=limits))
         self.client._native_backend_for().declaration(frame)
         return frame

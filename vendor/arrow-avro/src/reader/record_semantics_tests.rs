@@ -4,6 +4,198 @@
 use super::*;
 
 #[test]
+fn sized_array_and_map_checks_stay_within_their_block_and_stop_on_the_first_error() {
+    // Two-byte payload followed by the array terminator and a valid id.
+    // The second boolean is malformed. A later column cannot fix that.
+    let list = Skipper::List(Box::new(Skipper::Boolean));
+    let map = Skipper::Map(Box::new(Skipper::Boolean));
+    let nested = Skipper::List(Box::new(Skipper::List(Box::new(Skipper::Boolean))));
+    for (skipper, bytes, at) in [
+        (&list, &[3, 4, 1, 7, 0, 18][..], 4),
+        (&map, &[1, 6, 2, b'k', 7, 0, 18][..], 5),
+        (&nested, &[1, 8, 1, 2, 7, 0, 0, 18][..], 5),
+    ] {
+        let mut cur = AvroCursor::new(bytes);
+        let error = skipper.skip(&mut cur).unwrap_err().to_string();
+        assert!(error.contains("boolean byte 7"), "{error}");
+        assert_eq!(cur.position(), at);
+    }
+}
+
+#[test]
+fn sized_collections_require_exact_encoded_item_bytes() {
+    let list = Skipper::List(Box::new(Skipper::Boolean));
+    for (bytes, at) in [
+        (&[1, 4, 1, 7, 0, 18][..], 3),
+        (&[3, 2, 1, 0, 18][..], 3),
+        (&[1, 0, 0, 18][..], 2),
+        (&[1, 4, 1][..], 3),
+    ] {
+        for projected in [false, true] {
+            let mut cur = AvroCursor::new(bytes);
+            let result = if projected {
+                list.skip(&mut cur)
+            } else {
+                read_blocks(&mut cur, |c| c.get_bool().map(drop)).map(drop)
+            };
+            assert!(result.is_err(), "{bytes:?}");
+            assert_eq!(cur.position(), at, "{bytes:?}");
+        }
+    }
+    // A sized block can follow an ordinary block. The id must be untouched.
+    let bytes = [2, 1, 3, 4, 0, 1, 0, 18];
+    let mut cur = AvroCursor::new(&bytes);
+    list.skip(&mut cur).unwrap();
+    assert_eq!(cur.get_long().unwrap(), 9);
+    assert_eq!(cur.position(), bytes.len());
+}
+
+#[test]
+fn zero_width_fixed_values_keep_their_length_across_flushes_and_defaults() {
+    let dtype = AvroDataType::new(Codec::Fixed(0), Default::default(), None);
+    let mut decoder = Decoder::try_new(&dtype).unwrap();
+    let mut cursor = AvroCursor::new(&[18]);
+    decoder.decode(&mut cursor).unwrap();
+    decoder.append_default(&AvroLiteral::Bytes(vec![])).unwrap();
+    assert!(
+        decoder
+            .append_default(&AvroLiteral::Bytes(vec![1]))
+            .is_err()
+    );
+    let first = decoder.flush(None).unwrap();
+    decoder.decode(&mut cursor).unwrap();
+    let second = decoder.flush(None).unwrap();
+    assert_eq!(first.len(), 2);
+    assert_eq!(second.len(), 1);
+    assert_eq!(second.data_type(), &DataType::FixedSizeBinary(0));
+    assert_eq!(second.null_count(), 0);
+    assert_eq!(cursor.get_long().unwrap(), 9);
+
+    let nullable = AvroDataType::new(
+        Codec::Fixed(0),
+        Default::default(),
+        Some(Nullability::NullFirst),
+    );
+    let mut decoder = Decoder::try_new(&nullable).unwrap();
+    let mut cursor = AvroCursor::new(&[0, 2, 0, 18]);
+    for _ in 0..3 {
+        decoder.decode(&mut cursor).unwrap();
+    }
+    let result = decoder.flush(None).unwrap();
+    assert_eq!(result.len(), 3);
+    assert!(result.is_null(0) && result.is_valid(1) && result.is_null(2));
+    assert_eq!(cursor.get_long().unwrap(), 9);
+}
+
+#[test]
+fn zero_width_records_keep_nested_counts_without_consuming_the_next_field() {
+    let wire = r#"{"type":"record","name":"row","fields":[
+        {"name":"empty","type":{"type":"record","name":"empty","fields":[]}},
+        {"name":"fixed","type":{"type":"fixed","name":"zero","size":0}},
+        {"name":"absent","type":"null"}
+    ]}"#;
+    let schema: crate::schema::Schema<'_> = serde_json::from_str(wire).unwrap();
+    let value = crate::codec::AvroField::try_from(&schema).unwrap();
+    let dtype = AvroDataType::new(
+        Codec::List(Arc::new(value.data_type().clone())),
+        Default::default(),
+        None,
+    );
+    let mut decoder = Decoder::try_new(&dtype).unwrap();
+    let omitted = Skipper::from_avro(&dtype).unwrap();
+    // Both encodings of a zero-byte run must preserve the exact child lengths.
+    for (wire, count) in [
+        (&[0xfd, 0xff, 0xff, 0xff, 0x0f, 0, 0, 18][..], i32::MAX),
+        (&[4, 3, 0, 0, 18][..], 4),
+        (&[0, 18][..], 0),
+    ] {
+        let mut selected = AvroCursor::new(wire);
+        let mut skipped = AvroCursor::new(wire);
+        decoder.decode(&mut selected).unwrap();
+        omitted.skip(&mut skipped).unwrap();
+        let result = decoder.flush(None).unwrap();
+        let list = result.as_any().downcast_ref::<ListArray>().unwrap();
+        assert_eq!(list.value_length(0), count);
+        let records = list
+            .values()
+            .as_any()
+            .downcast_ref::<StructArray>()
+            .unwrap();
+        assert_eq!(records.len(), count as usize);
+        for col in records.columns() {
+            assert_eq!(col.len(), count as usize);
+        }
+        assert_eq!(selected.get_long().unwrap(), 9);
+        assert_eq!(skipped.get_long().unwrap(), 9);
+    }
+}
+
+#[test]
+fn projected_empty_record_still_validates_each_omitted_field() {
+    // An empty *output* record can consume nonempty writer fields.
+    let projector = Projector {
+        writer_projections: vec![FieldProjection::Skip(Skipper::Boolean)],
+        default_injections: vec![].into(),
+    };
+    let mut decoder = Decoder::Record(Fields::empty(), vec![], vec![], Some(projector), 0);
+    let mut input = AvroCursor::new(&[0, 7, 1, 18]);
+    let error = decoder.decode_run(&mut input, 3).unwrap_err().to_string();
+    assert!(error.contains("boolean byte 7"), "{error}");
+    assert_eq!(input.position(), 2);
+}
+
+#[test]
+fn zero_width_runs_keep_exact_counts_and_reject_extent_or_offset_overflow() {
+    let child = AvroDataType::new(Codec::Null, Default::default(), None);
+    let dtype = AvroDataType::new(Codec::List(Arc::new(child)), Default::default(), None);
+    let omitted = Skipper::from_avro(&dtype).unwrap();
+    // -i32::MAX entries, zero payload bytes, terminator and the next field.
+    let valid = [0xfd, 0xff, 0xff, 0xff, 0x0f, 0, 0, 18];
+    let mut decoder = Decoder::try_new(&dtype).unwrap();
+    let mut selected = AvroCursor::new(&valid);
+    decoder.decode(&mut selected).unwrap();
+    let result = decoder.flush(None).unwrap();
+    let list = result.as_any().downcast_ref::<ListArray>().unwrap();
+    assert_eq!(list.value_length(0), i32::MAX);
+    assert_eq!(list.values().data_type(), &DataType::Null);
+    assert_eq!(list.values().len(), i32::MAX as usize);
+    // Offsets accumulate across records until flush.
+    let mut batch = Decoder::try_new(&dtype).unwrap();
+    batch.decode(&mut AvroCursor::new(&valid)).unwrap();
+    let error = batch.decode(&mut AvroCursor::new(&[2, 0])).unwrap_err();
+    assert!(error.to_string().contains("Avro record offset overflow"));
+    let mut skipped = AvroCursor::new(&valid);
+    omitted.skip(&mut skipped).unwrap();
+    assert_eq!(selected.get_long().unwrap(), 9);
+    assert_eq!(skipped.get_long().unwrap(), 9);
+    for bytes in [
+        &[1, 2, 0, 0][..], // null element with an unexplained payload byte
+        &[1, 1, 0][..],    // negative byte size
+        &[0xfd, 0xff, 0xff, 0xff, 0x0f, 0, 2, 0][..], // one more element
+        &[
+            0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 1, 0, 0,
+        ][..], // i64::MIN
+    ] {
+        let mut selected = AvroCursor::new(bytes);
+        let mut skipped = AvroCursor::new(bytes);
+        let error = Decoder::try_new(&dtype)
+            .unwrap()
+            .decode(&mut selected)
+            .unwrap_err();
+        let skip_error = omitted.skip(&mut skipped).unwrap_err();
+        assert_eq!(error.to_string(), skip_error.to_string());
+        if bytes == [1, 1, 0] {
+            assert!(
+                error
+                    .to_string()
+                    .contains("Block size cannot be negative, got -1")
+            );
+        }
+        assert_eq!(selected.position(), skipped.position());
+    }
+}
+
+#[test]
 fn projected_runs_end_at_materialization_width_and_null_order_changes() {
     let field = |codec, null| AvroDataType::new(codec, Default::default(), null);
     let skip = |codec, null| ResolvedField::Skip(field(codec, null));

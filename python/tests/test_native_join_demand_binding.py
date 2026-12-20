@@ -80,6 +80,49 @@ class NativeJoinDemandTests(unittest.TestCase):
             session.close()
         return sources
 
+    def test_join_window_and_top_k_declarations_share_sources_before_execution(self):
+        from query_surface.adapters import (
+            _declared_inputs, relation_dataframe, relation_native, relation_sql,
+        )
+        from query_surface.format_plan import csv_declaration, slots
+        import shardloom as sl
+        from shardloom.client import _schema_command_arg
+
+        # Cover the three interface triples without opening a file or starting
+        # a resident runtime. SQL can bind files directly. Other declarations
+        # refer to their children, so depth and child counts can differ.
+        client = sl.ShardLoomClient(transport="native")
+        self.addCleanup(client.close)
+        backend = client._native_backend_for()
+        session = backend.session
+        _, cases, _ = slots()
+        for extension in ("parquet", "arrow", "vtx", "csv", "orc", "avro", "vortex"):
+            for name in ("join", "window", "top_k"):
+                with self.subTest(extension=extension, name=name):
+                    relation = cases[name].relation
+                    paths = {s: [f"never-open/{s}.{extension}"] for s in relation.sources()}
+                    schemas = {s: csv_declaration(s) for s in paths} if extension == "csv" else None
+                    files = [(path, fmt, _schema_command_arg(schema))
+                             for path, fmt, schema in _declared_inputs(relation, paths, schemas)]
+                    frame = relation_dataframe(relation, paths, sl, client, schemas)
+                    with patch.object(backend, "session", wraps=session) as calls:
+                        dataframe = backend.declaration(frame)
+                        self.assertIs(dataframe, backend.declaration(frame))
+                        if name == "join":
+                            self.assertEqual(calls.sql.call_count, 2)
+                            self.assertEqual(calls.plan.call_count, 3)
+                    sql = session.sql(relation_sql(relation, paths), files=files)
+                    typed = session.plan(relation_native(relation, paths, self.native), files=files)
+                    for plan in (dataframe, sql, typed):
+                        self.assertCountEqual(plan.source_references, [p for p, _, _ in files])
+                        fields = plan.declaration_fields()
+                        self.assertEqual(fields["source_count"], str(len(files)))
+                        self.assertEqual(fields["repeated_source_count"], "0")
+                        self.assertEqual(fields["data_dependent_schema"], "false")
+                        self.assertEqual(fields["has_batch_input"], "false")
+                        self.assertEqual(fields["observation_count"], "0")
+        self.assertFalse(session.snapshot()["native_owner_initialized"])
+
     def test_fresh_count_mixed_multiway_and_rich_consumers_match_all_interfaces_and_formats(self):
         spec = DatasetSpec(seed=0x2910_2029, fact_rows=129, entity_rows=23,
                            product_rows=7, relationship_rows=37, calendar_rows=5, profile="null_heavy")

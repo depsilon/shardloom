@@ -385,14 +385,13 @@ records completed decisions. Preserve the per-request regressions.
       column. Request 791 fell from 1.310147 s to 0.622285 s. Retain
       checks for unproved values, changed owners, unmatched rows,
       cancellation, memory refusal, UTF-8 seams and first errors.
-    - [ ] **Collapse redundant declarations.** [Batching adjacent calls](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#adjacent-dataframe-declarations)
-      lost. Avoid constructing redundant declarations at their source.
-      Account for the three typed and three SQL stages on each traced join.
-      Separate required stages from rendering and rebinding in the [graph binder](../../python/src/shardloom/_connected.py).
-      Carry representable arguments to the same Rust binder. Compare
-      requests 20, 797 and 798 and the two other interface triples.
-      Check one action, matching plans, fields and rows, parameters,
-      alias errors, fresh resource overrides and one-shot ownership.
+    - [x] **Collapse redundant join declarations.** [Batching adjacent calls](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#adjacent-dataframe-declarations)
+      lost. The [shared stage builder](request-costs-2026-12-17.md#binding-named-join-outputs)
+      keeps the join scope and names its outputs in the same statement.
+      The three typed stages remain and SQL calls fall from three
+      to two. Check all three interface triples, one action, fields, rows,
+      parameters, alias errors, resource overrides and one-shot ownership.
+      The first-use comparison below includes this change.
     - [x] **Separate validation from retained output.** The [14 top-k traces](request-costs-2026-12-17.md#what-the-top-k-copies-did)
       reconcile every copier call. In 792, checking rich records took
       430.665 ms and gathering the changed prefix took 147.885 ms.
@@ -473,20 +472,29 @@ records completed decisions. Preserve the per-request regressions.
       Inspect nested value bytes and owner lifetimes on
       equivalent Vortex layouts. Keep the same verified typed results
       and ordered error coverage.
-    - [ ] **Reduce remaining first-use work.** Check declaration metadata,
-      resource resolution and reusable transformations against the retained
-      parent. Preserve public names, typed plans, first errors and installed
-      wheels. Apply the [complete workflow rule](../skills/benchmarking.md#python-setup-on-the-frozen-request-series)
-      and keep the native references separate.
+    - [x] **Check declaration inputs and resource inheritance.** The
+      [first-use check](../benchmarks/native-requests-formats-2026-12-19/first-use/README.md)
+      compares 343 declarations. A filter chain now checks the effective
+      ceiling of its prefix once per append. Keep sources in SQL order
+      through window edits, including source-free grants. Check public
+      exports, typed plans, errors and clean wheel installation.
+    - [x] **Measure first use on the integrated reader build.** The
+      [paired comparison](../benchmarks/native-requests-formats-2026-12-19/first-use/README.md#decision-on-the-integrated-reader-build)
+      retains the Python changes under the [workflow rule](../skills/benchmarking.md#python-setup-on-the-frozen-request-series).
+      The 489 paired workflows saved 0.532421 s on identical native
+      binaries. Keep both engine increases, the earlier native references
+      and the 636 additional candidate observations separate.
     - [x] **Test shared operator work.** The [results](operator-experiments-2026-12-17.md#results-on-the-retained-build)
       map all thirty proposals to their trials or inspection evidence.
       Stable integer placement avoided comparisons across shuffled
       windows. The [match-position experiment](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#borrowed-match-positions)
       did not justify retaining a second position cache.
-    - [ ] **Check the remaining shared costs.** Use the [owner map](request-costs-2026-12-17.md#where-the-work-belongs)
-      to test group and frame state, source generation checks, footer
-      reads, scheduling, report conversion and writer probes at their
-      callers. Record a decision and a negative control for each.
+    - [x] **Check the remaining shared costs.** The [caller checks](request-costs-2026-12-17.md#checks-at-the-shared-callers)
+      distinguish group remaps from intern calls, complete frame blocks
+      from partial reuse, and held results from worker waits. Keep file
+      generation checks and the single footer per open. Test report
+      ownership and writer decisions against explicit exports and real
+      file readback. No timing decision follows from these controls.
     - [x] **Record all thirty operator decisions.** The
       [offline verifier](../benchmarks/native-requests-source-reuse-2026-12-16/verify.py) reconciles
       each change with its retained parent, the two cohort totals,

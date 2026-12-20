@@ -5,7 +5,6 @@ from __future__ import annotations
 import re
 import threading
 from collections.abc import Mapping
-from dataclasses import replace
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from typing import NamedTuple
@@ -342,10 +341,10 @@ def _bind_stages(backend, current, binding, binding_for, spill):
             child = binding_for(operation.right_frame)
             relations.append(("__sl_right", child.plan))
             references.update(child.references)
-            group = (replace(operation, right_statement="SELECT * FROM __sl_right"), *group[1:])
-        rendered = _render_group("SELECT * FROM __sl_input", group, columns,
-                                 0,
-                                 bound_source="__sl_input")
+        rendered = _render_group(
+            "SELECT * FROM __sl_input", group, columns, 0, bound_source="__sl_input",
+            bound_right="__sl_right" if operation.right_frame is not None else None,
+        )
         if rendered is None:
             raise ValueError("DataFrame stage has no admitted native relational lowering")
         extra = tuple(item for op in group for item in op.source_bindings if item.uri not in references)

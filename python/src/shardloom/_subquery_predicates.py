@@ -6,7 +6,7 @@ from __future__ import annotations
 from . import query as q
 from .query import (
     ColumnExpression, LazyFrame, PredicateExpression, _normalize_expression_column,
-    _normalize_output_column_name, _predicate_limits, _predicate_sources,
+    _normalize_output_column_name, _expression_inputs,
 )
 
 
@@ -40,8 +40,7 @@ class RelationPredicates:
         )
         return PredicateExpression(
             f"{self.sql} IN (SELECT {source_column} FROM {source_ref}{tail})",
-            _predicate_sources(self, source, where, having),
-            resource_limits=_predicate_limits(self, source, where, having),
+            *_expression_inputs(self, source, where, having),
         )
 
     def any_source(
@@ -74,7 +73,7 @@ class RelationPredicates:
             descending=descending,
             limit=limit,
         )
-        return PredicateExpression(predicate.sql, _predicate_sources(self, predicate), resource_limits=_predicate_limits(self, predicate))
+        return PredicateExpression(predicate.sql, *_expression_inputs(self, predicate))
 
     def all_source(
         self,
@@ -106,7 +105,7 @@ class RelationPredicates:
             descending=descending,
             limit=limit,
         )
-        return PredicateExpression(predicate.sql, _predicate_sources(self, predicate), resource_limits=_predicate_limits(self, predicate))
+        return PredicateExpression(predicate.sql, *_expression_inputs(self, predicate))
 
     def not_in_source(
         self,
@@ -135,8 +134,7 @@ class RelationPredicates:
         )
         return PredicateExpression(
             f"{self.sql} NOT IN (SELECT {source_column} FROM {source_ref}{tail})",
-            _predicate_sources(self, source, where, having),
-            resource_limits=_predicate_limits(self, source, where, having),
+            *_expression_inputs(self, source, where, having),
         )
 
 
@@ -160,7 +158,7 @@ def scalar_subquery(source: LazyFrame) -> ColumnExpression:
                  if source.client.transport == "native" else source._relation_statement())
     if statement is None or not statement.strip():
         raise ValueError("scalar_subquery source has no native relational declaration")
-    return ColumnExpression(f"({statement})", _predicate_sources(source), resource_limits=_predicate_limits(source))
+    return ColumnExpression(f"({statement})", *_expression_inputs(source))
 
 
 def row_in(columns: object, rows: object) -> PredicateExpression:
@@ -403,8 +401,7 @@ def _row_value_in_source_predicate(
     operator = "NOT IN" if negated else "IN"
     return q.PredicateExpression(
         f"({column_sql}) {operator} (SELECT {source_column_sql} FROM {source_ref}{tail})",
-        q._predicate_sources(source, where, having),
-        resource_limits=q._predicate_limits(source, where, having),
+        *q._expression_inputs(source, where, having),
     )
 
 
@@ -438,8 +435,7 @@ def _exists_source_predicate(
     operator = "NOT EXISTS" if negated else "EXISTS"
     return q.PredicateExpression(
         f"{operator} (SELECT {projection_sql} FROM {source_ref}{tail})",
-        q._predicate_sources(source, where, having),
-        resource_limits=q._predicate_limits(source, where, having),
+        *q._expression_inputs(source, where, having),
     )
 
 
@@ -476,8 +472,7 @@ def _quantified_source_predicate(
     return q.PredicateExpression(
         f"{column_sql} {operator} {quantifier} "
         f"(SELECT {source_column_sql} FROM {source_ref}{tail})",
-        q._predicate_sources(source, where, having),
-        resource_limits=q._predicate_limits(source, where, having),
+        *q._expression_inputs(source, where, having),
     )
 
 

@@ -9,17 +9,16 @@ import json
 import math
 import operator as _operator
 import os
-import re
+import re as re  # Preserve the historical module export.
 from dataclasses import field, replace as _dataclass_replace
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
-from pathlib import Path
+from pathlib import Path as Path  # Preserve the historical module export.
 from typing import TYPE_CHECKING as _TYPE_CHECKING
 from typing import Any, Iterable, Mapping, Sequence, Union, cast
 
 from ._compat import dataclass
 from . import _deferred_expression as _deferred
-from . import _sql_ast
 from . import _workflow_reports as _reports
 from ._native_backend import NativePlanState
 from ._workflow_io import (
@@ -45,13 +44,8 @@ from .client import (
     _jsonl_object_rows,
     _required_field,
 )
-from .models import (
-    ClaimSummary,
-    Diagnostic,
-    EvidenceSummary,
-    OutputEnvelope,
-    RuntimeActivationSummary,
-)
+from . import models as _models
+from .models import Diagnostic, OutputEnvelope
 from .execution_resources import (
     ExecutionResourceLimits, ExecutionResources, merge_resource_limits,
     _LocalRequest, local_declaration, local_resources,
@@ -176,42 +170,7 @@ class WorkflowOperation:
 
 
 @dataclass(frozen=True, slots=True)
-class WorkflowPlanTransform:
-    """Caller-declared plan transform accepted by `LazyFrame.pipe(...)`.
-
-    This is a plan-construction helper, not a data UDF. The callable receives a
-    `LazyFrame` and must return a `LazyFrame`; terminal execution still goes
-    through ShardLoom's normal no-fallback Vortex-prepared/native routes.
-    """
-
-    name: str
-    function: object
-
-    def apply(self, frame: "LazyFrame", *args: object, **kwargs: object) -> object:
-        """Apply the caller-owned transform to a lazy ShardLoom plan."""
-
-        result = self.function(frame, *args, **kwargs)  # type: ignore[misc]
-        if isinstance(result, LazyFrame) and result.client is not frame.client:
-            raise ValueError("plan transform returned a DataFrame from another context")
-        return result
-
-
-@dataclass(frozen=True, slots=True)
-class WorkflowColumnTransform:
-    """Caller-declared column transform accepted by scoped map/applymap/transform paths."""
-
-    items: tuple[tuple[str, object], ...]
-
-
-@dataclass(frozen=True, slots=True)
-class WorkflowRowTransform:
-    """Caller-declared row transform accepted by scoped map_rows paths."""
-
-    items: tuple[tuple[str, object], ...]
-
-
-@dataclass(frozen=True, slots=True)
-class PredicateExpression:
+class PredicateExpression(_deferred.ExpressionInputs):
     """A scoped SQL predicate expression for ShardLoom local-source smokes."""
 
     sql: str
@@ -247,8 +206,7 @@ class PredicateExpression:
 
 def _logical_predicate(left, token, constructor, right):
     result = PredicateExpression(
-        f"({left.sql} {token} {_predicate_sql(right)})", _predicate_sources(left, right),
-        resource_limits=_predicate_limits(left, right),
+        f"({left.sql} {token} {_predicate_sql(right)})", *_expression_inputs(left, right),
     )
     child = right._declaration if isinstance(right, (PredicateExpression, ColumnExpression)) else None
     return _deferred.attach(result, _deferred.compose(constructor, left._declaration, child))
@@ -279,7 +237,7 @@ _BINARY_CONSTRUCTORS = {
 
 
 @dataclass(frozen=True, slots=True)
-class WindowExpression:
+class WindowExpression(_deferred.ExpressionInputs):
     """A SQL window declaration submitted to the shared native engine."""
 
     sql: str
@@ -410,7 +368,7 @@ else:
 
 
 @dataclass(frozen=True, slots=True)
-class ColumnExpression(_ColumnMethods):
+class ColumnExpression(_ColumnMethods, _deferred.ExpressionInputs):
     """A scoped column expression for Python query-builder predicates."""
 
     sql: str
@@ -433,7 +391,7 @@ class ColumnExpression(_ColumnMethods):
         if not isinstance(specification, WindowSpec):
             raise TypeError("over() requires a WindowSpec")
         return WindowExpression(f"{self.sql} OVER ({specification.sql})",
-            _predicate_sources(self, specification), _predicate_limits(self, specification))
+            *_expression_inputs(self, specification))
 
     def forward_fill(self) -> "ColumnExpression":
         """Declare native forward filling for use with :meth:`over`."""
@@ -469,7 +427,7 @@ class ColumnExpression(_ColumnMethods):
         rhs = other if isinstance(other, ColumnExpression) else col(other)
         return ColumnExpression(
             f"{name}({self.sql},{rhs.sql},{precision},{scale},{_sql_string_literal(rounding)})",
-            _predicate_sources(self, rhs), resource_limits=_predicate_limits(self, rhs),
+            *_expression_inputs(self, rhs),
         )
 
     def decimal_add(self, other, precision, scale, rounding) -> "ColumnExpression":
@@ -494,8 +452,7 @@ class ColumnExpression(_ColumnMethods):
             raise TypeError("aggregate filter requires a PredicateExpression or ColumnExpression")
         result = ColumnExpression(
             f"{self.sql} FILTER (WHERE {predicate.sql})",
-            _predicate_sources(self, predicate),
-            resource_limits=_predicate_limits(self, predicate),
+            *_expression_inputs(self, predicate),
         )
         from . import _reductions
         return _reductions.filtered(result, self._measure, predicate)
@@ -535,8 +492,7 @@ class ColumnExpression(_ColumnMethods):
     def _compare(self, operator: str, value: object) -> PredicateExpression:
         rhs = self._comparison_rhs(value)
         result = PredicateExpression(
-            f"{self.sql} {operator} {rhs}", _predicate_sources(self, value),
-            resource_limits=_predicate_limits(self, value),
+            f"{self.sql} {operator} {rhs}", *_expression_inputs(self, value),
         )
         return _deferred.attach(result, self._binary_declaration(operator, value))
 
@@ -551,8 +507,7 @@ class ColumnExpression(_ColumnMethods):
         )
         result = ColumnExpression(
             f"{_parenthesize_numeric_operand(self.sql)} {operator} {rhs}",
-            _predicate_sources(self, value),
-            resource_limits=_predicate_limits(self, value),
+            *_expression_inputs(self, value),
         )
         return _deferred.attach(result, self._binary_declaration(operator, value))
 
@@ -657,8 +612,7 @@ class ColumnExpression(_ColumnMethods):
 
         return PredicateExpression(
             f"{self.sql} IS DISTINCT FROM {self._comparison_rhs(value, nullable=True)}",
-            _predicate_sources(self, value),
-            resource_limits=_predicate_limits(self, value),
+            *_expression_inputs(self, value),
         )
 
     def is_not_distinct_from(self, value: object) -> PredicateExpression:
@@ -666,8 +620,7 @@ class ColumnExpression(_ColumnMethods):
 
         return PredicateExpression(
             f"{self.sql} IS NOT DISTINCT FROM {self._comparison_rhs(value, nullable=True)}",
-            _predicate_sources(self, value),
-            resource_limits=_predicate_limits(self, value),
+            *_expression_inputs(self, value),
         )
 
     def _comparison_rhs(self, value: object, *, nullable: bool = False) -> str:
@@ -702,8 +655,7 @@ class ColumnExpression(_ColumnMethods):
 
         return ColumnExpression(
             f"COALESCE({self.sql}, {_sql_case_branch(value)})",
-            _predicate_sources(self, value),
-            resource_limits=_predicate_limits(self, value),
+            *_expression_inputs(self, value),
         )
 
     def null_if(self, value: object) -> "ColumnExpression":
@@ -711,8 +663,7 @@ class ColumnExpression(_ColumnMethods):
 
         return ColumnExpression(
             f"NULLIF({self.sql}, {_sql_case_branch(value)})",
-            _predicate_sources(self, value),
-            resource_limits=_predicate_limits(self, value),
+            *_expression_inputs(self, value),
         )
 
     def isin(self, *values: object) -> PredicateExpression:
@@ -742,8 +693,7 @@ class ColumnExpression(_ColumnMethods):
 
         return PredicateExpression(
             f"({self.sql} >= {self._comparison_literal(lower)} AND {self.sql} <= {self._comparison_literal(upper)})",
-            _predicate_sources(self, lower, upper),
-            resource_limits=_predicate_limits(self, lower, upper),
+            *_expression_inputs(self, lower, upper),
         )
 
     def cast(self, dtype: object) -> "ColumnExpression":
@@ -767,103 +717,6 @@ class ColumnExpression(_ColumnMethods):
             result,
             _deferred.compose(_operator.methodcaller("cast", normalized_dtype, tolerant=tolerant), self._declaration),
         )
-
-@dataclass(frozen=True, slots=True)
-class WorkflowCertificationReport:
-    """Report-only certificate surfaces for a lazy workflow."""
-
-    workflow: "LazyFrame"
-    execution_certificate_plan: OutputEnvelope
-    native_io_envelope_plan: OutputEnvelope
-    certification_capabilities: OutputEnvelope
-
-    @property
-    def envelopes(self) -> tuple[OutputEnvelope, ...]:
-        """Return all certificate-related envelopes."""
-
-        return (
-            self.execution_certificate_plan,
-            self.native_io_envelope_plan,
-            self.certification_capabilities,
-        )
-
-    @property
-    def fallback_attempted(self) -> bool:
-        """Whether any certificate surface attempted fallback execution."""
-
-        return any(envelope.fallback.attempted for envelope in self.envelopes)
-
-    @property
-    def diagnostics(self) -> tuple[Diagnostic, ...]:
-        """Return certificate and capability diagnostics."""
-
-        return tuple(
-            diagnostic
-            for envelope in self.envelopes
-            for diagnostic in envelope.diagnostics
-        )
-
-
-@dataclass(frozen=True, slots=True)
-class UnsupportedWorkflowReport:
-    """Aggregated diagnostics for report-only lazy workflow inspection."""
-
-    workflow: "LazyFrame"
-    input_plan: OutputEnvelope
-    explain: OutputEnvelope
-    estimate: OutputEnvelope
-    certification: WorkflowCertificationReport
-
-    @property
-    def envelopes(self) -> tuple[OutputEnvelope, ...]:
-        """Return all envelopes collected for the report."""
-
-        return (
-            self.input_plan,
-            self.explain,
-            self.estimate,
-            *self.certification.envelopes,
-        )
-
-    @property
-    def diagnostics(self) -> tuple[Diagnostic, ...]:
-        """Return all diagnostics across the collected envelopes."""
-
-        return tuple(
-            diagnostic
-            for envelope in self.envelopes
-            for diagnostic in envelope.diagnostics
-        )
-
-    @property
-    def fallback_attempted(self) -> bool:
-        """Whether any inspected surface attempted fallback execution."""
-
-        return any(envelope.fallback.attempted for envelope in self.envelopes)
-
-    @property
-    def unsupported_reasons(self) -> tuple[str, ...]:
-        """Return stable unsupported diagnostic reasons/messages."""
-
-        reasons: list[str] = []
-        for diagnostic in self.diagnostics:
-            if diagnostic.reason:
-                reasons.append(diagnostic.reason)
-            elif diagnostic.message:
-                reasons.append(diagnostic.message)
-        return tuple(dict.fromkeys(reasons))
-
-    @property
-    def materialization_boundaries(self) -> tuple[str, ...]:
-        """Return materialization-related fields from collected envelopes."""
-
-        boundaries: list[str] = []
-        for envelope in self.envelopes:
-            for key, value in envelope.field_map.items():
-                if "materialization" in key and value not in {"", "false", "none"}:
-                    boundaries.append(f"{envelope.command}:{key}={value}")
-        return tuple(dict.fromkeys(boundaries))
-
 
 @dataclass(frozen=True, slots=True)
 class UnsupportedWorkflowOperationReport:
@@ -926,19 +779,19 @@ class UnsupportedWorkflowOperationReport:
         return self.envelope.field_bool("write_io", False) is True
 
     @property
-    def evidence_summary(self) -> EvidenceSummary:
+    def evidence_summary(self) -> _models.EvidenceSummary:
         """Return the compact evidence summary for this unsupported diagnostic."""
 
         return self.envelope.evidence_summary
 
     @property
-    def activation_summary(self) -> RuntimeActivationSummary:
+    def activation_summary(self) -> _models.RuntimeActivationSummary:
         """Return compact runtime activation evidence for this unsupported diagnostic."""
 
         return self.envelope.activation_summary
 
     @property
-    def claim_summary(self) -> ClaimSummary:
+    def claim_summary(self) -> _models.ClaimSummary:
         """Return the compact claim summary for this unsupported diagnostic."""
 
         return self.envelope.claim_summary
@@ -1353,19 +1206,19 @@ class Result:
         )
 
     @property
-    def evidence_summary(self) -> EvidenceSummary:
+    def evidence_summary(self) -> _models.EvidenceSummary:
         """Return compact evidence from the backing Vortex primitive."""
 
         return self.envelope.evidence_summary
 
     @property
-    def activation_summary(self) -> RuntimeActivationSummary:
+    def activation_summary(self) -> _models.RuntimeActivationSummary:
         """Return compact runtime activation evidence for this Vortex workflow."""
 
         return self.envelope.activation_summary
 
     @property
-    def claim_summary(self) -> ClaimSummary:
+    def claim_summary(self) -> _models.ClaimSummary:
         """Return compact claim posture from the backing Vortex primitive."""
 
         return self.envelope.claim_summary
@@ -1498,114 +1351,6 @@ class Result:
 VortexWorkflowExecutionReport = Result
 
 
-@dataclass(frozen=True, slots=True)
-class RollingFrame:
-    """Scoped source-order rolling builder for admitted native Vortex windows."""
-
-    frame: "LazyFrame"
-    window: int
-    min_periods: int
-    center: bool = False
-
-    def _aggregate(
-        self,
-        aggregate: str,
-        column: object,
-        *,
-        alias: object | None = None,
-        check: bool = False,
-        **kwargs: object,
-    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
-        from ._workflow_reshape import _normalize_rolling_aggregate_target, _vortex_rolling_window_payload
-        target_ref = _normalize_rolling_aggregate_target(
-            aggregate,
-            column,
-            alias=alias,
-            kwargs=kwargs,
-        )
-        if kwargs:
-            return self.frame._unsupported_operation(
-                f"rolling-{aggregate}",
-                target_ref,
-                check=check,
-            )
-        payload = _vortex_rolling_window_payload(
-            column,
-            output_column=alias,
-            window_size=self.window,
-            min_periods=self.min_periods,
-            aggregate=aggregate,
-            center=self.center,
-        )
-        if payload is None:
-            return self.frame._unsupported_operation(
-                f"rolling-{aggregate}",
-                target_ref,
-                check=check,
-            )
-        return self.frame._append(WorkflowOperation("rolling_window", (payload,)))
-
-    def sum(
-        self,
-        column: object,
-        *,
-        alias: object | None = None,
-        check: bool = False,
-        **kwargs: object,
-    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
-        """Return a scoped source-order rolling sum over one numeric column."""
-
-        return self._aggregate("sum", column, alias=alias, check=check, **kwargs)
-
-    def mean(
-        self,
-        column: object,
-        *,
-        alias: object | None = None,
-        check: bool = False,
-        **kwargs: object,
-    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
-        """Return a scoped source-order rolling mean over one numeric column."""
-
-        return self._aggregate("mean", column, alias=alias, check=check, **kwargs)
-
-    def count(
-        self,
-        column: object,
-        *,
-        alias: object | None = None,
-        check: bool = False,
-        **kwargs: object,
-    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
-        """Return a scoped source-order rolling row count over one scalar column."""
-
-        return self._aggregate("count", column, alias=alias, check=check, **kwargs)
-
-    def min(
-        self,
-        column: object,
-        *,
-        alias: object | None = None,
-        check: bool = False,
-        **kwargs: object,
-    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
-        """Return a scoped source-order rolling minimum over one numeric column."""
-
-        return self._aggregate("min", column, alias=alias, check=check, **kwargs)
-
-    def max(
-        self,
-        column: object,
-        *,
-        alias: object | None = None,
-        check: bool = False,
-        **kwargs: object,
-    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
-        """Return a scoped source-order rolling maximum over one numeric column."""
-
-        return self._aggregate("max", column, alias=alias, check=check, **kwargs)
-
-
 if _TYPE_CHECKING:
     from ._frame_outputs import FrameOutputs as _FrameOutputs
     from ._frame_inspection import FrameInspection as _FrameInspection
@@ -1662,6 +1407,7 @@ else:
         unsupported_report = _DeferredMethod("_frame_inspection", "FrameInspection")
         _native_vortex_blocker_operation = _DeferredMethod("_frame_inspection", "FrameInspection")
 
+        rolling = _DeferredMethod("_frame_transforms", "FrameTransforms")
         rename = _DeferredMethod("_frame_transforms", "FrameTransforms")
         rename_columns = _DeferredMethod("_frame_transforms", "FrameTransforms")
         drop = _DeferredMethod("_frame_transforms", "FrameTransforms")
@@ -1761,9 +1507,10 @@ class LazyFrame(_FrameMethods):
                 # Native binding accounts for lexical CTE scopes and source-free
                 # relations. Physical source paths cannot identify these policies.
                 used = frozenset(plan.bound_input_indices)
-                limits = merge_resource_limits(frame.resource_limits, _predicate_limits(
-                    tuple(value for index, (_, value) in enumerate(bound) if index in used)
-                ))
+                limits = merge_resource_limits(
+                    frame.resource_limits,
+                    *(value.resource_limits for index, (_, value) in enumerate(bound) if index in used),
+                )
                 if limits != frame.resource_limits:
                     # Resource inheritance changes the action grant only. Keep
                     # the exact declaration used to discover the bound inputs.
@@ -1828,18 +1575,20 @@ class LazyFrame(_FrameMethods):
         return "sql" if self.source.relation is not None else "dataframe"
 
     def __post_init__(self) -> None:
+        # Freeze the same operations whose ceilings we admit, including
+        # direct construction and dataclasses.replace with a new sequence.
+        operations = tuple(self.operations)
+        object.__setattr__(self, "operations", operations)
         limits = merge_resource_limits(
             self.resource_limits, getattr(self.client, "resource_limits", None),
-            _predicate_limits(self.operations),
+            *(op.resource_limits for op in operations),
         )
         resources = local_declaration(
             resources=self.resources, inherited=getattr(self.client, "resources", None),
             limits=limits,
         )
         object.__setattr__(self, "resources", resources)
-        object.__setattr__(self, "resource_limits", merge_resource_limits(
-            limits, resources.limits if resources is not None else None,
-        ))
+        object.__setattr__(self, "resource_limits", resources.limits if resources is not None else limits)
 
     @property
     def source_format(self) -> str:
@@ -1864,22 +1613,15 @@ class LazyFrame(_FrameMethods):
     def with_engine(self, engine_mode: str) -> "LazyFrame":
         """Return this lazy workflow with a different requested engine mode."""
 
-        return LazyFrame(
-            source=self.source,
-            client=self.client,
-            operations=self.operations,
-            engine_mode=_normalize_engine_mode(engine_mode),
-            resources=self.resources, resource_limits=self.resource_limits,
-        )
+        return self._extend((), _normalize_engine_mode(engine_mode))
 
     def filter(self, predicate: object) -> "LazyFrame":
         """Return a lazy plan with an added filter predicate."""
 
         value = _normalize_raw_or_typed_predicate("filter predicate", predicate)
         kind = "having" if self._can_append_having() else "filter"
-        operation = WorkflowOperation(
-            kind, (value,), _predicate_sources(predicate), resource_limits=_predicate_limits(predicate)
-        )
+        sources, limits = _expression_inputs(predicate)
+        operation = WorkflowOperation(kind, (value,), sources, resource_limits=limits)
         if kind == "filter" and isinstance(predicate, (PredicateExpression, ColumnExpression)):
             child = predicate._declaration
             if child is not None and not child.aliased:
@@ -1915,16 +1657,17 @@ class LazyFrame(_FrameMethods):
 
         value = _normalize_raw_or_typed_predicate("HAVING predicate", predicate)
         if self._can_append_having():
-            return self._append(WorkflowOperation("having", (value,), _predicate_sources(predicate), resource_limits=_predicate_limits(predicate)))
+            sources, limits = _expression_inputs(predicate)
+            return self._append(WorkflowOperation("having", (value,), sources, resource_limits=limits))
         raise ValueError("HAVING must follow the aggregate stage; use filter() after ordering, limit or set operations")
 
     def select(self, *columns: object) -> "LazyFrame":
         """Return a lazy plan with an added projection."""
 
         items = _column_items(columns)
+        sources, limits = _column_inputs(items)
         operation = WorkflowOperation(
-            "select", tuple(text for text, _ in items), _predicate_sources(columns),
-            resource_limits=_predicate_limits(columns),
+            "select", tuple(text for text, _ in items), sources, resource_limits=limits,
         )
         declarations = []
         for text, item in items:
@@ -1947,21 +1690,6 @@ class LazyFrame(_FrameMethods):
         """Alias for `select(...)` using familiar DataFrame/project naming."""
 
         return self.select(*columns)
-
-    def rolling(
-        self,
-        window: object,
-        *,
-        min_periods: int | None = None,
-        center: bool = False,
-        check: bool = False,
-        **kwargs: object,
-    ) -> "RollingFrame | UnsupportedWorkflowOperationReport":
-        """Return a scoped source-order rolling builder when admitted."""
-        from . import _workflow_reshape
-        return _workflow_reshape.rolling(
-            self, window, min_periods=min_periods, center=center, check=check, **kwargs,
-        )
 
     def distinct(self) -> "LazyFrame":
         """Return a lazy plan with row-level duplicate removal."""
@@ -2046,8 +1774,7 @@ class LazyFrame(_FrameMethods):
         """Return a scoped computed-column workflow when admitted."""
 
         column_name = _normalize_output_column_name(name)
-        expression_sources = _predicate_sources(expression)
-        expression_limits = _predicate_limits(expression)
+        expression_sources, expression_limits = _expression_inputs(expression)
         try:
             literal = (
                 expression
@@ -2284,12 +2011,13 @@ class LazyFrame(_FrameMethods):
         right_statement = other._join_reference()
         if right_statement is None or not self._can_pass_relation():
             raise ValueError("join_asof() requires two admitted native relations")
+        sources, limits = self._join_inputs(other)
         return self._append(WorkflowOperation(
             "join_asof",
             (other.source.uri, left_key, right_key, ",".join(left_keys), ",".join(right_keys),
              strategy, "" if tolerance is None else str(tolerance), "true" if allow_exact_matches else "false"),
-            source_bindings=self._join_bindings(other), right_statement=right_statement,
-            resource_limits=_predicate_limits(other), right_frame=other,
+            source_bindings=sources, right_statement=right_statement,
+            resource_limits=limits, right_frame=other,
         ))
 
     def join(
@@ -2325,12 +2053,15 @@ class LazyFrame(_FrameMethods):
             return self._unsupported_operation("native-vortex-join", target, check=check)
         return self._unsupported_operation("join", target, check=check)
 
-    def _join_bindings(self, other, condition=None) -> tuple[WorkflowSource, ...]:
-        # A native join already retains its right frame in a named slot.
-        # Only an expression using that same frame needs a second name.
+    def _join_inputs(self, other, condition=None):
+        # The native binder already holds the right frame. Only the
+        # condition can require another source name for the same frame.
         if getattr(self.client, "transport", None) == "native":
-            return _predicate_sources(condition)
-        return _predicate_sources(other, condition)
+            sources, limits = _expression_inputs(condition)
+            if isinstance(other, LazyFrame):
+                limits = merge_resource_limits(other.resource_limits, limits)
+            return sources, limits
+        return _expression_inputs(other, condition)
 
     def _join_reference(self) -> str | None:
         # The native binder retains the frame. Never expand its stages here.
@@ -2363,23 +2094,20 @@ class LazyFrame(_FrameMethods):
                 return None
         if not (columns or predicate is not None or how == "cross") or not self._can_pass_relation():
             return None
+        sources, limits = self._join_inputs(other, condition)
         return self._append(WorkflowOperation(
             "join", (right_uri, columns, columns, how, "f", "d", predicate or ""),
-            source_bindings=self._join_bindings(other, condition),
+            source_bindings=sources,
             right_statement=right_statement,
-            resource_limits=_predicate_limits(other, condition),
+            resource_limits=limits,
             right_frame=other if isinstance(other, LazyFrame) else None,
         ))
 
     def group_by(self, *columns: object) -> "GroupedLazyFrame":
         """Return a grouped lazy workflow handle for scoped aggregation."""
 
-        return GroupedLazyFrame(
-            workflow=self,
-            columns=_normalize_columns(columns),
-            source_bindings=_predicate_sources(columns),
-            resource_limits=_predicate_limits(columns),
-        )
+        items = _column_items(columns)
+        return GroupedLazyFrame(self, tuple(text for text, _ in items), *_column_inputs(items))
 
     def groupby(self, *columns: object) -> "GroupedLazyFrame":
         """Alias for `group_by(...)` using pandas-style naming."""
@@ -2432,13 +2160,12 @@ class LazyFrame(_FrameMethods):
     ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
         """Return a scoped sort workflow when admitted, otherwise report unsupported."""
 
-        normalized_columns = _normalize_columns(columns)
+        items = _column_items(columns)
+        normalized_columns = tuple(text for text, _ in items)
         direction = "desc" if descending else "asc"
         null_ordering = _normalize_sort_nulls(nulls)
-        target = f"{direction}:{','.join(normalized_columns)}"
-        if null_ordering is not None:
-            target = f"{target}:nulls_{null_ordering}"
         if self._can_append_sort(normalized_columns):
+            sources, limits = _column_inputs(items)
             return self._append(
                 WorkflowOperation(
                     "sort",
@@ -2447,10 +2174,12 @@ class LazyFrame(_FrameMethods):
                         normalized_columns,
                         null_ordering,
                     ),
-                    _predicate_sources(columns),
-                    resource_limits=_predicate_limits(columns),
+                    sources, resource_limits=limits,
                 )
             )
+        target = f"{direction}:{','.join(normalized_columns)}"
+        if null_ordering is not None:
+            target = f"{target}:nulls_{null_ordering}"
         return self._unsupported_operation("sort", target, check=check)
 
     def order_by(
@@ -2493,14 +2222,12 @@ class LazyFrame(_FrameMethods):
     ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
         """Declare native window projections, including SQL frame bounds and exclusions."""
 
-        values = _normalize_window_expressions(expressions)
-        target = ",".join(values)
-        if values and self._can_pass_relation():
-            return self._append(WorkflowOperation(
-                "window", values, _predicate_sources(expressions),
-                resource_limits=_predicate_limits(expressions),
-            ))
-        return self._unsupported_operation("window", target, check=check)
+        items = _column_items(expressions, label="window expressions")
+        values = tuple(text for text, _ in items)
+        if self._can_pass_relation():
+            sources, limits = _column_inputs(items)
+            return self._append(WorkflowOperation("window", values, sources, resource_limits=limits))
+        return self._unsupported_operation("window", ",".join(values), check=check)
 
     def schema(
         self,
@@ -2528,13 +2255,18 @@ class LazyFrame(_FrameMethods):
         return self.client._native_backend_for().schema(self, allocation)
 
     def _append(self, operation: WorkflowOperation, *following: WorkflowOperation) -> "LazyFrame":
-        return LazyFrame(
-            source=self.source,
-            client=self.client,
-            operations=(*self.operations, operation, *following),
-            engine_mode=self.engine_mode,
-            resources=self.resources, resource_limits=self.resource_limits,
+        return self._extend((operation, *following), self.engine_mode)
+
+    def _extend(self, added: tuple[WorkflowOperation, ...], engine_mode: str) -> "LazyFrame":
+        # This immutable frame already owns the intersection for its prefix.
+        # Admit the new operations with that ceiling and the current client
+        # policy. Only then attach the prefix to the fresh, unbound frame.
+        frame = LazyFrame(
+            source=self.source, client=self.client, operations=added,
+            engine_mode=engine_mode, resources=self.resources, resource_limits=self.resource_limits,
         )
+        object.__setattr__(frame, "operations", self.operations + added)
+        return frame
 
     def _with_rewritten_projection(
         self, projection: tuple[str, ...] | None, *, wildcard: str | None = None,
@@ -2589,7 +2321,7 @@ class LazyFrame(_FrameMethods):
                     "sql", "", relation=_deferred.attach(relation, kind), _session=self.source._session,
                 )
                 return LazyFrame(
-                    source, self.client, resources=self.resources, resource_limits=_predicate_limits(self, other),
+                    source, self.client, resources=self.resources, resource_limits=merge_resource_limits(self.resource_limits, other.resource_limits),
                 )
             from ._relational_sql import render_frame
 
@@ -2600,7 +2332,7 @@ class LazyFrame(_FrameMethods):
                     statement=f"{left} {keyword} {right}",
                     client=self.client,
                     source_bindings=(*self._declared_sources(), *other._declared_sources()),
-                    resources=self.resources, resource_limits=_predicate_limits(self, other),
+                    resources=self.resources, resource_limits=merge_resource_limits(self.resource_limits, other.resource_limits),
                 )
                 if self.source._session is not None:
                     from .session import _session_frame
@@ -2761,13 +2493,16 @@ def _grouping_frame(frame: LazyFrame, kind: str, units: tuple[object, ...], *, d
         raise ValueError("grouping_sets requires at least one set; use [] for the total")
     keys: list[str] = []
     rendered: list[str] = []
+    inputs = []
     for unit in units:
         values = (unit,) if isinstance(unit, (str, ColumnExpression)) else tuple(unit)
-        normalized = tuple(dict.fromkeys(_normalize_columns(values))) if values else ()
+        items = _column_items(values) if values else ()
+        inputs.extend(value for _, value in items)
+        normalized = tuple(dict.fromkeys(text for text, _ in items))
         keys.extend(name for name in normalized if name not in keys)
         rendered.append("(" + ",".join(normalized) + ")" if kind == "GROUPING SETS" or len(normalized) != 1 else normalized[0])
     clause = ("DISTINCT " if distinct else "") + f"{kind}({','.join(rendered)})"
-    return GroupedLazyFrame(frame, tuple(keys), _predicate_sources(units), _predicate_limits(units), clause)
+    return GroupedLazyFrame(frame, tuple(keys), *_expression_inputs(*inputs), clause)
 
 
 def read_vortex(
@@ -2790,72 +2525,6 @@ def read_vortex(
     )
 
 
-def plan_transform(
-    function: object | None = None,
-    *,
-    name: object | None = None,
-) -> object:
-    """Declare a workflow-level transform admitted by `LazyFrame.pipe(...)`.
-
-    The wrapped callable runs only during lazy plan construction. It must
-    return a `LazyFrame`; data execution remains inside ShardLoom's terminal
-    Vortex-prepared/native routes.
-    """
-
-    if function is None:
-
-        def decorator(candidate: object) -> WorkflowPlanTransform:
-            return plan_transform(candidate, name=name)  # type: ignore[return-value]
-
-        return decorator
-    if not callable(function):
-        raise TypeError("plan_transform requires a callable")
-    default_name = getattr(function, "__name__", "plan_transform")
-    transform_name = _normalize_plan_transform_name(
-        default_name if name is None else name,
-    )
-    return WorkflowPlanTransform(transform_name, function)
-
-
-def column_transform(
-    columns: Mapping[str, object] | Sequence[tuple[object, object]] | None = None,
-    **named_expressions: object,
-) -> WorkflowColumnTransform:
-    """Declare scoped column rewrites for `map`, `applymap`, or `transform`.
-
-    The wrapper is declarative. It does not execute Python row/cell functions;
-    terminal execution still lowers through ShardLoom's native/prepared routes.
-    """
-
-    return WorkflowColumnTransform(
-        _normalize_named_projection_items(
-            "column_transform",
-            columns,
-            named_expressions,
-        )
-    )
-
-
-def row_transform(
-    columns: Mapping[str, object] | Sequence[tuple[object, object]] | None = None,
-    **named_expressions: object,
-) -> WorkflowRowTransform:
-    """Declare scoped row-shaped rewrites for `map_rows`.
-
-    The wrapper is declarative and may reference columns through ShardLoom
-    expressions. It does not execute Python row functions; terminal execution
-    still lowers through native/prepared Vortex expression-project routes.
-    """
-
-    return WorkflowRowTransform(
-        _normalize_named_projection_items(
-            "row_transform",
-            columns,
-            named_expressions,
-        )
-    )
-
-
 def typed_scalar_udf(udf_id: object, column: object) -> ColumnExpression:
     """Return an admitted typed deterministic scalar UDF expression.
 
@@ -2872,7 +2541,7 @@ def typed_scalar_udf(udf_id: object, column: object) -> ColumnExpression:
         raise ValueError(
             "typed scalar UDF must be the admitted built-in sl_fixture_double_i64 fixture"
         )
-    return ColumnExpression(f"{source_column} * 2", _predicate_sources(column), resource_limits=_predicate_limits(column))
+    return ColumnExpression(f"{source_column} * 2", *_expression_inputs(column))
 
 
 def fixture_double_i64(column: object) -> ColumnExpression:
@@ -2990,8 +2659,7 @@ def _ranking_window_expression(
     output_alias = _normalize_output_column_name(alias)
     return WindowExpression(
         f"{function_name}() OVER ({partition_clause}ORDER BY {order_clause}) AS {output_alias}",
-        _predicate_sources(order_by, partition_by),
-        resource_limits=_predicate_limits(order_by, partition_by),
+        *_expression_inputs(order_by, partition_by),
     )
 
 
@@ -3002,8 +2670,7 @@ def case_when(predicate: object, then_value: object, else_value: object) -> Colu
     else_branch = _sql_case_branch(else_value)
     return ColumnExpression(
         f"CASE WHEN {_predicate_sql(predicate)} THEN {then_branch} ELSE {else_branch} END",
-        _predicate_sources(predicate, then_value, else_value),
-        resource_limits=_predicate_limits(predicate, then_value, else_value),
+        *_expression_inputs(predicate, then_value, else_value),
     )
 
 
@@ -3150,14 +2817,6 @@ def read(
         if any(value is not None for value in (snapshot_id, version, instant)):
             raise ValueError("snapshot selectors require input_format='iceberg', 'delta', or 'hudi'")
         table_snapshot = ()
-    if source_kind == "vortex":
-        return read_vortex(
-            uri,
-            schema=schema,
-            client=client,
-            engine_mode=engine_mode,
-            **client_config,
-        )
     return _read_source(
         source_kind,
         uri,
@@ -3589,38 +3248,18 @@ def _read_source(
     )
 
 
-def _materialized_boundary_workflow(
-    source_format: str,
-    uri: str,
-    *,
-    client: ShardLoomClient | None,
-    engine_mode: str,
-    **client_config: object,
-) -> LazyFrame:
-    resolved_client, resources, resource_limits = _source_configuration(client, client_config, required=False)
-    return LazyFrame(
-        source=WorkflowSource(
-            source_format=source_format,
-            uri=uri,
-        ),
-        client=resolved_client,
-        engine_mode=_normalize_engine_mode(engine_mode),
-        resources=resources,
-        resource_limits=resource_limits,
-    )
-
-
-def _python_object_boundary_ref(kind: str, value: object) -> str:
-    value_type = type(value)
-    return f"{kind}:{value_type.__module__}.{value_type.__qualname__}"
-
-
 def _source_configuration(
     client: ShardLoomClient | None,
     client_config: Mapping[str, object],
     *, required: bool,
 ) -> tuple[ShardLoomClient, ExecutionResources | _LocalRequest | None, ExecutionResourceLimits | None]:
     """Resolve plan-bound configuration without modifying a shared transport."""
+
+    # LazyFrame validates inherited settings on construction. Only resolve
+    # them here for a source that needs an allocation before it can be
+    # declared, or when the caller supplied overrides.
+    if not required and not client_config:
+        return _client_from_config(client, client_config), None, None
 
     config = dict(client_config)
     allocation = {name: config.pop(name, None) for name in (
@@ -3633,8 +3272,7 @@ def _source_configuration(
     resources = resolver(
         **allocation, limits=limits, inherited=getattr(resolved_client, "resources", None),
     )
-    limits = merge_resource_limits(limits, resources.limits if resources is not None else None)
-    return resolved_client, resources, limits
+    return resolved_client, resources, resources.limits if resources is not None else limits
 
 
 def _client_from_config(
@@ -3685,57 +3323,6 @@ def _normalize_schema(schema: Mapping[str, object] | None) -> tuple[tuple[str, s
     return tuple((str(key), str(value)) for key, value in schema.items())
 
 
-def _prepared_vortex_target_path(
-    source_uri: str,
-    *,
-    target_vortex_path: str | os.PathLike[str] | None,
-    workspace: str | os.PathLike[str] | None,
-) -> str | os.PathLike[str]:
-    if target_vortex_path is not None and workspace is not None:
-        raise ValueError(
-            "prepare_vortex accepts either target_vortex_path or workspace, not both"
-        )
-    if target_vortex_path is not None:
-        return target_vortex_path
-    if workspace is None:
-        raise ValueError(
-            "prepare_vortex requires target_vortex_path or workspace=... so the "
-            "caller-owned VortexPreparedState artifact location is explicit"
-        )
-    source_name = Path(source_uri).name or "source"
-    stem = Path(source_name).stem or "source"
-    return Path(workspace).expanduser() / f"{stem}.vortex"
-
-
-def _generated_prepared_vortex_target_path(
-    stem: str,
-    *,
-    target_vortex_path: str | os.PathLike[str] | None,
-    workspace: str | os.PathLike[str] | None,
-) -> str | os.PathLike[str]:
-    if target_vortex_path is not None and workspace is not None:
-        raise ValueError(
-            "generated prepare_vortex accepts either target_vortex_path or workspace, not both"
-        )
-    if target_vortex_path is not None:
-        return target_vortex_path
-    if workspace is None:
-        raise ValueError(
-            "generated prepare_vortex requires target_vortex_path or workspace=... so the "
-            "caller-owned VortexPreparedState artifact location is explicit"
-        )
-    return Path(workspace).expanduser() / f"{_safe_generated_vortex_stem(stem)}.vortex"
-
-
-def _safe_generated_vortex_stem(stem: str) -> str:
-    normalized = "".join(
-        char.lower() if char.isalnum() else "-" for char in str(stem).strip()
-    ).strip("-")
-    while "--" in normalized:
-        normalized = normalized.replace("--", "-")
-    return normalized or "generated-source"
-
-
 def _normalize_engine_mode(engine_mode: str) -> str:
     normalized = engine_mode.strip().lower().replace("_", "-")
     if normalized not in {"auto", "batch", "live", "hybrid"}:
@@ -3747,13 +3334,22 @@ def _plain_column_name(text: str) -> bool:
     return _is_sql_identifier(text) and text.lower() not in {"true", "false", "null"}
 
 
-def _column_items(columns: Sequence[object]) -> tuple[tuple[str, object], ...]:
+def _column_items(
+    columns: Sequence[object], *, label: str = "select columns",
+) -> tuple[tuple[str, object], ...]:
     if len(columns) == 1 and _is_non_string_sequence(columns[0]):
         columns = cast(Sequence[object], columns[0])
     items = tuple((text, column) for column in columns if (text := str(column).strip()))
     if not items:
-        raise ValueError("select columns must not be empty")
+        raise ValueError(f"{label} must not be empty")
     return items
+
+
+def _column_inputs(
+    items: tuple[tuple[str, object], ...], *additional: object,
+) -> tuple[tuple[WorkflowSource, ...], ExecutionResourceLimits | None]:
+    """Use the objects that supplied the rendered text, even for one-shot inputs."""
+    return _expression_inputs(*(value for _, value in items), *additional)
 
 
 def _normalize_columns(columns: Sequence[object]) -> tuple[str, ...]:
@@ -3804,38 +3400,6 @@ def _normalize_query_target(expr: object, kwargs: Mapping[str, object]) -> str:
     return ";".join(parts)
 
 
-def _normalize_callable_transform_target(
-    context: str,
-    function: object,
-    args: Sequence[object],
-    kwargs: Mapping[str, object],
-) -> str:
-    parts = [f"callable={_stable_callable_name(function)}"]
-    if args:
-        parts.append(f"arg_count={len(args)}")
-    parts.extend(_normalize_extra_kwargs(context, kwargs))
-    return ";".join(parts)
-
-
-def _normalize_plan_transform_name(value: object) -> str:
-    text = _require_non_empty("plan transform name", value)
-    if any(char in text for char in (";", "\n", "\r", "\t")):
-        raise ValueError("plan transform name must be a compact label")
-    return text
-
-
-def _stable_callable_name(function: object) -> str:
-    if isinstance(function, str):
-        return _require_non_empty("callable expression", function)
-    name = getattr(function, "__name__", None)
-    if isinstance(name, str) and name.strip():
-        return name.strip()
-    type_name = type(function).__name__
-    if type_name:
-        return type_name
-    return _require_non_empty("callable", function)
-
-
 def _stable_target_value(value: object | None) -> str:
     if value is None:
         return "null"
@@ -3881,17 +3445,6 @@ def _normalize_optional_columns(columns: object | None) -> tuple[str, ...]:
     if columns is None:
         return ()
     return _normalize_columns((columns,))
-
-
-def _normalize_window_expressions(expressions: Sequence[object]) -> tuple[str, ...]:
-    if len(expressions) == 1 and _is_non_string_sequence(expressions[0]):
-        values = [str(expression).strip() for expression in expressions[0]]
-    else:
-        values = [str(expression).strip() for expression in expressions]
-    values = [value for value in values if value]
-    if not values:
-        raise ValueError("window expressions must not be empty")
-    return tuple(values)
 
 
 def _join_key_names(value: object) -> str:
@@ -3946,72 +3499,6 @@ def _normalize_output_column_name(value: object) -> str:
     if not _is_sql_identifier(column):
         raise ValueError("output column names admit only bare SQL identifiers")
     return column
-
-
-def _normalize_temporal_grid_keys(by: object, time_column: str) -> tuple[str, ...]:
-    if isinstance(by, str):
-        raw_keys: tuple[object, ...] = (by,)
-    elif by is None:
-        raise TypeError("temporal grid partition keys must be a string or iterable of strings")
-    else:
-        try:
-            raw_keys = tuple(cast(Iterable[object], by))
-        except TypeError as exc:
-            raise TypeError(
-                "temporal grid partition keys must be a string or iterable of strings"
-            ) from exc
-    keys = tuple(_normalize_temporal_grid_column(key, "partition key") for key in raw_keys)
-    if len(set(keys)) != len(keys):
-        raise ValueError("temporal grid partition keys must be unique")
-    if time_column in keys:
-        raise ValueError("temporal grid partition keys must not include the time column")
-    return keys
-
-
-def _normalize_temporal_grid_column(value: object, name: str) -> str:
-    if not isinstance(value, str):
-        raise TypeError(f"temporal grid {name} must be a string identifier")
-    return _normalize_output_column_name(value)
-
-
-def _normalize_temporal_grid_int(
-    name: str, value: object | None, *, required: bool = False,
-) -> int | None:
-    if value is None and not required:
-        return None
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise TypeError(f"temporal grid {name} requires signed 64-bit integer ticks")
-    if not -(1 << 63) <= value <= (1 << 63) - 1:
-        raise ValueError(f"temporal grid {name} must fit signed 64-bit ticks")
-    return value
-
-
-def _normalize_temporal_grid_unit(unit: object) -> str:
-    if not isinstance(unit, str):
-        raise TypeError("temporal grid unit must be a string literal")
-    if unit not in {"s", "ms", "us", "ns", "calendar_days", "calendar_months"}:
-        raise ValueError("temporal grid unit is not supported")
-    return unit
-
-
-def _normalize_temporal_grid_policies(
-    month_end: object, ambiguity: object,
-) -> tuple[str, str]:
-    if not isinstance(month_end, str):
-        raise TypeError("temporal month_end must be a string literal")
-    if month_end not in {"reject", "clamp"}:
-        raise ValueError("temporal month_end must be 'reject' or 'clamp'")
-    if not isinstance(ambiguity, str):
-        raise TypeError("temporal ambiguity must be a string literal")
-    if ambiguity not in {"reject", "earlier", "later"}:
-        raise ValueError("temporal ambiguity must be 'reject', 'earlier', or 'later'")
-    return month_end, ambiguity
-
-
-def _format_named_aggregate(name: object, expression: object) -> str:
-    alias = _normalize_output_column_name(name)
-    aggregate_expression = _require_non_empty("aggregate expression", expression)
-    return f"{aggregate_expression} AS {alias}"
 
 
 def _normalize_cast_dtype(value: object) -> str:
@@ -4269,7 +3756,8 @@ def _is_unary_numeric_sign(value: str, index: int, char: str) -> bool:
 
 
 def _validate_balanced_expression_parentheses(value: str) -> None:
-    _sql_ast.validate_balanced_parentheses(value)
+    from ._sql_ast import validate_balanced_parentheses
+    validate_balanced_parentheses(value)
 
 
 def _sql_computed_projection_expression(expression: object) -> str:
@@ -4320,43 +3808,37 @@ def _predicate_sql(value: object) -> str:
     return _normalize_raw_or_typed_predicate("predicate expression", value)
 
 
-def _predicate_sources(*values: object) -> tuple[WorkflowSource, ...]:
-    from ._window import WindowSpec
+def _expression_inputs(*values: object) -> tuple[tuple[WorkflowSource, ...], ExecutionResourceLimits | None]:
+    """Keep source owners and execution ceilings from the same expression snapshot.
+
+    Repeated sources retain their order. A source-free scalar subquery can
+    constrain the grant even if it contributes no physical input.
+    """
     sources: list[WorkflowSource] = []
+    limits = None
     for value in values:
-        if isinstance(value, (tuple, list)):
-            sources.extend(_predicate_sources(*value))
-        elif isinstance(value, Mapping):
-            sources.extend(_predicate_sources(*value.values()))
-        elif isinstance(value, (PredicateExpression, ColumnExpression, WindowExpression, WindowSpec)):
+        if isinstance(value, _deferred.ExpressionInputs):
             sources.extend(value.source_bindings)
+            bound = value.resource_limits
         elif isinstance(value, LazyFrame):
             if value.client.transport == "native":
                 sources.append(value._bound_relation_source())
             else:
                 sources.extend(value._declared_sources())
-    return tuple(sources)
-
-
-def _predicate_limits(*values: object) -> ExecutionResourceLimits | None:
-    """Retain every participating workflow ceiling through lazy composition.
-
-    Ceilings intersect; resource grants keep the receiving workflow's explicit
-    inheritance. This also covers source-free scalar subqueries, which carry no
-    source bindings but still have an execution policy.
-    """
-
-    from ._window import WindowSpec
-    limits = []
-    for value in values:
-        if isinstance(value, (tuple, list)):
-            limits.append(_predicate_limits(*value))
+            bound = value.resource_limits
+        elif isinstance(value, (tuple, list)):
+            nested, bound = _expression_inputs(*value)
+            sources.extend(nested)
         elif isinstance(value, Mapping):
-            limits.append(_predicate_limits(*value.values()))
-        elif isinstance(value, (PredicateExpression, ColumnExpression, WindowExpression,
-                                WindowSpec, WorkflowOperation, LazyFrame)):
-            limits.append(value.resource_limits)
-    return merge_resource_limits(*limits)
+            nested, bound = _expression_inputs(*value.values())
+            sources.extend(nested)
+        elif isinstance(value, WorkflowOperation):
+            bound = value.resource_limits
+        else:
+            continue
+        if bound is not None:
+            limits = merge_resource_limits(limits, bound)
+    return tuple(sources), limits
 
 
 def _normalize_raw_or_typed_predicate(name: str, value: object) -> str:
@@ -4469,15 +3951,6 @@ def _workflow_has_limit(operations: Sequence[WorkflowOperation]) -> bool:
     return any(operation.kind in {"limit", "tail", "sample"} for operation in operations)
 
 
-def _workflow_index_columns(operations: Sequence[WorkflowOperation]) -> tuple[str, ...]:
-    """Return the explicit ShardLoom index columns, if the lazy plan records them."""
-
-    for operation in reversed(operations):
-        if operation.kind == "set_index":
-            return operation.values
-    return ()
-
-
 def _duplicate_mask_operation_parts(
     values: Sequence[str],
 ) -> tuple[tuple[str, ...] | None, str]:
@@ -4523,61 +3996,6 @@ def _sql_filter_looks_like_substring_contains(predicate: str) -> bool:
     )
 
 
-_VORTEX_TINY_NULL_PREDICATE_RE = re.compile(
-    r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s+IS\s+(NOT\s+)?NULL\s*$",
-    re.IGNORECASE,
-)
-_VORTEX_TINY_INT_COMPARE_RE = re.compile(
-    r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*(=|>=|<=|>|<)\s*(-?\d+)\s*$"
-)
-_VORTEX_TINY_COMPACT_RE = re.compile(
-    r"^\s*(is_null|is_not_null):([A-Za-z_][A-Za-z0-9_]*)\s*$"
-    r"|^\s*(eq|gt|gte|lt|lte):([A-Za-z_][A-Za-z0-9_]*):(-?\d+)\s*$"
-)
-
-
-def _vortex_tiny_predicate_from_sql(predicate: str) -> str | None:
-    """Lower a scoped SQL predicate into the native Vortex primitive predicate format."""
-
-    text = predicate.strip()
-    if not text:
-        return None
-    if _VORTEX_TINY_COMPACT_RE.fullmatch(text):
-        return text
-    null_match = _VORTEX_TINY_NULL_PREDICATE_RE.fullmatch(text)
-    if null_match:
-        column = null_match.group(1)
-        return f"is_not_null:{column}" if null_match.group(2) else f"is_null:{column}"
-    compare_match = _VORTEX_TINY_INT_COMPARE_RE.fullmatch(text)
-    if compare_match is None:
-        return None
-    column, operator, value = compare_match.groups()
-    op = {
-        "=": "eq",
-        ">": "gt",
-        ">=": "gte",
-        "<": "lt",
-        "<=": "lte",
-    }[operator]
-    return f"{op}:{column}:{value}"
-
-
-def _vortex_tiny_predicate_column(predicate: str | None) -> str | None:
-    if predicate is None:
-        return None
-    text = predicate.strip()
-    null_match = _VORTEX_TINY_NULL_PREDICATE_RE.fullmatch(text)
-    if null_match:
-        return null_match.group(1)
-    compact_match = _VORTEX_TINY_COMPACT_RE.fullmatch(text)
-    if compact_match:
-        return compact_match.group(2) or compact_match.group(4)
-    compare_match = _VORTEX_TINY_INT_COMPARE_RE.fullmatch(text)
-    if compare_match:
-        return compare_match.group(1)
-    return None
-
-
 def _terminal_resource_kwargs(
     memory_gb: int | None,
     max_parallelism: int | None,
@@ -4613,11 +4031,13 @@ def _frame_action(frame, operation, execute, *, reuse=True):
 
 
 def _contains_sql_keyword_outside_quotes(statement: str, keyword: str) -> bool:
-    return _sql_ast.contains_keyword_outside_quotes(statement, keyword)
+    from ._sql_ast import contains_keyword_outside_quotes
+    return contains_keyword_outside_quotes(statement, keyword)
 
 
 def _find_top_level_sql_keyword_outside_quotes(statement: str, keyword: str) -> int | None:
-    return _sql_ast.find_top_level_keyword(statement, keyword)
+    from ._sql_ast import find_top_level_keyword
+    return find_top_level_keyword(statement, keyword)
 
 
 def _is_sql_identifier(value: str) -> bool:
@@ -4709,15 +4129,6 @@ def _optional_module(module_name: str) -> object | None:
         return None
 
 
-def _row_field_order(rows: Sequence[Mapping[str, Any]]) -> tuple[str, ...]:
-    fields: list[str] = []
-    for row in rows:
-        for key in row:
-            if key not in fields:
-                fields.append(str(key))
-    return tuple(fields)
-
-
 def _result_to_pandas(report: Result, pandas: object) -> object:
     # Object columns preserve NULL and full-width integers without float coercion.
     return getattr(pandas, "DataFrame")(report.python_objects, columns=report.result_columns, dtype=object)
@@ -4747,31 +4158,6 @@ def _result_to_numpy(report: Result, numpy: object) -> object:
         for column_index, column in enumerate(columns):
             values[index, column_index] = row[column]
     return values
-
-
-def _pandas_like_records(dataframe: object) -> Sequence[Mapping[str, object]] | None:
-    to_dict = getattr(dataframe, "to_dict", None)
-    if not callable(to_dict):
-        return None
-    try:
-        rows = to_dict(orient="records")
-    except TypeError:
-        rows = to_dict("records")
-    return rows if _is_mapping_sequence(rows) else None
-
-
-def _is_mapping_sequence(value: object) -> bool:
-    return (
-        isinstance(value, Sequence)
-        and not isinstance(value, (str, bytes, bytearray))
-        and all(isinstance(row, Mapping) for row in value)
-    )
-
-
-def _display_cell(value: object) -> str:
-    if value is None:
-        return ""
-    return str(value)
 
 
 def _normalize_fanout_outputs(
@@ -4840,6 +4226,24 @@ def _optional_timeout(value: object) -> float | None:
 
 # Keep existing module imports available without loading reports on every request.
 if _TYPE_CHECKING:
+    from .models import (
+        ClaimSummary as ClaimSummary,
+        EvidenceSummary as EvidenceSummary,
+        RuntimeActivationSummary as RuntimeActivationSummary,
+    )
+    from ._frame_inspection import (
+        UnsupportedWorkflowReport as UnsupportedWorkflowReport,
+        WorkflowCertificationReport as WorkflowCertificationReport,
+    )
+    from ._frame_transforms import (
+        WorkflowPlanTransform as WorkflowPlanTransform,
+        WorkflowColumnTransform as WorkflowColumnTransform,
+        WorkflowRowTransform as WorkflowRowTransform,
+        plan_transform as plan_transform,
+        column_transform as column_transform,
+        row_transform as row_transform,
+        RollingFrame as RollingFrame,
+    )
     from ._memory_sources import (
         from_batches as from_batches, from_rows as from_rows, literal_table as literal_table,
         dataframe_source_free_projection as dataframe_source_free_projection,
@@ -4880,7 +4284,13 @@ if _TYPE_CHECKING:
 __getattr__, __dir__, __all__ = _deferred_exports(
     globals(),
     {
+        **_models._SUMMARY_TYPES,
         **_reports._REPORTS,
+        **dict.fromkeys(("UnsupportedWorkflowReport", "WorkflowCertificationReport"), "_frame_inspection"),
+        **dict.fromkeys((
+            "WorkflowPlanTransform", "WorkflowColumnTransform", "WorkflowRowTransform",
+            "plan_transform", "column_transform", "row_transform", "RollingFrame",
+        ), "_frame_transforms"),
         **dict.fromkeys((
             "from_batches", "from_rows", "literal_table", "dataframe_source_free_projection",
             "dataframe_generated_with_column", "range", "sequence", "calendar", "from_pandas",

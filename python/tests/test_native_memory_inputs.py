@@ -57,9 +57,15 @@ class NativeMemoryInputTests(unittest.TestCase):
         pandas = SimpleNamespace(to_dict=lambda orient: rows)
         arrow = SimpleNamespace(to_pylist=lambda: rows)
         expected = self.declaration(self.context.from_rows(rows))
-        for frame in [from_pandas(pandas, client=self.client), from_arrow_table(arrow, client=self.client)]:
-            self.assertIsInstance(frame, LazyFrame)
-            self.assertEqual(self.declaration(frame), expected)
+        for constructor, data in [(from_pandas, pandas), (from_arrow_table, arrow)]:
+            with self.subTest(constructor=constructor.__name__), mock.patch.object(
+                LazyFrame, "__post_init__", autospec=True, side_effect=LazyFrame.__post_init__,
+            ) as admitted:
+                frame = constructor(data, client=self.client)
+                self.assertIsInstance(frame, LazyFrame)
+                self.assertEqual(self.declaration(frame), expected)
+                admitted.assert_called_once()
+                self.assertIs(admitted.call_args.args[0], frame)
         for constructor, value in [(self.context.from_pandas, SimpleNamespace(to_dict=lambda orient: [])),
                                    (self.context.from_arrow_table, SimpleNamespace(to_pylist=lambda: []))]:
             frame = constructor(value, schema={"n": "int64"})

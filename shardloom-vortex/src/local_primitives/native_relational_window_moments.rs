@@ -271,31 +271,79 @@ mod tests {
         }
     }
 
+    fn variance() -> Spec {
+        Spec {
+            decimal_output: None,
+            separator: None,
+            function: Function::Aggregate(Aggregate::VarPop),
+            column: Some("x".into()),
+            key: Some(0),
+            secondary_key: None,
+            filter_key: None,
+            quantile_level: None,
+            selection_order: vec![],
+            decimal: None,
+            frame: super::super::Frame {
+                unit: VortexRelationalFrameUnit::Rows,
+                start: super::super::Bound::UnboundedPreceding,
+                end: super::super::Bound::CurrentRow,
+                exclusion: VortexRelationalFrameExclusion::NoOthers,
+                order: None,
+            },
+        }
+    }
+
+    #[test]
+    fn statistical_window_reuses_only_whole_blocks_when_frame_edges_retreat() {
+        let session = ResidentVortexSession::new(1 << 20, 1).unwrap();
+        let memory = session.memory().clone();
+        session
+            .with_native_execution_context(&CancellationToken::default(), |context| {
+                let spec = variance();
+                let mut state = Ranges::new(context.memory())?;
+                let mut input = InputRows { reads: 0 };
+                // The three disjoint pieces of an excluded frame have independent
+                // covers. A strict subset of a block has no reusable summary.
+                for (ranges, reads) in [
+                    ([0..64, 80..96, 128..160], 112),
+                    ([0..64, 80..96, 128..160], 0),
+                    ([16..32, 80..88, 128..144], 40),
+                    ([0..32, 80..96, 128..160], 40),
+                    ([0..0, 0..0, 0..0], 0),
+                    ([0..32, 80..96, 128..160], 80),
+                ] {
+                    let previous = input.reads;
+                    let actual = state.advance(&ranges, &spec, &mut input, context)?.0;
+                    assert_eq!(input.reads - previous, reads, "{ranges:?}");
+                    // Translation by the large input base leaves variance unchanged.
+                    let values = ranges
+                        .clone()
+                        .into_iter()
+                        .flatten()
+                        .map(|n| f64::from(u32::try_from(n).unwrap()));
+                    let count = f64::from(u32::try_from(values.clone().count()).unwrap());
+                    if count == 0.0 {
+                        assert_eq!(actual, None);
+                    } else {
+                        let mean = values.clone().sum::<f64>() / count;
+                        let expected = values.map(|v| (v - mean).powi(2)).sum::<f64>() / count;
+                        assert!((actual.unwrap() - expected).abs() < 1e-9, "{ranges:?}");
+                    }
+                }
+                Ok(())
+            })
+            .unwrap();
+        drop(session);
+        assert_eq!(memory.snapshot().reserved_bytes, 0);
+    }
+
     #[test]
     fn statistical_window_cover_has_bounded_state_and_avoids_reobserving_each_full_frame() {
         let session = ResidentVortexSession::new(1 << 20, 1).unwrap();
         let memory = session.memory().clone();
         session
             .with_native_execution_context(&CancellationToken::default(), |context| {
-                let spec = Spec {
-                    decimal_output: None,
-                    separator: None,
-                    function: Function::Aggregate(Aggregate::VarPop),
-                    column: Some("x".into()),
-                    key: Some(0),
-                    secondary_key: None,
-                    filter_key: None,
-                    quantile_level: None,
-                    selection_order: vec![],
-                    decimal: None,
-                    frame: super::super::Frame {
-                        unit: VortexRelationalFrameUnit::Rows,
-                        start: super::super::Bound::UnboundedPreceding,
-                        end: super::super::Bound::CurrentRow,
-                        exclusion: VortexRelationalFrameExclusion::NoOthers,
-                        order: None,
-                    },
-                };
+                let spec = variance();
                 let mut state = Ranges::new(context.memory())?;
                 let mut input = InputRows { reads: 0 };
                 for end in 1usize..=4096 {

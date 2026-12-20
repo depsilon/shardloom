@@ -2648,6 +2648,11 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
                                 joined = fact.join(dim, on="k")
                                 typed = lhs.join(rhs, [("k", "k")], outputs, kind="inner")
                                 kind, condition = "JOIN", "ON f.k=d.k"
+                            # Selecting a renamed column must preserve hidden
+                            # values owed by the original join. The matched
+                            # infinity is an error even when the only visible
+                            # value comes from the other side.
+                            scoped = joined.select("f.amount AS qty").agg("SUM(qty) AS total")
                             frame = joined.select("amount").agg("SUM(amount) AS total")
                             typed = (typed.project([("amount", native.Expression.column("amount"))])
                                      .aggregate([], [("sum", "amount", "total")]))
@@ -2659,9 +2664,13 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
                             # the entire prepared build before probing the private input.
                             if selected and (invalid == "matched" or (
                                     suffix == "parquet" and invalid == "unmatched")):
+                                with self.assertRaisesRegex(sl.ShardLoomCommandError, "finite") as error:
+                                    scoped.collect()
+                                self.assertFalse(error.exception.envelope.fallback.attempted)
                                 self.refuse_all_surfaces(frame, typed, sql, "finite", compare_first=True)
                             else:
                                 expected = pa.table({"total": [9.0 if asof else 3.0]})
+                                self.assertTrue(scoped.collect().to_arrow().equals(expected))
                                 for table in self.all_surfaces(frame, typed, sql):
                                     self.assertTrue(table.equals(expected), table)
 

@@ -6,9 +6,10 @@ from __future__ import annotations
 import ast
 import json
 import math
+import re
 from dataclasses import replace as _dataclass_replace
 from decimal import Decimal
-from typing import Mapping
+from typing import Mapping, Sequence
 
 from . import query as q
 from . import _workflow_columns
@@ -80,6 +81,38 @@ def fill_null(
     )
 
 
+_VORTEX_TINY_NULL_PREDICATE_RE = re.compile(
+    r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s+IS\s+(NOT\s+)?NULL\s*$",
+    re.IGNORECASE,
+)
+_VORTEX_TINY_INT_COMPARE_RE = re.compile(
+    r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*(=|>=|<=|>|<)\s*(-?\d+)\s*$"
+)
+_VORTEX_TINY_COMPACT_RE = re.compile(
+    r"^\s*(is_null|is_not_null):([A-Za-z_][A-Za-z0-9_]*)\s*$"
+    r"|^\s*(eq|gt|gte|lt|lte):([A-Za-z_][A-Za-z0-9_]*):(-?\d+)\s*$"
+)
+
+
+def _mask_predicate(predicate: str) -> tuple[str, str] | None:
+    """Return the native predicate and target column from the same match."""
+    text = predicate.strip()
+    compact = _VORTEX_TINY_COMPACT_RE.fullmatch(text)
+    if compact:
+        return text, compact.group(2) or compact.group(4)
+    null = _VORTEX_TINY_NULL_PREDICATE_RE.fullmatch(text)
+    if null:
+        column = null.group(1)
+        op = "is_not_null" if null.group(2) else "is_null"
+        return f"{op}:{column}", column
+    comparison = _VORTEX_TINY_INT_COMPARE_RE.fullmatch(text)
+    if comparison is None:
+        return None
+    column, operator, value = comparison.groups()
+    op = {"=": "eq", ">": "gt", ">=": "gte", "<": "lt", "<=": "lte"}[operator]
+    return f"{op}:{column}:{value}", column
+
+
 def mask(
     source_frame: q.LazyFrame, /,
     cond: object,
@@ -105,11 +138,9 @@ def mask(
         and not inplace
         and level is None
     ):
-        predicate = q._vortex_tiny_predicate_from_sql(q._predicate_sql(cond))
-        target_column = (
-            q._vortex_tiny_predicate_column(predicate) if predicate is not None else None
-        )
-        if target_column is not None:
+        lowered = _mask_predicate(q._predicate_sql(cond))
+        if lowered is not None:
+            predicate, target_column = lowered
             payload = _expression_project_payload(
                 source_frame, (
                     {
@@ -197,6 +228,15 @@ def eval(
     return source_frame._unsupported_operation("eval", target_ref, check=check)
 
 
+def _workflow_index_columns(operations: Sequence[q.WorkflowOperation]) -> tuple[str, ...]:
+    """Return the explicit ShardLoom index columns, if the lazy plan records them."""
+
+    for operation in reversed(operations):
+        if operation.kind == "set_index":
+            return operation.values
+    return ()
+
+
 def set_index(
     source_frame: q.LazyFrame, /,
     keys: object,
@@ -229,7 +269,7 @@ def reset_index(
         indexed = _with_row_number(source_frame)
         if indexed is not None:
             return indexed[0]
-        if q._workflow_index_columns(source_frame.operations):
+        if _workflow_index_columns(source_frame.operations):
             return _without_index_metadata(source_frame)
     target_ref = _normalize_index_target("reset_index", keys=None, kwargs=kwargs)
     return source_frame._unsupported_operation("reset-index", target_ref, check=check)
@@ -243,7 +283,7 @@ def sort_index(
     **kwargs: object,
 ) -> "q.LazyFrame | q.UnsupportedWorkflowOperationReport":
     if not kwargs:
-        index_columns = q._workflow_index_columns(source_frame.operations)
+        index_columns = _workflow_index_columns(source_frame.operations)
         if index_columns:
             return source_frame.sort(*index_columns, descending=not ascending, check=check)
         if ascending is True:
@@ -402,7 +442,7 @@ def _expression_project_payload(
 
 
 def _without_index_metadata(source_frame: q.LazyFrame, /) -> "q.LazyFrame":
-    if not q._workflow_index_columns(source_frame.operations):
+    if not _workflow_index_columns(source_frame.operations):
         return source_frame
     operations = tuple(op for op in source_frame.operations if op.kind != "set_index")
     return _dataclass_replace(source_frame, operations=operations)

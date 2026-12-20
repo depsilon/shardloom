@@ -114,6 +114,23 @@ class NativeWorkflowDeclarationTests(unittest.TestCase):
              ("SELECT id", "LIMIT 2")),
         ]
 
+    def test_mask_keeps_the_matched_column_and_native_predicate_together(self):
+        source = self.reader("vortex").select("id", "amount")
+        for text, expected in (
+            ("amount < -7", "lt:amount:-7"), ("amount >= 12", "gte:amount:12"),
+            ("amount is NULL", "is_null:amount"), ("amount IS NOT NULL", "is_not_null:amount"),
+            ("eq:amount:-4", "eq:amount:-4"), ("is_null:amount", "is_null:amount"),
+        ):
+            with self.subTest(text=text):
+                op = source.mask(text, other=0).operations[-1]
+                self.assertEqual(op.kind, "expression_project")
+                [rewrite] = json.loads(op.values[0])["rewrites"]
+                self.assertEqual(rewrite["target_column"], "amount")
+                self.assertEqual(rewrite["predicate"], expected)
+        from shardloom._workflow_rewrites import _mask_predicate
+        for text in ("amount = 7 OR id IS NULL", "lt::4", "", "1 = 1", "eq:id:foo"):
+            self.assertIsNone(_mask_predicate(text))
+
     def test_input_adapters_and_unary_workflows_submit_complete_declarations(self):
         cases = self.unary_cases()
         for keep, spelling in [("first", "first"), ("last", "last"), (False, "false")]:
