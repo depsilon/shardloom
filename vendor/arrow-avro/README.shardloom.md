@@ -167,6 +167,17 @@ Cancellation or a failed allocation remains terminal. The credit belongs
 to the resulting buffer through slices and reader destruction. Single-object
 streams and callers without optional reservations keep incremental growth.
 
+The synchronous reader can lend a Snappy or Deflate payload from its
+input buffer when it has a block reservation and the complete payload
+and sync marker are available together. The shared framing decoder
+handles split count and size integers. It copies a partial payload
+into its credited block even when the only missing bytes belong to
+the sync marker. The reader checks sync before decompression and
+consumes the input only after the codec returns. The output has its
+own reservation through the last batch from that block. Raw blocks,
+readers without a reservation and the asynchronous reader still own
+their encoded bytes.
+
 All local changes are original integration/correctness work. They add no execution
 engine or fallback. Physical geometry and shared source
 integration are exercised through the workspace's pinned provider graph.
