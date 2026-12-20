@@ -75,6 +75,11 @@ fn selected_dictionary_verifies_codes_and_values_with_independent_nulls() {
                                 counts.payload_validation_view_gather_rows,
                                 if proved { 0 } else { n }
                             );
+                            assert_eq!(counts.payload_validation_gathered_codes, 0);
+                            assert_eq!(
+                                counts.payload_validation_referenced_codes,
+                                if proved { 4 } else { 0 }
+                            );
                             // Only three live entries. Neither a masked label nor a null code checks bytes.
                             let utf8 = matches!(values.dtype(), DType::Utf8(_));
                             assert_eq!(
@@ -154,6 +159,135 @@ fn selected_dictionary_rejects_invalid_live_codes_before_view_access() {
         })
         .unwrap();
     assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn packed_codes_check_only_present_positions_across_slices_and_chunk_edges() {
+    use vortex::encodings::fastlanes::BitPackedData;
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let mut execution = context.native_session().create_execution_ctx();
+            let values = VarBinViewArray::from_iter_str(["zero", "one", "two"]).into_array();
+            let input = PrimitiveArray::from_option_iter((0..3219).map(|i| match i {
+                0 | 1024 | 3075 => Some(3_u16),
+                1023 | 1025 => None,
+                _ => Some(u16::try_from(i % 3).unwrap()),
+            }))
+            .into_array();
+            let packed = BitPackedData::encode(&input, 2, &mut execution)
+                .unwrap()
+                .into_array();
+            let codes = packed.slice(1..3075).unwrap();
+            let dictionary = DictArray::try_new(codes, values).unwrap().into_array();
+            let len = dictionary.len();
+            let positions = (0..len)
+                .rev()
+                .filter(|&row| row != 1023)
+                .chain([0, 1, 1022, 1024, len - 1])
+                .collect::<Vec<_>>();
+            for (selected, gathered) in [(&positions[..], false), (&positions[..9], true)] {
+                let take = Take::indexed(len, selected.len(), false, context, |i| {
+                    Ok(Some(selected[i]))
+                })?;
+                let (source, indices) = take.parts(&dictionary, context)?;
+                let before = memory.snapshot().reserved_bytes;
+                #[cfg(debug_assertions)]
+                let observations = super::super::native_relational_observation::Session::start();
+                validate_selection(&source, indices, dictionary.dtype(), context)?;
+                #[cfg(debug_assertions)]
+                {
+                    let work = observations.finish();
+                    assert_eq!(
+                        work.payload_validation_dictionary_rows,
+                        selected.len() as u64
+                    );
+                    assert_eq!(
+                        work.payload_validation_gathered_codes,
+                        if gathered { selected.len() as u64 } else { 0 }
+                    );
+                    assert_eq!(
+                        work.payload_validation_referenced_codes,
+                        if gathered { 0 } else { 3 }
+                    );
+                }
+                #[cfg(not(debug_assertions))]
+                let _ = gathered;
+                assert_eq!(memory.snapshot().reserved_bytes, before);
+            }
+            // Include the invalid code only as the final selected row. The
+            // unselected prefix and suffix of the sliced buffer also contain 3.
+            let bad = Take::indexed(len, positions.len() + 1, false, context, |i| {
+                Ok(Some(positions.get(i).copied().unwrap_or(1023)))
+            })?;
+            let (source, indices) = bad.parts(&dictionary, context)?;
+            let error =
+                validate_selection(&source, indices, dictionary.dtype(), context).unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("dictionary code exceeds its value domain"),
+                "{error}"
+            );
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn selected_dictionary_code_domain_boundaries_do_not_change_the_proof() {
+    use vortex::encodings::fastlanes::BitPackedData;
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let mut execution = context.native_session().create_execution_ctx();
+            for (length, labels, gather) in [
+                (1024_usize, 64_usize, false),
+                (2048, 65, false),
+                (8192, 1024, false),
+                (8193, 1024, true),
+                (8192, 1025, true),
+            ] {
+                let values =
+                    VarBinViewArray::from_iter_str((0..labels).map(|i| format!("code-{i}")))
+                        .into_array();
+                let codes = PrimitiveArray::from_iter(
+                    (0..length).map(|i| u32::try_from(i % labels).unwrap()),
+                )
+                .into_array();
+                let width = u8::try_from((labels - 1).ilog2() + 1).unwrap();
+                let packed = BitPackedData::encode(&codes, width, &mut execution)
+                    .unwrap()
+                    .into_array();
+                let dict = DictArray::try_new(packed, values).unwrap().into_array();
+                let selection =
+                    Take::indexed(length, length, false, context, |i| Ok(Some(length - 1 - i)))?;
+                let (source, indices) = selection.parts(&dict, context)?;
+                #[cfg(debug_assertions)]
+                let observations = super::super::native_relational_observation::Session::start();
+                validate_selection(&source, indices, dict.dtype(), context)?;
+                #[cfg(debug_assertions)]
+                {
+                    let work = observations.finish();
+                    assert_eq!(work.payload_validation_dictionary_rows, length as u64);
+                    assert_eq!(
+                        work.payload_validation_gathered_codes,
+                        if gather { length as u64 } else { 0 }
+                    );
+                    assert_eq!(
+                        work.payload_validation_referenced_codes,
+                        if gather { 0 } else { labels as u64 }
+                    );
+                }
+                #[cfg(not(debug_assertions))]
+                let _ = gather;
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.memory().snapshot().reserved_bytes, 0);
 }
 
 #[test]
