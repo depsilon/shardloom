@@ -123,9 +123,9 @@ class WorkflowOperation:
     right_frame: "LazyFrame | None" = field(default=None, repr=False, compare=False)
     grouping_clause: str | None = None
     batch_function: object | None = field(default=None, repr=False)
-    _declaration: tuple[_deferred.Scalar, ...] | tuple[_deferred.Measure, ...] = field(
-        default=(), init=False, repr=False, compare=False,
-    )
+    _declaration: (
+        tuple[_deferred.Scalar, ...] | tuple[_deferred.Measure, ...] | _deferred.WindowProjection
+    ) = field(default=(), init=False, repr=False, compare=False)
 
     def to_summary(self) -> str:
         """Return a deterministic operation summary."""
@@ -331,6 +331,9 @@ class ColumnExpression(_ColumnMethods, _deferred.ExpressionInputs):
     _declaration: _deferred.Scalar | None = field(default=None, init=False, repr=False, compare=False)
     _measure: _deferred.Measure | None = field(default=None, init=False, repr=False, compare=False)
     _cast_target: str = field(default="", init=False, repr=False, compare=False)
+    _window_function: tuple[str, str | None, int | None] | None = field(
+        default=None, init=False, repr=False, compare=False,
+    )
 
     def __str__(self) -> str:
         return self.sql
@@ -1036,6 +1039,10 @@ class LazyFrame(_FrameMethods):
                 child = item._declaration
             elif isinstance(item, str) and _plain_column_name(text):
                 child = _deferred.column(text)
+            elif isinstance(item, _deferred.ExpressionInputs):
+                from ._window_expressions import project_windows
+                project_windows(operation, items)
+                break
             else:
                 child = None
             if child is None or child.name is None:

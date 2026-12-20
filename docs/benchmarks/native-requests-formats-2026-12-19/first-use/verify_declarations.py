@@ -22,15 +22,22 @@ EXPRESSION_ID = re.compile(r"__sl_expression_[a-f0-9]+\b")
 EXPECTED = "29cf595342d375bba840434ec6a4deef6eebceb2edc596151607a783c67e694a"
 
 
-def snapshot(value, identifiers):
+# Separately pin the added private operands. Keep the original digest for
+# the same declaration with the previous empty window binding.
+TYPED_WINDOWS = "2be3d40aa968e5b77c1f382cee7aff135a997a6e1fb6d9f2a0d22a14aaca0e98"
+
+
+def snapshot(value, identifiers, *, prior_window=None):
     """Preserve order, multiplicity, types and captured values. Ignore process-local IDs."""
     def visit(item):
-        return snapshot(item, identifiers)
+        return snapshot(item, identifiers, prior_window=prior_window)
 
     if isinstance(value, str):
         return EXPRESSION_ID.sub(
             lambda m: f"__sl_expression_{identifiers.setdefault(m[0], len(identifiers))}", value,
         )
+    if prior_window is not None and type(value) is prior_window:
+        return visit(())
     if dataclasses.is_dataclass(value):
         fields = [[f.name, visit(getattr(value, f.name))] for f in dataclasses.fields(value)
                   if f.name not in {"client", "_native_plan"}]
@@ -124,6 +131,11 @@ def counts(sl, package):
     return result
 
 
+def row_digest(data):
+    raw = json.dumps(data, sort_keys=True, allow_nan=False).encode()
+    return hashlib.sha256(raw).hexdigest()
+
+
 def declarations(sl):
     from query_surface.adapters import _declared_inputs, relation_dataframe, relation_sql
     from query_surface.format_plan import csv_declaration, slots
@@ -131,6 +143,10 @@ def declarations(sl):
 
     recipe, cases, schedule = slots()
     rows, populations = {}, Counter()
+    original, changed = {}, set()
+    from shardloom import _window_expressions
+
+    projection = getattr(_window_expressions, "WindowProjection", None)
     for kind, suffix in FORMATS.items():
         for _, profile, name in schedule:
             if profile != "small":
@@ -140,13 +156,19 @@ def declarations(sl):
             paths = {s: [f"never-open/{kind}/{s}.{suffix}"] for s in query["sources"]}
             schemas = {s: csv_declaration(s) for s in paths} if kind == "csv" else None
             surface = query["surface"]
+            key = f"{kind}/{surface}/{name}"
             populations[kind, surface] += 1
             if surface == "dataframe":
                 client = sl.ShardLoomClient(binary="unresolved", transport="native", memory_bytes=2**31,
                                             max_parallelism=2, timeout=120, use_persistent_worker=False)
                 try:
                     frame = relation_dataframe(relation, paths, sl, client, schemas)
-                    data = snapshot((frame, frame.operation_summary, frame._declared_sources()), {})
+                    public = (frame, frame.operation_summary, frame._declared_sources())
+                    data = snapshot(public, {})
+                    if projection is not None and any(type(op._declaration) is projection for op in frame.operations):
+                        changed.add((kind, name))
+                        prior = snapshot(public, {}, prior_window=projection)
+                        original[key] = row_digest(prior)
                     if client._native_backend is not None:
                         raise ValueError(f"premature native session for {kind}/{name}")
                 finally:
@@ -157,14 +179,24 @@ def declarations(sl):
                 data = snapshot((relation_sql(relation, paths), files), {})
             else:
                 raise ValueError(f"unknown surface {surface}")
-            raw = json.dumps(data, sort_keys=True, allow_nan=False).encode()
-            rows[f"{kind}/{surface}/{name}"] = hashlib.sha256(raw).hexdigest()
+            rows[key] = row_digest(data)
+            original.setdefault(key, rows[key])
     expected = {(kind, surface): total for kind in FORMATS
                 for surface, total in (("dataframe", 47), ("python_sql", 2))}
-    digest = hashlib.sha256((json.dumps(rows, sort_keys=True, indent=2) + "\n").encode()).hexdigest()
+
+    def fingerprint(values):
+        return hashlib.sha256((json.dumps(values, sort_keys=True, indent=2) + "\n").encode()).hexdigest()
+
+    digest = fingerprint(original)
     if populations != expected or len(rows) != 343 or digest != EXPECTED:
         raise ValueError(f"declarations differ from the retained parent {len(rows)} {digest}")
-    return dict(count=len(rows), sha256=digest)
+    result = dict(count=len(rows), sha256=digest)
+    if projection is not None:
+        windows = {"window", "window_row_number", "window_lag", "window_lead"}
+        if changed != {(kind, name) for kind in FORMATS for name in windows} or fingerprint(rows) != TYPED_WINDOWS:
+            raise ValueError(f"typed windows differ {len(changed)} {fingerprint(rows)}")
+        result.update(typed_windows=len(changed), typed_sha256=fingerprint(rows))
+    return result
 
 
 def main():

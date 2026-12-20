@@ -243,7 +243,7 @@ class PublicNativeContextTests(unittest.TestCase):
         return context
 
     def test_scoped_sql_attaches_the_session_at_binding_and_keeps_catalog_snapshots(self):
-        from shardloom import _connected
+        from shardloom import _catalog
 
         ctx = self.context()
         session = ctx.session()
@@ -254,7 +254,7 @@ class PublicNativeContextTests(unittest.TestCase):
         with mock.patch.object(
             sl.LazyFrame, "__post_init__", autospec=True, side_effect=sl.LazyFrame.__post_init__,
         ) as admitted, mock.patch.object(
-            _connected, "normalize_relations", wraps=_connected.normalize_relations,
+            _catalog, "normalize_relations", wraps=_catalog.normalize_relations,
         ) as normalize:
             snapshot = session.sql("SELECT id FROM items")
             self.assertEqual(admitted.call_count, 1)

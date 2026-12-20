@@ -18,6 +18,7 @@ from ._exports import deferred_exports
 if TYPE_CHECKING:
     from ._reductions import GroupedLazyFrame as GroupedLazyFrame, Measure as Measure
     from ._sql_sources import SqlRelation as SqlRelation
+    from ._window_expressions import WindowProjection as WindowProjection
 
 
 class ExpressionInputs:
@@ -104,5 +105,8 @@ def attach(result, declaration):
 
 # Share the lazy type owners with the public frame annotations, so runtime
 # type resolution works without loading every constructor on an ordinary read.
-_DECLARATIONS = {"GroupedLazyFrame": "_reductions", "Measure": "_reductions", "SqlRelation": "_sql_sources"}
+_DECLARATIONS = {
+    "GroupedLazyFrame": "_reductions", "Measure": "_reductions", "SqlRelation": "_sql_sources",
+    "WindowProjection": "_window_expressions",
+}
 __getattr__, __dir__, __all__ = deferred_exports(globals(), _DECLARATIONS)

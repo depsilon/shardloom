@@ -145,6 +145,10 @@ def _native_fields(fields):
             for name, dtype in fields]
 
 
+def _spill_argument(spill):
+    return json.dumps(dict(spill), sort_keys=True) if isinstance(spill, Mapping) else spill
+
+
 class NativePlanState:
     """Plan-local ownership; no result replay or process-global handle cache."""
 
@@ -219,9 +223,7 @@ class NativeBackend:
 
     def declaration(self, frame, spill=None, *, inspect_only=False):
         from ._connected import native_declaration
-        if isinstance(spill, Mapping):
-            spill = json.dumps(dict(spill), sort_keys=True)
-        return native_declaration(self, frame, spill, inspect_only=inspect_only)
+        return native_declaration(self, frame, _spill_argument(spill), inspect_only=inspect_only)
 
     def explain(self, frame, *, check):
         """Inspect exactly the native binding used by this frame's actions."""
@@ -367,63 +369,9 @@ class NativeBackend:
                 inspect=inspect_only,
             )
             return fields if inspect_only else plan
-        if request.get("bounded") is False:
-            raise ValueError("native execution requires bounded resource admission")
-        statement = request.get("sql_statement")
-        if (operation_options or not statement
-                or request.get("execution_policy", "vortex_middle") != "vortex_middle"
-                or request.get("materialization_policy", "bounded") != "bounded"):
-            return self._workflow_plan(request, allocation)
-        if not isinstance(statement, str) or not statement.strip():
-            raise ValueError("native execution requires a complete SQL or DataFrame plan")
-        spill = request.get("spill")
-        if isinstance(spill, Mapping):
-            spill = json.dumps(dict(spill), sort_keys=True)
-        from ._native_inputs import request_arguments
+        from ._native_request import bind_request
 
-        arguments, declarations = request_arguments(request)
-        state = request.get("_native_plan") or NativePlanState()
-        with self._plans_lock:
-            self._plans.add(state)
-        key = (id(self), statement, declarations, spill)
-        with state.lock:
-            if state.key == key:
-                return state.plan
-            plan = self.session.sql(statement, **arguments, spill=spill)
-            state.key, state.plan = key, plan
-            return plan
-
-    def _workflow_plan(self, request, allocation):
-        from ._workflow_arguments import workflow_arguments
-
-        bindings = request.get("source_bindings") or {}
-        if any("native_input" in binding or "memory_input" in binding
-               for binding in bindings.values()):
-            raise ValueError(
-                "declared memory inputs require a complete SQL declaration; "
-                "separate native operator options are not consumed"
-            )
-        # Only transport state stays here. The public workflow binder and
-        # subprocess command must agree on every source, plan and sink option.
-        options = dict(request)
-        for name in (
-            "_native_frame", "_native_plan", "input_batches", "output_window_bytes",
-            "check", "memory_gb", "memory_bytes", "max_parallelism",
-        ):
-            options.pop(name, None)
-        options.setdefault("surface", "python")
-        options.update(bounded=True, resources=allocation)
-        args = workflow_arguments(**options)
-        state = request.get("_native_plan") or NativePlanState()
-        with self._plans_lock:
-            self._plans.add(state)
-        key = (id(self), "workflow", tuple(args))
-        with state.lock:
-            if state.key == key:
-                return state.plan
-            plan = self.session.workflow(args)
-            state.key, state.plan = key, plan
-            return plan
+        return bind_request(self, request, allocation, operation_options)
 
     def execute(self, request, allocation, *, check):
         from .client import PublicWorkflowExecution

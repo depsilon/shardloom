@@ -189,7 +189,9 @@ class NativeAnalyticalWorkflowTests(unittest.TestCase):
             result = frame.collect()
             totals = frame.group_by("id").agg(n=f.count(), total=f.sum("id")).sort("id").collect()
             constant = self.context.sql("SELECT 8 AS id").collect()
+            self.assertFalse(set(seen) & {"_catalog", "_native_request", "_batch_input", "_window_expressions"}, seen)
             parameter = self.context.sql("SELECT :n AS id", parameters={"n": 9}).collect()
+            self.assertIn("_catalog", seen)
         self.assertEqual(result.to_rows(), ({"id": 2}, {"id": 3}))
         self.assertEqual(totals.to_rows(), (
             {"id": 2, "n": 1, "total": 2.0}, {"id": 3, "n": 1, "total": 3.0},

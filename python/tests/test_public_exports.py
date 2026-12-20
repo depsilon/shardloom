@@ -228,8 +228,8 @@ assert session.closed
 assert "catalog" not in vars(session) and "batch_functions" not in vars(session)
 optional = {"shardloom." + name for name in (
     "_aggregate_functions", "_batch_function", "_batch_input", "_batches", "_client_binary",
-    "_client_process", "_connected", "_context_outputs", "_frame_transforms", "_native",
-    "_native_inputs", "_reductions", "_scalar_expressions", "_session_preparation",
+    "_catalog", "_client_process", "_connected", "_context_outputs", "_frame_transforms", "_native",
+    "_native_inputs", "_native_request", "_reductions", "_scalar_expressions", "_session_preparation",
     "_sql_sources", "_timeout", "_unsupported_operation",
 )}
 # Do not depend on which standard modules the OS or interpreter preloaded.

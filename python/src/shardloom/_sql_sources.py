@@ -34,16 +34,19 @@ def declare_sql(
     relations=None, parameters=None, resources=None, resource_limits=None, session=None, catalog=None,
 ):
     """Bind a SQL declaration once and retain its session and catalog snapshot."""
-    from ._connected import normalize_relations, normalize_parameters
-
     statement = _require_non_empty("SQL statement", statement)
-    if catalog is None:
-        bound = normalize_relations(relations, client)
-    else:
+    bound = ()
+    if catalog is not None:
         if catalog._client is not client:
             raise ValueError("catalog belongs to another context")
         bound = tuple(catalog.bindings(relations).items())
-    values = normalize_parameters(parameters)
+    elif relations is not None:
+        from ._catalog import normalize_relations
+        bound = normalize_relations(relations, client)
+    values = ()
+    if parameters is not None:
+        from ._catalog import normalize_parameters
+        values = normalize_parameters(parameters)
     if (bound or values) and getattr(client, "transport", "subprocess") != "native":
         raise ValueError("named relations and typed parameters require the in-process native transport")
     sources = tuple(source_bindings)

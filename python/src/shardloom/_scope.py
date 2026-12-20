@@ -26,7 +26,7 @@ class _Registry:
 
 
 def _catalog(client):
-    from ._connected import Catalog
+    from ._catalog import Catalog
 
     return Catalog(client)
 
@@ -44,7 +44,7 @@ class LocalScope:
 
     if TYPE_CHECKING:
         from ._batch_function import BatchFunctionRegistry
-        from ._connected import Catalog
+        from ._catalog import Catalog
 
         catalog: Catalog
         batch_functions: BatchFunctionRegistry

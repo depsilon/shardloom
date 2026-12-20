@@ -65,7 +65,7 @@ Point, LineString and Polygon columns, coordinate metadata and the shared
 `ST_*` function family in published 1.3.0 and current source builds.
 
 <!-- BEGIN GENERATED APPLICATION REFERENCE -->
-Source identity: `893cfb25f08225b75004b974ef3e3e1e1a72f8f47236cc40392b08b827e94bec` (SHA-256 of the listed source inputs).
+Source identity: `c301d8e33487c761a9e42830e6803b913ffc01845eb3a8443e51278f032c8de7` (SHA-256 of the listed source inputs).
 This reference describes the listed source inputs; published package availability is tracked in the [selected-channel package readiness matrix](../release/package-channel-readiness-matrix.md).
 
 ### Python application exports
@@ -100,7 +100,7 @@ Method contracts are available on the linked classes; normal use starts with `co
 | [`ShardLoomResourceConfigurationError`](../../python/src/shardloom/execution_resources.py) | class | Invalid or incomplete allocation, rejected before any input is inspected. |
 | [`ShardLoomTimeoutError`](../../python/src/shardloom/_timeout.py) | class | An execution deadline expired, preserving both historical timeout catches. |
 | [`Window`](../../python/src/shardloom/_window.py) | class | Factories for WindowSpec, with explicit signed offsets and unbounded ends. |
-| [`WindowExpression`](../../python/src/shardloom/_window_expressions.py) | class | A SQL window declaration submitted to the shared native engine. |
+| [`WindowExpression`](../../python/src/shardloom/_window_expressions.py) | class | A window declaration with a portable SQL spelling. |
 | [`WindowSpec`](../../python/src/shardloom/_window.py) | class | Window partition/order/frame metadata, reusable across expressions. |
 | [`__version__`](../../python/src/shardloom/_version.py) | constant | Package constant. |
 | [`abs`](../../python/src/shardloom/_projection_expressions.py) | function | Return a scoped `ABS(column)` numeric absolute-value expression. |

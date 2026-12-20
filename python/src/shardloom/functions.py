@@ -423,7 +423,9 @@ def try_strptime(value, format) -> ColumnExpression:
 def _offset_value(name, value, offset):
     if type(offset) is not int or not 1 <= offset <= 50_000:
         raise ValueError("LAG/LEAD window offset must be between 1 and 50000")
-    return _call(name, _column(value), lit(offset))
+    from ._window_expressions import _function
+    source = _column(value)
+    return _function(_call(name, source, lit(offset)), name, source, offset)
 
 
 if _TYPE_CHECKING:
