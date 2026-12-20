@@ -618,6 +618,33 @@ came from the twelve largest requests. The small profile got slower.
 Measure framing, decompression and projection separately before changing
 the block directory.
 
+### Borrowing complete Avro blocks
+
+A full compressed scan can request a 512 KiB buffer when the pool
+has at least 128 MiB available. Keep the existing one part in 256
+headroom limit above the 8 KiB minimum. A row prefix, raw input or
+missing header retains the previous 128 KiB ceiling. The held byte
+range and serving limit can reduce either request further. No codec
+owns a second read cursor.
+
+The [block decoder](../../vendor/arrow-avro/src/reader/block.rs)
+uses the same count, size and sync states for every input. When a
+compressed payload and its complete marker fit in the current read,
+lend those bytes until the [reader](../../vendor/arrow-avro/src/reader/mod.rs)
+checks the marker and decompresses them. The output remains charged
+even when a block crosses batches. Keep the owned path for fragments.
+
+The [literal tests](../../shardloom-vortex/src/universal_format_io/avro_batch_tests.rs)
+use two nine-byte Snappy payloads that expand to three bytes each.
+A complete block fits within a three-byte block allocation in addition
+to the input buffer. Splitting its final sync byte requires twelve bytes
+for the first block. A two-byte grant rejects both cases. Cross-check
+the [actual file reads](../../shardloom-vortex/src/universal_format_io/demanded/avro_block_tests.rs)
+under pressure, with serving limits and with a one-row prefix.
+[The paired Avro runs](../benchmarks/native-requests-formats-2026-12-19/avro-buffer/README.md)
+record 127,253 and 32,002 data reads for the same bytes, rows and batches.
+Keep the block loan and buffer limit together for this trial.
+
 ### Recording delimited file boundaries
 
 For uncompressed CSV and TSV only, the held discovery cursor can record

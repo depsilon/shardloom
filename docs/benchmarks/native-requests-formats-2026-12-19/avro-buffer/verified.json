@@ -1,0 +1,14 @@
+{
+  "answer_sha256": "d0370d04c8db893b1c47482b4fdd054c283a5c5e25befbf102a01081908e1629",
+  "declaration_sha256": "1c8ee64a4aa5e33949af0f52ede0bc52c90278669fa77833cf4f0c3fa630f9a8",
+  "manifest": "59ef0abb09015e6d6070ca9a7d27590659bbec900478e60e2496e9eb17cdb7bf",
+  "packets": 159,
+  "parent_manifest": "cfd84ab6fbeeb63e0bfbb553977950e8d65812cfd4db1bb5646c8b1adbbdcc1e",
+  "prior_answer_sha256": "d0370d04c8db893b1c47482b4fdd054c283a5c5e25befbf102a01081908e1629",
+  "prior_declaration_sha256": "1c8ee64a4aa5e33949af0f52ede0bc52c90278669fa77833cf4f0c3fa630f9a8",
+  "prior_packets": 159,
+  "prior_tolerance_fields": 3,
+  "prior_trace": "7021e138dd69892a83056ac314dfd719f3f82995e40edee6e57fcda40714770b",
+  "tolerance_fields": 3,
+  "trace": "f1118d00be23e3ce629b67bc7d61f97ebbfa3bd4c8e2fe08a0bc5ba51eea9983"
+}

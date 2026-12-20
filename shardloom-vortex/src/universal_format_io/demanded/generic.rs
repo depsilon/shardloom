@@ -689,6 +689,7 @@ impl Reader {
                         input,
                         Some(metadata),
                         record_range,
+                        prepared.max_rows,
                         projection,
                         memory,
                         cancellation,

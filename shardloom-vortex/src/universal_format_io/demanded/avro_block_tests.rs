@@ -50,6 +50,126 @@ fn write_blocks(path: &Path, snappy: bool) -> u64 {
     bytes.len() as u64 - header.header_len()
 }
 
+fn write_compressed_blocks(file: &Path) -> (u64, u64) {
+    // The narrow projection discards the string. Its incompressible
+    // payload keeps several full input buffers in this small fixture.
+    let mut value = 777_u32;
+    let words = (0..4096)
+        .map(|_| {
+            (0..256)
+                .map(|_| {
+                    value ^= value << 13;
+                    value ^= value >> 17;
+                    value ^= value << 5;
+                    char::from(32 + (value.to_le_bytes()[0] % 95))
+                })
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>();
+    let hidden: arrow_array::ArrayRef = Arc::new(StringArray::from(words));
+    let batch = RecordBatch::try_from_iter([
+        (
+            "id",
+            Arc::new(Int64Array::from_iter_values(0..4096)) as arrow_array::ArrayRef,
+        ),
+        ("hidden", hidden),
+    ])
+    .unwrap();
+    let mut writer = WriterBuilder::new(batch.schema().as_ref().clone())
+        .with_compression(Some(CompressionCodec::Snappy))
+        .build::<_, AvroOcfFormat>(fs::File::create(file).unwrap())
+        .unwrap();
+    for first in (0..4096).step_by(256) {
+        writer.write(&batch.slice(first, 256)).unwrap();
+    }
+    writer.finish().unwrap();
+    drop(writer);
+    let input = fs::read(file).unwrap();
+    let header = arrow_avro::reader::read_header_info(std::io::Cursor::new(&input)).unwrap();
+    assert!(input.len() > 1 << 20);
+    (header.header_len(), input.len() as u64)
+}
+
+#[test]
+fn avro_large_reads_follow_free_memory_and_the_held_range() {
+    let fixture = Fixture::new();
+    let file = fixture.0.join("bounded.avro");
+    let extent = write_compressed_blocks(&file);
+    let token = CancellationToken::default();
+    for (held, serving, max_rows, capacity) in [
+        (0, false, None, 512 << 10),
+        (192 << 20, false, None, 128 << 10),
+        (0, true, None, 4096),
+        (0, false, Some(1), 128 << 10),
+    ] {
+        let session = if serving {
+            ResidentVortexSession::with_serving_policy(
+                256 << 20,
+                1,
+                crate::resident_session::ResidentServingPolicy {
+                    max_io_bytes: 8192,
+                    max_io_requests: 2,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        } else {
+            ResidentVortexSession::new(256 << 20, 1).unwrap()
+        };
+        let pool = session.shared_memory_pool();
+        let baseline = pool.snapshot();
+        let pressure = pool.reserve(held).unwrap();
+        let source = LocalColumnarSource::admit(&file, "avro", &pool, &token).unwrap();
+        let demand = SourceDemand {
+            projection: ProjectionRequest::Columns(vec![
+                shardloom_core::ColumnRef::new("id").unwrap(),
+            ]),
+            max_rows,
+            ..Default::default()
+        };
+        let prepared = source.prepare(&demand, &session, &token).unwrap();
+        let metrics = Arc::new(LocalReadMetrics::default());
+        let completed = metrics.completed_ranges.get_or_init(Default::default);
+        session
+            .with_native_execution_context(&token, |context| {
+                let mut reader = generic::Reader::new();
+                let mut seen = 0;
+                while let Some((batch, first)) = reader.next(&prepared, &metrics, context)? {
+                    assert_eq!(first, seen);
+                    let ids = batch
+                        .column(0)
+                        .as_any()
+                        .downcast_ref::<Int64Array>()
+                        .unwrap();
+                    for id in ids.values() {
+                        assert_eq!(u64::try_from(*id).unwrap(), seen);
+                        seen += 1;
+                    }
+                }
+                assert_eq!(seen, max_rows.unwrap_or(4096));
+                let ranges = completed.lock().unwrap();
+                let bytes = if max_rows.is_some() {
+                    assert_eq!(ranges.as_slice(), &[(extent.0, capacity)]);
+                    capacity
+                } else {
+                    check_avro_ranges(&[extent], &ranges, capacity)
+                };
+                let report = reader.report(&prepared, &metrics)?;
+                assert_eq!(report.data_read_bytes, bytes);
+                assert_eq!(report.metadata_read_bytes, 8192);
+                assert_eq!(report.projected_columns, 1);
+                Ok(())
+            })
+            .unwrap();
+        drop((prepared, source, pressure));
+        assert_eq!(pool.snapshot().reserved_bytes, baseline.reserved_bytes);
+        assert_eq!(
+            pool.snapshot().denied_reservations,
+            baseline.denied_reservations
+        );
+    }
+}
+
 #[test]
 fn avro_variable_blocks_only_split_for_a_real_limit() {
     for snappy in [false, true] {
