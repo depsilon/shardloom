@@ -520,7 +520,7 @@ impl DiscoveryRows<'_> {
                         unix
                     ))]
                     if let Some(active) = &mut self.capture {
-                        active.sample(&values);
+                        active.observe_values(&values);
                     }
                 }
             }

@@ -130,6 +130,73 @@ fn check_id_pages(source: &TextSource, rows: usize) {
 }
 
 #[test]
+fn declared_pages_move_split_utf8_and_quotes_back_to_the_same_cursor() {
+    // Make the real refill split a multi-byte value, the first quote
+    // of an escaped pair, and a CRLF inside a quoted field in turn.
+    let token = CancellationToken::default();
+    let pool = LiveMemoryPool::new(2 << 20).unwrap();
+    for (before, after) in [
+        (&"雪".as_bytes()[..1], &"雪".as_bytes()[1..]),
+        (&b"\""[..], &b"\""[..]),
+        (&b"\r"[..], &b"\n"[..]),
+    ] {
+        let mut input = vec![b'\n'; 65_536 - 32];
+        let start = input.len();
+        input.extend_from_slice(b"7,\"");
+        input.resize(65_536 - before.len(), b'a');
+        input.extend_from_slice(before);
+        input.extend_from_slice(after);
+        input.extend_from_slice(b"first\n");
+        input.resize(65_536 + 17_000, b'b');
+        input.extend_from_slice(b"last\"\r");
+        let end = input.len();
+        input.extend_from_slice(b"\n8,next\n");
+        let expected = input[start..end].to_vec();
+        let mut reader = Frames::from_reader(
+            Path::new("split.csv"),
+            Box::new(std::io::Cursor::new(input)),
+            TextFraming::Csv,
+            false,
+            &pool,
+            &token,
+        )
+        .unwrap();
+        let mut record = reader.new_record().unwrap();
+        assert!(!reader.line_record(&mut record, 16 << 10).unwrap());
+        assert_eq!(record.value(), &expected[..32]);
+        assert_eq!(reader.resume_quote, Some(before != b"\""));
+        assert!(reader.next_into(&mut record).unwrap());
+        assert_eq!(reader.bytes(&record), expected);
+        assert_eq!(reader.resume_quote, None);
+        assert!(reader.next_into(&mut record).unwrap());
+        assert_eq!(reader.bytes(&record), b"8,next");
+        assert!(!reader.next_into(&mut record).unwrap());
+    }
+    assert_eq!(pool.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn declared_pages_check_free_credit_before_a_large_record() {
+    let token = CancellationToken::default();
+    let session = ResidentVortexSession::new(256 << 20, 4).unwrap();
+    let before = session.snapshot().memory;
+    let pressure = session.memory().reserve(240 << 20).unwrap();
+    let mut input = records(2 * PAGE + 1);
+    writeln!(input, "{},{}", 2 * PAGE + 1, "x".repeat(262_144)).unwrap();
+    let root = Fixture::bytes("csv", input.as_bytes());
+    let counts = Arc::new(Counts::default());
+    let actual = admit(&root, &session, &token, counts.track(), false, None).unwrap();
+    counts.assert_split(2 * PAGE + 2, 0);
+    assert_eq!(actual.discovery_bytes(), input.len() as u64);
+    assert_eq!(actual.rows(), 2 * PAGE + 2);
+    check_id_pages(&actual, actual.rows());
+    drop((actual, pressure));
+    let after = session.snapshot().memory;
+    assert_eq!(after.reserved_bytes, before.reserved_bytes);
+    assert_eq!(after.denied_reservations, before.denied_reservations);
+}
+
+#[test]
 fn declared_pages_continue_a_split_quote_and_keep_the_partial_builder() {
     let token = CancellationToken::default();
     let session = ResidentVortexSession::new(256 << 20, 2).unwrap();
@@ -138,8 +205,8 @@ fn declared_pages_continue_a_split_quote_and_keep_the_partial_builder() {
     // The first fragment ends in the middle of a quoted field. The next
     // buffer exceeds the window's row limit, and includes a quoted LF.
     let offset = (input.len() + 128).next_multiple_of(65_536) - 48;
-    input.push_str(&"\r".repeat(offset - input.len() - 1));
-    input.push('\n');
+    input.push_str(&"\n".repeat(offset - input.len()));
+    assert_eq!(input.len() % 65_536, 65_536 - 48);
     write!(
         input,
         "{},\"a\n{}\ntrailing\"\r\n{},",

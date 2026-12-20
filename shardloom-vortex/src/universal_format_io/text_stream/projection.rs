@@ -211,12 +211,15 @@ impl Capture {
         self.building.as_mut()
     }
 
-    pub(super) fn sample(&mut self, values: &[ScalarValue]) {
-        if let Some(page) = &mut self.building {
-            for &index in &self.coverage.ordinals {
-                if let Some(value) = values.get(index) {
-                    page.observe(values.len() - index, value);
-                }
+    pub(super) fn observe_values(&mut self, values: &[ScalarValue]) {
+        // Adapters without a positional observer supply complete values
+        // past the profile too. Acquire the next page just as an observer
+        // would, after the previous page has been handed to the reader.
+        if let Some(page) = self.current() {
+            for slot in 0..page.remaining.len() {
+                let remaining = page.remaining[slot];
+                // Discovery has already checked the full row width.
+                page.observe(remaining, &values[values.len() - remaining]);
             }
         }
     }
