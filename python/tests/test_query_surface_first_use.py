@@ -265,7 +265,7 @@ class FirstUseEvidenceTests(unittest.TestCase):
         self.assertGreaterEqual(changes["all"].delta[-1], 0)
         self.assertEqual(changes["all"].delta[-1],
                          sum(changes[k].delta[-1] for k in ("matched", "prepared", "interface")))
-        launches = self.verify["cli_history"]()
+        launches = self.verify["cli_history"](through="join-declarations")
         self.assertEqual(len(launches), 12)
         self.assertEqual([source for _, source, _ in launches[-2:]],
                          [saved[key]["revision"] for key in ("parent", "candidate")])
@@ -273,6 +273,46 @@ class FirstUseEvidenceTests(unittest.TestCase):
             self.assertEqual(times, [pair[side][2] for pair in pairs if pair[0]["surface"] == "cli_sql"])
         report = self.verify["report"](regressions=True, join_declarations=True)
         self.assertIn("DataFrame named joins (102)", report)
+        self.assertIn(report.split("\n\n")[0], (path / "README.md").read_text(encoding="utf8"))
+
+    def test_selected_codes_uses_retained_window_build_and_keeps_rejected_join_history(self):
+        path = HERE / "selected-codes"
+        record = json.loads((path / "runs.json").read_bytes())
+        base = json.loads((HERE / "window-declarations/runs.json").read_bytes())
+        rejected = json.loads((HERE / "join-declarations/runs.json").read_bytes())
+        check = self.verify["check_builds"]
+        check(record, owners=True, archived=True)
+        self.assertEqual(record["controls"], 560)
+        self.assertEqual(record["parent"]["revision"], base["candidate"]["revision"])
+        for key in ("declarations", "window_declarations"):
+            self.assertEqual(record["checks"][key], base["checks"][key])
+        for change in (dict(controls=210), dict(parent=rejected["candidate"]),
+                       dict(candidate=base["candidate"]), dict(checks=rejected["checks"])):
+            with self.assertRaises(ValueError):
+                check(dict(record, **change), owners=True, archived=True)
+        for other in ("join_declarations", "owners", "unrecognized"):
+            with self.assertRaises(ValueError):
+                self.verify["verified"](selected_codes=True, **{other: True})
+        _, changes, pairs = self.verify["verified"](selected_codes=True)
+        self.assertEqual(changes["all"].faster, (232, 302, 282, 273, 323, 247))
+        self.assertLess(changes["all"].delta[-1], 0)
+        for i in (1, 5):
+            self.assertEqual(changes["all"].delta[i],
+                             sum(changes[k].delta[i] for k in ("matched", "prepared", "interface")))
+        launches = self.verify["cli_history"]()
+        self.assertEqual(len(launches), 13)
+        self.assertEqual(launches[-2][1], rejected["candidate"]["revision"])
+        for side, name in enumerate(("parent", "candidate"), 1):
+            values, = [times for _, source, times in launches if source == record[name]["revision"]]
+            self.assertEqual(values, [pair[side][2] for pair in pairs if pair[0]["surface"] == "cli_sql"])
+        report = self.verify["report"](regressions=True, selected_codes=True)
+        self.assertIn("Prepared Vortex joins (34)", report)
+        self.assertIn("Direct Vortex joins (34)", report)
+        self.assertIn("791 engine  0.641802 → 0.624611", report)
+        self.assertIn("791 engine  0.628946 → 0.629563", report)
+        shuffled = list(reversed(pairs))
+        with self.assertRaises(ValueError):
+            list(self.verify["_join_lines"](path, shuffled))
         self.assertIn(report.split("\n\n")[0], (path / "README.md").read_text(encoding="utf8"))
 
     def test_setup_diagnostic_checks_all_answers_and_declarations_outside_scoring(self):

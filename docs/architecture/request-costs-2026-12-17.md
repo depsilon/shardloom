@@ -397,6 +397,17 @@ can also change the source. To reduce checks, reduce the number of
 physical requests under the same owner. A successful earlier check
 alone cannot establish the next generation.
 
+**Selected dictionary codes.** Within one discarded text column, the
+[reference set](../../shardloom-vortex/src/local_primitives/native_payload_dictionary_codes.rs)
+tracks only the codes used by selected, present rows. A packed match
+fixture gathers zero codes instead of 8,037 and checks 129 referenced
+labels. This is independent of reuse across match frames. The
+[separate comparison](../benchmarks/native-requests-formats-2026-12-19/first-use/selected-codes/README.md)
+retains the lower 489-request workflow and records both outcomes for
+the 34 joins. Engine time fell 16.543 ms on prepared Vortex and rose
+15.595 ms on direct Vortex. The timed records cannot assign either
+change to a specific code layout.
+
 **Footers.** All 84 actions read one footer per open, including two
 per join. There is no second footer per input here to cache. Keep
 [one shared range directory](../../shardloom-vortex/src/local_primitive_relational_source_demand_indexed_tests.rs)
