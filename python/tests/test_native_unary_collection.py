@@ -111,6 +111,62 @@ class NativeUnaryCollectionTests(unittest.TestCase):
                     self.assertNotIn("vortex_predicate", call.kwargs)
                     self.assertEqual(call.kwargs["materialization_policy"], "bounded")
 
+    def test_native_collect_reads_one_report_and_exports_only_on_demand(self) -> None:
+        from shardloom._native_backend import NativeBackend
+
+        client = ShardLoomClient(transport="native", memory_gb=1, max_parallelism=1)
+        self.addCleanup(client.close)
+        frame = ShardLoomContext(client).read_vortex("absent.vortex").select("shipment")
+        fields = {
+            "local_primitive_native_io_certificate_status": "verified",
+            "output_row_count": 1,
+            "fallback_attempted": False,
+            "external_engine_invoked": False,
+            "empty": "",
+            "omitted": None,
+        }
+        owner = mock.Mock()
+        report = mock.PropertyMock(return_value=fields)
+        type(owner).report = report
+        plan = mock.Mock()
+        plan.collect.return_value = owner
+        backend = NativeBackend.__new__(NativeBackend)
+        backend.module = SimpleNamespace(ExecutionResources=mock.Mock())
+        backend.timeout = None
+        backend._plan = mock.Mock(return_value=plan)
+        with mock.patch.object(client, "_native_backend_for", return_value=backend):
+            result = frame.collect()
+            self.assertIs(backend._plan.call_args.args[0]["_native_frame"], frame)
+            self.assertIs(result.native_result, owner)
+            self.assertEqual(result.native_io_certificate_status, "verified")
+            self.assertFalse(result.fallback_attempted)
+            self.assertFalse(result.external_engine_invoked)
+            self.assertEqual(result.details.field_int("output_row_count"), 1)
+            self.assertEqual(result.details.field("empty"), "")
+            self.assertEqual(
+                [entry["key"] for entry in result.details.raw["result"]["fields"]],
+                [key for key in fields if key != "omitted"] + [
+                    "python_execution_transport", "python_result_ownership",
+                ],
+            )
+            self.assertEqual(result.details.field("python_result_ownership"), "retained_native")
+            owner.row_export.assert_not_called()
+
+            logical = [{"shipment": b"\x00\xff"}]
+            wire = [{"shipment": "00ff"}]
+            owner.row_export.side_effect = [(logical, {}), (wire, {}), ValueError("refused export")]
+            self.assertEqual(result.to_rows(), tuple(logical))
+            self.assertEqual(result.result_rows, tuple(wire))
+            with self.assertRaisesRegex(ValueError, "refused export"):
+                result.to_rows()
+            self.assertEqual(owner.row_export.call_args_list, [
+                mock.call(), mock.call(wire_values=True), mock.call(),
+            ])
+            self.assertEqual(result.native_io_certificate_status, "verified")
+            report.assert_called_once_with()
+            plan.collect.assert_called_once()
+            backend._plan.assert_called_once()
+
     def test_result_rows_requires_a_real_payload_and_rejects_nonobject_jsonl(self) -> None:
         from shardloom.errors import ShardLoomProtocolError
 

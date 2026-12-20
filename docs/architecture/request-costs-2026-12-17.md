@@ -294,6 +294,90 @@ ShardLoom's own components. The external engines supply no execution.
 | Ingest and persistence | [Bounded ingest](../../shardloom-vortex/src/ingest_bounded_layout.rs) and [writer probes](../../shardloom-vortex/src/vortex_ingest_layout_probe.rs) own producer progress and layout choices. [PR 1807](https://github.com/depsilon/shardloom/pull/1807) addressed the stall and discarded dictionary work. | Prepared requests reuse files. Evaluate preparation independently with readback of real Vortex payloads. A placeholder cannot prove persistence. Order 6 requires repeated same-region misses before adaptive layout work. |
 | Historical drops | Keep [retired mechanisms](source-aware-execution-review-2026-12-13.md#further-decisions) out until a physical precondition changes. This includes speculative preparation, duplicate overlap queues and Resonance. | Record the original failure, changed proof, actual caller and a negative control. Separate a correctness repair from a speed decision. |
 
+## Checks at the shared callers
+
+The [84 stored diagnostics](../benchmarks/evidence/native-request-costs-2026-12-17/README.md#coverage-and-identity)
+include six SQL materializations and six interface controls in addition
+to the 72 DataFrame actions. These are historical call counts. The
+[offline verifier](../benchmarks/evidence/native-request-costs-2026-12-17/verify.py)
+checks each request before summing. A worker span can overlap another
+span. Neither a count nor the time in overlapping spans is a saving.
+
+| Input | Requests | Opens | Footers | Generation checks | Source reads | Vortex reads |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Parquet | 32 | 38 | 38 | 33,570 | 11,188 | 0 |
+| Arrow IPC | 26 | 30 | 30 | 62,089 | 23,731 | 0 |
+| Prepared Vortex | 26 | 30 | 30 | 23,488 | 90 | 11,474 |
+
+**File identity.** The 119,147 generation checks include 116,333 on
+the DataFrame calls. A check can examine both a path and a held file.
+The [reader](../../shardloom-vortex/src/source_identity.rs) validates
+before a positioned read and after it completes. Keep both boundaries.
+[Reusing a segment](../../shardloom-vortex/src/resident_segment_reuse_io_tests.rs)
+must still detect replacement after the scan and mutation before a
+cache hit. [The final consumer](../../shardloom-vortex/src/local_primitive_relational_source_demand_tests.rs)
+can also change the source. To reduce checks, reduce the number of
+physical requests under the same owner. A successful earlier check
+alone cannot establish the next generation.
+
+**Footers.** All 84 actions read one footer per open, including two
+per join. There is no second footer per input here to cache. Keep
+[one shared range directory](../../shardloom-vortex/src/local_primitive_relational_source_demand_indexed_tests.rs)
+and the union of demanded columns before replay. Insufficient credit
+must refuse independent IPC reads before opening the header. Missing
+Parquet statistics must keep the residual and all candidate groups.
+
+**Groups.** The 9,659 calls to the instrumented intern function all
+belonged to the 14 joins. All twelve high-cardinality groupings recorded
+other group work with zero calls to that function. Count remaps at
+[partial merge](../../shardloom-vortex/src/local_primitives/native_relational_aggregate.rs).
+Reuse the charged map per batch. A count-distinct merge keeps it through
+the union because its keys contain worker-local ordinals.
+[Reordering two groups](../../shardloom-vortex/src/local_primitives/native_relational_aggregate_distinct_merge_tests.rs)
+requires two fresh hashes after an identical partial required none.
+A group can [return after a different group](../../shardloom-vortex/src/local_primitives/native_relational_aggregate_count_partial_tests.rs)
+even when its dictionary code has changed. Keep its state live.
+
+**Windows.** The 14 window calls recorded 140 frame spans. These
+count calls, not values read. The [moment test](../../shardloom-vortex/src/local_primitives/native_relational_window_moments.rs)
+tracks input reads across three disjoint ranges. Repeating the same
+112 positions reads none. Shrinking to 40 positions inside those blocks
+requires reading all 40. Expanding to 80 reuses 40. Clearing the frame
+and returning to those same 80 positions requires 80 reads. Keep only
+complete blocks in the current partition. Also check
+[near matches and exclusions](../../shardloom-vortex/src/local_primitive_relational_window_shared_tests.rs)
+and [denial, cancellation and retry](../../shardloom-vortex/src/local_primitive_relational_window_frame_tests.rs).
+
+**Scheduling.** Keep the existing worker grant and queue. A
+[partition with a seven-row tail](../../shardloom-vortex/src/local_primitive_relational_window_worker_tests.rs)
+must keep the tail and release the grant. The [pool tests](../../shardloom-exec/src/compute_pool_wait_tests.rs)
+separate idle workers from blocked admission and result retention.
+[Held results](../../shardloom-vortex/src/resident_file_serving_tests.rs)
+can deny a scan while still allowing metadata requests. The saved
+trace lacks queue depth and per-worker busy time after pruning. It
+cannot justify changing PulseWeave's placement decisions.
+
+**Reports.** Keep result ownership in the existing native handle.
+The 72 DataFrame calls recorded 72 report assemblies and 72 Python field
+mappings during collection. Explicit row delivery and field lookup
+followed collection. These are totals across actions. The
+[public collection test](../../python/tests/test_native_unary_collection.py)
+counts one plan, one collection and one report on a single action.
+Reading its certificate and fields exports no rows. Logical and wire
+requests each export once. A refused export cannot replay the plan.
+The [process test](../../python/tests/test_native_bounded_workflows_binding.py)
+removes the source after collection to check delivery without reopening.
+Keep typed fields authoritative over legacy duplicates.
+
+**Writer probes.** None of these query actions rewrites its stored
+input. Keep the [Vortex layout probe](../../shardloom-vortex/src/vortex_ingest_layout_probe.rs)
+when a dictionary is still possible. [Writer tests](../../shardloom-vortex/src/vortex_ingest_numeric_encoding_tests.rs)
+check the lower bound for omitting the probe, compare actual file bytes
+and read back the values. A constant array compressed by a probe can
+be discarded by the dictionary strategy. Only the storage writer
+establishes which representation persisted. Measure new writer choices
+on regenerated files with independent readback.
+
 ## Reader work at the format boundary
 
 The shared engine still owns demand, filtering, execution and memory limits.

@@ -206,6 +206,47 @@ def check_ordering(req, obs):
     print("792 validation", large["validation_ns"], "ns, retained gathers", large["gather_ns"], "ns")
 
 
+def check_shared_costs(req, engine, stages):
+    # The caller counters count spans, not rows, groups, frames or system calls.
+    # Coverage belongs to the union of worker intervals, never their sum.
+    counters = ("source.file_open_calls", "source.generation_calls",
+                "source.read_at_calls", "vortex.read_at_calls",
+                "group.intern_calls", "window.frames_calls")
+    print("format requests", *counters, "source.identity any_ns alone_ns")
+    for fmt in FORMATS:
+        rows = [r for r in req.values() if r["format"] == fmt]
+        identities = [engine[int(r["seq"]), "source.identity"] for r in rows]
+        print(fmt, len(rows), *(sum(int(r[k]) for r in rows) for k in counters),
+              *(sum(int(r[k]) for r in identities) for k in ("any_ns", "alone_ns")))
+
+    for (seq,), row in req.items():
+        require(int(row["source.generation_calls"]) >= int(row["source.file_open_calls"]),
+                (seq, "file generation"))
+        require((int(row["group.intern_calls"]) > 0) == (row["query"] == "join"),
+                (seq, "group intern spans"))
+        if row["query"] == "high_cardinality_group":
+            require(int(engine[seq, "group"]["alone_ns"]) > 0, (seq, "other group work"))
+        require(int(row["window.frames_calls"]) == (10 if row["query"] == "window" else 0),
+                (seq, "window frame spans"))
+
+    # Delivery is separate from collect. The sample does not identify
+    # per-action multiplicity from these aggregated stage totals.
+    after, delivery = BANDS[3:]
+    observed = {(r["band"], r["stage"]): int(r["spans_touching_band"]) for r in stages
+                if r["band"] in (after, delivery) and
+                r["family"] in ("rust.report", "rust.delivery", "python.envelope")}
+    expected = {
+        after: ("report.assemble", "delivery.report", "delivery.result",
+                "call|shardloom._native_backend.execution_envelope",
+                "call|shardloom.models.OutputEnvelope.from_field_mapping"),
+        delivery: ("call|shardloom.models.OutputEnvelope.field_map",
+                   "delivery.rows", "delivery.schema"),
+    }
+    count = sum(r["surface"] == "dataframe" for r in req.values())
+    require(observed == {(band, stage): count for band, names in expected.items() for stage in names},
+            "report and delivery spans")
+
+
 def check_ingest(rows):
     builds = {
         "330": ("b45052f395ec9129721f45591c1a83cc0b7cd25d", 14281, 14531, 11457),
@@ -257,6 +298,7 @@ def main():
     check_workers(req, read("overlap"), engine, consumers)
     callers = Counter()
     stages = read("dataframe")
+    check_shared_costs(req, engine, stages)
     for r in stages:
         callers[r["band"]] += int(r["exclusive_caller_ns"])
     require(callers == {b: sum(int(r[b + "_ns"]) for r in frame) for b in BANDS}, "caller")

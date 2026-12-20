@@ -207,7 +207,9 @@ python3 -IB docs/benchmarks/evidence/native-request-costs-2026-12-17/verify.py
 The verifier checks all eleven file hashes, request identities, comparison
 triples, expected and observed answer digests, no-fallback fields, stage
 counts, caller totals, interval unions, field outcomes, copy counts
-and the separate writer observations.
+and the separate writer observations. The [caller checks](../../../architecture/request-costs-2026-12-17.md#checks-at-the-shared-callers)
+also reconcile file and operator counts across 84 actions. They check
+report and delivery spans on the 72 DataFrame actions separately.
 It verifies the compact observations. Independent reconstruction of the
 raw intervals and revalidation of answer contents require the retained
 local packets. No query timing decision depends on this packet.

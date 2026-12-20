@@ -478,10 +478,12 @@ records completed decisions. Preserve the per-request regressions.
       Stable integer placement avoided comparisons across shuffled
       windows. The [match-position experiment](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#borrowed-match-positions)
       did not justify retaining a second position cache.
-    - [ ] **Check the remaining shared costs.** Use the [owner map](request-costs-2026-12-17.md#where-the-work-belongs)
-      to test group and frame state, source generation checks, footer
-      reads, scheduling, report conversion and writer probes at their
-      callers. Record a decision and a negative control for each.
+    - [x] **Check the remaining shared costs.** The [caller checks](request-costs-2026-12-17.md#checks-at-the-shared-callers)
+      distinguish group remaps from intern calls, complete frame blocks
+      from partial reuse, and held results from worker waits. Keep file
+      generation checks and the single footer per open. Test report
+      ownership and writer decisions against explicit exports and real
+      file readback. No timing decision follows from these controls.
     - [x] **Record all thirty operator decisions.** The
       [offline verifier](../benchmarks/native-requests-source-reuse-2026-12-16/verify.py) reconciles
       each change with its retained parent, the two cohort totals,
