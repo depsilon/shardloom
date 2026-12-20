@@ -18,13 +18,47 @@ if TYPE_CHECKING:
     from .query import LazyFrame, WorkflowOperation
 
 
+def _named_join_columns(join: WorkflowOperation, projection: WorkflowOperation) -> bool:
+    """Share a scope only for explicit renames of the join's visible fields."""
+    if (projection.kind != "select" or projection._declaration or projection.source_bindings
+            or projection.projection_sql is not None or not projection.values):
+        return False
+    from .query import _RAW_SQL_FRAGMENT_BREAKOUT_KEYWORDS
+
+    sides = ("f", "d")
+    if join.kind == "join":
+        if len(join.values) not in (6, 7):
+            return False
+        how, left, right = join.values[3:6]
+        sides = (left,) if how in {"semi", "anti"} else (left, right)
+    names = set()
+    for item in projection.values:
+        match = re.fullmatch(
+            r"([a-z_]\w*)\.([a-z_]\w*)\s+as\s+([a-z_]\w*)", item, re.ASCII | re.IGNORECASE,
+        )
+        if not match:
+            return False
+        side, field, name = match.groups()
+        # A rejected fragment or duplicate name must not preempt a join error.
+        if side not in sides or name in names or any(
+            token == "as" or token in _RAW_SQL_FRAGMENT_BREAKOUT_KEYWORDS
+            for token in (side.lower(), field.lower(), name.lower())
+        ):
+            return False
+        names.add(name)
+    return True
+
+
 def stage_groups(operations: tuple[WorkflowOperation, ...]):
-    """Keep GROUP BY, its aggregate and HAVING in one scope on both transports."""
+    """Keep operations that share one SQL scope together on both transports."""
     index = 0
     while index < len(operations):
         start = index
-        if operations[index].kind == "group_by":
-            if index + 1 < len(operations) and operations[index + 1].kind == "aggregate":
+        if index + 1 < len(operations):
+            kind = operations[index].kind
+            following = operations[index + 1]
+            if ((kind == "group_by" and following.kind == "aggregate")
+                    or (kind in {"join", "join_asof"} and _named_join_columns(operations[index], following))):
                 index += 1
         anchor = index
         if operations[index].kind == "aggregate":

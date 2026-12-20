@@ -135,6 +135,41 @@ collection across interfaces. Compare the complete action as well.
 | 805 SQL window | 0.898 | 0.599 | 0.875 | 0.004 | 0.192 |
 | 806 typed window | 0.798 | 0.502 | 0.904 | 0.004 | 0.196 |
 
+#### Binding named join outputs
+
+In the [shared stage builder](../../python/src/shardloom/_workflow_stages.py)
+a join can declare its own output when each item names a visible side,
+an existing field to resolve and a distinct output alias. This includes
+as-of joins. Wildcards, computed expressions, separate typed operations,
+additional owners and ambiguous names keep their scope. If a clause or
+duplicate alias could mask an earlier error the stages stay separate.
+The [renderer](../../python/src/shardloom/_relational_sql.py) passes
+the original expressions on to Rust. Bound inputs already have names.
+They need no synthetic subquery or replacement copy of the operation.
+
+For the join in request 20, two typed scans still own their inputs. The
+join and its named projection now use one SQL declaration. The grouped
+aggregate needs the resulting aliases and keeps its own declaration.
+The last typed relation applies the order and limit. A single public
+action still reaches the same Rust binder.
+
+Across the 13 small DataFrame join shapes on each of seven inputs, the
+15 joins per input included two second joins and two as-of joins.
+SQL declarations per input fell from 43 to 28. Typed declarations
+remained at 50. Each count comes from wrapping the native session during
+declaration on nonexistent paths. The depth of the graph and its
+immediate child count can change. Source references, repeated uses and
+the visible schema still have to agree.
+
+The [graph checks](../../python/tests/test_connected_programming.py)
+cover one-shot ownership, reused right inputs, late overrides,
+parameterized SQL and first errors, including a missing key before a
+duplicate projection. The [three interface checks](../../python/tests/test_native_join_demand_binding.py)
+compare source declarations for the join, window and top-k above on all
+seven inputs without starting the resident runtime. Fresh input checks
+also compare complete answers with independent references. Counts alone
+cannot determine whether to retain the Python changes.
+
 ## Inside the public action
 
 The balanced subset contains 72 DataFrame requests. Each of six shapes ran
