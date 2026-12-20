@@ -376,13 +376,16 @@ records completed decisions. Preserve the per-request regressions.
     imbalance. Preserve separate diagnostic, engine and public clocks.
   - Work in this order. Include every affected input in checks of a shared
     change. Finish the common work before opening either reader trial.
-    1. **Result delivery.** Follow the first ordinary and rich values through
-       the Rust exporter and the public envelope. Include explicit export,
-       nulls, diagnostics, cancellation and ownership in the check.
-    2. **Shared request setup.** Compare the first import, declarations,
-       binding and a repeated action across DataFrame, SQL, typed and CLI
-       entry points. Remove unused work at its owner. Keep one Rust binder
-       and one execution policy.
+    1. **Shared request setup and delivery.** Follow the
+       [first-use breakdown](../benchmarks/native-requests-formats-2026-12-19/first-use/setup-profile/README.md).
+       Reduce code and dataclass construction that an ordinary request
+       never uses. Check installed and source imports, first use through
+       delivery, a new frame on the same client and a cached binding.
+       Preserve nulls, diagnostics, cancellation and result ownership.
+    2. **Typed declarations.** Reuse known expression identities with the
+       existing Rust binder where a new frame repeats SQL fragment work.
+       Keep a single capability check and execution policy. Check SQL,
+       CLI and typed requests and preserve error order and source identity.
     3. **Source-aware execution.** Follow a selection through FileKernel,
        the Vortex provider and the consuming join, group or window. Require
        measured repeated work and an exact owner before reusing coverage.
@@ -535,6 +538,12 @@ records completed decisions. Preserve the per-request regressions.
       combined constructor, column name and report changes. The original
       489 workflows improved with and without the interface controls.
       Preserve the two native references.
+    - [x] **Separate first use from binding.** The [request binding trial](../benchmarks/native-requests-formats-2026-12-19/first-use/request-binding/README.md)
+      reduced setup but lost on all 489 workflows together. Keep the
+      earlier build. The [focused controls](../benchmarks/native-requests-formats-2026-12-19/first-use/setup-profile/README.md)
+      verified 132 complete answers and six declaration-only cases.
+      They identify different costs for source compilation, installed
+      class creation and repeated SQL work. They carry no score.
     - [x] **Test shared operator work.** The [results](operator-experiments-2026-12-17.md#results-on-the-retained-build)
       map all thirty proposals to their trials or inspection evidence.
       Stable integer placement avoided comparisons across shuffled
@@ -681,6 +690,12 @@ bytes separately. Limit the experiment to this boundary unless the
 same ownership pattern appears in larger contributors.
 
 #### The cost of a public request
+
+For current first-use priorities use the
+[retained build and setup measurements](../benchmarks/native-requests-formats-2026-12-19/first-use/setup-profile/README.md).
+A first declaration on a checkout, a first call in an installed
+application and a second declaration in that client have different
+costs. The earlier counts below describe their own revisions.
 
 Use the [two clocks for the retained build](../benchmarks/native-requests-operator-trials-2026-12-16/README.md#time-inside-the-public-call)
 to separate work inside the engine from the rest of a public call.

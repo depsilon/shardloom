@@ -20,12 +20,32 @@ OWNERS = HERE / "optional-owners"
 OWNER_RUNS = "0fa5e544856ba5027555e024997216f1d19382b02b88b6ff4592034952c33577"
 REPORT_RUNS = "81f758f27d2583befec4560821058d265e9cf235cce4862a6741742f1e87adf3"
 DELIVERY_RUNS = "0c61a9cadec7437653044d15ec4ea0614d594537b7881894e690b475ec985faa"
+BINDING_RUNS = "f8838b10eade685d7c313189ffc307c09c41cb26df6e465e4f79c3235e81aa05"
 OFFSETS = "6672b668f6fc521987625f7bd83b0e530e5efb99f8e6e8ddc68c8630bf291ca8"
 
 
-def check_builds(runs, *, owners=False):
+def check_archived_parent(runs):
+    """The prior candidate supplied 489 controls. Its 636 extra formats stay separate."""
+    saved = json.loads(formats.checked(HERE / "row-delivery/runs.json", DELIVERY_RUNS))
+    check_builds(saved, owners=True)
+    parent, original = runs["parent"], saved["candidate"]
+    pairs = ("observations.csv", "public-clocks.csv")
+    evidence = ("checks", "native", "native_receipt", "packages", "programs", "runner", "surface_audit")
+    if (runs["retained_record"] != DELIVERY_RUNS or runs["reused_native"] != 489
+            or runs["installed_packages"] != saved["installed_packages"]
+            or runs["checks"]["declarations"] != saved["checks"]["declarations"]
+            or any(parent[k] != original[k] for k in ("revision", "tree", "runtime", "original_seal", "paired_digest"))
+            or parent["files"] != {k: original["files"][k] for k in pairs}
+            or parent["archive_evidence"] != {k: original["archive_evidence"][k] for k in evidence}):
+        raise ValueError("archived parent differs from the retained 489")
+
+
+def check_builds(runs, *, owners=False, archived=False):
     parent, candidate = runs["parent"], runs["candidate"]
-    if (runs["freeze"] != [489, 489, 636] or runs["controls"] != 105
+    if archived:
+        check_archived_parent(runs)
+    schedule = [489, 636] if archived else [489, 489, 636]
+    if (runs["freeze"] != schedule or runs["controls"] != 105
             or runs["installed_packages"]["files"] != 992 or runs["installed_packages"]["artifacts"] != 41
             or not formats.valid_sha(runs["installed_packages"]["inventory"])
             or parent["revision"] == candidate["revision"] or parent["tree"] == candidate["tree"]
@@ -33,9 +53,15 @@ def check_builds(runs, *, owners=False):
             or parent["paired_digest"] != parent["answer_digest"]
             or candidate["paired_digest"] != parent["answer_digest"]):
         raise ValueError("unpaired source, native binaries, dependencies or answers")
-    for key in ("checks", "packages"):
-        if candidate["archive_evidence"][key] != parent["archive_evidence"][key]:
-            raise ValueError("checks or installed package manifest differ")
+    # The archived pair copied the same files from different venv paths.
+    # check_archived_parent checks their normalized inventory and declarations.
+    if archived:
+        recorded = json.loads(formats.checked(HERE / "request-binding/runs.json", BINDING_RUNS))
+        for key in ("checks", "packages"):
+            if candidate["archive_evidence"][key] != recorded["candidate"]["archive_evidence"][key]:
+                raise ValueError("changed candidate checks or package manifest")
+    elif any(candidate["archive_evidence"][key] != parent["archive_evidence"][key] for key in ("checks", "packages")):
+        raise ValueError("checks or installed package manifest differ")
     for side, size in ((parent, 489), (candidate, 1125)):
         digests = [side["original_seal"], side["answer_digest"], *side["archive_evidence"].values(),
                    *side["runtime"].values()]
@@ -125,9 +151,11 @@ def delivery_controls():
     return pairs
 
 
-def comparison(*, owners, report_imports, row_delivery):
-    if sum([owners, report_imports, row_delivery]) > 1:
+def comparison(*, owners, report_imports, row_delivery, request_binding):
+    if sum([owners, report_imports, row_delivery, request_binding]) > 1:
         raise ValueError("choose one first-use comparison")
+    if request_binding:
+        return HERE / "request-binding", BINDING_RUNS, False
     if row_delivery:
         return HERE / "row-delivery", DELIVERY_RUNS, True
     if report_imports:
@@ -137,19 +165,20 @@ def comparison(*, owners, report_imports, row_delivery):
     return HERE, RUNS, True
 
 
-def verified(*, owners=False, report_imports=False, row_delivery=False):
+def verified(*, owners=False, report_imports=False, row_delivery=False, request_binding=False):
     folder, digest, retained = comparison(
-        owners=owners, report_imports=report_imports, row_delivery=row_delivery,
+        owners=owners, report_imports=report_imports, row_delivery=row_delivery, request_binding=request_binding,
     )
     current_writer = folder != HERE
     runs = json.loads(formats.checked(folder / "runs.json", digest))
-    check_builds(runs, owners=current_writer)
+    check_builds(runs, owners=current_writer, archived=request_binding)
     baseline = formats.rows(formats.BASE / "observations.csv", formats.BASE_OBSERVATIONS)
     partners = formats.rows(clocks.SAVED / "lifecycle.csv", clocks.POLARS_LIFECYCLE)
     packets = set()
 
     def rows(side, name):
-        return formats.rows(folder / side / name, runs[side]["files"][name])
+        path = HERE / "row-delivery/candidate" if request_binding and side == "parent" else folder / side
+        return formats.rows(path / name, runs[side]["files"][name])
 
     def load(side):
         data, public = rows(side, "observations.csv"), rows(side, "public-clocks.csv")
@@ -183,9 +212,9 @@ def _clock_lines(pairs):
         yield f"{clock}  {a:.6f} → {b:.6f}  {faster} faster"
 
 
-def report(*, regressions=False, owners=False, report_imports=False, row_delivery=False):
+def report(*, regressions=False, owners=False, report_imports=False, row_delivery=False, request_binding=False):
     totals, changes, pairs = verified(
-        owners=owners, report_imports=report_imports, row_delivery=row_delivery,
+        owners=owners, report_imports=report_imports, row_delivery=row_delivery, request_binding=request_binding,
     )
     lines = [clocks.table(totals, columns=formats.COLUMNS), "", "Original 489, including controls"]
     lines.extend(_clock_lines(pairs))
@@ -223,5 +252,6 @@ if __name__ == "__main__":
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--report-imports", action="store_true", help="Verify the dropped report import change.")
     group.add_argument("--row-delivery", action="store_true", help="Verify setup with the new Rust row exporter.")
+    group.add_argument("--request-binding", action="store_true", help="Compare request binding with the retained build.")
     group.add_argument("--owners", action="store_true", help="Verify deferred Python owners on the new writer.")
     print(report(**vars(parser.parse_args())))

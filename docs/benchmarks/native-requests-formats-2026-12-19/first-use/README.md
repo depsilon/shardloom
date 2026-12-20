@@ -5,6 +5,10 @@ uses the integrated CSV, Avro and Vortex build. The measurements below
 remain tied to the earlier input files and native revisions. See also
 [report imports and Rust row delivery](row-delivery.md) for the two
 later comparisons, including the dropped first attempt.
+The [request binding trial](request-binding/README.md) keeps the
+slower CLI observation in its total. The [setup analysis](setup-profile/README.md)
+follows the retained build through first use, repeated declarations
+and consumption across eight Python entry points.
 
 This check compares the local Python changes with `f891ca925`. It starts
 no native session, opens no dataset and takes no timings. The [first-use

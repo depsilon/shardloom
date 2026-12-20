@@ -143,6 +143,64 @@ class FirstUseEvidenceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unmatched exporter"):
             check(old, changed)
 
+    def test_request_binding_uses_one_exact_archived_parent_and_keeps_the_slow_cli_job(self):
+        path = HERE / "request-binding"
+        saved = json.loads((path / "runs.json").read_bytes())
+        check = self.verify["check_builds"]
+        check(saved, owners=True, archived=True)
+        for side, key in (("parent", "revision"), ("parent", "original_seal"), ("parent", "files"),
+                          ("parent", "archive_evidence"), ("candidate", "runtime")):
+            changed = deepcopy(saved)
+            changed[side][key] = None
+            with self.assertRaises(ValueError):
+                check(changed, owners=True, archived=True)
+        for key in ("checks", "packages"):
+            changed = deepcopy(saved)
+            changed["candidate"]["archive_evidence"][key] = "a" * 64
+            with self.assertRaises(ValueError):
+                check(changed, owners=True, archived=True)
+        for key in ("installed_packages", "retained_record", "freeze", "reused_native"):
+            with self.assertRaises(ValueError):
+                check(dict(saved, **{key: None}), owners=True, archived=True)
+
+        _, changes, pairs = self.verify["verified"](request_binding=True)
+        self.assertEqual(len(pairs), 489)
+        self.assertEqual(changes["all"].faster[0], 475)
+        self.assertEqual(changes["dataframe"].faster[0], 448)
+        for name in ("matched", "prepared"):
+            self.assertLess(changes[name].delta[-1], 0)
+        self.assertGreater(changes["all"].delta[-1], 0)
+        self.assertGreater(changes["interface"].delta[-1], changes["all"].delta[-1])
+        report = self.verify["report"](regressions=True, request_binding=True)
+        self.assertIn("795 parquet join Public `collect()` +", report)
+        self.assertIn(report.split("\n\n")[0], (path / "README.md").read_text(encoding="utf8"))
+
+    def test_setup_diagnostic_checks_all_answers_and_declarations_outside_scoring(self):
+        folder = HERE / "setup-profile"
+        profile = runpy.run_path(str(folder / "verify_profile.py"))
+        retained, requests, costs = profile["verified"]()
+        self.assertEqual((len(retained), len(requests), len(costs)), (489, 138, 444))
+        self.assertEqual(sum(bool(r["engine_ns"]) for r in requests), 132)
+        original, formats = profile["parent"]()
+        for i, key in ((1, "actual"), (2, "trace"), (0, "job"), (0, "packet"),
+                       (108, "declaration"), (112, "engine_ns"), (120, "actual"), (0, "call_ns")):
+            changed = deepcopy(requests)
+            changed[i][key] = "1" if key.endswith("_ns") else "0" * 64
+            if key == "trace":
+                changed[i][key] = requests[0][key]
+            with self.assertRaises(ValueError, msg=key):
+                profile["check_requests"](changed, original, formats)
+        parts = profile["rows"](folder / "components.csv", profile["COMPONENTS"])
+        for invalid in (parts[:-1], [*parts, parts[0]], [dict(parts[0], module="-1"), *parts[1:]],
+                        [dict(parts[0], collect_calls="1"), *parts[1:]],
+                        [dict(parts[0], compile_query=parts[0]["ns"]), *parts[1:]],
+                        [dict(parts[0], observer="0"), *parts[1:]]):
+            with self.assertRaises(ValueError):
+                profile["check_components"](requests, invalid)
+        document = (folder / "README.md").read_text(encoding="utf8")
+        for table in profile["report"]().split("\n\n"):
+            self.assertIn(table, document)
+
     def test_workflow_uses_all_489_slots_once_and_keeps_the_engine_increase(self):
         current, changes, pairs = self.verify["verified"]()
         self.assertEqual(len(pairs), 489)
