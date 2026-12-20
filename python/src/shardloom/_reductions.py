@@ -11,7 +11,9 @@ from __future__ import annotations
 from dataclasses import field, replace
 
 from . import _deferred_expression as deferred
+from . import query as _query
 from ._compat import dataclass
+from .execution_resources import ExecutionResourceLimits
 
 
 @dataclass(frozen=True, slots=True)
@@ -180,3 +182,50 @@ def group_keys(operation):
                 or keyword in {"all", "distinct", "exists"}):
             return None
     return operation.values
+
+
+@dataclass(frozen=True, slots=True)
+class GroupedLazyFrame:
+    """Grouped lazy workflow handle for scoped aggregation and blockers."""
+
+    workflow: _query.LazyFrame
+    columns: tuple[str, ...]
+    source_bindings: tuple[_query.WorkflowSource, ...] = ()
+    resource_limits: ExecutionResourceLimits | None = None
+    grouping_clause: str | None = None
+
+    @property
+    def operation_summary(self) -> str:
+        """Return the grouped workflow summary."""
+
+        return f"{self.workflow.operation_summary} -> group_by({self.grouping_clause or ','.join(self.columns)})"
+
+    def agg(
+        self,
+        *expressions: object,
+        check: bool = False,
+        **named_expressions: object,
+    ) -> "_query.LazyFrame | _query.UnsupportedWorkflowOperationReport":
+        """Return a scoped grouped aggregate workflow when admitted."""
+
+        return aggregate(self.workflow, expressions, named_expressions, check=check, grouped=self)
+
+    def aggregate(
+        self,
+        *expressions: object,
+        check: bool = False,
+        **named_expressions: object,
+    ) -> "_query.LazyFrame | _query.UnsupportedWorkflowOperationReport":
+        """Alias for grouped `agg`."""
+
+        return self.agg(*expressions, check=check, **named_expressions)
+
+    def count(
+        self,
+        *,
+        alias: object = "rows",
+        check: bool = False,
+    ) -> "_query.LazyFrame | _query.UnsupportedWorkflowOperationReport":
+        """Return a grouped `count(*)` workflow using a familiar aggregation shortcut."""
+
+        return self.agg(**{_query._normalize_output_column_name(alias): count_all("count(*)")}, check=check)

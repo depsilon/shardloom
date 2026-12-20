@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ast
 import builtins
 import importlib
 import json
@@ -10,7 +9,7 @@ import math
 import operator as _operator
 import os
 import re as re  # Preserve the historical module export.
-from dataclasses import field, replace as _dataclass_replace
+from dataclasses import field
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path as Path  # Preserve the historical module export.
@@ -81,21 +80,6 @@ _RAW_SQL_FRAGMENT_BREAKOUT_TOKENS = (";", "--", "/*", "*/")
 
 
 @dataclass(frozen=True, slots=True)
-class SqlRelation:
-    """Immutable SQL syntax, typed values and named relation snapshots."""
-
-    statement: str
-    source_bindings: tuple["WorkflowSource", ...] = ()
-    relations: tuple[tuple[str, "LazyFrame"], ...] = ()
-    parameters: tuple[tuple[str, object], ...] = ()
-    input_uri: str | None = None
-    input_format: str | None = None
-    # Only DataFrame set constructors attach a typed operation. Replacing
-    # SQL text or operands discards it just like a replaced typed expression.
-    _declaration: str | None = field(default=None, init=False, repr=False, compare=False)
-
-
-@dataclass(frozen=True, slots=True)
 class WorkflowSource:
     """A declared workflow source that is not read during construction."""
 
@@ -106,7 +90,7 @@ class WorkflowSource:
     batch_input: object | None = None
     native_input: object | None = field(default=None, repr=False, compare=False)
     _bound_frame: "LazyFrame | None" = field(default=None, repr=False, compare=False)
-    relation: SqlRelation | None = None
+    relation: _deferred.SqlRelation | None = None
     _session: object | None = field(default=None, repr=False, compare=False)
     _native_plan: NativePlanState = field(default_factory=NativePlanState, init=False, repr=False, compare=False)
     table_snapshot: tuple[tuple[str, object], ...] = ()
@@ -139,7 +123,7 @@ class WorkflowOperation:
     right_frame: "LazyFrame | None" = field(default=None, repr=False, compare=False)
     grouping_clause: str | None = None
     batch_function: object | None = field(default=None, repr=False)
-    _declaration: tuple[_deferred.Scalar, ...] | tuple[_reductions.Measure, ...] = field(
+    _declaration: tuple[_deferred.Scalar, ...] | tuple[_deferred.Measure, ...] = field(
         default=(), init=False, repr=False, compare=False,
     )
 
@@ -233,12 +217,15 @@ _BINARY_CONSTRUCTORS = {
 
 
 if _TYPE_CHECKING:
+    from ._scalar_expressions import ScalarExpressions as _ScalarExpressions
     from ._text_expressions import TextExpressions as _TextExpressions
     from ._temporal_expressions import TemporalExpressions as _TemporalExpressions
     from ._subquery_predicates import RelationPredicates as _RelationPredicates
     from ._window_expressions import WindowExpressions as _WindowExpressions
 
-    class _ColumnMethods(_TextExpressions, _TemporalExpressions, _RelationPredicates, _WindowExpressions):
+    class _ColumnMethods(
+        _ScalarExpressions, _TextExpressions, _TemporalExpressions, _RelationPredicates, _WindowExpressions,
+    ):
         pass
 else:
     class _ColumnMethods:
@@ -246,6 +233,26 @@ else:
 
         __slots__ = ()
 
+        decimal_rescale = _DeferredMethod("_scalar_expressions", "ScalarExpressions")
+        _decimal_binary = _DeferredMethod("_scalar_expressions", "ScalarExpressions")
+        decimal_add = _DeferredMethod("_scalar_expressions", "ScalarExpressions")
+        decimal_subtract = _DeferredMethod("_scalar_expressions", "ScalarExpressions")
+        decimal_multiply = _DeferredMethod("_scalar_expressions", "ScalarExpressions")
+        decimal_divide = _DeferredMethod("_scalar_expressions", "ScalarExpressions")
+        filter = _DeferredMethod("_scalar_expressions", "ScalarExpressions")
+        is_true = _DeferredMethod("_scalar_expressions", "ScalarExpressions")
+        is_false = _DeferredMethod("_scalar_expressions", "ScalarExpressions")
+        is_not_true = _DeferredMethod("_scalar_expressions", "ScalarExpressions")
+        is_not_false = _DeferredMethod("_scalar_expressions", "ScalarExpressions")
+        fill_null = _DeferredMethod("_scalar_expressions", "ScalarExpressions")
+        null_if = _DeferredMethod("_scalar_expressions", "ScalarExpressions")
+        isin = _DeferredMethod("_scalar_expressions", "ScalarExpressions")
+        _membership = _DeferredMethod("_scalar_expressions", "ScalarExpressions")
+        not_in = _DeferredMethod("_scalar_expressions", "ScalarExpressions")
+        between = _DeferredMethod("_scalar_expressions", "ScalarExpressions")
+        cast = _DeferredMethod("_scalar_expressions", "ScalarExpressions")
+        try_cast = _DeferredMethod("_scalar_expressions", "ScalarExpressions")
+        _cast = _DeferredMethod("_scalar_expressions", "ScalarExpressions")
         over = _DeferredMethod("_window_expressions", "WindowExpressions")
         forward_fill = _DeferredMethod("_window_expressions", "WindowExpressions")
         backward_fill = _DeferredMethod("_window_expressions", "WindowExpressions")
@@ -322,7 +329,7 @@ class ColumnExpression(_ColumnMethods, _deferred.ExpressionInputs):
     source_bindings: tuple[WorkflowSource, ...] = ()
     resource_limits: ExecutionResourceLimits | None = None
     _declaration: _deferred.Scalar | None = field(default=None, init=False, repr=False, compare=False)
-    _measure: _reductions.Measure | None = field(default=None, init=False, repr=False, compare=False)
+    _measure: _deferred.Measure | None = field(default=None, init=False, repr=False, compare=False)
     _cast_target: str = field(default="", init=False, repr=False, compare=False)
 
     def __str__(self) -> str:
@@ -331,49 +338,6 @@ class ColumnExpression(_ColumnMethods, _deferred.ExpressionInputs):
     def alias(self, name: str) -> "ColumnExpression":
         """Name a native projection without evaluating the expression."""
         return _aliased_column(self, name)
-
-    def decimal_rescale(self, precision, scale, rounding) -> "ColumnExpression":
-        """Declare native decimal rescaling with explicit precision and rounding."""
-        precision, scale, rounding = _decimal_controls(precision, scale, rounding)
-        return ColumnExpression(
-            f"DECIMAL_RESCALE({self.sql}, {precision}, {scale}, {_sql_string_literal(rounding)})",
-            self.source_bindings, resource_limits=self.resource_limits,
-        )
-
-    def _decimal_binary(self, name, other, precision, scale, rounding) -> "ColumnExpression":
-        precision, scale, rounding = _decimal_controls(precision, scale, rounding)
-        rhs = other if isinstance(other, ColumnExpression) else col(other)
-        return ColumnExpression(
-            f"{name}({self.sql},{rhs.sql},{precision},{scale},{_sql_string_literal(rounding)})",
-            *_expression_inputs(self, rhs),
-        )
-
-    def decimal_add(self, other, precision, scale, rounding) -> "ColumnExpression":
-        """Declare native decimal addition with explicit output controls."""
-        return self._decimal_binary("DECIMAL_ADD", other, precision, scale, rounding)
-
-    def decimal_subtract(self, other, precision, scale, rounding) -> "ColumnExpression":
-        """Declare native decimal subtraction with explicit output controls."""
-        return self._decimal_binary("DECIMAL_SUBTRACT", other, precision, scale, rounding)
-
-    def decimal_multiply(self, other, precision, scale, rounding) -> "ColumnExpression":
-        """Declare native decimal multiplication with explicit output controls."""
-        return self._decimal_binary("DECIMAL_MULTIPLY", other, precision, scale, rounding)
-
-    def decimal_divide(self, other, precision, scale, rounding) -> "ColumnExpression":
-        """Declare native decimal division with explicit output controls."""
-        return self._decimal_binary("DECIMAL_DIVIDE", other, precision, scale, rounding)
-
-    def filter(self, predicate) -> "ColumnExpression":
-        """Declare aggregate-local FILTER; false and NULL predicate values exclude rows."""
-        if not isinstance(predicate, (PredicateExpression, ColumnExpression)):
-            raise TypeError("aggregate filter requires a PredicateExpression or ColumnExpression")
-        result = ColumnExpression(
-            f"{self.sql} FILTER (WHERE {predicate.sql})",
-            *_expression_inputs(self, predicate),
-        )
-        from . import _reductions
-        return _reductions.filtered(result, self._measure, predicate)
 
     def __eq__(self, value: object) -> PredicateExpression:  # type: ignore[override]
         if value is None:
@@ -547,172 +511,6 @@ class ColumnExpression(_ColumnMethods, _deferred.ExpressionInputs):
             if isinstance(value, ColumnExpression)
             else self._comparison_literal(value, nullable=nullable)
         )
-
-    def is_true(self) -> PredicateExpression:
-        """Return a scoped SQL boolean truth predicate."""
-
-        return PredicateExpression(f"{self.sql} IS TRUE", self.source_bindings, resource_limits=self.resource_limits)
-
-    def is_false(self) -> PredicateExpression:
-        """Return a scoped SQL boolean false predicate."""
-
-        return PredicateExpression(f"{self.sql} IS FALSE", self.source_bindings, resource_limits=self.resource_limits)
-
-    def is_not_true(self) -> PredicateExpression:
-        """Return a scoped SQL `IS NOT TRUE` predicate."""
-
-        return PredicateExpression(f"{self.sql} IS NOT TRUE", self.source_bindings, resource_limits=self.resource_limits)
-
-    def is_not_false(self) -> PredicateExpression:
-        """Return a scoped SQL `IS NOT FALSE` predicate."""
-
-        return PredicateExpression(f"{self.sql} IS NOT FALSE", self.source_bindings, resource_limits=self.resource_limits)
-
-    def fill_null(self, value: object) -> "ColumnExpression":
-        """Return a `COALESCE` expression with a scalar value or expression."""
-
-        return ColumnExpression(
-            f"COALESCE({self.sql}, {_sql_case_branch(value)})",
-            *_expression_inputs(self, value),
-        )
-
-    def null_if(self, value: object) -> "ColumnExpression":
-        """Return a scoped `NULLIF(column, literal)` null-cleanup expression."""
-
-        return ColumnExpression(
-            f"NULLIF({self.sql}, {_sql_case_branch(value)})",
-            *_expression_inputs(self, value),
-        )
-
-    def isin(self, *values: object) -> PredicateExpression:
-        """Return a scoped bounded `IN (...)` predicate."""
-
-        return self._membership("IN", values)
-
-    def _membership(self, operator: str, values: tuple[object, ...]) -> PredicateExpression:
-        joined = ",".join(
-            self._comparison_literal(value, nullable=True) for value in _normalize_in_values(values)
-        )
-        return PredicateExpression(
-            f"{self.sql} {operator} ({joined})", self.source_bindings, resource_limits=self.resource_limits,
-        )
-
-    def not_in(self, *values: object) -> PredicateExpression:
-        """Return a scoped bounded `NOT IN (...)` predicate."""
-
-        return self._membership("NOT IN", values)
-
-    def between(self, lower: object, upper: object) -> PredicateExpression:
-        """Return a scoped inclusive range predicate.
-
-        The expression lowers to an admitted `>=` / `<=` predicate pair so the
-        CLI remains responsible for runtime admission, evidence, and blockers.
-        """
-
-        return PredicateExpression(
-            f"({self.sql} >= {self._comparison_literal(lower)} AND {self.sql} <= {self._comparison_literal(upper)})",
-            *_expression_inputs(self, lower, upper),
-        )
-
-    def cast(self, dtype: object) -> "ColumnExpression":
-        """Return a scoped `CAST(column AS dtype)` expression for comparisons."""
-
-        return self._cast(dtype, tolerant=False)
-
-    def try_cast(self, dtype: object) -> "ColumnExpression":
-        """Return a scoped `TRY_CAST(column AS dtype)` expression for dirty values."""
-
-        return self._cast(dtype, tolerant=True)
-
-    def _cast(self, dtype, *, tolerant):
-        normalized_dtype = _normalize_cast_dtype(dtype)
-        function = "TRY_CAST" if tolerant else "CAST"
-        result = ColumnExpression(
-            f"{function}({self.sql} AS {normalized_dtype})", self.source_bindings, self.resource_limits,
-        )
-        object.__setattr__(result, "_cast_target", normalized_dtype)
-        return _deferred.attach(
-            result,
-            _deferred.compose(_operator.methodcaller("cast", normalized_dtype, tolerant=tolerant), self._declaration),
-        )
-
-@dataclass(frozen=True, slots=True)
-class UnsupportedWorkflowOperationReport:
-    """Report-only unsupported diagnostic for a single workflow affordance."""
-
-    workflow: "LazyFrame"
-    operation: str
-    envelope: OutputEnvelope
-
-    @property
-    def blocker_id(self) -> str | None:
-        """Return the stable blocker ID for this unsupported workflow method."""
-
-        return self.envelope.field("blocker_id")
-
-    @property
-    def required_evidence(self) -> tuple[str, ...]:
-        """Return evidence required before the operation can be certified."""
-
-        value = self.envelope.field("required_evidence", "") or ""
-        return tuple(part.strip() for part in value.split(",") if part.strip())
-
-    @property
-    def suggested_next_action(self) -> str | None:
-        """Return the deterministic next action surfaced by the CLI."""
-
-        return self.envelope.field("suggested_next_action")
-
-    @property
-    def fallback_attempted(self) -> bool:
-        """Whether the unsupported-report path attempted fallback execution."""
-
-        return (
-            self.envelope.fallback.attempted
-            or self.envelope.field_bool("fallback_attempted", False) is True
-        )
-
-    @property
-    def external_engine_invoked(self) -> bool:
-        """Whether the unsupported-report path invoked an external engine."""
-
-        return self.envelope.field_bool("external_engine_invoked", False) is True
-
-    @property
-    def runtime_execution(self) -> bool:
-        """Whether runtime execution occurred while building this report."""
-
-        return self.envelope.field_bool("runtime_execution", False) is True
-
-    @property
-    def data_read(self) -> bool:
-        """Whether data was read while building this report."""
-
-        return self.envelope.field_bool("data_read", False) is True
-
-    @property
-    def write_io(self) -> bool:
-        """Whether write I/O occurred while building this report."""
-
-        return self.envelope.field_bool("write_io", False) is True
-
-    @property
-    def evidence_summary(self) -> _models.EvidenceSummary:
-        """Return the compact evidence summary for this unsupported diagnostic."""
-
-        return self.envelope.evidence_summary
-
-    @property
-    def activation_summary(self) -> _models.RuntimeActivationSummary:
-        """Return compact runtime activation evidence for this unsupported diagnostic."""
-
-        return self.envelope.activation_summary
-
-    @property
-    def claim_summary(self) -> _models.ClaimSummary:
-        """Return the compact claim summary for this unsupported diagnostic."""
-
-        return self.envelope.claim_summary
 
 
 if _TYPE_CHECKING:
@@ -994,6 +792,12 @@ else:
         unsupported_report = _DeferredMethod("_frame_inspection", "FrameInspection")
         _native_vortex_blocker_operation = _DeferredMethod("_frame_inspection", "FrameInspection")
 
+        with_column = _DeferredMethod("_frame_transforms", "FrameTransforms")
+        with_columns = _DeferredMethod("_frame_transforms", "FrameTransforms")
+        assign = _DeferredMethod("_frame_transforms", "FrameTransforms")
+        grouping_sets = _DeferredMethod("_frame_transforms", "FrameTransforms")
+        rollup = _DeferredMethod("_frame_transforms", "FrameTransforms")
+        cube = _DeferredMethod("_frame_transforms", "FrameTransforms")
         rolling = _DeferredMethod("_frame_transforms", "FrameTransforms")
         rename = _DeferredMethod("_frame_transforms", "FrameTransforms")
         rename_columns = _DeferredMethod("_frame_transforms", "FrameTransforms")
@@ -1069,42 +873,12 @@ class LazyFrame(_FrameMethods):
         resource_limits: ExecutionResourceLimits | None = None,
     ) -> "LazyFrame":
         """Declare SQL using the same lazy relation and source owners as readers."""
-        from ._connected import normalize_relations, normalize_parameters
+        from ._sql_sources import declare_sql
 
-        statement = _require_non_empty("SQL statement", statement)
-        bound = normalize_relations(relations, client)
-        values = normalize_parameters(parameters)
-        if (bound or values) and getattr(client, "transport", "subprocess") != "native":
-            raise ValueError("named relations and typed parameters require the in-process native transport")
-        sources = tuple(source_bindings)
-        if input_uri is not None and input_format is not None:
-            primary = WorkflowSource(input_format, input_uri)
-            matching = tuple(source for source in sources if source.uri == input_uri)
-            if any(_public_workflow_input_format(source) != input_format for source in matching):
-                raise ValueError(f"conflicting format or schema declarations for source {input_uri!r}")
-            if not matching:
-                sources = (primary, *sources)
-        frame = cls(
-            WorkflowSource("sql", "", relation=SqlRelation(statement, sources, bound, values, input_uri, input_format)),
-            client, resources=resources, resource_limits=resource_limits,
+        return declare_sql(
+            cls, statement, client, input_uri, input_format, source_bindings,
+            relations=relations, parameters=parameters, resources=resources, resource_limits=resource_limits,
         )
-        if getattr(client, "transport", "subprocess") == "native":
-            plan = client._native_backend_for().declaration(frame)
-            if bound:
-                # Native binding accounts for lexical CTE scopes and source-free
-                # relations. Physical source paths cannot identify these policies.
-                used = frozenset(plan.bound_input_indices)
-                limits = merge_resource_limits(
-                    frame.resource_limits,
-                    *(value.resource_limits for index, (_, value) in enumerate(bound) if index in used),
-                )
-                if limits != frame.resource_limits:
-                    # Resource inheritance changes the action grant only. Keep
-                    # the exact declaration used to discover the bound inputs.
-                    constrained = _dataclass_replace(frame, resource_limits=limits)
-                    object.__setattr__(constrained, "_native_plan", frame._native_plan)
-                    frame = constrained
-        return frame
 
     @property
     def statement(self) -> str:
@@ -1226,7 +1000,7 @@ class LazyFrame(_FrameMethods):
         *,
         check: bool = False,
         **kwargs: object,
-    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
+    ) -> "LazyFrame | _reports.UnsupportedWorkflowOperationReport":
         """Return a scoped pandas-style query predicate when admitted."""
 
         target_ref = _normalize_query_target(expr, kwargs)
@@ -1239,7 +1013,7 @@ class LazyFrame(_FrameMethods):
         predicate: object,
         *,
         check: bool = False,
-    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
+    ) -> "LazyFrame | _reports.UnsupportedWorkflowOperationReport":
         """Return a lazy plan with an admitted post-aggregate HAVING predicate."""
 
         value = _normalize_raw_or_typed_predicate("HAVING predicate", predicate)
@@ -1288,7 +1062,7 @@ class LazyFrame(_FrameMethods):
         other: "LazyFrame",
         *,
         check: bool = False,
-    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
+    ) -> "LazyFrame | _reports.UnsupportedWorkflowOperationReport":
         """Return a scoped SQL `UNION` workflow over two local-source plans."""
 
         return self._union(other, union_all=False, check=check)
@@ -1298,7 +1072,7 @@ class LazyFrame(_FrameMethods):
         other: "LazyFrame",
         *,
         check: bool = False,
-    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
+    ) -> "LazyFrame | _reports.UnsupportedWorkflowOperationReport":
         """Return a scoped SQL `UNION ALL` workflow over two local-source plans."""
 
         return self._union(other, union_all=True, check=check)
@@ -1308,7 +1082,7 @@ class LazyFrame(_FrameMethods):
         other: "LazyFrame",
         *,
         check: bool = False,
-    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
+    ) -> "LazyFrame | _reports.UnsupportedWorkflowOperationReport":
         """Return a scoped SQL `INTERSECT` workflow over two local-source plans."""
 
         return self._set_operation(
@@ -1322,7 +1096,7 @@ class LazyFrame(_FrameMethods):
         other: "LazyFrame",
         *,
         check: bool = False,
-    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
+    ) -> "LazyFrame | _reports.UnsupportedWorkflowOperationReport":
         """Return a scoped SQL `EXCEPT` workflow over two local-source plans."""
 
         return self.except_rows(other, check=check)
@@ -1332,7 +1106,7 @@ class LazyFrame(_FrameMethods):
         other: "LazyFrame",
         *,
         check: bool = False,
-    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
+    ) -> "LazyFrame | _reports.UnsupportedWorkflowOperationReport":
         """Return a scoped SQL `EXCEPT` workflow over two local-source plans."""
 
         return self._set_operation(
@@ -1346,94 +1120,10 @@ class LazyFrame(_FrameMethods):
         other: "LazyFrame",
         *,
         check: bool = False,
-    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
+    ) -> "LazyFrame | _reports.UnsupportedWorkflowOperationReport":
         """Alias for `except_rows(...)` using familiar DataFrame naming."""
 
         return self.except_rows(other, check=check)
-
-    def with_column(
-        self,
-        name: str,
-        expression: object,
-        *,
-        check: bool = False,
-    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
-        """Return a scoped computed-column workflow when admitted."""
-
-        column_name = _normalize_output_column_name(name)
-        expression_sources, expression_limits = _expression_inputs(expression)
-        try:
-            literal = (
-                expression
-                if isinstance(expression, (Decimal, bytes, bytearray, date))
-                else _generated_literal_expression(expression)
-            )
-            expression_sql = "NULL" if literal is None else _sql_literal(literal)
-        except (TypeError, ValueError):
-            try:
-                expression_sql = _sql_computed_projection_expression(expression)
-            except (TypeError, ValueError):
-                expression_text = _require_non_empty("column expression", expression)
-                if self.source.source_format == "vortex" and _sql_text_looks_like_cast(
-                    expression_text
-                ):
-                    return self._append(
-                        WorkflowOperation("with_column", (column_name, expression_text), expression_sources, resource_limits=expression_limits)
-                    )
-                return self._unsupported_operation(
-                    "with-column",
-                    f"{column_name}={expression_text}",
-                    check=check,
-                )
-        if self._can_pass_relation():
-            operation = WorkflowOperation(
-                "with_column", (column_name, expression_sql), expression_sources,
-                resource_limits=expression_limits,
-            )
-            if (not expression_sources and isinstance(expression, (ColumnExpression, PredicateExpression))
-                    and expression_sql == expression.sql):
-                node = _deferred.alias(expression._declaration, column_name)
-                if node is not None:
-                    _deferred.attach(operation, (node,))
-            return self._append(operation)
-        return self._unsupported_operation(
-            "with-column",
-            f"{column_name}={expression_sql}",
-            check=check,
-        )
-
-    def with_columns(
-        self,
-        columns: Mapping[str, object] | Sequence[tuple[object, object]] | None = None,
-        *,
-        check: bool = False,
-        **named_expressions: object,
-    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
-        """Return a workflow with multiple scoped computed columns.
-
-        This is a convenience alias over repeated `with_column(...)` calls. It
-        does not widen expression semantics or introduce another execution path.
-        """
-
-        items = _normalize_named_projection_items(
-            "with_columns",
-            columns,
-            named_expressions,
-        )
-        workflow: LazyFrame | UnsupportedWorkflowOperationReport = self
-        for name, expression in items:
-            if isinstance(workflow, UnsupportedWorkflowOperationReport):
-                return workflow
-            workflow = workflow.with_column(name, expression, check=check)
-        return workflow
-
-    def assign(
-        self,
-        **named_expressions: object,
-    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
-        """Alias for `with_columns(...)` using pandas-style naming."""
-
-        return self.with_columns(**named_expressions)
 
     def limit(self, count: int, *, offset: int = 0) -> "LazyFrame":
         """Return a lazy plan with an added count and optional row offset."""
@@ -1518,7 +1208,7 @@ class LazyFrame(_FrameMethods):
         max_parallelism: int | None = None,
         spill: Mapping[str, object] | str | None = None,
     ) -> (
-        Result | UnsupportedWorkflowOperationReport
+        Result | _reports.UnsupportedWorkflowOperationReport
     ):
         """Declare COUNT over this complete input; native planning selects its strategy."""
         if not self._can_pass_relation():
@@ -1536,12 +1226,12 @@ class LazyFrame(_FrameMethods):
         check: bool = False,
     ) -> "LazyFrame":
         """Query this lazy relation by name, without executing or copying it."""
-        frame = LazyFrame.from_sql(statement, self.client, relations={name: self}, parameters=parameters,
-            resources=self.resources, resource_limits=self.resource_limits)
-        if self.source._session is not None:
-            from .session import _session_frame
-            frame = _session_frame(self.source._session, frame)
-        return frame
+        from ._sql_sources import declare_sql
+
+        return declare_sql(
+            LazyFrame, statement, self.client, relations={name: self}, parameters=parameters,
+            resources=self.resources, resource_limits=self.resource_limits, session=self.source._session,
+        )
 
     def join_asof(
         self,
@@ -1615,7 +1305,7 @@ class LazyFrame(_FrameMethods):
         condition: object | None = None,
         how: str = "inner",
         check: bool = False,
-    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
+    ) -> "LazyFrame | _reports.UnsupportedWorkflowOperationReport":
         """Return a scoped local-source join workflow when admitted."""
 
         normalized_how = _normalize_join_how(how)
@@ -1690,38 +1380,22 @@ class LazyFrame(_FrameMethods):
             right_frame=other if isinstance(other, LazyFrame) else None,
         ))
 
-    def group_by(self, *columns: object) -> "GroupedLazyFrame":
+    def group_by(self, *columns: object) -> "_deferred.GroupedLazyFrame":
         """Return a grouped lazy workflow handle for scoped aggregation."""
 
         items = _column_items(columns)
-        return GroupedLazyFrame(self, tuple(text for text, _ in items), *_column_inputs(items))
+        return _deferred.GroupedLazyFrame(self, tuple(text for text, _ in items), *_column_inputs(items))
 
-    def groupby(self, *columns: object) -> "GroupedLazyFrame":
+    def groupby(self, *columns: object) -> "_deferred.GroupedLazyFrame":
         """Alias for `group_by(...)` using pandas-style naming."""
 
         return self.group_by(*columns)
-
-    def grouping_sets(self, *sets: object, distinct: bool = False) -> "GroupedLazyFrame":
-        """Group over explicit key sets; an empty tuple/list denotes the total.
-
-        Example: frame.grouping_sets(["region", "currency"], ["region"], []).agg(...).
-        Duplicate sets are retained unless distinct=True.
-        """
-        return _grouping_frame(self, "GROUPING SETS", sets, distinct=distinct)
-
-    def rollup(self, *columns: object) -> "GroupedLazyFrame":
-        """Group over key prefixes; a tuple/list of keys is one rollup unit."""
-        return _grouping_frame(self, "ROLLUP", columns)
-
-    def cube(self, *columns: object) -> "GroupedLazyFrame":
-        """Group over key subsets; expansion is admitted by the native memory owner."""
-        return _grouping_frame(self, "CUBE", columns)
 
     def aggregate(
         self,
         *expressions: object,
         check: bool = False,
-    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
+    ) -> "LazyFrame | _reports.UnsupportedWorkflowOperationReport":
         """Return a scalar aggregate workflow when admitted, otherwise report unsupported."""
 
         from . import _reductions
@@ -1732,7 +1406,7 @@ class LazyFrame(_FrameMethods):
         *expressions: object,
         check: bool = False,
         **named_expressions: object,
-    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
+    ) -> "LazyFrame | _reports.UnsupportedWorkflowOperationReport":
         """Return a scalar aggregate workflow for positional expressions when admitted."""
 
         from . import _reductions
@@ -1744,7 +1418,7 @@ class LazyFrame(_FrameMethods):
         descending: bool = False,
         nulls: str | None = None,
         check: bool = False,
-    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
+    ) -> "LazyFrame | _reports.UnsupportedWorkflowOperationReport":
         """Return a scoped sort workflow when admitted, otherwise report unsupported."""
 
         items = _column_items(columns)
@@ -1775,7 +1449,7 @@ class LazyFrame(_FrameMethods):
         descending: bool = False,
         nulls: str | None = None,
         check: bool = False,
-    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
+    ) -> "LazyFrame | _reports.UnsupportedWorkflowOperationReport":
         """Alias for `sort(...)` using SQL-style naming."""
 
         return self.sort(*columns, descending=descending, nulls=nulls, check=check)
@@ -1786,7 +1460,7 @@ class LazyFrame(_FrameMethods):
         descending: bool = False,
         nulls: str | None = None,
         check: bool = False,
-    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
+    ) -> "LazyFrame | _reports.UnsupportedWorkflowOperationReport":
         """Alias for `sort(...)` using familiar DataFrame naming."""
 
         return self.sort(*columns, descending=descending, nulls=nulls, check=check)
@@ -1797,7 +1471,7 @@ class LazyFrame(_FrameMethods):
         descending: bool = False,
         nulls: str | None = None,
         check: bool = False,
-    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
+    ) -> "LazyFrame | _reports.UnsupportedWorkflowOperationReport":
         """Alias for `sort(...)` using pandas-style naming."""
 
         return self.sort(*columns, descending=descending, nulls=nulls, check=check)
@@ -1806,7 +1480,7 @@ class LazyFrame(_FrameMethods):
         self,
         *expressions: object,
         check: bool = False,
-    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
+    ) -> "LazyFrame | _reports.UnsupportedWorkflowOperationReport":
         """Declare native window projections, including SQL frame bounds and exclusions."""
 
         items = _column_items(expressions, label="window expressions")
@@ -1881,7 +1555,7 @@ class LazyFrame(_FrameMethods):
         *,
         union_all: bool,
         check: bool,
-    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
+    ) -> "LazyFrame | _reports.UnsupportedWorkflowOperationReport":
         operation = "union-all" if union_all else "union"
         return self._set_operation(other, operation=operation, check=check)
 
@@ -1891,7 +1565,7 @@ class LazyFrame(_FrameMethods):
         *,
         operation: str,
         check: bool,
-    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
+    ) -> "LazyFrame | _reports.UnsupportedWorkflowOperationReport":
         if isinstance(other, LazyFrame):
             keyword, kind = _SET_OPERATORS[operation]
             if getattr(self.client, "transport", "subprocess") == "native":
@@ -1900,7 +1574,7 @@ class LazyFrame(_FrameMethods):
                 self.client._ensure_open()
                 # Both operands participate, so their ceilings are already
                 # known. Only user SQL needs lexical binding to identify them.
-                relation = SqlRelation(
+                relation = _deferred.SqlRelation(
                     f"SELECT * FROM __sl_left {keyword} SELECT * FROM __sl_right",
                     relations=(("__sl_left", self), ("__sl_right", other)),
                 )
@@ -1915,16 +1589,14 @@ class LazyFrame(_FrameMethods):
             left = render_frame(self, set_side="left")
             right = render_frame(other, set_side="right")
             if left is not None and right is not None:
-                frame = LazyFrame.from_sql(
-                    statement=f"{left} {keyword} {right}",
-                    client=self.client,
+                from ._sql_sources import declare_sql
+
+                return declare_sql(
+                    LazyFrame, f"{left} {keyword} {right}", self.client,
                     source_bindings=(*self._declared_sources(), *other._declared_sources()),
-                    resources=self.resources, resource_limits=merge_resource_limits(self.resource_limits, other.resource_limits),
+                    resources=self.resources, session=self.source._session,
+                    resource_limits=merge_resource_limits(self.resource_limits, other.resource_limits),
                 )
-                if self.source._session is not None:
-                    from .session import _session_frame
-                    frame = _session_frame(self.source._session, frame)
-                return frame
             target = f"{self.operation_summary};{other.operation_summary}"
         else:
             target = str(other)
@@ -1936,7 +1608,7 @@ class LazyFrame(_FrameMethods):
         target_ref: str | None = None,
         *,
         check: bool,
-    ) -> UnsupportedWorkflowOperationReport:
+    ) -> _reports.UnsupportedWorkflowOperationReport:
         operation = self._native_vortex_blocker_operation(operation, target_ref)
         envelope = self.client.workflow_unsupported_plan(
             operation,
@@ -1944,7 +1616,7 @@ class LazyFrame(_FrameMethods):
             target_ref,
             check=check,
         )
-        return UnsupportedWorkflowOperationReport(
+        return _reports.UnsupportedWorkflowOperationReport(
             workflow=self,
             operation=operation,
             envelope=envelope,
@@ -2024,74 +1696,6 @@ class LazyFrame(_FrameMethods):
         return render_frame(self)
 
 
-@dataclass(frozen=True, slots=True)
-class GroupedLazyFrame:
-    """Grouped lazy workflow handle for scoped aggregation and blockers."""
-
-    workflow: LazyFrame
-    columns: tuple[str, ...]
-    source_bindings: tuple[WorkflowSource, ...] = ()
-    resource_limits: ExecutionResourceLimits | None = None
-    grouping_clause: str | None = None
-
-    @property
-    def operation_summary(self) -> str:
-        """Return the grouped workflow summary."""
-
-        return f"{self.workflow.operation_summary} -> group_by({self.grouping_clause or ','.join(self.columns)})"
-
-    def agg(
-        self,
-        *expressions: object,
-        check: bool = False,
-        **named_expressions: object,
-    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
-        """Return a scoped grouped aggregate workflow when admitted."""
-
-        from . import _reductions
-        return _reductions.aggregate(self.workflow, expressions, named_expressions, check=check, grouped=self)
-
-    def aggregate(
-        self,
-        *expressions: object,
-        check: bool = False,
-        **named_expressions: object,
-    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
-        """Alias for grouped `agg`."""
-
-        return self.agg(*expressions, check=check, **named_expressions)
-
-    def count(
-        self,
-        *,
-        alias: object = "rows",
-        check: bool = False,
-    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
-        """Return a grouped `count(*)` workflow using a familiar aggregation shortcut."""
-
-        from . import _reductions
-        return self.agg(**{_normalize_output_column_name(alias): _reductions.count_all("count(*)")}, check=check)
-
-
-def _grouping_frame(frame: LazyFrame, kind: str, units: tuple[object, ...], *, distinct: bool = False) -> GroupedLazyFrame:
-    if not isinstance(distinct, bool):
-        raise TypeError("distinct must be a Boolean")
-    if kind == "GROUPING SETS" and not units:
-        raise ValueError("grouping_sets requires at least one set; use [] for the total")
-    keys: list[str] = []
-    rendered: list[str] = []
-    inputs = []
-    for unit in units:
-        values = (unit,) if isinstance(unit, (str, ColumnExpression)) else tuple(unit)
-        items = _column_items(values) if values else ()
-        inputs.extend(value for _, value in items)
-        normalized = tuple(dict.fromkeys(text for text, _ in items))
-        keys.extend(name for name in normalized if name not in keys)
-        rendered.append("(" + ",".join(normalized) + ")" if kind == "GROUPING SETS" or len(normalized) != 1 else normalized[0])
-    clause = ("DISTINCT " if distinct else "") + f"{kind}({','.join(rendered)})"
-    return GroupedLazyFrame(frame, tuple(keys), *_expression_inputs(*inputs), clause)
-
-
 def col(name: object) -> ColumnExpression:
     """Return a scoped column expression for local ShardLoom predicates."""
 
@@ -2129,184 +1733,10 @@ def read(
     not read data.
     """
 
-    source_kind = _source_kind_from_path(uri) if input_format is None else input_format
-    source_kind = source_kind.strip().lower().replace("_", "-")
-    if source_kind in _TABLE_SELECTORS:
-        selectors = {"snapshot_id": snapshot_id, "version": version, "instant": instant}
-        expected = _TABLE_SELECTORS[source_kind]
-        if schema is not None:
-            raise ValueError("table sources use their authoritative schema; schema= is unsupported")
-        if any(value is not None and name != expected for name, value in selectors.items()):
-            raise ValueError(f"{source_kind} sources accept only {expected}= as a snapshot selector")
-        selected = selectors[expected]
-        if expected == "snapshot_id" and selected is not None:
-            if isinstance(selected, bool) or not isinstance(selected, int):
-                raise TypeError("snapshot_id must be an integer")
-            if selected < -(1 << 63) or selected >= (1 << 63):
-                raise ValueError("snapshot_id must fit in a signed 64-bit integer")
-        if expected == "version" and selected is not None:
-            if isinstance(selected, bool) or not isinstance(selected, int):
-                raise TypeError("version must be an integer")
-            if selected < 0 or selected >= (1 << 64):
-                raise ValueError("version must fit in an unsigned 64-bit integer")
-        if expected == "instant" and selected is not None:
-            if not isinstance(selected, str):
-                raise TypeError("instant must be a string")
-            if not selected or len(selected) > 32 or not selected.isascii() or not selected.isdigit():
-                raise ValueError("instant must contain 1 to 32 ASCII digits")
-        table_snapshot = () if selected is None else ((expected, selected),)
-    else:
-        if any(value is not None for value in (snapshot_id, version, instant)):
-            raise ValueError("snapshot selectors require input_format='iceberg', 'delta', or 'hudi'")
-        table_snapshot = ()
     return _read_source(
-        source_kind,
-        uri,
-        schema=schema,
-        client=client,
-        engine_mode=engine_mode,
-        table_snapshot=table_snapshot,
-        **client_config,
+        input_format, uri, schema=schema, client=client, engine_mode=engine_mode,
+        client_config=client_config, snapshot_id=snapshot_id, version=version, instant=instant,
     )
-
-
-def sql_values(
-    values_clause: object,
-    *,
-    client: ShardLoomClient | None = None,
-    **client_config: object,
-) -> LazyFrame:
-    """Declare SQL VALUES for the shared native engine."""
-    resolved_client, resources, resource_limits = _source_configuration(client, client_config, required=False)
-
-    statement = _require_non_empty("SQL VALUES clause", values_clause)
-    return LazyFrame.from_sql(
-        statement=statement,
-        client=resolved_client,
-        resources=resources,
-        resource_limits=resource_limits,
-    )
-
-
-def sql_literal_select(
-    expression: object,
-    *,
-    client: ShardLoomClient | None = None,
-    **client_config: object,
-) -> LazyFrame:
-    """Declare a source-free SQL projection for the shared native engine."""
-    resolved_client, resources, resource_limits = _source_configuration(client, client_config, required=False)
-
-    statement = _require_non_empty("SQL literal SELECT expression", expression)
-    return LazyFrame.from_sql(
-        statement=statement,
-        client=resolved_client,
-        resources=resources,
-        resource_limits=resource_limits,
-    )
-
-
-def sql(
-    statement: object,
-    *,
-    input: str | os.PathLike[str] | None = None,
-    input_format: str | None = None,
-    client: ShardLoomClient | None = None,
-    parameters: Mapping[str, object] | None = None,
-    relations: Mapping[str, LazyFrame] | None = None,
-    **client_config: object,
-) -> LazyFrame:
-    """Create a scoped SQL workflow over currently admitted ShardLoom SQL paths."""
-    resolved_client, resources, resource_limits = _source_configuration(client, client_config, required=False)
-
-    input_uri, normalized_input_format = _normalize_sql_workflow_input(
-        input,
-        input_format,
-    )
-    return LazyFrame.from_sql(
-        statement=_require_non_empty("SQL statement", statement),
-        client=resolved_client,
-        input_uri=input_uri,
-        input_format=normalized_input_format,
-        parameters=parameters, relations=relations,
-        resources=resources,
-        resource_limits=resource_limits,
-    )
-
-
-def _normalize_sql_workflow_input(
-    input_ref: str | os.PathLike[str] | None,
-    input_format: str | None,
-) -> tuple[str | None, str | None]:
-    """Normalize optional input binding for SQL workflows."""
-
-    if input_ref is None:
-        if input_format is not None:
-            raise ValueError("input_format requires input")
-        return None, None
-    input_uri = _require_non_empty("SQL input", os.fspath(input_ref))
-    if input_format is None:
-        inferred = _source_format_for_sql_input_ref(input_uri)
-        if inferred is None:
-            raise ValueError(
-                "input_format is required when SQL input format cannot be inferred"
-            )
-        return input_uri, inferred
-    normalized = input_format.strip().lower().replace("_", "-")
-    admitted_formats = set(SUPPORTED_SOURCE_FORMATS) | {"jsonl", "ndjson"}
-    if normalized not in admitted_formats:
-        raise ValueError(
-            f"input_format must be one of {tuple(sorted(admitted_formats))}; got {input_format!r}"
-        )
-    return input_uri, normalized
-
-
-def _memory_value_type(value: object) -> str:
-    if value is None or isinstance(value, bool):
-        return "bool"
-    if isinstance(value, int):
-        if not -(1 << 63) <= value < (1 << 63):
-            raise ValueError("native row integers must fit int64")
-        return "int64"
-    if isinstance(value, float):
-        if not math.isfinite(value):
-            raise ValueError("float native row values must be finite")
-        return "float64"
-    if isinstance(value, str):
-        return "utf8"
-    raise TypeError(
-        "native row values must be None, bool, int, float, or str"
-    )
-
-
-def _generated_literal_expression(expression: object) -> object:
-    if isinstance(expression, str):
-        text = expression.strip()
-        if not text:
-            raise ValueError("literal with_column expression must not be empty")
-        if not (text.startswith("lit(") and text.endswith(")")):
-            raise ValueError(
-                "literal with_column currently supports only lit(...) expressions "
-                "or direct Python bool/int/float literals"
-            )
-        inner = text[4:-1].strip()
-        if not inner:
-            raise ValueError("lit(...) expression must include a value")
-        lowered = inner.lower()
-        if lowered in {"true", "false"}:
-            return lowered == "true"
-        if lowered in {"null", "none"}:
-            return None
-        try:
-            parsed = ast.literal_eval(inner)
-        except (SyntaxError, ValueError) as exc:
-            raise ValueError(
-                "lit(...) expression must contain a bool, int, float, or quoted string"
-            ) from exc
-        _memory_value_type(parsed)
-        return parsed
-    _memory_value_type(expression)
-    return expression
 
 
 def _normalize_non_negative_int(name: str, value: object) -> int:
@@ -2362,29 +1792,47 @@ def _validate_positive_row_count(name: str, value: object) -> None:
 
 
 def _read_source(
-    source_format: str,
+    input_format: str | None,
     uri: str | os.PathLike[str],
     *,
-    schema: Mapping[str, object] | None = None,
-    client: ShardLoomClient | None = None,
-    engine_mode: str = "auto",
-    table_snapshot: tuple[tuple[str, object], ...] = (),
-    **client_config: object,
+    schema: Mapping[str, object] | None,
+    client: ShardLoomClient | None,
+    engine_mode: str,
+    client_config: Mapping[str, object],
+    session: object | None = None,
+    snapshot_id: int | None = None,
+    version: int | None = None,
+    instant: str | None = None,
 ) -> LazyFrame:
+    """Bind the source and optional session before allocating either plan state."""
+    source_kind = _source_kind_from_path(uri) if input_format is None else input_format
+    source_kind = source_kind.strip().lower().replace("_", "-")
+    if source_kind == "ndjson":
+        source_kind = "jsonl"
+    if source_kind in _TABLE_SELECTORS:
+        from ._workflow_io import table_snapshot as _table_snapshot
+
+        if schema is not None:
+            raise ValueError("table sources use their authoritative schema; schema= is unsupported")
+        table_snapshot = _table_snapshot(
+            source_kind, {"snapshot_id": snapshot_id, "version": version, "instant": instant},
+        )
+    else:
+        if any(value is not None for value in (snapshot_id, version, instant)):
+            raise ValueError("snapshot selectors require input_format='iceberg', 'delta', or 'hudi'")
+        table_snapshot = ()
     resolved_client, resources, resource_limits = _source_configuration(client, client_config, required=False)
-    normalized = source_format.strip().lower().replace("_", "-")
-    if normalized == "ndjson":
-        normalized = "jsonl"
-    if normalized not in SUPPORTED_SOURCE_FORMATS:
+    if source_kind not in SUPPORTED_SOURCE_FORMATS:
         raise ValueError(
-            f"source_format must be one of {SUPPORTED_SOURCE_FORMATS}; got {source_format!r}"
+            f"source_format must be one of {SUPPORTED_SOURCE_FORMATS}; got {input_format!r}"
         )
     return LazyFrame(
         source=WorkflowSource(
-            source_format=normalized,
+            source_format=source_kind,
             uri=str(uri),
             schema=_normalize_schema(schema),
             table_snapshot=table_snapshot,
+            _session=session,
         ),
         client=resolved_client,
         engine_mode=_normalize_engine_mode(engine_mode),
@@ -2501,44 +1949,6 @@ def _normalize_columns(columns: Sequence[object]) -> tuple[str, ...]:
     return tuple(text for text, _ in _column_items(columns))
 
 
-def _normalize_named_projection_items(
-    context: str,
-    columns: Mapping[str, object] | Sequence[tuple[object, object]] | None,
-    named_expressions: Mapping[str, object],
-) -> tuple[tuple[str, object], ...]:
-    """Normalize ordered alias/expression pairs for multi-column projection helpers."""
-
-    raw_items: list[tuple[object, object]] = []
-    if columns is not None:
-        if isinstance(columns, Mapping):
-            raw_items.extend(columns.items())
-        elif _is_non_string_sequence(columns):
-            for item in columns:
-                if not _is_non_string_sequence(item) or len(item) != 2:
-                    raise ValueError(
-                        f"{context} sequence entries must be (name, expression) pairs"
-                    )
-                name, expression = item
-                raw_items.append((name, expression))
-        else:
-            raise TypeError(
-                f"{context} columns must be a mapping or sequence of (name, expression) pairs"
-            )
-    raw_items.extend(named_expressions.items())
-    if not raw_items:
-        raise ValueError(f"{context} expressions must not be empty")
-
-    normalized: list[tuple[str, object]] = []
-    seen: set[str] = set()
-    for name, expression in raw_items:
-        column_name = _normalize_output_column_name(name)
-        if column_name in seen:
-            raise ValueError(f"{context} output column names must be unique")
-        seen.add(column_name)
-        normalized.append((column_name, expression))
-    return tuple(normalized)
-
-
 def _normalize_query_target(expr: object, kwargs: Mapping[str, object]) -> str:
     parts = [f"expr={_require_non_empty('query expression', expr)}"]
     parts.extend(_normalize_extra_kwargs("query", kwargs))
@@ -2646,80 +2056,8 @@ def _normalize_output_column_name(value: object) -> str:
     return column
 
 
-def _normalize_cast_dtype(value: object) -> str:
-    if isinstance(value, ResultType):
-        value = "boolean" if value.name == "bool" else value.label
-    raw_dtype = _require_non_empty("cast dtype", value)
-    temporal = parse_temporal_declaration(raw_dtype)
-    if temporal is not None:
-        return temporal
-    dtype = raw_dtype.lower()
-    if dtype == "timestamp":
-        dtype = "timestamp_micros"
-    if dtype in {"blob", "varbinary"}:
-        dtype = "binary"
-    decimal_dtype = _normalize_decimal_cast_dtype(dtype)
-    if decimal_dtype is not None:
-        return decimal_dtype
-    if dtype not in {
-        "int64",
-        "uint64",
-        "float64",
-        "utf8",
-        "boolean",
-        "date32",
-        "timestamp_micros",
-        "binary",
-    }:
-        raise ValueError(
-            "cast dtype must be one of ('int64', 'uint64', 'float64', 'utf8', 'boolean', 'date32', 'timestamp_micros', 'binary', 'decimal128(p,s)')"
-        )
-    return dtype
-
-
-def _normalize_decimal_cast_dtype(dtype: str) -> str | None:
-    compact = "".join(dtype.split())
-    names = ("decimal128", "decimal", "numeric")
-    name = compact.split("(", 1)[0]
-    if name not in names:
-        return None
-    if "(" not in compact:
-        return "decimal128(38,0)"
-    if not compact.endswith(")"):
-        raise ValueError("decimal cast dtype must use decimal128(precision,scale)")
-    args = compact[compact.find("(") + 1 : -1].split(",")
-    if len(args) != 2:
-        raise ValueError("decimal cast dtype must use decimal128(precision,scale)")
-    try:
-        precision = int(args[0])
-        scale = int(args[1])
-    except ValueError as exc:
-        raise ValueError("decimal cast precision and scale must be integers") from exc
-    if precision < 1 or precision > 38 or scale < 0 or scale > precision:
-        raise ValueError(
-            "decimal cast precision/scale must satisfy 1 <= precision <= 38 and 0 <= scale <= precision"
-        )
-    return f"decimal128({precision},{scale})"
-
-
 def _sql_string_literal(value: object) -> str:
     return _sql_string_function_literal("string literal", value, allow_empty=False)
-
-
-def _decimal_controls(precision, scale, rounding):
-    if type(precision) is not int:
-        raise TypeError("decimal precision must be an integer")
-    if not 1 <= precision <= 38:
-        raise ValueError("decimal precision must be between 1 and 38")
-    if type(scale) is not int:
-        raise TypeError("decimal scale must be an integer")
-    if not 0 <= scale <= precision:
-        raise ValueError("decimal scale must be between 0 and precision")
-    if type(rounding) is not str:
-        raise TypeError("decimal rounding must be a string")
-    if rounding not in {"exact", "half_even", "half_away", "toward_zero", "floor", "ceil"}:
-        raise ValueError("unsupported decimal rounding mode")
-    return precision, scale, rounding
 
 
 def _sql_string_function_literal(
@@ -3032,18 +2370,6 @@ def _contains_sql_token_outside_quotes(statement: str, token: str) -> bool:
             return True
         index += 1
     return False
-
-
-def _normalize_in_values(values: tuple[object, ...]) -> tuple[object, ...]:
-    if len(values) == 1 and _is_non_string_sequence(values[0]):
-        normalized = tuple(values[0])
-    else:
-        normalized = values
-    if not normalized:
-        raise ValueError("IN predicates require at least one value")
-    if len(normalized) > 32:
-        raise ValueError("IN predicates admit at most 32 values")
-    return normalized
 
 
 def _workflow_has_limit(operations: Sequence[WorkflowOperation]) -> bool:
@@ -3397,7 +2723,11 @@ if _TYPE_CHECKING:
         WorkflowSchemaValidationReport as WorkflowSchemaValidationReport,
         _WorkflowDataQualityCheckSpec as _WorkflowDataQualityCheckSpec,
     )
-    from . import _reductions
+    from ._reductions import GroupedLazyFrame as GroupedLazyFrame
+    from ._unsupported_operation import UnsupportedWorkflowOperationReport as UnsupportedWorkflowOperationReport
+    from ._sql_sources import (
+        SqlRelation as SqlRelation, sql as sql, sql_values as sql_values, sql_literal_select as sql_literal_select,
+    )
     from .client import (
         PublicWorkflowRoute as PublicWorkflowRoute,
         EngineSelectionPlan as EngineSelectionPlan,
@@ -3409,6 +2739,10 @@ __getattr__, __dir__, __all__ = _deferred_exports(
     {
         **_models._SUMMARY_TYPES,
         **_reports._REPORTS,
+        "GroupedLazyFrame": "_reductions",
+        **dict.fromkeys((
+            "SqlRelation", "sql", "sql_literal_select", "sql_values", "_normalize_sql_workflow_input",
+        ), "_sql_sources"),
         **dict.fromkeys((
             "read_vortex", "read_arrow_ipc", "read_avro", "read_csv", "read_json",
             "read_orc", "read_parquet", "read_tsv",
@@ -3419,12 +2753,13 @@ __getattr__, __dir__, __all__ = _deferred_exports(
         **dict.fromkeys((
             "ComplexProjectionExpression", "case_when", "count_distinct", "null_if", "try_cast",
             "array", "struct", "typed_scalar_udf", "fixture_double_i64", "abs", "floor", "ceil",
-            "round", "_sql_complex_projection_literal",
+            "round", "_sql_complex_projection_literal", "_generated_literal_expression", "_memory_value_type",
         ), "_projection_expressions"),
         **dict.fromkeys(("UnsupportedWorkflowReport", "WorkflowCertificationReport"), "_frame_inspection"),
         **dict.fromkeys((
             "WorkflowPlanTransform", "WorkflowColumnTransform", "WorkflowRowTransform",
             "plan_transform", "column_transform", "row_transform", "RollingFrame",
+            "_normalize_named_projection_items", "_grouping_frame",
         ), "_frame_transforms"),
         **dict.fromkeys((
             "from_batches", "from_rows", "literal_table", "dataframe_source_free_projection",
@@ -3449,8 +2784,12 @@ __getattr__, __dir__, __all__ = _deferred_exports(
             "outer", "scalar_subquery", "row_in", "row_not_in", "row_in_source",
             "row_not_in_source", "any_source", "all_source", "exists_source", "not_exists_source",
         ), "_subquery_predicates"),
+        **dict.fromkeys((
+            "_normalize_cast_dtype", "_normalize_decimal_cast_dtype", "_normalize_in_values", "_decimal_controls",
+        ), "_scalar_expressions"),
         "EngineSelectionPlan": "client",
         "PublicWorkflowRoute": "client",
         "VortexIngestSmokeReport": "client",
     },
+    modules={"ast": "ast"},
 )

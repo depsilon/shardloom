@@ -85,6 +85,100 @@ class NativeTableDeclarationTests(unittest.TestCase):
         backend.session = SimpleNamespace(sql=mock.Mock(side_effect=AssertionError("native plan called")))
         return backend
 
+    def test_graph_and_mapping_share_native_inputs_and_do_not_open_producers(self):
+        from shardloom._batch_input import BatchInput
+        from shardloom._batches import BatchInput as ProcessBatchInput
+        from shardloom._native_backend import NativePlanState
+        from shardloom._native_inputs import graph_arguments
+        from shardloom._workflow_io import _workflow_source_bindings
+        from shardloom.query import WorkflowSource
+
+        factory = mock.Mock(side_effect=AssertionError("input opened during binding"))
+        schema = (("id", "int64"),)
+        self.assertIs(BatchInput, ProcessBatchInput)
+        producer = BatchInput(factory, schema)
+        owned = object()
+        sources = (
+            WorkflowSource("csv", "missing.csv", schema),
+            WorkflowSource("json", "missing.ndjson", schema),
+            WorkflowSource("parquet", "missing.parquet", schema),
+            WorkflowSource("vortex", "missing.vortex", schema),
+            WorkflowSource("delta", "missing.delta", table_snapshot=(("version", 1),)),
+            WorkflowSource("iceberg", "missing.iceberg", table_snapshot=(("snapshot_id", -3),)),
+            WorkflowSource("hudi", "missing.hudi", table_snapshot=(("instant", "0001"),)),
+            WorkflowSource("memory", "memory://native", native_input=owned),
+            WorkflowSource("memory", "memory://r", memory_input=tuple(
+                dict(kind="range", column="n", start=0, end=4, step=1, inclusive=True).items(),
+            )),
+            WorkflowSource("memory", "memory://b", schema,
+                           (("kind", "batches"), ("schema", schema), ("streaming", True)), producer),
+        )
+        args = graph_arguments((*sources, sources[0]), mock.Mock(side_effect=AssertionError("relation")))
+        self.assertEqual(args.pop("relations"), [])
+        self.assertEqual(args["files"], [
+            ("missing.csv", "csv", "id:int64"), ("missing.ndjson", "ndjson", "id:int64"),
+            ("missing.parquet", "parquet", None), ("missing.vortex", "vortex", None),
+        ])
+        self.assertEqual(args["tables"], [
+            ("missing.delta", "delta", None, 1, None), ("missing.iceberg", "iceberg", -3, None, None),
+            ("missing.hudi", "hudi", None, None, "0001"),
+        ])
+        self.assertEqual(args["sources"], [("memory://native", owned)])
+        self.assertEqual(args["ranges"], [("memory://r", "n", 0, 4, 1, True)])
+        self.assertIs(args["batches"][0][1], producer)
+        producers = {}
+        bindings = _workflow_source_bindings(sources, batches=producers)
+        request = dict(sql_statement="SELECT 1", source_bindings=bindings, input_batches=producers,
+                       _native_plan=NativePlanState())
+        backend = self.backend()
+        backend.session.sql = mock.Mock(side_effect=lambda *args, **kwargs: object())
+        first = backend._plan(request, None)
+        self.assertIs(backend._plan(request, None), first)
+        backend.session.sql.assert_called_once_with("SELECT 1", **args, spill=None)
+        for memory, field, invalid in (
+            (bindings["missing.delta"]["table_snapshot"], "version", True),
+            (bindings["memory://r"]["memory_input"], "step", True),
+            (bindings["memory://b"]["memory_input"], "streaming", 1),
+        ):
+            with self.subTest(field=field), mock.patch.dict(memory, {field: invalid}):
+                with self.assertRaises(TypeError):
+                    backend._plan(request, None)
+        for invalid in ({}, {"memory://b": BatchInput(factory, (("wrong", "int64"),))}):
+            with self.assertRaisesRegex(ValueError, "batch input"):
+                backend._plan(dict(request, input_batches=invalid), None)
+        backend.session.sql.assert_called_once()
+        bindings["missing.delta"]["table_snapshot"]["version"] = 2
+        second = backend._plan(request, None)
+        self.assertIsNot(second, first)
+        producers["memory://b"] = BatchInput(factory, schema)
+        self.assertIsNot(backend._plan(request, None), second)
+        self.assertEqual(backend.session.sql.call_count, 3)
+        factory.assert_not_called()
+
+    def test_process_and_native_input_reject_wrong_snapshot_domains(self):
+        from shardloom._native_inputs import request_arguments
+        from shardloom._workflow_arguments import _source_bindings_command_arg
+
+        for fmt, selection, error in (
+            ("delta", {"version": True}, TypeError),
+            ("delta", {"version": 1 << 64}, ValueError),
+            ("iceberg", {"snapshot_id": 1 << 63}, ValueError),
+            ("hudi", {"instant": "１"}, ValueError),
+            ("hudi", {"version": 2}, ValueError),
+            ("csv", {"instant": "1"}, ValueError),
+        ):
+            bindings = {"absent": {"input_format": fmt, "table_snapshot": selection}}
+            with self.subTest(fmt=fmt, selection=selection):
+                with self.assertRaises(error):
+                    request_arguments({"source_bindings": bindings})
+                with self.assertRaises(error):
+                    _source_bindings_command_arg(bindings)
+        for invalid in (None, "range", 2):
+            with self.assertRaisesRegex(ValueError, "memory_input"):
+                request_arguments({"source_bindings": {
+                    "memory://x": {"input_format": "memory", "memory_input": invalid},
+                }})
+
     def test_raw_native_bindings_reject_invalid_table_snapshot_before_plan(self):
         invalid = (
             ("iceberg", {"other": 1}, ValueError),

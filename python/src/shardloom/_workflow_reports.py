@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 from ._exports import deferred_exports
 
 if TYPE_CHECKING:
+    from ._unsupported_operation import UnsupportedWorkflowOperationReport as UnsupportedWorkflowOperationReport
     from ._query_reports import (
         WorkflowDataQualityCheckResult as WorkflowDataQualityCheckResult,
         WorkflowDataQualityReport as WorkflowDataQualityReport,
@@ -33,5 +34,7 @@ _REPORTS = dict.fromkeys((
     "WorkflowSchemaValidationReport",
     "_WorkflowDataQualityCheckSpec",
 ), "_query_reports")
+
+_REPORTS["UnsupportedWorkflowOperationReport"] = "_unsupported_operation"
 
 __getattr__, __dir__, __all__ = deferred_exports(globals(), _REPORTS)

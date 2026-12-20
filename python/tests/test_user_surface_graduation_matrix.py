@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib.util
 import re
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -86,6 +87,28 @@ class UserSurfaceGraduationMatrixTests(unittest.TestCase):
         )
 
         self.assertEqual(module.validate_python_matrix(REPO_ROOT, matrix, rows), [])
+
+    def test_public_inventory_requires_shared_readers_and_matching_output_descriptors(self) -> None:
+        module = load_graduation_module()
+        relative = "python/src/shardloom/context.py"
+        package = (REPO_ROOT / relative).parent
+        source = (REPO_ROOT / relative).read_text(encoding="utf-8")
+        for stale in (
+            source.replace("class ShardLoomContext(_LocalScope, ", "class ShardLoomContext("),
+            source.replace("from ._scope import LocalScope", "from .other import LocalScope"),
+            source.replace("    def read_vortex(", "    def read_csv("),
+            source.replace('foundry_generated_output = _DeferredMethod(', 'unknown_output = _DeferredMethod('),
+        ):
+            self.assertNotEqual(source, stale)
+            with tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                target = root / relative
+                target.parent.mkdir(parents=True)
+                target.write_text(stale, encoding="utf-8")
+                for name in ("_scope.py", "_context_outputs.py"):
+                    (target.parent / name).write_bytes((package / name).read_bytes())
+                with self.assertRaisesRegex(ValueError, "shared public methods|declarations differ"):
+                    module.public_methods(root, relative, "ShardLoomContext")
 
     def test_current_repo_graduation_matrix_covers_cli_and_python_surfaces(self) -> None:
         module = load_graduation_module()

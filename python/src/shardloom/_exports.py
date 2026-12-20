@@ -344,13 +344,18 @@ class DeferredProperty(DeferredMethod):
 
 def deferred_exports(
     namespace: dict[str, object], owners: Mapping[str, str | tuple[str, str]],
-    *, modules: Mapping[str, str] | None = None,
+    *, modules: Mapping[str, str | tuple[str, str]] | None = None,
 ) -> tuple[Callable[[str], object], Callable[[], list[str]], tuple[str, ...]]:
     """Keep direct, star and legacy module imports lazy until first use."""
 
     def resolve(name: str) -> object:
         if modules and name in modules:
-            value = import_module(modules[name])
+            source = modules[name]
+            if isinstance(source, tuple):
+                module_name, symbol = source
+                value = getattr(import_module(module_name), symbol)
+            else:
+                value = import_module(source)
             namespace[name] = value
             return value
         owner = owners.get(name)

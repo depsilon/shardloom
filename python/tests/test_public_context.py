@@ -31,6 +31,63 @@ GRANT = {"memory_bytes": 64 << 20, "max_parallelism": 2}
 
 
 class PublicContextContractTests(unittest.TestCase):
+    def test_each_scoped_reader_declares_exactly_the_returned_source_and_frame(self):
+        cases = (
+            ("read", "unused.jsonl", "json"),
+            ("read_csv", "unused.csv", "csv"),
+            ("read_tsv", "unused.tsv", "tsv"),
+            ("read_json", "unused.json", "json"),
+            ("read_parquet", "unused.parquet", "parquet"),
+            ("read_arrow_ipc", "unused.arrow", "arrow-ipc"),
+            ("read_orc", "unused.orc", "orc"),
+            ("read_avro", "unused.avro", "avro"),
+            ("read_vortex", "unused.vortex", "vortex"),
+        )
+        with sl.context(transport="native", **GRANT) as ctx:
+            session = ctx.session()
+            for owner in (ctx, session):
+                for method, path, kind in cases:
+                    with self.subTest(method=method, owner=type(owner).__name__), mock.patch.object(
+                        sl.LazyFrame, "__post_init__", autospec=True, side_effect=sl.LazyFrame.__post_init__,
+                    ) as admitted:
+                        fields = {} if kind == "vortex" else {"schema": {"id": "int64"}}
+                        frame = getattr(owner, method)(path, **fields)
+                        self.assertEqual(admitted.call_count, 1)
+                        self.assertIs(admitted.call_args.args[0], frame)
+                        self.assertEqual(frame.source.source_format, kind)
+                        self.assertEqual(frame.source.schema_map, fields.get("schema", {}))
+                        self.assertIs(frame.source._session, session if owner is session else None)
+                        self.assertIs(frame.client, ctx.client)
+                        self.assertEqual(frame.resources, owner.resources)
+            self.assertIsNone(ctx.client._native_backend)
+            self.assertIsNone(ctx.client._worker_process)
+        with self.assertRaises(ShardLoomClosedError):
+            session.read_parquet("unused.parquet")
+
+    def test_first_registry_publication_is_shared_only_by_the_same_scope(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        with sl.context(transport="native", **GRANT) as ctx, ThreadPoolExecutor(max_workers=4) as pool:
+            session = ctx.session()
+            for name in ("catalog", "batch_functions"):
+                with self.subTest(name=name):
+                    self.assertNotIn(name, vars(ctx))
+                    self.assertNotIn(name, vars(session))
+                    barrier = threading.Barrier(4, timeout=10)
+
+                    def lookup():
+                        barrier.wait()
+                        return getattr(ctx, name)
+
+                    entries = [pool.submit(lookup) for _ in range(4)]
+                    values = [entry.result(timeout=15) for entry in entries]
+                    self.assertTrue(all(value is getattr(ctx, name) for value in values))
+                    self.assertIsNot(getattr(session, name), values[0])
+                    self.assertIs(getattr(session, name), getattr(session, name))
+                    self.assertIs(getattr(session, name)._client, ctx.client)
+            self.assertIsNone(ctx.client._native_backend)
+            self.assertIsNone(ctx.client._worker_process)
+
     def test_installation_selects_once_without_loading_native_or_allocating(self):
         with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(
             _native_backend, "load_native", side_effect=AssertionError("eager extension load")
@@ -184,6 +241,36 @@ class PublicNativeContextTests(unittest.TestCase):
         self.assertEqual(context.transport, "native")
         self.addCleanup(context.close)
         return context
+
+    def test_scoped_sql_attaches_the_session_at_binding_and_keeps_catalog_snapshots(self):
+        from shardloom import _connected
+
+        ctx = self.context()
+        session = ctx.session()
+        original = ctx.sql("SELECT 10 AS id")
+        self.assertNotIn("catalog", vars(ctx))
+        session.register("items", original)
+        ctx.register("items", ctx.sql("SELECT 30 AS id"))
+        with mock.patch.object(
+            sl.LazyFrame, "__post_init__", autospec=True, side_effect=sl.LazyFrame.__post_init__,
+        ) as admitted, mock.patch.object(
+            _connected, "normalize_relations", wraps=_connected.normalize_relations,
+        ) as normalize:
+            snapshot = session.sql("SELECT id FROM items")
+            self.assertEqual(admitted.call_count, 1)
+            self.assertIs(admitted.call_args.args[0], snapshot)
+            self.assertIs(snapshot.source._session, session)
+            self.assertEqual(normalize.call_count, 1)
+        session.register("items", ctx.sql("SELECT 20 AS id"), replace=True)
+        derived = snapshot.sql("SELECT id FROM this")
+        self.assertIs(derived.source._session, session)
+        self.assertEqual(derived.collect().to_rows(), ({"id": 10},))
+        self.assertEqual(session.sql("SELECT id FROM items").collect().to_rows(), ({"id": 20},))
+        self.assertEqual(ctx.sql("SELECT id FROM items").collect().to_rows(), ({"id": 30},))
+        override = session.sql("SELECT id FROM items", relations={"ITEMS": original})
+        self.assertEqual(override.collect().to_rows(), ({"id": 10},))
+        with self.assertRaisesRegex(ValueError, "duplicate relation"):
+            session.sql("SELECT id FROM items", relations={"ITEMS": original, "items": original})
 
     def test_automatic_local_resources_cover_sql_frames_and_inherited_overrides(self):
         limits = sl.ExecutionResourceLimits(memory_bytes=256 << 20, max_parallelism=2)

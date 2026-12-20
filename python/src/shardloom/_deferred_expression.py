@@ -10,9 +10,14 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from functools import partial
-from typing import Callable
+from typing import TYPE_CHECKING, Callable
 
 from ._compat import dataclass
+from ._exports import deferred_exports
+
+if TYPE_CHECKING:
+    from ._reductions import GroupedLazyFrame as GroupedLazyFrame, Measure as Measure
+    from ._sql_sources import SqlRelation as SqlRelation
 
 
 class ExpressionInputs:
@@ -95,3 +100,9 @@ def attach(result, declaration):
     # dataclasses.replace(sql=...) also discards the old declaration.
     object.__setattr__(result, "_declaration", declaration)
     return result
+
+
+# Share the lazy type owners with the public frame annotations, so runtime
+# type resolution works without loading every constructor on an ordinary read.
+_DECLARATIONS = {"GroupedLazyFrame": "_reductions", "Measure": "_reductions", "SqlRelation": "_sql_sources"}
+__getattr__, __dir__, __all__ = deferred_exports(globals(), _DECLARATIONS)

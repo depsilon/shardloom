@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import os
 import uuid
 from pathlib import Path
@@ -10,7 +9,9 @@ from typing import TYPE_CHECKING as _TYPE_CHECKING
 from typing import Any, Literal, Mapping, Sequence, overload
 
 from ._compat import dataclass
-from . import client as _client
+from . import diagnostics as _diagnostics
+from . import query as _query
+from ._scope import LocalScope as _LocalScope
 from ._exports import deferred_exports as _deferred_exports
 from .client import (
     FanoutOutputs,
@@ -23,179 +24,10 @@ from .execution_resources import (
 )
 from .query import (
     LazyFrame,
-    UnsupportedWorkflowOperationReport,
     Result,
     _normalize_fanout_outputs,
     _normalize_local_output_format,
-    read as read_source,
-    read_arrow_ipc,
-    read_avro,
-    read_csv,
-    read_json,
-    read_orc,
-    read_parquet,
-    read_tsv,
-    read_vortex,
-    sql as sql_workflow,
 )
-
-
-@dataclass(frozen=True, slots=True)
-class LocalFileFingerprint:
-    """Evidence-safe local path fingerprint used for session reuse decisions."""
-
-    path: str
-    exists: bool
-    size_bytes: int | None
-    mtime_ns: int | None
-    content_digest: str | None
-    fingerprint_kind: str = "local_file_size_mtime"
-    identity_source: str = "local_file_metadata"
-    tree_walk_performed: bool = False
-    files_walked: int = 0
-    stats_performed: int = 0
-
-    @property
-    def reuse_digest(self) -> str:
-        """Return a stable digest over the fingerprint tuple."""
-
-        parts = (
-            self.fingerprint_kind,
-            self.path,
-            "exists" if self.exists else "missing",
-            "" if self.size_bytes is None else str(self.size_bytes),
-            "" if self.mtime_ns is None else str(self.mtime_ns),
-            "" if self.content_digest is None else self.content_digest,
-            self.identity_source,
-            str(self.tree_walk_performed).lower(),
-            str(self.files_walked),
-            str(self.stats_performed),
-        )
-        payload = "\0".join(parts).encode("utf-8")
-        return "sha256:" + hashlib.sha256(payload).hexdigest()
-
-
-@dataclass(frozen=True, slots=True)
-class SessionPreparedState:
-    """Prepared-state handle returned by a `ShardLoomSession` prepare call."""
-
-    session_id: str
-    report: _client.VortexIngestSmokeReport
-    reuse_hit: bool
-    reuse_reason: str
-    source_fingerprint: LocalFileFingerprint
-    target_fingerprint: LocalFileFingerprint
-
-    @property
-    def session_state_scope(self) -> str:
-        """Return the scope for this session-owned state."""
-
-        return "in_process_python_local"
-
-    @property
-    def prepared_state_id(self) -> str:
-        """Return the underlying `VortexPreparedState` identifier."""
-
-        return self.report.prepared_state_id
-
-    @property
-    def prepared_state_digest(self) -> str:
-        """Return the underlying `VortexPreparedState` digest."""
-
-        return self.report.prepared_state_digest
-
-    @property
-    def source_state_id(self) -> str | None:
-        """Return the SourceState identifier when the CLI emitted one."""
-
-        return self.report.envelope.field("source_state_id")
-
-    @property
-    def source_state_digest(self) -> str | None:
-        """Return the SourceState digest when the CLI emitted one."""
-
-        return self.report.envelope.field("source_state_digest")
-
-    @property
-    def source_state_reuse_hit(self) -> bool:
-        """Whether this session reused the source/prepared-state pair."""
-
-        return self.reuse_hit
-
-    @property
-    def prepared_state_reuse_hit(self) -> bool:
-        """Whether this session reused the prepared Vortex artifact."""
-
-        return self.reuse_hit
-
-    @property
-    def source_state_reuse_reason(self) -> str:
-        """Return the source-state reuse or invalidation reason."""
-
-        return self.reuse_reason
-
-    @property
-    def prepared_state_reuse_reason(self) -> str:
-        """Return the prepared-state reuse or invalidation reason."""
-
-        return self.reuse_reason
-
-    @property
-    def fallback_attempted(self) -> bool:
-        """Whether fallback execution was attempted."""
-
-        return self.report.fallback_attempted
-
-    @property
-    def external_engine_invoked(self) -> bool:
-        """Whether an external engine was invoked."""
-
-        return self.report.external_engine_invoked
-
-    @property
-    def claim_gate_status(self) -> str:
-        """Return the underlying claim-gate status."""
-
-        return self.report.claim_gate_status
-
-    @property
-    def runtime_validation(self) -> _models.RuntimeEnvelopeValidationReport:
-        """Validate the prepared-state envelope before using it as runtime evidence."""
-
-        return self.report.envelope.runtime_execution_validation(
-            surface_id="python_session_prepared_state",
-            execution_mode=self.report.envelope.field("execution_mode") or "vortex_ingest",
-        )
-
-    def evidence(self) -> dict[str, Any]:
-        """Return a compact session reuse evidence dictionary."""
-
-        return {
-            "session_id": self.session_id,
-            "session_state_scope": self.session_state_scope,
-            "source_state_id": self.source_state_id,
-            "source_state_digest": self.source_state_digest,
-            "prepared_state_id": self.prepared_state_id,
-            "prepared_state_digest": self.prepared_state_digest,
-            "source_state_reuse_hit": self.source_state_reuse_hit,
-            "prepared_state_reuse_hit": self.prepared_state_reuse_hit,
-            "reuse_reason": self.reuse_reason,
-            "source_fingerprint_kind": self.source_fingerprint.fingerprint_kind,
-            "source_fingerprint_identity_source": self.source_fingerprint.identity_source,
-            "source_fingerprint_tree_walk_performed": (
-                self.source_fingerprint.tree_walk_performed
-            ),
-            "source_fingerprint_files_walked": self.source_fingerprint.files_walked,
-            "source_fingerprint_stats_performed": self.source_fingerprint.stats_performed,
-            "source_content_digest": self.source_fingerprint.content_digest,
-            "source_size": self.source_fingerprint.size_bytes,
-            "source_mtime": self.source_fingerprint.mtime_ns,
-            "prepared_artifact_content_digest": self.target_fingerprint.content_digest,
-            "prepared_artifact_size": self.target_fingerprint.size_bytes,
-            "fallback_attempted": self.fallback_attempted,
-            "external_engine_invoked": self.external_engine_invoked,
-            "claim_gate_status": self.claim_gate_status,
-        }
 
 
 @dataclass(frozen=True, slots=True, init=False)
@@ -358,21 +190,6 @@ class SessionSqlResult(Result):
         }
 
 
-@dataclass(frozen=True, slots=True)
-class _PreparedCacheEntry:
-    report: _client.VortexIngestSmokeReport
-    source_fingerprint: LocalFileFingerprint
-    target_fingerprint: LocalFileFingerprint
-
-
-
-
-
-
-
-
-
-
 def _session_frame(session, frame):
     from dataclasses import replace
     if frame.client is not session.client:
@@ -388,7 +205,7 @@ def _session_frame(session, frame):
     return result
 
 
-class ShardLoomSession:
+class ShardLoomSession(_LocalScope):
     """Explicit local session for scoped SourceState/VortexPreparedState reuse.
 
     The client owns the native worker, which admits prepared query state and
@@ -438,10 +255,6 @@ class ShardLoomSession:
         self._result_replay_reuse_count = 0
         self._last_reuse_reason: str | None = None
         self._last_invalidation_reason: str | None = None
-        from ._connected import Catalog
-        self.catalog = Catalog(self.client)
-        from ._batch_function import BatchFunctionRegistry
-        self.batch_functions = BatchFunctionRegistry(self.client)
 
     @property
     def resources(self) -> ExecutionResources | _LocalRequest | None:
@@ -497,192 +310,19 @@ class ShardLoomSession:
 
         return self._result_replay_reuse_count
 
-    def read(
-        self,
-        uri: str | os.PathLike[str],
-        *,
-        input_format: str | None = None,
-        schema: Mapping[str, object] | None = None,
-    ) -> LazyFrame:
-        """Declare a session-bound lazy source with an optional explicit format."""
-
+    def _action_session(self):
         self._ensure_open()
-        return _session_frame(
-            session=self,
-            frame=read_source(
-                uri,
-                input_format=input_format,
-                schema=schema,
-                client=self.client,
-                engine_mode=self.engine,
-                resources=self.resources, resource_limits=self.resource_limits,
-            ),
-        )
-
-    def read_csv(
-        self,
-        uri: str | os.PathLike[str],
-        *,
-        schema: Mapping[str, object] | None = None,
-    ) -> LazyFrame:
-        """Declare a session-bound lazy CSV source."""
-
-        self._ensure_open()
-        return _session_frame(
-            session=self,
-            frame=read_csv(
-                uri,
-                schema=schema,
-                client=self.client,
-                engine_mode=self.engine,
-                resources=self.resources, resource_limits=self.resource_limits,
-            ),
-        )
-
-    def read_tsv(
-        self,
-        uri: str | os.PathLike[str],
-        *,
-        schema: Mapping[str, object] | None = None,
-    ) -> LazyFrame:
-        """Declare a session-bound lazy quoted TAB-delimited source."""
-
-        self._ensure_open()
-        return _session_frame(
-            session=self,
-            frame=read_tsv(
-                uri,
-                schema=schema,
-                client=self.client,
-                engine_mode=self.engine,
-                resources=self.resources, resource_limits=self.resource_limits,
-            ),
-        )
-
-    def read_json(
-        self,
-        uri: str | os.PathLike[str],
-        *,
-        schema: Mapping[str, object] | None = None,
-    ) -> LazyFrame:
-        """Declare a session-bound lazy flat JSON, JSONL, or NDJSON source."""
-
-        self._ensure_open()
-        return _session_frame(
-            session=self,
-            frame=read_json(
-                uri,
-                schema=schema,
-                client=self.client,
-                engine_mode=self.engine,
-                resources=self.resources, resource_limits=self.resource_limits,
-            ),
-        )
-
-    def read_parquet(
-        self,
-        uri: str | os.PathLike[str],
-        *,
-        schema: Mapping[str, object] | None = None,
-    ) -> LazyFrame:
-        """Declare a session-bound lazy Parquet source."""
-
-        self._ensure_open()
-        return _session_frame(
-            session=self,
-            frame=read_parquet(
-                uri,
-                schema=schema,
-                client=self.client,
-                engine_mode=self.engine,
-                resources=self.resources, resource_limits=self.resource_limits,
-            ),
-        )
-
-    def read_arrow_ipc(
-        self,
-        uri: str | os.PathLike[str],
-        *,
-        schema: Mapping[str, object] | None = None,
-    ) -> LazyFrame:
-        """Declare a session-bound lazy Arrow IPC source."""
-
-        self._ensure_open()
-        return _session_frame(
-            session=self,
-            frame=read_arrow_ipc(
-                uri,
-                schema=schema,
-                client=self.client,
-                engine_mode=self.engine,
-                resources=self.resources, resource_limits=self.resource_limits,
-            ),
-        )
-
-    def read_avro(
-        self,
-        uri: str | os.PathLike[str],
-        *,
-        schema: Mapping[str, object] | None = None,
-    ) -> LazyFrame:
-        """Declare a session-bound lazy Avro source."""
-
-        self._ensure_open()
-        return _session_frame(
-            session=self,
-            frame=read_avro(
-                uri,
-                schema=schema,
-                client=self.client,
-                engine_mode=self.engine,
-                resources=self.resources, resource_limits=self.resource_limits,
-            ),
-        )
-
-    def read_orc(
-        self,
-        uri: str | os.PathLike[str],
-        *,
-        schema: Mapping[str, object] | None = None,
-    ) -> LazyFrame:
-        """Declare a session-bound lazy ORC source."""
-
-        self._ensure_open()
-        return _session_frame(
-            session=self,
-            frame=read_orc(
-                uri,
-                schema=schema,
-                client=self.client,
-                engine_mode=self.engine,
-                resources=self.resources, resource_limits=self.resource_limits,
-            ),
-        )
+        return self
 
     def read_vortex(self, uri: str | os.PathLike[str]) -> LazyFrame:
         """Declare a session-bound lazy native Vortex source."""
 
-        self._ensure_open()
-        return _session_frame(
-            session=self,
-            frame=read_vortex(
-                uri,
-                client=self.client,
-                engine_mode=self.engine,
-                resources=self.resources, resource_limits=self.resource_limits,
-            ),
-        )
+        return self._read_file("vortex", uri, None)
 
     def sql(self, statement: object, *, parameters=None, relations=None) -> LazyFrame:
         """Bind SQL into the shared lazy DataFrame with this session's catalog."""
 
-        self._ensure_open()
-        return _session_frame(
-            session=self,
-            frame=sql_workflow(statement, client=self.client, resources=self.resources,
-                resource_limits=self.resource_limits, parameters=parameters,
-                relations=self.catalog.bindings(relations)),
-        )
+        return self._sql_frame(statement, parameters=parameters, relations=relations)
 
     def register(self, name, frame, *, replace=False):
         self._ensure_open()
@@ -714,7 +354,7 @@ class ShardLoomSession:
         certification_level: str = "ingest_certified",
         reuse: bool = True,
         check: bool = True,
-    ) -> SessionPreparedState:
+    ) -> _diagnostics.SessionPreparedState:
         """Prepare or reuse one local Vortex artifact within this session."""
 
         self._ensure_open()
@@ -724,6 +364,8 @@ class ShardLoomSession:
         )
         if target_vortex_path is None:
             raise ValueError("prepare_vortex requires target_vortex_path")
+        from ._session_preparation import SessionPreparedState, _PreparedCacheEntry, _reuse_reason_from_metadata
+
         normalized_source = _normalized_path(source_path)
         normalized_target = _normalized_path(target_vortex_path)
         normalized_certification = _require_non_empty(
@@ -836,7 +478,7 @@ class ShardLoomSession:
         memory_bytes: int | None = None,
         resources: ExecutionResources | None = None,
         max_parallelism: int | None = None,
-    ) -> SessionSqlResult | UnsupportedWorkflowOperationReport:
+    ) -> SessionSqlResult | _query.UnsupportedWorkflowOperationReport:
         """Write an admitted local query-builder result with session output reuse."""
 
         self._ensure_open()
@@ -865,7 +507,7 @@ class ShardLoomSession:
         memory_bytes: int | None = None,
         resources: ExecutionResources | None = None,
         max_parallelism: int | None = None,
-    ) -> SessionSqlResult | UnsupportedWorkflowOperationReport:
+    ) -> SessionSqlResult | _query.UnsupportedWorkflowOperationReport:
         """Write an admitted local query-builder result to fanout sinks with session reuse."""
 
         self._ensure_open()
@@ -887,8 +529,7 @@ class ShardLoomSession:
 
         if not self._closed:
             self._prepared_cache.clear()
-            self.catalog.clear()
-            self.batch_functions.clear()
+            self._clear_registries()
             self.client.close()
             self._closed = True
         return self.evidence()
@@ -941,7 +582,7 @@ class ShardLoomSession:
     def _sql_result(self, *, operation: Literal["collect"], execute: Any, reuse: bool) -> SessionSqlResult: ...
 
     @overload
-    def _sql_result(self, *, operation: str, execute: Any, reuse: bool) -> SessionSqlResult | UnsupportedWorkflowOperationReport: ...
+    def _sql_result(self, *, operation: str, execute: Any, reuse: bool) -> SessionSqlResult | _query.UnsupportedWorkflowOperationReport: ...
 
     def _sql_result(
         self,
@@ -949,7 +590,7 @@ class ShardLoomSession:
         operation: str,
         execute: Any,
         reuse: bool,
-    ) -> SessionSqlResult | UnsupportedWorkflowOperationReport:
+    ) -> SessionSqlResult | _query.UnsupportedWorkflowOperationReport:
         # The client owns the native worker and its prepared operations. Every
         # terminal call executes there; Python never caches a completed answer.
         if not reuse:
@@ -957,7 +598,7 @@ class ShardLoomSession:
         report = execute()
         if isinstance(report, SessionSqlResult) and report.session_id == self.session_id:
             return report
-        if isinstance(report, UnsupportedWorkflowOperationReport):
+        if not isinstance(report, Result) and isinstance(report, _query.UnsupportedWorkflowOperationReport):
             if operation != "collect":
                 return report
             report = Result(report.workflow, operation, report.envelope)
@@ -992,7 +633,9 @@ def _fingerprint_file(
     path: str | os.PathLike[str],
     *,
     content_digest: bool = False,
-) -> LocalFileFingerprint:
+) -> _diagnostics.LocalFileFingerprint:
+    from ._session_preparation import LocalFileFingerprint
+
     metadata = _fingerprint_file_metadata(path)
     if not metadata.exists or not content_digest:
         return metadata
@@ -1024,7 +667,9 @@ def _fingerprint_file(
     )
 
 
-def _fingerprint_file_metadata(path: str | os.PathLike[str]) -> LocalFileFingerprint:
+def _fingerprint_file_metadata(path: str | os.PathLike[str]) -> _diagnostics.LocalFileFingerprint:
+    from ._session_preparation import LocalFileFingerprint
+
     normalized = _normalized_path(path)
     local_path = Path(path).expanduser()
     try:
@@ -1065,6 +710,8 @@ def _fingerprint_file_metadata(path: str | os.PathLike[str]) -> LocalFileFingerp
 
 
 def _file_content_digest(path: Path) -> str:
+    import hashlib
+
     digest = hashlib.sha256()
     with path.open("rb") as handle:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
@@ -1073,6 +720,8 @@ def _file_content_digest(path: Path) -> str:
 
 
 def _directory_tree_content_digest(path: Path) -> tuple[str, int, int, int, int]:
+    import hashlib
+
     root_stat = path.stat()
     total_size = root_stat.st_size
     max_mtime = root_stat.st_mtime_ns
@@ -1101,35 +750,6 @@ def _normalized_path(path: str | os.PathLike[str]) -> str:
     return str(Path(path).expanduser().resolve(strict=False))
 
 
-def _metadata_matches(
-    stored: LocalFileFingerprint,
-    current: LocalFileFingerprint,
-) -> bool:
-    return (
-        stored.path == current.path
-        and stored.exists == current.exists
-        and stored.size_bytes == current.size_bytes
-        and stored.mtime_ns == current.mtime_ns
-    )
-
-
-def _reuse_reason_from_metadata(
-    entry: _PreparedCacheEntry,
-    *,
-    source_fingerprint: LocalFileFingerprint,
-    target_fingerprint: LocalFileFingerprint,
-) -> str:
-    if not source_fingerprint.exists:
-        return "source_fingerprint_missing"
-    if not target_fingerprint.exists:
-        return "prepared_artifact_missing"
-    if not _metadata_matches(entry.source_fingerprint, source_fingerprint):
-        return "source_fingerprint_changed"
-    if not _metadata_matches(entry.target_fingerprint, target_fingerprint):
-        return "prepared_artifact_fingerprint_changed"
-    return "source_and_prepared_artifact_fingerprints_match"
-
-
 def _require_non_empty(label: str, value: str) -> str:
     text = str(value).strip()
     if not text:
@@ -1139,6 +759,17 @@ def _require_non_empty(label: str, value: str) -> str:
 
 # Keep existing module imports available without loading reports on every request.
 if _TYPE_CHECKING:
+    from .query import (
+        read as read_source, read_arrow_ipc as read_arrow_ipc, read_avro as read_avro,
+        read_csv as read_csv, read_json as read_json, read_orc as read_orc,
+        read_parquet as read_parquet, read_tsv as read_tsv, read_vortex as read_vortex,
+    )
+    from .query import UnsupportedWorkflowOperationReport as UnsupportedWorkflowOperationReport, sql as sql_workflow
+    import hashlib as hashlib
+    from ._session_preparation import (
+        LocalFileFingerprint as LocalFileFingerprint, SessionPreparedState as SessionPreparedState,
+        _PreparedCacheEntry as _PreparedCacheEntry,
+    )
     from .models import RuntimeEnvelopeValidationReport as RuntimeEnvelopeValidationReport
     from .client import (
         VortexIngestSmokeReport as VortexIngestSmokeReport,
@@ -1147,7 +778,18 @@ if _TYPE_CHECKING:
 __getattr__, __dir__, __all__ = _deferred_exports(
     globals(),
     {
+        "UnsupportedWorkflowOperationReport": "query",
+        "read_source": ("query", "read"),
+        **dict.fromkeys((
+            "read_arrow_ipc", "read_avro", "read_csv", "read_json", "read_orc", "read_parquet", "read_tsv", "read_vortex",
+        ), "query"),
+        "sql_workflow": ("query", "sql"),
+        **dict.fromkeys((
+            "LocalFileFingerprint", "SessionPreparedState", "_PreparedCacheEntry",
+            "_metadata_matches", "_reuse_reason_from_metadata",
+        ), "_session_preparation"),
         "VortexIngestSmokeReport": "client",
         "RuntimeEnvelopeValidationReport": "models",
     },
+    modules={"hashlib": "hashlib"},
 )

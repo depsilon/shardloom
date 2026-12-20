@@ -86,7 +86,7 @@ def read_rows(source, pa, *, ipc=True, schema=None):
 def _declared_batches(reader, schema, fields, pa):
     # Preserve matching columns, including their backing buffers. Only changed
     # types enter the same checked conversion used by explicit batch input.
-    from ._batches import MAX_INPUT_BATCH_ROWS, BatchInput
+    from ._batch_input import MAX_INPUT_BATCH_ROWS, BatchInput
     from ._input_schema import arrow_input_fields, wire_schema
     from ._result_schema import arrow_table_python_rows
 

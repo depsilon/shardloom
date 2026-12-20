@@ -8,7 +8,9 @@ later comparisons, including the dropped first attempt.
 The [request binding trial](request-binding/README.md) keeps the
 slower CLI observation in its total. The [setup analysis](setup-profile/README.md)
 follows the retained build through first use, repeated declarations
-and consumption across eight Python entry points.
+and consumption across eight Python entry points. The
+[shared declaration comparison](thin-declarations/README.md) records
+the next retained source and its collection costs.
 
 This check compares the local Python changes with `f891ca925`. It starts
 no native session, opens no dataset and takes no timings. The [first-use

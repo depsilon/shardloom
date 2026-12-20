@@ -304,7 +304,7 @@ def from_batches(
     succeeds.
     """
     resolved_client, resources, resource_limits = q._source_configuration(client, client_config, required=False)
-    from ._batches import BatchInput
+    from ._batch_input import BatchInput
     from ._input_schema import normalize_schema, schema_hints, wire_schema
     from uuid import uuid4
 

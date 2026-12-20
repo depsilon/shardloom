@@ -5,14 +5,19 @@
 from __future__ import annotations
 
 import argparse
-import ast
 import json
 import re
 import sys
 from pathlib import Path
 from typing import Any
 
-ROOT = Path(__file__).resolve().parents[1]
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+from check_user_surface_graduation_matrix import public_methods
+
+ROOT = SCRIPT_DIR.parent
 SCHEMA_VERSION = "shardloom.user_route_capability_report.v1"
 GATE_ID = "gar-runtime-impl-6d.user_route_capability_report"
 PUBLIC_FRONT_DOOR_ROUTE_SCHEMA_VERSION = "shardloom.public_front_door_route_rows.v1"
@@ -192,17 +197,7 @@ def validate_rows(report: Any, rows: list[dict[str, Any]]) -> list[str]:
 
 
 def public_context_methods(repo_root: Path) -> set[str]:
-    source = (repo_root / "python/src/shardloom/context.py").read_text(encoding="utf-8")
-    tree = ast.parse(source)
-    for node in tree.body:
-        if isinstance(node, ast.ClassDef) and node.name == "ShardLoomContext":
-            return {
-                item.name
-                for item in node.body
-                if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))
-                and not item.name.startswith("_")
-            }
-    return set()
+    return set(public_methods(repo_root, "python/src/shardloom/context.py", "ShardLoomContext"))
 
 
 def validate_public_front_door_routes(

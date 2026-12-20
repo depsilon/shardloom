@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-import subprocess
+from typing import TYPE_CHECKING as _TYPE_CHECKING
 from typing import Any, Sequence
+
+from ._exports import deferred_exports as _deferred_exports
 
 from ._compat import dataclass
 from .models import (
@@ -49,22 +51,6 @@ class ShardLoomClosedError(ShardLoomError, RuntimeError):
         super().__init__(message)
         self.diagnostics = (_configuration_diagnostic("SL_CONTEXT_CLOSED", message,
             "Create a new context with sl.context() and any required deployment limits."),)
-
-
-class ShardLoomTimeoutError(ShardLoomError, subprocess.TimeoutExpired, TimeoutError):
-    """An execution deadline expired, preserving both historical timeout catches."""
-
-    def __init__(self, command, timeout, output=None, stderr=None, *, message=None):
-        subprocess.TimeoutExpired.__init__(self, command, timeout, output, stderr)
-        self.message = message
-        self.diagnostics = (_configuration_diagnostic(
-            "SL_EXECUTION_TIMEOUT", str(self),
-            "Inspect output destinations before explicitly retrying with a suitable deadline.",
-            category="execution",
-        ),)
-
-    def __str__(self) -> str:
-        return self.message or subprocess.TimeoutExpired.__str__(self)
 
 
 def _configuration_diagnostic(
@@ -230,3 +216,12 @@ def _diagnostic_payload(diagnostic: Diagnostic) -> dict[str, Any]:
         "suggested_next_step": diagnostic.suggested_next_step,
         "fallback": _fallback_payload(diagnostic.fallback),
     }
+
+
+if _TYPE_CHECKING:
+    import subprocess as subprocess
+    from ._timeout import ShardLoomTimeoutError as ShardLoomTimeoutError
+
+__getattr__, __dir__, __all__ = _deferred_exports(
+    globals(), {"ShardLoomTimeoutError": "_timeout"}, modules={"subprocess": "subprocess"},
+)

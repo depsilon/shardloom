@@ -145,21 +145,6 @@ def _native_fields(fields):
             for name, dtype in fields]
 
 
-def _range_declaration(reference, memory):
-    """Keep endpoints intact until the shared Rust declaration checks the range."""
-    if set(memory) - {"kind", "column", "start", "end", "step", "inclusive"}:
-        raise ValueError("unexpected field in range declaration")
-    inclusive = memory.get("inclusive", False)
-    if not isinstance(inclusive, bool):
-        raise TypeError("range inclusive must be a bool")
-    # A cached declaration must never treat a boolean as an integer endpoint.
-    from .query import _require_range_int
-
-    return (reference, memory["column"], _require_range_int("start", memory["start"]),
-            _require_range_int("end", memory["end"]), _require_range_int("step", memory["step"]),
-            inclusive)
-
-
 class NativePlanState:
     """Plan-local ownership; no result replay or process-global handle cache."""
 
@@ -394,98 +379,17 @@ class NativeBackend:
         spill = request.get("spill")
         if isinstance(spill, Mapping):
             spill = json.dumps(dict(spill), sort_keys=True)
-        bindings = dict(request.get("source_bindings") or {})
-        reference = request.get("input_uri")
-        if reference is not None:
-            reference = str(reference)
-            bindings.setdefault(reference, {
-                "input_format": request.get("input_format"),
-                "source_schema": request.get("source_schema"),
-            })
-        from ._batches import validate_inputs
+        from ._native_inputs import request_arguments
 
-        inputs = request.get("input_batches") or {}
-        validate_inputs(bindings, inputs)
-        files, tables, sources, declarations, batches, ranges = [], [], [], [], [], []
-        for reference, binding in bindings.items():
-            table_format = binding.get("input_format")
-            selection = binding.get("table_snapshot")
-            if selection is not None:
-                if table_format not in {"iceberg", "delta", "hudi"}:
-                    raise ValueError("table_snapshot requires an Iceberg, Delta, or Hudi source")
-                if not isinstance(selection, Mapping):
-                    raise TypeError("table_snapshot must be a mapping")
-                unknown = set(selection) - {"snapshot_id", "version", "instant"}
-                if unknown:
-                    raise ValueError("table_snapshot contains unknown selectors")
-                expected = {"iceberg": "snapshot_id", "delta": "version", "hudi": "instant"}[table_format]
-                if any(value is not None and name != expected for name, value in selection.items()):
-                    raise ValueError(f"{table_format} sources accept only {expected}")
-                selected = selection.get(expected)
-                if selected is not None:
-                    if expected == "instant":
-                        if not isinstance(selected, str):
-                            raise TypeError("instant must be a string")
-                        if not selected or len(selected) > 32 or not selected.isascii() or not selected.isdigit():
-                            raise ValueError("instant must contain 1 to 32 ASCII digits")
-                    else:
-                        if isinstance(selected, bool) or not isinstance(selected, int):
-                            raise TypeError(f"{expected} must be an integer")
-                        minimum, maximum = (-(1 << 63), (1 << 63) - 1) if expected == "snapshot_id" else (0, (1 << 64) - 1)
-                        if not minimum <= selected <= maximum:
-                            raise ValueError(f"{expected} exceeds its identifier domain")
-            if binding.get("input_format") in {"iceberg", "delta", "hudi"} and (
-                binding.get("source_schema") is not None or binding.get("memory_input") is not None
-                or binding.get("native_input") is not None
-            ):
-                raise ValueError("table sources cannot declare source_schema or memory_input")
-            owner = binding.get("native_input")
-            if owner is not None:
-                if "memory_input" in binding:
-                    raise ValueError("a native source cannot also declare memory_input")
-                sources.append((reference, owner))
-                declarations.append((reference, "native", id(owner)))
-            elif "memory_input" in binding:
-                memory = binding["memory_input"]
-                if memory.get("kind") == "batches":
-                    producer = inputs[reference]
-                    fields = _native_fields(producer._types)
-                    streaming = memory.get("streaming", False)
-                    batches.append((reference, producer, fields, streaming))
-                    declarations.append((reference, "batches", id(producer), tuple(fields), streaming))
-                elif memory.get("kind") == "range":
-                    declared = _range_declaration(reference, memory)
-                    ranges.append(declared)
-                    declarations.append((reference, "range", declared))
-                else:
-                    raise ValueError("native object input requires a native owner")
-            else:
-                from .client import _schema_command_arg
-                format_name = binding.get("input_format")
-                if not isinstance(format_name, str):
-                    raise ValueError(f"source {reference!r} requires input_format")
-                if format_name in {"iceberg", "delta", "hudi"}:
-                    if binding.get("source_schema") is not None:
-                        raise ValueError("table sources cannot declare source_schema")
-                    selection = dict(binding.get("table_snapshot") or {})
-                    tables.append((reference, format_name, selection.get("snapshot_id"),
-                                   selection.get("version"), selection.get("instant")))
-                    declarations.append((reference, format_name, tuple(sorted(selection.items()))))
-                else:
-                    schema = _schema_command_arg(binding.get("source_schema"))
-                    files.append((reference, format_name, schema))
-                    declarations.append((reference, format_name, schema))
+        arguments, declarations = request_arguments(request)
         state = request.get("_native_plan") or NativePlanState()
         with self._plans_lock:
             self._plans.add(state)
-        key = (id(self), statement, tuple(declarations), spill)
+        key = (id(self), statement, declarations, spill)
         with state.lock:
             if state.key == key:
                 return state.plan
-            plan = self.session.sql(
-                statement, files=files, tables=tables, sources=sources,
-                batches=batches, ranges=ranges, spill=spill,
-            )
+            plan = self.session.sql(statement, **arguments, spill=spill)
             state.key, state.plan = key, plan
             return plan
 
@@ -578,5 +482,7 @@ if _TYPE_CHECKING:
 
 __getattr__, __dir__, __all__ = _deferred_exports(
     globals(),
-    dict.fromkeys(("NativeBatchIterator", "NativeResultBatch", "_batch_schema"), "_native_batches"),
+    {"_range_declaration": "_native_inputs", **dict.fromkeys(
+        ("NativeBatchIterator", "NativeResultBatch", "_batch_schema"), "_native_batches",
+    )},
 )

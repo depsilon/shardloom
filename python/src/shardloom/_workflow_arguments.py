@@ -196,11 +196,11 @@ def _source_bindings_command_arg(
         entry: dict[str, object] = {"input_format": input_format}
         if "table_snapshot" in binding:
             selection = binding["table_snapshot"]
-            if input_format not in {"iceberg", "delta", "hudi"} or not isinstance(selection, Mapping):
+            from ._workflow_io import table_snapshot
+
+            if not isinstance(selection, Mapping):
                 raise ValueError("table_snapshot requires an Iceberg, Delta or Hudi selection mapping")
-            if set(selection) - {"snapshot_id", "version", "instant"}:
-                raise ValueError("unknown table snapshot selector")
-            entry["table_snapshot"] = dict(selection)
+            entry["table_snapshot"] = dict(table_snapshot(input_format, selection))
         schema_arg = _schema_command_arg(binding.get("source_schema"))
         if schema_arg is not None:
             entry["source_schema"] = schema_arg

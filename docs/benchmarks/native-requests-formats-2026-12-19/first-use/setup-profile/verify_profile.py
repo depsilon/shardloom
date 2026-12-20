@@ -197,6 +197,17 @@ def report():
             share = sum(setup) / sum(float(r["workflow_s"]) for r in group)
             yield size, [str(len(group)), f"{sum(setup):.6f}", f"{median(setup) * 1000:.3f}", f"{share:.1%}"]
 
+    def binding_by_shape():
+        wheel = [r for r in requests if r["mode"] == "wheel" and r["surface"] == "dataframe"]
+        for query in dict.fromkeys(r["query"] for r in wheel):
+            group = [r for r in wheel if r["query"] == query]
+            bind = intervals(group, "bind")
+            fragments = mean(time(r, "bind", "sql_fragments") for r in group)
+            calls = mean(parts[r["id"], "bind"]["tokenize_sql_calls"] for r in group)
+            yield query, [str(len(group)), f"{intervals(group, 'frame'):.3f}", f"{bind:.3f}",
+                          f"{fragments:.3f}", f"{fragments / bind:.1%}", f"{calls:g}",
+                          f"{intervals(group, 'cached'):.3f}"]
+
     def repeated():
         for mode, group in zip(MODES, frames, strict=True):
             out = [f"{intervals(group, k):.3f}" for k in
@@ -208,6 +219,8 @@ def report():
         table("Setup", ["Source ms", "Share", "Wheel ms", "Share"], costs()),
         table("Mode", ["First pre-call", "New client + frame", "New backend", "New bind",
                        "Same client frame", "Same client bind", "Cached bind"], repeated()),
+        table("Wheel, reused client", ["Count", "Frame ms", "Bind ms", "SQL fragments ms",
+                                      "Share of bind", "Tokenizations", "Cached bind ms"], binding_by_shape()),
         table("Entry", ["Import", "Owner", "Declare", "Deferred", "Before call",
                         "Native call", "After call", "Through delivery", "New declaration + bind"], apis()),
     ))

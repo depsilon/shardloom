@@ -378,14 +378,17 @@ records completed decisions. Preserve the per-request regressions.
     change. Finish the common work before opening either reader trial.
     1. **Shared request setup and delivery.** Follow the
        [first-use breakdown](../benchmarks/native-requests-formats-2026-12-19/first-use/setup-profile/README.md).
-       Reduce code and dataclass construction that an ordinary request
-       never uses. Check installed and source imports, first use through
-       delivery, a new frame on the same client and a cached binding.
-       Preserve nulls, diagnostics, cancellation and result ownership.
+       The [shared declaration change](../benchmarks/native-requests-formats-2026-12-19/first-use/thin-declarations/README.md)
+       reduced first use. Account for the remaining cost inside the
+       first collection, including newly loaded source helpers. Keep
+       the first CLI launch visible separately. Check source and
+       installed imports, new and cached bindings and complete delivery.
     2. **Typed declarations.** Reuse known expression identities with the
        existing Rust binder where a new frame repeats SQL fragment work.
-       Keep a single capability check and execution policy. Check SQL,
-       CLI and typed requests and preserve error order and source identity.
+       Start with explicit join keys, projections and window definitions.
+       Keep raw SQL on its admitted binder and preserve name resolution,
+       error order, source identity, grants and cancellation. Check the
+       same physical work across SQL, CLI, typed and DataFrame requests.
     3. **Source-aware execution.** Follow a selection through FileKernel,
        the Vortex provider and the consuming join, group or window. Require
        measured repeated work and an exact owner before reusing coverage.
@@ -544,6 +547,13 @@ records completed decisions. Preserve the per-request regressions.
       verified 132 complete answers and six declaration-only cases.
       They identify different costs for source compilation, installed
       class creation and repeated SQL work. They carry no score.
+    - [x] **Share scoped readers and SQL declarations.** The
+      [retained comparison](../benchmarks/native-requests-formats-2026-12-19/first-use/thin-declarations/README.md)
+      preserved all 343 declaration controls and 1,125 complete answers.
+      Setup fell 1.607980 s and workflow fell 0.768946 s on the 489.
+      Keep the higher engine totals, first CLI launch and the additional
+      cost inside DataFrame collection visible. Retain the separate
+      native references under CG-5, CG-6 and CG-21.
     - [x] **Test shared operator work.** The [results](operator-experiments-2026-12-17.md#results-on-the-retained-build)
       map all thirty proposals to their trials or inspection evidence.
       Stable integer placement avoided comparisons across shuffled
@@ -692,7 +702,8 @@ same ownership pattern appears in larger contributors.
 #### The cost of a public request
 
 For current first-use priorities use the
-[retained build and setup measurements](../benchmarks/native-requests-formats-2026-12-19/first-use/setup-profile/README.md).
+[retained comparison](../benchmarks/native-requests-formats-2026-12-19/first-use/thin-declarations/README.md)
+and its [parent's setup measurements](../benchmarks/native-requests-formats-2026-12-19/first-use/setup-profile/README.md).
 A first declaration on a checkout, a first call in an installed
 application and a second declaration in that client have different
 costs. The earlier counts below describe their own revisions.

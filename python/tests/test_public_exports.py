@@ -206,6 +206,102 @@ for name in (
         )
         self.assertEqual(completed.returncode, 0, completed.stderr)
 
+    def test_common_read_needs_no_optional_execution_or_preparation_adapters(self) -> None:
+        script = r'''
+import sys
+
+before = set(sys.modules)
+import shardloom as sl
+
+client = sl.ShardLoomClient(transport="native", memory_bytes=1 << 27, max_parallelism=2)
+context = sl.context(client=client)
+frame = context.read_parquet("unused.parquet").select("key")
+assert frame.filter(sl.col("key") > 1).client is client
+assert "shardloom.session" not in sys.modules
+assert "catalog" not in vars(context) and "batch_functions" not in vars(context)
+session = context.session(session_id="readers")
+assert session.read("unused.csv").source._session is session
+assert sl.functions.lit(1).sql == "1"
+assert client._native_backend is None and client._worker_process is None
+context.close()
+assert session.closed
+assert "catalog" not in vars(session) and "batch_functions" not in vars(session)
+optional = {"shardloom." + name for name in (
+    "_aggregate_functions", "_batch_function", "_batch_input", "_batches", "_client_binary",
+    "_client_process", "_connected", "_context_outputs", "_frame_transforms", "_native",
+    "_native_inputs", "_reductions", "_scalar_expressions", "_session_preparation",
+    "_sql_sources", "_timeout", "_unsupported_operation",
+)}
+# Do not depend on which standard modules the OS or interpreter preloaded.
+unexpected = (optional | {"subprocess", "hashlib"}) & (set(sys.modules) - before)
+assert not unexpected, unexpected
+'''
+        completed = subprocess.run(
+            [sys.executable, "-B", "-S", "-c", script], cwd=ROOT,
+            env=dict(os.environ, PYTHONPATH=str(PACKAGE.parent)), capture_output=True, text=True,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+
+    def test_lazy_declaration_owners_keep_references_annotations_and_aliases(self) -> None:
+        import inspect
+        import pickle
+        from typing import get_args, get_type_hints
+
+        import shardloom as sl
+        from shardloom import client, errors, functions, query
+
+        context = importlib.import_module("shardloom.context")
+        session = importlib.import_module("shardloom.session")
+        for module, names in (
+            (query, ("SqlRelation", "GroupedLazyFrame", "UnsupportedWorkflowOperationReport",
+                     "sql", "sql_literal_select", "sql_values")),
+            (session, ("LocalFileFingerprint", "SessionPreparedState")),
+            (errors, ("ShardLoomTimeoutError",)),
+            (client, ("ShardLoomTimeoutError",)),
+            (functions, ("sum", "avg", "min", "max", "count", "quantile_cont", "covar_samp")),
+        ):
+            for name in names:
+                with self.subTest(name=name, owner=module.__name__):
+                    self.assertIn(name, module.__all__)
+                    public = getattr(module, name)
+                    legacy = f"c{module.__name__}\n{name}\n.".encode()
+                    self.assertIs(pickle.loads(legacy), public)
+                    self.assertIs(pickle.loads(pickle.dumps(public)), public)
+                    self.assertTrue(inspect.getsource(public))
+                    get_type_hints(public)
+        self.assertIs(get_type_hints(sl.LazyFrame.group_by)["return"], query.GroupedLazyFrame)
+        self.assertIn(query.SqlRelation, get_args(get_type_hints(query.WorkflowSource)["relation"]))
+        self.assertIs(get_type_hints(sl.ShardLoomContext.session)["return"], session.ShardLoomSession)
+        self.assertIs(get_type_hints(session.ShardLoomSession.prepare_vortex)["return"], session.SessionPreparedState)
+        self.assertIs(context.sha256, hashlib.sha256)
+        self.assertIs(session.hashlib, hashlib)
+        for module in (context, session):
+            self.assertIs(module.sql_workflow, query.sql)
+            self.assertIs(module.read_source, sl.read)
+            self.assertIs(module.read_csv, sl.read_csv)
+            self.assertIs(module.UnsupportedWorkflowOperationReport, query.UnsupportedWorkflowOperationReport)
+        for alias, name in (("mean", "avg"), ("mean_distinct", "avg_distinct"), ("list", "array_agg"),
+                            ("variance", "var_samp"), ("var", "var_samp"),
+                            ("std", "stddev_samp"), ("stddev", "stddev_samp")):
+            self.assertIs(getattr(functions, alias), getattr(functions, name))
+        for owner, names in (
+            (sl.LazyFrame, ("grouping_sets", "with_columns", "assign", "cube", "rollup")),
+            (sl.ColumnExpression, ("isin", "try_cast", "decimal_add", "filter", "null_if")),
+            (sl.ShardLoomContext, ("generated_output_to_object_store", "foundry_generated_output")),
+        ):
+            for name in names:
+                method = getattr(owner, name)
+                self.assertIs(pickle.loads(pickle.dumps(method)), method)
+                self.assertIn("return", get_type_hints(method))
+        self.assertIs(errors.ShardLoomTimeoutError, sl.ShardLoomTimeoutError)
+        self.assertIs(client.ShardLoomTimeoutError, sl.ShardLoomTimeoutError)
+        timeout = sl.ShardLoomTimeoutError(("command",), 2, message="deadline")
+        self.assertIsInstance(timeout, TimeoutError)
+        self.assertIsInstance(timeout, subprocess.TimeoutExpired)
+        self.assertIsInstance(timeout, sl.ShardLoomError)
+        self.assertEqual(str(timeout), "deadline")
+        self.assertEqual(timeout.diagnostics[0].code, "SL_EXECUTION_TIMEOUT")
+
     def test_plain_declarations_defer_optional_workflows_and_report_models(self) -> None:
         script = r'''
 import pickle

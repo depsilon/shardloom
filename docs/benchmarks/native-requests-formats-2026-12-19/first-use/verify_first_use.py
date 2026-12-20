@@ -21,6 +21,11 @@ OWNER_RUNS = "0fa5e544856ba5027555e024997216f1d19382b02b88b6ff4592034952c33577"
 REPORT_RUNS = "81f758f27d2583befec4560821058d265e9cf235cce4862a6741742f1e87adf3"
 DELIVERY_RUNS = "0c61a9cadec7437653044d15ec4ea0614d594537b7881894e690b475ec985faa"
 BINDING_RUNS = "f8838b10eade685d7c313189ffc307c09c41cb26df6e465e4f79c3235e81aa05"
+DECLARATION_RUNS = "3e68a8ee7a00e2c8926abca341b1070fe1e4be7219acb5dacce976ffde680127"
+ARCHIVED = {
+    "request-binding": (BINDING_RUNS, False),
+    "thin-declarations": (DECLARATION_RUNS, True),
+}
 OFFSETS = "6672b668f6fc521987625f7bd83b0e530e5efb99f8e6e8ddc68c8630bf291ca8"
 
 
@@ -56,10 +61,15 @@ def check_builds(runs, *, owners=False, archived=False):
     # The archived pair copied the same files from different venv paths.
     # check_archived_parent checks their normalized inventory and declarations.
     if archived:
-        recorded = json.loads(formats.checked(HERE / "request-binding/runs.json", BINDING_RUNS))
-        for key in ("checks", "packages"):
-            if candidate["archive_evidence"][key] != recorded["candidate"]["archive_evidence"][key]:
-                raise ValueError("changed candidate checks or package manifest")
+        recorded = None
+        for folder, (digest, _) in ARCHIVED.items():
+            trial = json.loads(formats.checked(HERE / folder / "runs.json", digest))
+            if trial["candidate"]["revision"] == candidate["revision"]:
+                recorded = trial
+                break
+        if recorded is None or any(
+                recorded[key] != runs[key] for key in ("admission", "workspace_tests", "checks", "candidate")):
+            raise ValueError("changed candidate or checks for the archived comparison")
     elif any(candidate["archive_evidence"][key] != parent["archive_evidence"][key] for key in ("checks", "packages")):
         raise ValueError("checks or installed package manifest differ")
     for side, size in ((parent, 489), (candidate, 1125)):
@@ -151,11 +161,13 @@ def delivery_controls():
     return pairs
 
 
-def comparison(*, owners, report_imports, row_delivery, request_binding):
-    if sum([owners, report_imports, row_delivery, request_binding]) > 1:
+def comparison(*, owners, report_imports, row_delivery, request_binding, thin_declarations):
+    if sum([owners, report_imports, row_delivery, request_binding, thin_declarations]) > 1:
         raise ValueError("choose one first-use comparison")
-    if request_binding:
-        return HERE / "request-binding", BINDING_RUNS, False
+    if request_binding or thin_declarations:
+        name = "request-binding" if request_binding else "thin-declarations"
+        digest, retained = ARCHIVED[name]
+        return HERE / name, digest, retained
     if row_delivery:
         return HERE / "row-delivery", DELIVERY_RUNS, True
     if report_imports:
@@ -165,19 +177,22 @@ def comparison(*, owners, report_imports, row_delivery, request_binding):
     return HERE, RUNS, True
 
 
-def verified(*, owners=False, report_imports=False, row_delivery=False, request_binding=False):
+def verified(*, owners=False, report_imports=False, row_delivery=False,
+             request_binding=False, thin_declarations=False):
     folder, digest, retained = comparison(
-        owners=owners, report_imports=report_imports, row_delivery=row_delivery, request_binding=request_binding,
+        owners=owners, report_imports=report_imports, row_delivery=row_delivery,
+        request_binding=request_binding, thin_declarations=thin_declarations,
     )
     current_writer = folder != HERE
     runs = json.loads(formats.checked(folder / "runs.json", digest))
-    check_builds(runs, owners=current_writer, archived=request_binding)
+    archived = folder.name in ARCHIVED
+    check_builds(runs, owners=current_writer, archived=archived)
     baseline = formats.rows(formats.BASE / "observations.csv", formats.BASE_OBSERVATIONS)
     partners = formats.rows(clocks.SAVED / "lifecycle.csv", clocks.POLARS_LIFECYCLE)
     packets = set()
 
     def rows(side, name):
-        path = HERE / "row-delivery/candidate" if request_binding and side == "parent" else folder / side
+        path = HERE / "row-delivery/candidate" if archived and side == "parent" else folder / side
         return formats.rows(path / name, runs[side]["files"][name])
 
     def load(side):
@@ -212,9 +227,11 @@ def _clock_lines(pairs):
         yield f"{clock}  {a:.6f} → {b:.6f}  {faster} faster"
 
 
-def report(*, regressions=False, owners=False, report_imports=False, row_delivery=False, request_binding=False):
+def report(*, regressions=False, owners=False, report_imports=False, row_delivery=False,
+           request_binding=False, thin_declarations=False):
     totals, changes, pairs = verified(
-        owners=owners, report_imports=report_imports, row_delivery=row_delivery, request_binding=request_binding,
+        owners=owners, report_imports=report_imports, row_delivery=row_delivery,
+        request_binding=request_binding, thin_declarations=thin_declarations,
     )
     lines = [clocks.table(totals, columns=formats.COLUMNS), "", "Original 489, including controls"]
     lines.extend(_clock_lines(pairs))
@@ -253,5 +270,6 @@ if __name__ == "__main__":
     group.add_argument("--report-imports", action="store_true", help="Verify the dropped report import change.")
     group.add_argument("--row-delivery", action="store_true", help="Verify setup with the new Rust row exporter.")
     group.add_argument("--request-binding", action="store_true", help="Compare request binding with the retained build.")
+    group.add_argument("--thin-declarations", action="store_true", help="Verify the shared declaration trial.")
     group.add_argument("--owners", action="store_true", help="Verify deferred Python owners on the new writer.")
     print(report(**vars(parser.parse_args())))

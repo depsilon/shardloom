@@ -26,7 +26,7 @@ def read_vortex(
         schema=schema,
         client=client,
         engine_mode=engine_mode,
-        **client_config,
+        client_config=client_config,
     )
 
 
@@ -46,7 +46,7 @@ def read_csv(
         schema=schema,
         client=client,
         engine_mode=engine_mode,
-        **client_config,
+        client_config=client_config,
     )
 
 
@@ -66,7 +66,7 @@ def read_tsv(
         schema=schema,
         client=client,
         engine_mode=engine_mode,
-        **client_config,
+        client_config=client_config,
     )
 
 
@@ -86,7 +86,7 @@ def read_json(
         schema=schema,
         client=client,
         engine_mode=engine_mode,
-        **client_config,
+        client_config=client_config,
     )
 
 
@@ -111,7 +111,7 @@ def read_parquet(
         schema=schema,
         client=client,
         engine_mode=engine_mode,
-        **client_config,
+        client_config=client_config,
     )
 
 
@@ -137,7 +137,7 @@ def read_arrow_ipc(
         schema=schema,
         client=client,
         engine_mode=engine_mode,
-        **client_config,
+        client_config=client_config,
     )
 
 
@@ -163,7 +163,7 @@ def read_avro(
         schema=schema,
         client=client,
         engine_mode=engine_mode,
-        **client_config,
+        client_config=client_config,
     )
 
 
@@ -189,5 +189,5 @@ def read_orc(
         schema=schema,
         client=client,
         engine_mode=engine_mode,
-        **client_config,
+        client_config=client_config,
     )
