@@ -25,6 +25,29 @@ class AvroBufferEvidenceTests(unittest.TestCase):
     def test_decision_matches_the_recorded_table(self):
         self.assertIn(self.verify["report"](), (HERE / "README.md").read_text(encoding="utf8"))
 
+    def test_projection_drop_matches_the_recorded_table(self):
+        table = self.verify["report"](projection=True)
+        self.assertIn(table, (HERE / "README.md").read_text(encoding="utf8"))
+
+    def test_projection_needs_an_independent_pass_and_identical_work(self):
+        reader = self.verify["formats"].rows
+        pair = json.loads((HERE / "projection" / "verified.json").read_bytes())
+        trace = reader(HERE / "projection" / "reader.csv", pair["trace"])
+        (saved, fresh), (left, right) = self.verify["verified_projection"]()
+        check = self.verify["check_projection"]
+        check(pair, left, right, trace, trace, saved, fresh)
+        recycled = [dict(right[0], packet_sha256=left[0]["packet_sha256"]), *right[1:]]
+        damaged = [dict(trace[0], rows_decoded="0"), *trace[1:]]
+        for receipt, rows, work, totals in (
+            (dict(pair, prior_trace="0" * 64), right, trace, fresh),
+            (pair, recycled, trace, fresh),
+            (pair, right[:-1], trace, fresh),
+            (pair, right, damaged, fresh),
+            (pair, right, trace, saved),
+        ):
+            with self.assertRaises(ValueError):
+                check(receipt, left, rows, work, trace, saved, totals)
+
     def test_incomplete_reviews_and_reused_builds(self):
         pair = json.loads((HERE / "verified.json").read_bytes())
         runs = [json.loads((HERE / side / "run.json").read_bytes()) for side in SIDES]

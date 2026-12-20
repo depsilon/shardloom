@@ -473,6 +473,10 @@ records completed decisions. Preserve the per-request regressions.
       reconciles Avro blocks, decoded sizes and projected fields with 159
       requests. It separates physical offsets from completed Vortex reads
       on four pairs of files. These are work counts only.
+    - [x] **Check Avro projection against the integrated reader.** The
+      [integer and list trial](../benchmarks/native-requests-formats-2026-12-19/avro-buffer/README.md#projected-integer-and-list-validation)
+      increased total engine time by 1.018364 s on the same 159 requests.
+      Keep the scalar cursor tests and borrowed blocks. Drop the trial.
     - [x] **Check nested coordinate widths and record validation.** The
       [shared Vortex writer](request-costs-2026-12-17.md#narrowing-nested-vortex-offsets)
       keeps masks and owners through serialization. Both

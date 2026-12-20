@@ -8,9 +8,10 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "first-use"))
 import verify_first_use as baseline
 from verify_inputs import clocks, formats, index
-from verify_scoped import check_files, check_trace
+from verify_scoped import check_files, check_trace, validate_pair
 
 PAIR = "0fd26f15d9c9b85098c5890611b13b8855d3a81c98424e186d8edf4eee93a121"
+PROJECTION_PAIR = "9284af0e26bf5facf5720bbfc354134953dacd9b47117cc8f959b9ba1632ef9d"
 
 
 def check_builds(pair, runs, writers):
@@ -90,8 +91,54 @@ def verified():
     return totals, observations
 
 
-def report(*, regressions=False):
-    (control, candidate), observed = verified()
+def check_projection(pair, before, after, trace, workers, previous, fresh):
+    if pair["prior_trace"] != pair["trace"]:
+        raise ValueError("projected values changed the reader trace")
+    for rows in (before, after):
+        check_trace("avro", trace, rows, workers)
+    if (any(fresh[i] <= previous[i] for i in (1, 3, 5))
+            or any(a["seq"] != b["seq"] or a["rows"] != b["rows"]
+                   or a["packet_sha256"] == b["packet_sha256"]
+                   for a, b in zip(before, after, strict=True))):
+        raise ValueError("unexpected projection result or recycled packets")
+
+
+def verified_projection():
+    """Reconcile the dropped trial against its integrated first-use parent."""
+    directory = HERE / "projection"
+    totals, _, pairs = baseline.verified(owners=True)
+    main = [r for r, _, _ in pairs]
+    record = formats.checked(baseline.OWNERS / "runs.json", baseline.OWNER_RUNS)
+    parent = json.loads(record)["candidate"]
+    pair = json.loads(formats.checked(directory / "verified.json", PROJECTION_PAIR))
+    run = json.loads(formats.checked(directory / "run.json", pair["manifest"]))
+    validate_pair(pair, run, parent, "avro")
+
+    def saved(name):
+        return formats.rows(baseline.OWNERS / "candidate" / name, parent["files"][name])
+
+    prior = saved("formats.csv")
+    rows = formats.rows(directory / "observations.csv", run["observations"])
+    known = {r["current_packet_sha256"] for r in main} | {r["packet_sha256"] for r in prior}
+    if any(r["packet_sha256"] in known for r in rows):
+        raise ValueError("reused observation")
+    sources = index(saved("sources.csv"), "format", "profile", "table")
+    files = formats.rows(directory / "sources.csv", run["sources"])
+    check_files("avro", files, sources)
+    recipe = json.loads(formats.checked(clocks.ROOT / "native-requests-2026-12-13/requests.json",
+                                        clocks.DECLARATIONS))
+    formats.validate_sources([r for r in sources.values() if r["format"] != "avro"] + files, recipe)
+    combined = [r for r in prior if r["format"] != "avro"] + rows
+    fresh = formats.validate_requests(main, combined, denied=None)["avro"]
+    before = [r for r in prior if r["format"] == "avro"]
+    workers = [r for r in saved("source-workers.csv") if r["format"] == "avro"]
+    trace = formats.rows(directory / "reader.csv", pair["trace"])
+    check_projection(pair, before, rows, trace, workers, totals["avro"], fresh)
+    return (totals["avro"], fresh), (before, rows)
+
+
+def report(*, regressions=False, projection=False):
+    (control, candidate), observed = verified_projection() if projection else verified()
     changes = [(b, [y - x for x, y in zip(clocks.phases(a, a), clocks.phases(b, b), strict=True)])
                for a, b in zip(*observed, strict=True)]
     if regressions:
@@ -106,4 +153,4 @@ def report(*, regressions=False):
 
 
 if __name__ == "__main__":
-    print(report(regressions="--regressions" in sys.argv))
+    print(report(regressions="--regressions" in sys.argv, projection="--projection" in sys.argv))
