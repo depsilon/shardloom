@@ -643,8 +643,10 @@ The [writer checks](../../shardloom-vortex/src/vortex_ingest_nested_offsets_test
 cover masked text, slice tails, width boundaries and exact release.
 The [native readback](../../shardloom-vortex/src/local_primitive_relational_source_demand_nested_layout_tests.rs)
 checks real stored offsets and typed results from both preparation and
-direct writing. This is a candidate for separate measurement. Compare
-only newly written inputs and retain the original files and counters.
+direct writing. The [comparison](../benchmarks/native-requests-formats-2026-12-19/offset-width/README.md)
+keeps the shared change for newly written files. Direct Vortex gained
+more than prepared Vortex lost. Keep the file preparation receipts
+separate from the read decision.
 
 ### Recording delimited file boundaries
 
