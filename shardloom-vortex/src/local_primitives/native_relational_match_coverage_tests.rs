@@ -206,6 +206,8 @@ fn selected_dictionary_matches_visit_codes_before_discarded_text() {
                 let counts = validate_observed(&input, &positions, false, false, context)?;
                 assert_eq!(counts.payload_validation_view_gather_rows, 0);
                 assert_eq!(counts.payload_validation_dictionary_rows, 8037);
+                assert_eq!(counts.payload_validation_gathered_codes, 0);
+                assert_eq!(counts.payload_validation_referenced_codes, 129);
                 assert!(counts.payload_validation_utf8_checks <= 129);
                 positions.reverse();
             }

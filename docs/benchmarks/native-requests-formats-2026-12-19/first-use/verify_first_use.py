@@ -24,12 +24,14 @@ BINDING_RUNS = "f8838b10eade685d7c313189ffc307c09c41cb26df6e465e4f79c3235e81aa05
 DECLARATION_RUNS = "3e68a8ee7a00e2c8926abca341b1070fe1e4be7219acb5dacce976ffde680127"
 WINDOW_RUNS = "b50a38b0b85960b7be03ff045f38ce057d3e0482bd686c3e6d4704500621d693"
 JOIN_RUNS = "4fec6ef2550d878d6e95771b790f2b73f3b961831297590230ec5edf4a8029a2"
+CODE_RUNS = "7cec8ddfa1e5126131980d9d8159368d8d662e0067e61041d64c07101b043984"
 ARCHIVED = {
     # Receipt, retention, and the exact retained parent used for its 489 controls.
     "request-binding": (BINDING_RUNS, False, "row-delivery", DELIVERY_RUNS),
     "thin-declarations": (DECLARATION_RUNS, True, "row-delivery", DELIVERY_RUNS),
     "window-declarations": (WINDOW_RUNS, True, "thin-declarations", DECLARATION_RUNS),
     "join-declarations": (JOIN_RUNS, False, "window-declarations", WINDOW_RUNS),
+    "selected-codes": (CODE_RUNS, True, "window-declarations", WINDOW_RUNS),
 }
 OFFSETS = "6672b668f6fc521987625f7bd83b0e530e5efb99f8e6e8ddc68c8630bf291ca8"
 
@@ -63,7 +65,7 @@ def check_builds(runs, *, owners=False, archived=False):
     parent, candidate = runs["parent"], runs["candidate"]
     comparison_name = check_archived_parent(runs) if archived else None
     # Native changes name their control count. Other trials changed only Python.
-    native_trials = {"window-declarations": 210, "join-declarations": 560}
+    native_trials = {"window-declarations": 210, "join-declarations": 560, "selected-codes": 560}
     binaries = {"binary", "library"}
     if set(parent["runtime"]) != binaries or set(candidate["runtime"]) != binaries:
         raise ValueError("missing native executable or library")
@@ -171,16 +173,16 @@ def delivery_controls():
     return pairs
 
 
-def comparison(*, owners, report_imports, row_delivery, request_binding, thin_declarations, window_declarations,
-               join_declarations=False):
-    trials = {"request-binding": request_binding, "thin-declarations": thin_declarations,
-              "window-declarations": window_declarations, "join-declarations": join_declarations}
-    if sum([owners, report_imports, row_delivery, *trials.values()]) > 1:
+def comparison(*, owners=False, report_imports=False, row_delivery=False, **trials):
+    selected = [key.replace("_", "-") for key, enabled in trials.items() if enabled]
+    if any(key.replace("_", "-") not in ARCHIVED for key in trials):
+        raise ValueError("unrecognized first-use comparison")
+    if sum([owners, report_imports, row_delivery]) + len(selected) > 1:
         raise ValueError("choose one first-use comparison")
-    for name, selected in trials.items():
-        if selected:
-            digest, retained, _, _ = ARCHIVED[name]
-            return HERE / name, digest, retained
+    if selected:
+        name, = selected
+        digest, retained, _, _ = ARCHIVED[name]
+        return HERE / name, digest, retained
     if row_delivery:
         return HERE / "row-delivery", DELIVERY_RUNS, True
     if report_imports:
@@ -190,13 +192,8 @@ def comparison(*, owners, report_imports, row_delivery, request_binding, thin_de
     return HERE, RUNS, True
 
 
-def verified(*, owners=False, report_imports=False, row_delivery=False,
-             request_binding=False, thin_declarations=False, window_declarations=False, join_declarations=False):
-    folder, digest, retained = comparison(
-        owners=owners, report_imports=report_imports, row_delivery=row_delivery,
-        request_binding=request_binding, thin_declarations=thin_declarations, window_declarations=window_declarations,
-        join_declarations=join_declarations,
-    )
+def verified(**options):
+    folder, digest, retained = comparison(**options)
     current_writer = folder != HERE
     runs = json.loads(formats.checked(folder / "runs.json", digest))
     archived = folder.name in ARCHIVED
@@ -236,7 +233,7 @@ def verified(*, owners=False, report_imports=False, row_delivery=False,
     return current, changes, pairs
 
 
-def cli_history(*, through="join-declarations"):
+def cli_history(*, through="selected-codes"):
     """Each original first-use run once. Later pairs reuse an earlier parent."""
     inputs = [
         (HERE, RUNS), (OWNERS, OWNER_RUNS), (HERE / "report-imports", REPORT_RUNS),
@@ -278,13 +275,32 @@ def _clock_lines(pairs):
         yield f"{clock}  {a:.6f} → {b:.6f}  {faster} faster"
 
 
-def report(*, regressions=False, owners=False, report_imports=False, row_delivery=False,
-           request_binding=False, thin_declarations=False, window_declarations=False, join_declarations=False):
-    totals, changes, pairs = verified(
-        owners=owners, report_imports=report_imports, row_delivery=row_delivery,
-        request_binding=request_binding, thin_declarations=thin_declarations, window_declarations=window_declarations,
-        join_declarations=join_declarations,
-    )
+def _join_lines(folder, pairs):
+    """Check direct and prepared joins independently against the same retained parent."""
+    def direct(name):
+        runs = json.loads(formats.checked(HERE / name / "runs.json", ARCHIVED[name][0]))
+        rows = formats.rows(HERE / name / "candidate/formats.csv", runs["candidate"]["files"]["formats.csv"])
+        return [r for r in rows if r["format"] == "direct-vortex"]
+
+    parent = ARCHIVED[folder.name][2]
+    prepared = [pair for pair in pairs if pair[0]["role"] == "prepared"]
+    current = []
+    for (base, _, _), old, new in zip(prepared, direct(parent), direct(folder.name), strict=True):
+        if any(base[k] != old[k] or old[k] != new[k] for k in ("seq", "profile", "family", "query", "surface")):
+            raise ValueError("direct Vortex comparison order changed")
+        current.append((new, clocks.phases(old, old), clocks.phases(new, new)))
+    for label, rows in (("Prepared", prepared), ("Direct", current)):
+        joins = [p for p in rows if p[0]["family"] in {"joins", "multiway_joins"}]
+        yield from ("", f"{label} Vortex joins ({len(joins)})")
+        yield from _clock_lines(joins)
+        (_, first, second), = (p for p in joins if p[0]["seq"] == "791")
+        yield f"791 engine  {first[1]:.6f} → {second[1]:.6f}"
+
+
+def report(*, regressions=False, **options):
+    folder, _, _ = comparison(**options)
+    row_delivery = folder.name == "row-delivery"
+    totals, changes, pairs = verified(**options)
     lines = [clocks.table(totals, columns=formats.COLUMNS), "", "Original 489, including controls"]
     lines.extend(_clock_lines(pairs))
     for name, group in changes.items():
@@ -292,15 +308,16 @@ def report(*, regressions=False, owners=False, report_imports=False, row_deliver
     frames = [p for p in pairs if p[0]["role"] != "interface" and p[0]["surface"] == "dataframe"]
     medians = [median(p[j][0] for p in frames) * 1000 for j in (1, 2)]
     lines.append(f"DataFrame setup median  {medians[0]:.3f} → {medians[1]:.3f} ms")
-    if join_declarations:
+    if folder.name == "join-declarations":
         joined = [p for p in frames if p[0]["family"] in {"joins", "multiway_joins"}]
         lines.extend(["", f"DataFrame named joins ({len(joined)})"])
         lines.extend(_clock_lines(joined))
-    if window_declarations or join_declarations:
+    if folder.name == "selected-codes":
+        lines.extend(_join_lines(folder, pairs))
+    if folder.name in {"window-declarations", "join-declarations", "selected-codes"}:
         lines.extend(["", "CLI time outside the engine in public collection (ms)",
                       "Executable   Source       795 join   799 top-K   803 window"])
-        through = "join-declarations" if join_declarations else "window-declarations"
-        for binary, source, values in cli_history(through=through):
+        for binary, source, values in cli_history(through=folder.name):
             lines.append(f"{binary[:10]}   {source[:10]} " + " ".join(f"{v * 1000:10.3f}" for v in values))
     if row_delivery:
         controls = delivery_controls()
@@ -335,5 +352,6 @@ if __name__ == "__main__":
     group.add_argument("--thin-declarations", action="store_true", help="Verify the shared declaration trial.")
     group.add_argument("--window-declarations", action="store_true", help="Verify typed windows and first collection.")
     group.add_argument("--join-declarations", action="store_true", help="Verify named join declarations.")
+    group.add_argument("--selected-codes", action="store_true", help="Verify reference checks on discarded text.")
     group.add_argument("--owners", action="store_true", help="Verify deferred Python owners on the new writer.")
     print(report(**vars(parser.parse_args())))

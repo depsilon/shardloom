@@ -97,7 +97,7 @@ fn check_selected(
     validity: &Validity,
     count: usize,
     context: &NativeExecutionContext<'_>,
-    position: impl Fn(usize) -> Result<Option<usize>>,
+    mut position: impl FnMut(usize) -> Result<Option<usize>>,
     valid: impl Fn(usize) -> bool,
 ) -> Result<bool> {
     if matches!(validity, Validity::AllInvalid) {
@@ -276,7 +276,7 @@ pub(in super::super) fn prove_selection(
     if column.is::<Dict>() {
         return dictionary::prove(column, rows, context);
     }
-    prove_views(column, rows.len(), context, |i| Ok(rows.at(i)))
+    prove_views(column, rows.len(), rows.len(), context, |i| Ok(rows.at(i)))
 }
 
 /// Both raw positions and dictionary codes must be in bounds before this
@@ -285,8 +285,9 @@ pub(in super::super) fn prove_selection(
 fn prove_views(
     column: &ArrayRef,
     count: usize,
+    positions: usize,
     context: &NativeExecutionContext<'_>,
-    position: impl Fn(usize) -> Result<Option<usize>>,
+    position: impl FnMut(usize) -> Result<Option<usize>>,
 ) -> Result<bool> {
     if !(column.is::<Bool>() || column.is::<VarBinView>()) || !column.is_host() {
         return Ok(false);
@@ -303,7 +304,9 @@ fn prove_views(
         && matches!(column.dtype(), DType::Utf8(_))
         && !values.has_validated_utf8()
     {
-        if !check_selected(column, &validity, count, context, position, |at| {
+        // An exact dictionary reference set can cover many logical rows.
+        // Keep the original row count for view limits and proof accounting.
+        if !check_selected(column, &validity, positions, context, position, |at| {
             values.utf8_slice_at(at).is_ok()
         })? {
             return Ok(false);

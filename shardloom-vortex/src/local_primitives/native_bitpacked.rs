@@ -19,6 +19,28 @@ pub(super) fn global_width(array: &ArrayView<'_, BitPacked>) -> Option<u8> {
     }
 }
 
+/// A direct chunk visitor needs physical extent and alignment in addition
+/// to a uniform width. Keep malformed arrays on the provider's checked path.
+pub(super) fn resident_blocks(array: &ArrayView<'_, BitPacked>) -> bool {
+    let Some(width) = global_width(array) else {
+        return false;
+    };
+    let offset = usize::from(array.offset());
+    let Some(length) = array.as_ref().len().checked_add(offset) else {
+        return false;
+    };
+    let ptype = array.as_ref().dtype().as_ptype();
+    let bytes = length
+        .div_ceil(FL_CHUNK_SIZE)
+        .checked_mul(FL_CHUNK_SIZE / 8 * usize::from(width));
+    offset < FL_CHUNK_SIZE
+        && width != 0
+        && usize::from(width) <= ptype.bit_width()
+        && array.packed().as_host_opt().is_some_and(|data| {
+            Some(data.len()) == bytes && (data.as_ptr() as usize).is_multiple_of(ptype.byte_width())
+        })
+}
+
 pub(super) fn visit<T: vortex::encodings::fastlanes::unpack_iter::BitPacked>(
     array: &ArrayView<'_, BitPacked>,
     mut consume: impl FnMut(&[T]) -> Result<()>,

@@ -389,17 +389,19 @@ records completed decisions. Preserve the per-request regressions.
        Factory window keys, bounds and aliases now reach Rust. The
        [named join trial](../benchmarks/native-requests-formats-2026-12-19/first-use/join-declarations/README.md)
        saved 13 SQL calls per format but lost 0.235171 s on the full 489.
-       Keep the window build. Revisit joins only with a different way
-       to avoid work before binding.
+       Keep the original join binder. Revisit joins only with a different
+       way to avoid work before binding.
        Keep raw SQL on its admitted binder and preserve name resolution,
        error order, source identity, grants and cancellation. Check the
        same physical work across SQL, CLI, typed and DataFrame requests.
     3. **Source-aware execution.** Follow a selection through FileKernel,
-       the Vortex provider and the consuming join, group or window. Check
-       for repeated gathers of selected dictionary codes in hidden fields.
-       Require measured repeated work and an exact owner before reusing
-       coverage. Preserve selection order, validity, cancellation and
-       the original diagnostic for every unproved value.
+       the Vortex provider and the consuming join, group or window.
+       The [selected-code change](../benchmarks/native-requests-formats-2026-12-19/first-use/selected-codes/README.md)
+       removed 8,037 gathered codes per selection in the match fixture.
+       Keep the proof local to one owner and selection. Prepared join
+       time fell while direct join time rose. Check the physical layouts
+       separately before extending the proof. Preserve selection order,
+       validity, cancellation and the original error for unproved values.
     4. **Scheduling, memory and writers.** Check blocked consumers, worker
        imbalance, Capillary credit and applied PulseWeave limits. Compare
        writer probes with the complete ingest and real file readback.

@@ -18,7 +18,7 @@ use vortex::{
         dtype::{Nullability, PType},
     },
     buffer::{Buffer, ByteBuffer},
-    encodings::fastlanes::{BitPacked, BitPackedArrayExt as _, FL_CHUNK_SIZE},
+    encodings::fastlanes::BitPacked,
 };
 use vortex_onpair::{CompactDictionaryView, OnPair, OnPairArraySlotsExt as _};
 
@@ -272,17 +272,7 @@ fn copy_codes(
     let Some(bits) = array.as_opt::<BitPacked>() else {
         return Ok(false);
     };
-    let Some(width @ 1..=16) = native_bitpacked::global_width(&bits) else {
-        return Ok(false);
-    };
-    let offset = usize::from(bits.offset());
-    let blocks = (array.len() + offset).div_ceil(FL_CHUNK_SIZE);
-    let size = blocks * (FL_CHUNK_SIZE / 8) * usize::from(width);
-    if offset >= FL_CHUNK_SIZE
-        || !bits.packed().as_host_opt().is_some_and(|data| {
-            data.len() == size && (data.as_ptr() as usize).is_multiple_of(align_of::<u16>())
-        })
-    {
+    if !native_bitpacked::resident_blocks(&bits) {
         return Ok(false);
     }
     let mut at = 0;
