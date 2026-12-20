@@ -714,23 +714,34 @@ answer. No retained column, inferred schema or cache crosses generations.
 
 ### Reusing declared CSV and TSV columns
 
-A single static input can suggest a narrow set of fields before schema
+Each static input can suggest a narrow set of fields before schema
 discovery. [Typed declarations](../../shardloom-cli/src/sql_native_relational_pruning.rs)
 and [SQL](../../shardloom-cli/src/sql_canonical_projection_hint.rs) share
 the same state across child declarations. An outer positive limit can
 still require a full scan for grouping or a sort. A limit nearer the
 source must have its own proof. Decline plain prefixes, zero or unresolved
-limits, application callbacks and multiple producers. A lone unqualified
+limits and application callbacks. A lone unqualified
 `*` without `DISTINCT` can pass through known demand. It cannot name
 fields on its own. Keep hidden sort keys, window inputs, partition and
-order columns. The hint never resolves a name or authorizes a plan.
+order columns. The hint never authorizes a plan.
+
+Follow joins, set operations and the projected inputs to distinct and
+explode through both declaration forms. Union demands on repeated leaves
+before creating any pages. The normal binder still owns name resolution.
+Check each source against its own header, then require coverage of every
+bound ordinal at read time. Cardinality-only plans still need their first
+physical field. A whole row needs an explicit lower projection to bound
+its width. Limit speculative traversal of shared declarations to 256
+visits. Reaching the limit leaves the ordinary reader in charge.
 
 The [page owner](../../shardloom-vortex/src/universal_format_io/text_stream/projection.rs)
 reserves the complete buffer capacity before appending values. Integer,
 floating-point, boolean, date, microsecond timestamp and decimal columns
 use their physical widths. Each short UTF-8 column has its own 96 KiB
 payload budget per 8,192-row page, plus offsets, validity and overhead.
-A single field can use the entire payload. After the profile sample,
+A single field can use the entire payload. A nullable int64 list has
+room for 16,384 children including nulls per page. Check child capacity
+before appending any part of a list. After the profile sample,
 the [adapter](../../shardloom-cli/src/sql_local_source_runtime/direct_text.rs)
 passes checked text directly to the builder. Doubled quotes need temporary
 unescaping. Quoted empty strings and literal `"NULL"` stay distinct from
@@ -739,8 +750,10 @@ finish generation and schema validation before exposing any page. The
 reader independently checks the actual bound projection and applies final
 nullability, output order and adaptive row limits.
 
-Limit this handoff to one operation, one source and one sixteenth of the
-live grant, capped at 128 MiB. Let the session reclaim unread pages. A
+Limit this handoff to one operation and up to eight held sources. They
+share one sixteenth of the live grant, capped at 128 MiB. Release only
+the affected source on invalidation and reclaim all unread pages under
+pressure. Sliced arrays continue to own their live memory credit. A
 reader that loses the next page resumes at the exact record boundary on
 its original held cursor. If a value or the next allocation exceeds its
 budget, discard the unfinished page. Retain only preceding complete pages
@@ -756,7 +769,10 @@ and escaped quotes, then checks a fresh read and a malformed hidden field.
 The [CSV-only comparison](../benchmarks/native-requests-formats-2026-12-19/csv-handoff/README.md)
 checks all 159 frozen requests separately. It records 58 additional
 complete handoffs and one partial handoff. Discovery still visits all
-fields on both builds.
+fields on both builds. The [subsequent branch comparison](../benchmarks/native-requests-formats-2026-12-19/declared-pages/branches/README.md)
+matched all 159 requests on the later integrated control. It records
+43 additional complete handoffs and 17 additional partial handoffs.
+The full discovery byte count remained unchanged.
 
 The [paired reader results](../benchmarks/native-requests-formats-2026-12-19/shared-inputs/README.md)
 include validation, retained row, segment and reader byte counts. Each
