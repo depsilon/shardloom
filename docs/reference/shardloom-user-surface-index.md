@@ -65,7 +65,7 @@ Point, LineString and Polygon columns, coordinate metadata and the shared
 `ST_*` function family in published 1.3.0 and current source builds.
 
 <!-- BEGIN GENERATED APPLICATION REFERENCE -->
-Source identity: `180e28bd3210a3881a00ac9077f5d5382c84a1f71b0fedbff2c38f01d69419f0` (SHA-256 of the listed source inputs).
+Source identity: `c7f6d06ce8734c0958872135ca55e7ac8bcce9937a3c80716ea79e84431f1a4b` (SHA-256 of the listed source inputs).
 This reference describes the listed source inputs; published package availability is tracked in the [selected-channel package readiness matrix](../release/package-channel-readiness-matrix.md).
 
 ### Python application exports
@@ -78,12 +78,12 @@ Method contracts are available on the linked classes; normal use starts with `co
 | [`BatchFunction`](../../python/src/shardloom/_batch_function.py) | class | Immutable registered function snapshot accepted by ``frame.map_batches``. |
 | [`BatchFunctionRegistry`](../../python/src/shardloom/_batch_function.py) | class | Named immutable callback snapshots belonging to one context or session. |
 | [`ColumnExpression`](../../python/src/shardloom/query.py) | class | A scoped column expression for Python query-builder predicates. |
-| [`ComplexProjectionExpression`](../../python/src/shardloom/query.py) | class | A scoped ARRAY or STRUCT projection expression for local-source rows. |
+| [`ComplexProjectionExpression`](../../python/src/shardloom/_projection_expressions.py) | class | A scoped ARRAY or STRUCT projection expression for local-source rows. |
 | [`Diagnostic`](../../python/src/shardloom/models.py) | class | Diagnostic entry copied from a ShardLoom output envelope. |
 | [`ExecutionResourceLimits`](../../python/src/shardloom/execution_resources.py) | class | Explicit deployment ceilings; this object does not authenticate their source. |
 | [`ExecutionResources`](../../python/src/shardloom/execution_resources.py) | class | Immutable exact-byte allocation, independent of reservation or measured use. |
 | [`GroupedLazyFrame`](../../python/src/shardloom/query.py) | class | Grouped lazy workflow handle for scoped aggregation and blockers. |
-| [`IntervalLiteral`](../../python/src/shardloom/query.py) | class | A scoped ANSI interval literal for admitted temporal helper functions. |
+| [`IntervalLiteral`](../../python/src/shardloom/_temporal_expressions.py) | class | A scoped ANSI interval literal for admitted temporal helper functions. |
 | [`LazyFrame`](../../python/src/shardloom/query.py) | class | A lazy ShardLoom workflow plan. |
 | [`PredicateExpression`](../../python/src/shardloom/query.py) | class | A scoped SQL predicate expression for ShardLoom local-source smokes. |
 | [`Result`](../../python/src/shardloom/query.py) | class | Completed data and its existing native owner, or a completed write receipt. |
@@ -100,26 +100,26 @@ Method contracts are available on the linked classes; normal use starts with `co
 | [`ShardLoomResourceConfigurationError`](../../python/src/shardloom/execution_resources.py) | class | Invalid or incomplete allocation, rejected before any input is inspected. |
 | [`ShardLoomTimeoutError`](../../python/src/shardloom/errors.py) | class | An execution deadline expired, preserving both historical timeout catches. |
 | [`Window`](../../python/src/shardloom/_window.py) | class | Factories for WindowSpec, with explicit signed offsets and unbounded ends. |
-| [`WindowExpression`](../../python/src/shardloom/query.py) | class | A SQL window declaration submitted to the shared native engine. |
+| [`WindowExpression`](../../python/src/shardloom/_window_expressions.py) | class | A SQL window declaration submitted to the shared native engine. |
 | [`WindowSpec`](../../python/src/shardloom/_window.py) | class | Window partition/order/frame metadata, reusable across expressions. |
 | [`__version__`](../../python/src/shardloom/_version.py) | constant | Package constant. |
-| [`abs`](../../python/src/shardloom/query.py) | function | Return a scoped `ABS(column)` numeric absolute-value expression. |
+| [`abs`](../../python/src/shardloom/_projection_expressions.py) | function | Return a scoped `ABS(column)` numeric absolute-value expression. |
 | [`all_source`](../../python/src/shardloom/_subquery_predicates.py) | function | Return a scoped bounded local-source `ALL (SELECT ...)` predicate. |
 | [`any_source`](../../python/src/shardloom/_subquery_predicates.py) | function | Return a scoped bounded local-source `ANY (SELECT ...)` predicate. |
-| [`array`](../../python/src/shardloom/query.py) | function | Return a scoped `ARRAY[...]` projection over scalar SQL literals. |
+| [`array`](../../python/src/shardloom/_projection_expressions.py) | function | Return a scoped `ARRAY[...]` projection over scalar SQL literals. |
 | [`byte_length`](../../python/src/shardloom/_text_expressions.py) | function | Return a scoped `BYTE_LENGTH(<binary-expression>)` byte-count expression. |
 | [`calendar`](../../python/src/shardloom/_memory_sources.py) | function | Create a scoped source-free calendar/date dimension for local output. |
-| [`case_when`](../../python/src/shardloom/query.py) | function | Return a scoped single-branch `CASE WHEN` computed-column expression. |
-| [`ceil`](../../python/src/shardloom/query.py) | function | Return a scoped `CEIL(column)` numeric rounding expression. |
+| [`case_when`](../../python/src/shardloom/_projection_expressions.py) | function | Return a scoped single-branch `CASE WHEN` computed-column expression. |
+| [`ceil`](../../python/src/shardloom/_projection_expressions.py) | function | Return a scoped `CEIL(column)` numeric rounding expression. |
 | [`col`](../../python/src/shardloom/query.py) | function | Return a scoped column expression for local ShardLoom predicates. |
 | [`column`](../../python/src/shardloom/query.py) | function | Alias for `col(...)`. |
 | [`column_transform`](../../python/src/shardloom/_frame_transforms.py) | function | Declare scoped column rewrites for `map`, `applymap`, or `transform`. |
 | [`concat`](../../python/src/shardloom/_text_expressions.py) | function | Return a scoped `CONCAT(column-or-string-literal, ...)` expression. |
 | [`context`](../../python/src/shardloom/context.py) | function | Return a side-effect-free ShardLoom context. |
-| [`count_distinct`](../../python/src/shardloom/query.py) | function | Declare exact COUNT DISTINCT through the shared native aggregate binder. |
-| [`dense_rank`](../../python/src/shardloom/query.py) | function | Return a scoped `DENSE_RANK() OVER (...) AS alias` expression. |
+| [`count_distinct`](../../python/src/shardloom/_projection_expressions.py) | function | Declare exact COUNT DISTINCT through the shared native aggregate binder. |
+| [`dense_rank`](../../python/src/shardloom/_window_expressions.py) | function | Return a scoped `DENSE_RANK() OVER (...) AS alias` expression. |
 | [`exists_source`](../../python/src/shardloom/_subquery_predicates.py) | function | Return a scoped local-source `EXISTS (SELECT ... FROM ...)` predicate. |
-| [`floor`](../../python/src/shardloom/query.py) | function | Return a scoped `FLOOR(column)` numeric rounding expression. |
+| [`floor`](../../python/src/shardloom/_projection_expressions.py) | function | Return a scoped `FLOOR(column)` numeric rounding expression. |
 | [`from_arrow_ipc`](../../python/src/shardloom/_memory_sources.py) | function | Import an Arrow IPC file or stream into a reusable memory source. |
 | [`from_arrow_table`](../../python/src/shardloom/_memory_sources.py) | function | Create a source from an Arrow-compatible input or retained native result. |
 | [`from_base64`](../../python/src/shardloom/_text_expressions.py) | function | Return a scoped `FROM_BASE64(column)` binary helper projection expression. |
@@ -128,45 +128,45 @@ Method contracts are available on the linked classes; normal use starts with `co
 | [`from_result`](../../python/src/shardloom/_memory_sources.py) | function | Admit completed ShardLoom data without an Arrow or row round trip in process. |
 | [`from_rows`](../../python/src/shardloom/_memory_sources.py) | function | Declare native rows; use an explicit schema for rich types or empty columns. |
 | [`from_vortex_ipc`](../../python/src/shardloom/_memory_sources.py) | function | Import one IPC record for the pinned Vortex provider using native transport. |
-| [`interval_days`](../../python/src/shardloom/query.py) | function | Return a scoped `INTERVAL '<n>' DAY` literal. |
-| [`interval_hours`](../../python/src/shardloom/query.py) | function | Return a scoped `INTERVAL '<n>' HOUR` literal. |
-| [`interval_minutes`](../../python/src/shardloom/query.py) | function | Return a scoped `INTERVAL '<n>' MINUTE` literal. |
-| [`interval_seconds`](../../python/src/shardloom/query.py) | function | Return a scoped `INTERVAL '<n>' SECOND` literal. |
+| [`interval_days`](../../python/src/shardloom/_temporal_expressions.py) | function | Return a scoped `INTERVAL '<n>' DAY` literal. |
+| [`interval_hours`](../../python/src/shardloom/_temporal_expressions.py) | function | Return a scoped `INTERVAL '<n>' HOUR` literal. |
+| [`interval_minutes`](../../python/src/shardloom/_temporal_expressions.py) | function | Return a scoped `INTERVAL '<n>' MINUTE` literal. |
+| [`interval_seconds`](../../python/src/shardloom/_temporal_expressions.py) | function | Return a scoped `INTERVAL '<n>' SECOND` literal. |
 | [`left`](../../python/src/shardloom/_text_expressions.py) | function | Return a scoped `LEFT(column, count)` UTF-8 expression. |
 | [`length`](../../python/src/shardloom/_text_expressions.py) | function | Return a scoped `LENGTH(column)` UTF-8 length expression. |
 | [`literal_table`](../../python/src/shardloom/_memory_sources.py) | function | Declare a literal table for the shared native engine. |
 | [`not_exists_source`](../../python/src/shardloom/_subquery_predicates.py) | function | Return a scoped local-source `NOT EXISTS (SELECT ... FROM ...)` predicate. |
-| [`null_if`](../../python/src/shardloom/query.py) | function | Return a scoped `NULLIF(column, literal)` computed-column expression. |
+| [`null_if`](../../python/src/shardloom/_projection_expressions.py) | function | Return a scoped `NULLIF(column, literal)` computed-column expression. |
 | [`outer`](../../python/src/shardloom/_subquery_predicates.py) | function | Return the reserved outer-row column expression for correlated source predicates. |
 | [`plan_transform`](../../python/src/shardloom/_frame_transforms.py) | function | Declare a workflow-level transform admitted by `LazyFrame.pipe(...)`. |
 | [`range`](../../python/src/shardloom/_memory_sources.py) | function | Declare a native integer input with an exclusive end for the shared engine. |
-| [`rank`](../../python/src/shardloom/query.py) | function | Return a scoped `RANK() OVER (...) AS alias` expression. |
+| [`rank`](../../python/src/shardloom/_window_expressions.py) | function | Return a scoped `RANK() OVER (...) AS alias` expression. |
 | [`read`](../../python/src/shardloom/query.py) | function | Declare a lazy local source, with an explicit format for folders or manifests. |
-| [`read_arrow_ipc`](../../python/src/shardloom/query.py) | function | Declare a lazy local Arrow IPC file or stream source without loading data. |
-| [`read_avro`](../../python/src/shardloom/query.py) | function | Declare a lazy Avro source without loading data. |
-| [`read_csv`](../../python/src/shardloom/query.py) | function | Declare a lazy CSV source; no source data is loaded by this call. |
-| [`read_json`](../../python/src/shardloom/query.py) | function | Declare a lazy flat JSON, JSONL, or NDJSON source without loading data. |
-| [`read_orc`](../../python/src/shardloom/query.py) | function | Declare a lazy ORC source without loading data. |
-| [`read_parquet`](../../python/src/shardloom/query.py) | function | Declare a lazy Parquet source without loading data. |
-| [`read_tsv`](../../python/src/shardloom/query.py) | function | Declare a lazy quoted TAB-delimited source; no source data is loaded by this call. |
-| [`read_vortex`](../../python/src/shardloom/query.py) | function | Declare a lazy native Vortex source. |
+| [`read_arrow_ipc`](../../python/src/shardloom/_file_sources.py) | function | Declare a lazy local Arrow IPC file or stream source without loading data. |
+| [`read_avro`](../../python/src/shardloom/_file_sources.py) | function | Declare a lazy Avro source without loading data. |
+| [`read_csv`](../../python/src/shardloom/_file_sources.py) | function | Declare a lazy CSV source; no source data is loaded by this call. |
+| [`read_json`](../../python/src/shardloom/_file_sources.py) | function | Declare a lazy flat JSON, JSONL, or NDJSON source without loading data. |
+| [`read_orc`](../../python/src/shardloom/_file_sources.py) | function | Declare a lazy ORC source without loading data. |
+| [`read_parquet`](../../python/src/shardloom/_file_sources.py) | function | Declare a lazy Parquet source without loading data. |
+| [`read_tsv`](../../python/src/shardloom/_file_sources.py) | function | Declare a lazy quoted TAB-delimited source; no source data is loaded by this call. |
+| [`read_vortex`](../../python/src/shardloom/_file_sources.py) | function | Declare a lazy native Vortex source. |
 | [`replace`](../../python/src/shardloom/_text_expressions.py) | function | Return a scoped `REPLACE(column, needle, replacement)` expression. |
 | [`right`](../../python/src/shardloom/_text_expressions.py) | function | Return a scoped `RIGHT(column, count)` UTF-8 expression. |
-| [`round`](../../python/src/shardloom/query.py) | function | Return a scoped `ROUND(column)` numeric rounding expression. |
+| [`round`](../../python/src/shardloom/_projection_expressions.py) | function | Return a scoped `ROUND(column)` numeric rounding expression. |
 | [`row_in`](../../python/src/shardloom/_subquery_predicates.py) | function | Return a scoped bounded row-value `IN ((...),...)` predicate. |
 | [`row_in_source`](../../python/src/shardloom/_subquery_predicates.py) | function | Return a scoped bounded row-value local-source `IN (SELECT ...)` predicate. |
 | [`row_not_in`](../../python/src/shardloom/_subquery_predicates.py) | function | Return a scoped bounded row-value `NOT IN ((...),...)` predicate. |
 | [`row_not_in_source`](../../python/src/shardloom/_subquery_predicates.py) | function | Return a scoped bounded row-value local-source `NOT IN (SELECT ...)` predicate. |
-| [`row_number`](../../python/src/shardloom/query.py) | function | Return a scoped `ROW_NUMBER() OVER (...) AS alias` expression. |
+| [`row_number`](../../python/src/shardloom/_window_expressions.py) | function | Return a scoped `ROW_NUMBER() OVER (...) AS alias` expression. |
 | [`row_transform`](../../python/src/shardloom/_frame_transforms.py) | function | Declare scoped row-shaped rewrites for `map_rows`. |
 | [`scalar_subquery`](../../python/src/shardloom/_subquery_predicates.py) | function | Declare a scalar query expression without executing its source. |
 | [`sequence`](../../python/src/shardloom/_memory_sources.py) | function | Alias for the native integer range, including its exclusive end. |
 | [`sql`](../../python/src/shardloom/query.py) | function | Create a scoped SQL workflow over currently admitted ShardLoom SQL paths. |
-| [`struct`](../../python/src/shardloom/query.py) | function | Return a scoped `STRUCT(...)` projection over source columns. |
+| [`struct`](../../python/src/shardloom/_projection_expressions.py) | function | Return a scoped `STRUCT(...)` projection over source columns. |
 | [`substr`](../../python/src/shardloom/_text_expressions.py) | function | Return a scoped 1-based `SUBSTR(column, start, length)` expression. |
 | [`substring`](../../python/src/shardloom/_text_expressions.py) | function | Alias for `substr(...)`. |
-| [`try_cast`](../../python/src/shardloom/query.py) | function | Return a scoped `TRY_CAST(column AS dtype)` dirty-value expression. |
-| [`typed_scalar_udf`](../../python/src/shardloom/query.py) | function | Return an admitted typed deterministic scalar UDF expression. |
+| [`try_cast`](../../python/src/shardloom/_projection_expressions.py) | function | Return a scoped `TRY_CAST(column AS dtype)` dirty-value expression. |
+| [`typed_scalar_udf`](../../python/src/shardloom/_projection_expressions.py) | function | Return an admitted typed deterministic scalar UDF expression. |
 | [`unhex`](../../python/src/shardloom/_text_expressions.py) | function | Return a scoped `UNHEX(column)` binary helper projection expression. |
 | [`functions`](../../python/src/shardloom/functions.py) | module | Native expression declarations; Python never evaluates data operations. |
 | [`shardloom.functions.grouping`](../../python/src/shardloom/functions.py) | function | Declare the UInt64 grouping omission mask, with the last key in the low bit. |
@@ -179,11 +179,11 @@ Method contracts are available on the linked classes; normal use starts with `co
 | [`shardloom.functions.abs`](../../python/src/shardloom/functions.py) | function | Declare checked absolute value over a column or expression. |
 | [`shardloom.functions.all_source`](../../python/src/shardloom/_subquery_predicates.py) | function | Return a scoped bounded local-source `ALL (SELECT ...)` predicate. |
 | [`shardloom.functions.any_source`](../../python/src/shardloom/_subquery_predicates.py) | function | Return a scoped bounded local-source `ANY (SELECT ...)` predicate. |
-| [`shardloom.functions.array`](../../python/src/shardloom/query.py) | function | Return a scoped `ARRAY[...]` projection over scalar SQL literals. |
+| [`shardloom.functions.array`](../../python/src/shardloom/_projection_expressions.py) | function | Return a scoped `ARRAY[...]` projection over scalar SQL literals. |
 | [`shardloom.functions.array_agg`](../../python/src/shardloom/functions.py) | function | Collect original typed values, including NULLs and duplicates; an empty domain yields NULL. |
 | [`shardloom.functions.avg`](../../python/src/shardloom/functions.py) | function | Declare native AVG, ignoring nulls and optionally using exact distinct membership. |
 | [`shardloom.functions.byte_length`](../../python/src/shardloom/functions.py) | function | Count bytes in a UTF8 or binary column or expression. |
-| [`shardloom.functions.case_when`](../../python/src/shardloom/query.py) | function | Return a scoped single-branch `CASE WHEN` computed-column expression. |
+| [`shardloom.functions.case_when`](../../python/src/shardloom/_projection_expressions.py) | function | Return a scoped single-branch `CASE WHEN` computed-column expression. |
 | [`shardloom.functions.cast`](../../python/src/shardloom/functions.py) | function | Declare a checked native cast to a supported type. |
 | [`shardloom.functions.catalog`](../../python/src/shardloom/functions.py) | function | Inspect native scalar names, aliases, argument counts and type/null rules. |
 | [`shardloom.functions.ceil`](../../python/src/shardloom/functions.py) | function | Declare rounding toward positive infinity. |
@@ -193,7 +193,7 @@ Method contracts are available on the linked classes; normal use starts with `co
 | [`shardloom.functions.concat`](../../python/src/shardloom/functions.py) | function | Concatenate columns or expressions; use lit() for string constants. |
 | [`shardloom.functions.contains`](../../python/src/shardloom/functions.py) | function | Match a literal UTF8 substring, including percent and underscore characters. |
 | [`shardloom.functions.count`](../../python/src/shardloom/functions.py) | function | Count all rows with no argument; otherwise count non-null values. |
-| [`shardloom.functions.count_distinct`](../../python/src/shardloom/query.py) | function | Declare exact COUNT DISTINCT through the shared native aggregate binder. |
+| [`shardloom.functions.count_distinct`](../../python/src/shardloom/_projection_expressions.py) | function | Declare exact COUNT DISTINCT through the shared native aggregate binder. |
 | [`shardloom.functions.date_add_days`](../../python/src/shardloom/functions.py) | function | Return a scoped Date32 day-add expression. |
 | [`shardloom.functions.date_day`](../../python/src/shardloom/functions.py) | function | Return a scoped Date32 day-of-month extract expression. |
 | [`shardloom.functions.date_diff_days`](../../python/src/shardloom/functions.py) | function | Return a scoped Date32 day-difference expression. |
@@ -201,7 +201,7 @@ Method contracts are available on the linked classes; normal use starts with `co
 | [`shardloom.functions.date_sub_days`](../../python/src/shardloom/functions.py) | function | Return a scoped Date32 day-subtract expression. |
 | [`shardloom.functions.date_trunc_minute`](../../python/src/shardloom/functions.py) | function | Truncate integer epoch seconds or timestamp text to the minute. |
 | [`shardloom.functions.date_year`](../../python/src/shardloom/functions.py) | function | Return a scoped Date32 year-extract expression. |
-| [`shardloom.functions.dense_rank`](../../python/src/shardloom/query.py) | function | Return a scoped `DENSE_RANK() OVER (...) AS alias` expression. |
+| [`shardloom.functions.dense_rank`](../../python/src/shardloom/_window_expressions.py) | function | Return a scoped `DENSE_RANK() OVER (...) AS alias` expression. |
 | [`shardloom.functions.ends_with`](../../python/src/shardloom/functions.py) | function | Match a literal UTF8 suffix. |
 | [`shardloom.functions.arg_max`](../../python/src/shardloom/functions.py) | function | Select the value at the maximum key, skipping NULL pairs; ties use declared then input order. |
 | [`shardloom.functions.arg_min`](../../python/src/shardloom/functions.py) | function | Select the value at the minimum key, skipping NULL pairs; ties use declared then input order. |
@@ -214,10 +214,10 @@ Method contracts are available on the linked classes; normal use starts with `co
 | [`shardloom.functions.first_value`](../../python/src/shardloom/functions.py) | function | Select the first value of the frame supplied with over(). |
 | [`shardloom.functions.floor`](../../python/src/shardloom/functions.py) | function | Declare rounding toward negative infinity. |
 | [`shardloom.functions.from_base64`](../../python/src/shardloom/functions.py) | function | Declare Base64 text decoding to binary. |
-| [`shardloom.functions.interval_days`](../../python/src/shardloom/query.py) | function | Return a scoped `INTERVAL '<n>' DAY` literal. |
-| [`shardloom.functions.interval_hours`](../../python/src/shardloom/query.py) | function | Return a scoped `INTERVAL '<n>' HOUR` literal. |
-| [`shardloom.functions.interval_minutes`](../../python/src/shardloom/query.py) | function | Return a scoped `INTERVAL '<n>' MINUTE` literal. |
-| [`shardloom.functions.interval_seconds`](../../python/src/shardloom/query.py) | function | Return a scoped `INTERVAL '<n>' SECOND` literal. |
+| [`shardloom.functions.interval_days`](../../python/src/shardloom/_temporal_expressions.py) | function | Return a scoped `INTERVAL '<n>' DAY` literal. |
+| [`shardloom.functions.interval_hours`](../../python/src/shardloom/_temporal_expressions.py) | function | Return a scoped `INTERVAL '<n>' HOUR` literal. |
+| [`shardloom.functions.interval_minutes`](../../python/src/shardloom/_temporal_expressions.py) | function | Return a scoped `INTERVAL '<n>' MINUTE` literal. |
+| [`shardloom.functions.interval_seconds`](../../python/src/shardloom/_temporal_expressions.py) | function | Return a scoped `INTERVAL '<n>' SECOND` literal. |
 | [`shardloom.functions.is_null`](../../python/src/shardloom/functions.py) | function | Declare a boolean null check. |
 | [`shardloom.functions.is_not_null`](../../python/src/shardloom/functions.py) | function | Declare a boolean non-null check. |
 | [`shardloom.functions.is_nan`](../../python/src/shardloom/functions.py) | function | Classify floating NaN values, propagating NULL validity. |
@@ -244,7 +244,7 @@ Method contracts are available on the linked classes; normal use starts with `co
 | [`shardloom.functions.nth_value`](../../python/src/shardloom/functions.py) | function | Select a value by its one-based position in the frame supplied with over(). |
 | [`shardloom.functions.null_if`](../../python/src/shardloom/functions.py) | function | Return null when a column/expression equals another expression or literal. |
 | [`shardloom.functions.outer`](../../python/src/shardloom/_subquery_predicates.py) | function | Return the reserved outer-row column expression for correlated source predicates. |
-| [`shardloom.functions.rank`](../../python/src/shardloom/query.py) | function | Return a scoped `RANK() OVER (...) AS alias` expression. |
+| [`shardloom.functions.rank`](../../python/src/shardloom/_window_expressions.py) | function | Return a scoped `RANK() OVER (...) AS alias` expression. |
 | [`shardloom.functions.regex_domain`](../../python/src/shardloom/functions.py) | function | Apply the fixed HTTP(S) domain-replacement expression. |
 | [`shardloom.functions.regex_match`](../../python/src/shardloom/functions.py) | function | Match UTF8 with a literal native regular expression. |
 | [`shardloom.functions.regexp_replace`](../../python/src/shardloom/functions.py) | function | Apply the admitted fixed HTTP(S) domain pattern and capture replacement. |
@@ -255,7 +255,7 @@ Method contracts are available on the linked classes; normal use starts with `co
 | [`shardloom.functions.row_in_source`](../../python/src/shardloom/_subquery_predicates.py) | function | Return a scoped bounded row-value local-source `IN (SELECT ...)` predicate. |
 | [`shardloom.functions.row_not_in`](../../python/src/shardloom/_subquery_predicates.py) | function | Return a scoped bounded row-value `NOT IN ((...),...)` predicate. |
 | [`shardloom.functions.row_not_in_source`](../../python/src/shardloom/_subquery_predicates.py) | function | Return a scoped bounded row-value local-source `NOT IN (SELECT ...)` predicate. |
-| [`shardloom.functions.row_number`](../../python/src/shardloom/query.py) | function | Return a scoped `ROW_NUMBER() OVER (...) AS alias` expression. |
+| [`shardloom.functions.row_number`](../../python/src/shardloom/_window_expressions.py) | function | Return a scoped `ROW_NUMBER() OVER (...) AS alias` expression. |
 | [`shardloom.functions.scalar_subquery`](../../python/src/shardloom/_subquery_predicates.py) | function | Declare a scalar query expression without executing its source. |
 | [`shardloom.functions.starts_with`](../../python/src/shardloom/functions.py) | function | Match a literal UTF8 prefix. |
 | [`shardloom.functions.std`](../../python/src/shardloom/functions.py) | function | Declare sample standard deviation over primitive numeric values, ignoring nulls; fewer than two yields null. |
@@ -264,7 +264,7 @@ Method contracts are available on the linked classes; normal use starts with `co
 | [`shardloom.functions.stddev_samp`](../../python/src/shardloom/functions.py) | function | Declare sample standard deviation over primitive numeric values, ignoring nulls; fewer than two yields null. |
 | [`shardloom.functions.string_agg`](../../python/src/shardloom/functions.py) | function | Join non-NULL UTF-8 values with a literal separator; an empty domain yields NULL. |
 | [`shardloom.functions.strptime`](../../python/src/shardloom/functions.py) | function | Parse timestamp text using a native literal format. |
-| [`shardloom.functions.struct`](../../python/src/shardloom/query.py) | function | Return a scoped `STRUCT(...)` projection over source columns. |
+| [`shardloom.functions.struct`](../../python/src/shardloom/_projection_expressions.py) | function | Return a scoped `STRUCT(...)` projection over source columns. |
 | [`shardloom.functions.substr`](../../python/src/shardloom/functions.py) | function | Take a Unicode substring with SQL start/length semantics. |
 | [`shardloom.functions.substring`](../../python/src/shardloom/functions.py) | function | Take a Unicode substring with SQL start/length semantics. |
 | [`shardloom.functions.sum`](../../python/src/shardloom/functions.py) | function | Declare native SUM, ignoring nulls and optionally using exact distinct membership. |
@@ -312,7 +312,7 @@ Method contracts are available on the linked classes; normal use starts with `co
 | [`shardloom.functions.sum_distinct`](../../python/src/shardloom/functions.py) | function | Declare native SUM over distinct non-null values. |
 | [`shardloom.functions.avg_distinct`](../../python/src/shardloom/functions.py) | function | Declare native AVG over distinct non-null values. |
 | [`shardloom.functions.trim`](../../python/src/shardloom/functions.py) | function | Declare native whitespace trimming. |
-| [`shardloom.functions.typed_scalar_udf`](../../python/src/shardloom/query.py) | function | Return an admitted typed deterministic scalar UDF expression. |
+| [`shardloom.functions.typed_scalar_udf`](../../python/src/shardloom/_projection_expressions.py) | function | Return an admitted typed deterministic scalar UDF expression. |
 | [`shardloom.functions.unhex`](../../python/src/shardloom/functions.py) | function | Declare hexadecimal text decoding to binary. |
 | [`shardloom.functions.upper`](../../python/src/shardloom/functions.py) | function | Declare native uppercase conversion. |
 | [`shardloom.functions.url_domain`](../../python/src/shardloom/functions.py) | function | Return the native URL-domain extraction expression. |

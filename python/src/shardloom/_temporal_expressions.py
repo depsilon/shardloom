@@ -6,11 +6,109 @@ from __future__ import annotations
 import builtins
 from datetime import date, datetime
 
+from ._compat import dataclass
 from .query import (
-    ColumnExpression, IntervalLiteral, MAX_DATE_ARITHMETIC_DAYS, MAX_TIMESTAMP_ARITHMETIC_SECONDS,
-    _INTERVAL_SECOND_MULTIPLIERS, _interval_literal, _normalize_interval_unit, _normalize_timestamp_literal,
-    _expression_inputs, _require_non_empty, _sql_computed_projection_expression, _sql_literal,
+    ColumnExpression, MAX_DATE_ARITHMETIC_DAYS, MAX_TIMESTAMP_ARITHMETIC_SECONDS,
+    _expression_inputs, _normalize_timestamp_literal, _require_non_empty,
+    _sql_computed_projection_expression, _sql_literal,
 )
+
+_INTERVAL_SECOND_MULTIPLIERS = {
+    "DAY": 86_400,
+    "HOUR": 3_600,
+    "MINUTE": 60,
+    "SECOND": 1,
+}
+
+
+@dataclass(frozen=True, slots=True)
+class IntervalLiteral:
+    """A scoped ANSI interval literal for admitted temporal helper functions."""
+
+    value: int
+    unit: str
+
+    def __post_init__(self) -> None:
+        interval_value = _normalize_interval_integer(self.value)
+        unit = _normalize_interval_unit(self.unit)
+        multiplier = _INTERVAL_SECOND_MULTIPLIERS[unit]
+        if builtins.abs(interval_value * multiplier) > MAX_TIMESTAMP_ARITHMETIC_SECONDS:
+            raise ValueError(
+                "interval literal admits absolute values within the scoped temporal arithmetic bound"
+            )
+        object.__setattr__(self, "value", interval_value)
+        object.__setattr__(self, "unit", unit)
+
+    @property
+    def sql(self) -> str:
+        """Return the SQL rendering accepted by ShardLoom temporal helpers."""
+
+        return f"INTERVAL '{self.value}' {self.unit}"
+
+    def __str__(self) -> str:
+        return self.sql
+
+
+def _interval_literal(value: object, unit: str) -> IntervalLiteral:
+    return IntervalLiteral(_normalize_interval_integer(value), unit)
+
+
+def _normalize_interval_integer(value: object) -> int:
+    if isinstance(value, bool):
+        raise ValueError("interval literal value must be a signed integer literal")
+    if isinstance(value, int):
+        return value
+    text = _require_non_empty("interval literal value", value)
+    if text in {"+", "-"} or not all(
+        ch.isdigit() or (index == 0 and ch in {"+", "-"})
+        for index, ch in enumerate(text)
+    ):
+        raise ValueError("interval literal value must be a signed integer literal")
+    return int(text)
+
+
+def _normalize_interval_unit(value: object) -> str:
+    unit = _require_non_empty("interval unit", value).upper()
+    aliases = {
+        "DAY": "DAY",
+        "DAYS": "DAY",
+        "HOUR": "HOUR",
+        "HOURS": "HOUR",
+        "MINUTE": "MINUTE",
+        "MINUTES": "MINUTE",
+        "SECOND": "SECOND",
+        "SECONDS": "SECOND",
+    }
+    try:
+        return aliases[unit]
+    except KeyError as exc:
+        raise ValueError(
+            "interval unit must be one of DAY, HOUR, MINUTE, or SECOND"
+        ) from exc
+
+
+def interval_days(value: object) -> IntervalLiteral:
+    """Return a scoped `INTERVAL '<n>' DAY` literal."""
+
+    return _interval_literal(value, "DAY")
+
+
+def interval_hours(value: object) -> IntervalLiteral:
+    """Return a scoped `INTERVAL '<n>' HOUR` literal."""
+
+    return _interval_literal(value, "HOUR")
+
+
+def interval_minutes(value: object) -> IntervalLiteral:
+    """Return a scoped `INTERVAL '<n>' MINUTE` literal."""
+
+    return _interval_literal(value, "MINUTE")
+
+
+def interval_seconds(value: object) -> IntervalLiteral:
+    """Return a scoped `INTERVAL '<n>' SECOND` literal."""
+
+    return _interval_literal(value, "SECOND")
 
 
 class TemporalExpressions:

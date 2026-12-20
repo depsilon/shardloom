@@ -39,7 +39,6 @@ from .client import (
     CommandPart,
     DEFAULT_PROFILE_ORDER,
     PublicWorkflowExecution,
-    PublicWorkflowRoute,
     ShardLoomClient,
     _jsonl_object_rows,
     _required_field,
@@ -54,12 +53,6 @@ from .execution_resources import (
 _NATIVE_USIZE_MAX = (1 << 64) - 1
 MAX_DATE_ARITHMETIC_DAYS = 366_000
 MAX_TIMESTAMP_ARITHMETIC_SECONDS = MAX_DATE_ARITHMETIC_DAYS * 86_400
-_INTERVAL_SECOND_MULTIPLIERS = {
-    "DAY": 86_400,
-    "HOUR": 3_600,
-    "MINUTE": 60,
-    "SECOND": 1,
-}
 _SORT_NULLS_TOKEN_PREFIX = "__sort_nulls__:"
 _SET_OPERATORS = {
     "union-all": ("UNION ALL", "union_all"),
@@ -236,66 +229,13 @@ _BINARY_CONSTRUCTORS = {
 }
 
 
-@dataclass(frozen=True, slots=True)
-class WindowExpression(_deferred.ExpressionInputs):
-    """A SQL window declaration submitted to the shared native engine."""
-
-    sql: str
-    source_bindings: tuple[WorkflowSource, ...] = ()
-    resource_limits: ExecutionResourceLimits | None = None
-
-    def __str__(self) -> str:
-        return self.sql
-
-    def alias(self, name: str) -> "WindowExpression":
-        return WindowExpression(f"{self.sql} AS {_normalize_output_column_name(name)}",
-            self.source_bindings, self.resource_limits)
-
-
-@dataclass(frozen=True, slots=True)
-class IntervalLiteral:
-    """A scoped ANSI interval literal for admitted temporal helper functions."""
-
-    value: int
-    unit: str
-
-    def __post_init__(self) -> None:
-        interval_value = _normalize_interval_integer(self.value)
-        unit = _normalize_interval_unit(self.unit)
-        multiplier = _INTERVAL_SECOND_MULTIPLIERS[unit]
-        if builtins.abs(interval_value * multiplier) > MAX_TIMESTAMP_ARITHMETIC_SECONDS:
-            raise ValueError(
-                "interval literal admits absolute values within the scoped temporal arithmetic bound"
-            )
-        object.__setattr__(self, "value", interval_value)
-        object.__setattr__(self, "unit", unit)
-
-    @property
-    def sql(self) -> str:
-        """Return the SQL rendering accepted by ShardLoom temporal helpers."""
-
-        return f"INTERVAL '{self.value}' {self.unit}"
-
-    def __str__(self) -> str:
-        return self.sql
-
-
-@dataclass(frozen=True, slots=True)
-class ComplexProjectionExpression:
-    """A scoped ARRAY or STRUCT projection expression for local-source rows."""
-
-    sql: str
-
-    def __str__(self) -> str:
-        return self.sql
-
-
 if _TYPE_CHECKING:
     from ._text_expressions import TextExpressions as _TextExpressions
     from ._temporal_expressions import TemporalExpressions as _TemporalExpressions
     from ._subquery_predicates import RelationPredicates as _RelationPredicates
+    from ._window_expressions import WindowExpressions as _WindowExpressions
 
-    class _ColumnMethods(_TextExpressions, _TemporalExpressions, _RelationPredicates):
+    class _ColumnMethods(_TextExpressions, _TemporalExpressions, _RelationPredicates, _WindowExpressions):
         pass
 else:
     class _ColumnMethods:
@@ -303,6 +243,10 @@ else:
 
         __slots__ = ()
 
+        over = _DeferredMethod("_window_expressions", "WindowExpressions")
+        forward_fill = _DeferredMethod("_window_expressions", "WindowExpressions")
+        backward_fill = _DeferredMethod("_window_expressions", "WindowExpressions")
+        interpolate_linear = _DeferredMethod("_window_expressions", "WindowExpressions")
         like = _DeferredMethod("_text_expressions", "TextExpressions")
         not_like = _DeferredMethod("_text_expressions", "TextExpressions")
         rlike = _DeferredMethod("_text_expressions", "TextExpressions")
@@ -384,35 +328,6 @@ class ColumnExpression(_ColumnMethods, _deferred.ExpressionInputs):
     def alias(self, name: str) -> "ColumnExpression":
         """Name a native projection without evaluating the expression."""
         return _aliased_column(self, name)
-
-    def over(self, specification) -> WindowExpression:
-        """Apply an immutable WindowSpec through the shared native binder."""
-        from ._window import WindowSpec
-        if not isinstance(specification, WindowSpec):
-            raise TypeError("over() requires a WindowSpec")
-        return WindowExpression(f"{self.sql} OVER ({specification.sql})",
-            *_expression_inputs(self, specification))
-
-    def forward_fill(self) -> "ColumnExpression":
-        """Declare native forward filling for use with :meth:`over`."""
-        return ColumnExpression(
-            f"FORWARD_FILL({self.sql})", self.source_bindings,
-            resource_limits=self.resource_limits,
-        )
-
-    def backward_fill(self) -> "ColumnExpression":
-        """Declare native backward filling for use with :meth:`over`."""
-        return ColumnExpression(
-            f"BACKWARD_FILL({self.sql})", self.source_bindings,
-            resource_limits=self.resource_limits,
-        )
-
-    def interpolate_linear(self) -> "ColumnExpression":
-        """Declare native linear interpolation for use with :meth:`over`."""
-        return ColumnExpression(
-            f"INTERPOLATE_LINEAR({self.sql})", self.source_bindings,
-            resource_limits=self.resource_limits,
-        )
 
     def decimal_rescale(self, precision, scale, rounding) -> "ColumnExpression":
         """Declare native decimal rescaling with explicit precision and rounding."""
@@ -2505,256 +2420,11 @@ def _grouping_frame(frame: LazyFrame, kind: str, units: tuple[object, ...], *, d
     return GroupedLazyFrame(frame, tuple(keys), *_expression_inputs(*inputs), clause)
 
 
-def read_vortex(
-    uri: str | os.PathLike[str],
-    *,
-    schema: Mapping[str, object] | None = None,
-    client: ShardLoomClient | None = None,
-    engine_mode: str = "auto",
-    **client_config: object,
-) -> LazyFrame:
-    """Declare a lazy native Vortex source."""
-
-    return _read_source(
-        "vortex",
-        uri,
-        schema=schema,
-        client=client,
-        engine_mode=engine_mode,
-        **client_config,
-    )
-
-
-def typed_scalar_udf(udf_id: object, column: object) -> ColumnExpression:
-    """Return an admitted typed deterministic scalar UDF expression.
-
-    The v1 runtime admits only built-in ShardLoom UDF fixtures with declared
-    dtype/null/effect metadata. This helper does not execute Python code; it
-    lowers the declared fixture into the native expression-project route.
-    """
-
-    normalized_id = _require_non_empty("typed scalar UDF id", udf_id).strip()
-    source_column = _normalize_expression_column(
-        column.sql if isinstance(column, ColumnExpression) else column
-    )
-    if normalized_id != "sl_fixture_double_i64":
-        raise ValueError(
-            "typed scalar UDF must be the admitted built-in sl_fixture_double_i64 fixture"
-        )
-    return ColumnExpression(f"{source_column} * 2", *_expression_inputs(column))
-
-
-def fixture_double_i64(column: object) -> ColumnExpression:
-    """Return the admitted `sl_fixture_double_i64` typed scalar UDF expression."""
-
-    return typed_scalar_udf("sl_fixture_double_i64", column)
-
-
 def col(name: object) -> ColumnExpression:
     """Return a scoped column expression for local ShardLoom predicates."""
 
     name = _normalize_expression_column(name)
     return _deferred.attach(ColumnExpression(name), _deferred.column(name))
-
-
-def interval_days(value: object) -> IntervalLiteral:
-    """Return a scoped `INTERVAL '<n>' DAY` literal."""
-
-    return _interval_literal(value, "DAY")
-
-
-def interval_hours(value: object) -> IntervalLiteral:
-    """Return a scoped `INTERVAL '<n>' HOUR` literal."""
-
-    return _interval_literal(value, "HOUR")
-
-
-def interval_minutes(value: object) -> IntervalLiteral:
-    """Return a scoped `INTERVAL '<n>' MINUTE` literal."""
-
-    return _interval_literal(value, "MINUTE")
-
-
-def interval_seconds(value: object) -> IntervalLiteral:
-    """Return a scoped `INTERVAL '<n>' SECOND` literal."""
-
-    return _interval_literal(value, "SECOND")
-
-
-def row_number(
-    *,
-    order_by: object = None,
-    partition_by: object | None = None,
-    descending: bool = False,
-    alias: object = "row_number",
-) -> WindowExpression | ColumnExpression:
-    """Return a scoped `ROW_NUMBER() OVER (...) AS alias` expression."""
-
-    return _ranking_window_expression(
-        "ROW_NUMBER",
-        order_by=order_by,
-        partition_by=partition_by,
-        descending=descending,
-        alias=alias,
-    )
-
-
-def rank(
-    *,
-    order_by: object = None,
-    partition_by: object | None = None,
-    descending: bool = False,
-    alias: object = "rank",
-) -> WindowExpression | ColumnExpression:
-    """Return a scoped `RANK() OVER (...) AS alias` expression."""
-
-    return _ranking_window_expression(
-        "RANK",
-        order_by=order_by,
-        partition_by=partition_by,
-        descending=descending,
-        alias=alias,
-    )
-
-
-def dense_rank(
-    *,
-    order_by: object = None,
-    partition_by: object | None = None,
-    descending: bool = False,
-    alias: object = "dense_rank",
-) -> WindowExpression | ColumnExpression:
-    """Return a scoped `DENSE_RANK() OVER (...) AS alias` expression."""
-
-    return _ranking_window_expression(
-        "DENSE_RANK",
-        order_by=order_by,
-        partition_by=partition_by,
-        descending=descending,
-        alias=alias,
-    )
-
-
-def _ranking_window_expression(
-    function_name: str,
-    *,
-    order_by: object,
-    partition_by: object | None,
-    descending: bool,
-    alias: object,
-) -> WindowExpression | ColumnExpression:
-    """Return a scoped ranking window expression."""
-
-    if order_by is None:
-        if partition_by is not None or descending or alias != function_name.lower():
-            raise ValueError("ranking options require order_by; otherwise use over(WindowSpec).alias(name)")
-        return ColumnExpression(f"{function_name}()")
-    order_columns = _normalize_columns((order_by,))
-    partition_columns = _normalize_optional_columns(partition_by)
-    direction = "DESC" if descending else "ASC"
-    order_clause = ",".join(f"{column} {direction}" for column in order_columns)
-    partition_clause = (
-        "" if not partition_columns else f"PARTITION BY {','.join(partition_columns)} "
-    )
-    output_alias = _normalize_output_column_name(alias)
-    return WindowExpression(
-        f"{function_name}() OVER ({partition_clause}ORDER BY {order_clause}) AS {output_alias}",
-        *_expression_inputs(order_by, partition_by),
-    )
-
-
-def case_when(predicate: object, then_value: object, else_value: object) -> ColumnExpression:
-    """Return a scoped single-branch `CASE WHEN` computed-column expression."""
-
-    then_branch = _sql_case_branch(then_value)
-    else_branch = _sql_case_branch(else_value)
-    return ColumnExpression(
-        f"CASE WHEN {_predicate_sql(predicate)} THEN {then_branch} ELSE {else_branch} END",
-        *_expression_inputs(predicate, then_value, else_value),
-    )
-
-
-def count_distinct(column_expression: object) -> ColumnExpression:
-    """Declare exact COUNT DISTINCT through the shared native aggregate binder."""
-
-    from . import _reductions
-    operand = column_expression if isinstance(column_expression, ColumnExpression) else col(column_expression)
-    result = ColumnExpression(f"count(DISTINCT {operand.sql})", operand.source_bindings, operand.resource_limits)
-    return _reductions.declare(result, "count_distinct", operand)
-
-
-def null_if(column_expression: object, value: object) -> ColumnExpression:
-    """Return a scoped `NULLIF(column, literal)` computed-column expression."""
-
-    if not isinstance(column_expression, ColumnExpression):
-        raise TypeError("null_if requires a shardloom column expression")
-    return column_expression.null_if(value)
-
-
-def try_cast(column_expression: object, dtype: object) -> ColumnExpression:
-    """Return a scoped `TRY_CAST(column AS dtype)` dirty-value expression."""
-
-    if not isinstance(column_expression, ColumnExpression):
-        raise TypeError("try_cast requires a shardloom column expression")
-    return column_expression.try_cast(dtype)
-
-
-def array(*values: object) -> ComplexProjectionExpression:
-    """Return a scoped `ARRAY[...]` projection over scalar SQL literals."""
-
-    if len(values) == 1 and _is_non_string_sequence(values[0]):
-        raw_values = tuple(values[0])
-    else:
-        raw_values = values
-    elements = ",".join(_sql_complex_projection_literal(value) for value in raw_values)
-    return ComplexProjectionExpression(f"ARRAY[{elements}]")
-
-
-def struct(*columns: object) -> ComplexProjectionExpression:
-    """Return a scoped `STRUCT(...)` projection over source columns."""
-
-    if len(columns) == 1 and _is_non_string_sequence(columns[0]):
-        raw_columns = tuple(columns[0])
-    else:
-        raw_columns = columns
-    if not raw_columns:
-        raise ValueError("struct projection requires at least one source column")
-    normalized = tuple(_normalize_expression_column(column) for column in raw_columns)
-    if len(set(normalized)) != len(normalized):
-        raise ValueError("struct projection source columns must be unique")
-    return ComplexProjectionExpression(f"STRUCT({', '.join(normalized)})")
-
-
-def abs(column_expression: object) -> ColumnExpression:
-    """Return a scoped `ABS(column)` numeric absolute-value expression."""
-
-    if not isinstance(column_expression, ColumnExpression):
-        raise TypeError("abs requires a shardloom column expression")
-    return column_expression.abs()
-
-
-def floor(column_expression: object) -> ColumnExpression:
-    """Return a scoped `FLOOR(column)` numeric rounding expression."""
-
-    if not isinstance(column_expression, ColumnExpression):
-        raise TypeError("floor requires a shardloom column expression")
-    return column_expression.floor()
-
-
-def ceil(column_expression: object) -> ColumnExpression:
-    """Return a scoped `CEIL(column)` numeric rounding expression."""
-
-    if not isinstance(column_expression, ColumnExpression):
-        raise TypeError("ceil requires a shardloom column expression")
-    return column_expression.ceil()
-
-
-def round(column_expression: object) -> ColumnExpression:  # type: ignore[override]
-    """Return a scoped `ROUND(column)` numeric rounding expression."""
-
-    if not isinstance(column_expression, ColumnExpression):
-        raise TypeError("round requires a shardloom column expression")
-    return column_expression.round()
 
 
 def column(name: object) -> ColumnExpression:
@@ -2824,169 +2494,6 @@ def read(
         client=client,
         engine_mode=engine_mode,
         table_snapshot=table_snapshot,
-        **client_config,
-    )
-
-
-def read_csv(
-    uri: str | os.PathLike[str],
-    *,
-    schema: Mapping[str, object] | None = None,
-    client: ShardLoomClient | None = None,
-    engine_mode: str = "auto",
-    **client_config: object,
-) -> LazyFrame:
-    """Declare a lazy CSV source; no source data is loaded by this call."""
-
-    return _read_source(
-        "csv",
-        uri,
-        schema=schema,
-        client=client,
-        engine_mode=engine_mode,
-        **client_config,
-    )
-
-
-def read_tsv(
-    uri: str | os.PathLike[str],
-    *,
-    schema: Mapping[str, object] | None = None,
-    client: ShardLoomClient | None = None,
-    engine_mode: str = "auto",
-    **client_config: object,
-) -> LazyFrame:
-    """Declare a lazy quoted TAB-delimited source; no source data is loaded by this call."""
-
-    return _read_source(
-        "tsv",
-        uri,
-        schema=schema,
-        client=client,
-        engine_mode=engine_mode,
-        **client_config,
-    )
-
-
-def read_json(
-    uri: str | os.PathLike[str],
-    *,
-    schema: Mapping[str, object] | None = None,
-    client: ShardLoomClient | None = None,
-    engine_mode: str = "auto",
-    **client_config: object,
-) -> LazyFrame:
-    """Declare a lazy flat JSON, JSONL, or NDJSON source without loading data."""
-
-    return _read_source(
-        "json",
-        uri,
-        schema=schema,
-        client=client,
-        engine_mode=engine_mode,
-        **client_config,
-    )
-
-
-def read_parquet(
-    uri: str | os.PathLike[str],
-    *,
-    schema: Mapping[str, object] | None = None,
-    client: ShardLoomClient | None = None,
-    engine_mode: str = "auto",
-    **client_config: object,
-) -> LazyFrame:
-    """Declare a lazy Parquet source without loading data.
-
-    On execution, supported local workflows read the original file through
-    ShardLoom's shared native source owner. A build with `universal-format-io` is required;
-    other builds report that the Parquet reader is unavailable.
-    """
-
-    return _read_source(
-        "parquet",
-        uri,
-        schema=schema,
-        client=client,
-        engine_mode=engine_mode,
-        **client_config,
-    )
-
-
-def read_arrow_ipc(
-    uri: str | os.PathLike[str],
-    *,
-    schema: Mapping[str, object] | None = None,
-    client: ShardLoomClient | None = None,
-    engine_mode: str = "auto",
-    **client_config: object,
-) -> LazyFrame:
-    """Declare a lazy local Arrow IPC file or stream source without loading data.
-
-    On execution, supported local workflows read the original file through
-    ShardLoom's shared native source owner. A build with `universal-format-io` is required;
-    other builds report that the Arrow IPC reader is unavailable. This reader
-    accepts local files, not in-memory Arrow tables.
-    """
-
-    return _read_source(
-        "arrow-ipc",
-        uri,
-        schema=schema,
-        client=client,
-        engine_mode=engine_mode,
-        **client_config,
-    )
-
-
-def read_avro(
-    uri: str | os.PathLike[str],
-    *,
-    schema: Mapping[str, object] | None = None,
-    client: ShardLoomClient | None = None,
-    engine_mode: str = "auto",
-    **client_config: object,
-) -> LazyFrame:
-    """Declare a lazy Avro source without loading data.
-
-    On execution, supported local workflows read the original file through
-    ShardLoom's shared native source owner. A build with `universal-format-io` is required;
-    other builds report that the Avro reader is unavailable. The embedded schema
-    must be representable; general Avro schema evolution is unsupported.
-    """
-
-    return _read_source(
-        "avro",
-        uri,
-        schema=schema,
-        client=client,
-        engine_mode=engine_mode,
-        **client_config,
-    )
-
-
-def read_orc(
-    uri: str | os.PathLike[str],
-    *,
-    schema: Mapping[str, object] | None = None,
-    client: ShardLoomClient | None = None,
-    engine_mode: str = "auto",
-    **client_config: object,
-) -> LazyFrame:
-    """Declare a lazy ORC source without loading data.
-
-    On execution, supported local workflows read the original file through
-    ShardLoom's shared native source owner. A build with `universal-format-io` is required;
-    other builds report that the ORC reader is unavailable. The embedded schema
-    and compression must be supported by the local adapter.
-    """
-
-    return _read_source(
-        "orc",
-        uri,
-        schema=schema,
-        client=client,
-        engine_mode=engine_mode,
         **client_config,
     )
 
@@ -3557,44 +3064,6 @@ def _normalize_decimal_cast_dtype(dtype: str) -> str | None:
     return f"decimal128({precision},{scale})"
 
 
-def _interval_literal(value: object, unit: str) -> IntervalLiteral:
-    return IntervalLiteral(_normalize_interval_integer(value), unit)
-
-
-def _normalize_interval_integer(value: object) -> int:
-    if isinstance(value, bool):
-        raise ValueError("interval literal value must be a signed integer literal")
-    if isinstance(value, int):
-        return value
-    text = _require_non_empty("interval literal value", value)
-    if text in {"+", "-"} or not all(
-        ch.isdigit() or (index == 0 and ch in {"+", "-"})
-        for index, ch in enumerate(text)
-    ):
-        raise ValueError("interval literal value must be a signed integer literal")
-    return int(text)
-
-
-def _normalize_interval_unit(value: object) -> str:
-    unit = _require_non_empty("interval unit", value).upper()
-    aliases = {
-        "DAY": "DAY",
-        "DAYS": "DAY",
-        "HOUR": "HOUR",
-        "HOURS": "HOUR",
-        "MINUTE": "MINUTE",
-        "MINUTES": "MINUTE",
-        "SECOND": "SECOND",
-        "SECONDS": "SECOND",
-    }
-    try:
-        return aliases[unit]
-    except KeyError as exc:
-        raise ValueError(
-            "interval unit must be one of DAY, HOUR, MINUTE, or SECOND"
-        ) from exc
-
-
 def _sql_string_literal(value: object) -> str:
     return _sql_string_function_literal("string literal", value, allow_empty=False)
 
@@ -3682,12 +3151,6 @@ def _vortex_exact_scalar_payload(value: object) -> dict[str, object] | None:
     if isinstance(value, (bytes, bytearray)):
         return {"type": "binary", "value": bytes(value).hex()}
     return None
-
-
-def _sql_complex_projection_literal(value: object) -> str:
-    if value is None:
-        return "NULL"
-    return _sql_literal(value)
 
 
 def _sql_numeric_literal(value: object) -> str:
@@ -4231,6 +3694,27 @@ if _TYPE_CHECKING:
         EvidenceSummary as EvidenceSummary,
         RuntimeActivationSummary as RuntimeActivationSummary,
     )
+    from ._file_sources import (
+        read_vortex as read_vortex, read_avro as read_avro, read_orc as read_orc,
+        read_csv as read_csv, read_tsv as read_tsv, read_json as read_json,
+        read_parquet as read_parquet, read_arrow_ipc as read_arrow_ipc,
+    )
+    from ._window_expressions import (
+        WindowExpression as WindowExpression, row_number as row_number, rank as rank,
+        dense_rank as dense_rank,
+    )
+    from ._projection_expressions import (
+        ComplexProjectionExpression as ComplexProjectionExpression, case_when as case_when,
+        count_distinct as count_distinct, null_if as null_if, try_cast as try_cast,
+        array as array, struct as struct, typed_scalar_udf as typed_scalar_udf,
+        fixture_double_i64 as fixture_double_i64, abs as abs, floor as floor, ceil as ceil,
+        round as round,
+    )
+    from ._temporal_expressions import (
+        IntervalLiteral as IntervalLiteral, interval_days as interval_days,
+        interval_hours as interval_hours, interval_minutes as interval_minutes,
+        interval_seconds as interval_seconds,
+    )
     from ._frame_inspection import (
         UnsupportedWorkflowReport as UnsupportedWorkflowReport,
         WorkflowCertificationReport as WorkflowCertificationReport,
@@ -4277,6 +3761,7 @@ if _TYPE_CHECKING:
     )
     from . import _reductions
     from .client import (
+        PublicWorkflowRoute as PublicWorkflowRoute,
         EngineSelectionPlan as EngineSelectionPlan,
         VortexIngestSmokeReport as VortexIngestSmokeReport,
     )
@@ -4286,6 +3771,18 @@ __getattr__, __dir__, __all__ = _deferred_exports(
     {
         **_models._SUMMARY_TYPES,
         **_reports._REPORTS,
+        **dict.fromkeys((
+            "read_vortex", "read_arrow_ipc", "read_avro", "read_csv", "read_json",
+            "read_orc", "read_parquet", "read_tsv",
+        ), "_file_sources"),
+        **dict.fromkeys((
+            "WindowExpression", "row_number", "rank", "dense_rank", "_ranking_window_expression",
+        ), "_window_expressions"),
+        **dict.fromkeys((
+            "ComplexProjectionExpression", "case_when", "count_distinct", "null_if", "try_cast",
+            "array", "struct", "typed_scalar_udf", "fixture_double_i64", "abs", "floor", "ceil",
+            "round", "_sql_complex_projection_literal",
+        ), "_projection_expressions"),
         **dict.fromkeys(("UnsupportedWorkflowReport", "WorkflowCertificationReport"), "_frame_inspection"),
         **dict.fromkeys((
             "WorkflowPlanTransform", "WorkflowColumnTransform", "WorkflowRowTransform",
@@ -4303,6 +3800,9 @@ __getattr__, __dir__, __all__ = _deferred_exports(
             "_like_escape_clause",
         ), "_text_expressions"),
         **dict.fromkeys((
+            "IntervalLiteral", "interval_days", "interval_hours", "interval_minutes", "interval_seconds",
+            "_INTERVAL_SECOND_MULTIPLIERS", "_interval_literal", "_normalize_interval_unit",
+            "_normalize_interval_integer",
             "_normalize_date_arithmetic_days", "_normalize_timestamp_arithmetic_seconds",
             "_coerce_interval_literal", "_parse_interval_literal_sql",
             "_sql_temporal_difference_arg", "_temporal_control_literal", "_temporal_value_sql",
@@ -4312,6 +3812,7 @@ __getattr__, __dir__, __all__ = _deferred_exports(
             "row_not_in_source", "any_source", "all_source", "exists_source", "not_exists_source",
         ), "_subquery_predicates"),
         "EngineSelectionPlan": "client",
+        "PublicWorkflowRoute": "client",
         "VortexIngestSmokeReport": "client",
     },
 )

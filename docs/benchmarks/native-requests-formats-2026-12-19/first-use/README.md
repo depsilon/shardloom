@@ -1,5 +1,9 @@
 # Checking declarations before execution
 
+The subsequent [deferred import comparison](optional-owners/README.md)
+uses the integrated CSV, Avro and Vortex build. The measurements below
+remain tied to the earlier input files and native revisions.
+
 This check compares the local Python changes with `f891ca925`. It starts
 no native session, opens no dataset and takes no timings. The [first-use
 driver](verify_declarations.py) loads the same schema reader as the

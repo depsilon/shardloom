@@ -55,6 +55,42 @@ class FirstUseEvidenceTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check(base, ext, invalid)
 
+    def test_integrated_setup_preserves_the_new_writer_and_original_population(self):
+        owners = HERE / "optional-owners"
+        runs = json.loads((owners / "runs.json").read_bytes())
+        check = self.verify["check_builds"]
+        check(runs, owners=True)
+        with self.assertRaises(ValueError):
+            check(runs)
+        changed = deepcopy(runs)
+        changed["unchanged_format_files"]["direct-vortex"] = 20
+        with self.assertRaises(ValueError):
+            check(changed, owners=True)
+        with self.assertRaises(ValueError):
+            self.verify["check_sources"](records("sources.csv"), owners=True)
+        with (owners / "candidate/sources.csv").open(encoding="utf8", newline="") as stream:
+            files = list(csv.DictReader(stream))
+        with self.assertRaises(ValueError):
+            self.verify["check_sources"](files)
+        for row in files:
+            if row["format"] == "direct-vortex" and row["table"] == "fact":
+                row["sha256"] = "f" * 64
+                break
+        with self.assertRaises(ValueError):
+            self.verify["check_sources"](files, owners=True)
+
+        current, changes, pairs = self.verify["verified"](owners=True)
+        self.assertEqual(len(pairs), 489)
+        self.assertEqual(changes["dataframe"].faster[0], 459)
+        self.assertEqual(changes["all"].faster[-1], 481)
+        self.assertGreater(changes["all"].delta[1], 0)
+        self.assertLess(changes["all"].delta[5], changes["interface"].delta[5])
+        for name in ("matched", "prepared", "interface"):
+            self.assertLess(changes[name].delta[-1], 0)
+        self.assertIsNone(current["polars-parquet"][1])
+        table = self.verify["report"](owners=True).split("\n\n")[0]
+        self.assertIn(table, (owners / "README.md").read_text(encoding="utf8"))
+
     def test_workflow_uses_all_489_slots_once_and_keeps_the_engine_increase(self):
         current, changes, pairs = self.verify["verified"]()
         self.assertEqual(len(pairs), 489)

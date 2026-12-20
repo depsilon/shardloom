@@ -96,7 +96,7 @@ class OutputWindowOptionTests(unittest.TestCase):
         for value in (True, -1, "4194304"):
             with self.assertRaises((TypeError, ValueError)):
                 NativeBackend.batches(object(), {"output_window_bytes": value}, None, 2048)
-        with patch("shardloom._native_backend.NativeBatchIterator") as construct:
+        with patch("shardloom._native_batches.NativeBatchIterator") as construct:
             original = {"output_window_bytes": IntegerOverrides(WINDOW)}
             NativeBackend.batches(object(), original, None, 2048)
             forwarded = construct.call_args.args[1]

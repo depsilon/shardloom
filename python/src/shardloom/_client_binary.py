@@ -1,0 +1,169 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Resolve CLI binaries only when the process transport needs one."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Mapping
+
+from .client import BUNDLED_CLI_RESOURCE_DIR, ENV_BINARY, Binary
+from .errors import ShardLoomBinaryNotFoundError
+
+
+class BinaryResolution:
+    """Search once per client, honoring explicit configuration first."""
+
+    def _binary_parts(self) -> list[str]:
+        binary = self._resolved_binary()
+        if isinstance(binary, (str, os.PathLike)):
+            return [str(binary)]
+        if not binary:
+            raise ValueError("ShardLoom binary command cannot be empty")
+        return [str(part) for part in binary]
+
+    def _resolved_binary(self) -> Binary:
+        if self._binary is not None:
+            return self._binary
+        if self._resolved_binary_cache is not None:
+            return self._resolved_binary_cache
+
+        effective_env = self._effective_env()
+        env_binary = effective_env.get(ENV_BINARY)
+        if env_binary:
+            self._resolved_binary_cache = self._resolve_configured_binary(
+                env_binary, effective_env
+            )
+            return self._resolved_binary_cache
+
+        if self._repo_root is not None:
+            candidate = self._repo_binary_candidate()
+            if candidate is not None:
+                self._resolved_binary_cache = candidate
+                return self._resolved_binary_cache
+
+        bundled_binary = self._bundled_binary_candidate()
+        if bundled_binary is not None:
+            self._resolved_binary_cache = bundled_binary
+            return self._resolved_binary_cache
+
+        import shutil
+
+        path_binary = shutil.which("shardloom", path=effective_env.get("PATH"))
+        if path_binary is not None:
+            self._resolved_binary_cache = path_binary
+            return self._resolved_binary_cache
+
+        raise ShardLoomBinaryNotFoundError(
+            "ShardLoom CLI binary could not be resolved. Install a supported "
+            "ShardLoom wheel with a bundled CLI, install the ShardLoom CLI "
+            "package, put `shardloom` on PATH, set SHARDLOOM_BIN to a valid "
+            "binary, or set SHARDLOOM_REPO_ROOT to a checkout with "
+            "target/release or target/debug binaries."
+        )
+
+    def _resolve_configured_binary(self, value: str, env: Mapping[str, str]) -> str:
+        configured = value.strip()
+        if configured == "":
+            raise ShardLoomBinaryNotFoundError(f"{ENV_BINARY} must not be empty")
+        if _looks_like_path(configured):
+            candidate = Path(configured).expanduser()
+            if not candidate.is_absolute():
+                candidate = (self._cwd or Path.cwd()) / candidate
+            if candidate.is_file():
+                return str(candidate)
+            raise ShardLoomBinaryNotFoundError(
+                f"{ENV_BINARY} points to {configured!r}, but that file does "
+                "not exist. Set SHARDLOOM_BIN to the compiled ShardLoom CLI "
+                "binary or remove it to use PATH discovery."
+            )
+        import shutil
+
+        resolved = shutil.which(configured, path=env.get("PATH"))
+        if resolved is not None:
+            return resolved
+        raise ShardLoomBinaryNotFoundError(
+            f"{ENV_BINARY}={configured!r} was not found on PATH. Install the "
+            "ShardLoom CLI package, put the binary on PATH, or set "
+            "SHARDLOOM_BIN to an absolute binary path."
+        )
+
+    def _repo_binary_candidate(self) -> Path | None:
+        suffixes = (".exe", "") if os.name == "nt" else ("",)
+        for profile in self._profile_order:
+            for suffix in suffixes:
+                candidate = self._repo_root / "target" / profile / f"shardloom{suffix}"
+                if candidate.is_file():
+                    return candidate
+        return None
+
+    def _bundled_binary_candidate(self) -> str | None:
+        from importlib import resources as importlib_resources
+
+        executable = "shardloom.exe" if os.name == "nt" else "shardloom"
+        for tag in _bundled_cli_platform_tags():
+            resource = importlib_resources.files("shardloom").joinpath(
+                BUNDLED_CLI_RESOURCE_DIR,
+                tag,
+                executable,
+            )
+            try:
+                if not resource.is_file():
+                    continue
+                with importlib_resources.as_file(resource) as candidate:
+                    candidate_path = Path(candidate)
+                    if _is_executable_file(candidate_path):
+                        return str(candidate_path)
+            except (FileNotFoundError, ModuleNotFoundError, OSError):
+                continue
+        return None
+
+
+def _bundled_cli_platform_tags() -> tuple[str, ...]:
+    system = _normalized_bundled_cli_system_tag()
+    arch = _normalized_bundled_cli_arch_tag()
+    primary = f"{system}-{arch}"
+    aliases: list[str] = [primary]
+    if system == "macos" and arch == "aarch64":
+        aliases.append("macos-arm64")
+    if system == "windows":
+        aliases.append(f"win-{arch}")
+    return tuple(dict.fromkeys(aliases))
+
+
+def _normalized_bundled_cli_system_tag() -> str:
+    import platform
+
+    raw = platform.system().strip().lower()
+    if raw == "darwin":
+        return "macos"
+    if raw.startswith("msys") or raw.startswith("mingw") or raw == "windows":
+        return "windows"
+    return raw or "unknown"
+
+
+def _normalized_bundled_cli_arch_tag() -> str:
+    import platform
+
+    raw = platform.machine().strip().lower()
+    if raw in {"amd64", "x64"}:
+        return "x86_64"
+    if raw == "arm64":
+        return "aarch64"
+    return raw or "unknown"
+
+
+def _is_executable_file(path: Path) -> bool:
+    if not path.is_file():
+        return False
+    if os.name == "nt":
+        return True
+    return os.access(path, os.X_OK)
+
+
+def _looks_like_path(value: str) -> bool:
+    path = Path(value)
+    separators = [os.sep]
+    if os.altsep is not None:
+        separators.append(os.altsep)
+    return path.is_absolute() or any(separator in value for separator in separators)
