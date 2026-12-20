@@ -6,6 +6,48 @@ use shardloom_core::Result;
 use shardloom_exec::compute_pool::CancellationToken;
 use std::borrow::Cow;
 
+// Prove only the bounded, unsigned digit part. Callers own signs, decimal
+// widths and JSON leading-zero rules. Unproven tokens use the value codec.
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+pub(super) fn short_digits(raw: &str, max_digits: usize) -> bool {
+    !raw.is_empty() && raw.len() <= max_digits && raw.as_bytes().iter().all(u8::is_ascii_digit)
+}
+
+// Compare all eight byte lanes without carries between neighboring bytes.
+// Setting the high bit for every nonzero lane, then inverting, produces an
+// exact mask, even next to a UTF-8 continuation or a zero byte.
+#[inline]
+fn matching_lanes(word: u64, wanted: u64) -> u64 {
+    const LOW: u64 = 0x7f7f_7f7f_7f7f_7f7f;
+    let diff = word ^ wanted;
+    !(((diff & LOW) + LOW) | diff | LOW)
+}
+
+/// Walk structural bytes once in order. Dense runs of short cells and
+/// escaped quotes can supply several offsets from a single load.
+#[inline]
+fn structural_bytes(chunk: &[u8], delimiter: u8) -> impl Iterator<Item = usize> + '_ {
+    let separators = u64::from_le_bytes([delimiter; 8]);
+    let quotes = u64::from_le_bytes([b'"'; 8]);
+    let (words, rest) = chunk.as_chunks::<8>();
+    let tail = words.len() * 8;
+    let mut words = words.iter().enumerate();
+    let mut mask = 0_u64;
+    let mut base = 0;
+    std::iter::from_fn(move || {
+        while mask == 0 {
+            let (index, bytes) = words.next()?;
+            let word = u64::from_le_bytes(*bytes);
+            base = index * 8;
+            mask = matching_lanes(word, separators) | matching_lanes(word, quotes);
+        }
+        let index = base + mask.trailing_zeros() as usize / 8;
+        mask &= mask - 1;
+        Some(index)
+    })
+    .chain(memchr::memchr2_iter(b'"', delimiter, rest).map(move |i| tail + i))
+}
+
 fn visit<'a>(
     raw: &'a str,
     delimiter: char,
@@ -29,7 +71,7 @@ fn visit<'a>(
         if let Some(token) = cancellation {
             token.check()?;
         }
-        for offset in memchr::memchr2_iter(b'"', delimiter, chunk) {
+        for offset in structural_bytes(chunk, delimiter) {
             let offset = block * CHUNK + offset;
             if escaped {
                 // The second quote can be the first byte of the next chunk.
@@ -200,6 +242,42 @@ pub(super) fn decode<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn structural_offsets_match_byte_search_in_dense_and_binary_chunks() {
+        for delimiter in *b",\t" {
+            let check = |raw: &[u8]| {
+                let want = memchr::memchr2_iter(b'"', delimiter, raw).collect::<Vec<_>>();
+                assert_eq!(structural_bytes(raw, delimiter).collect::<Vec<_>>(), want);
+            };
+            for value in 0..=u8::MAX {
+                for i in 0..8 {
+                    let mut bytes = [value; 24];
+                    bytes[i] = delimiter;
+                    bytes[i + 1] = b'"';
+                    bytes[i + 2] = delimiter ^ 1;
+                    bytes[i + 3] = b'"' ^ 1;
+                    bytes[i + 4] = 0;
+                    bytes[i + 5] = b'"' | 0x80;
+                    for size in [0, 1, 7, 8, 9, 15, 16, 17, 23, 24] {
+                        check(&bytes[..size]);
+                    }
+                }
+            }
+            for mask in 0_u16..=255 {
+                let bytes = std::array::from_fn::<_, 16, _>(|i| {
+                    if mask & (1 << (i % 8)) == 0 {
+                        0
+                    } else if i < 8 {
+                        b'"'
+                    } else {
+                        delimiter
+                    }
+                });
+                check(&bytes);
+            }
+        }
+    }
 
     #[test]
     fn scans_structural_bytes_across_quotes_and_utf8_boundaries() {

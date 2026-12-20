@@ -1,5 +1,6 @@
 //! Existing scalar syntax/coercion bound to incremental native source ownership.
 
+use super::delimited::short_digits;
 #[cfg(all(feature = "vortex-local-primitives", unix))]
 use super::parse_vortex_ingest_schema_hints;
 use super::{
@@ -409,7 +410,17 @@ impl RecordDecoder {
                     {
                         false
                     }
-                    LogicalDType::UInt64 if short_digits(raw, 19) => false,
+                    LogicalDType::UInt64 if unsigned_digits(raw) => false,
+                    LogicalDType::Float64 if plain_number(raw, 38, 38) => false,
+                    LogicalDType::Extension(_)
+                        if matches!(
+                            self.hints.codecs[index],
+                            BoundTextColumn::Decimal { precision, scale }
+                                if plain_number(raw, usize::from(precision.saturating_sub(scale)), usize::from(scale))
+                        ) =>
+                    {
+                        false
+                    }
                     LogicalDType::Boolean if matches!(raw, "true" | "false") => false,
                     LogicalDType::Binary => super::csv_null_token(raw.trim()),
                     LogicalDType::List => json_record::check_integer_list(
@@ -520,11 +531,27 @@ fn declared_text(raw: &str, quoted: bool) -> Option<&str> {
     (quoted || !super::csv_null_token(raw.trim())).then_some(raw)
 }
 
-// All 18-digit magnitudes fit i64 and all 19-digit magnitudes fit u64.
-// Do not accept signs alone, whitespace or boundary-width values on this
-// proof. The ordinary scalar codec owns those rules and every diagnostic.
-fn short_digits(raw: &str, max_digits: usize) -> bool {
-    !raw.is_empty() && raw.len() <= max_digits && raw.as_bytes().iter().all(u8::is_ascii_digit)
+// Simple decimal tokens prove a non-null cell without computing a value.
+// Count every digit, including leading zeroes. At most precision - scale
+// whole digits and scale fractional digits fit the declared decimal.
+// A float with at most 38 digits on either side is always finite.
+// The value codec still handles plus signs, exponents, unusual padding,
+// ambiguous widths and every invalid token.
+fn plain_number(raw: &str, whole: usize, fraction: usize) -> bool {
+    let body = raw.strip_prefix('-').unwrap_or(raw);
+    if body.len() > whole + fraction + 1 {
+        return false;
+    }
+    match body.split_once('.') {
+        Some((left, right)) => short_digits(left, whole) && short_digits(right, fraction),
+        None => short_digits(body, whole),
+    }
+}
+
+fn unsigned_digits(raw: &str) -> bool {
+    const LIMIT: &[u8; 20] = b"18446744073709551615";
+    short_digits(raw, LIMIT.len())
+        && (raw.len() < LIMIT.len() || raw.as_bytes() <= LIMIT.as_slice())
 }
 
 // Keep the established CSV/JSONL promotion policy. Whole JSON retains strict
