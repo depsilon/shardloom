@@ -1143,7 +1143,7 @@ impl Execution<'_, '_> {
                 );
             }
             if !empty_short_circuit
-                && prepared_input.is_parquet()
+                && prepared_input.has_bound_regions()
                 && consumption == Consumption::Query
             {
                 let mut report = self.report.borrow_mut();

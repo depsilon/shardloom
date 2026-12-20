@@ -344,7 +344,9 @@ impl PreparedColumnarSource {
             rows: 0,
             ended: false,
             import_reader: (!self.is_parquet()).then(|| {
-                if self.indexed_file_batches.is_some() {
+                // ORC already owns its stripe coordinates from admission.
+                // Indexed streams acquire those coordinates at range planning.
+                if self.has_bound_regions() || self.indexed_file_batches.is_some() {
                     generic::Reader::for_groups(start..end)
                 } else {
                     generic::Reader::new()
@@ -384,6 +386,12 @@ impl PreparedColumnarSource {
     #[must_use]
     pub(crate) fn is_parquet(&self) -> bool {
         self.source.is_parquet()
+    }
+
+    /// The physical row groups or stripes were bound at source admission.
+    /// Other readers acquire their directory separately for an admitted take.
+    pub(crate) fn has_bound_regions(&self) -> bool {
+        self.is_parquet() || (self.source.format == "orc" && self.source.table.is_none())
     }
 
     #[must_use]

@@ -12,6 +12,9 @@ use std::path::Path;
 mod fixture;
 use fixture::Fixture;
 
+#[path = "local_primitive_relational_source_demand_orc_range_tests.rs"]
+mod ranges;
+
 fn scan(path: &Path, predicate: Option<PredicateExpr>) -> VortexRelationalPlan {
     VortexRelationalPlan::Scan(VortexRelationalScan {
         source_uri: DatasetUri::new(path.display().to_string()).unwrap(),
@@ -21,7 +24,15 @@ fn scan(path: &Path, predicate: Option<PredicateExpr>) -> VortexRelationalPlan {
 }
 
 fn prepare(path: &Path, plan: VortexRelationalPlan) -> PreparedVortexRelational {
-    prepare_relational_with_schema(policy(), |preparation| {
+    prepare_with_policy(path, plan, policy())
+}
+
+fn prepare_with_policy(
+    path: &Path,
+    plan: VortexRelationalPlan,
+    policy: VortexLocalPrimitiveExecutionPolicy,
+) -> PreparedVortexRelational {
+    prepare_relational_with_schema(policy, |preparation| {
         let source = LocalColumnarSource::admit(
             path,
             "orc",

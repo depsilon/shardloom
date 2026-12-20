@@ -51,9 +51,9 @@ impl PreparedColumnarSource {
     }
 
     fn rank_group_count(&self) -> Option<usize> {
-        // Range delivery uses each file's projection. The cost proof must
-        // additionally know that physical and logical root ordinals agree.
-        if self.is_parquet() && !self.source.physical_parquet {
+        // Ranking needs the per-column byte proof from the Parquet or IPC
+        // directory. Stripe totals alone cannot price a second payload read.
+        if !self.source.physical_parquet && self.source.format != "arrow-ipc" {
             return None;
         }
         self.independent_group_count()

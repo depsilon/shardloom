@@ -1,0 +1,275 @@
+//! ORC supplies physical stripes. The shared range controller owns the
+//! worker policy and the ordered handoff, including failures and retries.
+
+use super::*;
+use shardloom_core::{ExecutionResourceOrigin, ExecutionResources};
+
+const STRIPE: usize = 8_193;
+
+fn striped() -> Fixture {
+    let rows = 4 * STRIPE + 17;
+    let batch = RecordBatch::try_from_iter([
+        (
+            "n",
+            Arc::new(Int64Array::from_iter_values(
+                0..i64::try_from(rows).unwrap(),
+            )) as arrow_array::ArrayRef,
+        ),
+        (
+            "g",
+            Arc::new(Int64Array::from_iter_values(
+                (0..rows).map(|row| i64::from(row / STRIPE != 1)),
+            )) as arrow_array::ArrayRef,
+        ),
+    ])
+    .unwrap();
+    Fixture::striped(batch, true, STRIPE)
+}
+
+fn prepare_lanes(
+    path: &Path,
+    plan: VortexRelationalPlan,
+    lanes: usize,
+    bytes: u64,
+) -> PreparedVortexRelational {
+    let resources =
+        ExecutionResources::from_bytes(bytes, lanes, ExecutionResourceOrigin::ExecutionCall)
+            .unwrap();
+    prepare_with_policy(
+        path,
+        plan,
+        VortexLocalPrimitiveExecutionPolicy::from_resources(resources).unwrap(),
+    )
+}
+
+#[test]
+fn orc_ordered_ranges_skip_stripes_without_replaying_the_prefix() {
+    let fixture = striped();
+    let path = &fixture.path;
+    let plan = || scan(path, Some(equal("g", 1)));
+    let serial = prepare_lanes(path, plan(), 1, 64 << 20)
+        .collect_jsonl(&CancellationToken::default())
+        .unwrap();
+    let expected = (0..4 * STRIPE + 17)
+        .filter(|&i| i / STRIPE != 1)
+        .map(|i| json!({"n": i}))
+        .collect::<Vec<_>>();
+    assert_eq!(json_rows(&serial), expected);
+    let baseline = serial.execution.input.as_ref().unwrap();
+    assert_eq!(baseline.parallel_range_tasks, 0);
+    let prepared = prepare_lanes(path, plan(), 4, 64 << 20);
+    let initial = prepared.snapshot().memory.reserved_bytes;
+    for _ in 0..2 {
+        let result = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        let input = result.execution.input.as_ref().unwrap();
+        assert_eq!(input.parallel_range_tasks, 4);
+        assert_work(&result, 4, expected.len() as u64);
+        assert_eq!(json_rows(&result), expected);
+        assert_eq!(
+            input.columnar_metadata_read_bytes,
+            baseline.columnar_metadata_read_bytes
+        );
+        assert_eq!(
+            input.columnar_data_read_bytes,
+            baseline.columnar_data_read_bytes
+        );
+        assert_eq!(
+            input.columnar_data_read_requests,
+            baseline.columnar_data_read_requests
+        );
+        super::super::decisions_tests::assert_regions(
+            &result,
+            5,
+            1,
+            shardloom_core::native_io_decisions::NativeIoDecisionReason::ExclusionNotProved,
+        );
+        drop(result);
+        assert_eq!(prepared.snapshot().memory.reserved_bytes, initial);
+    }
+}
+
+#[test]
+fn orc_stripe_bytes_do_not_authorize_a_second_top_k_payload_read() {
+    use crate::relational_query::{VortexRelationalOrderKey, VortexRelationalSort};
+
+    let fixture = striped();
+    let path = &fixture.path;
+    let ordered = VortexRelationalPlan::Sort(Box::new(VortexRelationalSort {
+        input: VortexRelationalPlan::Scan(VortexRelationalScan {
+            source_uri: DatasetUri::new(path.display().to_string()).unwrap(),
+            projection: ProjectionRequest::All,
+            predicate: None,
+        }),
+        keys: vec![VortexRelationalOrderKey {
+            column: ColumnRef::new("n").unwrap(),
+            descending: true,
+            nulls: None,
+        }],
+    }));
+    let top = VortexRelationalPlan::Limit(Box::new(VortexRelationalLimit {
+        input: ordered,
+        offset: 15,
+        count: 4,
+    }));
+    let output = prepare_lanes(path, top, 4, 64 << 20)
+        .collect_jsonl(&CancellationToken::default())
+        .unwrap();
+    let input = output.execution.input.as_ref().unwrap();
+    assert_eq!(input.ranked_sources, 0);
+    assert_eq!(input.ranked_payload_groups, 0);
+    assert_work(&output, 5, (4 * STRIPE + 17) as u64);
+    assert_eq!(
+        json_rows(&output),
+        (4 * STRIPE - 2..4 * STRIPE + 2)
+            .rev()
+            .map(|n| json!({"n":n,"g":1}))
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn orc_ranges_span_files_and_release_credit_after_failed_delivery() {
+    let fixture = striped();
+    let second = fixture.directory.0.join("again.orc");
+    fs::copy(&fixture.path, &second).unwrap();
+    let manifest = fixture.directory.0.join("stripes.manifest");
+    fs::write(
+        &manifest,
+        json!({
+            "version": 1, "format": "orc", "files": ["input.orc", "again.orc"], "schema": "strict"
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let prepared = prepare_lanes(&manifest, scan(&manifest, None), 2, 64 << 20);
+    let initial = prepared.snapshot().memory.reserved_bytes;
+    for cancel in [true, false] {
+        let mut seen = 0;
+        let result = prepared.for_each_batch(&CancellationToken::default(), |_, context| {
+            seen += 1;
+            if cancel {
+                context.cancellation().cancel();
+                Ok(())
+            } else {
+                Err(ShardLoomError::InvalidOperation(
+                    "ORC delivery stopped".into(),
+                ))
+            }
+        });
+        let error = result.err().unwrap().to_string();
+        assert!(
+            error.contains(if cancel {
+                "cancel"
+            } else {
+                "ORC delivery stopped"
+            }),
+            "{error}"
+        );
+        assert_eq!(seen, 1);
+        assert_eq!(prepared.snapshot().completed_executions, 0);
+        assert_eq!(prepared.snapshot().memory.reserved_bytes, initial);
+    }
+    let rows = 4 * STRIPE + 17;
+    let mut delivered = 0;
+    let output = prepared
+        .for_each_batch(&CancellationToken::default(), |batch, context| {
+            let mut execution = context.native_session().create_execution_ctx();
+            let values = crate::local_primitives::logical_field_from_native_array(&batch, "n")?
+                .execute::<PrimitiveArray>(&mut execution)
+                .unwrap();
+            for &value in values.as_slice::<i64>() {
+                assert_eq!(value, i64::try_from(delivered % rows).unwrap());
+                delivered += 1;
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(delivered, 2 * rows);
+    assert!(output.native_io_certificate.is_certified());
+    let input = output.input.as_ref().unwrap();
+    assert_eq!(input.parallel_range_tasks, 4);
+    assert_eq!(input.columnar_row_groups_read, 10);
+    assert_eq!(input.columnar_rows_decoded, delivered as u64);
+    assert_eq!(prepared.snapshot().completed_executions, 1);
+    drop(output);
+    assert_eq!(prepared.snapshot().memory.reserved_bytes, initial);
+}
+
+#[test]
+fn orc_ranges_keep_prefix_single_stripe_and_pressure_on_the_ordered_reader() {
+    let fixture = striped();
+    let path = &fixture.path;
+    let prefix = VortexRelationalPlan::Limit(Box::new(VortexRelationalLimit {
+        input: scan(path, None),
+        offset: STRIPE,
+        count: STRIPE + 1,
+    }));
+    let output = prepare_lanes(path, prefix, 4, 64 << 20)
+        .collect_jsonl(&CancellationToken::default())
+        .unwrap();
+    assert_eq!(
+        output
+            .execution
+            .input
+            .as_ref()
+            .unwrap()
+            .parallel_range_tasks,
+        0
+    );
+    assert_eq!(
+        json_rows(&output),
+        (STRIPE..=2 * STRIPE)
+            .map(|n| json!({"n":n}))
+            .collect::<Vec<_>>()
+    );
+    let single = prepare_lanes(path, scan(path, Some(equal("n", 0))), 4, 64 << 20)
+        .collect_jsonl(&CancellationToken::default())
+        .unwrap();
+    assert_eq!(
+        single
+            .execution
+            .input
+            .as_ref()
+            .unwrap()
+            .parallel_range_tasks,
+        0
+    );
+    assert_eq!(json_rows(&single), vec![json!({"n":0})]);
+    assert_work(&single, 1, STRIPE as u64);
+
+    // Only the unselected payload is wide. The reader's conservative
+    // per-stripe allowance must decline concurrency without decoding it.
+    let rows = 4 * STRIPE;
+    let batch = RecordBatch::try_from_iter([
+        (
+            "n",
+            Arc::new(Int64Array::from_iter_values(
+                0..i64::try_from(rows).unwrap(),
+            )) as arrow_array::ArrayRef,
+        ),
+        (
+            "payload",
+            Arc::new(StringArray::from_iter_values(
+                (0..rows).map(|n| format!("{n:0512}")),
+            )) as arrow_array::ArrayRef,
+        ),
+    ])
+    .unwrap();
+    let wide = Fixture::striped(batch, true, STRIPE);
+    let limited = prepare_lanes(&wide.path, scan(&wide.path, None), 4, 24 << 20);
+    let mut delivered = 0;
+    let result = limited
+        .for_each_batch(&CancellationToken::default(), |batch, _| {
+            delivered += batch.len();
+            Ok(())
+        })
+        .unwrap();
+    let input = result.input.unwrap();
+    assert_eq!(delivered, rows);
+    assert_eq!(input.parallel_range_tasks, 0);
+    assert_eq!(input.parallel_range_declined_sources, 1);
+    assert_eq!(input.columnar_rows_decoded, rows as u64);
+    assert!(input.columnar_data_read_bytes < 1024 * 1024);
+}

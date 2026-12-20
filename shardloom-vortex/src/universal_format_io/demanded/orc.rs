@@ -95,6 +95,52 @@ pub(super) fn prepare_groups(
     Ok(groups)
 }
 
+/// Estimate a reader's largest surviving stripe plus one decoded batch.
+/// Stream selection happens inside the provider. Charge the entire physical
+/// stripe here, including indexes and footer, without reading it to plan.
+/// This only narrows admission. Decoder and output leases remain authoritative.
+pub(super) fn range_workspace(
+    prepared: &super::PreparedColumnarSource,
+    cancellation: &CancellationToken,
+) -> Result<u64> {
+    let source = &prepared.source;
+    let mut peak = 0;
+    for groups in prepared.row_groups.chunk_by(|a, b| a.file == b.file) {
+        let index = groups[0].file;
+        let file = &source.files[index];
+        let metadata = file
+            .orc
+            .as_ref()
+            .ok_or_else(|| failed("ORC metadata owner missing"))?;
+        // A projected file and the aligned result can differ under union
+        // by name or Hive partitions. Include both schema widths.
+        let Ok(cost) = super::batch_work::cost(
+            &file.schema,
+            &source.schema,
+            &source.collection.files[index].partitions,
+        ) else {
+            // Unselected fields can exceed the estimator's depth or width
+            // limits. Decline extra workers and price the real projection
+            // when opening the ordered reader.
+            cancellation.check()?;
+            return Ok(u64::MAX);
+        };
+        for group in groups {
+            cancellation.check()?;
+            let stripe = &metadata.stripe_metadatas()[group.index];
+            let rows = group.rows.min(super::batch_work::MAX_ROWS as u64);
+            let bytes = stripe
+                .data_length()
+                .saturating_add(stripe.index_length())
+                .saturating_add(stripe.footer_length())
+                .saturating_add(cost.fixed_bytes)
+                .saturating_add(rows.saturating_mul(cost.bytes_per_unit));
+            peak = peak.max(bytes);
+        }
+    }
+    Ok(peak)
+}
+
 fn excluded(
     metadata: &FileMetadata,
     index: usize,
