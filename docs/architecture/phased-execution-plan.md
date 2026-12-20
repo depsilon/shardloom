@@ -391,7 +391,7 @@ records completed decisions. Preserve the per-request regressions.
       The three typed stages remain and SQL calls fall from three
       to two. Check all three interface triples, one action, fields, rows,
       parameters, alias errors, resource overrides and one-shot ownership.
-      Measure the combined Python change under the first-use item below.
+      The first-use comparison below includes this change.
     - [x] **Separate validation from retained output.** The [14 top-k traces](request-costs-2026-12-17.md#what-the-top-k-copies-did)
       reconcile every copier call. In 792, checking rich records took
       430.665 ms and gathering the changed prefix took 147.885 ms.
@@ -473,11 +473,12 @@ records completed decisions. Preserve the per-request regressions.
       ceiling of its prefix once per append. Keep sources in SQL order
       through window edits, including source-free grants. Check public
       exports, typed plans, errors and clean wheel installation.
-    - [ ] **Measure first use on the integrated reader build.** Compare
-      the retained Python source and the candidate on identical native
-      binaries. Apply the [complete workflow rule](../skills/benchmarking.md#python-setup-on-the-frozen-request-series)
-      and keep the native references separate. Include all seven inputs
-      in the public report. Only the original 489 decide retention.
+    - [x] **Measure first use on the integrated reader build.** The
+      [paired comparison](../benchmarks/native-requests-formats-2026-12-19/first-use/README.md#decision-on-the-integrated-reader-build)
+      retains the Python changes under the [workflow rule](../skills/benchmarking.md#python-setup-on-the-frozen-request-series).
+      The 489 paired workflows saved 0.532421 s on identical native
+      binaries. Keep both engine increases, the earlier native references
+      and the 636 additional candidate observations separate.
     - [x] **Test shared operator work.** The [results](operator-experiments-2026-12-17.md#results-on-the-retained-build)
       map all thirty proposals to their trials or inspection evidence.
       Stable integer placement avoided comparisons across shuffled

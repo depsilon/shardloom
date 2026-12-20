@@ -1,0 +1,127 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Offline first-use comparison. Only the paired 489 determine retention."""
+import json
+from pathlib import Path
+from statistics import median
+import sys
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "shared-inputs"))
+from verify_inputs import KEYS, clocks, formats, index
+
+RUNS = "e4b257192d1c611a98cc4fbbf86f92db96b1af1fb6259431d3deafcccac9ea1f"
+SOURCES = {
+    "shared-inputs/candidate": "7aa9fe0c61fe5226fa37fdf30ec337c26c64f483af63ca552c1a5c4c49d8208d",
+    "direct-dictionary": "d996d659a954e7cc52e1652b9003432213f2de2fbcdc52bb0594c6c348ed6ca8",
+    "avro-blocks": "493ddef0a4368d3cd8c118a547f1ad678199c87131a629b7a49d71f4a731fa9d",
+    "csv-handoff": "2ec54dfe7c5714e7cbc9f075cc81c2b84b16b43444fa2e7a2d5e4ec090eac5f7",
+}
+
+
+def check_builds(runs):
+    parent, candidate = runs["parent"], runs["candidate"]
+    if (runs["freeze"] != [489, 489, 636] or runs["controls"] != 105
+            or runs["installed_packages"]["files"] != 992 or runs["installed_packages"]["artifacts"] != 41
+            or not formats.valid_sha(runs["installed_packages"]["inventory"])
+            or parent["revision"] == candidate["revision"] or parent["tree"] == candidate["tree"]
+            or parent["runtime"] != candidate["runtime"] or set(parent["runtime"]) != {"binary", "library"}
+            or parent["paired_digest"] != parent["answer_digest"]
+            or candidate["paired_digest"] != parent["answer_digest"]):
+        raise ValueError("unpaired source, native binaries, dependencies or answers")
+    for key in ("checks", "packages"):
+        if candidate["archive_evidence"][key] != parent["archive_evidence"][key]:
+            raise ValueError("checks or installed package manifest differ")
+    for side, size in ((parent, 489), (candidate, 1125)):
+        digests = [side["original_seal"], side["answer_digest"], *side["archive_evidence"].values(),
+                   *side["runtime"].values()]
+        if (any(not formats.valid_sha(h) for h in digests)
+                or any(side[k] != size for k in ("attempts", "passed", "native_no_fallback"))
+                or side["new_polars"] != 0 or side["reused_polars"] != 318
+                or side["workers"] != 2 or side["two_gib_limit"] is not True or side["timeout_seconds"] != 120):
+            raise ValueError("incomplete cohort or changed limits")
+    if (candidate["controls"] != 212 or candidate["sources"] != candidate["files"]["sources.csv"]
+            or runs["unchanged_format_files"] != dict.fromkeys(formats.EXTRA, 20)):
+        raise ValueError("format coverage differs")
+
+
+def check_sources(sources):
+    recipe = json.loads(formats.checked(clocks.ROOT / "native-requests-2026-12-13/requests.json",
+                                        clocks.DECLARATIONS))
+    formats.validate_sources(sources, recipe)
+    previous = {}
+    for folder, digest in SOURCES.items():
+        previous.update(index(formats.rows(HERE.parent / folder / "sources.csv", digest),
+                              "format", "profile", "table"))
+    current = index(sources, "format", "profile", "table")
+    if (previous.keys() != current.keys() or any(
+            row[k] != previous[key][k] for key, row in current.items()
+            for k in ("original_ipc_sha256", "sha256", "rows", "bytes"))):
+        raise ValueError("changed input files")
+
+
+def check_extension(main, extra, workers):
+    order = [(kind, r["seq"]) for kind in formats.EXTRA for r in main if r["role"] == "prepared"]
+    if [(r["format"], r["seq"]) for r in extra] != order:
+        raise ValueError("format schedule differs")
+    if ([(r["format"], r["seq"]) for r in workers] != [k for k in order if k[0] != "direct-vortex"]
+            or any(int(r["source_workers"]) not in range(3) for r in workers)):
+        raise ValueError("worker coverage or limit differs")
+    return formats.validate_requests(main, extra, denied=None)
+
+
+def verified():
+    runs = json.loads(formats.checked(HERE / "runs.json", RUNS))
+    check_builds(runs)
+    baseline = formats.rows(formats.BASE / "observations.csv", formats.BASE_OBSERVATIONS)
+    partners = formats.rows(clocks.SAVED / "lifecycle.csv", clocks.POLARS_LIFECYCLE)
+    packets = set()
+
+    def rows(side, name):
+        return formats.rows(HERE / side / name, runs[side]["files"][name])
+
+    def load(side):
+        data, public = rows(side, "observations.csv"), rows(side, "public-clocks.csv")
+        for row, original in zip(data, baseline, strict=True):
+            if any(row[k] != original[k] for k in (*KEYS, "role", "polars_saved_seq", "polars_collect_s")):
+                raise ValueError("changed original request or comparator")
+            packets.add(row["current_packet_sha256"])
+        return data, public, clocks.compare(data, public, partners)
+
+    left, before, previous = load("parent")
+    right, after, current = load("candidate")
+    changes = clocks.paired_changes(left, before, right, after)
+    if (changes["all"].delta[-1] >= 0 or any(previous[k] != current[k]
+                                            for k in ("polars-parquet", "polars-arrow-ipc"))):
+        raise ValueError("recorded retention or saved partner differs")
+    check_sources(rows("candidate", "sources.csv"))
+    extra = rows("candidate", "formats.csv")
+    current.update(check_extension(right, extra, rows("candidate", "source-workers.csv")))
+    packets.update(r["packet_sha256"] for r in extra)
+    if len(packets) != 489 + 1125 or not all(map(formats.valid_sha, packets)):
+        raise ValueError("repeated or missing observation")
+    pairs = [(row, clocks.phases(prior, old), clocks.phases(row, new))
+             for prior, old, row, new in zip(left, before, right, after, strict=True)]
+    return current, changes, pairs
+
+
+def report(*, regressions=False):
+    totals, changes, pairs = verified()
+    lines = [clocks.table(totals, columns=formats.COLUMNS), "", "Original 489, including controls"]
+    for i, clock in enumerate(clocks.CLOCKS):
+        a, b = (sum(pair[j][i] for pair in pairs) for j in (1, 2))
+        lines.append(f"{clock}  {a:.6f} → {b:.6f}  {changes['all'].faster[i]} faster")
+    for name, group in changes.items():
+        lines.append(f"{name} ({group.count})  engine {group.delta[1]:+.6f}  workflow {group.delta[5]:+.6f}")
+    frames = [p for p in pairs if p[0]["role"] != "interface" and p[0]["surface"] == "dataframe"]
+    medians = [median(p[j][0] for p in frames) * 1000 for j in (1, 2)]
+    lines.append(f"DataFrame setup median  {medians[0]:.3f} → {medians[1]:.3f} ms")
+    if regressions:
+        for row, left, right in pairs:
+            for label, a, b in zip(clocks.CLOCKS, left, right, strict=True):
+                if b > a:
+                    lines.append(f"{row['seq']} {row['format']} {row['query']} {label} +{b-a}")
+    return "\n".join(lines)
+
+
+if __name__ == "__main__":
+    print(report(regressions="--regressions" in sys.argv))

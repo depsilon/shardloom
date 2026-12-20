@@ -173,8 +173,10 @@ parameterized SQL and first errors, including a missing key before a
 duplicate projection. The [three interface checks](../../python/tests/test_native_join_demand_binding.py)
 compare source declarations for the join, window and top-k above on all
 seven inputs without starting the resident runtime. Fresh input checks
-also compare complete answers with independent references. Counts alone
-cannot determine whether to retain the Python changes.
+also compare complete answers with independent references. The
+[first-use comparison](../benchmarks/native-requests-formats-2026-12-19/first-use/README.md#decision-on-the-integrated-reader-build)
+measured this change together with declaration inputs, resource checks
+and optional imports. It does not isolate the cost of one SQL call.
 
 ## Inside the public action
 
