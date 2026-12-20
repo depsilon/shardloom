@@ -345,6 +345,35 @@ class FirstUseEvidenceTests(unittest.TestCase):
         self.assertIn("62.846086 → 62.848710", report)
         self.assertIn(report.split("\n\n")[0], (path / "README.md").read_text(encoding="utf8"))
 
+    def test_deferred_operations_keep_the_worker_build_and_charge_the_first_cli_launch(self):
+        folder = HERE / "lazy-operations"
+        record = json.loads((folder / "runs.json").read_bytes())
+        previous = json.loads((HERE / "worker-grants/runs.json").read_bytes())["candidate"]
+        self.assertEqual(record["retained_record"], self.verify["GRANT_RUNS"])
+        self.assertEqual(record["parent"]["revision"], previous["revision"])
+        self.assertEqual(record["candidate"]["runtime"], previous["runtime"])
+        self.assertEqual(record["controls"], 560)
+        self.assertEqual(record["checks"]["wheel_declarations"]["pairs"], 18)
+        self.assertEqual(record["checks"]["wheel"],
+                         dict(tests=646, failures=0, errors=0, skipped=0, status="passed"))
+        _, changes, pairs = self.verify["verified"](lazy_operations=True)
+        self.assertEqual(changes["all"].faster, (485, 264, 323, 288, 306, 477))
+        self.assertGreater(changes["all"].delta[3], 0)
+        self.assertLess(changes["all"].delta[-1], 0)
+        self.assertEqual(changes["dataframe"].faster[0], 458)
+        launches = self.verify["cli_history"](through="lazy-operations")
+        self.assertEqual(len(launches), 15)
+        self.assertEqual(launches[-1][0], launches[-2][0])
+        self.assertEqual(launches[-1][2], [b[2] for row, _, b in pairs if row["surface"] == "cli_sql"])
+        self.assertGreater(launches[-1][2][0] - launches[-2][2][0], changes["all"].delta[3])
+        report = self.verify["report"](regressions=True, lazy_operations=True)
+        self.assertIn("26.068372 → 25.644295", report)
+        self.assertIn("26.023470 → 25.031338", report)
+        self.assertIn("795 parquet join Other work inside `collect()` +", report)
+        self.assertIn("148.185387 → 146.082718", report)
+        self.assertIn("22.987866 → 20.831988", report)
+        self.assertIn(report.split("\n\n")[0], (folder / "README.md").read_text(encoding="utf8"))
+
     def test_worker_comparison_rejects_an_outdated_or_mixed_reader_control(self):
         folder = HERE / "worker-grants/candidate"
         with (folder / "formats.csv").open(encoding="utf8", newline="") as f:

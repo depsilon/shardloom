@@ -380,8 +380,10 @@ records completed decisions. Preserve the per-request regressions.
        [first-use breakdown](../benchmarks/native-requests-formats-2026-12-19/first-use/setup-profile/README.md).
        The [shared declaration change](../benchmarks/native-requests-formats-2026-12-19/first-use/thin-declarations/README.md)
        reduced first use. The [typed window and binding change](../benchmarks/native-requests-formats-2026-12-19/first-use/window-declarations/README.md)
-       cut work inside first collection. Keep the first CLI observation
-       in the total and show it separately. Its variation remains unexplained.
+       cut work inside first collection. [Deferred operations](../benchmarks/native-requests-formats-2026-12-19/first-use/lazy-operations/README.md)
+       then reduced setup across all seven inputs. Keep the first CLI
+       observation in the total and show it separately. Its variation
+       remains unexplained even on a byte-identical executable.
        Continue checking source and installed imports, new and cached
        bindings and complete delivery.
     2. **Typed declarations.** Reuse known expression identities with the
@@ -573,6 +575,12 @@ records completed decisions. Preserve the per-request regressions.
       Keep the higher engine totals, first CLI launch and the additional
       cost inside DataFrame collection visible. Retain the separate
       native references under CG-5, CG-6 and CG-21.
+    - [x] **Keep unrelated operations out of common calls.** The
+      [shared Python change](../benchmarks/native-requests-formats-2026-12-19/first-use/lazy-operations/README.md)
+      kept the worker build's native binaries and all 343 declarations.
+      Setup fell on 485 of 489 requests and the complete sum fell
+      0.424078 s. Across 1,125, setup fell 2.155878 s while public
+      collection rose 0.055466 s. Keep the native reference.
     - [x] **Test shared operator work.** The [results](operator-experiments-2026-12-17.md#results-on-the-retained-build)
       map all thirty proposals to their trials or inspection evidence.
       Stable integer placement avoided comparisons across shuffled
@@ -721,8 +729,8 @@ same ownership pattern appears in larger contributors.
 #### The cost of a public request
 
 For current first-use priorities use the
-[retained comparison](../benchmarks/native-requests-formats-2026-12-19/first-use/thin-declarations/README.md)
-and its [parent's setup measurements](../benchmarks/native-requests-formats-2026-12-19/first-use/setup-profile/README.md).
+[retained Python comparison](../benchmarks/native-requests-formats-2026-12-19/first-use/lazy-operations/README.md)
+and the [earlier setup measurements](../benchmarks/native-requests-formats-2026-12-19/first-use/setup-profile/README.md).
 A first declaration on a checkout, a first call in an installed
 application and a second declaration in that client have different
 costs. The earlier counts below describe their own revisions.
