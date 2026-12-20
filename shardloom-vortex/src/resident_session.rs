@@ -947,8 +947,11 @@ impl ResidentVortexSession {
         &self,
         source: &Arc<SourceIdentity>,
         owner: std::sync::Weak<dyn shardloom_exec::live_memory::OptionalMemoryReclaimer>,
-    ) -> bool {
-        self.0.source_segments.register_discovery(source, owner)
+        limit: u64,
+    ) -> Option<LiveMemoryPool> {
+        self.0
+            .source_segments
+            .register_discovery(source, owner, limit)
     }
 
     /// Release optional session-retained caches without blocking on lock

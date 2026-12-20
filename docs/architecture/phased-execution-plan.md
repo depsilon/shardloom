@@ -464,6 +464,12 @@ records completed decisions. Preserve the per-request regressions.
       [CSV comparison](../benchmarks/native-requests-formats-2026-12-19/declared-pages/README.md)
       reduced engine time across all 159 calls in aggregate. Each public
       collection improved. Retain the change and record the 23 engine increases.
+    - [x] **Share checked columns across declared inputs.** Bound joins,
+      repeated leaves, row identity and nullable list children under one
+      session allowance. The [CSV branch check](../benchmarks/native-requests-formats-2026-12-19/declared-pages/branches/README.md)
+      matched all answers, projections and discovery bytes. Retain the
+      reduction on 60 reads. Track the increase in work outside the
+      engine separately and target validation on the initial scan next.
     - [x] **Size Avro batches from admitted blocks.** Preserve the shared
       [decoder limits](request-costs-2026-12-17.md#sizing-avro-batches),
       ordered errors and incremental growth under pressure. The

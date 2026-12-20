@@ -103,7 +103,7 @@ pub(crate) fn admit(
     cancellation: &CancellationToken,
     projection: Option<&(
         shardloom_vortex::resident_session::ResidentVortexSession,
-        std::collections::BTreeSet<String>,
+        Option<std::collections::BTreeSet<String>>,
     )>,
 ) -> Result<Arc<LocalColumnarSource>> {
     cancellation.check()?;
@@ -120,11 +120,27 @@ pub(crate) fn admit(
         memory,
         cancellation,
         |input| {
-            let input = match projection {
-                Some((session, names)) => input
-                    .with_declared_workers(session)
-                    .with_projection_hint(session, names),
-                None => input,
+            let input = if let Some((session, names)) = projection {
+                let input = input.with_declared_workers(session);
+                match names {
+                    Some(names) => {
+                        // A join can mention both schemas. Do not turn a failed
+                        // name match into a request for cardinality alone.
+                        let local: std::collections::BTreeSet<_> = names
+                            .iter()
+                            .filter(|name| hints.positions.contains_key(*name))
+                            .cloned()
+                            .collect();
+                        if names.is_empty() || !local.is_empty() {
+                            input.with_projection_hint(session, &local)
+                        } else {
+                            input
+                        }
+                    }
+                    None => input,
+                }
+            } else {
+                input
             };
             bind_discovery(input, format, &hints, None, memory, cancellation)
         },
@@ -375,7 +391,13 @@ impl RecordDecoder {
                     if *declared == LogicalDType::Utf8 {
                         return row.declared_text(declared_text(&raw, span.starts_with('"')));
                     }
-                    let value = self.declared_scalar(index, name, &raw)?;
+                    let value = self.delimited_value(
+                        source,
+                        &raw,
+                        span.starts_with('"'),
+                        None,
+                        cancellation,
+                    )?;
                     return row.inferred(&value);
                 }
                 let raw = delimited::inner(span);

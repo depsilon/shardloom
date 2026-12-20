@@ -114,6 +114,14 @@ struct Discovery {
     owner: Weak<dyn OptionalMemoryReclaimer>,
 }
 
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io", unix))]
+struct Discoveries {
+    slots: [Option<Discovery>; 8],
+    // The retention limit applies to all checked text pages together.
+    // Their actual storage remains charged to the session's main pool.
+    budget: LiveMemoryPool,
+}
+
 pub(super) struct Store {
     enabled: AtomicBool,
     memory: LiveMemoryPool,
@@ -123,7 +131,7 @@ pub(super) struct Store {
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
     coverage: super::columnar_coverage::Store,
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io", unix))]
-    discovery: Mutex<Option<Discovery>>,
+    discovery: Mutex<Option<Box<Discoveries>>>,
 }
 
 impl std::fmt::Debug for Store {
@@ -158,28 +166,45 @@ impl Store {
         self.enabled.load(Ordering::Acquire)
     }
 
-    // A discoverer may lend completed pages to its own held reader. Keep a
-    // only weak references. The first operation to open the source retires
-    // any unread pages even on early return, error or cancellation.
+    // A source can only lend pages to its own held reader. Keep weak
+    // endpoints, no paths or retained files. Registration is optional.
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io", unix))]
     pub(super) fn register_discovery(
         &self,
         source: &Arc<SourceIdentity>,
         owner: Weak<dyn OptionalMemoryReclaimer>,
-    ) -> bool {
-        if self.is_enabled()
-            && let Ok(mut current) = self.discovery.try_lock()
-            && current
+        limit: u64,
+    ) -> Option<LiveMemoryPool> {
+        if !self.is_enabled() {
+            return None;
+        }
+        let mut guard = self.discovery.try_lock().ok()?;
+        if guard.is_none() {
+            *guard = Some(Box::new(Discoveries {
+                slots: Default::default(),
+                budget: LiveMemoryPool::configurable(limit).ok()?,
+            }));
+        }
+        let current = guard.as_mut()?;
+        let source = Arc::downgrade(source);
+        if current
+            .slots
+            .iter()
+            .flatten()
+            .any(|prior| prior.source.ptr_eq(&source) && prior.owner.strong_count() != 0)
+        {
+            return None;
+        }
+        let slot = current.slots.iter_mut().find(|entry| {
+            entry
                 .as_ref()
                 .is_none_or(|prior| prior.owner.strong_count() == 0)
-        {
-            *current = Some(Discovery {
-                source: Arc::downgrade(source),
-                owner,
-            });
-            return true;
+        })?;
+        if current.budget.snapshot().limit_bytes != limit {
+            current.budget.set_limit_bytes(limit).ok()?;
         }
-        false
+        *slot = Some(Discovery { source, owner });
+        Some(current.budget.clone())
     }
 
     pub(super) fn register_layout_pool(
@@ -461,14 +486,24 @@ impl Store {
 
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io", unix))]
     fn retire_discovery(&self, source: Option<&Arc<SourceIdentity>>) {
-        let Ok(mut slot) = self.discovery.try_lock() else {
+        let Ok(mut guard) = self.discovery.try_lock() else {
             return;
         };
-        if let Some(discovery) = slot.take_if(|entry| {
-            source.is_none_or(|identity| std::ptr::eq(Arc::as_ptr(identity), entry.source.as_ptr()))
-        }) {
-            drop(slot);
-            if let Some(owner) = discovery.owner.upgrade() {
+        let Some(current) = guard.as_mut() else {
+            return;
+        };
+        // Never run reclaimers while holding the registry lock. Transfer
+        // just this reader's endpoint, or all of them under memory pressure.
+        let retired = current.slots.each_mut().map(|entry| {
+            entry.take_if(|item| {
+                source.is_none_or(|identity| {
+                    std::ptr::eq(Arc::as_ptr(identity), item.source.as_ptr())
+                })
+            })
+        });
+        drop(guard);
+        for entry in retired.into_iter().flatten() {
+            if let Some(owner) = entry.owner.upgrade() {
                 owner.reclaim_optional_memory();
             }
         }

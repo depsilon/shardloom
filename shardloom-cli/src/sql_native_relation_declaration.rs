@@ -110,11 +110,28 @@ pub(crate) struct NativeSqlDeclaration {
 
 impl NativeSqlDeclaration {
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-    pub(crate) fn suggest_projection(&self, hint: &mut super::ProjectionHint) -> Option<()> {
-        let SqlDeclarationBody::Canonical { plan, .. } = &self.query else {
-            return None;
+    pub(crate) fn suggest_projection(
+        &self,
+        hint: super::ProjectionHint,
+        mut source: impl FnMut(ParsedRelationLeaf, super::ProjectionHint),
+        input: impl FnMut(usize, super::ProjectionHint),
+    ) {
+        let SqlDeclarationBody::Canonical { plan, bindings, .. } = &self.query else {
+            return;
         };
-        plan.suggest_projection(hint)
+        plan.suggest_projection(
+            hint,
+            bindings,
+            |leaf, hint| {
+                let held = self
+                    .source_names
+                    .as_ref()
+                    .filter(|_| leaf.declared_identifier)
+                    .and_then(|names| names.get(&leaf.reference));
+                source(held.cloned().unwrap_or(leaf), hint);
+            },
+            input,
+        );
     }
 
     pub(crate) fn has_unnamed_aggregate(&self) -> bool {

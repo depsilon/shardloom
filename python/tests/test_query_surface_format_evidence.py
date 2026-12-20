@@ -60,6 +60,30 @@ class FormatEvidenceTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verifier["validate_pair"]({**pair, **change}, run, parent)
 
+    def test_declared_branches_check_both_projections_and_reject_replayed_packets(self):
+        directory = ROOT / "declared-pages/branches"
+        verifier = scoped_verifier(directory.parent / "verify_pages.py")
+        table = verifier["report"](branches=True)
+        self.assertIn(table, (directory / "README.md").read_text(encoding="utf8"))
+        parent = ROOT / "first-use/optional-owners/candidate"
+        old = [r for r in records(parent / "formats.csv") if r["format"] == "csv"]
+        lanes = [r for r in records(parent / "source-workers.csv") if r["format"] == "csv"]
+        current = records(directory / "observations.csv")
+        before, after = (records(directory / name) for name in ("prior-reader.csv", "reader.csv"))
+        check = verifier["check_pages"]
+        self.assertEqual(len(check(old, current, after, lanes, prior=before)), 159)
+        for rows, changes in (
+            (before, {"projected_columns": "2"}),
+            (before, {"schema_discovery_read_bytes": "1"}),
+            (after, {"available_columns": "99"}),
+            (after, {"data_read_requests": "1"}),
+            (current, {"packet_sha256": old[0]["packet_sha256"]}),
+        ):
+            with self.subTest(changes=changes), patch.dict(rows[0], changes), self.assertRaises(ValueError):
+                check(old, current, after, lanes, prior=before)
+        with self.assertRaises(ValueError):
+            check(old, current, after, lanes, prior=before[:-1])
+
     def test_checked_pages_verify_both_reader_traces_and_the_saved_parent(self):
         directory = ROOT / "declared-pages"
         verifier = scoped_verifier(directory / "verify_pages.py")

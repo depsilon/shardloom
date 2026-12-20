@@ -227,6 +227,81 @@ fn declared_discovery_lends_exact_decimals_dates_and_quoted_text() {
 }
 
 #[test]
+fn declared_discovery_carries_nullable_list_children_through_top_k_and_caps_the_page() {
+    let fixture = Fixture::new();
+    for (format, delimiter) in [("csv", ","), ("tsv", "\t")] {
+        let path = fixture.0.join(format!("list.{format}"));
+        let prefix = format!(
+            "items|id|payload|guard\n{}",
+            "\"[null,1]\"|0|foo|1\n".repeat(8192)
+        )
+        .replace('|', delimiter);
+        let mut request = Fixture::request(
+            &path,
+            format,
+            format!(
+                "SELECT id,payload,items FROM '{}' ORDER BY id DESC LIMIT 4",
+                path.display()
+            ),
+        );
+        request.source_schema = Some("id:int64,items:list<int64>,guard:int64,payload:utf8".into());
+        request.resources.memory_bytes = Some((256_u64 << 20).to_string());
+        for overflow in [false, true] {
+            let extra = if overflow {
+                "\"[0,1,2]\"|1|extra|1\n".repeat(5500)
+            } else {
+                String::new()
+            };
+            let suffix = format!(
+                "[]|8|empty|1\n|9|missing|1\n{extra}\"[-4,null,-0]\"|7|nested|1\nnull|6|explicit|1\n"
+            ).replace('|', delimiter);
+            let text = format!("{prefix}{suffix}");
+            fs::write(&path, &text).unwrap();
+            for lanes in ["1", "2"] {
+                request.resources.max_parallelism = Some(lanes.into());
+                let operation = Fixture::prepare(&request).unwrap();
+                for expected in [if overflow { suffix.len() } else { 0 }, text.len()] {
+                    let result = operation
+                        .collect_jsonl(&CancellationToken::default())
+                        .unwrap();
+                    let rows = result
+                        .result_jsonl
+                        .value()
+                        .lines()
+                        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+                        .collect::<Vec<_>>();
+                    assert_eq!(
+                        rows,
+                        [
+                            serde_json::json!({"id":9, "payload":"missing", "items":null}),
+                            serde_json::json!({"id":8, "payload":"empty", "items":[]}),
+                            serde_json::json!({"id":7, "payload":"nested", "items":[-4,null,0]}),
+                            serde_json::json!({"id":6, "payload":"explicit", "items":null}),
+                        ]
+                    );
+                    let input = result.execution.input.unwrap();
+                    assert_eq!(
+                        input.columnar_schema_discovery_read_bytes,
+                        text.len() as u64
+                    );
+                    assert_eq!(
+                        input.columnar_data_read_bytes, expected as u64,
+                        "{format}/{lanes}/{overflow}"
+                    );
+                }
+            }
+            fs::write(
+                &path,
+                format!("{text}[1.5]{delimiter}0{delimiter}invalid{delimiter}1\n"),
+            )
+            .unwrap();
+            let error = Fixture::prepare(&request).err().expect("fractional child");
+            assert!(error.to_string().contains("items"), "{error}");
+        }
+    }
+}
+
+#[test]
 fn declared_discovery_resumes_at_the_first_uncovered_page_after_overflow() {
     let fixture = Fixture::new();
     let path = fixture.0.join("large.csv");
@@ -428,6 +503,197 @@ fn declared_discovery_passes_through_a_single_plain_wildcard() {
 }
 
 #[test]
+fn declared_discovery_uses_one_reader_for_set_branches_and_cardinality_only_scans() {
+    let fixture = Fixture::new();
+    let path = fixture.0.join("both.csv");
+    let text = format!("id,payload,guard\r\n{}3,50,1\n", "1,30,2\n".repeat(11_000));
+    fs::write(&path, &text).unwrap();
+    let source = path.display();
+    let token = CancellationToken::default();
+    for (sql, total, columns) in [
+        (format!("SELECT COUNT(*) AS n FROM '{source}'"), 11_001, 1),
+        (
+            format!(
+                "SELECT SUM(v) AS n FROM (SELECT id AS v FROM '{source}' UNION ALL \
+                     SELECT payload AS v FROM '{source}' WHERE guard=1) AS t"
+            ),
+            11_053,
+            3,
+        ),
+        (
+            format!(
+                "SELECT SUM(v) AS n FROM (SELECT DISTINCT * FROM \
+                     (SELECT payload AS v FROM '{source}') p) AS t"
+            ),
+            80,
+            1,
+        ),
+    ] {
+        let mut request = Fixture::request(&path, "csv", sql.clone());
+        request.source_schema = Some("payload:int64,guard:int64,id:int64".into());
+        for lanes in [1, 2] {
+            request.resources.max_parallelism = Some(lanes.to_string());
+            let operation = Fixture::prepare(&request).unwrap();
+            for expected_bytes in [0, text.len() as u64] {
+                let result = operation.collect_jsonl(&token).unwrap();
+                let row =
+                    serde_json::from_str::<serde_json::Value>(result.result_jsonl.value()).unwrap();
+                assert_eq!(row["n"].as_f64(), Some(f64::from(total)), "{sql}");
+                assert!(result.execution.native_io_certificate.is_certified());
+                let metrics = result.execution.input.unwrap();
+                assert_eq!(metrics.columnar_projected_columns, columns, "{sql}");
+                assert_eq!(
+                    metrics.columnar_schema_discovery_read_bytes,
+                    text.len() as u64
+                );
+                assert_eq!(
+                    metrics.columnar_data_read_bytes, expected_bytes,
+                    "{sql}, {lanes} lanes"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn declared_discovery_limits_repeated_declarations_and_declines_unknown_branch_demand() {
+    use std::sync::Arc;
+    let scan = Arc::new(NativeRelationDeclaration::scan("same.csv").unwrap());
+    let set = |query, left, right| {
+        Arc::new(
+            NativeRelationDeclaration::sql(query, vec![("a".into(), left), ("b".into(), right)])
+                .unwrap(),
+        )
+    };
+    let union = "SELECT k FROM a UNION ALL SELECT k FROM b";
+    let decl = set(
+        "SELECT k FROM a UNION ALL SELECT * FROM b",
+        scan.clone(),
+        scan.clone(),
+    );
+    assert!(decl.suggested_columns().is_empty());
+    let mut branch = set(union, scan.clone(), scan);
+    assert_eq!(
+        branch.suggested_columns().into_values().next(),
+        Some(["k".into()].into())
+    );
+    for _ in 0..9 {
+        branch = set(union, branch.clone(), branch);
+    }
+    assert!(branch.suggested_columns().is_empty());
+}
+
+#[test]
+fn declared_discovery_lends_each_join_input_once_and_checks_hidden_cells() {
+    use std::fmt::Write;
+
+    let fixture = Fixture::new();
+    let a = fixture.0.join("left.csv");
+    let b = fixture.0.join("right.tsv");
+    let mut left = "id,value,ignored\n".to_owned();
+    let mut right = "key_id\tweight\tguard\n".to_owned();
+    for id in 0..10_481 {
+        writeln!(left, "{id},5,unchanged").unwrap();
+        writeln!(right, "{id}\t2\t0").unwrap();
+    }
+    fs::write(&a, &left).unwrap();
+    fs::write(&b, &right).unwrap();
+    let sql = format!(
+        "SELECT SUM(f.value) AS total, SUM(d.weight) AS hits FROM '{}' AS f \
+         LEFT JOIN '{}' AS d ON f.id=d.key_id",
+        a.display(),
+        b.display()
+    );
+    let mut request = Fixture::request(&a, "csv", sql);
+    for (path, format, schema) in [
+        (&a, "csv", "id:int64,value:int64,ignored:utf8"),
+        (&b, "tsv", "key_id:int64,weight:int64,guard:int64"),
+    ] {
+        request.source_bindings_mut().insert(
+            path.display().to_string(),
+            super::super::super::super::PublicSourceBinding {
+                input_format: format.into(),
+                source_schema: Some(schema.into()),
+                memory_input: None,
+                table_snapshot: None,
+            },
+        );
+    }
+    let token = CancellationToken::default();
+    let bytes = (left.len() + right.len()) as u64;
+    for lanes in [1, 2] {
+        request.resources.max_parallelism = Some(lanes.to_string());
+        let operation = Fixture::prepare(&request).unwrap();
+        for expected in [0, bytes] {
+            let result = operation.collect_jsonl(&token).unwrap();
+            let row =
+                serde_json::from_str::<serde_json::Value>(result.result_jsonl.value()).unwrap();
+            assert_eq!(row["total"].as_f64(), Some(52405.0));
+            assert_eq!(row["hits"].as_f64(), Some(20962.0));
+            assert!(result.execution.native_io_certificate.is_certified());
+            let metrics = result.execution.input.unwrap();
+            assert_eq!(metrics.columnar_projected_columns, 4);
+            assert_eq!(metrics.columnar_schema_discovery_read_bytes, bytes);
+            assert_eq!(metrics.columnar_data_read_bytes, expected, "{lanes} lanes");
+        }
+    }
+    fs::write(&b, format!("{right}0\t2\tbroken\n")).unwrap();
+    let error = Fixture::prepare(&request)
+        .err()
+        .expect("hidden build field");
+    assert!(error.to_string().contains("guard"), "{error}");
+}
+
+#[test]
+fn declared_discovery_carries_demand_through_composed_joins_and_full_row_distinct() {
+    use std::sync::Arc;
+    let scan = |path| Arc::new(NativeRelationDeclaration::scan(path).unwrap());
+    let fact = scan("one.csv");
+    let dim = scan("two.csv");
+    let shape = "SELECT f.bucket AS k,f.amount AS v,d.name AS label FROM \
+        (SELECT * FROM left_input AS f INNER JOIN right_input AS d ON f.id=d.key_id)";
+    let join = |left, right| {
+        Arc::new(
+            NativeRelationDeclaration::sql(
+                shape,
+                vec![("left_input".into(), left), ("right_input".into(), right)],
+            )
+            .unwrap(),
+        )
+    };
+    let query = NativeRelationDeclaration::sql(
+        "SELECT k,label,SUM(v) AS total FROM t GROUP BY k,label",
+        vec![("t".into(), join(fact.clone(), dim))],
+    )
+    .unwrap();
+    let hints = query.suggested_columns();
+    assert_eq!(hints.len(), 2);
+    for names in hints.values() {
+        for name in ["bucket", "amount", "name", "id", "key_id"] {
+            assert!(names.contains(name), "{name} missing in {names:?}");
+        }
+        assert!(!names.contains("total"));
+    }
+    let repeated = join(fact.clone(), fact.clone()).suggested_columns();
+    assert_eq!(repeated.len(), 1);
+    assert_eq!(repeated.values().next(), hints.values().next());
+    let projected = Arc::new(
+        NativeRelationDeclaration::sql("SELECT a,b FROM t", vec![("t".into(), fact.clone())])
+            .unwrap(),
+    );
+    let distinct = Arc::new(projected.unary("distinct_rows", "*", None).unwrap());
+    let outer =
+        NativeRelationDeclaration::sql("SELECT a FROM t", vec![("t".into(), distinct)]).unwrap();
+    assert_eq!(
+        outer.suggested_columns().into_values().next(),
+        Some(["a".into(), "b".into()].into())
+    );
+    let all = Arc::new(fact.unary("distinct_rows", "*", None).unwrap());
+    let outer = NativeRelationDeclaration::sql("SELECT a FROM t", vec![("t".into(), all)]).unwrap();
+    assert!(outer.suggested_columns().is_empty());
+}
+
+#[test]
 fn declared_discovery_requires_full_input_below_each_limit_across_declarations() {
     use shardloom_vortex::relational_query::{
         VortexRelationalLimit, VortexRelationalPipeline, VortexRelationalPlan as Plan,
@@ -435,6 +701,9 @@ fn declared_discovery_requires_full_input_below_each_limit_across_declarations()
     };
     use std::sync::Arc;
     let scan = Arc::new(NativeRelationDeclaration::scan("fixture.csv").unwrap());
+    let columns = |declaration: &NativeRelationDeclaration| {
+        declaration.suggested_columns().into_values().next()
+    };
     let sql = |query: &str, child| {
         Arc::new(NativeRelationDeclaration::sql(query, vec![("t".into(), child)]).unwrap())
     };
@@ -460,30 +729,20 @@ fn declared_discovery_requires_full_input_below_each_limit_across_declarations()
         "SELECT n FROM t ORDER BY n LIMIT 0",
         "SELECT n FROM (SELECT n FROM t LIMIT 2) q ORDER BY n LIMIT 1",
     ] {
-        assert_eq!(
-            sql(query, scan.clone()).suggested_columns(),
-            None,
-            "{query}"
-        );
+        assert_eq!(columns(&sql(query, scan.clone())), None, "{query}");
     }
     for pipeline in [false, true] {
         let project = sql("SELECT n FROM t", scan.clone());
         let prefix = limit(project, 1, pipeline);
-        assert_eq!(prefix.suggested_columns(), None);
-        assert_eq!(
-            sql("SELECT sum(n) FROM t", prefix).suggested_columns(),
-            None
-        );
+        assert_eq!(columns(&prefix), None);
+        assert_eq!(columns(&sql("SELECT sum(n) FROM t", prefix)), None);
         for query in [
             "SELECT sum(n) AS total FROM t",
             "SELECT n FROM t ORDER BY n",
         ] {
             let all = sql(query, scan.clone());
-            assert_eq!(limit(all.clone(), 0, pipeline).suggested_columns(), None);
-            assert_eq!(
-                limit(all, 1, pipeline).suggested_columns(),
-                Some(["n".into()].into())
-            );
+            assert_eq!(columns(&limit(all.clone(), 0, pipeline)), None);
+            assert_eq!(columns(&limit(all, 1, pipeline)), Some(["n".into()].into()));
         }
     }
 }
@@ -521,7 +780,10 @@ fn declared_discovery_carries_typed_slots_through_an_unbound_child() {
         vec![("t".into(), Arc::new(projected))],
     )
     .unwrap();
-    assert_eq!(declaration.suggested_columns(), Some(["n".into()].into()));
+    assert_eq!(
+        declaration.suggested_columns().into_values().next(),
+        Some(["n".into()].into())
+    );
     let session = ResidentVortexSession::new(64 << 20, 1).unwrap();
     let token = CancellationToken::default();
     let (operation, _) = prepare_native_in_session(
