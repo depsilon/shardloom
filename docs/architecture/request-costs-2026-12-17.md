@@ -802,6 +802,27 @@ checked the same input bytes, rows and batches. Keep the ordered split.
 Every public collection improved, with most of the savings before or
 after the engine clock. No TSV timing was taken.
 
+### Validating declared numeric cells
+
+The [delimiter iterator](../../shardloom-cli/src/sql_local_source_runtime/delimited.rs)
+compares every byte of an eight-byte word with both structural characters.
+It visits the set bits from left to right and checks the remaining bytes
+with the existing byte search. Quoting, UTF-8 boundaries, cancellation,
+width checks and errors remain with the same record parser.
+
+Once the profile sample is complete, a declared field outside the
+requested projection still needs validation and a null observation.
+A short digit sequence can prove that a value fits the declared width.
+For decimal values, bound both sides of the point, counting leading
+zeros. For a 20-digit unsigned integer, compare all digits to the
+decimal spelling of the maximum. Accept only short JSON integers
+without redundant leading zeros in a list. Every other spelling goes
+through the value parser. Return actual values for demanded fields.
+
+The [paired comparison](../benchmarks/native-requests-formats-2026-12-19/declared-pages/cells/README.md)
+keeps discovery and data bytes, projections, workers and batches fixed.
+It measures the two changes together on the same 159 CSV requests.
+
 ## Verification
 
 The diagnostic used the original frozen inputs, expected answers and

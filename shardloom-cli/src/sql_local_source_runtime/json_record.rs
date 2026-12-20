@@ -63,7 +63,19 @@ pub(super) fn check_integer_list(
         }
         for element in elements.split(',') {
             cancellation.check()?;
-            let value = match element.trim_matches([' ', '\t', '\n', '\r']) {
+            let token = element.trim_matches([' ', '\t', '\n', '\r']);
+            if output.is_none() {
+                // Canonical short JSON integers fit i64. Enforce the JSON
+                // leading-zero rule before declining scalar construction.
+                let digits = token.strip_prefix('-').unwrap_or(token);
+                if token == "null"
+                    || (super::delimited::short_digits(digits, 18)
+                        && (digits.len() == 1 || !digits.starts_with('0')))
+                {
+                    continue;
+                }
+            }
+            let value = match token {
                 "null" => ScalarValue::Null,
                 "-0" => ScalarValue::Int64(0),
                 token => {

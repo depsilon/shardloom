@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Verify the one CSV pass against the retained first-use build, offline."""
+"""Check each scoped CSV pass against its retained parent, offline."""
 import json
 from pathlib import Path
 import sys
@@ -14,6 +14,7 @@ PAIR = "651d007f2fb9abd85e2235f589076703c049d1099685ee7eb2646cdcd2b3509d"
 
 
 BRANCH_PAIR = "3839138ac96093733a269c6c26c9238ed77ad5466a439c16caa767a1fc2ada13"
+CELL_PAIR = "9cda43145c6d6cc4c70173308abd70a730e1d61194b9a6d405c92dd3deb8a454"
 REDUCED = ("data_read_bytes", "data_read_requests", "input_batches")
 
 
@@ -37,7 +38,7 @@ def check_branch_work(prior, trace, changes):
         raise ValueError("different coverage of shared CSV pages")
 
 
-def check_pages(before, after, trace, lanes, *, prior=None):
+def check_pages(before, after, trace, lanes, *, prior=None, cells=False):
     """Check both sides against the same retained workers and request IDs."""
     check_trace("csv", trace if prior is None else prior, before, lanes)
     check_trace("csv", trace, after, lanes)
@@ -51,55 +52,81 @@ def check_pages(before, after, trace, lanes, *, prior=None):
     if prior is not None:
         check_branch_work(prior, trace, changes)
     expected = (136, 159, 159) if prior is None else (113, 107, 112)
+    if cells:
+        expected = (99, 159, 156)
     if tuple(sum(delta[i] < 0 for _, delta in changes) for i in (1, 3, 5)) != expected:
         raise ValueError("changed per-request results")
     return changes
 
 
-def report(*, regressions=False, branches=False):
-    directory, commitment = (HERE / "branches", BRANCH_PAIR) if branches else (HERE, PAIR)
-    baseline, digest = ((control.OWNERS, control.OWNER_RUNS) if branches
+def check_cells(pair, previous):
+    """Require the same answers and counters as the immediately preceding CSV trial."""
+    if (pair["parent_manifest"] != previous["manifest"]
+            or pair["trace"] != pair["prior_trace"]
+            or any(pair[key] != previous[key] for key in ("answer_sha256", "declaration_sha256", "trace"))):
+        raise ValueError("changed answers, declarations or reader work between CSV trials")
+
+
+def report(*, regressions=False, branches=False, cells=False):
+    integrated = branches or cells
+    baseline, digest = ((control.OWNERS, control.OWNER_RUNS) if integrated
                         else (control.HERE, control.RUNS))
-    totals, _, pairs = control.verified(owners=branches)
+    totals, _, pairs = control.verified(owners=integrated)
     parent = json.loads(formats.checked(baseline / "runs.json", digest))["candidate"]
-    pair = json.loads(formats.checked(directory / "verified.json", commitment))
-    run = json.loads(formats.checked(directory / "run.json", pair["manifest"]))
-    validate_pair(pair, run, parent, "csv")
-    if not branches and pair["trace"] != pair["prior_trace"]:
-        raise ValueError("the two CSV reader traces must match")
 
     def saved(name):
         return formats.rows(baseline / "candidate" / name, parent["files"][name])
 
     main = [row for row, _, _ in pairs]
     previous = saved("formats.csv")
-    current = formats.rows(directory / "observations.csv", run["observations"])
     known = {row["current_packet_sha256"] for row in main}
     known.update(row["packet_sha256"] for row in previous)
-    if any(row["packet_sha256"] in known for row in current):
-        raise ValueError("prior packet reused")
     old_sources = index(saved("sources.csv"), "format", "profile", "table")
-    files = formats.rows(directory / "sources.csv", run["sources"])
-    check_files("csv", files, old_sources)
     recipe = json.loads(formats.checked(clocks.ROOT / "native-requests-2026-12-13/requests.json",
                                         clocks.DECLARATIONS))
-    formats.validate_sources([r for r in old_sources.values() if r["format"] != "csv"] + files, recipe)
-    extra = [r for r in previous if r["format"] != "csv"] + current
-    fresh = formats.validate_requests(main, extra, denied=None)["csv"]
-    if any(fresh[i] >= totals["csv"][i] for i in (1, 3, 5)):
-        raise ValueError("CSV retention requires lower complete totals")
     lanes = [r for r in saved("source-workers.csv") if r["format"] == "csv"]
-    trace = formats.rows(directory / "reader.csv", pair["trace"])
-    prior = formats.rows(directory / "prior-reader.csv", pair["prior_trace"]) if branches else None
-    changes = check_pages([r for r in previous if r["format"] == "csv"], current, trace,
-                          lanes, prior=prior)
+    other_files = [r for r in old_sources.values() if r["format"] != "csv"]
+    other_rows = [r for r in previous if r["format"] != "csv"]
+    before = [r for r in previous if r["format"] == "csv"]
+    steps = [(HERE / "branches", BRANCH_PAIR)] if integrated else [(HERE, PAIR)]
+    if cells:
+        steps.append((HERE / "cells", CELL_PAIR))
+
+    previous_pair = None
+    for directory, commitment in steps:
+        pair = json.loads(formats.checked(directory / "verified.json", commitment))
+        run = json.loads(formats.checked(directory / "run.json", pair["manifest"]))
+        validate_pair(pair, run, parent, "csv")
+        if previous_pair is not None:
+            check_cells(pair, previous_pair)
+        elif not integrated and pair["trace"] != pair["prior_trace"]:
+            raise ValueError("the two CSV reader traces must match")
+        current = formats.rows(directory / "observations.csv", run["observations"])
+        if any(row["packet_sha256"] in known for row in current):
+            raise ValueError("prior packet reused")
+        files = formats.rows(directory / "sources.csv", run["sources"])
+        check_files("csv", files, old_sources)
+        formats.validate_sources(other_files + files, recipe)
+        fresh = formats.validate_requests(main, other_rows + current, denied=None)["csv"]
+        if any(fresh[i] >= totals["csv"][i] for i in (1, 3, 5)):
+            raise ValueError("CSV retention requires lower complete totals")
+        # The final trial reuses the exact same reader trace, including page boundaries.
+        trace_path = (HERE / "branches" if integrated else HERE) / "reader.csv"
+        trace = formats.rows(trace_path, pair["trace"])
+        prior = (formats.rows(directory / "prior-reader.csv", pair["prior_trace"])
+                 if commitment == BRANCH_PAIR else None)
+        changes = check_pages(before, current, trace, lanes, prior=prior, cells=commitment == CELL_PAIR)
+        totals["csv"] = fresh
+        known.update(r["packet_sha256"] for r in current)
+        parent = dict(run, writers=run["source_writers"], archive_evidence={"export": pair["manifest"]})
+        previous_pair, before = pair, current
     if regressions:
         for row, delta in changes:
-            if delta[1] > 0:
+            if any(delta[i] > 0 for i in (1, 3, 5)):
                 print(row["seq"], row["query"], *(f"{delta[i]:+.9f}" for i in (1, 3, 5)))
-    totals["csv"] = fresh
     return clocks.table(totals, columns=formats.COLUMNS)
 
 
 if __name__ == "__main__":
-    print(report(regressions="--regressions" in sys.argv, branches="--branches" in sys.argv))
+    print(report(regressions="--regressions" in sys.argv, branches="--branches" in sys.argv,
+                 cells="--cells" in sys.argv))

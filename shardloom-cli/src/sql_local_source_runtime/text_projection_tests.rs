@@ -721,6 +721,101 @@ fn declared_discovery_checks_small_integer_and_boolean_tokens_without_building_v
 }
 
 #[test]
+fn declared_discovery_checks_bounded_numbers_without_materializing_hidden_values() {
+    use crate::test_dir::TestDir;
+    use shardloom_vortex::universal_format_io::first_batch_profile::MAX_PROFILE_SAMPLE_ROWS;
+
+    let root = TestDir::new("csv-observed-numbers");
+    let pool = LiveMemoryPool::new(16 << 20).unwrap();
+    let token = CancellationToken::default();
+    let schema = super::super::parse_vortex_ingest_schema_hints(
+        "price:decimal128(5,2),counter:uint64,score:float64,items:list<int64>",
+    )
+    .unwrap();
+    let hints = Hints::parsed(&schema, &pool).unwrap();
+    let held = pool.snapshot().reserved_bytes;
+    let prefix = format!(
+        "counter|score|price|items\n{}",
+        "1|12.25|2.00|[1]\n".repeat(MAX_PROFILE_SAMPLE_ROWS)
+    );
+    let tail = concat!(
+        "18446744073709551615|-525.125|-999.99|\"[9,-3,-0,null]\"\n",
+        "00000000000000000000|0.0|0|[]\n",
+        "|||\n",
+    );
+    for (format, delimiter) in [("csv", ","), ("tsv", "\t")] {
+        let path = root.join(format!("ordinary.{format}"));
+        let write = |text: &str| {
+            std::fs::write(&path, format!("{prefix}{text}").replace('|', delimiter)).unwrap();
+        };
+        write(&tail.repeat(100));
+        SCALAR_OBSERVATIONS.set(0);
+        let source = prepare(&path, format, &hints, None, &pool, &token).unwrap();
+        assert_eq!(source.rows(), MAX_PROFILE_SAMPLE_ROWS + 300);
+        assert!(source.schema().fields().iter().all(|f| f.is_nullable()));
+        assert_eq!(SCALAR_OBSERVATIONS.get(), MAX_PROFILE_SAMPLE_ROWS * 3);
+        drop(source);
+        let decoder = RecordDecoder::bind(
+            delimiter.chars().next(),
+            ["counter", "score", "price", "items"]
+                .map(str::to_owned)
+                .to_vec(),
+            Arc::clone(&hints),
+            &pool,
+        )
+        .unwrap();
+        for row in [
+            "18446744073709551616|1|1|[]",
+            "1844674407370955161x|1|1|[]",
+            "-1|1|1|[2]",
+            "+10|+0.3|000001.2|[-0]",
+            "0|NaN|1|[]",
+            "0|1e309|1|[]",
+            "0|1e-309|.2|[9223372036854775807]",
+            "0|.|1|[]",
+            "0|1.0.0|1|[]",
+            "0|1|999.999|[]",
+            "0|1|1000|[]",
+            "0|1|-0.0|[-9223372036854775808]",
+            "0|1|.9|[01]",
+            "0|1|.12|[-01]",
+            "0|1|1e1|[1e1]",
+            "0|1|1|[+2]",
+            "0|1|1|[--1]",
+            "0|1|1|[-]",
+            "0|1|1|[2.5]",
+            "0|1|1|[9223372036854775808]",
+            "0|1|1|[١]",
+            "0|1|1|\"[1,,2]\"",
+            "0|1|1|\"[0, null,-1]\"",
+            "0|\"1\"\"2\"|.3|[]",
+            "null|NULL|Null|NULL",
+        ] {
+            let record = row.replace('|', delimiter);
+            let full =
+                decoder.decode_delimited(&record, delimiter.chars().next().unwrap(), None, &token);
+            write(row);
+            let observed = prepare(&path, format, &hints, None, &pool, &token);
+            match (full, observed) {
+                (Err(left), Err(right)) => assert_eq!(left.to_string(), right.to_string(), "{row}"),
+                (Ok(values), Ok(source)) => {
+                    for (i, v) in values.iter().enumerate() {
+                        assert_eq!(
+                            source.schema().field(i).is_nullable(),
+                            matches!(v, ScalarValue::Null),
+                            "{row}"
+                        );
+                    }
+                }
+                _ => panic!("declared validation differs from scalar parsing for {row}"),
+            }
+        }
+        drop(decoder);
+        assert_eq!(pool.snapshot().reserved_bytes, held);
+    }
+}
+
+#[test]
 fn demanded_text_exact_types_refuse_invalid_cells_and_restore_credit() {
     use crate::test_dir::TestDir;
     let root = TestDir::new("rejected-typed-cells");
