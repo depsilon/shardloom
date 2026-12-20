@@ -127,6 +127,7 @@ impl Metadata {
                 None,
                 None,
                 None,
+                None,
                 &self.memory,
                 &self.cancellation,
             )?,

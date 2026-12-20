@@ -1400,11 +1400,19 @@ impl ReaderBuilder {
         header_len: u64,
     ) -> Result<Reader<R>, ArrowError> {
         let decoder = self.make_decoder(Some(&header), self.reader_schema.as_ref())?;
+        // Only a reserved synchronous reader can lend its input bytes.
+        // Unknown codecs still report their error after the sync check.
+        let borrow_compressed = self.block_memory.is_some()
+            && matches!(
+                header.get(crate::compression::CODEC_METADATA_KEY),
+                Some(b"snappy" | b"deflate")
+            );
         Ok(Reader {
             reader,
             header,
             header_len,
             decoder,
+            borrow_compressed,
             block_decoder: BlockDecoder::with_memory_reservation(self.block_memory),
             block_data: Vec::new(),
             block_count: 0,
@@ -1452,6 +1460,7 @@ pub struct Reader<R: BufRead> {
     // Release the decoded allocation before the BlockDecoder's memory credit.
     block_data: Vec<u8>,
     block_decoder: BlockDecoder,
+    borrow_compressed: bool,
     block_count: usize,
     block_cursor: usize,
     finished: bool,
@@ -1539,8 +1548,9 @@ impl<R: BufRead> Reader<R> {
                 self.finished = true;
                 return Ok(());
             }
-            let consumed = self.block_decoder.decode(buf)?;
-            self.reader.consume(consumed);
+            let (consumed, borrowed) = self
+                .block_decoder
+                .decode_buffered(buf, self.borrow_compressed)?;
             if let Some(block) = self.block_decoder.flush() {
                 if block.sync != self.header.sync() {
                     return Err(AvroError::ParseError(
@@ -1549,8 +1559,10 @@ impl<R: BufRead> Reader<R> {
                 }
                 let data = block.data;
                 self.block_data = if let Some(ref codec) = self.header.compression()? {
+                    // The input owns borrowed bytes through decompression.
+                    // Only fragmented payloads also own encoded storage.
                     let decoded = codec.decompress_block(
-                        &data,
+                        borrowed.unwrap_or(&data),
                         data.capacity(),
                         self.block_decoder.memory(),
                     )?;
@@ -1568,6 +1580,7 @@ impl<R: BufRead> Reader<R> {
                     "Could not decode next Avro block from partial data".to_string(),
                 ));
             }
+            self.reader.consume(consumed);
         }
         Ok(())
     }

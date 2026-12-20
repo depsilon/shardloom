@@ -99,7 +99,21 @@ impl BlockDecoder {
     /// can then be used again to read the next block, if any
     ///
     /// [`BufRead::fill_buf`]: std::io::BufRead::fill_buf
-    pub fn decode(&mut self, mut buf: &[u8]) -> Result<usize, AvroError> {
+    #[cfg(any(test, feature = "async"))]
+    pub fn decode(&mut self, buf: &[u8]) -> Result<usize, AvroError> {
+        self.decode_buffered(buf, false)
+            .map(|(consumed, _)| consumed)
+    }
+
+    /// Lend a complete compressed payload to the synchronous decoder.
+    /// The caller must inflate it before consuming the current input.
+    /// A split payload or sync marker always uses the owned block.
+    pub(crate) fn decode_buffered<'a>(
+        &mut self,
+        mut buf: &'a [u8],
+        borrow_compressed: bool,
+    ) -> Result<(usize, Option<&'a [u8]>), AvroError> {
+        let mut borrowed = None;
         let max_read = buf.len();
         while !buf.is_empty() {
             match self.state {
@@ -134,39 +148,16 @@ impl BlockDecoder {
                 }
                 BlockDecoderState::Data => {
                     let to_read = self.bytes_remaining.min(buf.len());
-                    if let Some(owner) = &self.memory {
-                        let required = self
-                            .in_progress
-                            .data
-                            .len()
-                            .checked_add(to_read)
-                            .ok_or_else(|| {
-                                AvroError::ParseError("Avro block capacity overflow".to_string())
-                            })?;
-                        // Amortize ordinary input fragments while admitting only
-                        // capacity backed by the remaining block length.
-                        let capacity = self.in_progress.data.capacity();
-                        let growth = if required > capacity {
-                            capacity.saturating_mul(2)
-                        } else {
-                            capacity
-                        };
-                        let total = self
-                            .in_progress
-                            .data
-                            .len()
-                            .checked_add(self.bytes_remaining)
-                            .ok_or_else(|| {
-                                AvroError::ParseError("Avro block capacity overflow".to_string())
-                            })?;
-                        block_memory::reserve(
-                            &mut self.in_progress.data,
-                            required.max(growth.min(total)),
-                            0,
-                            Some(owner.as_ref()),
-                        )?;
+                    // A complete suffix also guarantees that the common sync
+                    // state below finishes before this input can be released.
+                    if borrow_compressed
+                        && self.in_progress.data.is_empty()
+                        && buf.len() - to_read >= 16
+                    {
+                        borrowed = Some(&buf[..to_read]);
+                    } else {
+                        self.append_payload(&buf[..to_read])?;
                     }
-                    self.in_progress.data.extend_from_slice(&buf[..to_read]);
                     buf = &buf[to_read..];
                     self.bytes_remaining -= to_read;
                     if self.bytes_remaining == 0 {
@@ -184,10 +175,43 @@ impl BlockDecoder {
                         self.state = BlockDecoderState::Finished;
                     }
                 }
-                BlockDecoderState::Finished => return Ok(max_read - buf.len()),
+                BlockDecoderState::Finished => break,
             }
         }
-        Ok(max_read)
+        Ok((max_read - buf.len(), borrowed))
+    }
+
+    fn append_payload(&mut self, bytes: &[u8]) -> Result<(), AvroError> {
+        if let Some(owner) = &self.memory {
+            let required = self
+                .in_progress
+                .data
+                .len()
+                .checked_add(bytes.len())
+                .ok_or_else(|| AvroError::ParseError("Avro block capacity overflow".to_string()))?;
+            // Amortize ordinary input fragments while admitting only
+            // capacity backed by the remaining block length.
+            let capacity = self.in_progress.data.capacity();
+            let growth = if required > capacity {
+                capacity.saturating_mul(2)
+            } else {
+                capacity
+            };
+            let total = self
+                .in_progress
+                .data
+                .len()
+                .checked_add(self.bytes_remaining)
+                .ok_or_else(|| AvroError::ParseError("Avro block capacity overflow".to_string()))?;
+            block_memory::reserve(
+                &mut self.in_progress.data,
+                required.max(growth.min(total)),
+                0,
+                Some(owner.as_ref()),
+            )?;
+        }
+        self.in_progress.data.extend_from_slice(bytes);
+        Ok(())
     }
 
     /// Flush this decoder returning the parsed [`Block`] if any
@@ -236,6 +260,59 @@ mod tests {
             n >>= 7;
         }
         out.push(n as u8);
+    }
+
+    #[test]
+    fn buffered_payload_is_borrowed_only_through_a_complete_sync_marker() {
+        #[derive(Debug)]
+        struct Tracked(std::sync::atomic::AtomicUsize);
+        impl BlockMemoryReservation for Tracked {
+            fn resize(&self, bytes: usize) -> Result<(), arrow_schema::ArrowError> {
+                self.0
+                    .fetch_max(bytes, std::sync::atomic::Ordering::Relaxed);
+                Ok(())
+            }
+        }
+        let mut bytes = Vec::new();
+        encode_long(135, &mut bytes);
+        encode_long(90, &mut bytes);
+        let start = bytes.len();
+        bytes.extend(0..90);
+        bytes.extend_from_slice(&[4; 16]);
+        let end = bytes.len();
+        bytes.extend_from_slice(&[9, 8, 7]);
+        for allow in [true, false] {
+            for split in 0..=end {
+                let owner = Arc::new(Tracked(std::sync::atomic::AtomicUsize::new(0)));
+                let mut decoder = BlockDecoder::with_memory_reservation(Some(owner.clone()));
+                let (used, mut loan) = decoder.decode_buffered(&bytes[..split], allow).unwrap();
+                assert_eq!(used, split);
+                if split < end {
+                    assert!(loan.is_none());
+                    assert!(decoder.flush().is_none());
+                    let (rest, tail) = decoder.decode_buffered(&bytes[split..], allow).unwrap();
+                    loan = tail;
+                    assert_eq!(used + rest, end);
+                }
+                let block = decoder.flush().unwrap();
+                let data = loan.unwrap_or(&block.data);
+                assert_eq!(block.count, 135);
+                assert_eq!(data, &bytes[start..start + 90]);
+                assert_eq!(block.sync, [4; 16]);
+                let expected = allow && (split <= start || split == end);
+                assert_eq!(loan.is_some(), expected, "split {split}");
+                let peak = owner.0.load(std::sync::atomic::Ordering::Relaxed);
+                if expected {
+                    assert_eq!(data.as_ptr(), bytes[start..].as_ptr());
+                    assert_eq!(block.data.capacity(), 0);
+                    assert_eq!(peak, 0);
+                } else {
+                    assert!(peak >= 90);
+                }
+                assert!(decoder.flush().is_none());
+                decoder.finish().unwrap();
+            }
+        }
     }
 
     #[test]

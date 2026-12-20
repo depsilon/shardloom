@@ -7,6 +7,7 @@ use super::{
 use crate::universal_format_io::{primitive_arrow_dtype, validate_flat_columns};
 use std::{collections::HashSet, sync::Arc};
 
+#[derive(Default)]
 struct ObservedField {
     name: String,
     dtype: Option<DataType>,
@@ -51,7 +52,7 @@ impl ObservedField {
 pub struct TextObservation<'a> {
     fields: std::slice::IterMut<'a, ObservedField>,
     #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
-    pub(super) capture: Option<&'a mut super::projection::Capture>,
+    pub(super) capture: Option<&'a mut super::projection::PageBuilder>,
     policy: Option<TextTypePolicy>,
 }
 
@@ -63,6 +64,7 @@ impl TextObservation<'_> {
     /// Record a cell whose declared codec has already checked the payload.
     /// # Errors
     /// Rejects excess fields or an undeclared type.
+    #[inline]
     pub fn declared(&mut self, null: bool) -> Result<()> {
         let field = self.next_field()?;
         if !field.declared {
@@ -90,6 +92,7 @@ impl TextObservation<'_> {
     /// Whether this field can also supply a checked, declared scalar to
     /// the held reader. Reporting only nullability declines the handoff.
     #[must_use]
+    #[inline]
     pub fn requests_value(&self) -> bool {
         #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
         if let Some(cells) = &self.capture {
@@ -143,6 +146,44 @@ pub(super) struct Discovery<'a> {
     ordinals: HashMap<String, usize>,
     fields: Vec<ObservedField>,
     metadata: MemoryLease,
+}
+
+// Declared columns have no cross-page type decisions. Reuse the ordinary
+// observer and omit names, maps and schema copies from each worker.
+#[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
+pub(super) struct DeclaredPage(Vec<ObservedField>);
+
+#[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
+impl DeclaredPage {
+    pub(super) fn bytes(width: usize) -> u64 {
+        width.saturating_mul(size_of::<ObservedField>()) as u64
+    }
+
+    pub(super) fn new(width: usize) -> Self {
+        Self(
+            (0..width)
+                .map(|_| ObservedField {
+                    declared: true,
+                    ..ObservedField::default()
+                })
+                .collect(),
+        )
+    }
+
+    pub(super) fn positions(&mut self) -> TextObservation<'_> {
+        TextObservation {
+            fields: self.0.iter_mut(),
+            capture: None,
+            policy: None,
+        }
+    }
+
+    pub(super) fn merge(self, discovery: &mut Discovery<'_>) {
+        for (target, page) in discovery.fields.iter_mut().zip(self.0) {
+            target.present += page.present;
+            target.null |= page.null;
+        }
+    }
 }
 
 pub(super) struct Discovered {
@@ -247,6 +288,14 @@ impl<'a> Discovery<'a> {
             capture: None,
             policy,
         }
+    }
+
+    #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
+    pub(super) fn declared_width(&self) -> Option<usize> {
+        self.fields
+            .iter()
+            .all(|field| field.declared)
+            .then_some(self.fields.len())
     }
 
     pub(super) fn observe_positions(

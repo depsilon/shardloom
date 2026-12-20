@@ -627,8 +627,65 @@ The [Avro comparison](../benchmarks/native-requests-formats-2026-12-19/avro-bloc
 checked all 159 answers and retained the change. It saved 61,307 batch
 handoffs with identical physical reads and rows. Most of the engine gain
 came from the twelve largest requests. The small profile got slower.
-Measure framing, decompression and projection separately before changing
-the block directory.
+The [input inventory](../benchmarks/native-requests-formats-2026-12-19/input-work/README.md)
+separates framing, decompressed lengths and projection. The 113 fact-only
+requests leave 93.1% of top-level positions unprojected. They still have
+to traverse the row encoding. Check grouped skips and branch validation
+before revisiting the block directory.
+
+### Narrowing nested Vortex offsets
+
+The retained direct files use eight-byte offsets for lists and nested
+text where prepared files use four. The scale top-K needs the list but
+not the text record. Its referenced segment bytes differ by 20,041,576.
+The difference in completed reads is larger. The two file layouts alone
+cannot establish which merged ranges a new writer will produce.
+
+Use one [provider writer](../../shardloom-vortex/src/vortex_ingest_nested_offsets.rs)
+at the existing flat layout boundary. For a budgeted chunk with at least
+256 rows, try a narrower resident integer type using the full child length
+or backing byte length. Check every offset for order and bounds. Reserve
+the replacement buffer and any additional heap slots before constructing
+the parent. Keep the original owners, child data and validity through
+serialization. Leave the source chunk intact on pressure, equal or wider
+types, device coordinates or encoded offsets. Timestamp-bearing subtrees
+keep their current compressor.
+
+The [writer checks](../../shardloom-vortex/src/vortex_ingest_nested_offsets_tests.rs)
+cover masked text, slice tails, width boundaries and exact release.
+The [native readback](../../shardloom-vortex/src/local_primitive_relational_source_demand_nested_layout_tests.rs)
+checks real stored offsets and typed results from both preparation and
+direct writing. The [comparison](../benchmarks/native-requests-formats-2026-12-19/offset-width/README.md)
+keeps the shared change for newly written files. Direct Vortex gained
+more than prepared Vortex lost. Keep the file preparation receipts
+separate from the read decision.
+
+### Borrowing complete Avro blocks
+
+A full compressed scan can request a 512 KiB buffer when the pool
+has at least 128 MiB available. Keep the existing one part in 256
+headroom limit above the 8 KiB minimum. A row prefix, raw input or
+missing header retains the previous 128 KiB ceiling. The held byte
+range and serving limit can reduce either request further. No codec
+owns a second read cursor.
+
+The [block decoder](../../vendor/arrow-avro/src/reader/block.rs)
+uses the same count, size and sync states for every input. When a
+compressed payload and its complete marker fit in the current read,
+lend those bytes until the [reader](../../vendor/arrow-avro/src/reader/mod.rs)
+checks the marker and decompresses them. The output remains charged
+even when a block crosses batches. Keep the owned path for fragments.
+
+The [literal tests](../../shardloom-vortex/src/universal_format_io/avro_batch_tests.rs)
+use two nine-byte Snappy payloads that expand to three bytes each.
+A complete block fits within a three-byte block allocation in addition
+to the input buffer. Splitting its final sync byte requires twelve bytes
+for the first block. A two-byte grant rejects both cases. Cross-check
+the [actual file reads](../../shardloom-vortex/src/universal_format_io/demanded/avro_block_tests.rs)
+under pressure, with serving limits and with a one-row prefix.
+[The paired Avro runs](../benchmarks/native-requests-formats-2026-12-19/avro-buffer/README.md)
+record 127,253 and 32,002 data reads for the same bytes, rows and batches.
+Keep the block loan and buffer limit together for this trial.
 
 ### Recording delimited file boundaries
 
@@ -702,6 +759,29 @@ The [paired reader results](../benchmarks/native-requests-formats-2026-12-19/sha
 include validation, retained row, segment and reader byte counts. Each
 profile uses the ordinary execution path. The work on CSV and Avro also
 applies to callers that use the same Rust reader through SQL or the CLI.
+
+### Checking declared records on the admitted workers
+
+The discovery cursor is the only authority for complete records, source
+offsets, read counts and the optional fingerprint. Keep the profile and
+the first page in file order. When the header has a declaration at every
+position, subsequent pages have no cross-row type decisions. The same
+positional observer can validate a bounded group of complete records
+independently. Use the session's ordered range workers, including the
+calling lane, under the current CPU limit. Keep temporary records,
+validation scratch and projected values under the source's memory grant.
+
+Combine presence and null observations in source order. Publish a page
+only after every preceding page succeeded. If retention stops, discard
+later speculative pages and keep validating. Preserve the first error,
+including when reading a later record fails. A partial schema, compressed
+input, row limit, one lane or insufficient headroom keeps the ordinary
+cursor. An oversized record must continue at that exact position.
+Keep the existing page, generation, cancellation and replay contracts.
+The [CSV-only pass](../benchmarks/native-requests-formats-2026-12-19/declared-pages/README.md)
+checked the same input bytes, rows and batches. Keep the ordered split.
+Every public collection improved, with most of the savings before or
+after the engine clock. No TSV timing was taken.
 
 ## Verification
 

@@ -456,17 +456,31 @@ records completed decisions. Preserve the per-request regressions.
       values, partial page refusal, repeated execution and one or two
       workers. The [CSV comparison](../benchmarks/native-requests-formats-2026-12-19/csv-handoff/README.md)
       checks 159 answers and both sets of reader counters. Keep the
-      bounded pages. Defer more discovery work pending separate evidence.
+      bounded pages.
+    - [x] **Share validation across declared delimited pages.** Use
+      [one framing cursor](request-costs-2026-12-17.md#checking-declared-records-on-the-admitted-workers)
+      and the session's existing workers. Check error order, credit,
+      observed nulls, prefix replay and public entry points. The
+      [CSV comparison](../benchmarks/native-requests-formats-2026-12-19/declared-pages/README.md)
+      reduced engine time across all 159 calls in aggregate. Each public
+      collection improved. Retain the change and record the 23 engine increases.
     - [x] **Size Avro batches from admitted blocks.** Preserve the shared
       [decoder limits](request-costs-2026-12-17.md#sizing-avro-batches),
       ordered errors and incremental growth under pressure. The
       [Avro comparison](../benchmarks/native-requests-formats-2026-12-19/avro-blocks/README.md)
       verifies 159 answers on identical files and fewer handoffs on 156.
-    - [ ] **Check the remaining input costs.** Separate Avro framing,
-      decompression and projection before changing the block directory.
-      Inspect nested value bytes and owner lifetimes on
-      equivalent Vortex layouts. Keep the same verified typed results
-      and ordered error coverage.
+    - [x] **Separate the remaining input costs.** The [offline check](../benchmarks/native-requests-formats-2026-12-19/input-work/README.md)
+      reconciles Avro blocks, decoded sizes and projected fields with 159
+      requests. It separates physical offsets from completed Vortex reads
+      on four pairs of files. These are work counts only.
+    - [x] **Check nested coordinate widths and record validation.** The
+      [shared Vortex writer](request-costs-2026-12-17.md#narrowing-nested-vortex-offsets)
+      keeps masks and owners through serialization. Both
+      [regenerated inputs](../benchmarks/native-requests-formats-2026-12-19/offset-width/README.md)
+      returned all 159 typed answers. Retain the combined reduction and
+      record the prepared regression separately. The
+      [record tests](../../shardloom-vortex/src/local_primitives/native_payload_validation_tests.rs)
+      check missing parents, masks and released credit independently.
     - [x] **Check declaration inputs and resource inheritance.** The
       [first-use check](../benchmarks/native-requests-formats-2026-12-19/first-use/README.md)
       compares 343 declarations. A filter chain now checks the effective

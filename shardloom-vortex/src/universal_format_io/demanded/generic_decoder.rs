@@ -150,6 +150,7 @@ pub(super) fn avro(
     input: OwnedLocalRead,
     metadata: Option<&arrow_avro::reader::HeaderInfo>,
     range: Option<std::ops::Range<u64>>,
+    max_rows: Option<u64>,
     projection: Option<Vec<usize>>,
     memory: &LiveMemoryPool,
     cancellation: &CancellationToken,
@@ -178,9 +179,18 @@ pub(super) fn avro(
     let headroom = available
         .limit_bytes
         .saturating_sub(available.reserved_bytes);
-    // Keep tiny grants on the original buffer. Larger sequential scans can
-    // amortize file identity checks without prefetching an entire OCF block.
-    let target = (headroom / 256).clamp(8192, 128 * 1024);
+    // A complete compressed block with its sync marker can lend its
+    // payload to the decoder. Preserve the small-grant envelope, and
+    // bound the buffer by both the held range and any serving limit.
+    let cap = if max_rows.is_none()
+        && headroom >= 128 << 20
+        && metadata.is_some_and(|header| matches!(header.compression(), Ok(Some(_))))
+    {
+        512 << 10
+    } else {
+        128 << 10
+    };
+    let target = (headroom / 256).clamp(8192, cap);
     let input = AvroInput::new(cursor, range, cancellation, target)?;
     let reader = match metadata {
         Some(metadata) => builder.build_with_header(input, metadata),

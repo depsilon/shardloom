@@ -681,6 +681,103 @@ fn compressed_longs(codec: &[u8]) -> Vec<u8> {
 }
 
 #[test]
+fn avro_synchronous_reader_lends_only_the_complete_compressed_input() {
+    // Decoded bytes are [1, 0, 2]. A full payload and its sync can stay
+    // with the input. A split sync still needs independent storage.
+    let valid = [3, 8, 1, 0, 2, 0x10, 0x8d, 0xd2, 9];
+    let mut data = compressed_longs(b"snappy");
+    let header = data.len();
+    block(3, &valid, &mut data);
+    let frame = data.len() - header;
+    block(3, &valid, &mut data);
+    let spec = arrow_avro::reader::read_header_info(Cursor::new(&data)).unwrap();
+    for (capacity, budget, peak) in [
+        (2 * frame, 3, Some(3)),
+        (frame, 3, Some(3)),
+        (frame - 1, 2, None),
+        (frame - 1, 3, None),
+        (frame - 1, 12, Some(12)),
+        (frame, 2, None),
+        (4, 32, Some(16)),
+    ] {
+        let pool = LiveMemoryPool::new(budget).unwrap();
+        let credit = Arc::new(Credit(Mutex::new(pool.reserve(0).unwrap())));
+        let mut reader = ReaderBuilder::new()
+            .with_block_memory_reservation(credit)
+            .with_batch_size(1)
+            .build_with_header(
+                BufReader::with_capacity(capacity, Cursor::new(&data[header..])),
+                &spec,
+            )
+            .unwrap();
+        if let Some(wanted) = peak {
+            let mut saved = Vec::new();
+            for rows in [3, 2, 1, 3, 2, 1] {
+                assert_eq!(reader.prepare_next_block().unwrap(), rows);
+                assert_eq!(pool.snapshot().reserved_bytes, 3);
+                saved.push(reader.next().unwrap().unwrap());
+            }
+            assert_eq!(reader.prepare_next_block().unwrap(), 0);
+            assert_eq!(pool.snapshot().peak_reserved_bytes, wanted, "{capacity}");
+            assert_eq!(pool.snapshot().reserved_bytes, 0);
+            drop(reader);
+            for (batch, id) in saved.iter().zip([-1, 0, 1, -1, 0, 1]) {
+                let values = batch
+                    .column(0)
+                    .as_any()
+                    .downcast_ref::<Int64Array>()
+                    .unwrap();
+                assert_eq!(values.values().as_ref(), &[id]);
+            }
+        } else {
+            let error = reader.prepare_next_block().unwrap_err();
+            assert!(
+                error.to_string().contains("memory reservation denied"),
+                "{error}"
+            );
+            assert!(reader.next().is_none());
+            assert!(reader.prepare_next_block().is_err());
+            drop(reader);
+        }
+        assert_eq!(pool.snapshot().reserved_bytes, 0);
+    }
+}
+
+#[test]
+fn avro_borrowed_blocks_check_sync_before_payload_and_terminate_once() {
+    for bad_sync in [true, false] {
+        let mut data = compressed_longs(b"snappy");
+        let valid = [3, 8, 1, 0, 2, 0x10, 0x8d, 0xd2, 9];
+        block(3, &valid, &mut data);
+        let mut damaged = valid;
+        damaged[5] ^= 1;
+        block(3, &damaged, &mut data);
+        if bad_sync {
+            *data.last_mut().unwrap() ^= 1;
+        }
+        block(3, &valid, &mut data);
+        let pool = LiveMemoryPool::new(3).unwrap();
+        let owner = Arc::new(Credit(Mutex::new(pool.reserve(0).unwrap())));
+        let mut reader = ReaderBuilder::new()
+            .with_batch_size(3)
+            .with_block_memory_reservation(owner)
+            .build(Cursor::new(&data))
+            .unwrap();
+        assert_eq!(reader.next().unwrap().unwrap().num_rows(), 3);
+        let error = reader.next().unwrap().unwrap_err();
+        let expected = if bad_sync {
+            "sync mismatch"
+        } else {
+            "CRC mismatch"
+        };
+        assert!(error.to_string().contains(expected), "{error}");
+        assert!(reader.next().is_none());
+        drop(reader);
+        assert_eq!(pool.snapshot().reserved_bytes, 0);
+    }
+}
+
+#[test]
 fn avro_snappy_requires_a_complete_matching_crc_with_or_without_credits() {
     // fastavro 1.13.1 encoded [-1, 0, 1]. The final four bytes are CRC-32.
     let valid = [3, 8, 1, 0, 2, 0x10, 0x8d, 0xd2, 9];
@@ -725,7 +822,7 @@ fn avro_deflate_checks_standard_and_fastavro_blocks_with_or_without_credits() {
     let limits = [
         0xfb, 0xff, 0x1f, 0x0a, 0x18, 0xff, 0xc1, 0x59, 0x00, 0xc5, 0x50, 0x11,
     ];
-    for reserve in [true, false] {
+    for (reserve, capacity) in [(true, 3), (true, 256), (false, 3), (false, 256)] {
         for corrupt in [false, true] {
             let mut data = input.clone();
             let mut payload = limits;
@@ -742,7 +839,7 @@ fn avro_deflate_checks_standard_and_fastavro_blocks_with_or_without_credits() {
                 builder = builder.with_block_memory_reservation(credit.clone());
             }
             let mut reader = builder
-                .build(BufReader::with_capacity(3, Cursor::new(data)))
+                .build(BufReader::with_capacity(capacity, Cursor::new(data)))
                 .unwrap();
             let read = |batch: RecordBatch| {
                 assert_eq!(batch.num_rows(), 1);

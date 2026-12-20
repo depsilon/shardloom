@@ -1,0 +1,425 @@
+{
+  "avro": {
+    "million": {
+      "calendar": {
+        "blocks": 1,
+        "checksum_bytes": 4,
+        "data": 3775,
+        "decoded_bytes": 3746,
+        "field_count": 3,
+        "framing_bytes": 20,
+        "header_read": 4021,
+        "rows": 731,
+        "snappy_bytes": 3751
+      },
+      "entities": {
+        "blocks": 15,
+        "checksum_bytes": 60,
+        "data": 1565206,
+        "decoded_bytes": 3691744,
+        "field_count": 5,
+        "framing_bytes": 315,
+        "header_read": 8192,
+        "rows": 100000,
+        "snappy_bytes": 1564831
+      },
+      "fact": {
+        "blocks": 1358,
+        "checksum_bytes": 5432,
+        "data": 146390029,
+        "decoded_bytes": 356181103,
+        "field_count": 38,
+        "framing_bytes": 28518,
+        "header_read": 8192,
+        "rows": 1000000,
+        "snappy_bytes": 146356079
+      },
+      "products": {
+        "blocks": 1,
+        "checksum_bytes": 4,
+        "data": 85790,
+        "decoded_bytes": 165333,
+        "field_count": 3,
+        "framing_bytes": 22,
+        "header_read": 8192,
+        "rows": 10000,
+        "snappy_bytes": 85764
+      },
+      "relationships": {
+        "blocks": 9,
+        "checksum_bytes": 36,
+        "data": 2319596,
+        "decoded_bytes": 2319232,
+        "field_count": 4,
+        "framing_bytes": 198,
+        "header_read": 8192,
+        "rows": 200000,
+        "snappy_bytes": 2319362
+      }
+    },
+    "scale": {
+      "calendar": {
+        "blocks": 1,
+        "checksum_bytes": 4,
+        "data": 3775,
+        "decoded_bytes": 3746,
+        "field_count": 3,
+        "framing_bytes": 20,
+        "header_read": 4021,
+        "rows": 731,
+        "snappy_bytes": 3751
+      },
+      "entities": {
+        "blocks": 71,
+        "checksum_bytes": 284,
+        "data": 7824626,
+        "decoded_bytes": 18491744,
+        "field_count": 5,
+        "framing_bytes": 1491,
+        "header_read": 8192,
+        "rows": 500000,
+        "snappy_bytes": 7822851
+      },
+      "fact": {
+        "blocks": 6836,
+        "checksum_bytes": 27344,
+        "data": 738804387,
+        "decoded_bytes": 1793235313,
+        "field_count": 38,
+        "framing_bytes": 143556,
+        "header_read": 8192,
+        "rows": 5000000,
+        "snappy_bytes": 738633487
+      },
+      "products": {
+        "blocks": 4,
+        "checksum_bytes": 16,
+        "data": 437583,
+        "decoded_bytes": 859431,
+        "field_count": 3,
+        "framing_bytes": 87,
+        "header_read": 8192,
+        "rows": 50000,
+        "snappy_bytes": 437480
+      },
+      "relationships": {
+        "blocks": 45,
+        "checksum_bytes": 180,
+        "data": 11752359,
+        "decoded_bytes": 11750686,
+        "field_count": 4,
+        "framing_bytes": 990,
+        "header_read": 8192,
+        "rows": 1000000,
+        "snappy_bytes": 11751189
+      }
+    },
+    "shuffled": {
+      "calendar": {
+        "blocks": 1,
+        "checksum_bytes": 4,
+        "data": 3776,
+        "decoded_bytes": 3746,
+        "field_count": 3,
+        "framing_bytes": 20,
+        "header_read": 4022,
+        "rows": 731,
+        "snappy_bytes": 3752
+      },
+      "entities": {
+        "blocks": 2,
+        "checksum_bytes": 8,
+        "data": 217653,
+        "decoded_bytes": 439481,
+        "field_count": 5,
+        "framing_bytes": 42,
+        "header_read": 8192,
+        "rows": 12101,
+        "snappy_bytes": 217603
+      },
+      "fact": {
+        "blocks": 135,
+        "checksum_bytes": 540,
+        "data": 14698536,
+        "decoded_bytes": 35206385,
+        "field_count": 38,
+        "framing_bytes": 2835,
+        "header_read": 8192,
+        "rows": 100003,
+        "snappy_bytes": 14695161
+      },
+      "products": {
+        "blocks": 1,
+        "checksum_bytes": 4,
+        "data": 8642,
+        "decoded_bytes": 16200,
+        "field_count": 3,
+        "framing_bytes": 21,
+        "header_read": 8192,
+        "rows": 997,
+        "snappy_bytes": 8617
+      },
+      "relationships": {
+        "blocks": 1,
+        "checksum_bytes": 4,
+        "data": 245178,
+        "decoded_bytes": 245137,
+        "field_count": 4,
+        "framing_bytes": 22,
+        "header_read": 8192,
+        "rows": 24117,
+        "snappy_bytes": 245152
+      }
+    },
+    "small": {
+      "calendar": {
+        "blocks": 1,
+        "checksum_bytes": 4,
+        "data": 300,
+        "decoded_bytes": 271,
+        "field_count": 3,
+        "framing_bytes": 20,
+        "header_read": 546,
+        "rows": 67,
+        "snappy_bytes": 276
+      },
+      "entities": {
+        "blocks": 1,
+        "checksum_bytes": 4,
+        "data": 8169,
+        "decoded_bytes": 17900,
+        "field_count": 5,
+        "framing_bytes": 20,
+        "header_read": 8192,
+        "rows": 499,
+        "snappy_bytes": 8145
+      },
+      "fact": {
+        "blocks": 6,
+        "checksum_bytes": 24,
+        "data": 581329,
+        "decoded_bytes": 1435818,
+        "field_count": 38,
+        "framing_bytes": 126,
+        "header_read": 8192,
+        "rows": 4097,
+        "snappy_bytes": 581179
+      },
+      "products": {
+        "blocks": 1,
+        "checksum_bytes": 4,
+        "data": 902,
+        "decoded_bytes": 1527,
+        "field_count": 3,
+        "framing_bytes": 20,
+        "header_read": 1193,
+        "rows": 97,
+        "snappy_bytes": 878
+      },
+      "relationships": {
+        "blocks": 1,
+        "checksum_bytes": 4,
+        "data": 7164,
+        "decoded_bytes": 7205,
+        "field_count": 4,
+        "framing_bytes": 20,
+        "header_read": 7446,
+        "rows": 841,
+        "snappy_bytes": 7140
+      }
+    }
+  },
+  "vortex": {
+    "million": {
+      "direct": {
+        "detail": {
+          "chunks": 123,
+          "offset_type": "u64",
+          "rows": 1000000,
+          "segment_bytes": 22606172
+        },
+        "file_bytes": 125504512,
+        "items": {
+          "chunks": 123,
+          "offset_type": "u64",
+          "rows": 1000000,
+          "segment_bytes": 19156300
+        },
+        "ranked_bytes": 29501300,
+        "ranked_segments": 984,
+        "sha256": "8333345756bc99427003aafb4d7578f710c6e5b70371cf0c7e95423112b52615"
+      },
+      "prepared": {
+        "detail": {
+          "chunks": 123,
+          "offset_type": "i32",
+          "rows": 1000000,
+          "segment_bytes": 18605684
+        },
+        "file_bytes": 122008717,
+        "items": {
+          "chunks": 123,
+          "offset_type": "i32",
+          "rows": 1000000,
+          "segment_bytes": 15147892
+        },
+        "ranked_bytes": 25492892,
+        "ranked_segments": 984,
+        "sha256": "208db85ad7b439f3e9e1508104c8e909d12deb4b4e7cbb822dcbaea5a97e435c"
+      }
+    },
+    "scale": {
+      "direct": {
+        "detail": {
+          "chunks": 611,
+          "offset_type": "u64",
+          "rows": 5000000,
+          "segment_bytes": 113029036
+        },
+        "file_bytes": 626424800,
+        "items": {
+          "chunks": 611,
+          "offset_type": "u64",
+          "rows": 5000000,
+          "segment_bytes": 95776828
+        },
+        "ranked_bytes": 147481524,
+        "ranked_segments": 4888,
+        "sha256": "740a786b8a3724391750bbecf6cfa416d751ccde6e4387a84d6fd96c04da23ad"
+      },
+      "prepared": {
+        "detail": {
+          "chunks": 611,
+          "offset_type": "i32",
+          "rows": 5000000,
+          "segment_bytes": 93026668
+        },
+        "file_bytes": 608894147,
+        "items": {
+          "chunks": 611,
+          "offset_type": "i32",
+          "rows": 5000000,
+          "segment_bytes": 75735252
+        },
+        "ranked_bytes": 127439948,
+        "ranked_segments": 4888,
+        "sha256": "7c8899f817902ed3971747cfba5efe1c1a4ea3ff046bb53f6ac0842a807d6e42"
+      }
+    },
+    "shuffled": {
+      "direct": {
+        "detail": {
+          "chunks": 13,
+          "offset_type": "u64",
+          "rows": 100003,
+          "segment_bytes": 2261068
+        },
+        "file_bytes": 12898528,
+        "items": {
+          "chunks": 13,
+          "offset_type": "u64",
+          "rows": 100003,
+          "segment_bytes": 1915676
+        },
+        "ranked_bytes": 3168464,
+        "ranked_segments": 104,
+        "sha256": "66553d87822d01fd8da06254f45e97eab2f2a2ea7544b5fa8b5119020ba06d1a"
+      },
+      "prepared": {
+        "detail": {
+          "chunks": 13,
+          "offset_type": "i32",
+          "rows": 100003,
+          "segment_bytes": 1860996
+        },
+        "file_bytes": 12549342,
+        "items": {
+          "chunks": 13,
+          "offset_type": "i32",
+          "rows": 100003,
+          "segment_bytes": 1514788
+        },
+        "ranked_bytes": 2767576,
+        "ranked_segments": 104,
+        "sha256": "695372c0593225acc298b0537b862b9dc0cd2f2189b8b114d80f96d603b96c2d"
+      }
+    },
+    "small": {
+      "direct": {
+        "detail": {
+          "chunks": 1,
+          "offset_type": "u64",
+          "rows": 4097,
+          "segment_bytes": 92876
+        },
+        "file_bytes": 576544,
+        "items": {
+          "chunks": 1,
+          "offset_type": "u64",
+          "rows": 4097,
+          "segment_bytes": 79524
+        },
+        "ranked_bytes": 130992,
+        "ranked_segments": 7,
+        "sha256": "90456032fbbffef86f35e60de9415d57aa0a88b7eea5c2c9dfcec8ab542d2e9a"
+      },
+      "prepared": {
+        "detail": {
+          "chunks": 1,
+          "offset_type": "i32",
+          "rows": 4097,
+          "segment_bytes": 76484
+        },
+        "file_bytes": 571947,
+        "items": {
+          "chunks": 1,
+          "offset_type": "i32",
+          "rows": 4097,
+          "segment_bytes": 63068
+        },
+        "ranked_bytes": 114508,
+        "ranked_segments": 8,
+        "sha256": "1fd835533191c12d81e736fdad3ae12311dc01f201eedf71c65e86d99f530008"
+      }
+    }
+  },
+  "work": {
+    "all_requests": {
+      "admitted": 146455,
+      "batches": 154301,
+      "blocks": 154257,
+      "checksum_bytes": 617028,
+      "data": 16655292348,
+      "decoded_bytes": 40436067227,
+      "framing_bytes": 3239400,
+      "header_read": 1667050,
+      "probes": 146737,
+      "reads": 127253,
+      "requests": 159,
+      "rows": 115007550,
+      "snappy_bytes": 16651435920
+    },
+    "empty_build": [
+      238,
+      483,
+      728
+    ],
+    "fact_only": {
+      "admitted": 118493,
+      "batches": 126162,
+      "blocks": 126162,
+      "checksum_bytes": 504648,
+      "data": 13623624653,
+      "decoded_bytes": 33081580847,
+      "framing_bytes": 2649402,
+      "header_read": 925696,
+      "positions": 3516497200,
+      "probes": 118667,
+      "reads": 104033,
+      "requests": 113,
+      "rows": 92539400,
+      "snappy_bytes": 13620470603,
+      "unprojected": 3274336400
+    }
+  }
+}
