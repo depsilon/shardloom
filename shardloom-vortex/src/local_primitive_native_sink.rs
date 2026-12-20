@@ -55,7 +55,7 @@ fn build_native_sink_strategy(
     input: &NativeSinkInput,
     max_chunks: usize,
     force_flat: bool,
-    memory_limit_bytes: u64,
+    memory: &shardloom_exec::live_memory::LiveMemoryPool,
     metadata: &std::sync::Arc<std::sync::Mutex<shardloom_exec::live_memory::MemoryLease>>,
     session: &vortex::session::VortexSession,
 ) -> (std::sync::Arc<dyn vortex::layout::LayoutStrategy>, bool) {
@@ -89,7 +89,7 @@ fn build_native_sink_strategy(
     ) || force_flat
         || fields.nfields() == 0
         || fields.nfields() > NATIVE_SINK_ZONED_MAX_COLUMNS
-        || memory_limit_bytes < NATIVE_SINK_ZONED_MIN_MEMORY_BYTES
+        || memory.snapshot().limit_bytes < NATIVE_SINK_ZONED_MIN_MEMORY_BYTES
     {
         return flat_fallback();
     }
@@ -106,7 +106,8 @@ fn build_native_sink_strategy(
     let chunked: Arc<dyn vortex::layout::LayoutStrategy> =
         Arc::new(ChunkedLayoutStrategy::new(Arc::clone(&compressed)));
     let repartition = zoned_field(Arc::clone(&chunked), Arc::clone(&compressed));
-    let nested_fields = crate::vortex_ingest::nested_layout::field_writers(dtype, session);
+    let nested_fields =
+        crate::vortex_ingest::nested_layout::field_writers(dtype, session, Some(memory));
     let table =
         TableStrategy::new(Arc::clone(&flat), repartition).with_field_writers(nested_fields);
     #[cfg(feature = "universal-format-io")]
@@ -1067,7 +1068,7 @@ impl NativeSinkPlan {
                     &self.source,
                     max_chunks,
                     has_binary_objects,
-                    self.session.memory().snapshot().limit_bytes,
+                    self.session.memory(),
                     &metadata,
                     session,
                 );

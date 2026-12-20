@@ -1,6 +1,8 @@
 //! Preserve nested validity and full-domain timestamps at the provider writer seam.
 
+use shardloom_exec::live_memory::LiveMemoryPool;
 use std::sync::Arc;
+
 use vortex::{
     array::dtype::{DType, FieldPath, PType},
     compressor::BtrBlocksCompressorBuilder,
@@ -13,6 +15,9 @@ use vortex::{
     },
     session::VortexSession,
 };
+
+#[path = "vortex_ingest_nested_offsets.rs"]
+mod offsets;
 
 fn is_nested(dtype: &DType) -> bool {
     matches!(
@@ -65,12 +70,14 @@ pub(crate) fn root_writer(
 pub(crate) fn field_writers(
     dtype: &DType,
     session: &VortexSession,
+    memory: Option<&LiveMemoryPool>,
 ) -> Vec<(FieldPath, Arc<dyn LayoutStrategy>)> {
     let Some(fields) = dtype.as_struct_fields_opt().filter(|_| has_fields(dtype)) else {
         return Vec::new();
     };
     let writer = preserved_writer();
     let mut timestamp = None;
+    let mut compact = None;
     fields
         .names()
         .iter()
@@ -81,6 +88,8 @@ pub(crate) fn field_writers(
             // field, including non-timestamp siblings in its nested subtree.
             let selected: &Arc<dyn LayoutStrategy> = if contains_full_domain_timestamp(&dtype) {
                 timestamp.get_or_insert_with(|| timestamp_writer(session))
+            } else if let Some(pool) = memory.filter(|_| offsets::supports(&dtype)) {
+                compact.get_or_insert_with(|| offsets::writer(Arc::clone(&writer), pool))
             } else {
                 &writer
             };
@@ -106,6 +115,7 @@ fn contains_full_domain_timestamp(dtype: &DType) -> bool {
 
 pub(super) fn append_evidence(
     dtype: &DType,
+    budgeted: bool,
     layout: &mut String,
     coalescing: &mut String,
     compression: &mut String,
@@ -115,6 +125,14 @@ pub(super) fn append_evidence(
         .is_some_and(|fields| fields.fields().any(|child| is_nested(&child)))
     {
         layout.push_str(";nested_field_layout=chunked_flat_preserving_validity");
+        if budgeted
+            && dtype
+                .as_struct_fields()
+                .fields()
+                .any(|child| offsets::supports(&child) && !contains_full_domain_timestamp(&child))
+        {
+            layout.push_str(";nested_offset_policy=budgeted_resident_width");
+        }
         coalescing.push_str(";scope=scalar_fields;nested_fields=source_chunks");
         if dtype.as_struct_fields_opt().is_some_and(|fields| {
             fields

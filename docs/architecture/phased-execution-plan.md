@@ -469,11 +469,18 @@ records completed decisions. Preserve the per-request regressions.
       ordered errors and incremental growth under pressure. The
       [Avro comparison](../benchmarks/native-requests-formats-2026-12-19/avro-blocks/README.md)
       verifies 159 answers on identical files and fewer handoffs on 156.
-    - [ ] **Check the remaining input costs.** Separate Avro framing,
-      decompression and projection before changing the block directory.
-      Inspect nested value bytes and owner lifetimes on
-      equivalent Vortex layouts. Keep the same verified typed results
-      and ordered error coverage.
+    - [x] **Separate the remaining input costs.** The [offline check](../benchmarks/native-requests-formats-2026-12-19/input-work/README.md)
+      reconciles Avro blocks, decoded sizes and projected fields with 159
+      requests. It separates physical offsets from completed Vortex reads
+      on four pairs of files. These are work counts only.
+    - [x] **Check nested coordinate widths and record validation.** The
+      [shared Vortex writer](request-costs-2026-12-17.md#narrowing-nested-vortex-offsets)
+      keeps masks and owners through serialization. Both
+      [regenerated inputs](../benchmarks/native-requests-formats-2026-12-19/offset-width/README.md)
+      returned all 159 typed answers. Retain the combined reduction and
+      record the prepared regression separately. The
+      [record tests](../../shardloom-vortex/src/local_primitives/native_payload_validation_tests.rs)
+      check missing parents, masks and released credit independently.
     - [x] **Check declaration inputs and resource inheritance.** The
       [first-use check](../benchmarks/native-requests-formats-2026-12-19/first-use/README.md)
       compares 343 declarations. A filter chain now checks the effective

@@ -14684,6 +14684,7 @@ impl LocalVortexWriteContext {
         let writer_stage_timing = VortexWriterStageTiming::default();
         nested_layout::append_evidence(
             array.dtype(),
+            false,
             &mut writer_layout_strategy_applied,
             &mut writer_coalescing_policy_status,
             &mut writer_compression_policy,
@@ -14851,6 +14852,7 @@ impl LocalVortexWriteContext {
         }
         nested_layout::append_evidence(
             iter.dtype(),
+            native_memory.is_some(),
             &mut writer_layout_strategy_applied,
             &mut writer_coalescing_policy_status,
             &mut writer_compression_policy,
@@ -15045,7 +15047,7 @@ impl LocalVortexWriteContext {
         if let Some(writer) = nested_layout::root_writer(dtype, writer_session) {
             return writer;
         }
-        let nested_fields = nested_layout::field_writers(dtype, writer_session);
+        let nested_fields = nested_layout::field_writers(dtype, writer_session, memory);
         let mut builder = WriteStrategyBuilder::from_session(writer_session);
         for (field, writer) in &nested_fields {
             builder = builder.with_field_writer(field.clone(), Arc::clone(writer));

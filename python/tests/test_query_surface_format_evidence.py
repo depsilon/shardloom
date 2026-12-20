@@ -26,8 +26,8 @@ def scoped_verifier(path):
     before = sys.path[:]
     try:
         with patch.dict(sys.modules):
-            for name in ("verify_csv", "verify_direct", "verify_scoped", "verify_inputs", "verify",
-                         "verify_first_use"):
+            for name in ("verify_avro", "verify_csv", "verify_direct", "verify_scoped",
+                         "verify_inputs", "verify", "verify_first_use"):
                 sys.modules.pop(name, None)
             return runpy.run_path(str(path))
     finally:

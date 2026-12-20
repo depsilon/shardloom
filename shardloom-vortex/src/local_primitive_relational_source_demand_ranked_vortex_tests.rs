@@ -5,6 +5,9 @@ use super::*;
 use crate::local_primitives::VortexLocalPrimitiveRowExportFormat as Format;
 use arrow_array::BooleanArray;
 
+#[path = "local_primitive_relational_source_demand_nested_layout_tests.rs"]
+mod nested_layout;
+
 fn native_scan(path: &std::path::Path) -> VortexRelationalPlan {
     VortexRelationalPlan::Scan(VortexRelationalScan {
         source_uri: DatasetUri::new(path.display().to_string()).unwrap(),

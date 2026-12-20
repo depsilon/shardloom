@@ -1,0 +1,29 @@
+{
+  "attempts": 159,
+  "commitments": {
+    "controls": "a94081e1f0c2b4e75d58c2142a6f57b61d7863d4747c4a6e1479b0f8fa70809d",
+    "finished": "6d27a4a1c3b3718c6aa9547c500845533f6c882de7b5f24f16e91a5d44cbeede",
+    "inputs": "bb0d5e80d5763096eabfb043605412f375803d87e43639d645ebd64c5781692c",
+    "seal": "b1e368abe60032d943ce4e4e53b972bc303ad1283fbb12cbed9b99a07d0abd66"
+  },
+  "controls": 53,
+  "formats": [
+    "direct-vortex"
+  ],
+  "observations": "36d0a4ef2cc68bf9bb8901aa9d840162f710e893344409e034c78183556dc906",
+  "revision": "bb24f275a9e651db5429d79279e53329d8fd5a38",
+  "runtime": {
+    "binary": "2b12d6b3a82acffba29cc59d48eda0a8107ac695087ebb51ae6e026b1598f59a",
+    "library": "3e93714ff765fb6e98d6833f0a392aebb58fa8f05aa6c54b70702717bacae494"
+  },
+  "source_writers": {
+    "cramjam": "2.11.0",
+    "fastavro": "1.12.2",
+    "pyarrow": "25.0.1"
+  },
+  "sources": "6672b668f6fc521987625f7bd83b0e530e5efb99f8e6e8ddc68c8630bf291ca8",
+  "status": {
+    "passed": 159
+  },
+  "tree": "8b9f26da5093e6444e03b28d2d534164f2b72b7e"
+}
