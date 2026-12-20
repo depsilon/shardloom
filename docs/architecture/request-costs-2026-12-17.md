@@ -334,10 +334,13 @@ All file-specific names still call the same
 [source declaration](../../python/src/shardloom/query.py). Loading a
 constructor resolves the original function through the existing export
 table. No file, command or native session is opened by discovery.
-Compare the old and new declarations, return annotations, pickled names,
-limits and result ownership before using fresh-process measurements.
-The setup comparison requires the same native executable and extension
-for all paired requests.
+The [paired release check](../benchmarks/native-requests-formats-2026-12-19/first-use/optional-owners/README.md)
+retains this change. With byte-identical native binaries, all 459
+DataFrame setups improved. Total workflow on 489 requests fell from
+30.409991 to 28.261692 seconds. One CLI control contributed most of
+the reduction inside collection. The 477 workflows outside the interface
+controls also improved. Keep the engine increase of 0.020552 seconds
+visible and preserve the native references.
 
 The [structural research](native-execution-structural-research-2026-12-12.md#decisions-in-order-of-value)
 records the underlying sources. The [component inventory](source-aware-execution-review-2026-12-13.md#what-an-ordinary-request-can-use)

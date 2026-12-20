@@ -16,9 +16,12 @@ SOURCES = {
     "avro-blocks": "493ddef0a4368d3cd8c118a547f1ad678199c87131a629b7a49d71f4a731fa9d",
     "csv-handoff": "2ec54dfe7c5714e7cbc9f075cc81c2b84b16b43444fa2e7a2d5e4ec090eac5f7",
 }
+OWNERS = HERE / "optional-owners"
+OWNER_RUNS = "0fa5e544856ba5027555e024997216f1d19382b02b88b6ff4592034952c33577"
+OFFSETS = "6672b668f6fc521987625f7bd83b0e530e5efb99f8e6e8ddc68c8630bf291ca8"
 
 
-def check_builds(runs):
+def check_builds(runs, *, owners=False):
     parent, candidate = runs["parent"], runs["candidate"]
     if (runs["freeze"] != [489, 489, 636] or runs["controls"] != 105
             or runs["installed_packages"]["files"] != 992 or runs["installed_packages"]["artifacts"] != 41
@@ -39,12 +42,18 @@ def check_builds(runs):
                 or side["new_polars"] != 0 or side["reused_polars"] != 318
                 or side["workers"] != 2 or side["two_gib_limit"] is not True or side["timeout_seconds"] != 120):
             raise ValueError("incomplete cohort or changed limits")
+    # The admission receipt compares against the original four-format files.
+    # Four Vortex files later switched offset widths. Check all 20 current
+    # digests against the accepted writer separately in check_sources.
+    unchanged = dict.fromkeys(formats.EXTRA, 20)
+    if owners:
+        unchanged["direct-vortex"] = 16
     if (candidate["controls"] != 212 or candidate["sources"] != candidate["files"]["sources.csv"]
-            or runs["unchanged_format_files"] != dict.fromkeys(formats.EXTRA, 20)):
+            or runs["unchanged_format_files"] != unchanged):
         raise ValueError("format coverage differs")
 
 
-def check_sources(sources):
+def check_sources(sources, *, owners=False):
     recipe = json.loads(formats.checked(clocks.ROOT / "native-requests-2026-12-13/requests.json",
                                         clocks.DECLARATIONS))
     formats.validate_sources(sources, recipe)
@@ -52,6 +61,13 @@ def check_sources(sources):
     for folder, digest in SOURCES.items():
         previous.update(index(formats.rows(HERE.parent / folder / "sources.csv", digest),
                               "format", "profile", "table"))
+    if owners:
+        direct = index(formats.rows(HERE.parent / "offset-width/direct-sources.csv", OFFSETS),
+                       "format", "profile", "table")
+        if (direct.keys() != {k for k in previous if k[0] == "direct-vortex"}
+                or sum(r["sha256"] == previous[k]["sha256"] for k, r in direct.items()) != 16):
+            raise ValueError("unexpected Vortex writer inputs")
+        previous.update(direct)
     current = index(sources, "format", "profile", "table")
     if (previous.keys() != current.keys() or any(
             row[k] != previous[key][k] for key, row in current.items()
@@ -69,15 +85,16 @@ def check_extension(main, extra, workers):
     return formats.validate_requests(main, extra, denied=None)
 
 
-def verified():
-    runs = json.loads(formats.checked(HERE / "runs.json", RUNS))
-    check_builds(runs)
+def verified(*, owners=False):
+    folder, digest = (OWNERS, OWNER_RUNS) if owners else (HERE, RUNS)
+    runs = json.loads(formats.checked(folder / "runs.json", digest))
+    check_builds(runs, owners=owners)
     baseline = formats.rows(formats.BASE / "observations.csv", formats.BASE_OBSERVATIONS)
     partners = formats.rows(clocks.SAVED / "lifecycle.csv", clocks.POLARS_LIFECYCLE)
     packets = set()
 
     def rows(side, name):
-        return formats.rows(HERE / side / name, runs[side]["files"][name])
+        return formats.rows(folder / side / name, runs[side]["files"][name])
 
     def load(side):
         data, public = rows(side, "observations.csv"), rows(side, "public-clocks.csv")
@@ -93,7 +110,7 @@ def verified():
     if (changes["all"].delta[-1] >= 0 or any(previous[k] != current[k]
                                             for k in ("polars-parquet", "polars-arrow-ipc"))):
         raise ValueError("recorded retention or saved partner differs")
-    check_sources(rows("candidate", "sources.csv"))
+    check_sources(rows("candidate", "sources.csv"), owners=owners)
     extra = rows("candidate", "formats.csv")
     current.update(check_extension(right, extra, rows("candidate", "source-workers.csv")))
     packets.update(r["packet_sha256"] for r in extra)
@@ -104,8 +121,8 @@ def verified():
     return current, changes, pairs
 
 
-def report(*, regressions=False):
-    totals, changes, pairs = verified()
+def report(*, regressions=False, owners=False):
+    totals, changes, pairs = verified(owners=owners)
     lines = [clocks.table(totals, columns=formats.COLUMNS), "", "Original 489, including controls"]
     for i, clock in enumerate(clocks.CLOCKS):
         a, b = (sum(pair[j][i] for pair in pairs) for j in (1, 2))
@@ -124,4 +141,9 @@ def report(*, regressions=False):
 
 
 if __name__ == "__main__":
-    print(report(regressions="--regressions" in sys.argv))
+    import argparse
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--regressions", action="store_true", help="Show every slower clock and request.")
+    parser.add_argument("--owners", action="store_true", help="Verify deferred Python owners on the new writer.")
+    print(report(**vars(parser.parse_args())))
