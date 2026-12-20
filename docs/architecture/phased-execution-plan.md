@@ -469,7 +469,12 @@ records completed decisions. Preserve the per-request regressions.
       session allowance. The [CSV branch check](../benchmarks/native-requests-formats-2026-12-19/declared-pages/branches/README.md)
       matched all answers, projections and discovery bytes. Retain the
       reduction on 60 reads. Track the increase in work outside the
-      engine separately and target validation on the initial scan next.
+      engine separately.
+    - [x] **Check declared cells before constructing values.** Keep the
+      [CSV change](../benchmarks/native-requests-formats-2026-12-19/declared-pages/cells/README.md)
+      after 159 matched answers and identical reader counters. Every
+      public collection improved. Preserve the remaining 56.138 seconds
+      outside engine execution as a separate investigation.
     - [x] **Size Avro batches from admitted blocks.** Preserve the shared
       [decoder limits](request-costs-2026-12-17.md#sizing-avro-batches),
       ordered errors and incremental growth under pressure. The

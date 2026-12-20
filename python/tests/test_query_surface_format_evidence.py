@@ -60,6 +60,27 @@ class FormatEvidenceTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verifier["validate_pair"]({**pair, **change}, run, parent)
 
+    def test_cell_checks_preserve_the_retained_branch_trace(self):
+        directory = ROOT / "declared-pages"
+        verifier = scoped_verifier(directory / "verify_pages.py")
+        self.assertIn(verifier["report"](cells=True), (directory / "cells/README.md").read_text(encoding="utf8"))
+        parent = json.loads((directory / "branches/verified.json").read_bytes())
+        pair = json.loads((directory / "cells/verified.json").read_bytes())
+        for key in ("prior_trace", "trace", "answer_sha256", "declaration_sha256", "parent_manifest"):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                verifier["check_cells"](dict(pair, **{key: "f" * 64}), parent)
+        before = records(directory / "branches/observations.csv")
+        after = records(directory / "cells/observations.csv")
+        trace = records(directory / "branches/reader.csv")
+        slots = records(ROOT / "first-use/optional-owners/candidate/source-workers.csv")
+        workers = [r for r in slots if r["format"] == "csv"]
+        check = verifier["check_pages"]
+        self.assertEqual(len(check(before, after, trace, workers, cells=True)), 159)
+        for rows, changes in ((after, {"packet_sha256": before[0]["packet_sha256"]}),
+                              (after, {"rows_decoded": "1"}), (trace, {"source_workers": "0"})):
+            with self.subTest(changes=changes), patch.dict(rows[0], changes), self.assertRaises(ValueError):
+                check(before, after, trace, workers, cells=True)
+
     def test_declared_branches_check_both_projections_and_reject_replayed_packets(self):
         directory = ROOT / "declared-pages/branches"
         verifier = scoped_verifier(directory.parent / "verify_pages.py")
