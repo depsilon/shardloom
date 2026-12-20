@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 import uuid
 
 if __package__:
@@ -172,6 +173,23 @@ class NativeUuidBindingTests(unittest.TestCase):
             expected.extend({**{name: row[name] for name in ("ordinal", "uid", "detail", "padding")}, "tag": tag}
                             for tag in matching)
         return (frame, sql), expected
+
+    def test_uuid_conversion_is_demanded_by_nonnull_values_and_retries_on_the_same_result(self):
+        context = self.context()
+        empty = context.from_arrow_table(_fixture(3, nulls=True)).collect(check=True)
+        table = _fixture(9)
+        held = context.from_arrow_table(table).collect(check=True)
+        expected = table.to_pylist()
+        nulls = _fixture(3, nulls=True).to_pylist()
+        with patch.dict(sys.modules, {"uuid": None}):
+            self.assertEqual(list(empty.python_objects), nulls)
+            with self.assertRaises(ModuleNotFoundError):
+                _ = held.python_objects
+        self.assertEqual(list(held.python_objects), expected)
+        self.assertEqual(
+            [row["uid"] for row in held.result_rows],
+            [str(row["uid"]) if row["uid"] else None for row in expected],
+        )
 
     def test_uuid_sql_dataframe_join_stream_and_separate_process_roundtrip(self):
         context = self.context()

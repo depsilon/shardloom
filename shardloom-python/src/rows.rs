@@ -12,7 +12,7 @@ use pyo3::{
     IntoPyObjectExt as _,
     exceptions::{PyOverflowError, PyValueError},
     prelude::*,
-    types::{PyBytes, PyDict, PyList, PyModule},
+    types::{PyBytes, PyDict, PyList, PyModule, PyString},
 };
 use shardloom_exec::compute_pool::CancellationToken;
 
@@ -25,49 +25,71 @@ pub(super) fn append_batch(
     cancellation: &CancellationToken,
     owner: &super::binary_object::ObjectOwner,
 ) -> PyResult<()> {
-    let conversion = Conversion {
+    let mut conversion = Conversion {
         py,
         temporal_objects,
         wire_values,
-        datetime: PyModule::import(py, "datetime")?,
-        decimal: PyModule::import(py, "decimal")?.getattr("Decimal")?,
-        uuid: PyModule::import(py, "uuid")?.getattr("UUID")?,
-        temporal_to_python: PyModule::import(py, "shardloom._result_schema")?
-            .getattr("temporal_python_value")?,
+        datetime: None,
+        decimal: None,
+        uuid: None,
+        temporal_to_python: None,
         cancellation,
         owner,
     };
+    if batch.num_rows() == 0 {
+        return Ok(());
+    }
+    cancellation.check().map_err(super::native_error)?;
+    py.check_signals()?;
+    let schema = batch.schema();
+    // Reuse each Python string and its cached hash across the caller's row
+    // dictionaries. Preserve source order and keep each dictionary independent.
+    let mut keys = Vec::with_capacity(schema.fields().len());
+    for (index, field) in schema.fields().iter().enumerate() {
+        if index != 0 && index % 256 == 0 {
+            cancellation.check().map_err(super::native_error)?;
+            py.check_signals()?;
+        }
+        keys.push(PyString::new(py, field.name()));
+    }
     for index in 0..batch.num_rows() {
-        if index % 256 == 0 {
+        if index != 0 && index % 256 == 0 {
             cancellation.check().map_err(super::native_error)?;
             py.check_signals()?;
         }
         let row = PyDict::new(py);
-        for (field, column) in batch.schema().fields().iter().zip(batch.columns()) {
-            row.set_item(
-                field.name(),
-                conversion.value(field, column.as_ref(), index)?,
-            )?;
+        for ((field, column), key) in schema.fields().iter().zip(batch.columns()).zip(&keys) {
+            row.set_item(key, conversion.value(field, column.as_ref(), index)?)?;
         }
         rows.append(row)?;
     }
     Ok(())
 }
 
+// A batch can contain only nulls for a logical type, or request its wire
+// representation. Resolve a constructor at the first value that needs it.
+// The cache belongs to this export and never outlives the interpreter token.
+fn resolve<T>(slot: &mut Option<T>, load: impl FnOnce() -> PyResult<T>) -> PyResult<&T> {
+    match slot {
+        Some(value) => Ok(value),
+        None => Ok(slot.insert(load()?)),
+    }
+}
+
 struct Conversion<'py> {
     py: Python<'py>,
     temporal_objects: bool,
     wire_values: bool,
-    datetime: Bound<'py, PyModule>,
-    decimal: Bound<'py, PyAny>,
-    uuid: Bound<'py, PyAny>,
-    temporal_to_python: Bound<'py, PyAny>,
+    datetime: Option<Bound<'py, PyModule>>,
+    decimal: Option<Bound<'py, PyAny>>,
+    uuid: Option<Bound<'py, PyAny>>,
+    temporal_to_python: Option<Bound<'py, PyAny>>,
     cancellation: &'py CancellationToken,
     owner: &'py super::binary_object::ObjectOwner,
 }
 
 impl Conversion<'_> {
-    fn value(&self, field: &Field, array: &dyn Array, row: usize) -> PyResult<Py<PyAny>> {
+    fn value(&mut self, field: &Field, array: &dyn Array, row: usize) -> PyResult<Py<PyAny>> {
         let py = self.py;
         if array.is_null(row) {
             return Ok(py.None());
@@ -130,8 +152,11 @@ impl Conversion<'_> {
                     TemporalKind::Duration(_) => "duration",
                     TemporalKind::Timestamp { .. } => "timestamp",
                 };
-                Ok(self
-                    .temporal_to_python
+                let convert = resolve(&mut self.temporal_to_python, || {
+                    PyModule::import(py, "shardloom._result_schema")?
+                        .getattr("temporal_python_value")
+                })?;
+                Ok(convert
                     .call1((
                         ticks,
                         (
@@ -165,22 +190,32 @@ impl Conversion<'_> {
         }
     }
 
-    fn decimal_value(&self, coefficient: i128, precision: u8, scale: i8) -> PyResult<Py<PyAny>> {
+    fn decimal_value(
+        &mut self,
+        coefficient: i128,
+        precision: u8,
+        scale: i8,
+    ) -> PyResult<Py<PyAny>> {
         if self.wire_values {
             return format!("decimal128({precision},{scale}):{coefficient}").into_py_any(self.py);
         }
         // Decimal(string) is exact and independent of the caller's
         // decimal arithmetic context; no JSON/text data bridge is used.
-        Ok(self
-            .decimal
+        let decimal = resolve(&mut self.decimal, || {
+            PyModule::import(self.py, "decimal")?.getattr("Decimal")
+        })?;
+        Ok(decimal
             .call1((format!("{coefficient}e{}", -i16::from(scale)),))?
             .unbind())
     }
 
-    fn uuid_value(&self, bytes: &[u8]) -> PyResult<Py<PyAny>> {
+    fn uuid_value(&mut self, bytes: &[u8]) -> PyResult<Py<PyAny>> {
         let arguments = PyDict::new(self.py);
         arguments.set_item("bytes", PyBytes::new(self.py, bytes))?;
-        let value = self.uuid.call((), Some(&arguments))?;
+        let uuid = resolve(&mut self.uuid, || {
+            PyModule::import(self.py, "uuid")?.getattr("UUID")
+        })?;
+        let value = uuid.call((), Some(&arguments))?;
         if self.wire_values {
             Ok(value.str()?.into_any().unbind())
         } else {
@@ -215,7 +250,7 @@ impl Conversion<'_> {
         }
     }
 
-    fn list(&self, field: &Field, array: &dyn Array) -> PyResult<Py<PyAny>> {
+    fn list(&mut self, field: &Field, array: &dyn Array) -> PyResult<Py<PyAny>> {
         let result = PyList::empty(self.py);
         for index in 0..array.len() {
             if index % 256 == 0 {
@@ -227,22 +262,19 @@ impl Conversion<'_> {
         Ok(result.into_any().unbind())
     }
 
-    fn temporal(&self, value: i64, date: bool) -> PyResult<Py<PyAny>> {
+    fn temporal(&mut self, value: i64, date: bool) -> PyResult<Py<PyAny>> {
         use pyo3::IntoPyObjectExt as _;
         if !self.temporal_objects || self.wire_values {
             return value.into_py_any(self.py);
         }
+        let datetime = resolve(&mut self.datetime, || PyModule::import(self.py, "datetime"))?;
         let converted = || {
-            let base = self
-                .datetime
+            let base = datetime
                 .getattr(if date { "date" } else { "datetime" })?
                 .call1((1970, 1, 1))?;
             let arguments = PyDict::new(self.py);
             arguments.set_item(if date { "days" } else { "microseconds" }, value)?;
-            let delta = self
-                .datetime
-                .getattr("timedelta")?
-                .call((), Some(&arguments))?;
+            let delta = datetime.getattr("timedelta")?.call((), Some(&arguments))?;
             base.call_method1("__add__", (delta,)).map(Bound::unbind)
         };
         match converted() {
