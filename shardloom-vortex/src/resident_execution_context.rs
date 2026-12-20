@@ -179,6 +179,47 @@ impl RuntimeOwner {
                 .map_err(|_| resident_error("session admission poisoned"))?;
             Gate::Exclusive(guard, queued.elapsed())
         };
+        self.begin(class, cancellation, gate)
+    }
+
+    // Optional input work can run during another call's binding. Waiting for
+    // the same exclusive gate here could wait for the caller itself.
+    #[cfg(all(
+        feature = "vortex-local-primitives",
+        feature = "vortex-write",
+        feature = "universal-format-io",
+        unix
+    ))]
+    pub(super) fn try_enter_construction(
+        self: &Arc<Self>,
+        cancellation: &CancellationToken,
+    ) -> Result<Option<NativeExecutionContext<'_>>> {
+        cancellation.check()?;
+        if self.serving.is_some() {
+            return Ok(None);
+        }
+        let guard = match self.admission.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::WouldBlock) => return Ok(None),
+            Err(std::sync::TryLockError::Poisoned(_)) => {
+                return Err(resident_error("session admission poisoned"));
+            }
+        };
+        crate::application_batch::check_application_callback_reentry()?;
+        self.begin(
+            CallClass::General,
+            cancellation.clone(),
+            Gate::Exclusive(guard, Duration::ZERO),
+        )
+        .map(Some)
+    }
+
+    fn begin<'a>(
+        self: &'a Arc<Self>,
+        class: CallClass,
+        cancellation: CancellationToken,
+        gate: Gate<'a>,
+    ) -> Result<NativeExecutionContext<'a>> {
         let admitted = Instant::now();
         cancellation.check()?;
         let operation = self

@@ -467,19 +467,23 @@ fn resolve_sources(
         } else {
             let pool = session.shared_memory_pool();
             #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-            if declaration.sources.len() == 1
-                && declaration.sources.get(leaf) == Some(&1)
-                && !declaration.dynamic
-                && options.primitive.is_none()
-                && (request.source_schema.is_some()
-                    || request
-                        .source_bindings
-                        .values()
-                        .any(|binding| binding.source_schema.is_some()))
+            if (request.source_schema.is_some()
+                || request
+                    .source_bindings
+                    .values()
+                    .any(|binding| binding.source_schema.is_some()))
                 && let Ok(raw) = super::declared_reference(leaf, request)
                 && matches!(super::declared_format(raw, request), Some("csv" | "tsv"))
-                && let Some(names) = declaration.suggested_columns()
             {
+                // Full validation can share the session even for several
+                // sources. Retained values still require one known consumer.
+                let names = (declaration.sources.len() == 1
+                    && declaration.sources.get(leaf) == Some(&1)
+                    && !declaration.dynamic
+                    && options.primitive.is_none())
+                .then(|| declaration.suggested_columns())
+                .flatten()
+                .unwrap_or_default();
                 sources.text_projection = Some((session.clone(), names));
             }
             let provide =

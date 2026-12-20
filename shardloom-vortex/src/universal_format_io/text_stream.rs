@@ -1,8 +1,8 @@
 //! Incremental text framing, exact schema discovery, and generation-held replay.
 //!
-//! Syntax and coercion remain the caller's existing adapter. This owner retains
-//! one framed record at a time. Declared sources may lend optional, bounded
-//! column pages to their first held reader.
+//! Syntax and coercion remain the caller's existing adapter. Discovery retains
+//! one record or a credited window of complete declared rows. Declared sources
+//! may lend optional, bounded column pages to their first held reader.
 //! A schema-free document is scanned twice; the first pass is reported explicitly.
 
 use super::owned_batch::{BatchResult, OwnedBatch};
@@ -24,6 +24,8 @@ use std::{
     sync::{Arc, atomic::Ordering},
 };
 
+#[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
+mod declared;
 mod discovery;
 #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
 mod positions;
@@ -174,6 +176,8 @@ pub struct TextDiscovery {
     observer: Option<TextPositionalObserver>,
     #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
     hint: Option<projection::Hint>,
+    #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
+    workers: Option<crate::resident_session::ResidentVortexSession>,
 }
 
 impl TextDiscovery {
@@ -229,6 +233,8 @@ impl TextDiscovery {
             observer: None,
             #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
             hint: None,
+            #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
+            workers: None,
         }
     }
 
@@ -288,6 +294,8 @@ impl TextDiscovery {
             observer,
             #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
             hint,
+            #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
+            workers,
         } = self;
         let framing = reader.framing;
         let token = reader.cancellation.clone();
@@ -299,7 +307,7 @@ impl TextDiscovery {
         let record_expansion = record_expansion(declared);
         let mut discovery = discovery::Discovery::new(declared, seed_columns, metadata)?;
         #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
-        let mut directory = positions::Directory::for_discovery(
+        let directory = positions::Directory::for_discovery(
             &reader,
             &adapter,
             max_rows,
@@ -309,9 +317,11 @@ impl TextDiscovery {
         let capture = directory
             .as_ref()
             .and_then(|_| projection::Capture::start(hint?, declared?, seed_columns));
-        let mut rows = 0_usize;
-        let mut largest_record_bytes = 0;
         let mut records = DiscoveryRows {
+            #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
+            directory,
+            #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
+            workers,
             adapter: &adapter,
             observer: observer.as_ref(),
             type_policy,
@@ -323,28 +333,21 @@ impl TextDiscovery {
             #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
             prefix: None,
         };
-        let mut record = reader.new_record()?;
-        while reader.next_into(&mut record)? {
-            cancellation.check()?;
-            let bytes = reader.bytes(&record);
-            largest_record_bytes = largest_record_bytes.max(bytes.len());
-            let _scratch = memory.reserve(record_charge(bytes.len(), record_expansion)?)?;
-            let raw = std::str::from_utf8(bytes).map_err(failed)?;
-            let next = rows
-                .checked_add(1)
-                .ok_or_else(|| failed("text row count overflow"))?;
-            records.observe(&mut discovery, raw, next, cancellation)?;
-            rows = next;
+        let (rows, largest_record_bytes) = records.read(
+            &mut discovery,
+            &mut reader,
+            record_expansion,
             #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
-            records.complete_row(rows, &mut reader, &metrics, &mut directory)?;
-        }
-        drop(record);
+            &metrics,
+        )?;
         let profile = records.profile;
         #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
         let coverage = records
             .capture
             .and_then(|active| active.finish(rows, identity.generation.len))
             .or(records.prefix);
+        #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
+        let directory = records.directory.and_then(|index| index.finish(rows));
         let (decoder, coerce_field) = adapter.into_replay();
         let discovery::Discovered {
             schema,
@@ -369,7 +372,7 @@ impl TextDiscovery {
             largest_record_bytes,
             record_expansion,
             #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
-            directory: directory.and_then(|index| index.finish(rows)),
+            directory,
             discovery_bytes: metrics.bytes.load(Ordering::Relaxed),
             type_policy,
             metadata,
@@ -389,16 +392,73 @@ struct DiscoveryRows<'a> {
     capture: Option<projection::Capture>,
     #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
     prefix: Option<projection::Coverage>,
+    #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
+    directory: Option<positions::Directory>,
+    #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
+    workers: Option<crate::resident_session::ResidentVortexSession>,
 }
 
 impl DiscoveryRows<'_> {
+    fn read(
+        &mut self,
+        discovery: &mut discovery::Discovery<'_>,
+        reader: &mut Frames,
+        record_expansion: u64,
+        #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
+        metrics: &TextReadMetrics,
+    ) -> Result<(usize, usize)> {
+        let mut rows = 0_usize;
+        let mut largest_record_bytes = 0;
+        let mut record = reader.new_record()?;
+        while reader.next_into(&mut record)? {
+            reader.cancellation.check()?;
+            let bytes = reader.bytes(&record);
+            largest_record_bytes = largest_record_bytes.max(bytes.len());
+            let scratch = reader
+                .memory
+                .reserve(record_charge(bytes.len(), record_expansion)?)?;
+            let raw = std::str::from_utf8(bytes).map_err(failed)?;
+            let next = rows
+                .checked_add(1)
+                .ok_or_else(|| failed("text row count overflow"))?;
+            self.observe(discovery, raw, next, &reader.cancellation)?;
+            rows = next;
+            #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
+            self.complete_row(rows, reader, metrics)?;
+            drop(scratch);
+            #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
+            if rows == positions::INITIAL_ROWS
+                && let Some(session) = self.workers.take()
+                && let Some(index) = &mut self.directory
+                && let Some(observe) = self.observer
+                && let Some(width) = discovery.declared_width()
+            {
+                declared::Window {
+                    reader,
+                    record: &mut record,
+                    metrics,
+                    index,
+                    observe,
+                    discovery,
+                    capture: &mut self.capture,
+                    prefix: &mut self.prefix,
+                    rows: &mut rows,
+                    largest: &mut largest_record_bytes,
+                    width,
+                    expansion: record_expansion,
+                }
+                .run(&session)?;
+            }
+        }
+        Ok((rows, largest_record_bytes))
+    }
+
     #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
     fn complete_row(
         &mut self,
         rows: usize,
         reader: &mut Frames,
         metrics: &TextReadMetrics,
-        directory: &mut Option<positions::Directory>,
     ) -> Result<()> {
         if let Some(active) = &mut self.capture
             && active.append(rows, reader, metrics).is_none()
@@ -407,7 +467,7 @@ impl DiscoveryRows<'_> {
             // pages are still private until discovery and validation finish.
             self.prefix = self.capture.take().and_then(projection::Capture::completed);
         }
-        if let Some(index) = directory {
+        if let Some(index) = &mut self.directory {
             index.observe(rows, reader, metrics)?;
         }
         Ok(())
@@ -443,7 +503,7 @@ impl DiscoveryRows<'_> {
                         unix
                     ))]
                     if let Some(active) = &mut self.capture {
-                        row.capture = Some(active);
+                        row.capture = active.current();
                     }
                     observe(raw, &mut row, cancellation)?;
                     enforce_rows(next, self.max_rows)?;
@@ -1187,6 +1247,9 @@ struct Frames {
     // Length excluding LF. A lent row stays in the admitted read buffer until
     // the next mutable access. Empty physical lines are never returned.
     buffered_line: usize,
+    // A bounded discovery window may stop before a row is complete.
+    // The retained fragment and its quote parity stay on this cursor.
+    resume_quote: Option<bool>,
     framing: TextFraming,
     state: State,
     skip_first: bool,
@@ -1261,6 +1324,7 @@ impl Frames {
             #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
             direct_offsets: !gzip && !zstd,
             buffered_line: 0,
+            resume_quote: None,
             framing,
             state: State::Start,
             skip_first,
@@ -1324,10 +1388,14 @@ impl Frames {
             if matches!(self.state, State::Done) {
                 return Ok(false);
             }
-            record.reset()?;
+            if self.resume_quote.is_none() {
+                record.reset()?;
+            }
             let present = match self.framing {
                 TextFraming::JsonDocument => self.json_record(record)?,
-                TextFraming::JsonLines | TextFraming::Csv => self.line_record(record)?,
+                TextFraming::JsonLines | TextFraming::Csv => {
+                    self.line_record(record, usize::MAX)?
+                }
             };
             if self.skip_first {
                 self.skip_first = false;
@@ -1430,9 +1498,9 @@ impl Frames {
         Ok(true)
     }
 
-    fn line_record(&mut self, record: &mut Record) -> Result<bool> {
+    fn line_record(&mut self, record: &mut Record, limit: usize) -> Result<bool> {
         loop {
-            let mut quoted = false;
+            let mut quoted = self.resume_quote.take().unwrap_or(false);
             loop {
                 self.cancellation.check()?;
                 let available = self.reader.fill_buf().map_err(failed)?;
@@ -1440,8 +1508,15 @@ impl Frames {
                     self.state = State::Done;
                     break;
                 }
+                let previous = quoted;
                 let newline = line_end(available, self.framing, &mut quoted, &self.cancellation)?;
                 let end = newline.unwrap_or(available.len());
+                if end > limit.saturating_sub(record.value().len()) {
+                    // No bytes of this chunk have been consumed. The next
+                    // ordinary read resumes even in a multiline quoted cell.
+                    self.resume_quote = Some(previous);
+                    return Ok(false);
+                }
                 if newline.is_some() && end != 0 && record.value().is_empty() {
                     self.buffered_line = end;
                     break;

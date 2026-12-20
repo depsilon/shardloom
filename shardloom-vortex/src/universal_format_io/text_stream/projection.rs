@@ -104,15 +104,22 @@ fn available(pool: &LiveMemoryPool) -> u64 {
 }
 
 pub(super) struct Capture {
-    // Remaining input width at each selected source position, in file order.
-    remaining: Vec<usize>,
-    next: usize,
+    remaining: Arc<[usize]>,
     schema: SchemaRef,
     names: Vec<String>,
     coverage: Coverage,
-    building: Option<(TextRecordBatchBuilder, MemoryLease)>,
+    building: Option<PageBuilder>,
     page_bytes: u64,
     used: u64,
+}
+
+// One producer owns the checked values of a single page. Only the
+// discovery cursor owns the prefix, budget and right to publish.
+pub(super) struct PageBuilder {
+    remaining: Arc<[usize]>,
+    next: usize,
+    builder: TextRecordBatchBuilder,
+    credit: MemoryLease,
 }
 
 impl Capture {
@@ -151,7 +158,6 @@ impl Capture {
         }
         let mut capture = Self {
             remaining: ordinals.iter().map(|index| header.len() - index).collect(),
-            next: 0,
             schema: Arc::new(Schema::new(fields)),
             names,
             coverage: Coverage {
@@ -163,11 +169,11 @@ impl Capture {
             page_bytes,
             used: METADATA,
         };
-        capture.begin_page()?;
+        capture.building = Some(capture.new_page()?);
         Some(capture)
     }
 
-    fn begin_page(&mut self) -> Option<()> {
+    pub(super) fn new_page(&mut self) -> Option<PageBuilder> {
         let pool = self.coverage.credit.pool();
         let total = self.used.checked_add(self.page_bytes)?;
         let live = pool.snapshot();
@@ -189,26 +195,113 @@ impl Capture {
             },
         )
         .ok()?;
-        self.building = Some((builder, lease));
         self.used = total;
+        Some(PageBuilder {
+            remaining: Arc::clone(&self.remaining),
+            next: 0,
+            builder,
+            credit: lease,
+        })
+    }
+
+    pub(super) fn current(&mut self) -> Option<&mut PageBuilder> {
+        if self.building.is_none() {
+            self.building = self.new_page();
+        }
+        self.building.as_mut()
+    }
+
+    pub(super) fn sample(&mut self, values: &[ScalarValue]) {
+        if let Some(page) = &mut self.building {
+            for &index in &self.coverage.ordinals {
+                if let Some(value) = values.get(index) {
+                    page.observe(values.len() - index, value);
+                }
+            }
+        }
+    }
+
+    pub(super) fn append(
+        &mut self,
+        rows: usize,
+        reader: &mut Frames,
+        metrics: &TextReadMetrics,
+    ) -> Option<()> {
+        self.building.as_mut()?.complete_row()?;
+        if rows.is_multiple_of(ROWS) {
+            let page = self.building.take()?;
+            self.store(page, rows, reader.completed_offset(metrics).ok()?)?;
+        }
         Some(())
     }
 
+    pub(super) fn accept(&mut self, page: PageBuilder, rows: usize, next: u64) -> Option<()> {
+        if rows.is_multiple_of(ROWS) {
+            self.store(page, rows, next)
+        } else {
+            self.building = Some(page);
+            Some(())
+        }
+    }
+
+    fn store(&self, page: PageBuilder, rows: usize, next: u64) -> Option<()> {
+        let PageBuilder {
+            builder, credit, ..
+        } = page;
+        let batch = builder.finish().ok()?;
+        if batch.get_array_memory_size() as u64 > credit.bytes()
+            || batch.num_rows() != (rows - 1) % ROWS + 1
+        {
+            return None;
+        }
+        let page = Page {
+            batch: Arc::new(credited_batch(batch, credit).ok()?),
+            next,
+        };
+        let mut pages = self.coverage.pages.pages.lock().ok()?;
+        if self.coverage.pages.abandoned.load(Ordering::Acquire) {
+            return None;
+        }
+        pages.insert((rows - 1) / ROWS, page);
+        Some(())
+    }
+
+    pub(super) fn finish(mut self, rows: usize, len: u64) -> Option<Coverage> {
+        if !rows.is_multiple_of(ROWS)
+            && let Some(page) = self.building.take()
+        {
+            // A rejected final allocation does not invalidate earlier pages.
+            let _ = self.store(page, rows, len);
+        }
+        self.completed()
+    }
+
+    pub(super) fn completed(self) -> Option<Coverage> {
+        if self.coverage.pages.abandoned.load(Ordering::Acquire)
+            || self.coverage.pages.pages.lock().ok()?.is_empty()
+        {
+            return None;
+        }
+        Some(self.coverage)
+    }
+}
+
+impl PageBuilder {
+    #[inline]
     pub(super) fn requested(&self, remaining: usize) -> bool {
         self.remaining.get(self.next) == Some(&remaining)
     }
 
-    // Builders only borrow a field until append returns. A missing slot,
-    // unsupported value or unavailable page leaves the row incomplete.
-    // complete_row then releases the unfinished page.
     fn target(&mut self, remaining: usize) -> Option<&mut TextRecordBatchBuilder> {
-        if !self.requested(remaining) {
+        self.requested(remaining).then_some(&mut self.builder)
+    }
+
+    pub(super) fn complete_row(&mut self) -> Option<()> {
+        if self.next != self.remaining.len() {
             return None;
         }
-        if self.building.is_none() {
-            self.begin_page()?;
-        }
-        self.building.as_mut().map(|(batch, _)| batch)
+        self.next = 0;
+        Some(())
     }
 
     pub(super) fn observe_text(&mut self, remaining: usize, value: Option<&str>) {
@@ -251,68 +344,6 @@ impl Capture {
         {
             self.next += 1;
         }
-    }
-
-    pub(super) fn sample(&mut self, values: &[ScalarValue]) {
-        for i in 0..self.coverage.ordinals.len() {
-            let index = self.coverage.ordinals[i];
-            if let Some(value) = values.get(index) {
-                self.observe(values.len() - index, value);
-            }
-        }
-    }
-
-    pub(super) fn append(
-        &mut self,
-        rows: usize,
-        reader: &mut Frames,
-        metrics: &TextReadMetrics,
-    ) -> Option<()> {
-        if self.next != self.remaining.len() {
-            return None;
-        }
-        self.next = 0;
-        if rows.is_multiple_of(ROWS) {
-            self.store(rows, reader.completed_offset(metrics).ok()?)?;
-        }
-        Some(())
-    }
-
-    fn store(&mut self, rows: usize, next: u64) -> Option<()> {
-        let (builder, credit) = self.building.take()?;
-        let batch = builder.finish().ok()?;
-        if batch.get_array_memory_size() as u64 > credit.bytes()
-            || batch.num_rows() != (rows - 1) % ROWS + 1
-        {
-            return None;
-        }
-        let page = Page {
-            batch: Arc::new(credited_batch(batch, credit).ok()?),
-            next,
-        };
-        let mut pages = self.coverage.pages.pages.lock().ok()?;
-        if self.coverage.pages.abandoned.load(Ordering::Acquire) {
-            return None;
-        }
-        pages.insert((rows - 1) / ROWS, page);
-        Some(())
-    }
-
-    pub(super) fn finish(mut self, rows: usize, len: u64) -> Option<Coverage> {
-        if !rows.is_multiple_of(ROWS) {
-            // A rejected final allocation does not invalidate earlier pages.
-            let _ = self.store(rows, len);
-        }
-        self.completed()
-    }
-
-    pub(super) fn completed(self) -> Option<Coverage> {
-        if self.coverage.pages.abandoned.load(Ordering::Acquire)
-            || self.coverage.pages.pages.lock().ok()?.is_empty()
-        {
-            return None;
-        }
-        Some(self.coverage)
     }
 }
 
