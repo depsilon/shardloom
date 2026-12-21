@@ -231,10 +231,86 @@ fn check_sequence_build(
                 assert_eq!(work.skew.hot_groups, 0);
             }
             #[cfg(debug_assertions)]
-            assert_eq!(
-                observation.finish().join_build_hash_rows,
-                if implicit { 0 } else { keys.len() as u64 }
-            );
+            {
+                let counts = observation.finish();
+                assert_eq!(
+                    counts.join_build_hash_rows,
+                    if implicit { 0 } else { keys.len() as u64 }
+                );
+                if shared.supplies_positions() {
+                    assert_eq!(counts.join_match_iterators, 0);
+                    assert_eq!(counts.join_group_length_checks, 0);
+                } else if work.skew.admitted_groups > 0 {
+                    assert!(counts.join_match_iterators > 0);
+                    assert!(counts.join_group_length_checks > 0);
+                    assert!(work.skew.rows_visited > 0);
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn unique_build_positions_preserve_null_gaps_and_unmatched_rows() {
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            for step in [1_i64, 3] {
+                // Both a contiguous key directory and a sparse one can index
+                // fewer keys than physical rows. Keep the first NULL as well
+                // as one on the far side of a chunk boundary.
+                let mut keys = (0..160).rev().map(|i| Some(i * step)).collect::<Vec<_>>();
+                keys.insert(0, None);
+                keys.insert(83, None);
+                let left = [keys[161], None, Some(-1), keys[1], keys[84], keys[1]];
+                for kind in [Kind::Inner, Kind::Full] {
+                    let binding = signed_spec(kind);
+                    let mut join = Join::bound(&binding, &probe_schema(), context.memory())?;
+                    for (i, chunk) in keys.chunks(41).enumerate() {
+                        join.build(signed_input(chunk, 41 * i, i % 3), context, 41)?;
+                    }
+                    #[cfg(debug_assertions)]
+                    let work =
+                        crate::local_primitives::native_relational_observation::Session::start();
+                    let shared = join.into_shared(&probe_schema(), context)?;
+                    let probe = Batch::new(signed_input(&left, 0, 1), &binding.left_keys, context)?;
+                    let mut actual = Vec::new();
+                    PositionProbe::Shared(&shared).match_positions(
+                        &probe,
+                        context,
+                        2,
+                        &mut |rows, build| {
+                            for (i, &row) in rows.iter().enumerate() {
+                                let ordinal = match build {
+                                    BuildRows::Borrowed(Some(rows)) => Some(rows[i]),
+                                    BuildRows::Nullable(present) => present.rows()[i].get(),
+                                    BuildRows::Borrowed(None) => panic!("expected build rows"),
+                                };
+                                actual.push((Some(row as u64), ordinal.map(|r| r as u64)));
+                            }
+                            Ok(())
+                        },
+                    )?;
+                    shared.finish(context, 17, &mut |array| {
+                        actual.extend(pairs(&array));
+                        Ok(())
+                    })?;
+                    assert_eq!(actual, reference(&left, &keys, kind));
+                    let observed = shared.join_work()?;
+                    assert_eq!(observed.skew.considered, 1);
+                    assert_eq!(observed.skew.hot_groups, 0);
+                    #[cfg(debug_assertions)]
+                    {
+                        let counts = work.finish();
+                        assert_eq!(counts.join_group_length_checks, 0);
+                        assert_eq!(counts.join_match_iterators, 0);
+                    }
+                }
+            }
             Ok(())
         })
         .unwrap();

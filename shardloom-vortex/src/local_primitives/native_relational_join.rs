@@ -444,6 +444,9 @@ impl<'a> Join<'a> {
         probe_only: bool,
         emit: &mut impl FnMut(usize, Option<usize>) -> Result<()>,
     ) -> Result<()> {
+        // The build cannot change during a probe. Only duplicates need
+        // the ordered chain or a hot range, including in a match frame.
+        let unique = !self.index.has_duplicates();
         for row in 0..left.len() {
             if row.is_multiple_of(1024) {
                 context.check_cancelled()?;
@@ -480,8 +483,12 @@ impl<'a> Join<'a> {
                     emit(row, None)?;
                 }
             } else if let Some(entry) = entry {
-                for right in self.index.rows(entry)? {
-                    emit(row, Some(right))?;
+                if unique {
+                    emit(row, Some(self.index.unique_match(entry)?))?;
+                } else {
+                    for right in self.index.rows(entry)? {
+                        emit(row, Some(right))?;
+                    }
                 }
             } else if self.spec.null_extends_build() {
                 emit(row, None)?;

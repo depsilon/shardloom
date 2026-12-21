@@ -199,12 +199,16 @@ impl RowIndex {
             work.skew.considered = 1;
             let mut groups = 0usize;
             let mut rows = 0usize;
-            for entry in 0..self.entries.len() {
-                cancellation.check()?;
-                let len = self.group_len(entry, cancellation)?;
-                if len >= HOT_MIN_ROWS {
-                    groups = groups.checked_add(1).ok_or_else(failed)?;
-                    rows = rows.checked_add(len).ok_or_else(failed)?;
+            // Every row beyond a key's first one owns a duplicate link.
+            // Without links the whole index is below the hot threshold.
+            if self.has_duplicates() {
+                for entry in 0..self.entries.len() {
+                    cancellation.check()?;
+                    let len = self.group_len(entry, cancellation)?;
+                    if len >= HOT_MIN_ROWS {
+                        groups = groups.checked_add(1).ok_or_else(failed)?;
+                        rows = rows.checked_add(len).ok_or_else(failed)?;
+                    }
                 }
             }
             work.skew.hot_groups = groups as u64;
@@ -285,6 +289,10 @@ impl RowIndex {
     }
 
     fn group_len(&self, position: usize, cancellation: &CancellationToken) -> Result<usize> {
+        #[cfg(all(test, debug_assertions))]
+        super::super::native_relational_observation::record(|counts| {
+            counts.join_group_length_checks += 1;
+        });
         let entry = self.entries.at(position);
         let mut len = 1usize;
         let tail = entry.duplicate_tail;
