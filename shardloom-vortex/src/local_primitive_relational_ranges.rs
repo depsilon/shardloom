@@ -155,9 +155,12 @@ impl<B, T> Pending<B, T> {
             }
         }
         let task = self.tasks.pop_front().expect("front range checked above");
-        let ((summary, delta), lease) = task.work.join()?.into_parts();
-        drop(lease);
+        let completed = task.work.join()?;
         context.check_cancelled()?;
+        // Keep the task slot charged through ordered merge. Bind the summary
+        // after the lease so it drops first if delta accounting fails.
+        let (result, _task_credit) = completed.into_parts();
+        let (summary, delta) = result;
         context.merge_worker_delta(delta)?;
         merge(summary)
     }
