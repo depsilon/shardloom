@@ -279,18 +279,27 @@ fn masked_prefix_keeps_the_original_storage_and_yields_to_pressure() {
                 let selection = Take::indexed(bound, 137, false, ctx, |i| Ok(Some(id(i))))?;
                 let original = selection.indices().unwrap();
                 let start = memory.snapshot();
-                let covered = |i: usize| i.is_multiple_of(3);
-                let (filtered, count) = original.try_masked_prefix(131, ctx, covered)?.unwrap();
-                assert_eq!(count, 44);
+                let covered = |value: usize| (bound - 1 - value).is_multiple_of(3);
+                let mask = original.try_masked_prefix(131, ctx, covered)?.unwrap();
+                assert_eq!(mask.reused, 44);
+                let filtered = mask.indices.unwrap();
                 assert!(filtered.checked(bound - 1).is_err());
                 let (owner, identity) = filtered.checked(bound)?;
                 assert!(!identity);
                 let positions = Rows::Native(owner);
                 assert_eq!(positions.len(), 131);
                 for i in 0..131 {
-                    assert_eq!(positions.at(i), (!covered(i)).then_some(id(i)));
+                    assert_eq!(positions.at(i), (!covered(id(i))).then_some(id(i)));
                 }
                 assert!(filtered.try_masked_prefix(120, ctx, covered)?.is_none());
+                let all = filtered
+                    .try_masked_prefix(120, ctx, |row| {
+                        assert!(!covered(row));
+                        true
+                    })?
+                    .unwrap();
+                assert!(all.indices.is_none());
+                assert_eq!(all.reused, 80);
                 let bytes = |array: &ArrayRef| {
                     array
                         .as_::<Primitive>()
@@ -305,6 +314,9 @@ fn masked_prefix_keeps_the_original_storage_and_yields_to_pressure() {
                 drop(filtered);
                 assert_eq!(memory.snapshot().reserved_bytes, start.reserved_bytes);
                 let _held = memory.reserve(start.limit_bytes - start.reserved_bytes)?;
+                let known = original.try_masked_prefix(131, ctx, |_| true)?.unwrap();
+                assert_eq!(known.reused, 131);
+                assert!(known.indices.is_none());
                 assert!(original.try_masked_prefix(131, ctx, covered)?.is_none());
                 assert_eq!(
                     memory.snapshot().denied_reservations,
@@ -315,6 +327,49 @@ fn masked_prefix_keeps_the_original_storage_and_yields_to_pressure() {
         })
         .unwrap();
     assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn nullable_masks_keep_holes_and_the_last_present_bit_in_source_order() {
+    use crate::local_primitives::{native_local_selection::Take, native_payload::Rows};
+    let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            let missing = [0, 7, 8, 63, 64, 65, 127, 129, 135];
+            for bound in [257, 70_000, (u32::MAX as usize).saturating_add(2)] {
+                let row = |i| (!missing.contains(&i)).then_some(bound - 1 - i);
+                let take = Take::indexed(bound, 137, true, ctx, |i| Ok(row(i)))?;
+                let checked = take.indices().unwrap();
+                let before = Rows::Native(checked.checked(bound)?.0);
+                let covered = |source| {
+                    let i = bound - 1 - source;
+                    assert!(i < 137 && !missing.contains(&i));
+                    i % 5 != 1
+                };
+                for len in [2, 8, 9, 63, 64, 65, 66, 128, 130, 136, 137] {
+                    let mask = checked.try_masked_prefix(len, ctx, covered)?;
+                    let hits = (0..len).filter(|&i| row(i).is_some_and(covered)).count();
+                    if hits == 0 {
+                        assert!(mask.is_none());
+                        continue;
+                    }
+                    let mask = mask.unwrap();
+                    assert_eq!(mask.reused, hits);
+                    let filtered = mask.indices.unwrap();
+                    let after = Rows::Native(filtered.checked(bound)?.0);
+                    assert_eq!(after.len(), len);
+                    for i in 0..len {
+                        assert_eq!(after.at(i), row(i).filter(|&id| !covered(id)));
+                    }
+                }
+                for i in 0..137 {
+                    assert_eq!(before.at(i), row(i));
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.memory().snapshot().reserved_bytes, 0);
 }
 
 #[test]

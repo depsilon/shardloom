@@ -359,7 +359,7 @@ impl<'a> Input<'a> {
         if let Some((column, positions)) = reusable
             && pending != 0
         {
-            column.remember_text(positions[..pending].iter().copied(), context)?;
+            column.remember_text(positions[..pending].iter().copied().map(Some), context)?;
         }
         Ok(())
     }

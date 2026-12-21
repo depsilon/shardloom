@@ -120,6 +120,74 @@ fn onpair_runs_only_prove_admitted_coordinates_and_keep_mixed_ordinals() {
     assert_eq!(memory.snapshot().reserved_bytes, 0);
 }
 
+fn nullable(
+    input: &Source,
+    rows: &[Option<usize>],
+    build: bool,
+    context: &NativeExecutionContext<'_>,
+) -> Result<Counts> {
+    let column = input.column(0)?;
+    let source_len = column.selected().unwrap().len();
+    let take = Take::indexed(source_len, rows.len(), true, context, |i| Ok(rows[i]))?;
+    let observation = Session::start();
+    let result = column.validate_hidden(&take, build, context);
+    let counts = observation.finish();
+    result?;
+    Ok(counts)
+}
+
+#[test]
+fn outer_hidden_text_reuses_only_present_build_positions() {
+    let session = ResidentVortexSession::new(32 << 20, 1).unwrap();
+    let memory = session.shared_memory_pool();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            let label = packed(ctx);
+            let parts = [record(label), record(encoded(ctx))];
+            let input = source(&parts, ctx)?;
+            let column = input.column(0)?;
+            nullable(&input, &[None; 77], true, ctx)?;
+            assert!(column.known_text().is_none());
+            let first = [Some(91), None, Some(8211), Some(91), None];
+            nullable(&input, &first, true, ctx)?;
+            let known = column.known_text().expect("present rows have a receipt");
+            assert!(known(91) && known(8211) && !known(0));
+            let mut next = [Some(123); 137];
+            for i in [0, 1, 63, 64, 65, 122, 136] {
+                next[i] = None;
+            }
+            next[127] = Some(91);
+            let checked = nullable(&input, &next, true, ctx)?;
+            assert_eq!(checked.join_token_segments, 1);
+            assert_eq!(checked.join_masked_text_rows, 130);
+            assert_eq!(checked.payload_validation_view_gather_rows, 0);
+            assert!(known(123) && !known(0));
+            // One unproved FSST coordinate stays at its original position.
+            next[125] = Some(8212);
+            let mixed = nullable(&input, &next, true, ctx)?;
+            assert_eq!(mixed.join_reused_text_rows, 10);
+            assert_eq!(mixed.join_masked_text_rows, 119);
+            assert_eq!(mixed.payload_validation_view_gather_rows, 126);
+            assert!(known(8212) && !known(0));
+            let again = nullable(&input, &next, true, ctx)?;
+            assert_eq!(again.join_reused_text_rows, 130);
+            assert_eq!(again.payload_validation_view_gather_rows, 0);
+            assert_eq!(
+                nullable(&input, &next, false, ctx)?.payload_validation_view_gather_rows,
+                137
+            );
+            let fresh = source(&parts, ctx)?;
+            assert_eq!(
+                nullable(&fresh, &next, true, ctx)?.payload_validation_view_gather_rows,
+                137
+            );
+            assert!(nullable(&input, &[None, Some(8340)], true, ctx).is_err());
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
 #[test]
 fn onpair_tokens_keep_the_first_error_and_failed_frames_publish_nothing() {
     let session = ResidentVortexSession::new(32 << 20, 1).unwrap();
@@ -157,6 +225,15 @@ fn onpair_tokens_keep_the_first_error_and_failed_frames_publish_nothing() {
             assert!(plain.to_string().to_lowercase().contains("utf"), "{plain}");
             let known = input.column(0)?.known_text().unwrap();
             assert!(known(8211) && known(3));
+            assert!(!known(11) && !known(9121) && !known(8211 + 8077));
+            let mut outer = later.iter().copied().map(Some).collect::<Vec<_>>();
+            for row in [0, 3, 64, 156, 170] {
+                outer[row] = None;
+            }
+            let plain = nullable(&input, &outer, false, ctx).unwrap_err();
+            let checked = nullable(&input, &outer, true, ctx).unwrap_err();
+            assert_eq!(plain.to_string(), checked.to_string());
+            assert!(plain.to_string().to_lowercase().contains("utf"), "{plain}");
             assert!(!known(11) && !known(9121) && !known(8211 + 8077));
             later[90] = 12;
             later[157] = 11;

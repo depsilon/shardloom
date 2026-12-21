@@ -115,16 +115,28 @@ impl Column {
             return ordinary();
         }
         let (owner, _) = indices.checked(source.len())?;
-        if !owner.all_valid() || owner.len() == 0 {
+        let rows = native_payload::Rows::Native(owner);
+        if !rows.any_present() {
             return ordinary();
         }
-        let rows = native_payload::Rows::Native(owner);
-        let at = |i| rows.at(i).expect("checked non-null build coordinate");
+        #[cfg(all(test, debug_assertions))]
+        let mut reused = 0;
         let mut pending = rows.len();
         if let Some(known) = self.known_text() {
             // Removing arbitrary hits could renumber a later UTF-8 error.
             // Keep the original order through the final unproved ordinal.
-            while pending > 0 && known(at(pending - 1)) {
+            while pending > 0 {
+                // An unmatched outer row has no source coordinate. Its
+                // placeholder bits can neither supply nor receive proof.
+                if let Some(row) = rows.at(pending - 1) {
+                    if !known(row) {
+                        break;
+                    }
+                    #[cfg(all(test, debug_assertions))]
+                    {
+                        reused += 1;
+                    }
+                }
                 pending -= 1;
                 if pending.is_multiple_of(1024) {
                     context.check_cancelled()?;
@@ -133,7 +145,7 @@ impl Column {
         }
         #[cfg(all(test, debug_assertions))]
         crate::local_primitives::native_relational_observation::record(|counts| {
-            counts.join_reused_text_rows += (rows.len() - pending) as u64;
+            counts.join_reused_text_rows += reused;
         });
         if pending == 0 {
             return context.check_cancelled();
@@ -145,27 +157,27 @@ impl Column {
         if pending >= u64::BITS as usize
             && source.is::<vortex::array::arrays::Chunked>()
             && let Some(known) = self.known_text()
-            && let Some((masked, reused)) = {
+            && let Some(masked) = {
                 let tokens = self.tokens.directory(&source, context)?;
-                indices.try_masked_prefix(pending, context, |i| {
-                    let row = at(i);
+                indices.try_masked_prefix(pending, context, |row| {
                     known(row) || tokens.is_some_and(|directory| directory.proves(row))
                 })?
             }
         {
-            // Another worker may have certified the last pending row
-            // while this worker was constructing the validity mask.
-            if reused < pending {
+            // The token directory or a concurrent validation can cover
+            // every remaining present row without another Vortex take.
+            debug_assert!((1..=pending).contains(&masked.reused));
+            if let Some(indices) = &masked.indices {
                 native_payload::validate_selection(
                     &source,
-                    &masked,
+                    indices,
                     &dtype.as_nullable(),
                     context,
                 )?;
             }
             #[cfg(all(test, debug_assertions))]
             crate::local_primitives::native_relational_observation::record(|counts| {
-                counts.join_masked_text_rows += reused as u64;
+                counts.join_masked_text_rows += masked.reused as u64;
             });
         } else if pending == rows.len() {
             ordinary()?;
@@ -173,7 +185,7 @@ impl Column {
             let prefix = indices.prefix(pending, context)?;
             native_payload::validate_selection(&source, &prefix, &dtype, context)?;
         }
-        self.remember_text((0..pending).map(at), context)
+        self.remember_text((0..pending).map(|i| rows.at(i)), context)
     }
 
     pub(super) fn can_remember_text(&self) -> bool {
@@ -189,7 +201,7 @@ impl Column {
     // A borrowed key locates each ordinal in the same source space as a take.
     pub(super) fn remember_text(
         &self,
-        rows: impl Iterator<Item = usize>,
+        rows: impl Iterator<Item = Option<usize>>,
         context: &NativeExecutionContext<'_>,
     ) -> Result<()> {
         context.check_cancelled()?;
@@ -203,8 +215,10 @@ impl Column {
                 if i.is_multiple_of(1024) {
                     context.check_cancelled()?;
                 }
-                debug_assert!(row < self.text_rows);
-                receipt.mark(row);
+                if let Some(row) = row {
+                    debug_assert!(row < self.text_rows);
+                    receipt.mark(row);
+                }
             }
         }
         context.check_cancelled()
