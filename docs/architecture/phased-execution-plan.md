@@ -411,11 +411,12 @@ records completed decisions. Preserve the per-request regressions.
       - [x] [Dictionary validation](../benchmarks/parquet-arrow-2026-12-21/complete-domain-validation/README.md)
         covers complete and sliced join ranges. Reject live invalid codes
         before provider access. Retain the correction and the separate
-        scale losses. Use this build as the next comparison parent.
-      - [ ] [Shared set inputs](../benchmarks/parquet-arrow-2026-12-21/held-set-consumption/README.md)
-        reduced the work of 24 requests but increased the 489 workflow.
-        Exclude that build. Test a verified extent from IPC batch headers
-        with one directory shared by binding and ordered reading.
+        scale losses.
+      - [x] [Shared set inputs](../benchmarks/parquet-arrow-2026-12-21/indexed-set-input/README.md)
+        use the same IPC directory for binding and ordered reading. The
+        [first trial](../benchmarks/parquet-arrow-2026-12-21/held-set-consumption/README.md)
+        stays excluded. Retain the complete change after checking all 833
+        answers. All 36 set requests with fewer delivered rows improved.
       - [ ] Trace group key identity and window partition ownership next.
         Keep original error order and validated source positions across
         chunk boundaries and worker merges.
@@ -860,9 +861,9 @@ existing replay and effect limits on one-shot inputs.
 
 The [December 21 set trial](../benchmarks/parquet-arrow-2026-12-21/held-set-consumption/README.md)
 proved the whole and subset counts on four input forms. All six IPC
-requests retained replay. Before another decision, test the same held
-extent under source replacement, unsupported streams, memory pressure,
-nullable group counts and parallel range admission.
+union requests retained replay. The [retained change](../benchmarks/parquet-arrow-2026-12-21/indexed-set-input/README.md)
+uses the exact extent of a held IPC file. It covers source replacement,
+unindexed streams, memory pressure, nullable counts and parallel admission.
 
 #### When a text filter can consume a dictionary directly
 
