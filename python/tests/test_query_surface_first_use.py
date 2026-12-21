@@ -502,6 +502,41 @@ class FirstUseEvidenceTests(unittest.TestCase):
             self.assertIn(text, report)
         self.assertIn(report.split("\n\n")[0], (folder / "README.md").read_text(encoding="utf8"))
 
+    def test_report_owners_improve_setup_preserve_native_binaries_and_keep_original_parent(self):
+        folder = HERE / "report-owners"
+        runs = json.loads((folder / "runs.json").read_bytes())
+        parent = json.loads((HERE / "unique-positions/runs.json").read_bytes())["candidate"]
+        self.assertEqual(runs["retained_record"], self.verify["POSITION_RUNS"])
+        self.assertEqual(runs["parent"]["revision"], parent["revision"])
+        self.assertEqual(runs["candidate"]["runtime"], parent["runtime"])
+        self.assertEqual(runs["controls"], 560)
+        self.assertEqual(runs["checks"]["matrices"], dict(ran=14, reported_skips=0))
+        self.assertEqual(runs["checks"]["wheel_declarations"]["pairs"], 18)
+        self.assertTrue(self.verify["comparison"](report_owners=True)[2])
+        _, changes, pairs = self.verify["verified"](report_owners=True)
+        self.assertEqual(changes["all"].faster, (485, 172, 211, 215, 142, 449))
+        self.assertEqual(runs["checks"]["new"], dict(ran=48, reported_skips=0))
+        for group in ("all", "matched", "prepared"):
+            self.assertLess(changes[group].delta[0], 0)
+            self.assertGreater(changes[group].delta[1], 0)
+            self.assertLess(changes[group].delta[-1], 0)
+        frames = [(a, b) for r, a, b in pairs if r["surface"] == "dataframe"]
+        self.assertEqual(len(frames), 459)
+        self.assertEqual(sum(b[0] < a[0] for a, b in frames), 458)
+        launches = self.verify["cli_history"](through="report-owners")
+        self.assertEqual(len(launches), 21)
+        self.assertEqual(launches[-1][0], parent["runtime"]["binary"])
+        self.assertEqual(launches[-1][2], [b[2] for row, _, b in pairs if row["surface"] == "cli_sql"])
+        report = self.verify["report"](report_owners=True)
+        for text in (
+            "8.488534 → 8.097513", "24.410754 → 24.082950", "24.365097 → 24.040425",
+            "12.761986 → 12.818847", "8.278287 → 7.906555", "17.968 → 17.173 ms",
+            "144.646914 → 144.132203", "19.737449 → 18.891936  1118 faster",
+            "69.909749 → 69.965913", "Supplementary inputs identical to the paired parent (80/80)",
+        ):
+            self.assertIn(text, report)
+        self.assertIn(report.split("\n\n")[0], (folder / "README.md").read_text(encoding="utf8"))
+
     def test_unique_positions_preserve_the_paired_join_controls_and_vortex_regressions(self):
         folder = HERE / "unique-positions"
         runs = json.loads((folder / "runs.json").read_bytes())

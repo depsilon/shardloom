@@ -41,6 +41,10 @@ The [unique build position comparison](unique-positions/README.md)
 then changed both binaries. Keep the 0.070856 s improvement in the
 original 489 workflows and the 0.006230 s improvement across all 1,125
 alongside the increased costs on both Vortex joins at scale.
+[Deferring report and command dependencies](report-owners/README.md)
+then saved 0.327803 s across the 489 workflows. The same native binaries
+recorded 0.056861 s more engine time. Setup improved on 458 of 459
+DataFrame requests.
 
 This check compares the local Python changes with `f891ca925`. It starts
 no native session, opens no dataset and takes no timings. The [first-use

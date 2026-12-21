@@ -33,6 +33,7 @@ FRAGMENT_RUNS = "294bfd797998e48116dbb6a2ff7d4fefcd5817cfbea85d2e35ba3d836192393
 COUNT_RUNS = "950a3645bb9a50c0f3536ca0be03ad4db47ca4859434145307cb65ab1bee741e"
 MEMBER_RUNS = "0495623c68204850628bb6fbb1b5c95de87ac3d5dc80dfcde84e6c332d0b363e"
 POSITION_RUNS = "e9767f21189c4e9fbf49504e275bdf976712e9776dfd9c054b77f96b2cf4ec72"
+BOUNDARY_RUNS = "ca41b4c8aef78d7212b3ec5734f31361d86e8bf630d6fff16286fc53fdbc38d3"
 ORC_PAIR = "cada7954e156122a76466a3bd336a53db1798495c8d9ce56fbd42830c59a92b5"
 ARCHIVED = {
     # Receipt, retention, and the exact retained parent used for its 489 controls.
@@ -48,6 +49,7 @@ ARCHIVED = {
     "aligned-counts": (COUNT_RUNS, False, "nullable-matches", MATCH_RUNS),
     "shared-members": (MEMBER_RUNS, True, "nullable-matches", MATCH_RUNS),
     "unique-positions": (POSITION_RUNS, True, "shared-members", MEMBER_RUNS),
+    "report-owners": (BOUNDARY_RUNS, True, "unique-positions", POSITION_RUNS),
 }
 OFFSETS = "6672b668f6fc521987625f7bd83b0e530e5efb99f8e6e8ddc68c8630bf291ca8"
 
@@ -92,7 +94,7 @@ def check_builds(runs, *, owners=False, archived=False):
     if any((parent["runtime"][key] != candidate["runtime"][key]) != (comparison_name in native_trials) for key in binaries):
         raise ValueError("unexpected change to native runtime")
     schedule = [489, 636] if archived else [489, 489, 636]
-    python_controls = {"lazy-operations", "fragment-facts", "shared-members"}
+    python_controls = {"lazy-operations", "fragment-facts", "shared-members", "report-owners"}
     controls = 560 if comparison_name in python_controls else native_trials.get(comparison_name, 105)
     if (runs["freeze"] != schedule or runs["controls"] != controls
             or runs["installed_packages"]["files"] != 992 or runs["installed_packages"]["artifacts"] != 41
@@ -423,7 +425,7 @@ def report(*, regressions=False, **options):
                       "", "Five-million-row joins (3)", *_clock_lines(scale)])
     if folder.name in {"selected-codes", "nullable-matches", "unique-positions"}:
         lines.extend(_join_lines(folder, pairs))
-    if folder.name == "shared-members":
+    if folder.name in {"shared-members", "report-owners"}:
         dataframes = [p for p in pairs if p[0]["surface"] == "dataframe"]
         if len(dataframes) != 459:
             raise ValueError("changed DataFrame setup controls")
@@ -500,5 +502,6 @@ if __name__ == "__main__":
     group.add_argument("--aligned-counts", action="store_true", help="Verify the count merge and retained input controls.")
     group.add_argument("--shared-members", action="store_true", help="Verify the deferred adapter declarations.")
     group.add_argument("--unique-positions", action="store_true", help="Verify the unique build position trial.")
+    group.add_argument("--report-owners", action="store_true", help="Verify the report and command dependency trial.")
     group.add_argument("--owners", action="store_true", help="Verify deferred Python owners on the new writer.")
     print(report(**vars(parser.parse_args())))

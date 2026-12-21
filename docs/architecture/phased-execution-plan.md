@@ -398,7 +398,11 @@ records completed decisions. Preserve the per-request regressions.
        The [shared member declarations](../benchmarks/native-requests-formats-2026-12-19/first-use/shared-members/README.md)
        reduced first-use source by 20,051 bytes and improved 453 of
        459 DataFrame setups. Keep the same deferred implementations.
-       Look next for work that can leave the common import path.
+       Moving [report and command dependencies](../benchmarks/native-requests-formats-2026-12-19/first-use/report-owners/README.md)
+       behind their first use removed one module and 10,044 source bytes
+       from the scan and join declaration. Setup improved on 458 of 459
+       DataFrame requests. Preserve the native reference and the
+       distinction between plain reads and explicitly requested reports.
        Keep raw SQL on its admitted binder and preserve name resolution,
        error order, source identity, grants and cancellation. Check the
        same physical work across SQL, CLI, typed and DataFrame requests.
