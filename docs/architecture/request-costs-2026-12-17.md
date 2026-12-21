@@ -230,6 +230,14 @@ public collection. Keep the native observations separate. The next
 first-use question is how much of the remaining common module work the
 first request actually uses.
 
+The [unique build position comparison](../benchmarks/native-requests-formats-2026-12-19/first-use/unique-positions/README.md)
+kept the Python declarations fixed. Setup still moved by 0.043818 s
+across the 489. The five-million-row joins produced the same 4,901,137
+matches. Direct and prepared Vortex both carried ten additional fields
+into validation. The logical cell counts include values with proofs.
+Use those counts to identify obligations, and separate actual reads,
+decodes and validation work before attributing the difference.
+
 [Caller detail](../benchmarks/evidence/native-request-costs-2026-12-17/dataframe.csv)
 also separates file opening (1.693 ms) from reading Parquet footers
 (75.191), Vortex footers (26.349) and IPC footers (0.996).

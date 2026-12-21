@@ -371,19 +371,33 @@ impl RowIndex {
         Ok(true)
     }
 
+    fn first_and_tail(&self, entry: usize) -> Result<(usize, usize)> {
+        if entry < self.adaptive.consecutive_rows {
+            return Ok((entry, EMPTY));
+        }
+        let stored = self.entries.get(entry).ok_or_else(failed)?;
+        Ok((stored.first, stored.duplicate_tail))
+    }
+
+    /// Only a complete physical sequence uses entry numbers as row numbers.
+    /// A unique hash entry can follow skipped NULLs in the original build.
+    pub(super) fn unique_match(&self, entry: usize) -> Result<usize> {
+        debug_assert!(!self.has_duplicates());
+        self.first_and_tail(entry).map(|(row, _)| row)
+    }
+
     pub(super) fn rows(&self, entry: usize) -> Result<Rows<'_>> {
+        #[cfg(all(test, debug_assertions))]
+        super::native_relational_observation::record(|counts| {
+            counts.join_match_iterators += 1;
+        });
         if let Some(rows) = self.adaptive.hot_rows(entry)? {
             return Ok(Rows::Hot {
                 index: self,
                 rows: rows.iter(),
             });
         }
-        let (first, tail) = if entry < self.adaptive.consecutive_rows {
-            (entry, EMPTY)
-        } else {
-            let stored = self.entries.get(entry).ok_or_else(failed)?;
-            (stored.first, stored.duplicate_tail)
-        };
+        let (first, tail) = self.first_and_tail(entry)?;
         Ok(Rows::Linked {
             index: self,
             first: Some(first),

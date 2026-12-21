@@ -410,8 +410,10 @@ records completed decisions. Preserve the per-request regressions.
        [layout check](source-aware-execution-review-2026-12-13.md#outer-joins-with-missing-build-positions)
        found the same label payload encodings and different zone metadata.
        Nullable build selections now use that field's prior proof for
-       present coordinates. Follow remaining repeated work into key
-       preparation and grouped updates. Preserve selection order,
+       present coordinates. The sealed index now supplies unique build
+       positions without constructing duplicate iterators. Check which
+       hidden values a held source can prove before opening their data,
+       then follow work into grouped updates. Preserve selection order,
        validity, cancellation and the original error for unproved values.
     4. **Scheduling, memory and writers.** The [shared ORC range reader](../benchmarks/native-requests-formats-2026-12-19/orc-stripes/README.md)
        improved all 53 requests with a second reader and reduced engine
@@ -617,6 +619,13 @@ records completed decisions. Preserve the per-request regressions.
       setup fell 0.418167 s and workflow fell 0.328398 s. Engine time
       rose 0.073774 s. Preserve the native references, the CSV increase
       and both dropped trials against the same retained parent.
+    - [x] **Use the stored first row of a unique build key.** The
+      [paired join comparison](../benchmarks/native-requests-formats-2026-12-19/first-use/unique-positions/README.md)
+      saved 0.070856 s across 489 workflows and 0.000652 s in their
+      engine total. Keep the exact unique position lookup and the
+      skipped hot-group inspection. The 102 original joins added
+      0.039289 s of engine time despite 81 faster requests. Preserve
+      both Vortex regressions and the differing read counts.
     - [x] **Test shared operator work.** The [results](operator-experiments-2026-12-17.md#results-on-the-retained-build)
       map all thirty proposals to their trials or inspection evidence.
       Stable integer placement avoided comparisons across shuffled
