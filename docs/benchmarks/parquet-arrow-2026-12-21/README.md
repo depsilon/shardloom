@@ -3,9 +3,12 @@
 Follow the [ordered group change](bounded-key-sums/README.md),
 [worker and first-use study](shared-costs/README.md),
 [dictionary coverage trial](covered-domains/README.md),
-[deferred declarations](deferred-scalars/README.md) and
-[range memory correction](range-ownership/README.md) for subsequent
-decisions. The table below preserves the original four-engine comparison.
+[deferred declarations](deferred-scalars/README.md),
+[range memory correction](range-ownership/README.md),
+[set consumption trial](held-set-consumption/README.md) and
+[dictionary validation](complete-domain-validation/README.md) for subsequent
+decisions. The two latest trials share the range correction as their parent.
+The table below preserves the original four-engine comparison.
 
 All **104** local observations matched the independent ordered answers.
 The [profile and clock definitions](../../../benchmarks/traditional_analytics/query_surface/arrow_comparison/README.md)

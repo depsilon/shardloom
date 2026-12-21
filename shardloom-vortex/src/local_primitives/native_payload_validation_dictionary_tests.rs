@@ -14,6 +14,29 @@ use vortex::{
 };
 
 #[test]
+fn complete_dictionary_checks_only_referenced_labels_across_record_owners() {
+    use super::validation_tests::{check_copy_agreement, record};
+    let labels = VarBinViewArray::from_iter_str(["unused", "é", "outlined value beyond 12 bytes"])
+        .into_array();
+    let codes =
+        PrimitiveArray::from_option_iter([Some(2_u16), None, Some(1), Some(1), Some(2), Some(1)])
+            .into_array();
+    let column = DictArray::try_new(codes, labels).unwrap().into_array();
+    for validity in [Validity::NonNullable, Validity::AllValid] {
+        let array = record(vec![("hidden", column.clone())], validity);
+        check_copy_agreement(&array, None);
+        #[cfg(debug_assertions)]
+        {
+            let counts = super::validation_tests::observe_validation(&array);
+            assert_eq!(counts.payload_validation_dictionary_rows, 6);
+            assert_eq!(counts.payload_validation_referenced_codes, 2);
+            assert_eq!(counts.payload_validation_gathered_codes, 0);
+            assert_eq!(counts.payload_validation_scalar_calls, 0);
+        }
+    }
+}
+
+#[test]
 fn selected_dictionary_verifies_codes_and_values_with_independent_nulls() {
     let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
     let memory = session.memory().clone();
@@ -132,17 +155,35 @@ fn selected_dictionary_rejects_invalid_live_codes_before_view_access() {
                 let dictionary = DictArray::try_new(codes, values.clone())
                     .unwrap()
                     .into_array();
+                let error = validate_selection(&dictionary, None, dictionary.dtype(), context)
+                    .unwrap_err()
+                    .to_string();
+                assert!(
+                    error.contains("dictionary code exceeds its value domain"),
+                    "{error}"
+                );
+                assert_eq!(
+                    take(&dictionary, None, dictionary.dtype(), context)
+                        .unwrap_err()
+                        .to_string(),
+                    error
+                );
                 for (positions, bad) in [
                     ([2, 0, 2, 3, 0], false),
                     ([2, 0, 2, 3, 1], true),
                     ([0, 2, 0, 2, 0], false),
                 ] {
-                    let take = Take::indexed(4, positions.len(), false, context, |i| {
+                    let selection = Take::indexed(4, positions.len(), false, context, |i| {
                         Ok(Some(positions[i]))
                     })?;
-                    let (source, indices) = take.parts(&dictionary, context)?;
+                    let (source, indices) = selection.parts(&dictionary, context)?;
                     let before = memory.snapshot().reserved_bytes;
                     let result = validate_selection(&source, indices, dictionary.dtype(), context);
+                    let output = take(&source, indices, dictionary.dtype(), context).map(drop);
+                    assert_eq!(
+                        result.as_ref().map_err(ToString::to_string),
+                        output.as_ref().map_err(ToString::to_string)
+                    );
                     if bad {
                         let error = result.unwrap_err().to_string();
                         assert!(
@@ -159,6 +200,38 @@ fn selected_dictionary_rejects_invalid_live_codes_before_view_access() {
         })
         .unwrap();
     assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn dictionary_codes_follow_the_observed_slice_and_parent_mask() {
+    use super::validation_tests::{check_copy_agreement, record};
+    let labels = VarBinViewArray::from_iter_bin([b"left".as_slice(), b"right"]).into_array();
+    let codes = PrimitiveArray::from_iter([9_i16, 1, 0, 0, 1, -1]).into_array();
+    let column = DictArray::try_new(codes, labels).unwrap().into_array();
+    let whole = |start, end| {
+        record(
+            vec![("value", column.slice(start..end).unwrap())],
+            Validity::NonNullable,
+        )
+    };
+    check_copy_agreement(&whole(1, 5), None);
+    check_copy_agreement(&whole(1, 1), None);
+    for (start, end) in [(0, 1), (4, 6), (1, 6)] {
+        check_copy_agreement(
+            &whole(start, end),
+            Some("dictionary code exceeds its value domain"),
+        );
+    }
+    for visible in [false, true] {
+        let parent = record(
+            vec![("value", column.clone())],
+            Validity::from_iter([false, true, true, true, true, visible]),
+        );
+        check_copy_agreement(
+            &parent,
+            visible.then_some("dictionary code exceeds its value domain"),
+        );
+    }
 }
 
 #[test]
@@ -300,6 +373,7 @@ fn selected_dictionary_definite_null_codes_leave_shared_values_cold() {
             let dictionary = DictArray::try_new(codes, shared.clone())
                 .unwrap()
                 .into_array();
+            validate_selection(&dictionary, None, dictionary.dtype(), context)?;
             let selected = Take::indexed(7, 37, false, context, |i| Ok(Some(6 - i % 7)))?;
             let (source, indices) = selected.parts(&dictionary, context)?;
             validate_selection(&source, indices, dictionary.dtype(), context)?;
@@ -388,6 +462,27 @@ fn selected_dictionary_preserves_first_selected_error_and_forgets_previous_domai
                 DType::Utf8(Nullability::NonNullable),
             )
             .into_array();
+            for (values, first_error) in [(&valid, None), (&damaged, Some(0)), (&valid, None)] {
+                let dictionary = DictArray::try_new(codes.clone(), values.clone())
+                    .unwrap()
+                    .into_array();
+                let result = validate_selection(&dictionary, None, dictionary.dtype(), context)
+                    .map_err(|e| e.to_string());
+                let copied = take(&dictionary, None, dictionary.dtype(), context)
+                    .map(drop)
+                    .map_err(|e| e.to_string());
+                assert_eq!(result, copied);
+                if let Some(index) = first_error {
+                    let error = result.unwrap_err();
+                    assert!(
+                        error.contains("invalid utf-8")
+                            && error.contains(&format!("at index {index}")),
+                        "{error}"
+                    );
+                } else {
+                    result.unwrap();
+                }
+            }
             for positions in [[1, 2, 3, 2, 5, 1], [2, 5, 4, 4, 0, 2], [1, 0, 4, 0, 3, 5]] {
                 let selected = Take::indexed(6, 6, false, context, |i| Ok(Some(positions[i])))?;
                 for (values, clean) in [(&valid, true), (&damaged, false), (&valid, true)] {

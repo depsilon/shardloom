@@ -2229,6 +2229,14 @@ One-shot producers, spill plans, changed fields, additional retained
 definitions, early consumers, different sources and insufficient memory
 keep their existing execution contract.
 
+The [whole and subset UNION trial](../benchmarks/parquet-arrow-2026-12-21/held-set-consumption/README.md)
+used this relationship to reduce both kinds of union. Only a complete
+grouped count can replace both streams of occurrences with counts.
+For a nullable argument, each occurrence with a null argument contributes
+zero. This trial remains outside the retained build. Its [30 scan pairs](../benchmarks/parquet-arrow-2026-12-21/held-set-consumption/scans.csv)
+show that IPC still replayed every case. The directory must establish
+batch lengths before a row-based estimate can safely admit grouping.
+
 ### Reusing an exact decision within a set input
 
 For `INTERSECT` and `EXCEPT`, the
@@ -3016,6 +3024,14 @@ all 8,037 rows. [Differential tests](../../shardloom-vortex/src/local_primitives
 cover nullable codes and labels, binary values, repeated positions,
 pressure, cancellation and invalid text. These checks measure work.
 The December 15 comparison predates this change.
+
+The [December 21 validation check](../benchmarks/parquet-arrow-2026-12-21/complete-domain-validation/README.md)
+extends the same proof to complete and sliced contiguous selections.
+For 8,192 rows or a contiguous 6,144-row slice the fixture visits
+129 labels without gathering a code array. When the proof declines,
+both retained and discarded selections check their live dictionary
+codes before the provider can take a text or binary view. Empty slices,
+masked parents and unselected positions cannot introduce a new error.
 
 ### Giving one group ordinal to a list span
 

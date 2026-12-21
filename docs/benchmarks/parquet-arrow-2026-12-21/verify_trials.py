@@ -20,6 +20,8 @@ FORMATS = ("orc", "direct-vortex")
 STUDIES = {
     "deferred-scalars": ("bounded-key-sums", True),
     "range-ownership": ("bounded-key-sums", False),
+    "held-set-consumption": ("range-ownership", False),
+    "complete-domain-validation": ("range-ownership", False),
 }
 
 
@@ -128,6 +130,38 @@ def scale_tables(folder, baseline, before, after, totals):
     return "\n\n".join(output)
 
 
+def verify_scans(prior, folder):
+    """Cross-check the compact extract against both builds' request digests."""
+    def unions(directory):
+        result = {}
+        for name in ("observations", "formats"):
+            for row in rows(directory / f"{name}.csv"):
+                if not row["query"].startswith("set_union_"):
+                    continue
+                key = (row["query"], row["profile"], row["format"])
+                check(key not in result, "repeated set observation")
+                packet_key = "packet_sha256" if name == "formats" else "current_packet_sha256"
+                result[key] = (row["seq"], row["rows"], row[packet_key], Decimal(row["current_engine_s"]))
+        return result
+
+    parent, trial = unions(prior), unions(folder)
+    check(len(parent) == 30 and trial.keys() == parent.keys(), "incomplete UNION population")
+    for row in rows(folder / "scans.csv"):
+        key = (f"set_union_{row['kind']}_reduction", row["profile"], row["format"])
+        check(key in parent, "unknown or repeated scan extract")
+        before, after = parent.pop(key), trial.pop(key)
+        check(before[:2] == after[:2] == (row["seq"], row["output_rows"])
+              and (before[2], after[2]) == (row["parent_packet_sha256"], row["trial_packet_sha256"]),
+              "scan extract belongs to a different query or packet")
+        original = int(row["parent_scan_rows"])
+        single = {"small": 4097, "shuffled": 100003, "million": 1000000}[row["profile"]]
+        changed = row["format"] != "arrow-ipc"
+        check(original > single and int(row["trial_scan_rows"]) == (single if changed else original),
+              "inconsistent set scan count")
+        check(not changed or after[3] < before[3], "expected faster single-pass set observation")
+    check(not parent and not trial, "missing scan extract")
+
+
 def verify(study, baseline):
     parent, same_native = STUDIES[study]
     prior, folder = HERE / parent, HERE / study
@@ -137,6 +171,8 @@ def verify(study, baseline):
     check(linked["record"] == sha(prior / "runs.json") and linked["seal"] == retained["original_seal"]
           and all(linked[k] == retained[k] for k in ("revision", "tree", "runtime")), "wrong parent")
     check((record["candidate"]["runtime"] == linked["runtime"]) == same_native, "unexpected native change")
+    if study == "held-set-consumption":
+        verify_scans(prior, folder)
     totals = record["totals"]
     check(totals["parent"] == previous["totals"]["candidate"]
           and record["settings"] == previous["settings"], "parent totals or settings differ")

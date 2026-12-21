@@ -12,7 +12,7 @@ use vortex::array::{
     ArrayRef, ExecutionCtx, IntoArray, VortexSessionExecute as _,
     arrays::extension::ExtensionArrayExt,
     arrays::struct_::StructArrayExt as _,
-    arrays::{ExtensionArray, FixedSizeListArray, ListArray, StructArray},
+    arrays::{Dict, ExtensionArray, FixedSizeListArray, ListArray, StructArray},
     dtype::{DType, Nullability, PType},
     memory::HostAllocatorRef,
     validity::Validity,
@@ -318,7 +318,16 @@ fn enter<'a, const RETAIN: bool>(
             .source
             .as_ref()
             .ok_or_else(|| failed("payload source is absent"))?;
-        if !RETAIN && rows.indexed_identity(source.len()) {
+        let dictionary =
+            source.is::<Dict>() && matches!(visit.dtype, DType::Utf8(_) | DType::Binary(_));
+        if !RETAIN
+            && dictionary
+            && visit.copy.policy == CopyPolicy::ValidateValues
+            && super::validation::prove_complete_dictionary(source, &visit.dtype, rows, context)?
+        {
+            return super::validated_leaf(&visit.dtype, &visit.allocator).map(Start::Complete);
+        }
+        if !RETAIN && !dictionary && rows.indexed_identity(source.len()) {
             Some(source.clone())
         } else {
             #[cfg(all(test, debug_assertions))]
@@ -342,7 +351,17 @@ fn enter<'a, const RETAIN: bool>(
                     counts.payload_validation_nested_gather_rows += rows.len() as u64;
                 });
             }
-            Some(rows.select(source, context, &visit.allocator)?)
+            Some(if dictionary {
+                super::validation::checked_selection(
+                    source,
+                    rows,
+                    &visit.allocator,
+                    &mut execution,
+                    context,
+                )?
+            } else {
+                rows.select(source, context, &visit.allocator)?
+            })
         }
     } else {
         None

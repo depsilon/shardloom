@@ -22,7 +22,7 @@ use vortex::array::{
 };
 
 #[path = "native_payload_validation_dictionary.rs"]
-mod dictionary;
+pub(super) mod dictionary;
 
 /// A host mask can be consulted at one checked ordinal without executing
 /// the provider for any other value. Leave contradictory masks to the

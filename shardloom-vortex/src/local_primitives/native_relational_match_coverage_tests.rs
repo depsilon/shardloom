@@ -201,6 +201,20 @@ fn selected_dictionary_matches_visit_codes_before_discarded_text() {
             let dictionary = DictArray::try_new(packed, values).unwrap().into_array();
             let batch = record(dictionary);
             let input = source(&[batch], context)?;
+            // Consecutive frames arrive as a checked range, without an
+            // index array. They owe exactly the same dictionary proof as
+            // a permutation over the same source.
+            let all: Vec<_> = (0..8192).collect();
+            for positions in [all.as_slice(), &all[1024..7168]] {
+                let counts = validate_observed(&input, positions, false, false, context)?;
+                assert_eq!(
+                    counts.payload_validation_dictionary_rows,
+                    positions.len() as u64
+                );
+                assert_eq!(counts.payload_validation_gathered_codes, 0);
+                assert_eq!(counts.payload_validation_referenced_codes, 129);
+                assert!(counts.payload_validation_utf8_checks <= 129);
+            }
             let mut positions = (0..8192).filter(|i| i % 53 != 0).collect::<Vec<_>>();
             for _ in 0..2 {
                 let counts = validate_observed(&input, &positions, false, false, context)?;

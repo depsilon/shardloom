@@ -9,13 +9,13 @@ use super::{
 use crate::local_primitives::{native_bitpacked, native_numeric_owner::NativeNumericOwner};
 use vortex::{
     array::{
-        ArrayRef, IntoArray as _, VortexSessionExecute as _,
+        ArrayRef, ExecutionCtx, IntoArray, VortexSessionExecute as _,
         arrays::{
-            Dict, Primitive, PrimitiveArray, VarBinView, VarBinViewArray,
+            Dict, DictArray, Primitive, PrimitiveArray, VarBinView, VarBinViewArray,
             dict::DictArraySlotsExt as _,
         },
         dtype::DType,
-        memory::HostMemorySessionExt as _,
+        memory::{HostAllocatorRef, HostMemorySessionExt as _},
     },
     encodings::fastlanes::BitPacked,
     layout::arrays::shared::Shared,
@@ -59,7 +59,51 @@ impl Selection {
     }
 }
 
-pub(super) fn prove(
+/// The ordered selection belongs to the caller. Check only its live codes
+/// before Vortex can use them as indices, even when the label proof declines
+/// or the consumer needs real values. Retain the resolved codes for the take.
+pub(in super::super::super) fn checked_selection(
+    column: &ArrayRef,
+    rows: Rows<'_>,
+    allocator: &HostAllocatorRef,
+    execution: &mut ExecutionCtx,
+    context: &NativeExecutionContext<'_>,
+) -> Result<ArrayRef> {
+    let Some(dict) = column.as_opt::<Dict>() else {
+        return rows.select(column, context, allocator);
+    };
+    if !matches!(column.dtype(), DType::Utf8(_) | DType::Binary(_)) {
+        return rows.select(column, context, allocator);
+    }
+    let codes = rows
+        .select(dict.codes(), context, allocator)?
+        .execute::<PrimitiveArray>(execution)
+        .map_err(vortex_error)?;
+    let owner = checked_codes(codes, dict.values().len(), execution, context)?;
+    DictArray::try_new(
+        owner.primitive().clone().into_array(),
+        dict.values().clone(),
+    )
+    .map(IntoArray::into_array)
+    .map_err(vortex_error)
+}
+
+fn checked_codes(
+    codes: PrimitiveArray,
+    domain: usize,
+    execution: &mut ExecutionCtx,
+    context: &NativeExecutionContext<'_>,
+) -> Result<NativeNumericOwner> {
+    let owner = NativeNumericOwner::new(codes, execution)?;
+    if !owner.valid_ordinals(domain, context.cancellation())? {
+        return Err(crate::local_primitives::native_relational_batch::failed(
+            "dictionary code exceeds its value domain",
+        ));
+    }
+    Ok(owner)
+}
+
+pub(in super::super) fn prove(
     column: &ArrayRef,
     rows: Rows<'_>,
     context: &NativeExecutionContext<'_>,
@@ -126,14 +170,7 @@ pub(super) fn prove(
         // Vortex may express the selected mask as a take over the admitted
         // resident mask. Resolve that mask on the same native owner as the
         // codes. The original mask must still be directly readable above.
-        let gathered = NativeNumericOwner::new(gathered, &mut execution)?;
-        if !gathered.valid_ordinals(values.len(), context.cancellation())? {
-            // A physical take assumes valid ordinals. Never pass a known
-            // out-of-domain code to the provider to recover a diagnostic.
-            return Err(crate::local_primitives::native_relational_batch::failed(
-                "dictionary code exceeds its value domain",
-            ));
-        }
+        let gathered = checked_codes(gathered, values.len(), &mut execution, context)?;
         if !column.dtype().is_nullable() && !gathered.all_valid() {
             return Ok(false);
         }
