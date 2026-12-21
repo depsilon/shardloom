@@ -29,6 +29,7 @@ pub(in super::super) struct Record {
     pub worker_busy_nanos: u64,
     pub inline_busy_nanos: u128,
     pub join_wait_nanos: u128,
+    pub(super) results: Option<super::result_observation::Summary>,
     pub pool: Option<ComputePoolSnapshot>,
     pub workers: Option<ComputePoolWorkerObservation>,
 }
@@ -48,6 +49,10 @@ impl Record {
             assert!(self.pool.is_none());
         }
         assert_eq!(self.workers.is_some(), self.pool.is_some() && observe_waits);
+        assert_eq!(self.results.is_some(), observe_waits);
+        if let Some(results) = &self.results {
+            results.check_complete(self.joined, self.join_wait_nanos);
+        }
         if let Some(pool) = self.pool {
             assert!(pool.queue_closed);
             assert_eq!(pool.active_workers, 0);
@@ -83,6 +88,7 @@ impl Record {
             "worker_busy_nanos": self.worker_busy_nanos,
             "inline_busy_nanos": u64::try_from(self.inline_busy_nanos).unwrap(),
             "join_wait_nanos": u64::try_from(self.join_wait_nanos).unwrap(),
+            "results": self.results,
             "closed_pool": self.pool.map(|pool| pool_json(pool, self.workers)),
         })
     }

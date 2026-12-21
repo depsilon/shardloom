@@ -452,6 +452,128 @@ fn shared_pool_preserves_the_chunk_cpu_ceiling_and_other_callers_progress() {
 }
 
 #[test]
+fn result_observation_tracks_resized_borrowed_owned_and_abandoned_receipts() {
+    for parallelism in [1, 3] {
+        for observe in [false, true] {
+            let memory = LiveMemoryPool::new(4096).unwrap();
+            let session = observation::Session::start(observe);
+            let mut jobs = AggregateChunkJobs::new(parallelism, 3, 4096, memory.clone()).unwrap();
+            for bytes in [64, 128, 256] {
+                jobs.submit(32, move |_, lease| {
+                    lease.resize(bytes)?;
+                    Ok(bytes)
+                })
+                .unwrap();
+            }
+            let first = jobs.join_next().unwrap().unwrap();
+            let second = jobs.join_next().unwrap().unwrap();
+            assert_eq!(jobs.outstanding(), 3);
+            assert_eq!(first.consume(|value| Ok(*value)).unwrap(), 64);
+            drop(second);
+            let third = jobs.join_next().unwrap().unwrap();
+            assert_eq!(third.consume_owned(Ok).unwrap(), 256);
+            jobs.retire().unwrap();
+            drop(jobs);
+            assert_eq!(memory.snapshot().reserved_bytes, 0);
+            let records = session.finish();
+            let output = records[0].completed_json(parallelism, observe);
+            let results = &output["results"];
+            if !observe {
+                assert!(results.is_null());
+                continue;
+            }
+            assert_eq!(results["joined"], 3);
+            assert_eq!(results["taken_for_merge"], 2);
+            assert_eq!(results["dropped_without_merge"], 1);
+            assert_eq!(results["joined_bytes"], 448);
+            assert_eq!(results["peak_held_bytes"], 256);
+            assert_eq!(results["held_bytes"], 0);
+            if parallelism == 1 {
+                assert_eq!(results["ready_before_join"], 3);
+                assert_eq!(results["waiting_for_job_nanos"], 0);
+            }
+        }
+    }
+}
+
+#[test]
+fn result_observation_counts_only_joined_receipts_and_entered_callbacks() {
+    for parallelism in [1, 3] {
+        for owned in [false, true] {
+            for cancelled in [false, true] {
+                let memory = LiveMemoryPool::new(4096).unwrap();
+                let session = observation::Session::start(true);
+                let mut jobs =
+                    AggregateChunkJobs::new(parallelism, 2, 128, memory.clone()).unwrap();
+                jobs.submit(40, |_, _| Ok(1)).unwrap();
+                jobs.submit(32, |_, _| Ok(2)).unwrap();
+                let first = jobs.join_next().unwrap().unwrap();
+                if cancelled {
+                    jobs.cancel();
+                }
+                let merge = || Err::<(), _>(failed("injected merge error"));
+                let error = if owned {
+                    first.consume_owned(|_| merge())
+                } else {
+                    first.consume(|_| merge())
+                }
+                .unwrap_err();
+                assert_eq!(
+                    error.to_string().contains("injected merge error"),
+                    !cancelled
+                );
+                drop(jobs);
+                assert_eq!(memory.snapshot().reserved_bytes, 0);
+                let records = session.finish();
+                assert_eq!(records[0].pending_before_drop, 1);
+                let results = records[0].results.as_ref().unwrap();
+                results.check_complete(1, records[0].join_wait_nanos);
+                assert_eq!(results.taken_for_merge, u64::from(!cancelled));
+                assert_eq!(results.dropped_without_merge, u64::from(cancelled));
+            }
+        }
+    }
+}
+
+#[test]
+fn failed_jobs_and_unwinding_merges_refund_observed_credit() {
+    for parallelism in [1, 3] {
+        let memory = LiveMemoryPool::new(4096).unwrap();
+        let session = observation::Session::start(true);
+        let mut jobs = AggregateChunkJobs::<()>::new(parallelism, 1, 128, memory.clone()).unwrap();
+        let submitted = jobs.submit(40, |_, _| Err(failed("injected job error")));
+        if parallelism == 1 {
+            assert!(submitted.is_err());
+        } else {
+            submitted.unwrap();
+            assert!(jobs.join_next().is_err());
+        }
+        drop(jobs);
+        assert_eq!(memory.snapshot().reserved_bytes, 0);
+        let records = session.finish();
+        let results = records[0].results.as_ref().unwrap();
+        // Failed join attempts can spend time in join_next without ever
+        // receiving a result. Their time stays outside the successful split.
+        results.check_complete(0, 0);
+
+        let session = observation::Session::start(true);
+        let mut jobs = AggregateChunkJobs::new(parallelism, 1, 128, memory.clone()).unwrap();
+        jobs.submit(40, |_, _| Ok(1)).unwrap();
+        let result = jobs.join_next().unwrap().unwrap();
+        let panic = catch_unwind(AssertUnwindSafe(|| {
+            result.consume_owned::<()>(|_| panic!("injected merge panic"))
+        }));
+        assert!(panic.is_err());
+        drop(jobs);
+        assert_eq!(memory.snapshot().reserved_bytes, 0);
+        let records = session.finish();
+        let results = records[0].results.as_ref().unwrap();
+        results.check_complete(1, records[0].join_wait_nanos);
+        assert_eq!(results.taken_for_merge, 1);
+    }
+}
+
+#[test]
 fn completed_results_keep_window_and_memory_until_ordered_merge_finishes() {
     for parallelism in [1, 2, 4, 8, 12] {
         let memory = LiveMemoryPool::new(1024).unwrap();

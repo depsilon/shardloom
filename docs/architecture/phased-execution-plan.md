@@ -426,8 +426,10 @@ records completed decisions. Preserve the per-request regressions.
        [larger dictionary trial](../benchmarks/native-requests-formats-2026-12-19/first-use/label-domains/README.md)
        avoided gathering labels in the join fixture but increased the
        489 workflows by 0.084979 s. Retain the existing label proof.
-       Follow integer keys through grouped updates. Preserve selection order,
-       validity, cancellation and the original error for unproved values.
+       [Visiting integer keys once per batch](../benchmarks/native-requests-formats-2026-12-19/first-use/integer-batches/README.md)
+       improved nine of twelve high-cardinality counts in the engine.
+       Keep the existing group update. All 489 workflows together rose
+       by 0.155337 s. Require a different mechanism before revisiting it.
     4. **Scheduling, memory and writers.** The [shared ORC range reader](../benchmarks/native-requests-formats-2026-12-19/orc-stripes/README.md)
        improved all 53 requests with a second reader and reduced engine
        time by 2.310114 s over 159. Preserve the 106 unchanged worker
@@ -437,9 +439,13 @@ records completed decisions. Preserve the per-request regressions.
        Opt-in counters separate empty sleeps, full queues and queued
        work blocked by grants. The 489 workflows fell 0.115396 s.
        The four supplementary inputs rose a combined 0.304919 s.
-       Keep consumer waits and retained Capillary credit separate
-       from worker pressure before applying PulseWeave advice. Compare
-       writer probes with the complete ingest and real file readback.
+       [Test-only observations](request-costs-2026-12-17.md#ordered-worker-results)
+       split each successful join at job return and track the reserved
+       bytes until receipt release. Measure after pruning before changing
+       PulseWeave placement or Capillary grants. The
+       [writer controls](../benchmarks/evidence/native-request-costs-2026-12-17/README.md#separate-writer-observations)
+       cover complete ingest and independent readback of all 20 real
+       Vortex payloads per revision. Keep both probes.
     5. **CSV and TSV.** Separate discovery, parsing, validation and repeated
        work outside the engine clock. Preserve raw token spelling, bounded
        handoff, quoted fields, source order and first errors.
