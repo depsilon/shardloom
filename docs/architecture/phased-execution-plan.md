@@ -375,8 +375,24 @@ records completed decisions. Preserve the per-request regressions.
     and Vortex encodings before conversion. Keep Capillary credit until
     consumption. PulseWeave advice needs an applied grant and evidence of
     imbalance. Preserve separate diagnostic, engine and public clocks.
-  - Test the next opportunities in this order. Check every affected
-    input and keep CSV, TSV and Avro after shared work.
+  - The [same-file Parquet comparison](../benchmarks/parquet-arrow-2026-12-21/README.md)
+    adds a registered SQL-to-Arrow clock and two larger populations.
+    Keep this evidence separate from first-use and public collection.
+    Test these shared operators first, then resume the work below.
+    Keep CSV, TSV and Avro testing paused by maintainer request.
+    - [ ] **Ordered groups.** At 5M, 2,529,988 complete groups feed
+      a 1,000-row result. Test a monotone bound on the full group key
+      before allocating losing states. Prove integer updates, NULL and
+      tie behavior, offsets, partition merging, validation and reservations.
+    - [ ] **String prefix filtering.** Check dictionary and selection
+      reuse across FileKernel and Vortex before any string conversion.
+    - [ ] **Top 100.** Keep value and ID ordering plus selected source
+      coordinates through the final label gather. Preserve stable ties.
+    - [ ] **String DISTINCT.** Check dictionary identity and group
+      remapping before hashing independently materialized labels.
+    - Reuse saved comparisons. Preserve every failed observation and
+      report both sizes and the original decision cohorts separately.
+  - Continue the remaining work in this order.
     1. **Source-aware execution.** Follow a selection through FileKernel,
        the Vortex provider and the consuming join, group or window.
        The [selected-code change](../benchmarks/native-requests-formats-2026-12-19/first-use/selected-codes/README.md)

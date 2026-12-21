@@ -8,6 +8,12 @@ SQL submission as another interface. All candidate computation remains native
 ShardLoom execution over Vortex. Independent reference calculations and the
 optional Polars comparison are benchmark tools only.
 
+The [SQL through Arrow profile](arrow_comparison/README.md) adds 13 Parquet
+queries at each of 1M and 5M rows. It uses the same Python supervision and
+evidence checks and retains separate Polars, DuckDB and DataFusion controls.
+Its registered contexts and Arrow endpoint have a different timing boundary
+from the original first-use workflows.
+
 The original full catalog contains **366 cases: 347 executable cases and 19
 pending requests**, across 79 archetypes and 21 named families. Sixty archetypes
 are executable. The default pairwise catalog contains 147 cases, of which 128

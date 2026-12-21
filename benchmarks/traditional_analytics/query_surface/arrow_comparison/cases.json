@@ -1,0 +1,47 @@
+{
+  "sql": {
+    "scan_sum": "SELECT SUM(value) AS total FROM fact",
+    "selective_filter": "SELECT SUM(value) AS total, COUNT(*) AS n FROM fact WHERE uid < 250",
+    "broad_filter": "SELECT SUM(value) AS total, COUNT(*) AS n FROM fact WHERE bucket < 32",
+    "low_group": "SELECT bucket, SUM(value) AS total FROM fact GROUP BY bucket ORDER BY bucket",
+    "high_group": "SELECT uid, SUM(value) AS total FROM fact GROUP BY uid ORDER BY uid",
+    "multikey_group": "SELECT uid, bucket, SUM(value) AS total FROM fact GROUP BY uid,bucket ORDER BY uid,bucket LIMIT 1000",
+    "string_distinct": "SELECT DISTINCT label FROM fact ORDER BY label",
+    "top_k": "SELECT id, value, label FROM fact ORDER BY value DESC,id LIMIT 100",
+    "string_filter": "SELECT SUM(value) AS total, COUNT(*) AS n FROM fact WHERE label LIKE 'needle%'",
+    "nullable_agg": "SELECT COUNT(metric) AS n, SUM(metric) AS total FROM fact",
+    "inner_join": "SELECT SUM(f.value * d.weight) AS total, COUNT(*) AS n FROM fact f INNER JOIN dim d ON f.uid=d.key_id",
+    "left_join": "SELECT SUM(f.value) AS total, COUNT(d.weight) AS n FROM fact f LEFT JOIN dim d ON f.uid=d.key_id",
+    "window": "SELECT id,bucket,ROW_NUMBER() OVER (PARTITION BY bucket ORDER BY id) AS rn FROM fact WHERE id < 10000 ORDER BY id"
+  },
+  "inputs": {
+    "1000000": {
+      "fact.parquet": {
+        "sha256": "479e0ecab15e4c82400faf2b5633baf0b48d3f3a70994e358b62f9f3ce9e7ebf",
+        "bytes": 13803090
+      },
+      "dim.parquet": {
+        "sha256": "94e93a623a9f00615e66e93c8580732d3d9906b0ded27f0d32f570b7b5157727",
+        "bytes": 3632
+      }
+    },
+    "5000000": {
+      "fact.parquet": {
+        "sha256": "6db3b3dbe8fb6dc4cb4fbaaa45d2db2a3468d2772b6730d5c593ae00f9fec519",
+        "bytes": 53566515
+      },
+      "dim.parquet": {
+        "sha256": "94e93a623a9f00615e66e93c8580732d3d9906b0ded27f0d32f570b7b5157727",
+        "bytes": 3632
+      }
+    }
+  },
+  "versions": {
+    "numpy": "2.5.5",
+    "pyarrow": "26.0.1",
+    "polars": "2.2.0",
+    "polars-runtime-32": "2.2.0",
+    "duckdb": "2.0.1",
+    "datafusion": "55.0.0"
+  }
+}
