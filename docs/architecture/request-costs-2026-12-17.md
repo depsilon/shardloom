@@ -444,9 +444,15 @@ separate when evaluating the existing grant and queue. A
 must keep the tail and release the grant. The [pool tests](../../shardloom-exec/src/compute_pool_wait_tests.rs)
 separate idle workers from blocked admission and result retention.
 [Held results](../../shardloom-vortex/src/resident_file_serving_tests.rs)
-can deny a scan while still allowing metadata requests. The saved
-trace lacks queue depth and per-worker busy time after pruning. It
-cannot justify changing PulseWeave's placement decisions.
+can deny a scan while still allowing metadata requests.
+The [shared grant test](../../shardloom-exec/src/compute_pool_group_tests.rs)
+parks one operation without taking capacity from a ready sibling.
+The [worker comparison](../benchmarks/native-requests-formats-2026-12-19/first-use/worker-grants/README.md)
+verifies the retained reader counts. Its two-worker schedule cannot
+show what a wider pool would do. The optional summary counts
+completed limit waits and intervals separately and includes workers
+with no jobs. The saved trace lacks these measurements after pruning.
+It cannot justify changing PulseWeave's placement decisions.
 
 **Reports.** Keep result ownership in the existing native handle.
 The 72 DataFrame calls recorded 72 report assemblies and 72 Python field

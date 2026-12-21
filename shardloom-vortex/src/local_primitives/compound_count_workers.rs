@@ -117,6 +117,10 @@ impl CompoundWorkers {
             .max_parallelism
             .min(std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get));
         let window = parallelism.saturating_mul(2).clamp(1, 24);
+        // The grant bounds concurrent work. The session can dispatch it
+        // on any physical worker, including one with a higher index.
+        let worker_slots =
+            shared_pool.map_or(parallelism, |pool| parallelism.max(pool.worker_count()));
         let names = [
             &columns[roles.numeric_column()],
             &columns[roles.text_column()],
@@ -124,7 +128,7 @@ impl CompoundWorkers {
         let owner_bytes = (window
             * (size_of::<Arc<CompoundPartial>>() + size_of::<[ArrayRef; 2]>())
             + size_of::<Self>()
-            + parallelism * size_of::<u64>()) as u64;
+            + worker_slots * size_of::<u64>()) as u64;
         let bytes = names.iter().try_fold(owner_bytes, |bytes, name| {
             bytes
                 .checked_add(
@@ -155,14 +159,7 @@ impl CompoundWorkers {
         if deferred.capacity() > window || retries.capacity() > window {
             return Err(failed("deferred owner capacity exceeds reserved window"));
         }
-        let mut worker_chunks = Vec::new();
-        worker_chunks
-            .try_reserve_exact(parallelism)
-            .map_err(|error| failed(&error.to_string()))?;
-        if worker_chunks.capacity() > parallelism {
-            return Err(failed("worker evidence exceeds reserved capacity"));
-        }
-        worker_chunks.resize(parallelism, 0);
+        let worker_chunks = worker_counters(worker_slots)?;
         Ok(Some(Self {
             jobs: AggregateChunkJobs::for_operation_with_pool(
                 parallelism,
@@ -328,7 +325,7 @@ impl CompoundWorkers {
         let chunks = if let Some(index) = work.worker_index {
             self.worker_chunks
                 .get_mut(index)
-                .ok_or_else(|| failed("actual worker exceeds CPU grant"))?
+                .ok_or_else(|| failed("actual worker exceeds pool evidence capacity"))?
         } else {
             &mut self.inline_chunks
         };
@@ -801,6 +798,18 @@ impl CompoundWorkers {
         object.insert("aggregate_workers_compound_key_scope".into(), "nonnull_utf8_group_and_all_eight_integer_value_widths;exact_signedness_bits_and_utf8_equality;native_dictionary_codes_bound_to_values_owner;text_hash_partition_and_complete_pair_lookup;row_weights_are_not_distinct_counts;no_pre_EOF_partial_topk;partition_selection_after_complete_group_counts".into());
         object.insert("aggregate_workers_scope".into(), "utf8_integer_distinct_on_existing_bounded_compound_jobs;actual_completed_worker_indices;owned_partial_pair_domain_eof_scratch_selection_metadata_and_replacement_overlap;post_commit_pressure_fails_after_drain;integer_spill_unchanged_utf8_spill_unadmitted;source_generation_validated_after_drain;provider_bypass_JSON_and_RSS_excluded".into());
     }
+}
+
+fn worker_counters(worker_slots: usize) -> Result<Vec<u64>> {
+    let mut worker_chunks = Vec::new();
+    worker_chunks
+        .try_reserve_exact(worker_slots)
+        .map_err(|error| failed(&error.to_string()))?;
+    if worker_chunks.capacity() > worker_slots {
+        return Err(failed("worker evidence exceeds reserved capacity"));
+    }
+    worker_chunks.resize(worker_slots, 0);
+    Ok(worker_chunks)
 }
 
 fn owned_column_name(name: &str) -> Result<String> {

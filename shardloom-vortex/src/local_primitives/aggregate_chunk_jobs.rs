@@ -7,7 +7,8 @@
 use shardloom_core::{Result, ShardLoomError};
 use shardloom_exec::{
     compute_pool::{
-        CancellationToken, ComputePool, ComputePoolSnapshot, ComputeTask, WorkerContext,
+        CancellationToken, ComputePool, ComputePoolGroup, ComputePoolSnapshot, ComputeTask,
+        WorkerContext,
     },
     live_memory::{Budgeted, LiveMemoryPool, MemoryLease},
 };
@@ -230,7 +231,7 @@ fn consume_completed<R>(
 
 pub(super) struct AggregateChunkJobs<T> {
     pending: VecDeque<(u64, Pending<T>, WindowPermit)>,
-    pool: Option<Arc<ComputePool>>,
+    pool: Option<ComputePoolGroup>,
     owns_pool: bool,
     memory: LiveMemoryPool,
     cancellation: CancellationToken,
@@ -247,7 +248,7 @@ pub(super) struct AggregateChunkJobs<T> {
     #[cfg(test)]
     observation_active: bool,
     #[cfg(test)]
-    retired_pool_observation: Option<ComputePoolSnapshot>,
+    retired_pool_observation: Option<observation::PoolRecord>,
 }
 
 impl<T: Send + 'static> AggregateChunkJobs<T> {
@@ -388,6 +389,11 @@ impl<T: Send + 'static> AggregateChunkJobs<T> {
         } else {
             (None, false)
         };
+        // The window bounds unconsumed results and may exceed the CPU
+        // grant. The same queue limits actual running jobs independently.
+        let pool = pool
+            .map(|pool| ComputePoolGroup::new(pool, max_parallelism - 1))
+            .transpose()?;
         Ok(Self {
             pending: VecDeque::new(),
             pool,
@@ -452,7 +458,7 @@ impl<T: Send + 'static> AggregateChunkJobs<T> {
     }
 
     pub(super) fn pool_snapshot(&self) -> Option<ComputePoolSnapshot> {
-        self.pool.as_deref().map(ComputePool::snapshot)
+        self.pool.as_ref().map(ComputePoolGroup::snapshot)
     }
 
     pub(super) fn cancel(&self) {
@@ -537,7 +543,7 @@ impl<T: Send + 'static> AggregateChunkJobs<T> {
                             record_first_failure(&failure, error);
                         }
                         // Publish timing before publishing the completed payload.
-                        // The outer pool's post-send accounting can lag join().
+                        // This stage-local total excludes unrelated pool work.
                         busy.fetch_add(
                             u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX),
                             Ordering::Relaxed,
@@ -660,7 +666,10 @@ impl<T> Drop for AggregateChunkJobs<T> {
                 worker_busy_nanos: self.worker_busy_nanos.load(Ordering::Relaxed),
                 inline_busy_nanos: self.inline_busy_nanos,
                 join_wait_nanos: self.join_wait_nanos,
-                pool: self.retired_pool_observation,
+                pool: self.retired_pool_observation.map(|(snapshot, _)| snapshot),
+                workers: self
+                    .retired_pool_observation
+                    .and_then(|(_, workers)| workers),
             });
         }
     }
@@ -674,9 +683,9 @@ impl<T> AggregateChunkJobs<T> {
             if self.observation_active {
                 if let Some(pool) = pool {
                     self.retired_pool_observation =
-                        Some(Arc::try_unwrap(pool).map_or_else(
-                            |shared| shared.snapshot(),
-                            ComputePool::close_and_snapshot,
+                        Some(Arc::try_unwrap(pool.into_pool()).map_or_else(
+                            |shared| (shared.snapshot(), shared.worker_observation()),
+                            ComputePool::close_and_observe,
                         ));
                 }
                 return;

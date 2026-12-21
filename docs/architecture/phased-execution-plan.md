@@ -405,9 +405,14 @@ records completed decisions. Preserve the per-request regressions.
     4. **Scheduling, memory and writers.** The [shared ORC range reader](../benchmarks/native-requests-formats-2026-12-19/orc-stripes/README.md)
        improved all 53 requests with a second reader and reduced engine
        time by 2.310114 s over 159. Preserve the 106 unchanged worker
-       counts and their slower total as controls. Separate empty queues,
-       applied worker limits, blocked consumers and retained Capillary
-       credit before using PulseWeave advice to change grants. Compare
+       counts and their slower total as controls. The
+       [shared worker change](../benchmarks/native-requests-formats-2026-12-19/first-use/worker-grants/README.md)
+       enforces a narrower operation grant inside the existing pool.
+       Opt-in counters separate empty sleeps, full queues and queued
+       work blocked by grants. The 489 workflows fell 0.115396 s.
+       The four supplementary inputs rose a combined 0.304919 s.
+       Keep consumer waits and retained Capillary credit separate
+       from worker pressure before applying PulseWeave advice. Compare
        writer probes with the complete ingest and real file readback.
     5. **CSV and TSV.** Separate discovery, parsing, validation and repeated
        work outside the engine clock. Preserve raw token spelling, bounded

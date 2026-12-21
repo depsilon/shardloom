@@ -358,6 +358,108 @@ fn chunk(keys: ArrayRef, text: ArrayRef) -> ArrayRef {
 }
 
 #[test]
+fn compound_worker_evidence_accepts_the_highest_resident_index_under_a_narrow_grant() {
+    use shardloom_exec::{
+        compute_pool::{ComputePool, WorkerContext},
+        live_memory::{Budgeted, MemoryLease},
+    };
+    use std::{sync::mpsc, time::Duration};
+    if std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get) < 2 {
+        return;
+    }
+    let request = request(false);
+    let columns = request
+        .projected_columns()
+        .iter()
+        .map(|column| column.as_str().to_owned())
+        .collect::<Vec<_>>();
+    let policy = VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(2, 4).unwrap();
+    let session = vortex::session::VortexSession::empty();
+    let mut states = GroupedAggregateStates::new_with_resource_envelope(
+        &request,
+        Some(2),
+        &columns,
+        false,
+        false,
+        policy.resource_envelope,
+        Some(&session),
+    )
+    .unwrap();
+    let bytes = 8 << 20;
+    let memory = LiveMemoryPool::new(bytes).unwrap();
+    let pool = Arc::new(ComputePool::new(3, 8, bytes, memory.clone()).unwrap());
+    let input = chunk(integers(&[9, 2, 9, 4]), strings(&["a", "z", "a", "z"]));
+    let mut workers = CompoundWorkers::admit_with_pool(
+        &states,
+        input.dtype(),
+        &columns,
+        policy,
+        &session,
+        &memory,
+        None,
+        Some(&pool),
+    )
+    .unwrap()
+    .unwrap();
+    // Occupy the lower two physical workers irrespective of launch order.
+    let (arrived, ready) = mpsc::sync_channel(3);
+    let mut blockers = Vec::new();
+    for _ in 0..3 {
+        let (release, held) = mpsc::sync_channel(1);
+        let start = arrived.clone();
+        let task = pool
+            .submit(
+                Budgeted::new(
+                    move |worker: &WorkerContext, _: &mut MemoryLease| {
+                        start.send((worker.worker_index, release)).unwrap();
+                        held.recv_timeout(Duration::from_secs(10)).unwrap();
+                        Ok(())
+                    },
+                    memory.reserve(1).unwrap(),
+                ),
+                CancellationToken::default(),
+            )
+            .unwrap();
+        blockers.push(task);
+    }
+    let mut release = (0..3)
+        .map(|_| ready.recv_timeout(Duration::from_secs(5)).unwrap())
+        .collect::<Vec<_>>();
+    release.sort_by_key(|(index, _)| *index);
+    release.pop().unwrap().1.send(()).unwrap();
+    assert!(workers.submit(&input, &mut states).unwrap());
+    workers.drain(&mut states).unwrap();
+    for (_, send) in release {
+        send.send(()).unwrap();
+    }
+    for task in blockers {
+        drop(task.join().unwrap());
+    }
+    workers.finish(&mut states).unwrap();
+    let (_, mut summary) = states.result_row_count_and_summary(Some(2)).unwrap();
+    workers.annotate_summary(&mut summary).unwrap();
+    let payload: serde_json::Value = serde_json::from_str(&summary).unwrap();
+    assert_eq!(payload["aggregate_workers_cpu_ceiling"], 2);
+    assert_eq!(
+        payload["aggregate_workers_actual_count_worker_indices"],
+        serde_json::json!([2])
+    );
+    assert_eq!(
+        payload["aggregate_workers_count_chunks_by_worker"],
+        serde_json::json!([0, 0, 1])
+    );
+    assert_eq!(
+        payload["values"],
+        serde_json::json!([
+            {"actor_alias":2, "phrase_alias":"z", "n_alias":1},
+            {"actor_alias":4, "phrase_alias":"z", "n_alias":1}
+        ])
+    );
+    drop((workers, pool));
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn compound_workers_renamed_reordered_offset_ties_and_weighted_handoff() {
     for reverse in [false, true] {
         for entry_limit in [2, 1000] {
