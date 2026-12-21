@@ -34,6 +34,7 @@ COUNT_RUNS = "950a3645bb9a50c0f3536ca0be03ad4db47ca4859434145307cb65ab1bee741e"
 MEMBER_RUNS = "0495623c68204850628bb6fbb1b5c95de87ac3d5dc80dfcde84e6c332d0b363e"
 POSITION_RUNS = "e9767f21189c4e9fbf49504e275bdf976712e9776dfd9c054b77f96b2cf4ec72"
 BOUNDARY_RUNS = "ca41b4c8aef78d7212b3ec5734f31361d86e8bf630d6fff16286fc53fdbc38d3"
+SAMPLE_RUNS = "232ea8619768d6dbec4b490b95f2ab5fe6e988fba62831e98ea2bba20fd46ac5"
 ORC_PAIR = "cada7954e156122a76466a3bd336a53db1798495c8d9ce56fbd42830c59a92b5"
 ARCHIVED = {
     # Receipt, retention, and the exact retained parent used for its 489 controls.
@@ -50,6 +51,7 @@ ARCHIVED = {
     "shared-members": (MEMBER_RUNS, True, "nullable-matches", MATCH_RUNS),
     "unique-positions": (POSITION_RUNS, True, "shared-members", MEMBER_RUNS),
     "report-owners": (BOUNDARY_RUNS, True, "unique-positions", POSITION_RUNS),
+    "key-admission": (SAMPLE_RUNS, False, "report-owners", BOUNDARY_RUNS),
 }
 OFFSETS = "6672b668f6fc521987625f7bd83b0e530e5efb99f8e6e8ddc68c8630bf291ca8"
 
@@ -86,7 +88,7 @@ def check_builds(runs, *, owners=False, archived=False):
     # Native changes name their control count. Other trials changed only Python.
     native_trials = {
         "window-declarations": 210, "join-declarations": 560, "selected-codes": 560, "worker-grants": 560,
-        "nullable-matches": 560, "aligned-counts": 560, "unique-positions": 560,
+        "nullable-matches": 560, "aligned-counts": 560, "unique-positions": 560, "key-admission": 560,
     }
     binaries = {"binary", "library"}
     if set(parent["runtime"]) != binaries or set(candidate["runtime"]) != binaries:
@@ -415,7 +417,7 @@ def report(*, regressions=False, **options):
         joined = [p for p in frames if p[0]["family"] in {"joins", "multiway_joins"}]
         lines.extend(["", f"DataFrame named joins ({len(joined)})"])
         lines.extend(_clock_lines(joined))
-    if folder.name == "unique-positions":
+    if folder.name in {"unique-positions", "key-admission"}:
         joined = [p for p in pairs if p[0]["role"] != "interface"
                   and p[0]["family"] in {"joins", "multiway_joins"}]
         scale = [p for p in joined if p[0]["profile"] == "scale"]
@@ -423,7 +425,7 @@ def report(*, regressions=False, **options):
             raise ValueError("changed join cohort or scale controls")
         lines.extend(["", "Joins on original inputs (102)", *_clock_lines(joined),
                       "", "Five-million-row joins (3)", *_clock_lines(scale)])
-    if folder.name in {"selected-codes", "nullable-matches", "unique-positions"}:
+    if folder.name in {"selected-codes", "nullable-matches", "unique-positions", "key-admission"}:
         lines.extend(_join_lines(folder, pairs))
     if folder.name in {"shared-members", "report-owners"}:
         dataframes = [p for p in pairs if p[0]["surface"] == "dataframe"]
@@ -503,5 +505,6 @@ if __name__ == "__main__":
     group.add_argument("--shared-members", action="store_true", help="Verify the deferred adapter declarations.")
     group.add_argument("--unique-positions", action="store_true", help="Verify the unique build position trial.")
     group.add_argument("--report-owners", action="store_true", help="Verify the report and command dependency trial.")
+    group.add_argument("--key-admission", action="store_true", help="Verify the inline key sample trial.")
     group.add_argument("--owners", action="store_true", help="Verify deferred Python owners on the new writer.")
     print(report(**vars(parser.parse_args())))
