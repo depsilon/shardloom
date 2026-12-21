@@ -1,0 +1,1337 @@
+{
+  "program": "6285380cbe60930ffd68ab06910728595f4d8df8",
+  "tree": "d1f2682b4240fcbb3f2ab75fb632f07e7cd224e9",
+  "system": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+  "architecture": "arm64",
+  "cpu": "Apple M5",
+  "affinity": null,
+  "python": "3.13.13 (main, Apr  7 2026, 18:19:01) [Clang 21.0.0 (clang-2100.0.123.102)]",
+  "threads": 4,
+  "memory_gb": 2,
+  "env": {
+    "POLARS_MAX_THREADS": "4",
+    "RAYON_NUM_THREADS": "4",
+    "OPENBLAS_NUM_THREADS": "1",
+    "OMP_NUM_THREADS": "1",
+    "MKL_NUM_THREADS": "1"
+  },
+  "engines": [
+    "ShardLoom"
+  ],
+  "contract": "6ae50307c6a791896317e8a980886adef7fd53af1a3234fad9b5d2bd4b7b37c8",
+  "distributions": {
+    "shardloom": {
+      "version": "1.3.0",
+      "sha256": "79220d1ba38eb01467e1c062c28b891792caa00805490e8302d7753dcc491c19"
+    },
+    "numpy": {
+      "version": "2.5.5",
+      "sha256": "66fb9090f8372cfce27f73827ffd56f2b13458cbe32fcdf03cca8a6b8533141c"
+    },
+    "pyarrow": {
+      "version": "26.0.1",
+      "sha256": "c800ced6b589617f0d0855b77284e2bc7f50c7ee3d04467cd83687273789ea7f"
+    }
+  },
+  "worker_sha256": "a29cee2a19517f3547003282ceda61b4ad87782a664b6abfea5056dfc1e15eb1",
+  "extension_sha256": "4501d616767d9488afff69f268a00f2742ca70229fe2a963e01e206b76ea2c6c",
+  "completion_sha256": "79674ca4a3e52751413b12b95c5c41442f1f19c8e765c22b01fb3167bad24dc9",
+  "inputs": {
+    "1000000": {
+      "fact.parquet": {
+        "sha256": "479e0ecab15e4c82400faf2b5633baf0b48d3f3a70994e358b62f9f3ce9e7ebf",
+        "bytes": 13803090
+      },
+      "dim.parquet": {
+        "sha256": "94e93a623a9f00615e66e93c8580732d3d9906b0ded27f0d32f570b7b5157727",
+        "bytes": 3632
+      }
+    },
+    "5000000": {
+      "fact.parquet": {
+        "sha256": "6db3b3dbe8fb6dc4cb4fbaaa45d2db2a3468d2772b6730d5c593ae00f9fec519",
+        "bytes": 53566515
+      },
+      "dim.parquet": {
+        "sha256": "94e93a623a9f00615e66e93c8580732d3d9906b0ded27f0d32f570b7b5157727",
+        "bytes": 3632
+      }
+    }
+  },
+  "answers": {
+    "1000000": {
+      "groups": 858739,
+      "prefix_matches": 31315,
+      "expected": {
+        "scan_sum": {
+          "names": [
+            "total"
+          ],
+          "rows": 1,
+          "sha256": "1895ed3a5c3e666738e203f4abb817e9b52578b84b91eec58d0079800101d356"
+        },
+        "selective_filter": {
+          "names": [
+            "total",
+            "n"
+          ],
+          "rows": 1,
+          "sha256": "45f600a1640fed4a7c7533986b1e02c1df0e8de8f7000c8abc6fa321efc3e713"
+        },
+        "broad_filter": {
+          "names": [
+            "total",
+            "n"
+          ],
+          "rows": 1,
+          "sha256": "c941d8dbd83defc46b68744bf5010cb0896a42d0a67e44fcbdf05b4d8feb5a98"
+        },
+        "low_group": {
+          "names": [
+            "bucket",
+            "total"
+          ],
+          "rows": 64,
+          "sha256": "a7038e7749bd5b4ecfcf0115ad2b14182b799bc7dd899ed14368ee03481d9f54"
+        },
+        "high_group": {
+          "names": [
+            "uid",
+            "total"
+          ],
+          "rows": 50000,
+          "sha256": "8d167e774cb8f197877db36cc3dbc81625a678cbbde50ba3d0d8c028e032d3f5"
+        },
+        "multikey_group": {
+          "names": [
+            "uid",
+            "bucket",
+            "total"
+          ],
+          "rows": 1000,
+          "sha256": "53156bb1dee1abfdc61cec31ecc8506427ee6bf0a89ea7e4b24a6fcc8e644996"
+        },
+        "string_distinct": {
+          "names": [
+            "label"
+          ],
+          "rows": 2048,
+          "sha256": "e7e4e17affa4c0739c3c239e26a2ea191e081efc59f99e187b671909fc35a7ff"
+        },
+        "string_filter": {
+          "names": [
+            "total",
+            "n"
+          ],
+          "rows": 1,
+          "sha256": "3cb6a68b485c319c5fa7d5bbe90aee982e4b67843b66fb06b54be07447c229cb"
+        },
+        "top_k": {
+          "names": [
+            "id",
+            "value",
+            "label"
+          ],
+          "rows": 100,
+          "sha256": "a927981a6176bd536ff3b68fa06091a96fd3c6ca94a1e1fc4b936d7425e05e35"
+        },
+        "nullable_agg": {
+          "names": [
+            "n",
+            "total"
+          ],
+          "rows": 1,
+          "sha256": "845cc8b45dc8c72e5bc86d6073f53c602f6d5843050452ee3ab6be83417afd00"
+        },
+        "inner_join": {
+          "names": [
+            "total",
+            "n"
+          ],
+          "rows": 1,
+          "sha256": "de0f8bb5809175b293cfb0b1f7f2fa258f519f98b87cbb10103088cfde061f75"
+        },
+        "left_join": {
+          "names": [
+            "total",
+            "n"
+          ],
+          "rows": 1,
+          "sha256": "d988a74d3b2a3df96f8daa911b8b7cb08bf4f7684733973254f52168de734ed6"
+        },
+        "window": {
+          "names": [
+            "id",
+            "bucket",
+            "rn"
+          ],
+          "rows": 10000,
+          "sha256": "7a556e3aed6f3d9b1eadef9f13deaed21aac045497a2cc9a7bc61b195e0d6093"
+        }
+      }
+    },
+    "5000000": {
+      "groups": 2529988,
+      "prefix_matches": 156492,
+      "expected": {
+        "scan_sum": {
+          "names": [
+            "total"
+          ],
+          "rows": 1,
+          "sha256": "796b7f96f63f751bd972130856971d2f5eb900e289d35bddc7069ae1912befa4"
+        },
+        "selective_filter": {
+          "names": [
+            "total",
+            "n"
+          ],
+          "rows": 1,
+          "sha256": "6d7a5538f7398e675bb30d79afbf360141458eb9b291489baad67df3773ea691"
+        },
+        "broad_filter": {
+          "names": [
+            "total",
+            "n"
+          ],
+          "rows": 1,
+          "sha256": "4c6eb54dd7a3e49d0eeae7c509baf7c0a1dd6e879de8df36c2d7bde1244f4dfc"
+        },
+        "low_group": {
+          "names": [
+            "bucket",
+            "total"
+          ],
+          "rows": 64,
+          "sha256": "3c6d6b5832edea2f485cfac482b883d2d0b0fa501a0612ba07c1981dc1eb7dff"
+        },
+        "high_group": {
+          "names": [
+            "uid",
+            "total"
+          ],
+          "rows": 50000,
+          "sha256": "901514ededd9b4ba4392a39acf1ca33b3faad33ca8723bb61e2afb02b4519881"
+        },
+        "multikey_group": {
+          "names": [
+            "uid",
+            "bucket",
+            "total"
+          ],
+          "rows": 1000,
+          "sha256": "6edd080a25fa049a1f32e16f80c1e7b2e960a890f00ce49ae2e2ae77f32f3c2d"
+        },
+        "string_distinct": {
+          "names": [
+            "label"
+          ],
+          "rows": 2048,
+          "sha256": "e7e4e17affa4c0739c3c239e26a2ea191e081efc59f99e187b671909fc35a7ff"
+        },
+        "string_filter": {
+          "names": [
+            "total",
+            "n"
+          ],
+          "rows": 1,
+          "sha256": "f37a52fc52a79a7408eca54a11ef038579a5ddf0c161a20932acad2906afd136"
+        },
+        "top_k": {
+          "names": [
+            "id",
+            "value",
+            "label"
+          ],
+          "rows": 100,
+          "sha256": "8bb32a6eb38111b3beacc5f2c0683239a23402b4caf8f56db5a239653665c485"
+        },
+        "nullable_agg": {
+          "names": [
+            "n",
+            "total"
+          ],
+          "rows": 1,
+          "sha256": "6aebcde564c0823caf8af266c4635c6b659cda0e04c4be5846091ab6bb5fdaa2"
+        },
+        "inner_join": {
+          "names": [
+            "total",
+            "n"
+          ],
+          "rows": 1,
+          "sha256": "327b047e70a459d1746efa18a2dec258f0a4f4d27242bce2363625183d29941c"
+        },
+        "left_join": {
+          "names": [
+            "total",
+            "n"
+          ],
+          "rows": 1,
+          "sha256": "43e106dca374819032ce34b15a8c4c21356a0bac0ffda76fbf4330cb3d9158ca"
+        },
+        "window": {
+          "names": [
+            "id",
+            "bucket",
+            "rn"
+          ],
+          "rows": 10000,
+          "sha256": "797fa2c9e3b312477477b70b7f66db79eedead5ac7984f358e4eff017e1bf843"
+        }
+      }
+    }
+  },
+  "results": {
+    "1000000": {
+      "ShardLoom": [
+        {
+          "query": "scan_sum",
+          "rows": 1000000,
+          "engine": "ShardLoom",
+          "declaration_ns": 4115917,
+          "collect_ns": 10391458,
+          "arrow_export_ns": 1402750,
+          "sql_to_arrow_ns": 15910125,
+          "schema": "total: double",
+          "answer": {
+            "names": [
+              "total"
+            ],
+            "rows": 1,
+            "sha256": "1895ed3a5c3e666738e203f4abb817e9b52578b84b91eec58d0079800101d356"
+          },
+          "fields": {
+            "execution_resource_observed_native_peak_reserved_bytes": "10410696",
+            "local_primitive_native_io_fallback_attempted": "false",
+            "local_primitive_native_io_fallback_execution_allowed": "false",
+            "fallback_attempted": "false",
+            "external_engine_invoked": "false",
+            "native_relational_operator_workers": "4",
+            "native_input_ordering_prefix_batches": "0",
+            "native_input_ordering_prefix_rows_validated": "0",
+            "native_input_ordering_prefix_peak_retained_buffer_bytes": "0",
+            "native_input_parquet_aggregate_batches_consumed": "140",
+            "native_input_parquet_aggregate_partial_groups_emitted": "4",
+            "native_input_parquet_aggregate_partial_groups_merged": "3",
+            "native_input_parquet_aggregate_final_groups": "1",
+            "native_query_timing_reported": "true",
+            "native_query_execution_nanos": "4794042",
+            "native_result_serialization_nanos": "0",
+            "native_query_timing_clock": "monotonic_wall_not_cpu",
+            "native_query_timing_boundary": "prepared_native_execution_including_io_generation_validation_and_certification_excluding_result_serialization",
+            "native_query_timing_excludes": "process_startup;preparation;result_serialization;report_rendering;process_exit;ingest;external_validation"
+          },
+          "status": "passed"
+        },
+        {
+          "query": "selective_filter",
+          "rows": 1000000,
+          "engine": "ShardLoom",
+          "declaration_ns": 160500,
+          "collect_ns": 3910500,
+          "arrow_export_ns": 65792,
+          "sql_to_arrow_ns": 4136792,
+          "schema": "total: double\nn: uint64 not null",
+          "answer": {
+            "names": [
+              "total",
+              "n"
+            ],
+            "rows": 1,
+            "sha256": "45f600a1640fed4a7c7533986b1e02c1df0e8de8f7000c8abc6fa321efc3e713"
+          },
+          "fields": {
+            "execution_resource_observed_native_peak_reserved_bytes": "11833803",
+            "local_primitive_native_io_fallback_attempted": "false",
+            "local_primitive_native_io_fallback_execution_allowed": "false",
+            "fallback_attempted": "false",
+            "external_engine_invoked": "false",
+            "native_relational_operator_workers": "4",
+            "native_input_ordering_prefix_batches": "0",
+            "native_input_ordering_prefix_rows_validated": "0",
+            "native_input_ordering_prefix_peak_retained_buffer_bytes": "0",
+            "native_input_parquet_aggregate_batches_consumed": "28",
+            "native_input_parquet_aggregate_partial_groups_emitted": "4",
+            "native_input_parquet_aggregate_partial_groups_merged": "3",
+            "native_input_parquet_aggregate_final_groups": "1",
+            "native_query_timing_reported": "true",
+            "native_query_execution_nanos": "3284917",
+            "native_result_serialization_nanos": "0",
+            "native_query_timing_clock": "monotonic_wall_not_cpu",
+            "native_query_timing_boundary": "prepared_native_execution_including_io_generation_validation_and_certification_excluding_result_serialization",
+            "native_query_timing_excludes": "process_startup;preparation;result_serialization;report_rendering;process_exit;ingest;external_validation"
+          },
+          "status": "passed"
+        },
+        {
+          "query": "broad_filter",
+          "rows": 1000000,
+          "engine": "ShardLoom",
+          "declaration_ns": 73292,
+          "collect_ns": 4596542,
+          "arrow_export_ns": 50375,
+          "sql_to_arrow_ns": 4720209,
+          "schema": "total: double\nn: uint64 not null",
+          "answer": {
+            "names": [
+              "total",
+              "n"
+            ],
+            "rows": 1,
+            "sha256": "c941d8dbd83defc46b68744bf5010cb0896a42d0a67e44fcbdf05b4d8feb5a98"
+          },
+          "fields": {
+            "execution_resource_observed_native_peak_reserved_bytes": "12210820",
+            "local_primitive_native_io_fallback_attempted": "false",
+            "local_primitive_native_io_fallback_execution_allowed": "false",
+            "fallback_attempted": "false",
+            "external_engine_invoked": "false",
+            "native_relational_operator_workers": "4",
+            "native_input_ordering_prefix_batches": "0",
+            "native_input_ordering_prefix_rows_validated": "0",
+            "native_input_ordering_prefix_peak_retained_buffer_bytes": "0",
+            "native_input_parquet_aggregate_batches_consumed": "80",
+            "native_input_parquet_aggregate_partial_groups_emitted": "4",
+            "native_input_parquet_aggregate_partial_groups_merged": "3",
+            "native_input_parquet_aggregate_final_groups": "1",
+            "native_query_timing_reported": "true",
+            "native_query_execution_nanos": "4231250",
+            "native_result_serialization_nanos": "0",
+            "native_query_timing_clock": "monotonic_wall_not_cpu",
+            "native_query_timing_boundary": "prepared_native_execution_including_io_generation_validation_and_certification_excluding_result_serialization",
+            "native_query_timing_excludes": "process_startup;preparation;result_serialization;report_rendering;process_exit;ingest;external_validation"
+          },
+          "status": "passed"
+        },
+        {
+          "query": "low_group",
+          "rows": 1000000,
+          "engine": "ShardLoom",
+          "declaration_ns": 96416,
+          "collect_ns": 6404917,
+          "arrow_export_ns": 42083,
+          "sql_to_arrow_ns": 6543416,
+          "schema": "bucket: int64\ntotal: double",
+          "answer": {
+            "names": [
+              "bucket",
+              "total"
+            ],
+            "rows": 64,
+            "sha256": "a7038e7749bd5b4ecfcf0115ad2b14182b799bc7dd899ed14368ee03481d9f54"
+          },
+          "fields": {
+            "execution_resource_observed_native_peak_reserved_bytes": "18895046",
+            "local_primitive_native_io_fallback_attempted": "false",
+            "local_primitive_native_io_fallback_execution_allowed": "false",
+            "fallback_attempted": "false",
+            "external_engine_invoked": "false",
+            "native_relational_operator_workers": "4",
+            "native_input_ordering_prefix_batches": "0",
+            "native_input_ordering_prefix_rows_validated": "0",
+            "native_input_ordering_prefix_peak_retained_buffer_bytes": "0",
+            "native_input_parquet_aggregate_batches_consumed": "140",
+            "native_input_parquet_aggregate_partial_groups_emitted": "256",
+            "native_input_parquet_aggregate_partial_groups_merged": "192",
+            "native_input_parquet_aggregate_final_groups": "64",
+            "native_query_timing_reported": "true",
+            "native_query_execution_nanos": "6052500",
+            "native_result_serialization_nanos": "0",
+            "native_query_timing_clock": "monotonic_wall_not_cpu",
+            "native_query_timing_boundary": "prepared_native_execution_including_io_generation_validation_and_certification_excluding_result_serialization",
+            "native_query_timing_excludes": "process_startup;preparation;result_serialization;report_rendering;process_exit;ingest;external_validation"
+          },
+          "status": "passed"
+        },
+        {
+          "query": "high_group",
+          "rows": 1000000,
+          "engine": "ShardLoom",
+          "declaration_ns": 57208,
+          "collect_ns": 15599875,
+          "arrow_export_ns": 218542,
+          "sql_to_arrow_ns": 15875625,
+          "schema": "uid: int64\ntotal: double",
+          "answer": {
+            "names": [
+              "uid",
+              "total"
+            ],
+            "rows": 50000,
+            "sha256": "8d167e774cb8f197877db36cc3dbc81625a678cbbde50ba3d0d8c028e032d3f5"
+          },
+          "fields": {
+            "execution_resource_observed_native_peak_reserved_bytes": "38135261",
+            "local_primitive_native_io_fallback_attempted": "false",
+            "local_primitive_native_io_fallback_execution_allowed": "false",
+            "fallback_attempted": "false",
+            "external_engine_invoked": "false",
+            "native_relational_operator_workers": "4",
+            "native_input_ordering_prefix_batches": "0",
+            "native_input_ordering_prefix_rows_validated": "0",
+            "native_input_ordering_prefix_peak_retained_buffer_bytes": "0",
+            "native_input_parquet_aggregate_batches_consumed": "140",
+            "native_input_parquet_aggregate_partial_groups_emitted": "198600",
+            "native_input_parquet_aggregate_partial_groups_merged": "148943",
+            "native_input_parquet_aggregate_final_groups": "50000",
+            "native_query_timing_reported": "true",
+            "native_query_execution_nanos": "15234209",
+            "native_result_serialization_nanos": "0",
+            "native_query_timing_clock": "monotonic_wall_not_cpu",
+            "native_query_timing_boundary": "prepared_native_execution_including_io_generation_validation_and_certification_excluding_result_serialization",
+            "native_query_timing_excludes": "process_startup;preparation;result_serialization;report_rendering;process_exit;ingest;external_validation"
+          },
+          "status": "passed"
+        },
+        {
+          "query": "multikey_group",
+          "rows": 1000000,
+          "engine": "ShardLoom",
+          "declaration_ns": 108666,
+          "collect_ns": 20464042,
+          "arrow_export_ns": 63792,
+          "sql_to_arrow_ns": 20636500,
+          "schema": "uid: int64\nbucket: int64\ntotal: double",
+          "answer": {
+            "names": [
+              "uid",
+              "bucket",
+              "total"
+            ],
+            "rows": 1000,
+            "sha256": "53156bb1dee1abfdc61cec31ecc8506427ee6bf0a89ea7e4b24a6fcc8e644996"
+          },
+          "fields": {
+            "execution_resource_observed_native_peak_reserved_bytes": "38135261",
+            "local_primitive_native_io_fallback_attempted": "false",
+            "local_primitive_native_io_fallback_execution_allowed": "false",
+            "fallback_attempted": "false",
+            "external_engine_invoked": "false",
+            "native_relational_operator_workers": "4",
+            "native_input_ordering_prefix_batches": "1",
+            "native_input_ordering_prefix_rows_validated": "1000",
+            "native_input_ordering_prefix_peak_retained_buffer_bytes": "24375",
+            "native_input_parquet_aggregate_batches_consumed": "140",
+            "native_input_parquet_aggregate_partial_groups_emitted": "33711",
+            "native_input_parquet_aggregate_partial_groups_merged": "25248",
+            "native_input_parquet_aggregate_final_groups": "32807",
+            "native_query_timing_reported": "true",
+            "native_query_execution_nanos": "20041208",
+            "native_result_serialization_nanos": "0",
+            "native_query_timing_clock": "monotonic_wall_not_cpu",
+            "native_query_timing_boundary": "prepared_native_execution_including_io_generation_validation_and_certification_excluding_result_serialization",
+            "native_query_timing_excludes": "process_startup;preparation;result_serialization;report_rendering;process_exit;ingest;external_validation"
+          },
+          "status": "passed"
+        },
+        {
+          "query": "string_distinct",
+          "rows": 1000000,
+          "engine": "ShardLoom",
+          "declaration_ns": 56500,
+          "collect_ns": 17370708,
+          "arrow_export_ns": 132917,
+          "sql_to_arrow_ns": 17560125,
+          "schema": "label: string",
+          "answer": {
+            "names": [
+              "label"
+            ],
+            "rows": 2048,
+            "sha256": "e7e4e17affa4c0739c3c239e26a2ea191e081efc59f99e187b671909fc35a7ff"
+          },
+          "fields": {
+            "execution_resource_observed_native_peak_reserved_bytes": "38135261",
+            "local_primitive_native_io_fallback_attempted": "false",
+            "local_primitive_native_io_fallback_execution_allowed": "false",
+            "fallback_attempted": "false",
+            "external_engine_invoked": "false",
+            "native_relational_operator_workers": "4",
+            "native_input_ordering_prefix_batches": "0",
+            "native_input_ordering_prefix_rows_validated": "0",
+            "native_input_ordering_prefix_peak_retained_buffer_bytes": "0",
+            "native_input_parquet_aggregate_batches_consumed": "140",
+            "native_input_parquet_aggregate_partial_groups_emitted": "8192",
+            "native_input_parquet_aggregate_partial_groups_merged": "6144",
+            "native_input_parquet_aggregate_final_groups": "2048",
+            "native_query_timing_reported": "true",
+            "native_query_execution_nanos": "17018417",
+            "native_result_serialization_nanos": "0",
+            "native_query_timing_clock": "monotonic_wall_not_cpu",
+            "native_query_timing_boundary": "prepared_native_execution_including_io_generation_validation_and_certification_excluding_result_serialization",
+            "native_query_timing_excludes": "process_startup;preparation;result_serialization;report_rendering;process_exit;ingest;external_validation"
+          },
+          "status": "passed"
+        },
+        {
+          "query": "top_k",
+          "rows": 1000000,
+          "engine": "ShardLoom",
+          "declaration_ns": 58667,
+          "collect_ns": 31380291,
+          "arrow_export_ns": 66834,
+          "sql_to_arrow_ns": 31505792,
+          "schema": "id: int64\nvalue: int64\nlabel: string",
+          "answer": {
+            "names": [
+              "id",
+              "value",
+              "label"
+            ],
+            "rows": 100,
+            "sha256": "a927981a6176bd536ff3b68fa06091a96fd3c6ca94a1e1fc4b936d7425e05e35"
+          },
+          "fields": {
+            "execution_resource_observed_native_peak_reserved_bytes": "38135261",
+            "local_primitive_native_io_fallback_attempted": "false",
+            "local_primitive_native_io_fallback_execution_allowed": "false",
+            "fallback_attempted": "false",
+            "external_engine_invoked": "false",
+            "native_relational_operator_workers": "1",
+            "native_input_ordering_prefix_batches": "500",
+            "native_input_ordering_prefix_rows_validated": "1000000",
+            "native_input_ordering_prefix_peak_retained_buffer_bytes": "3646",
+            "native_input_parquet_aggregate_batches_consumed": "0",
+            "native_input_parquet_aggregate_partial_groups_emitted": "0",
+            "native_input_parquet_aggregate_partial_groups_merged": "0",
+            "native_input_parquet_aggregate_final_groups": "0",
+            "native_query_timing_reported": "true",
+            "native_query_execution_nanos": "31003000",
+            "native_result_serialization_nanos": "0",
+            "native_query_timing_clock": "monotonic_wall_not_cpu",
+            "native_query_timing_boundary": "prepared_native_execution_including_io_generation_validation_and_certification_excluding_result_serialization",
+            "native_query_timing_excludes": "process_startup;preparation;result_serialization;report_rendering;process_exit;ingest;external_validation"
+          },
+          "status": "passed"
+        },
+        {
+          "query": "string_filter",
+          "rows": 1000000,
+          "engine": "ShardLoom",
+          "declaration_ns": 110375,
+          "collect_ns": 26713333,
+          "arrow_export_ns": 41333,
+          "sql_to_arrow_ns": 26865041,
+          "schema": "total: double\nn: uint64 not null",
+          "answer": {
+            "names": [
+              "total",
+              "n"
+            ],
+            "rows": 1,
+            "sha256": "3cb6a68b485c319c5fa7d5bbe90aee982e4b67843b66fb06b54be07447c229cb"
+          },
+          "fields": {
+            "execution_resource_observed_native_peak_reserved_bytes": "38135261",
+            "local_primitive_native_io_fallback_attempted": "false",
+            "local_primitive_native_io_fallback_execution_allowed": "false",
+            "fallback_attempted": "false",
+            "external_engine_invoked": "false",
+            "native_relational_operator_workers": "4",
+            "native_input_ordering_prefix_batches": "0",
+            "native_input_ordering_prefix_rows_validated": "0",
+            "native_input_ordering_prefix_peak_retained_buffer_bytes": "0",
+            "native_input_parquet_aggregate_batches_consumed": "140",
+            "native_input_parquet_aggregate_partial_groups_emitted": "4",
+            "native_input_parquet_aggregate_partial_groups_merged": "3",
+            "native_input_parquet_aggregate_final_groups": "1",
+            "native_query_timing_reported": "true",
+            "native_query_execution_nanos": "25940292",
+            "native_result_serialization_nanos": "0",
+            "native_query_timing_clock": "monotonic_wall_not_cpu",
+            "native_query_timing_boundary": "prepared_native_execution_including_io_generation_validation_and_certification_excluding_result_serialization",
+            "native_query_timing_excludes": "process_startup;preparation;result_serialization;report_rendering;process_exit;ingest;external_validation"
+          },
+          "status": "passed"
+        },
+        {
+          "query": "nullable_agg",
+          "rows": 1000000,
+          "engine": "ShardLoom",
+          "declaration_ns": 64708,
+          "collect_ns": 4179458,
+          "arrow_export_ns": 38500,
+          "sql_to_arrow_ns": 4282666,
+          "schema": "n: uint64 not null\ntotal: double",
+          "answer": {
+            "names": [
+              "n",
+              "total"
+            ],
+            "rows": 1,
+            "sha256": "845cc8b45dc8c72e5bc86d6073f53c602f6d5843050452ee3ab6be83417afd00"
+          },
+          "fields": {
+            "execution_resource_observed_native_peak_reserved_bytes": "38135261",
+            "local_primitive_native_io_fallback_attempted": "false",
+            "local_primitive_native_io_fallback_execution_allowed": "false",
+            "fallback_attempted": "false",
+            "external_engine_invoked": "false",
+            "native_relational_operator_workers": "4",
+            "native_input_ordering_prefix_batches": "0",
+            "native_input_ordering_prefix_rows_validated": "0",
+            "native_input_ordering_prefix_peak_retained_buffer_bytes": "0",
+            "native_input_parquet_aggregate_batches_consumed": "140",
+            "native_input_parquet_aggregate_partial_groups_emitted": "4",
+            "native_input_parquet_aggregate_partial_groups_merged": "3",
+            "native_input_parquet_aggregate_final_groups": "1",
+            "native_query_timing_reported": "true",
+            "native_query_execution_nanos": "3846667",
+            "native_result_serialization_nanos": "0",
+            "native_query_timing_clock": "monotonic_wall_not_cpu",
+            "native_query_timing_boundary": "prepared_native_execution_including_io_generation_validation_and_certification_excluding_result_serialization",
+            "native_query_timing_excludes": "process_startup;preparation;result_serialization;report_rendering;process_exit;ingest;external_validation"
+          },
+          "status": "passed"
+        },
+        {
+          "query": "inner_join",
+          "rows": 1000000,
+          "engine": "ShardLoom",
+          "declaration_ns": 115292,
+          "collect_ns": 8832666,
+          "arrow_export_ns": 35334,
+          "sql_to_arrow_ns": 8983292,
+          "schema": "total: double\nn: uint64 not null",
+          "answer": {
+            "names": [
+              "total",
+              "n"
+            ],
+            "rows": 1,
+            "sha256": "de0f8bb5809175b293cfb0b1f7f2fa258f519f98b87cbb10103088cfde061f75"
+          },
+          "fields": {
+            "execution_resource_observed_native_peak_reserved_bytes": "38135261",
+            "local_primitive_native_io_fallback_attempted": "false",
+            "local_primitive_native_io_fallback_execution_allowed": "false",
+            "fallback_attempted": "false",
+            "external_engine_invoked": "false",
+            "native_relational_operator_workers": "4",
+            "native_input_ordering_prefix_batches": "0",
+            "native_input_ordering_prefix_rows_validated": "0",
+            "native_input_ordering_prefix_peak_retained_buffer_bytes": "0",
+            "native_input_parquet_aggregate_batches_consumed": "0",
+            "native_input_parquet_aggregate_partial_groups_emitted": "0",
+            "native_input_parquet_aggregate_partial_groups_merged": "0",
+            "native_input_parquet_aggregate_final_groups": "0",
+            "native_query_timing_reported": "true",
+            "native_query_execution_nanos": "8397875",
+            "native_result_serialization_nanos": "0",
+            "native_query_timing_clock": "monotonic_wall_not_cpu",
+            "native_query_timing_boundary": "prepared_native_execution_including_io_generation_validation_and_certification_excluding_result_serialization",
+            "native_query_timing_excludes": "process_startup;preparation;result_serialization;report_rendering;process_exit;ingest;external_validation"
+          },
+          "status": "passed"
+        },
+        {
+          "query": "left_join",
+          "rows": 1000000,
+          "engine": "ShardLoom",
+          "declaration_ns": 56791,
+          "collect_ns": 5963459,
+          "arrow_export_ns": 48166,
+          "sql_to_arrow_ns": 6068416,
+          "schema": "total: double\nn: uint64 not null",
+          "answer": {
+            "names": [
+              "total",
+              "n"
+            ],
+            "rows": 1,
+            "sha256": "d988a74d3b2a3df96f8daa911b8b7cb08bf4f7684733973254f52168de734ed6"
+          },
+          "fields": {
+            "execution_resource_observed_native_peak_reserved_bytes": "38135261",
+            "local_primitive_native_io_fallback_attempted": "false",
+            "local_primitive_native_io_fallback_execution_allowed": "false",
+            "fallback_attempted": "false",
+            "external_engine_invoked": "false",
+            "native_relational_operator_workers": "4",
+            "native_input_ordering_prefix_batches": "0",
+            "native_input_ordering_prefix_rows_validated": "0",
+            "native_input_ordering_prefix_peak_retained_buffer_bytes": "0",
+            "native_input_parquet_aggregate_batches_consumed": "140",
+            "native_input_parquet_aggregate_partial_groups_emitted": "4",
+            "native_input_parquet_aggregate_partial_groups_merged": "3",
+            "native_input_parquet_aggregate_final_groups": "1",
+            "native_query_timing_reported": "true",
+            "native_query_execution_nanos": "5585625",
+            "native_result_serialization_nanos": "0",
+            "native_query_timing_clock": "monotonic_wall_not_cpu",
+            "native_query_timing_boundary": "prepared_native_execution_including_io_generation_validation_and_certification_excluding_result_serialization",
+            "native_query_timing_excludes": "process_startup;preparation;result_serialization;report_rendering;process_exit;ingest;external_validation"
+          },
+          "status": "passed"
+        },
+        {
+          "query": "window",
+          "rows": 1000000,
+          "engine": "ShardLoom",
+          "declaration_ns": 84375,
+          "collect_ns": 1700583,
+          "arrow_export_ns": 71708,
+          "sql_to_arrow_ns": 1856666,
+          "schema": "id: int64\nbucket: int64\nrn: int64 not null",
+          "answer": {
+            "names": [
+              "id",
+              "bucket",
+              "rn"
+            ],
+            "rows": 10000,
+            "sha256": "7a556e3aed6f3d9b1eadef9f13deaed21aac045497a2cc9a7bc61b195e0d6093"
+          },
+          "fields": {
+            "execution_resource_observed_native_peak_reserved_bytes": "38135261",
+            "local_primitive_native_io_fallback_attempted": "false",
+            "local_primitive_native_io_fallback_execution_allowed": "false",
+            "fallback_attempted": "false",
+            "external_engine_invoked": "false",
+            "native_relational_operator_workers": "1",
+            "native_input_ordering_prefix_batches": "0",
+            "native_input_ordering_prefix_rows_validated": "0",
+            "native_input_ordering_prefix_peak_retained_buffer_bytes": "0",
+            "native_input_parquet_aggregate_batches_consumed": "0",
+            "native_input_parquet_aggregate_partial_groups_emitted": "0",
+            "native_input_parquet_aggregate_partial_groups_merged": "0",
+            "native_input_parquet_aggregate_final_groups": "0",
+            "native_query_timing_reported": "true",
+            "native_query_execution_nanos": "1330792",
+            "native_result_serialization_nanos": "0",
+            "native_query_timing_clock": "monotonic_wall_not_cpu",
+            "native_query_timing_boundary": "prepared_native_execution_including_io_generation_validation_and_certification_excluding_result_serialization",
+            "native_query_timing_excludes": "process_startup;preparation;result_serialization;report_rendering;process_exit;ingest;external_validation"
+          },
+          "status": "passed"
+        }
+      ]
+    },
+    "5000000": {
+      "ShardLoom": [
+        {
+          "query": "scan_sum",
+          "rows": 5000000,
+          "engine": "ShardLoom",
+          "declaration_ns": 2926542,
+          "collect_ns": 12321125,
+          "arrow_export_ns": 1293041,
+          "sql_to_arrow_ns": 16540708,
+          "schema": "total: double",
+          "answer": {
+            "names": [
+              "total"
+            ],
+            "rows": 1,
+            "sha256": "796b7f96f63f751bd972130856971d2f5eb900e289d35bddc7069ae1912befa4"
+          },
+          "fields": {
+            "execution_resource_observed_native_peak_reserved_bytes": "39050945",
+            "local_primitive_native_io_fallback_attempted": "false",
+            "local_primitive_native_io_fallback_execution_allowed": "false",
+            "fallback_attempted": "false",
+            "external_engine_invoked": "false",
+            "native_relational_operator_workers": "4",
+            "native_input_ordering_prefix_batches": "0",
+            "native_input_ordering_prefix_rows_validated": "0",
+            "native_input_ordering_prefix_peak_retained_buffer_bytes": "0",
+            "native_input_parquet_aggregate_batches_consumed": "620",
+            "native_input_parquet_aggregate_partial_groups_emitted": "4",
+            "native_input_parquet_aggregate_partial_groups_merged": "3",
+            "native_input_parquet_aggregate_final_groups": "1",
+            "native_query_timing_reported": "true",
+            "native_query_execution_nanos": "10840584",
+            "native_result_serialization_nanos": "0",
+            "native_query_timing_clock": "monotonic_wall_not_cpu",
+            "native_query_timing_boundary": "prepared_native_execution_including_io_generation_validation_and_certification_excluding_result_serialization",
+            "native_query_timing_excludes": "process_startup;preparation;result_serialization;report_rendering;process_exit;ingest;external_validation"
+          },
+          "status": "passed"
+        },
+        {
+          "query": "selective_filter",
+          "rows": 5000000,
+          "engine": "ShardLoom",
+          "declaration_ns": 130709,
+          "collect_ns": 7712666,
+          "arrow_export_ns": 68084,
+          "sql_to_arrow_ns": 7911459,
+          "schema": "total: double\nn: uint64 not null",
+          "answer": {
+            "names": [
+              "total",
+              "n"
+            ],
+            "rows": 1,
+            "sha256": "6d7a5538f7398e675bb30d79afbf360141458eb9b291489baad67df3773ea691"
+          },
+          "fields": {
+            "execution_resource_observed_native_peak_reserved_bytes": "43140966",
+            "local_primitive_native_io_fallback_attempted": "false",
+            "local_primitive_native_io_fallback_execution_allowed": "false",
+            "fallback_attempted": "false",
+            "external_engine_invoked": "false",
+            "native_relational_operator_workers": "4",
+            "native_input_ordering_prefix_batches": "0",
+            "native_input_ordering_prefix_rows_validated": "0",
+            "native_input_ordering_prefix_peak_retained_buffer_bytes": "0",
+            "native_input_parquet_aggregate_batches_consumed": "30",
+            "native_input_parquet_aggregate_partial_groups_emitted": "4",
+            "native_input_parquet_aggregate_partial_groups_merged": "3",
+            "native_input_parquet_aggregate_final_groups": "1",
+            "native_query_timing_reported": "true",
+            "native_query_execution_nanos": "7217167",
+            "native_result_serialization_nanos": "0",
+            "native_query_timing_clock": "monotonic_wall_not_cpu",
+            "native_query_timing_boundary": "prepared_native_execution_including_io_generation_validation_and_certification_excluding_result_serialization",
+            "native_query_timing_excludes": "process_startup;preparation;result_serialization;report_rendering;process_exit;ingest;external_validation"
+          },
+          "status": "passed"
+        },
+        {
+          "query": "broad_filter",
+          "rows": 5000000,
+          "engine": "ShardLoom",
+          "declaration_ns": 83708,
+          "collect_ns": 15635625,
+          "arrow_export_ns": 50292,
+          "sql_to_arrow_ns": 15769625,
+          "schema": "total: double\nn: uint64 not null",
+          "answer": {
+            "names": [
+              "total",
+              "n"
+            ],
+            "rows": 1,
+            "sha256": "4c6eb54dd7a3e49d0eeae7c509baf7c0a1dd6e879de8df36c2d7bde1244f4dfc"
+          },
+          "fields": {
+            "execution_resource_observed_native_peak_reserved_bytes": "43140966",
+            "local_primitive_native_io_fallback_attempted": "false",
+            "local_primitive_native_io_fallback_execution_allowed": "false",
+            "fallback_attempted": "false",
+            "external_engine_invoked": "false",
+            "native_relational_operator_workers": "4",
+            "native_input_ordering_prefix_batches": "0",
+            "native_input_ordering_prefix_rows_validated": "0",
+            "native_input_ordering_prefix_peak_retained_buffer_bytes": "0",
+            "native_input_parquet_aggregate_batches_consumed": "320",
+            "native_input_parquet_aggregate_partial_groups_emitted": "4",
+            "native_input_parquet_aggregate_partial_groups_merged": "3",
+            "native_input_parquet_aggregate_final_groups": "1",
+            "native_query_timing_reported": "true",
+            "native_query_execution_nanos": "15247708",
+            "native_result_serialization_nanos": "0",
+            "native_query_timing_clock": "monotonic_wall_not_cpu",
+            "native_query_timing_boundary": "prepared_native_execution_including_io_generation_validation_and_certification_excluding_result_serialization",
+            "native_query_timing_excludes": "process_startup;preparation;result_serialization;report_rendering;process_exit;ingest;external_validation"
+          },
+          "status": "passed"
+        },
+        {
+          "query": "low_group",
+          "rows": 5000000,
+          "engine": "ShardLoom",
+          "declaration_ns": 79417,
+          "collect_ns": 26154208,
+          "arrow_export_ns": 78459,
+          "sql_to_arrow_ns": 26312084,
+          "schema": "bucket: int64\ntotal: double",
+          "answer": {
+            "names": [
+              "bucket",
+              "total"
+            ],
+            "rows": 64,
+            "sha256": "3c6d6b5832edea2f485cfac482b883d2d0b0fa501a0612ba07c1981dc1eb7dff"
+          },
+          "fields": {
+            "execution_resource_observed_native_peak_reserved_bytes": "43140966",
+            "local_primitive_native_io_fallback_attempted": "false",
+            "local_primitive_native_io_fallback_execution_allowed": "false",
+            "fallback_attempted": "false",
+            "external_engine_invoked": "false",
+            "native_relational_operator_workers": "4",
+            "native_input_ordering_prefix_batches": "0",
+            "native_input_ordering_prefix_rows_validated": "0",
+            "native_input_ordering_prefix_peak_retained_buffer_bytes": "0",
+            "native_input_parquet_aggregate_batches_consumed": "620",
+            "native_input_parquet_aggregate_partial_groups_emitted": "256",
+            "native_input_parquet_aggregate_partial_groups_merged": "192",
+            "native_input_parquet_aggregate_final_groups": "64",
+            "native_query_timing_reported": "true",
+            "native_query_execution_nanos": "25756208",
+            "native_result_serialization_nanos": "0",
+            "native_query_timing_clock": "monotonic_wall_not_cpu",
+            "native_query_timing_boundary": "prepared_native_execution_including_io_generation_validation_and_certification_excluding_result_serialization",
+            "native_query_timing_excludes": "process_startup;preparation;result_serialization;report_rendering;process_exit;ingest;external_validation"
+          },
+          "status": "passed"
+        },
+        {
+          "query": "high_group",
+          "rows": 5000000,
+          "engine": "ShardLoom",
+          "declaration_ns": 105500,
+          "collect_ns": 35979291,
+          "arrow_export_ns": 239167,
+          "sql_to_arrow_ns": 36323958,
+          "schema": "uid: int64\ntotal: double",
+          "answer": {
+            "names": [
+              "uid",
+              "total"
+            ],
+            "rows": 50000,
+            "sha256": "901514ededd9b4ba4392a39acf1ca33b3faad33ca8723bb61e2afb02b4519881"
+          },
+          "fields": {
+            "execution_resource_observed_native_peak_reserved_bytes": "54080076",
+            "local_primitive_native_io_fallback_attempted": "false",
+            "local_primitive_native_io_fallback_execution_allowed": "false",
+            "fallback_attempted": "false",
+            "external_engine_invoked": "false",
+            "native_relational_operator_workers": "4",
+            "native_input_ordering_prefix_batches": "0",
+            "native_input_ordering_prefix_rows_validated": "0",
+            "native_input_ordering_prefix_peak_retained_buffer_bytes": "0",
+            "native_input_parquet_aggregate_batches_consumed": "620",
+            "native_input_parquet_aggregate_partial_groups_emitted": "200000",
+            "native_input_parquet_aggregate_partial_groups_merged": "150000",
+            "native_input_parquet_aggregate_final_groups": "50000",
+            "native_query_timing_reported": "true",
+            "native_query_execution_nanos": "35499083",
+            "native_result_serialization_nanos": "0",
+            "native_query_timing_clock": "monotonic_wall_not_cpu",
+            "native_query_timing_boundary": "prepared_native_execution_including_io_generation_validation_and_certification_excluding_result_serialization",
+            "native_query_timing_excludes": "process_startup;preparation;result_serialization;report_rendering;process_exit;ingest;external_validation"
+          },
+          "status": "passed"
+        },
+        {
+          "query": "multikey_group",
+          "rows": 5000000,
+          "engine": "ShardLoom",
+          "declaration_ns": 109250,
+          "collect_ns": 55919417,
+          "arrow_export_ns": 85333,
+          "sql_to_arrow_ns": 56114000,
+          "schema": "uid: int64\nbucket: int64\ntotal: double",
+          "answer": {
+            "names": [
+              "uid",
+              "bucket",
+              "total"
+            ],
+            "rows": 1000,
+            "sha256": "6edd080a25fa049a1f32e16f80c1e7b2e960a890f00ce49ae2e2ae77f32f3c2d"
+          },
+          "fields": {
+            "execution_resource_observed_native_peak_reserved_bytes": "54243705",
+            "local_primitive_native_io_fallback_attempted": "false",
+            "local_primitive_native_io_fallback_execution_allowed": "false",
+            "fallback_attempted": "false",
+            "external_engine_invoked": "false",
+            "native_relational_operator_workers": "4",
+            "native_input_ordering_prefix_batches": "1",
+            "native_input_ordering_prefix_rows_validated": "1000",
+            "native_input_ordering_prefix_peak_retained_buffer_bytes": "24375",
+            "native_input_parquet_aggregate_batches_consumed": "620",
+            "native_input_parquet_aggregate_partial_groups_emitted": "39956",
+            "native_input_parquet_aggregate_partial_groups_merged": "30073",
+            "native_input_parquet_aggregate_final_groups": "36566",
+            "native_query_timing_reported": "true",
+            "native_query_execution_nanos": "55427708",
+            "native_result_serialization_nanos": "0",
+            "native_query_timing_clock": "monotonic_wall_not_cpu",
+            "native_query_timing_boundary": "prepared_native_execution_including_io_generation_validation_and_certification_excluding_result_serialization",
+            "native_query_timing_excludes": "process_startup;preparation;result_serialization;report_rendering;process_exit;ingest;external_validation"
+          },
+          "status": "passed"
+        },
+        {
+          "query": "string_distinct",
+          "rows": 5000000,
+          "engine": "ShardLoom",
+          "declaration_ns": 88834,
+          "collect_ns": 75968000,
+          "arrow_export_ns": 84208,
+          "sql_to_arrow_ns": 76141042,
+          "schema": "label: string",
+          "answer": {
+            "names": [
+              "label"
+            ],
+            "rows": 2048,
+            "sha256": "e7e4e17affa4c0739c3c239e26a2ea191e081efc59f99e187b671909fc35a7ff"
+          },
+          "fields": {
+            "execution_resource_observed_native_peak_reserved_bytes": "54243705",
+            "local_primitive_native_io_fallback_attempted": "false",
+            "local_primitive_native_io_fallback_execution_allowed": "false",
+            "fallback_attempted": "false",
+            "external_engine_invoked": "false",
+            "native_relational_operator_workers": "4",
+            "native_input_ordering_prefix_batches": "0",
+            "native_input_ordering_prefix_rows_validated": "0",
+            "native_input_ordering_prefix_peak_retained_buffer_bytes": "0",
+            "native_input_parquet_aggregate_batches_consumed": "620",
+            "native_input_parquet_aggregate_partial_groups_emitted": "8192",
+            "native_input_parquet_aggregate_partial_groups_merged": "6144",
+            "native_input_parquet_aggregate_final_groups": "2048",
+            "native_query_timing_reported": "true",
+            "native_query_execution_nanos": "75547250",
+            "native_result_serialization_nanos": "0",
+            "native_query_timing_clock": "monotonic_wall_not_cpu",
+            "native_query_timing_boundary": "prepared_native_execution_including_io_generation_validation_and_certification_excluding_result_serialization",
+            "native_query_timing_excludes": "process_startup;preparation;result_serialization;report_rendering;process_exit;ingest;external_validation"
+          },
+          "status": "passed"
+        },
+        {
+          "query": "top_k",
+          "rows": 5000000,
+          "engine": "ShardLoom",
+          "declaration_ns": 82250,
+          "collect_ns": 136197292,
+          "arrow_export_ns": 82667,
+          "sql_to_arrow_ns": 136362209,
+          "schema": "id: int64\nvalue: int64\nlabel: string",
+          "answer": {
+            "names": [
+              "id",
+              "value",
+              "label"
+            ],
+            "rows": 100,
+            "sha256": "8bb32a6eb38111b3beacc5f2c0683239a23402b4caf8f56db5a239653665c485"
+          },
+          "fields": {
+            "execution_resource_observed_native_peak_reserved_bytes": "54243705",
+            "local_primitive_native_io_fallback_attempted": "false",
+            "local_primitive_native_io_fallback_execution_allowed": "false",
+            "fallback_attempted": "false",
+            "external_engine_invoked": "false",
+            "native_relational_operator_workers": "1",
+            "native_input_ordering_prefix_batches": "2460",
+            "native_input_ordering_prefix_rows_validated": "5000000",
+            "native_input_ordering_prefix_peak_retained_buffer_bytes": "8891",
+            "native_input_parquet_aggregate_batches_consumed": "0",
+            "native_input_parquet_aggregate_partial_groups_emitted": "0",
+            "native_input_parquet_aggregate_partial_groups_merged": "0",
+            "native_input_parquet_aggregate_final_groups": "0",
+            "native_query_timing_reported": "true",
+            "native_query_execution_nanos": "135770125",
+            "native_result_serialization_nanos": "0",
+            "native_query_timing_clock": "monotonic_wall_not_cpu",
+            "native_query_timing_boundary": "prepared_native_execution_including_io_generation_validation_and_certification_excluding_result_serialization",
+            "native_query_timing_excludes": "process_startup;preparation;result_serialization;report_rendering;process_exit;ingest;external_validation"
+          },
+          "status": "passed"
+        },
+        {
+          "query": "string_filter",
+          "rows": 5000000,
+          "engine": "ShardLoom",
+          "declaration_ns": 110459,
+          "collect_ns": 96887083,
+          "arrow_export_ns": 68625,
+          "sql_to_arrow_ns": 97066167,
+          "schema": "total: double\nn: uint64 not null",
+          "answer": {
+            "names": [
+              "total",
+              "n"
+            ],
+            "rows": 1,
+            "sha256": "f37a52fc52a79a7408eca54a11ef038579a5ddf0c161a20932acad2906afd136"
+          },
+          "fields": {
+            "execution_resource_observed_native_peak_reserved_bytes": "54243705",
+            "local_primitive_native_io_fallback_attempted": "false",
+            "local_primitive_native_io_fallback_execution_allowed": "false",
+            "fallback_attempted": "false",
+            "external_engine_invoked": "false",
+            "native_relational_operator_workers": "4",
+            "native_input_ordering_prefix_batches": "0",
+            "native_input_ordering_prefix_rows_validated": "0",
+            "native_input_ordering_prefix_peak_retained_buffer_bytes": "0",
+            "native_input_parquet_aggregate_batches_consumed": "620",
+            "native_input_parquet_aggregate_partial_groups_emitted": "4",
+            "native_input_parquet_aggregate_partial_groups_merged": "3",
+            "native_input_parquet_aggregate_final_groups": "1",
+            "native_query_timing_reported": "true",
+            "native_query_execution_nanos": "96364125",
+            "native_result_serialization_nanos": "0",
+            "native_query_timing_clock": "monotonic_wall_not_cpu",
+            "native_query_timing_boundary": "prepared_native_execution_including_io_generation_validation_and_certification_excluding_result_serialization",
+            "native_query_timing_excludes": "process_startup;preparation;result_serialization;report_rendering;process_exit;ingest;external_validation"
+          },
+          "status": "passed"
+        },
+        {
+          "query": "nullable_agg",
+          "rows": 5000000,
+          "engine": "ShardLoom",
+          "declaration_ns": 82917,
+          "collect_ns": 16026250,
+          "arrow_export_ns": 70708,
+          "sql_to_arrow_ns": 16179875,
+          "schema": "n: uint64 not null\ntotal: double",
+          "answer": {
+            "names": [
+              "n",
+              "total"
+            ],
+            "rows": 1,
+            "sha256": "6aebcde564c0823caf8af266c4635c6b659cda0e04c4be5846091ab6bb5fdaa2"
+          },
+          "fields": {
+            "execution_resource_observed_native_peak_reserved_bytes": "54243705",
+            "local_primitive_native_io_fallback_attempted": "false",
+            "local_primitive_native_io_fallback_execution_allowed": "false",
+            "fallback_attempted": "false",
+            "external_engine_invoked": "false",
+            "native_relational_operator_workers": "4",
+            "native_input_ordering_prefix_batches": "0",
+            "native_input_ordering_prefix_rows_validated": "0",
+            "native_input_ordering_prefix_peak_retained_buffer_bytes": "0",
+            "native_input_parquet_aggregate_batches_consumed": "620",
+            "native_input_parquet_aggregate_partial_groups_emitted": "4",
+            "native_input_parquet_aggregate_partial_groups_merged": "3",
+            "native_input_parquet_aggregate_final_groups": "1",
+            "native_query_timing_reported": "true",
+            "native_query_execution_nanos": "15618959",
+            "native_result_serialization_nanos": "0",
+            "native_query_timing_clock": "monotonic_wall_not_cpu",
+            "native_query_timing_boundary": "prepared_native_execution_including_io_generation_validation_and_certification_excluding_result_serialization",
+            "native_query_timing_excludes": "process_startup;preparation;result_serialization;report_rendering;process_exit;ingest;external_validation"
+          },
+          "status": "passed"
+        },
+        {
+          "query": "inner_join",
+          "rows": 5000000,
+          "engine": "ShardLoom",
+          "declaration_ns": 133208,
+          "collect_ns": 31653000,
+          "arrow_export_ns": 55542,
+          "sql_to_arrow_ns": 31841750,
+          "schema": "total: double\nn: uint64 not null",
+          "answer": {
+            "names": [
+              "total",
+              "n"
+            ],
+            "rows": 1,
+            "sha256": "327b047e70a459d1746efa18a2dec258f0a4f4d27242bce2363625183d29941c"
+          },
+          "fields": {
+            "execution_resource_observed_native_peak_reserved_bytes": "54243705",
+            "local_primitive_native_io_fallback_attempted": "false",
+            "local_primitive_native_io_fallback_execution_allowed": "false",
+            "fallback_attempted": "false",
+            "external_engine_invoked": "false",
+            "native_relational_operator_workers": "4",
+            "native_input_ordering_prefix_batches": "0",
+            "native_input_ordering_prefix_rows_validated": "0",
+            "native_input_ordering_prefix_peak_retained_buffer_bytes": "0",
+            "native_input_parquet_aggregate_batches_consumed": "0",
+            "native_input_parquet_aggregate_partial_groups_emitted": "0",
+            "native_input_parquet_aggregate_partial_groups_merged": "0",
+            "native_input_parquet_aggregate_final_groups": "0",
+            "native_query_timing_reported": "true",
+            "native_query_execution_nanos": "31135125",
+            "native_result_serialization_nanos": "0",
+            "native_query_timing_clock": "monotonic_wall_not_cpu",
+            "native_query_timing_boundary": "prepared_native_execution_including_io_generation_validation_and_certification_excluding_result_serialization",
+            "native_query_timing_excludes": "process_startup;preparation;result_serialization;report_rendering;process_exit;ingest;external_validation"
+          },
+          "status": "passed"
+        },
+        {
+          "query": "left_join",
+          "rows": 5000000,
+          "engine": "ShardLoom",
+          "declaration_ns": 83416,
+          "collect_ns": 26687917,
+          "arrow_export_ns": 71875,
+          "sql_to_arrow_ns": 26843208,
+          "schema": "total: double\nn: uint64 not null",
+          "answer": {
+            "names": [
+              "total",
+              "n"
+            ],
+            "rows": 1,
+            "sha256": "43e106dca374819032ce34b15a8c4c21356a0bac0ffda76fbf4330cb3d9158ca"
+          },
+          "fields": {
+            "execution_resource_observed_native_peak_reserved_bytes": "54243705",
+            "local_primitive_native_io_fallback_attempted": "false",
+            "local_primitive_native_io_fallback_execution_allowed": "false",
+            "fallback_attempted": "false",
+            "external_engine_invoked": "false",
+            "native_relational_operator_workers": "4",
+            "native_input_ordering_prefix_batches": "0",
+            "native_input_ordering_prefix_rows_validated": "0",
+            "native_input_ordering_prefix_peak_retained_buffer_bytes": "0",
+            "native_input_parquet_aggregate_batches_consumed": "620",
+            "native_input_parquet_aggregate_partial_groups_emitted": "4",
+            "native_input_parquet_aggregate_partial_groups_merged": "3",
+            "native_input_parquet_aggregate_final_groups": "1",
+            "native_query_timing_reported": "true",
+            "native_query_execution_nanos": "26235916",
+            "native_result_serialization_nanos": "0",
+            "native_query_timing_clock": "monotonic_wall_not_cpu",
+            "native_query_timing_boundary": "prepared_native_execution_including_io_generation_validation_and_certification_excluding_result_serialization",
+            "native_query_timing_excludes": "process_startup;preparation;result_serialization;report_rendering;process_exit;ingest;external_validation"
+          },
+          "status": "passed"
+        },
+        {
+          "query": "window",
+          "rows": 5000000,
+          "engine": "ShardLoom",
+          "declaration_ns": 110042,
+          "collect_ns": 2872208,
+          "arrow_export_ns": 70584,
+          "sql_to_arrow_ns": 3052834,
+          "schema": "id: int64\nbucket: int64\nrn: int64 not null",
+          "answer": {
+            "names": [
+              "id",
+              "bucket",
+              "rn"
+            ],
+            "rows": 10000,
+            "sha256": "797fa2c9e3b312477477b70b7f66db79eedead5ac7984f358e4eff017e1bf843"
+          },
+          "fields": {
+            "execution_resource_observed_native_peak_reserved_bytes": "54243705",
+            "local_primitive_native_io_fallback_attempted": "false",
+            "local_primitive_native_io_fallback_execution_allowed": "false",
+            "fallback_attempted": "false",
+            "external_engine_invoked": "false",
+            "native_relational_operator_workers": "1",
+            "native_input_ordering_prefix_batches": "0",
+            "native_input_ordering_prefix_rows_validated": "0",
+            "native_input_ordering_prefix_peak_retained_buffer_bytes": "0",
+            "native_input_parquet_aggregate_batches_consumed": "0",
+            "native_input_parquet_aggregate_partial_groups_emitted": "0",
+            "native_input_parquet_aggregate_partial_groups_merged": "0",
+            "native_input_parquet_aggregate_final_groups": "0",
+            "native_query_timing_reported": "true",
+            "native_query_execution_nanos": "2453333",
+            "native_result_serialization_nanos": "0",
+            "native_query_timing_clock": "monotonic_wall_not_cpu",
+            "native_query_timing_boundary": "prepared_native_execution_including_io_generation_validation_and_certification_excluding_result_serialization",
+            "native_query_timing_excludes": "process_startup;preparation;result_serialization;report_rendering;process_exit;ingest;external_validation"
+          },
+          "status": "passed"
+        }
+      ]
+    }
+  }
+}

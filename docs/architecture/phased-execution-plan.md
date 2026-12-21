@@ -383,13 +383,31 @@ records completed decisions. Preserve the per-request regressions.
       The 26-query engine sum fell from 1,214.600 to 626.703 ms.
       Keep the preceding 489 workflow reference. Setup increased
       0.349480 s despite lower engine time on both main cohorts.
-    - [ ] **Shared work before more operators.** Trace FileKernel demand
-      through Chrysalis and the Vortex owner. At 5M the two-key query
-      reused none of 15M field rows. Check dictionary retention, exact
-      generation and row coverage, allocation credit and eviction together.
-      Measure worker use, queues and retained capacity before changing
-      PulseWeave grants. Separate fresh source and wheel setup from new
-      and repeated declarations. Keep one shared native request path.
+    - [x] **First use and worker measurements.** The [unscored diagnostic](../benchmarks/parquet-arrow-2026-12-21/shared-costs/README.md)
+      verified 60 public actions and 16 range traces. Source compilation
+      accounted for 71% of fresh DataFrame setup. Declaring another frame
+      on the same client averaged about 0.1 ms. No phase waited for a
+      worker limit or memory grant. Keep PulseWeave defaults. Investigate
+      ordered consumption for Top 100 and input readiness for joins.
+    - [x] **Covered dictionary domains, dropped.** The [Parquet trial](../benchmarks/parquet-arrow-2026-12-21/covered-domains/README.md)
+      reused 2.75M field rows on the 5M two-key query. Both complete
+      engine totals rose. Keep the ordered grouping build. Require a
+      different mechanism before revisiting coverage.
+    - **December 21 maintainer order.** Finish the following two shared
+      items before resuming the individual operator trials. Numbers in
+      parentheses refer to the maintainer's six-item queue.
+    - [x] **Shared contracts (6).** The [scalar declaration trial](../benchmarks/parquet-arrow-2026-12-21/deferred-scalars/README.md)
+      reduced setup but lost the complete workflow on identical binaries.
+      Keep the current declarations. The [range ownership fix](../benchmarks/parquet-arrow-2026-12-21/range-ownership/README.md)
+      keeps task credit through ordered consumption. Preserve the separate
+      payload owners. All 400 public controls passed and both retained
+      writer probes passed persisted byte and readback checks. Keep the
+      earlier scale reference alongside this corrected build.
+    - [ ] **Source-aware execution (5), second.** Trace selected positions,
+      generation, dictionary identity and live ownership through FileKernel,
+      Chrysalis and Vortex into joins, set operations, groups and windows.
+      Verify nulls, duplicate counts, stable ordering, eviction and errors
+      at the shared consumer before changing how much data it reads.
     - Use the remaining positive gaps at 5M to reprioritize the next
       three tests after the shared work. Their combined share is 65.42%.
     - [ ] **String prefix filtering.** Check dictionary and selection
@@ -400,8 +418,8 @@ records completed decisions. Preserve the per-request regressions.
       remapping before hashing independently materialized labels.
     - Reuse saved comparisons. Preserve every failed observation and
       report both sizes and the original decision cohorts separately.
-  - Continue the remaining work in this order.
-    1. **Source-aware execution.** Follow a selection through FileKernel,
+  - Supporting evidence by area, in the order of the original intake.
+    - **Source-aware execution.** Follow a selection through FileKernel,
        the Vortex provider and the consuming join, group or window.
        The [selected-code change](../benchmarks/native-requests-formats-2026-12-19/first-use/selected-codes/README.md)
        removed 8,037 gathered codes per selection in the match fixture.
@@ -426,7 +444,7 @@ records completed decisions. Preserve the per-request regressions.
        shared comparisons. Next, prove which set branches over a single
        held source can avoid replay. Preserve first occurrence, NULLs,
        validation and every occurrence owed by `UNION ALL`.
-    2. **Shared request setup.** Follow the
+    - **Shared request setup.** Follow the
        [first-use breakdown](../benchmarks/native-requests-formats-2026-12-19/first-use/setup-profile/README.md).
        The [shared declaration change](../benchmarks/native-requests-formats-2026-12-19/first-use/thin-declarations/README.md)
        reduced first use. The [typed window and binding change](../benchmarks/native-requests-formats-2026-12-19/first-use/window-declarations/README.md)
@@ -436,7 +454,7 @@ records completed decisions. Preserve the per-request regressions.
        remains unexplained even on a byte-identical executable.
        Check source and installed imports, class construction and the
        distinction between new and cached bindings.
-    3. **Typed declarations.** Reuse known expression identities with the
+    - **Typed declarations.** Reuse known expression identities with the
        existing Rust binder where a new frame repeats SQL fragment work.
        Factory window keys, bounds and aliases now reach Rust. The
        [named join trial](../benchmarks/native-requests-formats-2026-12-19/first-use/join-declarations/README.md)
@@ -460,7 +478,7 @@ records completed decisions. Preserve the per-request regressions.
        Keep raw SQL on its admitted binder and preserve name resolution,
        error order, source identity, grants and cancellation. Check the
        same physical work across SQL, CLI, typed and DataFrame requests.
-    4. **Scheduling, memory and writers.** The [shared ORC range reader](../benchmarks/native-requests-formats-2026-12-19/orc-stripes/README.md)
+    - **Scheduling, memory and writers.** The [shared ORC range reader](../benchmarks/native-requests-formats-2026-12-19/orc-stripes/README.md)
        improved all 53 requests with a second reader and reduced engine
        time by 2.310114 s over 159. Preserve the 106 unchanged worker
        counts and their slower total as controls. The
@@ -476,11 +494,11 @@ records completed decisions. Preserve the per-request regressions.
        [writer controls](../benchmarks/evidence/native-request-costs-2026-12-17/README.md#separate-writer-observations)
        cover complete ingest and independent readback of all 20 real
        Vortex payloads per revision. Keep both probes.
-    5. **CSV and TSV.** The [calendar checks](request-costs-2026-12-17.md#checking-calendar-fields-during-discovery)
+    - **CSV and TSV, paused.** The [calendar checks](request-costs-2026-12-17.md#checking-calendar-fields-during-discovery)
        saved 12.576715 seconds across 159 CSV workflows. Discovery bytes,
        data reads and batch counts stayed fixed. Preserve the small-input
        regression and measure remaining parsing work separately from I/O.
-    6. **Avro.** [Short omitted lengths](request-costs-2026-12-17.md#checking-omitted-avro-byte-lengths)
+    - **Avro, paused.** [Short omitted lengths](request-costs-2026-12-17.md#checking-omitted-avro-byte-lengths)
        improved engine time on 155 of 159 requests with unchanged reader
        counters. Preserve branch checks, original cursor errors and block
        credits for any further work on omitted fields or decompression.

@@ -1,5 +1,12 @@
 # Same-file Parquet comparison, December 21
 
+Follow the [ordered group change](bounded-key-sums/README.md),
+[worker and first-use study](shared-costs/README.md),
+[dictionary coverage trial](covered-domains/README.md),
+[deferred declarations](deferred-scalars/README.md) and
+[range memory correction](range-ownership/README.md) for subsequent
+decisions. The table below preserves the original four-engine comparison.
+
 All **104** local observations matched the independent ordered answers.
 The [profile and clock definitions](../../../benchmarks/traditional_analytics/query_surface/arrow_comparison/README.md)
 cover 13 requests at each size. This profile supplements the

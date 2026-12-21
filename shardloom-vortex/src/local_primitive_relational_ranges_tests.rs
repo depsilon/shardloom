@@ -344,6 +344,62 @@ fn summary_range_failures_preserve_source_order_and_do_not_poison_the_caller() {
 }
 
 #[test]
+fn range_merge_keeps_its_task_credit_until_the_summary_is_consumed() {
+    let session = ResidentVortexSession::new(32 << 20, 2).unwrap();
+    let memory = session.memory().clone();
+    let parent = CancellationToken::default();
+    session
+        .with_native_execution_context(&parent, |context| {
+            if context.cpu_lanes() < 2 {
+                return Ok(());
+            }
+            for streaming in [false, true] {
+                let plan = admit(&session, 32_768, 2, TASK_RESERVATION_BYTES, 1, context)?
+                    .expect("two ranges fit this grant");
+                let before = memory.snapshot();
+                let pressure = memory.reserve(
+                    before.limit_bytes - before.reserved_bytes - 2 * TASK_RESERVATION_BYTES,
+                )?;
+                let mut batches = Vec::new();
+                let mut consume = |index| {
+                    batches.push(index);
+                    Ok(())
+                };
+                let mut merged = Vec::new();
+                plan.run(
+                    &session,
+                    context,
+                    move |range, _, send| {
+                        if streaming {
+                            send(range.start)?;
+                        }
+                        Ok(range.start)
+                    },
+                    if streaming { Some(&mut consume) } else { None },
+                    |index| {
+                        merged.push((index, memory.snapshot().reserved_bytes));
+                        Ok(())
+                    },
+                )?;
+                assert_eq!(
+                    merged,
+                    [
+                        (0, before.limit_bytes),
+                        (1, before.limit_bytes - TASK_RESERVATION_BYTES),
+                    ]
+                );
+                assert_eq!(batches, if streaming { vec![0, 1] } else { vec![] });
+                drop(pressure);
+                assert_eq!(memory.snapshot().reserved_bytes, before.reserved_bytes);
+            }
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn summary_only_ranges_retire_before_reusing_the_last_task_credit() {
     let session = ResidentVortexSession::new(32 << 20, 2).unwrap();
     let memory = session.memory().clone();
