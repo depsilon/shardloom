@@ -227,92 +227,35 @@ else:
 
         __slots__ = ()
 
-        decimal_rescale = _DeferredMethod("_scalar_expressions", "ScalarExpressions")
-        _decimal_binary = _DeferredMethod("_scalar_expressions", "ScalarExpressions")
-        decimal_add = _DeferredMethod("_scalar_expressions", "ScalarExpressions")
-        decimal_subtract = _DeferredMethod("_scalar_expressions", "ScalarExpressions")
-        decimal_multiply = _DeferredMethod("_scalar_expressions", "ScalarExpressions")
-        decimal_divide = _DeferredMethod("_scalar_expressions", "ScalarExpressions")
-        filter = _DeferredMethod("_scalar_expressions", "ScalarExpressions")
-        is_true = _DeferredMethod("_scalar_expressions", "ScalarExpressions")
-        is_false = _DeferredMethod("_scalar_expressions", "ScalarExpressions")
-        is_not_true = _DeferredMethod("_scalar_expressions", "ScalarExpressions")
-        is_not_false = _DeferredMethod("_scalar_expressions", "ScalarExpressions")
-        fill_null = _DeferredMethod("_scalar_expressions", "ScalarExpressions")
-        null_if = _DeferredMethod("_scalar_expressions", "ScalarExpressions")
-        isin = _DeferredMethod("_scalar_expressions", "ScalarExpressions")
-        _membership = _DeferredMethod("_scalar_expressions", "ScalarExpressions")
-        not_in = _DeferredMethod("_scalar_expressions", "ScalarExpressions")
-        between = _DeferredMethod("_scalar_expressions", "ScalarExpressions")
-        cast = _DeferredMethod("_scalar_expressions", "ScalarExpressions")
-        try_cast = _DeferredMethod("_scalar_expressions", "ScalarExpressions")
-        _cast = _DeferredMethod("_scalar_expressions", "ScalarExpressions")
-        over = _DeferredMethod("_window_expressions", "WindowExpressions")
-        forward_fill = _DeferredMethod("_window_expressions", "WindowExpressions")
-        backward_fill = _DeferredMethod("_window_expressions", "WindowExpressions")
-        interpolate_linear = _DeferredMethod("_window_expressions", "WindowExpressions")
-        like = _DeferredMethod("_text_expressions", "TextExpressions")
-        not_like = _DeferredMethod("_text_expressions", "TextExpressions")
-        rlike = _DeferredMethod("_text_expressions", "TextExpressions")
-        not_rlike = _DeferredMethod("_text_expressions", "TextExpressions")
-        regex = _DeferredMethod("_text_expressions", "TextExpressions")
-        not_regex = _DeferredMethod("_text_expressions", "TextExpressions")
-        matches = _DeferredMethod("_text_expressions", "TextExpressions")
-        not_matches = _DeferredMethod("_text_expressions", "TextExpressions")
-        contains = _DeferredMethod("_text_expressions", "TextExpressions")
-        not_contains = _DeferredMethod("_text_expressions", "TextExpressions")
-        startswith = _DeferredMethod("_text_expressions", "TextExpressions")
-        not_startswith = _DeferredMethod("_text_expressions", "TextExpressions")
-        endswith = _DeferredMethod("_text_expressions", "TextExpressions")
-        not_endswith = _DeferredMethod("_text_expressions", "TextExpressions")
-        lower = _DeferredMethod("_text_expressions", "TextExpressions")
-        upper = _DeferredMethod("_text_expressions", "TextExpressions")
-        trim = _DeferredMethod("_text_expressions", "TextExpressions")
-        url_domain = _DeferredMethod("_text_expressions", "TextExpressions")
-        regex_domain = _DeferredMethod("_text_expressions", "TextExpressions")
-        length = _DeferredMethod("_text_expressions", "TextExpressions")
-        concat = _DeferredMethod("_text_expressions", "TextExpressions")
-        substr = _DeferredMethod("_text_expressions", "TextExpressions")
-        substring = _DeferredMethod("_text_expressions", "TextExpressions")
-        left = _DeferredMethod("_text_expressions", "TextExpressions")
-        right = _DeferredMethod("_text_expressions", "TextExpressions")
-        replace = _DeferredMethod("_text_expressions", "TextExpressions")
-        unhex = _DeferredMethod("_text_expressions", "TextExpressions")
-        from_base64 = _DeferredMethod("_text_expressions", "TextExpressions")
-        byte_length = _DeferredMethod("_text_expressions", "TextExpressions")
-        date_add_days = _DeferredMethod("_temporal_expressions", "TemporalExpressions")
-        date_sub_days = _DeferredMethod("_temporal_expressions", "TemporalExpressions")
-        timestamp_add_seconds = _DeferredMethod("_temporal_expressions", "TemporalExpressions")
-        timestamp_sub_seconds = _DeferredMethod("_temporal_expressions", "TemporalExpressions")
-        date_diff_days = _DeferredMethod("_temporal_expressions", "TemporalExpressions")
-        timestamp_diff_seconds = _DeferredMethod("_temporal_expressions", "TemporalExpressions")
-        date_year = _DeferredMethod("_temporal_expressions", "TemporalExpressions")
-        date_month = _DeferredMethod("_temporal_expressions", "TemporalExpressions")
-        date_day = _DeferredMethod("_temporal_expressions", "TemporalExpressions")
-        timestamp_year = _DeferredMethod("_temporal_expressions", "TemporalExpressions")
-        timestamp_month = _DeferredMethod("_temporal_expressions", "TemporalExpressions")
-        timestamp_day = _DeferredMethod("_temporal_expressions", "TemporalExpressions")
-        timestamp_hour = _DeferredMethod("_temporal_expressions", "TemporalExpressions")
-        timestamp_minute = _DeferredMethod("_temporal_expressions", "TemporalExpressions")
-        extract_minute = _DeferredMethod("_temporal_expressions", "TemporalExpressions")
-        date_trunc_minute = _DeferredMethod("_temporal_expressions", "TemporalExpressions")
-        timestamp_second = _DeferredMethod("_temporal_expressions", "TemporalExpressions")
-        temporal_extract = _DeferredMethod("_temporal_expressions", "TemporalExpressions")
-        temporal_trunc = _DeferredMethod("_temporal_expressions", "TemporalExpressions")
-        temporal_bucket = _DeferredMethod("_temporal_expressions", "TemporalExpressions")
-        calendar_add_days = _DeferredMethod("_temporal_expressions", "TemporalExpressions")
-        calendar_add_months = _DeferredMethod("_temporal_expressions", "TemporalExpressions")
-        temporal_add_duration = _DeferredMethod("_temporal_expressions", "TemporalExpressions")
-        temporal_sub_duration = _DeferredMethod("_temporal_expressions", "TemporalExpressions")
-        timestamp_difference = _DeferredMethod("_temporal_expressions", "TemporalExpressions")
-        timestamp_assign_timezone = _DeferredMethod("_temporal_expressions", "TemporalExpressions")
-        timestamp_convert_timezone = _DeferredMethod("_temporal_expressions", "TemporalExpressions")
-        timestamp_remove_timezone = _DeferredMethod("_temporal_expressions", "TemporalExpressions")
-        _temporal_call = _DeferredMethod("_temporal_expressions", "TemporalExpressions")
-        isin_source = _DeferredMethod("_subquery_predicates", "RelationPredicates")
-        any_source = _DeferredMethod("_subquery_predicates", "RelationPredicates")
-        all_source = _DeferredMethod("_subquery_predicates", "RelationPredicates")
-        not_in_source = _DeferredMethod("_subquery_predicates", "RelationPredicates")
+        _DeferredMethod.install(locals(), "_scalar_expressions", "ScalarExpressions", (
+            "decimal_rescale", "_decimal_binary", "decimal_add", "decimal_subtract",
+            "decimal_multiply", "decimal_divide", "filter", "is_true", "is_false", "is_not_true",
+            "is_not_false", "fill_null", "null_if", "isin", "_membership", "not_in", "between",
+            "cast", "try_cast", "_cast",
+        ))
+        _DeferredMethod.install(locals(), "_window_expressions", "WindowExpressions", (
+            "over", "forward_fill", "backward_fill", "interpolate_linear",
+        ))
+        _DeferredMethod.install(locals(), "_text_expressions", "TextExpressions", (
+            "like", "not_like", "rlike", "not_rlike", "regex", "not_regex", "matches",
+            "not_matches", "contains", "not_contains", "startswith", "not_startswith", "endswith",
+            "not_endswith", "lower", "upper", "trim", "url_domain", "regex_domain", "length",
+            "concat", "substr", "substring", "left", "right", "replace", "unhex", "from_base64",
+            "byte_length",
+        ))
+        _DeferredMethod.install(locals(), "_temporal_expressions", "TemporalExpressions", (
+            "date_add_days", "date_sub_days", "timestamp_add_seconds", "timestamp_sub_seconds",
+            "date_diff_days", "timestamp_diff_seconds", "date_year", "date_month", "date_day",
+            "timestamp_year", "timestamp_month", "timestamp_day", "timestamp_hour",
+            "timestamp_minute", "extract_minute", "date_trunc_minute", "timestamp_second",
+            "temporal_extract", "temporal_trunc", "temporal_bucket", "calendar_add_days",
+            "calendar_add_months", "temporal_add_duration", "temporal_sub_duration",
+            "timestamp_difference", "timestamp_assign_timezone", "timestamp_convert_timezone",
+            "timestamp_remove_timezone", "_temporal_call",
+        ))
+        _DeferredMethod.install(locals(), "_subquery_predicates", "RelationPredicates", (
+            "isin_source", "any_source", "all_source", "not_in_source",
+        ))
 
 
 @dataclass(frozen=True, slots=True)
@@ -516,57 +459,29 @@ else:
     class _ResultDetails:
         __slots__ = ()
 
-        observations = _DeferredProperty("_workflow_details", "ResultDetails")
-        output_path = _DeferredProperty("_workflow_details", "ResultDetails")
-        output_format = _DeferredProperty("_workflow_details", "ResultDetails")
-        rows_written = _DeferredProperty("_workflow_details", "ResultDetails")
-        output_row_count = _DeferredProperty("_workflow_details", "ResultDetails")
-        output_sha256 = _DeferredProperty("_workflow_details", "ResultDetails")
-        output_commit_status = _DeferredProperty("_workflow_details", "ResultDetails")
-        native_io_certificate_status = _DeferredProperty("_workflow_details", "ResultDetails")
-        output_replay_verified = _DeferredProperty("_workflow_details", "ResultDetails")
-        command = _DeferredProperty("_workflow_details", "ResultDetails")
-        status = _DeferredProperty("_workflow_details", "ResultDetails")
-        mode = _DeferredProperty("_workflow_details", "ResultDetails")
-        primitive = _DeferredProperty("_workflow_details", "ResultDetails")
-        execution = _DeferredProperty("_workflow_details", "ResultDetails")
-        result_known = _DeferredProperty("_workflow_details", "ResultDetails")
-        rows_scanned = _DeferredProperty("_workflow_details", "ResultDetails")
-        rows_selected = _DeferredProperty("_workflow_details", "ResultDetails")
-        rows_projected = _DeferredProperty("_workflow_details", "ResultDetails")
-        projected_columns = _DeferredProperty("_workflow_details", "ResultDetails")
-        fallback_attempted = _DeferredProperty("_workflow_details", "ResultDetails")
-        external_engine_invoked = _DeferredProperty("_workflow_details", "ResultDetails")
-        runtime_execution = _DeferredProperty("_workflow_details", "ResultDetails")
-        data_read = _DeferredProperty("_workflow_details", "ResultDetails")
-        data_decoded = _DeferredProperty("_workflow_details", "ResultDetails")
-        data_materialized = _DeferredProperty("_workflow_details", "ResultDetails")
-        write_io = _DeferredProperty("_workflow_details", "ResultDetails")
-        output_io_performed = _DeferredProperty("_workflow_details", "ResultDetails")
-        claim_gate_status = _DeferredProperty("_workflow_details", "ResultDetails")
-        evidence_summary = _DeferredProperty("_workflow_details", "ResultDetails")
-        activation_summary = _DeferredProperty("_workflow_details", "ResultDetails")
-        claim_summary = _DeferredProperty("_workflow_details", "ResultDetails")
-        vortex_ingest_performed = _DeferredProperty("_workflow_details", "ResultDetails")
-        prepared_vortex_path = _DeferredProperty("_workflow_details", "ResultDetails")
-        source_state_id = _DeferredProperty("_workflow_details", "ResultDetails")
-        source_state_digest = _DeferredProperty("_workflow_details", "ResultDetails")
-        source_state_contract_schema_version = _DeferredProperty("_workflow_details", "ResultDetails")
-        source_state_read_plan = _DeferredProperty("_workflow_details", "ResultDetails")
-        source_state_projection_pushdown_status = _DeferredProperty("_workflow_details", "ResultDetails")
-        _preparation_field = _DeferredMethod("_workflow_details", "ResultDetails")
-        parquet_parallel_workers = _DeferredProperty("_workflow_details", "ResultDetails")
-        parquet_parallel_range_tasks = _DeferredProperty("_workflow_details", "ResultDetails")
-        parquet_persistent_aggregate_states = _DeferredProperty("_workflow_details", "ResultDetails")
-        parquet_aggregate_partial_groups_emitted = _DeferredProperty("_workflow_details", "ResultDetails")
-        parquet_aggregate_partial_groups_merged = _DeferredProperty("_workflow_details", "ResultDetails")
-        parquet_aggregate_final_groups = _DeferredProperty("_workflow_details", "ResultDetails")
-        parquet_key_filter_rows_decoded = _DeferredProperty("_workflow_details", "ResultDetails")
-        parquet_key_filter_rows_selected = _DeferredProperty("_workflow_details", "ResultDetails")
-        parquet_payload_rows_decoded = _DeferredProperty("_workflow_details", "ResultDetails")
-        parquet_payload_skipped_row_groups = _DeferredProperty("_workflow_details", "ResultDetails")
-        source_workers = _DeferredProperty("_workflow_details", "ResultDetails")
-        operator_workers = _DeferredProperty("_workflow_details", "ResultDetails")
+        _DeferredProperty.install(locals(), "_workflow_details", "ResultDetails", (
+            "observations", "output_path", "output_format", "rows_written", "output_row_count",
+            "output_sha256", "output_commit_status", "native_io_certificate_status",
+            "output_replay_verified", "command", "status", "mode", "primitive", "execution",
+            "result_known", "rows_scanned", "rows_selected", "rows_projected",
+            "projected_columns", "fallback_attempted", "external_engine_invoked",
+            "runtime_execution", "data_read", "data_decoded", "data_materialized", "write_io",
+            "output_io_performed", "claim_gate_status", "evidence_summary", "activation_summary",
+            "claim_summary", "vortex_ingest_performed", "prepared_vortex_path", "source_state_id",
+            "source_state_digest", "source_state_contract_schema_version",
+            "source_state_read_plan", "source_state_projection_pushdown_status",
+        ))
+        _DeferredMethod.install(locals(), "_workflow_details", "ResultDetails", (
+            "_preparation_field",
+        ))
+        _DeferredProperty.install(locals(), "_workflow_details", "ResultDetails", (
+            "parquet_parallel_workers", "parquet_parallel_range_tasks",
+            "parquet_persistent_aggregate_states", "parquet_aggregate_partial_groups_emitted",
+            "parquet_aggregate_partial_groups_merged", "parquet_aggregate_final_groups",
+            "parquet_key_filter_rows_decoded", "parquet_key_filter_rows_selected",
+            "parquet_payload_rows_decoded", "parquet_payload_skipped_row_groups",
+            "source_workers", "operator_workers",
+        ))
 
 
 @dataclass(frozen=True, slots=True)
@@ -734,119 +649,42 @@ else:
 
         __slots__ = ()
 
-        join = _DeferredMethod("_frame_joins", "FrameJoins")
-        join_asof = _DeferredMethod("_frame_joins", "FrameJoins")
-        _join_inputs = _DeferredMethod("_frame_joins", "FrameJoins")
-        _join_reference = _DeferredMethod("_frame_joins", "FrameJoins")
-        _joined_frame = _DeferredMethod("_frame_joins", "FrameJoins")
+        _DeferredMethod.install(locals(), "_frame_joins", "FrameJoins", (
+            "join", "join_asof", "_join_inputs", "_join_reference", "_joined_frame",
+        ))
 
-        union = _DeferredMethod("_frame_sets", "FrameSets")
-        union_all = _DeferredMethod("_frame_sets", "FrameSets")
-        intersect = _DeferredMethod("_frame_sets", "FrameSets")
-        except_ = _DeferredMethod("_frame_sets", "FrameSets")
-        except_rows = _DeferredMethod("_frame_sets", "FrameSets")
-        subtract = _DeferredMethod("_frame_sets", "FrameSets")
-        _union = _DeferredMethod("_frame_sets", "FrameSets")
-        _set_operation = _DeferredMethod("_frame_sets", "FrameSets")
-        _explicit_set_operation_projection_columns = _DeferredMethod("_frame_sets", "FrameSets")
+        _DeferredMethod.install(locals(), "_frame_sets", "FrameSets", (
+            "union", "union_all", "intersect", "except_", "except_rows", "subtract", "_union",
+            "_set_operation", "_explicit_set_operation_projection_columns",
+        ))
 
-        iter_batches = _DeferredMethod("_batch_declarations", "FrameBatches")
-        schema = _DeferredMethod("_native_inspection", "FrameSchema")
+        _DeferredMethod.install(locals(), "_batch_declarations", "FrameBatches", ("iter_batches",))
+        _DeferredMethod.install(locals(), "_native_inspection", "FrameSchema", ("schema",))
 
-        write = _DeferredMethod("_frame_outputs", "FrameOutputs")
-        write_jsonl = _DeferredMethod("_frame_outputs", "FrameOutputs")
-        write_json = _DeferredMethod("_frame_outputs", "FrameOutputs")
-        write_csv = _DeferredMethod("_frame_outputs", "FrameOutputs")
-        write_parquet = _DeferredMethod("_frame_outputs", "FrameOutputs")
-        write_arrow_ipc = _DeferredMethod("_frame_outputs", "FrameOutputs")
-        write_avro = _DeferredMethod("_frame_outputs", "FrameOutputs")
-        write_orc = _DeferredMethod("_frame_outputs", "FrameOutputs")
-        fanout = _DeferredMethod("_frame_outputs", "FrameOutputs")
-        to_pandas = _DeferredMethod("_frame_outputs", "FrameOutputs")
-        to_arrow = _DeferredMethod("_frame_outputs", "FrameOutputs")
-        to_arrow_table = _DeferredMethod("_frame_outputs", "FrameOutputs")
-        to_arrow_ipc = _DeferredMethod("_frame_outputs", "FrameOutputs")
-        to_numpy = _DeferredMethod("_frame_outputs", "FrameOutputs")
-        to_python_objects = _DeferredMethod("_frame_outputs", "FrameOutputs")
-        prepare_vortex = _DeferredMethod("_frame_outputs", "FrameOutputs")
-        write_vortex = _DeferredMethod("_frame_outputs", "FrameOutputs")
-        _public_workflow_write_report = _DeferredMethod("_frame_outputs", "FrameOutputs")
-        _bounded_materialization_report = _DeferredMethod("_frame_outputs", "FrameOutputs")
+        _DeferredMethod.install(locals(), "_frame_outputs", "FrameOutputs", (
+            "write", "write_jsonl", "write_json", "write_csv", "write_parquet", "write_arrow_ipc",
+            "write_avro", "write_orc", "fanout", "to_pandas", "to_arrow", "to_arrow_table",
+            "to_arrow_ipc", "to_numpy", "to_python_objects", "prepare_vortex", "write_vortex",
+            "_public_workflow_write_report", "_bounded_materialization_report",
+        ))
 
-        plan = _DeferredMethod("_frame_inspection", "FrameInspection")
-        explain = _DeferredMethod("_frame_inspection", "FrameInspection")
-        estimate = _DeferredMethod("_frame_inspection", "FrameInspection")
-        route = _DeferredMethod("_frame_inspection", "FrameInspection")
-        run = _DeferredMethod("_frame_inspection", "FrameInspection")
-        prepare = _DeferredMethod("_frame_inspection", "FrameInspection")
-        profile = _DeferredMethod("_frame_inspection", "FrameInspection")
-        schema_contract = _DeferredMethod("_frame_inspection", "FrameInspection")
-        describe_schema = _DeferredMethod("_frame_inspection", "FrameInspection")
-        validate_schema = _DeferredMethod("_frame_inspection", "FrameInspection")
-        data_quality_check = _DeferredMethod("_frame_inspection", "FrameInspection")
-        data_quality = _DeferredMethod("_frame_inspection", "FrameInspection")
-        data_quality_summary = _DeferredMethod("_frame_inspection", "FrameInspection")
-        quarantine = _DeferredMethod("_frame_inspection", "FrameInspection")
-        preview = _DeferredMethod("_frame_inspection", "FrameInspection")
-        head = _DeferredMethod("_frame_inspection", "FrameInspection")
-        take = _DeferredMethod("_frame_inspection", "FrameInspection")
-        display = _DeferredMethod("_frame_inspection", "FrameInspection")
-        certify = _DeferredMethod("_frame_inspection", "FrameInspection")
-        engine_selection = _DeferredMethod("_frame_inspection", "FrameInspection")
-        unsupported_report = _DeferredMethod("_frame_inspection", "FrameInspection")
-        _native_vortex_blocker_operation = _DeferredMethod("_frame_inspection", "FrameInspection")
+        _DeferredMethod.install(locals(), "_frame_inspection", "FrameInspection", (
+            "plan", "explain", "estimate", "route", "run", "prepare", "profile",
+            "schema_contract", "describe_schema", "validate_schema", "data_quality_check",
+            "data_quality", "data_quality_summary", "quarantine", "preview", "head", "take",
+            "display", "certify", "engine_selection", "unsupported_report",
+            "_native_vortex_blocker_operation",
+        ))
 
-        with_column = _DeferredMethod("_frame_transforms", "FrameTransforms")
-        with_columns = _DeferredMethod("_frame_transforms", "FrameTransforms")
-        assign = _DeferredMethod("_frame_transforms", "FrameTransforms")
-        grouping_sets = _DeferredMethod("_frame_transforms", "FrameTransforms")
-        rollup = _DeferredMethod("_frame_transforms", "FrameTransforms")
-        cube = _DeferredMethod("_frame_transforms", "FrameTransforms")
-        rolling = _DeferredMethod("_frame_transforms", "FrameTransforms")
-        rename = _DeferredMethod("_frame_transforms", "FrameTransforms")
-        rename_columns = _DeferredMethod("_frame_transforms", "FrameTransforms")
-        drop = _DeferredMethod("_frame_transforms", "FrameTransforms")
-        drop_columns = _DeferredMethod("_frame_transforms", "FrameTransforms")
-        dropna = _DeferredMethod("_frame_transforms", "FrameTransforms")
-        astype = _DeferredMethod("_frame_transforms", "FrameTransforms")
-        sample = _DeferredMethod("_frame_transforms", "FrameTransforms")
-        explode = _DeferredMethod("_frame_transforms", "FrameTransforms")
-        merge = _DeferredMethod("_frame_transforms", "FrameTransforms")
-        concat = _DeferredMethod("_frame_transforms", "FrameTransforms")
-        pivot = _DeferredMethod("_frame_transforms", "FrameTransforms")
-        pivot_table = _DeferredMethod("_frame_transforms", "FrameTransforms")
-        melt = _DeferredMethod("_frame_transforms", "FrameTransforms")
-        duplicated = _DeferredMethod("_frame_transforms", "FrameTransforms")
-        tail = _DeferredMethod("_frame_transforms", "FrameTransforms")
-        describe = _DeferredMethod("_frame_transforms", "FrameTransforms")
-        nunique = _DeferredMethod("_frame_transforms", "FrameTransforms")
-        value_counts = _DeferredMethod("_frame_transforms", "FrameTransforms")
-        nlargest = _DeferredMethod("_frame_transforms", "FrameTransforms")
-        nsmallest = _DeferredMethod("_frame_transforms", "FrameTransforms")
-        fillna = _DeferredMethod("_frame_transforms", "FrameTransforms")
-        fill_null = _DeferredMethod("_frame_transforms", "FrameTransforms")
-        isna = _DeferredMethod("_frame_transforms", "FrameTransforms")
-        isnull = _DeferredMethod("_frame_transforms", "FrameTransforms")
-        notna = _DeferredMethod("_frame_transforms", "FrameTransforms")
-        notnull = _DeferredMethod("_frame_transforms", "FrameTransforms")
-        mask = _DeferredMethod("_frame_transforms", "FrameTransforms")
-        replace = _DeferredMethod("_frame_transforms", "FrameTransforms")
-        apply = _DeferredMethod("_frame_transforms", "FrameTransforms")
-        pipe = _DeferredMethod("_frame_transforms", "FrameTransforms")
-        transform = _DeferredMethod("_frame_transforms", "FrameTransforms")
-        applymap = _DeferredMethod("_frame_transforms", "FrameTransforms")
-        map = _DeferredMethod("_frame_transforms", "FrameTransforms")
-        map_rows = _DeferredMethod("_frame_transforms", "FrameTransforms")
-        eval = _DeferredMethod("_frame_transforms", "FrameTransforms")
-        drop_duplicates = _DeferredMethod("_frame_transforms", "FrameTransforms")
-        unique = _DeferredMethod("_frame_transforms", "FrameTransforms")
-        set_index = _DeferredMethod("_frame_transforms", "FrameTransforms")
-        reset_index = _DeferredMethod("_frame_transforms", "FrameTransforms")
-        sort_index = _DeferredMethod("_frame_transforms", "FrameTransforms")
-        resample = _DeferredMethod("_frame_transforms", "FrameTransforms")
-        gap_fill = _DeferredMethod("_frame_transforms", "FrameTransforms")
-        map_batches = _DeferredMethod("_frame_transforms", "FrameTransforms")
-        observe = _DeferredMethod("_frame_transforms", "FrameTransforms")
+        _DeferredMethod.install(locals(), "_frame_transforms", "FrameTransforms", (
+            "with_column", "with_columns", "assign", "grouping_sets", "rollup", "cube", "rolling",
+            "rename", "rename_columns", "drop", "drop_columns", "dropna", "astype", "sample",
+            "explode", "merge", "concat", "pivot", "pivot_table", "melt", "duplicated", "tail",
+            "describe", "nunique", "value_counts", "nlargest", "nsmallest", "fillna", "fill_null",
+            "isna", "isnull", "notna", "notnull", "mask", "replace", "apply", "pipe", "transform",
+            "applymap", "map", "map_rows", "eval", "drop_duplicates", "unique", "set_index",
+            "reset_index", "sort_index", "resample", "gap_fill", "map_batches", "observe",
+        ))
 
 
 @dataclass(frozen=True, slots=True)

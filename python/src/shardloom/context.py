@@ -58,9 +58,10 @@ else:
     class _GeneratedOutputs:
         __slots__ = ()
 
-        generated_output_to_object_store = _DeferredMethod("_context_outputs", "GeneratedOutputs")
-        generated_output_to_partitioned_object_store = _DeferredMethod("_context_outputs", "GeneratedOutputs")
-        foundry_generated_output = _DeferredMethod("_context_outputs", "GeneratedOutputs")
+        _DeferredMethod.install(locals(), "_context_outputs", "GeneratedOutputs", (
+            "generated_output_to_object_store", "generated_output_to_partitioned_object_store",
+            "foundry_generated_output",
+        ))
 
 
 class ShardLoomContext(_LocalScope, _GeneratedOutputs):

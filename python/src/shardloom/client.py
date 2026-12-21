@@ -155,28 +155,15 @@ else:
     class _ExecutionDetails:
         __slots__ = ()
 
-        schema_version = _DeferredProperty("_workflow_details", "ExecutionDetails")
-        facade_command = _DeferredProperty("_workflow_details", "ExecutionDetails")
-        route_attached = _DeferredProperty("_workflow_details", "ExecutionDetails")
-        route_id = _DeferredProperty("_workflow_details", "ExecutionDetails")
-        route_status = _DeferredProperty("_workflow_details", "ExecutionDetails")
-        resolved_internal_command = _DeferredProperty("_workflow_details", "ExecutionDetails")
-        vortex_normalization_point = _DeferredProperty("_workflow_details", "ExecutionDetails")
-        execution_mode = _DeferredProperty("_workflow_details", "ExecutionDetails")
-        runtime_execution = _DeferredProperty("_workflow_details", "ExecutionDetails")
-        preparation_included = _DeferredProperty("_workflow_details", "ExecutionDetails")
-        fanout_output_count = _DeferredProperty("_workflow_details", "ExecutionDetails")
-        fanout_outputs = _DeferredProperty("_workflow_details", "ExecutionDetails")
-        vortex_primitive = _DeferredProperty("_workflow_details", "ExecutionDetails")
-        vortex_predicate = _DeferredProperty("_workflow_details", "ExecutionDetails")
-        vortex_columns = _DeferredProperty("_workflow_details", "ExecutionDetails")
-        fallback_attempted = _DeferredProperty("_workflow_details", "ExecutionDetails")
-        external_engine_invoked = _DeferredProperty("_workflow_details", "ExecutionDetails")
-        public_workflow_fallback_attempted = _DeferredProperty("_workflow_details", "ExecutionDetails")
-        public_workflow_external_engine_invoked = _DeferredProperty("_workflow_details", "ExecutionDetails")
-        blocker_id = _DeferredProperty("_workflow_details", "ExecutionDetails")
-        activation_summary = _DeferredProperty("_workflow_details", "ExecutionDetails")
-        as_dict = _DeferredMethod("_workflow_details", "ExecutionDetails")
+        _DeferredProperty.install(locals(), "_workflow_details", "ExecutionDetails", (
+            "schema_version", "facade_command", "route_attached", "route_id", "route_status",
+            "resolved_internal_command", "vortex_normalization_point", "execution_mode",
+            "runtime_execution", "preparation_included", "fanout_output_count", "fanout_outputs",
+            "vortex_primitive", "vortex_predicate", "vortex_columns", "fallback_attempted",
+            "external_engine_invoked", "public_workflow_fallback_attempted",
+            "public_workflow_external_engine_invoked", "blocker_id", "activation_summary",
+        ))
+        _DeferredMethod.install(locals(), "_workflow_details", "ExecutionDetails", ("as_dict",))
 
 
 @dataclass(frozen=True, slots=True)
@@ -198,111 +185,49 @@ else:
 
         __slots__ = ()
 
-        _command = _DeferredMethod("_client_binary", "BinaryResolution")
-        _command_args = _DeferredMethod("_client_binary", "BinaryResolution")
-        _worker_enabled = _DeferredMethod("_client_binary", "BinaryResolution")
-        _binary_parts = _DeferredMethod("_client_binary", "BinaryResolution")
-        _resolved_binary = _DeferredMethod("_client_binary", "BinaryResolution")
-        _resolve_configured_binary = _DeferredMethod("_client_binary", "BinaryResolution")
-        _repo_binary_candidate = _DeferredMethod("_client_binary", "BinaryResolution")
-        _bundled_binary_candidate = _DeferredMethod("_client_binary", "BinaryResolution")
+        _DeferredMethod.install(locals(), "_client_binary", "BinaryResolution", (
+            "_command", "_command_args", "_worker_enabled", "_binary_parts", "_resolved_binary",
+            "_resolve_configured_binary", "_repo_binary_candidate", "_bundled_binary_candidate",
+        ))
 
-        public_workflow_route = _DeferredMethod("_client_commands", "ClientCommands")
-        public_workflow_prepare = _DeferredMethod("_client_commands", "ClientCommands")
+        _DeferredMethod.install(locals(), "_client_commands", "ClientCommands", (
+            "public_workflow_route", "public_workflow_prepare",
+        ))
 
-        status = _DeferredMethod("_client_commands", "ClientCommands")
-        doctor = _DeferredMethod("_client_commands", "ClientCommands")
-        support_bundle = _DeferredMethod("_client_commands", "ClientCommands")
-        runs_today = _DeferredMethod("_client_commands", "ClientCommands")
-        command_metadata = _DeferredMethod("_client_commands", "ClientCommands")
-        api_compat_plan = _DeferredMethod("_client_commands", "ClientCommands")
-        rest_api_contract_plan = _DeferredMethod("_client_commands", "ClientCommands")
-        serve_discovery_contract = _DeferredMethod("_client_commands", "ClientCommands")
-        rest_api_plan_preview = _DeferredMethod("_client_commands", "ClientCommands")
-        rest_api_local_lifecycle = _DeferredMethod("_client_commands", "ClientCommands")
-        rest_api_event_stream = _DeferredMethod("_client_commands", "ClientCommands")
-        rest_api_security_governance = _DeferredMethod("_client_commands", "ClientCommands")
-        rest_api_data_plane = _DeferredMethod("_client_commands", "ClientCommands")
-        python_wrapper_plan = _DeferredMethod("_client_commands", "ClientCommands")
-        capabilities = _DeferredMethod("_client_commands", "ClientCommands")
-        engine_selection_plan = _DeferredMethod("_client_commands", "ClientCommands")
-        engine_capability_matrix = _DeferredMethod("_client_commands", "ClientCommands")
-        workload_certification_dossier = _DeferredMethod("_client_commands", "ClientCommands")
-        claim_gate_closeout = _DeferredMethod("_client_commands", "ClientCommands")
-        compute_capability_matrix = _DeferredMethod("_client_commands", "ClientCommands")
-        semantic_conformance_suite = _DeferredMethod("_client_commands", "ClientCommands")
-        live_change_contract_plan = _DeferredMethod("_client_commands", "ClientCommands")
-        live_fixture_run = _DeferredMethod("_client_commands", "ClientCommands")
-        hybrid_overlay_run = _DeferredMethod("_client_commands", "ClientCommands")
-        live_hybrid_state_transition_smoke = _DeferredMethod("_client_commands", "ClientCommands")
-        live_hybrid_durable_checkpoint_smoke = _DeferredMethod("_client_commands", "ClientCommands")
-        distributed_local_fixture_run = _DeferredMethod("_client_commands", "ClientCommands")
-        explain = _DeferredMethod("_client_commands", "ClientCommands")
-        optimizer_plan = _DeferredMethod("_client_commands", "ClientCommands")
-        session_cache_smoke = _DeferredMethod("_client_commands", "ClientCommands")
-        estimate = _DeferredMethod("_client_commands", "ClientCommands")
-        workflow_unsupported_plan = _DeferredMethod("_client_commands", "ClientCommands")
-        vortex_prepare = _DeferredMethod("_client_commands", "ClientCommands")
-        execution_certificate_plan = _DeferredMethod("_client_commands", "ClientCommands")
-        native_io_envelope_plan = _DeferredMethod("_client_commands", "ClientCommands")
-        vortex_run = _DeferredMethod("_client_commands", "ClientCommands")
-        vortex_count = _DeferredMethod("_client_commands", "ClientCommands")
-        vortex_count_where = _DeferredMethod("_client_commands", "ClientCommands")
-        vortex_filter = _DeferredMethod("_client_commands", "ClientCommands")
-        vortex_project = _DeferredMethod("_client_commands", "ClientCommands")
-        vortex_filter_project = _DeferredMethod("_client_commands", "ClientCommands")
-        local_vortex_primitive_smoke = _DeferredMethod("_client_commands", "ClientCommands")
-        dynamic_work_shaping_plan = _DeferredMethod("_client_commands", "ClientCommands")
-        sizing_feedback_plan = _DeferredMethod("_client_commands", "ClientCommands")
-        benchmark_plan = _DeferredMethod("_client_commands", "ClientCommands")
-        benchmark_constitution = _DeferredMethod("_client_commands", "ClientCommands")
-        benchmark_claim_evidence_plan = _DeferredMethod("_client_commands", "ClientCommands")
-        world_class_sufficiency_plan = _DeferredMethod("_client_commands", "ClientCommands")
-        translation_plan = _DeferredMethod("_client_commands", "ClientCommands")
-        plan_import = _DeferredMethod("_client_commands", "ClientCommands")
-        plan_export = _DeferredMethod("_client_commands", "ClientCommands")
-        vortex_output_plan = _DeferredMethod("_client_commands", "ClientCommands")
-        vortex_write_intent_plan = _DeferredMethod("_client_commands", "ClientCommands")
-        vortex_output_payload_plan = _DeferredMethod("_client_commands", "ClientCommands")
-        vortex_staged_manifest_file_plan = _DeferredMethod("_client_commands", "ClientCommands")
-        vortex_commit_marker_plan = _DeferredMethod("_client_commands", "ClientCommands")
-        vortex_commit_intent_plan = _DeferredMethod("_client_commands", "ClientCommands")
-        vortex_commit_protocol_plan = _DeferredMethod("_client_commands", "ClientCommands")
-        vortex_local_commit_recovery_plan = _DeferredMethod("_client_commands", "ClientCommands")
-        table_compat_plan = _DeferredMethod("_client_commands", "ClientCommands")
-        table_intelligence_plan = _DeferredMethod("_client_commands", "ClientCommands")
-        layout_health_plan = _DeferredMethod("_client_commands", "ClientCommands")
-        compaction_plan = _DeferredMethod("_client_commands", "ClientCommands")
-        catalog_metadata_gate = _DeferredMethod("_client_commands", "ClientCommands")
-        local_table_metadata_read_smoke = _DeferredMethod("_client_commands", "ClientCommands")
-        object_store_runtime_gate = _DeferredMethod("_client_commands", "ClientCommands")
-        object_store_request_plan = _DeferredMethod("_client_commands", "ClientCommands")
-        object_store_range_plan = _DeferredMethod("_client_commands", "ClientCommands")
-        object_store_coalesce_plan = _DeferredMethod("_client_commands", "ClientCommands")
-        object_store_schedule_plan = _DeferredMethod("_client_commands", "ClientCommands")
-        object_store_checkpoint_retry_plan = _DeferredMethod("_client_commands", "ClientCommands")
-        object_store_commit_plan = _DeferredMethod("_client_commands", "ClientCommands")
-        object_store_read_smoke = _DeferredMethod("_client_commands", "ClientCommands")
-        object_store_partition_discovery_smoke = _DeferredMethod("_client_commands", "ClientCommands")
-        object_store_write_smoke = _DeferredMethod("_client_commands", "ClientCommands")
-        local_table_append_commit_rehearsal_smoke = _DeferredMethod("_client_commands", "ClientCommands")
-        object_store_write_recovery_smoke = _DeferredMethod("_client_commands", "ClientCommands")
-        local_table_commit_recovery_smoke = _DeferredMethod("_client_commands", "ClientCommands")
-        correctness_plan = _DeferredMethod("_client_commands", "ClientCommands")
-        workflow_readiness_smoke = _DeferredMethod("_client_commands", "ClientCommands")
-        input_adapters = _DeferredMethod("_client_commands", "ClientCommands")
-        extension_registry = _DeferredMethod("_client_commands", "ClientCommands")
-        extension_inspect = _DeferredMethod("_client_commands", "ClientCommands")
-        udf_runtime_plan = _DeferredMethod("_client_commands", "ClientCommands")
-        udf_registry = _DeferredMethod("_client_commands", "ClientCommands")
-        udf_local_scalar_fixture_smoke = _DeferredMethod("_client_commands", "ClientCommands")
-        embedding_vector_local_fixture_smoke = _DeferredMethod("_client_commands", "ClientCommands")
-        sqlite_local_import_export_smoke = _DeferredMethod("_client_commands", "ClientCommands")
-        input_plan = _DeferredMethod("_client_commands", "ClientCommands")
-        compatibility_source_smoke = _DeferredMethod("_client_commands", "ClientCommands")
-        vortex_input_plan = _DeferredMethod("_client_commands", "ClientCommands")
-        vortex_read_plan = _DeferredMethod("_client_commands", "ClientCommands")
-        smoke_check = _DeferredMethod("_client_commands", "ClientCommands")
+        _DeferredMethod.install(locals(), "_client_commands", "ClientCommands", (
+            "status", "doctor", "support_bundle", "runs_today", "command_metadata",
+            "api_compat_plan", "rest_api_contract_plan", "serve_discovery_contract",
+            "rest_api_plan_preview", "rest_api_local_lifecycle", "rest_api_event_stream",
+            "rest_api_security_governance", "rest_api_data_plane", "python_wrapper_plan",
+            "capabilities", "engine_selection_plan", "engine_capability_matrix",
+            "workload_certification_dossier", "claim_gate_closeout", "compute_capability_matrix",
+            "semantic_conformance_suite", "live_change_contract_plan", "live_fixture_run",
+            "hybrid_overlay_run", "live_hybrid_state_transition_smoke",
+            "live_hybrid_durable_checkpoint_smoke", "distributed_local_fixture_run", "explain",
+            "optimizer_plan", "session_cache_smoke", "estimate", "workflow_unsupported_plan",
+            "vortex_prepare", "execution_certificate_plan", "native_io_envelope_plan",
+            "vortex_run", "vortex_count", "vortex_count_where", "vortex_filter", "vortex_project",
+            "vortex_filter_project", "local_vortex_primitive_smoke", "dynamic_work_shaping_plan",
+            "sizing_feedback_plan", "benchmark_plan", "benchmark_constitution",
+            "benchmark_claim_evidence_plan", "world_class_sufficiency_plan", "translation_plan",
+            "plan_import", "plan_export", "vortex_output_plan", "vortex_write_intent_plan",
+            "vortex_output_payload_plan", "vortex_staged_manifest_file_plan",
+            "vortex_commit_marker_plan", "vortex_commit_intent_plan",
+            "vortex_commit_protocol_plan", "vortex_local_commit_recovery_plan",
+            "table_compat_plan", "table_intelligence_plan", "layout_health_plan",
+            "compaction_plan", "catalog_metadata_gate", "local_table_metadata_read_smoke",
+            "object_store_runtime_gate", "object_store_request_plan", "object_store_range_plan",
+            "object_store_coalesce_plan", "object_store_schedule_plan",
+            "object_store_checkpoint_retry_plan", "object_store_commit_plan",
+            "object_store_read_smoke", "object_store_partition_discovery_smoke",
+            "object_store_write_smoke", "local_table_append_commit_rehearsal_smoke",
+            "object_store_write_recovery_smoke", "local_table_commit_recovery_smoke",
+            "correctness_plan", "workflow_readiness_smoke", "input_adapters",
+            "extension_registry", "extension_inspect", "udf_runtime_plan", "udf_registry",
+            "udf_local_scalar_fixture_smoke", "embedding_vector_local_fixture_smoke",
+            "sqlite_local_import_export_smoke", "input_plan", "compatibility_source_smoke",
+            "vortex_input_plan", "vortex_read_plan", "smoke_check",
+        ))
 
 
 class ShardLoomClient(_ClientCommands):

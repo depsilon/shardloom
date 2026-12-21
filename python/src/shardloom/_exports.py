@@ -318,6 +318,14 @@ class DeferredMethod:
         self.owner = owner
         self.function = None
 
+    @classmethod
+    def install(cls, namespace, module: str, owner: str, names: tuple[str, ...]) -> None:
+        """Declare an owner's members together before Python calls __set_name__."""
+        for name in names:
+            if name in namespace:
+                raise ValueError(f"duplicate deferred member {name!r}")
+            namespace[name] = cls(module, owner)
+
     def __set_name__(self, owner, name):
         self.name = name
 

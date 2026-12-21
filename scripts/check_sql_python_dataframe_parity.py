@@ -11,6 +11,7 @@ behavior/performance" goal.
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import sys
 from pathlib import Path
@@ -19,6 +20,11 @@ from typing import Any
 
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT / "scripts") not in sys.path:
+    sys.path.insert(0, str(ROOT / "scripts"))
+
+from check_user_surface_graduation_matrix import deferred_methods
+
 SCHEMA_VERSION = "shardloom.sql_python_dataframe_parity_gate.v1"
 GATE_ID = "gar-runtime-impl-6c.sql_python_dataframe_parity"
 
@@ -91,22 +97,13 @@ REQUIRED_SOURCE_MARKERS = {
  'python/src/shardloom/_frame_outputs.py': ['def write_vortex(', 'def to_pandas('],
  'python/src/shardloom/_frame_transforms.py': ['def dropna(', 'def astype(', 'def nlargest(', 'def nsmallest('],
  'python/src/shardloom/query.py': ['class LazyFrame', 'def from_sql(',
-                                   'write_vortex = _DeferredMethod("_frame_outputs", "FrameOutputs")',
-                                   'dropna = _DeferredMethod("_frame_transforms", "FrameTransforms")',
                                    'def collect(',
                                    'def to_pandas(',
                                    'def sql(',
-                                   'join = _DeferredMethod("_frame_joins", "FrameJoins")',
-                                   'join_asof = _DeferredMethod("_frame_joins", "FrameJoins")',
-                                   'intersect = _DeferredMethod("_frame_sets", "FrameSets")',
-                                   'except_rows = _DeferredMethod("_frame_sets", "FrameSets")',
                                    'def is_distinct_from(',
                                    'def is_not_distinct_from(',
                                    'def query(',
-                                   'cast = _DeferredMethod("_scalar_expressions", "ScalarExpressions")',
                                    'def _normalize_sort_nulls(',
-                                   'any_source = _DeferredMethod("_subquery_predicates", "RelationPredicates")',
-                                   'unhex = _DeferredMethod("_text_expressions", "TextExpressions")',
                                    'class Result',
                                    'def result_schema(',
                                    'def python_objects('],
@@ -318,6 +315,31 @@ def read_text(path: Path) -> str:
     return path.read_text(encoding="utf-8") if path.exists() else ""
 
 
+DEFERRED_METHODS = {
+    ("_FrameMethods", "_frame_outputs", "FrameOutputs"): ("write_vortex",),
+    ("_FrameMethods", "_frame_transforms", "FrameTransforms"): ("dropna",),
+    ("_FrameMethods", "_frame_joins", "FrameJoins"): ("join", "join_asof"),
+    ("_FrameMethods", "_frame_sets", "FrameSets"): ("intersect", "except_rows"),
+    ("_ColumnMethods", "_scalar_expressions", "ScalarExpressions"): ("cast",),
+    ("_ColumnMethods", "_subquery_predicates", "RelationPredicates"): ("any_source",),
+    ("_ColumnMethods", "_text_expressions", "TextExpressions"): ("unhex",),
+}
+
+
+def deferred_method_blockers(source: str) -> list[str]:
+    try:
+        tree = ast.parse(source)
+        blockers = []
+        for (mixin, module, owner), required in DEFERRED_METHODS.items():
+            names = deferred_methods(tree, mixin, module, owner)
+            for name in required:
+                if names.count(name) != 1:
+                    blockers.append(f"{mixin}.{name} must bind once to {module}.{owner}")
+        return blockers
+    except (SyntaxError, ValueError) as error:
+        return [f"invalid deferred query declarations: {error}"]
+
+
 def missing_marker_blockers(repo_root: Path) -> list[str]:
     blockers: list[str] = []
     for rel_path, markers in REQUIRED_SOURCE_MARKERS.items():
@@ -325,6 +347,8 @@ def missing_marker_blockers(repo_root: Path) -> list[str]:
         if not text:
             blockers.append(f"missing required file: {rel_path}")
             continue
+        if rel_path == "python/src/shardloom/query.py":
+            blockers.extend(deferred_method_blockers(text))
         for marker in markers:
             if marker not in text:
                 blockers.append(f"{rel_path} missing marker: {marker}")

@@ -211,14 +211,13 @@ else:
     class _NativeMethods:
         __slots__ = ()
 
-        batches = _DeferredMethod("_batch_declarations", "NativeBatches")
-        explain = _DeferredMethod("_native_inspection", "NativeInspection")
-        schema = _DeferredMethod("_native_inspection", "NativeInspection")
-        route = _DeferredMethod("_native_inspection", "NativeInspection")
-        from_arrow = _DeferredMethod("_native_memory", "NativeMemory")
-        from_rows = _DeferredMethod("_native_memory", "NativeMemory")
-        from_vortex_ipc = _DeferredMethod("_native_memory", "NativeMemory")
-        selected_result = _DeferredMethod("_native_memory", "NativeMemory")
+        _DeferredMethod.install(locals(), "_batch_declarations", "NativeBatches", ("batches",))
+        _DeferredMethod.install(locals(), "_native_inspection", "NativeInspection", (
+            "explain", "schema", "route",
+        ))
+        _DeferredMethod.install(locals(), "_native_memory", "NativeMemory", (
+            "from_arrow", "from_rows", "from_vortex_ipc", "selected_result",
+        ))
 
 
 class NativeBackend(_NativeMethods):
