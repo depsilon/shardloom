@@ -10,6 +10,8 @@ complete builds on all seven inputs. It includes direct Vortex top-K and
 the window on newly written files. This initial record remains unchanged.
 The [ORC stripe comparison](orc-stripes/README.md) updates just the ORC
 column after the shared reader admitted independent stripe ranges.
+The [calendar comparison](reader-validation/calendar/README.md) updates
+CSV against the later report ownership build and separates the four profiles.
 
 ## Same 159 requests per column
 
