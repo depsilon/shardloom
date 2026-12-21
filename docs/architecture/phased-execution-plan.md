@@ -378,12 +378,20 @@ records completed decisions. Preserve the per-request regressions.
   - The [same-file Parquet comparison](../benchmarks/parquet-arrow-2026-12-21/README.md)
     adds a registered SQL-to-Arrow clock and two larger populations.
     Keep this evidence separate from first-use and public collection.
-    Test these shared operators first, then resume the work below.
     Keep CSV, TSV and Avro testing paused by maintainer request.
-    - [ ] **Ordered groups.** At 5M, 2,529,988 complete groups feed
-      a 1,000-row result. Test a monotone bound on the full group key
-      before allocating losing states. Prove integer updates, NULL and
-      tie behavior, offsets, partition merging, validation and reservations.
+    - [x] **Ordered groups.** [Bound exact integer state by the complete key](../benchmarks/parquet-arrow-2026-12-21/bounded-key-sums/README.md).
+      The 26-query engine sum fell from 1,214.600 to 626.703 ms.
+      Keep the preceding 489 workflow reference. Setup increased
+      0.349480 s despite lower engine time on both main cohorts.
+    - [ ] **Shared work before more operators.** Trace FileKernel demand
+      through Chrysalis and the Vortex owner. At 5M the two-key query
+      reused none of 15M field rows. Check dictionary retention, exact
+      generation and row coverage, allocation credit and eviction together.
+      Measure worker use, queues and retained capacity before changing
+      PulseWeave grants. Separate fresh source and wheel setup from new
+      and repeated declarations. Keep one shared native request path.
+    - Use the remaining positive gaps at 5M to reprioritize the next
+      three tests after the shared work. Their combined share is 65.42%.
     - [ ] **String prefix filtering.** Check dictionary and selection
       reuse across FileKernel and Vortex before any string conversion.
     - [ ] **Top 100.** Keep value and ID ordering plus selected source

@@ -31,10 +31,10 @@ impl Spec {
 }
 
 impl super::Program {
-    /// A verified position join emits at most one row per probe. Every
-    /// partial sum of up to `u64::MAX` signed 64-bit or narrower unsigned
-    /// values fits i128. Never reorder a compensated or floating sum.
-    pub(in crate::local_primitives) fn merges_match_ranges(&self) -> bool {
+    /// A checked scan or a verified one-match-per-probe join supplies at
+    /// most `u64::MAX` inputs. Every partial sum of signed 64-bit or narrower
+    /// unsigned values then fits i128. Never reorder a floating sum.
+    pub(in crate::local_primitives) fn merges_exact_ranges(&self) -> bool {
         self.mergeable
             && self.measures.iter().all(|measure| {
                 !matches!(measure.function, Function::Sum | Function::Avg)

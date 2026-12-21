@@ -21,6 +21,8 @@ mod numeric_reuse;
 mod span;
 pub(super) use span::ListSpan;
 
+#[path = "native_relational_aggregate_key_bound.rs"]
+mod key_bound;
 #[path = "native_relational_aggregate_prefix.rs"]
 mod prefix;
 use super::native_relational_order::CompletedPrefix;
@@ -361,6 +363,7 @@ fn compute_canonical_slots(measures: &[Measure]) -> Option<Arc<[usize]>> {
 pub(super) struct Aggregate<'a> {
     spec: SharedRef<'a, Spec>,
     groups: Option<RowSet<'a>>,
+    key_bound: Option<key_bound::Bound>,
     states: ReservedVec<State>,
     compact: Option<compact::Table>,
     specialize: bool,
@@ -500,6 +503,7 @@ impl<'a> Aggregate<'a> {
             distinct,
             canonical_slots,
             mergeable: program.is_some_and(|binding| binding.mergeable),
+            key_bound: program.and_then(key_bound::Bound::new),
             nested_extrema,
             decimal_totals,
             decimal_width,
@@ -879,10 +883,19 @@ impl<'a> Aggregate<'a> {
         count_partial: bool,
     ) -> Result<()> {
         if count_partial {
-            self.consume_reordered_count(array, context, batch_rows)
-        } else {
-            self.consume(array, context, batch_rows)
+            return self.consume_reordered_count(array, context, batch_rows);
         }
+        if let (Some(bound), Some(groups)) = (&mut self.key_bound, &self.groups)
+            && let Some(selected) = bound.select(&self.spec, groups.table(), array, context)?
+        {
+            if selected.is_empty() {
+                return context.check_cancelled();
+            }
+            let subset = selected.select(array, context)?;
+            drop(selected);
+            return self.consume(&subset, context, batch_rows);
+        }
+        self.consume(array, context, batch_rows)
     }
 
     /// Only an immediate total sort consumer may change first-seen group order.

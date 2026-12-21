@@ -5,9 +5,12 @@ use super::{
     ReservedVec, Result, check, failed, vortex_error,
 };
 use crate::local_primitives::native_relational_batch::{IndexInput, TakeIndices};
+use std::ops::Range;
 use vortex::array::{
     IntoArray as _, VortexSessionExecute as _,
-    arrays::{Bool, Chunked, Primitive, chunked::ChunkedArrayExt},
+    arrays::{
+        Bool, Chunked, Primitive, Slice, chunked::ChunkedArrayExt, slice::SliceArraySlotsExt as _,
+    },
     validity::Validity,
 };
 
@@ -29,6 +32,54 @@ pub(in crate::local_primitives) fn resident_validity(validity: &Validity) -> boo
         Validity::NonNullable | Validity::AllValid | Validity::AllInvalid => true,
         Validity::Array(array) => array.is_host() && array.is::<Bool>(),
     }
+}
+
+/// Resolve one checked interval within one physical child of a sliced or
+/// chunked input. This only reads layout metadata and never runs a provider.
+pub(in crate::local_primitives) fn resident_leaf(
+    array: &ArrayRef,
+) -> Option<(ArrayRef, Range<usize>)> {
+    let mut leaf = array.clone();
+    let mut range = 0..array.len();
+    for _ in 0..16 {
+        if range.end > leaf.len() {
+            return None;
+        }
+        if let Some(slice) = leaf.as_opt::<Slice>() {
+            range = range.start.checked_add(slice.slice_range().start)?
+                ..range.end.checked_add(slice.slice_range().start)?;
+            leaf = slice.child().clone();
+        } else if let Some(chunks) = leaf.as_opt::<Chunked>() {
+            if chunks.nchunks() == 0 || chunks.nchunks() > 4096 {
+                return None;
+            }
+            if range.is_empty() {
+                leaf = chunks.chunk(0).clone();
+                range = 0..0;
+            } else {
+                let mut offset = 0usize;
+                let mut target = None;
+                for idx in 0..chunks.nchunks() {
+                    let c = chunks.chunk(idx);
+                    let next = offset.checked_add(c.len())?;
+                    if range.start < next {
+                        if range.end <= next {
+                            target =
+                                Some((c.clone(), (range.start - offset)..(range.end - offset)));
+                        }
+                        break;
+                    }
+                    offset = next;
+                }
+                let (child, sub) = target?;
+                leaf = child;
+                range = sub;
+            }
+        } else {
+            return Some((leaf, range));
+        }
+    }
+    None
 }
 
 // Inspect only physical storage whose value and validity access cannot execute

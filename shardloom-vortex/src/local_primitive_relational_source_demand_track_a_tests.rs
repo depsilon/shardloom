@@ -535,6 +535,80 @@ fn a1_parquet_declines_single_row_group_small_input_limit_and_shared_self_join()
 }
 
 #[test]
+fn ordered_group_bounds_reduce_real_parquet_partials_before_range_merge() {
+    use crate::relational_query::{VortexRelationalOrderKey, VortexRelationalSort};
+    let rows = 262_144_i64;
+    // Each pair occurs in every range, with both positive and negative
+    // contributions. The schema permits NULL even though the keys are present.
+    let key = |i: i64| (i * 32_771) % 65_536;
+    let batch = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![
+            Field::new("g", DataType::Int64, true),
+            Field::new("h", DataType::Int64, true),
+            Field::new("v", DataType::Int64, true),
+        ])),
+        vec![
+            Arc::new(Int64Array::from_iter_values((0..rows).map(|i| key(i) / 64))),
+            Arc::new(Int64Array::from_iter_values((0..rows).map(|i| key(i) % 64))),
+            Arc::new(Int64Array::from_iter_values(
+                (0..rows).map(|i| key(i) + i / 65_536 - 500),
+            )),
+        ],
+    )
+    .unwrap();
+    let fixture = ParquetFixture::with_batch_rows(batch, EnabledStatistics::Chunk, 16_384);
+    let input = aggregate(
+        fixture.scan(&[], None),
+        &["g", "h"],
+        vec![measure("sum", Some("v"), "total")],
+    );
+    let keys = ["g", "h"]
+        .map(|name| VortexRelationalOrderKey {
+            column: ColumnRef::new(name).unwrap(),
+            descending: false,
+            nulls: None,
+        })
+        .to_vec();
+    let plan = VortexRelationalPlan::Limit(Box::new(VortexRelationalLimit {
+        input: VortexRelationalPlan::Sort(Box::new(VortexRelationalSort { input, keys })),
+        offset: 11,
+        count: 1_000,
+    }));
+    let expected = (11..1_011)
+        .map(|i| {
+            serde_json::json!({
+                "g": i / 64, "h": i % 64, "total": f64::from((i - 500) * 4 + 6)
+            })
+        })
+        .collect::<Vec<_>>();
+    for lanes in [1, 4] {
+        let prepared = prepare_with_policy(&fixture, with_parallelism(lanes, 128 << 20), &plan);
+        let before = prepared.snapshot().reserved_without_source_segment_cache();
+        let result = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        assert_eq!(json_rows(&result), expected);
+        assert!(result.execution.native_io_certificate.is_certified());
+        let report = result.execution.input.as_ref().unwrap();
+        assert_eq!(report.rows, rows.cast_unsigned());
+        assert_eq!(report.ordering_prefix_rows_validated, 1_011);
+        if lanes == 4 {
+            assert_eq!(report.persistent_aggregate_states, 4);
+            assert!(
+                report.aggregate_partial_groups_emitted < rows.cast_unsigned() / 2,
+                "{report:?}"
+            );
+            assert!((1_011..65_536).contains(&report.aggregate_final_groups));
+        }
+        drop(result);
+        assert_eq!(
+            prepared.snapshot().reserved_without_source_segment_cache(),
+            before
+        );
+    }
+}
+
+#[test]
 #[allow(clippy::too_many_lines)]
 fn a2_parquet_grouped_scalar_pipeline_and_distinct_match_serial_and_populate_counters() {
     let fixture =

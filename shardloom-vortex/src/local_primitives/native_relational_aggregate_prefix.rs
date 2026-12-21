@@ -32,6 +32,14 @@ impl Aggregate<'_> {
             return Ok(None);
         };
         let width = self.spec.groups.len();
+        if self.key_bound.is_some() && prefix.bounded(groups.rows()) {
+            for (_, batch) in groups.table().batches() {
+                context.check_cancelled()?;
+                if super::key_bound::missing_placement(batch, &prefix.order.values) {
+                    return Ok(None);
+                }
+            }
+        }
         prefix.select(
             groups.table(),
             context,

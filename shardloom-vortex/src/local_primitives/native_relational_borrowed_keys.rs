@@ -11,7 +11,10 @@ use super::{
     vortex_error,
 };
 use crate::{
-    local_primitives::{native_payload::resident_validity, result_batch::Value},
+    local_primitives::{
+        native_payload::{resident_leaf, resident_validity},
+        result_batch::Value,
+    },
     resident_session::NativeExecutionContext,
 };
 use shardloom_core::Result;
@@ -20,61 +23,14 @@ use std::ops::Range;
 use vortex::array::{
     ArrayRef, VortexSessionExecute as _,
     arrays::{
-        Bool, Chunked, Dict, Primitive, Slice, VarBin, VarBinView,
-        chunked::ChunkedArrayExt as _,
+        Bool, Dict, Primitive, VarBin, VarBinView,
         dict::DictArraySlotsExt as _,
-        slice::{SliceArraySlotsExt as _, SliceReduce},
+        slice::SliceReduce,
         varbin::{VarBinArrayExt as _, VarBinArraySlotsExt as _},
         varbinview::VarBinViewArrayExt as _,
     },
     dtype::{DType, PType},
 };
-
-/// Native memory scans retain metadata with single-chunk wrappers and bounded
-/// slices. Resolve those coordinates without invoking an unknown provider.
-fn resident_leaf(array: &ArrayRef) -> Option<(ArrayRef, Range<usize>)> {
-    let mut leaf = array.clone();
-    let mut range = 0..array.len();
-    for _ in 0..16 {
-        if range.end > leaf.len() {
-            return None;
-        }
-        if let Some(slice) = leaf.as_opt::<Slice>() {
-            range = range.start.checked_add(slice.slice_range().start)?
-                ..range.end.checked_add(slice.slice_range().start)?;
-            leaf = slice.child().clone();
-        } else if let Some(chunks) = leaf.as_opt::<Chunked>() {
-            if chunks.nchunks() == 0 || chunks.nchunks() > 4096 {
-                return None;
-            }
-            if range.is_empty() {
-                leaf = chunks.chunk(0).clone();
-                range = 0..0;
-            } else {
-                let mut offset = 0usize;
-                let mut target = None;
-                for idx in 0..chunks.nchunks() {
-                    let c = chunks.chunk(idx);
-                    let next = offset.checked_add(c.len())?;
-                    if range.start < next {
-                        if range.end <= next {
-                            target =
-                                Some((c.clone(), (range.start - offset)..(range.end - offset)));
-                        }
-                        break;
-                    }
-                    offset = next;
-                }
-                let (child, sub) = target?;
-                leaf = child;
-                range = sub;
-            }
-        } else {
-            return Some((leaf, range));
-        }
-    }
-    None
-}
 
 impl KeyColumn {
     /// Equal positions in one immutable dictionary always name equal values.

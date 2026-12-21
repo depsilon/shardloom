@@ -105,6 +105,52 @@ class NativeParquetAggAndJoinFilterTests(NativeSourceCase):
             "ref_join_agg": ref_join_agg,
         }
 
+    def test_ordered_group_bounds_reach_registered_sql_and_dataframe(self) -> None:
+        import shardloom as sl
+
+        # Each range contains many distinct pairs. Later batches contribute to
+        # the winners again, even when a session slices the Parquet columns.
+        groups = 16_384
+        ids = [(i * 7937) % groups for i in range(4 * groups)]
+        table = self.pa.table({
+            "account": [n // 32 for n in ids],
+            "bucket": [n % 32 for n in ids],
+            "cost": [n - 23 + i // groups for i, n in enumerate(ids)],
+        })
+        expected = [
+            {"account": n // 32, "bucket": n % 32, "total": 4 * (n - 23) + 6}
+            for n in range(7, 70)
+        ]
+        with tempfile.TemporaryDirectory(prefix="shardloom-ordered-groups-") as tmpdir:
+            path = Path(tmpdir) / "fact.parquet"
+            self.pq.write_table(table, path, row_group_size=4096)
+            for surface in ("registered", "dataframe"):
+                with self.subTest(surface=surface), sl.context(
+                    transport="native", memory_bytes=256 << 20, max_parallelism=4,
+                ) as ctx:
+                    fact = ctx.read_parquet(path)
+                    if surface == "registered":
+                        query = ctx.sql(
+                            "SELECT account, bucket, SUM(cost) AS total FROM fact "
+                            "GROUP BY account, bucket ORDER BY account, bucket LIMIT 63 OFFSET 7",
+                            relations={"fact": fact},
+                        )
+                    else:
+                        query = (
+                            fact.group_by("account", "bucket").agg("SUM(cost) AS total")
+                            .sort("account", "bucket").limit(63, offset=7)
+                        )
+                    result = query.collect(reuse=False, check=True)
+                    self.assertFalse(result.fallback_attempted)
+                    self.assertFalse(result.external_engine_invoked)
+                    self.assertEqual(result.to_arrow().to_pylist(), expected)
+                    work = result.envelope.field
+                    self.assertEqual(int(work("native_input_ordering_prefix_rows_validated")), 70)
+                    self.assertGreaterEqual(result.operator_workers, 2)
+                    retained = int(work("native_input_parquet_aggregate_final_groups"))
+                    self.assertGreaterEqual(retained, 70)
+                    self.assertLess(retained, groups)
+
     def test_orders_1_to_5_workers_vortex_and_multi_measure_join_agg(self) -> None:
         import json
         import tempfile

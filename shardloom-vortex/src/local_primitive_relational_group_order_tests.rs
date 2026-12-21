@@ -4,6 +4,9 @@ use super::*;
 use crate::relational_query::{VortexRelationalLimit, VortexRelationalProject};
 use shardloom_core::{ExprId, Expression};
 
+#[path = "local_primitive_relational_group_bound_tests.rs"]
+mod bound_tests;
+
 const GROUPS: usize = 4_099;
 
 fn grouped_source(
