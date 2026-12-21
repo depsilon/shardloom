@@ -285,6 +285,16 @@ pub(super) fn projected_batch(input: &Node) -> Option<usize> {
     }
 }
 
+/// A single scan accounts for its source rows in u64. Projection and filters
+/// can remove rows but never duplicate one. Retained and expanding producers
+/// need their own proof before an aggregate can omit any contribution.
+pub(super) fn bounded_by_scan(input: &Node) -> bool {
+    matches!(
+        walk(&input.kind, &input.fields, |_| Some(())).map(|source| source.kind),
+        Some(NodeKind::Scan { .. })
+    )
+}
+
 /// A row-local step can still fail. The caller must consume every
 /// output batch in order and must not move a limit across these steps.
 pub(super) fn is_file_transform(input: &Node) -> bool {

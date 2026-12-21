@@ -303,19 +303,27 @@ fn bind_completed_prefix(
     let Some((producer, _)) = ordered_producer(input, first) else {
         return Ok(());
     };
-    match &producer.kind {
-        NodeKind::Aggregate { spec, .. } if spec.admits_group_prefix() => {}
-        NodeKind::Window { spec, .. } if spec.admits_window_prefix() => {}
+    let key_bound = match &producer.kind {
+        NodeKind::Aggregate { spec, .. } if spec.admits_group_prefix() => false,
+        NodeKind::Aggregate { input, spec, .. }
+            if spec.admits_key_bound() && super::super::source_path::bounded_by_scan(input) =>
+        {
+            true
+        }
+        NodeKind::Window { spec, .. } if spec.admits_window_prefix() => false,
         _ => return Ok(()),
-    }
-    // A missing null placement is observable even on a losing row.
-    if sort.keys.iter().any(|key| {
-        key.nulls.is_none()
-            && sort
-                .fields
-                .iter()
-                .any(|(name, dtype)| name == key.column.as_str() && dtype.is_nullable())
-    }) {
+    };
+    // A missing null placement is observable even on a losing row. Only the
+    // key bound checks presence in each batch and again before publication.
+    if !key_bound
+        && sort.keys.iter().any(|key| {
+            key.nulls.is_none()
+                && sort
+                    .fields
+                    .iter()
+                    .any(|(name, dtype)| name == key.column.as_str() && dtype.is_nullable())
+        })
+    {
         return Ok(());
     }
     let Some(mut order) =
@@ -337,6 +345,12 @@ fn bind_completed_prefix(
         });
     }
     if let Some((producer, _)) = ordered_producer(input, first) {
+        if key_bound
+            && !matches!(&producer.kind, NodeKind::Aggregate { spec, .. }
+            if spec.orders_all_keys(&order.values))
+        {
+            return Ok(());
+        }
         let bound = Some(CompletedPrefix {
             limit,
             order: std::sync::Arc::new(order),

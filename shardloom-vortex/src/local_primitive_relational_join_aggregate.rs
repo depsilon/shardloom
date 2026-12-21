@@ -276,7 +276,7 @@ impl<'a> Plan<'a> {
     }
 
     fn can_distribute_probe(&self, spec: &Program, context: &NativeExecutionContext<'_>) -> bool {
-        self.stages.values.len() == 1 && context.cpu_lanes() > 1 && spec.merges_match_ranges()
+        self.stages.values.len() == 1 && context.cpu_lanes() > 1 && spec.merges_exact_ranges()
     }
 
     pub(super) fn run(
