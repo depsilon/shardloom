@@ -5,7 +5,7 @@ use shardloom_exec::compute_pool::CancellationToken;
 use std::sync::Arc;
 use vortex::array::{
     IntoArray as _,
-    arrays::{ConstantArray, PrimitiveArray, StructArray},
+    arrays::{ChunkedArray, ConstantArray, PrimitiveArray, SliceArray, StructArray},
     dtype::FieldNames,
     scalar::Scalar,
     validity::Validity,
@@ -59,6 +59,33 @@ fn input(first: u64, deferred: bool) -> ArrayRef {
     )
     .unwrap()
     .into_array()
+}
+
+#[test]
+fn ordered_group_bounds_validate_only_the_selected_primitive_leaf() {
+    let first = PrimitiveArray::from_iter(0_i64..80).into_array();
+    let deferred = ConstantArray::new(Scalar::from(3_i64), 80).into_array();
+    let chunks = ChunkedArray::try_new(vec![first.clone(), deferred], first.dtype().clone())
+        .unwrap()
+        .into_array();
+    let spec = declaration(PType::I64);
+    let batch = |offset| {
+        let values = SliceArray::try_new(chunks.clone(), offset..offset + 64)
+            .unwrap()
+            .into_array();
+        StructArray::try_new(
+            FieldNames::from(["g", "v"]),
+            vec![PrimitiveArray::from_iter(0_u64..64).into_array(), values],
+            64,
+            Validity::NonNullable,
+        )
+        .unwrap()
+        .into_array()
+    };
+    assert!(resident_measures(&spec, &batch(16)));
+    // Crossing a chunk or selecting the deferred encoding must not drop work.
+    assert!(!resident_measures(&spec, &batch(17)));
+    assert!(!resident_measures(&spec, &batch(90)));
 }
 
 #[test]

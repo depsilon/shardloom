@@ -185,7 +185,9 @@ fn resident_measures(spec: &Spec, array: &ArrayRef) -> bool {
             fields.unmasked_field_by_name(name).is_ok_and(|column| {
                 column.len() == array.len()
                     && matches!(column.dtype(), DType::Primitive(p, _) if Some(*p) == measure.input_ptype)
-                    && native_payload::primitive_leaf(column).is_some()
+                    && native_payload::resident_leaf(column).is_some_and(|(leaf, _)| {
+                        native_payload::primitive_leaf(&leaf).is_some()
+                    })
             })
         })
     })
