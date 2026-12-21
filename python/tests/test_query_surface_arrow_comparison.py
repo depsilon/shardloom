@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from decimal import Decimal
+import hashlib
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -15,7 +16,7 @@ sys.path[:0] = [str(ROOT / "python" / "src"), str(ROOT / "benchmarks" / "traditi
                 str(ROOT / "scripts")]
 
 from query_timing_report import TIMING_BOUNDARY, TIMING_CLOCK
-from query_surface.arrow_comparison import fixture, report, run, worker
+from query_surface.arrow_comparison import fixture, packet, report, run, worker
 
 
 def fields():
@@ -39,6 +40,23 @@ def records(engine):
 
 
 class ArrowComparisonTests(unittest.TestCase):
+    def test_all_published_clocks_replay_and_tampering_fails(self):
+        path = ROOT / "docs/benchmarks/parquet-arrow-2026-12-21"
+        raw = (path / "baseline.json").read_bytes()
+        self.assertEqual(hashlib.sha256(raw).hexdigest(), "36caeae3dfdffbf68acd8e4414e452b647549dbe8607924d27ae3b16c829ec06")
+        baseline = packet.strict_json(raw)
+        actual = packet.verify(baseline)
+        self.assertTrue((path / "README.md").read_text().endswith(actual + "\n"))
+        self.assertEqual(sum(len(rows) for size in baseline["results"].values() for rows in size.values()), 104)
+        for section in ("inputs", "answers", "results"):
+            damaged = deepcopy(baseline)
+            del damaged[section]["5000000"]
+            with self.assertRaises(ValueError):
+                packet.verify(damaged)
+        baseline["results"]["1000000"]["Polars"][0]["answer"]["rows"] += 1
+        with self.assertRaisesRegex(ValueError, "mismatched result"):
+            packet.verify(baseline)
+
     def test_only_exact_integral_results_are_coerced(self):
         ref = fixture.answer(["x"], [[-1, 0, 2**53 - 1]])
         self.assertEqual(ref, fixture.answer(["x"], [[-1.0, Decimal("0"), float(2**53 - 1)]]))
