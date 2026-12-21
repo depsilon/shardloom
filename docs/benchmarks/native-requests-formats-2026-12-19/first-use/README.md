@@ -49,6 +49,12 @@ improved the 102 joins in aggregate and lowered both engine totals.
 The 489 workflows rose by 0.026581 s, so the report and command change
 remains the retained control. The larger 1,125 total fell by 1.130773 s.
 CSV collection outside the engine contributed 0.991099 s of that fall.
+[Deferring optional frame actions](frame-actions/README.md) improved
+456 of 459 DataFrame setups. The first CLI control added 0.617957 s.
+The complete 489 rose by 0.416925 s, keeping the same retained build.
+[Checking larger resident dictionaries](label-domains/README.md)
+saved 0.012185 s inside the engine on the original 489. The workflows
+rose by 0.084979 s, so the existing dictionary proof remains in use.
 
 This check compares the local Python changes with `f891ca925`. It starts
 no native session, opens no dataset and takes no timings. The [first-use

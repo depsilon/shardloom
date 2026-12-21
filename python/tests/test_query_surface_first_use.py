@@ -502,6 +502,69 @@ class FirstUseEvidenceTests(unittest.TestCase):
             self.assertIn(text, report)
         self.assertIn(report.split("\n\n")[0], (folder / "README.md").read_text(encoding="utf8"))
 
+    def test_frame_actions_keep_first_launch_and_the_original_native_parent(self):
+        folder = HERE / "frame-actions"
+        runs = json.loads((folder / "runs.json").read_bytes())
+        parent = json.loads((HERE / "report-owners/runs.json").read_bytes())["candidate"]
+        self.assertEqual(runs["retained_record"], self.verify["BOUNDARY_RUNS"])
+        self.assertEqual(runs["parent"]["revision"], parent["revision"])
+        self.assertEqual(runs["candidate"]["runtime"], parent["runtime"])
+        self.assertEqual(runs["checks"]["wheel_declarations"]["pairs"], 18)
+        self.assertFalse(self.verify["comparison"](frame_actions=True)[2])
+        _, changes, pairs = self.verify["verified"](frame_actions=True)
+        self.assertEqual(changes["all"].faster, (482, 235, 42, 105, 291, 437))
+        self.assertLess(changes["all"].delta[1], 0)
+        self.assertGreater(changes["all"].delta[-1], 0)
+        for name in ("matched", "prepared"):
+            self.assertLess(changes[name].delta[-1], 0)
+        frames = [(a, b) for r, a, b in pairs if r["surface"] == "dataframe"]
+        self.assertEqual(len(frames), 459)
+        self.assertEqual(sum(b[0] < a[0] for a, b in frames), 456)
+        cli = [(r["seq"], a, b) for r, a, b in pairs if r["surface"] == "cli_sql"]
+        self.assertEqual(cli[0][0], "795")
+        self.assertGreater(cli[0][2][2] - cli[0][1][2], changes["all"].delta[-1])
+        launches = self.verify["cli_history"](through="frame-actions")
+        self.assertEqual(len(launches), 23)
+        self.assertEqual(launches[-1][0], parent["runtime"]["binary"])
+        self.assertEqual(launches[-1][2], [b[2] for _, _, b in cli])
+        report = self.verify["report"](frame_actions=True)
+        for text in (
+            "8.097513 → 7.823921", "24.082950 → 24.499875", "24.040425 → 23.839394",
+            "12.818847 → 12.810642", "23.526621 → 23.330708", "17.173 → 16.466 ms",
+            "144.132203 → 144.417630", "18.891936 → 18.150244  1108 faster",
+            "Supplementary inputs identical to the paired parent (80/80)",
+        ):
+            self.assertIn(text, report)
+        self.assertIn(report.split("\n\n")[0], (folder / "README.md").read_text(encoding="utf8"))
+
+    def test_label_domains_keep_original_workflows_and_supplementary_movements_separate(self):
+        folder = HERE / "label-domains"
+        runs = json.loads((folder / "runs.json").read_bytes())
+        parent = json.loads((HERE / "report-owners/runs.json").read_bytes())["candidate"]
+        self.assertEqual(runs["retained_record"], self.verify["BOUNDARY_RUNS"])
+        self.assertEqual(runs["parent"]["revision"], parent["revision"])
+        for key in ("binary", "library"):
+            self.assertNotEqual(runs["candidate"]["runtime"][key], parent["runtime"][key])
+        self.assertFalse(self.verify["comparison"](label_domains=True)[2])
+        _, changes, pairs = self.verify["verified"](label_domains=True)
+        self.assertEqual(changes["all"].faster, (90, 182, 159, 140, 207, 103))
+        self.assertLess(changes["all"].delta[1], 0)
+        self.assertGreater(changes["all"].delta[5], 0)
+        launches = self.verify["cli_history"](through="label-domains")
+        self.assertEqual(len(launches), 24)
+        self.assertEqual(launches[-1][0], runs["candidate"]["runtime"]["binary"])
+        self.assertEqual(launches[-1][2], [b[2] for row, _, b in pairs if row["surface"] == "cli_sql"])
+        report = self.verify["report"](label_domains=True)
+        for text in (
+            "24.082950 → 24.167929", "12.818847 → 12.806662", "24.040425 → 24.125701",
+            "4.423330 → 4.402272  32 faster", "1.240912 → 1.225951  2 faster",
+            "791 engine  0.709271 → 0.690813", "791 engine  0.688915 → 0.687867",
+            "144.132203 → 143.397455", "56.989321 → 56.222807",
+            "Supplementary inputs identical to the paired parent (80/80)",
+        ):
+            self.assertIn(text, report)
+        self.assertIn(report.split("\n\n")[0], (folder / "README.md").read_text(encoding="utf8"))
+
     def test_key_admission_keeps_the_parent_despite_join_and_engine_gains(self):
         folder = HERE / "key-admission"
         runs = json.loads((folder / "runs.json").read_bytes())
