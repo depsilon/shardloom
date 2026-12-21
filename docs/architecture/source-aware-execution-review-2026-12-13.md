@@ -2233,9 +2233,27 @@ The [whole and subset UNION trial](../benchmarks/parquet-arrow-2026-12-21/held-s
 used this relationship to reduce both kinds of union. Only a complete
 grouped count can replace both streams of occurrences with counts.
 For a nullable argument, each occurrence with a null argument contributes
-zero. This trial remains outside the retained build. Its [30 scan pairs](../benchmarks/parquet-arrow-2026-12-21/held-set-consumption/scans.csv)
-show that IPC still replayed every case. The directory must establish
-batch lengths before a row-based estimate can safely admit grouping.
+zero. The [30 scan pairs](../benchmarks/parquet-arrow-2026-12-21/held-set-consumption/scans.csv)
+show that IPC still replayed every case in that trial.
+
+The [retained implementation](../benchmarks/parquet-arrow-2026-12-21/indexed-set-input/README.md)
+resolves the physical input columns of both sides before the shared
+consumer asks for a row estimate. An eligible IPC file supplies exact
+batch lengths through its existing header reader. Charge the coordinates
+to the bound source and count header reads once. Ordered workers can
+borrow the same positions and workspace estimate. Execution still checks
+the file generation. A missing directory or an unindexed stream gives no
+new cardinality proof. A denied grouping estimate keeps both occurrences
+and the original replay requirements.
+
+For a distinct union, the left input contains every key. Group on all
+those keys and keep the predicate in the checked projection. For a grouped
+`COUNT` over `UNION ALL`, add the ordinary count and the count filtered
+by the right predicate. Preserve the argument in both measures. Refuse
+the rewrite if a consumer can observe branch order or if a direct input
+field would be lost. The [60 scan pairs](../benchmarks/parquet-arrow-2026-12-21/indexed-set-input/scans.csv)
+include all four operations across five input forms. Each of the twelve
+IPC set requests now delivers exactly one whole input.
 
 ### Reusing an exact decision within a set input
 

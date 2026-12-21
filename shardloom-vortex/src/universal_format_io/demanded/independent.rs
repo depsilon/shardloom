@@ -1,7 +1,8 @@
 //! Physical readers supply immutable units. Only the range controller
 //! chooses worker width or schedules work over those units.
 use super::{
-    Arc, NativeExecutionContext, PreparedColumnarSource, Result, SourceGroup, failed, ipc,
+    Arc, CancellationToken, NativeExecutionContext, PreparedColumnarSource, ResidentVortexSession,
+    Result, SourceGroup, failed, ipc,
 };
 use arrow_ipc::Block;
 use std::mem::size_of;
@@ -14,15 +15,39 @@ pub(crate) struct IndependentRead {
     pub(crate) workspace: u64,
 }
 
+/// An execution-time index is billed by its requesting operator. A
+/// directory retained at binding is billed with the source declaration
+/// and can supply the same range estimates on each execution.
+#[derive(Clone, Copy)]
+pub(super) struct BatchDirectory {
+    pub(super) total: usize,
+    pub(super) bytes: u64,
+    workspace: Option<u64>,
+}
+
+impl From<usize> for BatchDirectory {
+    fn from(total: usize) -> Self {
+        Self {
+            total,
+            bytes: 0,
+            workspace: None,
+        }
+    }
+}
+
 impl PreparedColumnarSource {
     pub(super) fn independent_group_count(&self) -> Option<usize> {
-        if self.max_rows.is_some() {
+        if self.max_rows.is_some() || self.indexed_file_batches.is_some() {
             return None;
         }
-        let source = &self.source;
         if self.has_bound_regions() {
             return Some(self.row_groups.len()).filter(|&n| n > 1);
         }
+        self.indexed_group_count().filter(|&n| n > 1)
+    }
+
+    fn indexed_group_count(&self) -> Option<usize> {
+        let source = &self.source;
         if source.format != "arrow-ipc" || source.table.is_some() {
             return None;
         }
@@ -39,7 +64,67 @@ impl PreparedColumnarSource {
         }) {
             return None;
         }
-        ipc::file_batch_count(&source.files).filter(|&n| n > 1)
+        ipc::file_batch_count(&source.files).filter(|&n| n != 0)
+    }
+
+    /// Only a complete static demand can hold row coordinates. Unknown
+    /// sources remain replayable. Read headers once even if the consumer
+    /// subsequently declines the rewrite on its own memory estimate.
+    pub(crate) fn hold_complete_extent(
+        self: &mut Arc<Self>,
+        session: &ResidentVortexSession,
+        cancellation: &CancellationToken,
+    ) -> Result<Option<u64>> {
+        if self.max_rows.is_some() {
+            return Ok(None);
+        }
+        if self.has_bound_regions() || self.indexed_file_batches.is_some() {
+            return Ok(Some(self.total_selected_rows()));
+        }
+        let Some(count) = self.indexed_group_count() else {
+            return Ok(None);
+        };
+        let Some(source) = Arc::get_mut(self) else {
+            return Ok(None);
+        };
+        session.with_native_execution_context(cancellation, |context| {
+            if !context.memory().owns(&source.metadata) {
+                return Err(failed("held directory changed its memory owner"));
+            }
+            let bytes = group_bytes(count)?;
+            let Some(mut credit) = context.memory().try_reserve(bytes)? else {
+                return Ok(None);
+            };
+            let mut bytes = 0;
+            let mut workspace = if count > 1 && context.cpu_lanes() > 1 {
+                ipc::range_workspace(&source.source.files, context)?
+            } else {
+                None
+            };
+            let groups = if let Some(estimate) = &mut workspace {
+                let Some(groups) = source.range_groups(count, context, estimate, &mut bytes)?
+                else {
+                    return Ok(None);
+                };
+                groups
+            } else {
+                source.indexed_groups(
+                    count,
+                    ipc::Directory::Rows,
+                    context,
+                    |_, _| Ok(()),
+                    &mut bytes,
+                )?
+            };
+            source.metadata.absorb(&mut credit)?;
+            source.row_groups = groups;
+            source.indexed_file_batches = Some(BatchDirectory {
+                total: count,
+                bytes,
+                workspace,
+            });
+            Ok(Some(source.total_selected_rows()))
+        })
     }
 
     pub(super) fn indexed_groups(
@@ -84,6 +169,15 @@ impl PreparedColumnarSource {
     ) -> Result<Option<IndependentRead>> {
         context.check_cancelled()?;
         *directory_bytes = 0;
+        if let Some(directory) = self.indexed_file_batches {
+            if !context.memory().owns(&self.metadata) {
+                return Err(failed("independent input changed its memory owner"));
+            }
+            return Ok(directory.workspace.map(|workspace| IndependentRead {
+                source: Arc::clone(self),
+                workspace,
+            }));
+        }
         if matches!(self.source.format, "avro" | "csv" | "tsv") {
             return self.record_ranges(context, directory_bytes, can_open);
         }
@@ -111,10 +205,8 @@ impl PreparedColumnarSource {
         let Some(mut workspace) = ipc::range_workspace(&self.source.files, context)? else {
             return Ok(None);
         };
-        let bytes = count
-            .checked_mul(size_of::<SourceGroup>())
-            .and_then(|n| u64::try_from(n).ok())
-            .and_then(|n| n.checked_add(self.metadata.bytes()))
+        let bytes = group_bytes(count)?
+            .checked_add(self.metadata.bytes())
             .ok_or_else(|| failed("independent input metadata overflow"))?;
         let Ok(metadata) = context.memory().reserve(bytes) else {
             return Ok(None);
@@ -124,37 +216,17 @@ impl PreparedColumnarSource {
         if !can_open(count, workspace) {
             return Ok(None);
         }
-        let row_groups = {
-            let width = self.source.schema.fields().len();
-            let Some(bytes) = width.checked_mul(size_of::<u64>()) else {
-                return Ok(None);
-            };
-            let Ok(_credit) = context.memory().reserve(bytes as u64) else {
-                return Ok(None);
-            };
-            let mut sizes = Vec::new();
-            if sizes.try_reserve_exact(width).is_err() || sizes.capacity() > width {
-                return Ok(None);
-            }
-            sizes.resize(width, 0);
-            self.indexed_groups(
-                count,
-                ipc::Directory::Ranges {
-                    sizes: &mut sizes,
-                    roots: &self.projection,
-                    workspace: &mut workspace,
-                },
-                context,
-                |_, _| Ok(()),
-                directory_bytes,
-            )?
+        let Some(row_groups) =
+            self.range_groups(count, context, &mut workspace, directory_bytes)?
+        else {
+            return Ok(None);
         };
         Ok(Some(IndependentRead {
             source: Arc::new(Self {
                 source: Arc::clone(&self.source),
                 projection: self.projection.clone(),
                 row_groups,
-                indexed_file_batches: Some(count),
+                indexed_file_batches: Some(count.into()),
                 max_rows: None,
                 metadata,
                 region_selection: self.region_selection,
@@ -162,4 +234,44 @@ impl PreparedColumnarSource {
             workspace,
         }))
     }
+
+    fn range_groups(
+        &self,
+        count: usize,
+        context: &NativeExecutionContext<'_>,
+        workspace: &mut u64,
+        directory_bytes: &mut u64,
+    ) -> Result<Option<Vec<SourceGroup>>> {
+        let width = self.source.schema.fields().len();
+        let Some(bytes) = width.checked_mul(size_of::<u64>()) else {
+            return Ok(None);
+        };
+        let Ok(_credit) = context.memory().reserve(bytes as u64) else {
+            return Ok(None);
+        };
+        let mut sizes = Vec::new();
+        if sizes.try_reserve_exact(width).is_err() || sizes.capacity() > width {
+            return Ok(None);
+        }
+        sizes.resize(width, 0);
+        self.indexed_groups(
+            count,
+            ipc::Directory::Ranges {
+                sizes: &mut sizes,
+                roots: &self.projection,
+                workspace,
+            },
+            context,
+            |_, _| Ok(()),
+            directory_bytes,
+        )
+        .map(Some)
+    }
+}
+
+fn group_bytes(count: usize) -> Result<u64> {
+    count
+        .checked_mul(size_of::<SourceGroup>())
+        .and_then(|n| u64::try_from(n).ok())
+        .ok_or_else(|| failed("independent input metadata overflow"))
 }

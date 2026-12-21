@@ -813,7 +813,7 @@ impl Reader {
             physical_leaf_columns,
             row_groups_total: prepared
                 .indexed_file_batches
-                .unwrap_or(source.row_groups_total),
+                .map_or(source.row_groups_total, |directory| directory.total),
             row_groups_read: self.row_groups_read,
             rows_decoded: self.decoded_rows,
             native_coverage_field_rows: 0,
@@ -823,7 +823,14 @@ impl Reader {
             files: source.files.len(),
             fingerprint_read_bytes: prepared.source.fingerprint_read_bytes,
             content_fingerprints: prepared.source.content_fingerprints.clone(),
-            metadata_read_bytes: prepared.source.metadata_read_bytes,
+            // This report describes the admitted source. Worker merges add
+            // payload work but preserve the single shared admission cost.
+            metadata_read_bytes: add(
+                prepared.source.metadata_read_bytes,
+                prepared
+                    .indexed_file_batches
+                    .map_or(0, |directory| directory.bytes),
+            )?,
             schema_discovery_read_bytes: source.schema_discovery_read_bytes,
             data_read_bytes: metrics.bytes.load(Ordering::Relaxed),
             data_read_requests: metrics.requests.load(Ordering::Relaxed),

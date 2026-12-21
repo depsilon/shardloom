@@ -22,6 +22,7 @@ STUDIES = {
     "range-ownership": ("bounded-key-sums", False),
     "held-set-consumption": ("range-ownership", False),
     "complete-domain-validation": ("range-ownership", False),
+    "indexed-set-input": ("complete-domain-validation", False),
 }
 
 
@@ -131,12 +132,18 @@ def scale_tables(folder, baseline, before, after, totals):
 
 
 def verify_scans(prior, folder):
-    """Cross-check the compact extract against both builds' request digests."""
-    def unions(directory):
+    """Cross-check delivered-row counts and both builds' ordered request digests."""
+    indexed = folder.name == "indexed-set-input"
+    operations = {"union_all", "union_distinct"}
+    if indexed:
+        operations.update(("except", "intersect"))
+    queries = {f"set_{op}_reduction" for op in operations}
+
+    def captures(directory):
         result = {}
         for name in ("observations", "formats"):
             for row in rows(directory / f"{name}.csv"):
-                if not row["query"].startswith("set_union_"):
+                if row["query"] not in queries:
                     continue
                 key = (row["query"], row["profile"], row["format"])
                 check(key not in result, "repeated set observation")
@@ -144,21 +151,26 @@ def verify_scans(prior, folder):
                 result[key] = (row["seq"], row["rows"], row[packet_key], Decimal(row["current_engine_s"]))
         return result
 
-    parent, trial = unions(prior), unions(folder)
-    check(len(parent) == 30 and trial.keys() == parent.keys(), "incomplete UNION population")
+    parent, trial = captures(prior), captures(folder)
+    check(len(parent) == 15 * len(operations) and trial.keys() == parent.keys(), "incomplete set population")
     for row in rows(folder / "scans.csv"):
-        key = (f"set_union_{row['kind']}_reduction", row["profile"], row["format"])
+        op = row["kind"] if indexed else "union_" + row["kind"]
+        key = (f"set_{op}_reduction", row["profile"], row["format"])
         check(key in parent, "unknown or repeated scan extract")
         before, after = parent.pop(key), trial.pop(key)
         check(before[:2] == after[:2] == (row["seq"], row["output_rows"])
               and (before[2], after[2]) == (row["parent_packet_sha256"], row["trial_packet_sha256"]),
               "scan extract belongs to a different query or packet")
-        original = int(row["parent_scan_rows"])
-        single = {"small": 4097, "shuffled": 100003, "million": 1000000}[row["profile"]]
-        changed = row["format"] != "arrow-ipc"
-        check(original > single and int(row["trial_scan_rows"]) == (single if changed else original),
+        single, selected = {"small": (4097, 1424), "shuffled": (100003, 35125),
+                            "million": (1000000, 348776)}[row["profile"]]
+        ipc = row["format"] == "arrow-ipc"
+        replay = 17 if op == "union_distinct" else selected
+        original = single + (replay if ipc or op.startswith("union_") else 0)
+        check(int(row["parent_scan_rows"]) == original and
+              int(row["trial_scan_rows"]) == (original if ipc and not indexed else single),
               "inconsistent set scan count")
-        check(not changed or after[3] < before[3], "expected faster single-pass set observation")
+        if not indexed and not ipc:
+            check(after[3] < before[3], "expected faster single-pass set observation")
     check(not parent and not trial, "missing scan extract")
 
 
@@ -171,7 +183,7 @@ def verify(study, baseline):
     check(linked["record"] == sha(prior / "runs.json") and linked["seal"] == retained["original_seal"]
           and all(linked[k] == retained[k] for k in ("revision", "tree", "runtime")), "wrong parent")
     check((record["candidate"]["runtime"] == linked["runtime"]) == same_native, "unexpected native change")
-    if study == "held-set-consumption":
+    if study in ("held-set-consumption", "indexed-set-input"):
         verify_scans(prior, folder)
     totals = record["totals"]
     check(totals["parent"] == previous["totals"]["candidate"]

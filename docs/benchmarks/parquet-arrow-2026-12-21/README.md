@@ -5,9 +5,11 @@ Follow the [ordered group change](bounded-key-sums/README.md),
 [dictionary coverage trial](covered-domains/README.md),
 [deferred declarations](deferred-scalars/README.md),
 [range memory correction](range-ownership/README.md),
-[set consumption trial](held-set-consumption/README.md) and
-[dictionary validation](complete-domain-validation/README.md) for subsequent
-decisions. The two latest trials share the range correction as their parent.
+[set consumption trial](held-set-consumption/README.md),
+[dictionary validation](complete-domain-validation/README.md) and
+[indexed set inputs](indexed-set-input/README.md) for subsequent decisions.
+The first set trial and dictionary validation share the range correction
+as their parent. The second set trial uses the retained dictionary change.
 The table below preserves the original four-engine comparison.
 
 All **104** local observations matched the independent ordered answers.
