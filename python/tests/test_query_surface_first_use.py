@@ -502,6 +502,43 @@ class FirstUseEvidenceTests(unittest.TestCase):
             self.assertIn(text, report)
         self.assertIn(report.split("\n\n")[0], (folder / "README.md").read_text(encoding="utf8"))
 
+    def test_unique_positions_preserve_the_paired_join_controls_and_vortex_regressions(self):
+        folder = HERE / "unique-positions"
+        runs = json.loads((folder / "runs.json").read_bytes())
+        parent = json.loads((HERE / "shared-members/runs.json").read_bytes())["candidate"]
+        self.assertEqual(runs["retained_record"], self.verify["MEMBER_RUNS"])
+        self.assertEqual(runs["parent"]["revision"], parent["revision"])
+        for key in ("binary", "library"):
+            self.assertNotEqual(runs["candidate"]["runtime"][key], parent["runtime"][key])
+        self.assertTrue(self.verify["comparison"](unique_positions=True)[2])
+        _, changes, pairs = self.verify["verified"](unique_positions=True)
+        self.assertEqual(changes["all"].faster, (321, 371, 372, 367, 368, 372))
+        for index in (1, -1):
+            self.assertLess(changes["all"].delta[index], 0)
+            self.assertLess(changes["matched"].delta[index], 0)
+            self.assertGreater(changes["prepared"].delta[index], 0)
+        joins = [(r, a, b) for r, a, b in pairs
+                 if r["role"] != "interface" and r["family"] in {"joins", "multiway_joins"}]
+        self.assertEqual(len(joins), 102)
+        self.assertEqual(sum(b[1] < a[1] for _, a, b in joins), 81)
+        self.assertGreater(sum(b[1] - a[1] for _, a, b in joins), 0)
+        scale = [(r["seq"], b[1] < a[1]) for r, a, b in joins if r["profile"] == "scale"]
+        self.assertEqual(scale, [("759", True), ("762", True), ("791", False)])
+        launches = self.verify["cli_history"](through="unique-positions")
+        self.assertEqual(len(launches), 20)
+        self.assertEqual(launches[-1][0], runs["candidate"]["runtime"]["binary"])
+        self.assertEqual(launches[-1][2], [b[2] for row, _, b in pairs if row["surface"] == "cli_sql"])
+        report = self.verify["report"](unique_positions=True)
+        for text in (
+            "24.481609 → 24.410754", "12.762638 → 12.761986", "24.438999 → 24.365097",
+            "4.353761 → 4.393050  81 faster", "1.180632 → 1.226143  2 faster",
+            "791 engine  0.633769 → 0.692087", "791 engine  0.633713 → 0.688580",
+            "144.653144 → 144.646914", "124.742940 → 124.781015",
+            "Supplementary inputs identical to the paired parent (80/80)",
+        ):
+            self.assertIn(text, report)
+        self.assertIn(report.split("\n\n")[0], (folder / "README.md").read_text(encoding="utf8"))
+
     def test_current_reader_files_are_checked_against_the_paired_build(self):
         _, _, previous = self.verify["_supplemental_parent"]("nullable-matches")
         with (HERE / "nullable-matches/candidate/sources.csv").open(encoding="utf8", newline="") as f:

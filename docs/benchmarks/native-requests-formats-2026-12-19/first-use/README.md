@@ -37,6 +37,10 @@ workflows took 0.043791 s longer. The
 same outer join parent, improved 453 of 459 DataFrame setups and saved
 0.328398 s across the 489 workflows. Retain this Python build with the
 unchanged native binaries and keep both engine observations.
+The [unique build position comparison](unique-positions/README.md)
+then changed both binaries. Keep the 0.070856 s improvement in the
+original 489 workflows and the 0.006230 s improvement across all 1,125
+alongside the increased costs on both Vortex joins at scale.
 
 This check compares the local Python changes with `f891ca925`. It starts
 no native session, opens no dataset and takes no timings. The [first-use
