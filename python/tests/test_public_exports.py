@@ -468,6 +468,57 @@ assert "shardloom._client_process" not in sys.modules
         )
         self.assertEqual(completed.returncode, 0, completed.stderr)
 
+    def test_descriptor_groups_match_all_of_their_declared_owners(self) -> None:
+        import inspect
+        from shardloom import _native_backend, client, query
+        from shardloom._exports import DeferredMethod, DeferredProperty
+
+        context = importlib.import_module("shardloom.context")
+
+        by_owner = {}
+        for mixin in (
+            query._ColumnMethods, query._FrameMethods, query._ResultDetails,
+            client._ClientCommands, client._ExecutionDetails, context._GeneratedOutputs,
+            _native_backend._NativeMethods,
+        ):
+            for name, member in vars(mixin).items():
+                if not isinstance(member, DeferredMethod):
+                    continue
+                self.assertEqual(member.name, name)
+                declarations = by_owner.setdefault((member.module, member.owner), {})
+                self.assertNotIn(name, declarations)
+                declarations[name] = isinstance(member, DeferredProperty)
+        self.assertEqual(len(by_owner), 20)
+        for (module, owner), declarations in by_owner.items():
+            with self.subTest(module=module, owner=owner):
+                provider = getattr(importlib.import_module("shardloom." + module), owner)
+                expected = {
+                    name: isinstance(value, property)
+                    for name, value in vars(provider).items()
+                    if inspect.isfunction(value) or isinstance(value, property)
+                }
+                self.assertEqual(declarations, expected)
+
+    def test_deferred_members_are_installed_once_without_loading_their_owner(self) -> None:
+        from shardloom._exports import DeferredMethod, DeferredProperty
+
+        class Surface:
+            __slots__ = ()
+            DeferredMethod.install(locals(), "_not_loaded", "Owner", ("alpha", "beta"))
+            DeferredProperty.install(locals(), "_not_loaded", "Owner", ("value",))
+
+        entries = vars(Surface)
+        for name in ("alpha", "beta", "value"):
+            entry = entries[name]
+            self.assertIs(type(entry), DeferredProperty if name == "value" else DeferredMethod)
+            self.assertEqual((entry.module, entry.owner, entry.name), ("_not_loaded", "Owner", name))
+            self.assertIsNone(entry.function)
+        self.assertIsNot(entries["alpha"], entries["beta"])
+        self.assertNotIn("shardloom._not_loaded", sys.modules)
+        for existing, names in (({}, ("x", "x")), ({"x": object()}, ("x",))):
+            with self.assertRaisesRegex(ValueError, "duplicate deferred member.*x"):
+                DeferredMethod.install(existing, "_not_loaded", "Owner", names)
+
     def test_optional_methods_bind_without_eager_import_or_retaining_the_receiver(self) -> None:
         script = r'''
 import gc

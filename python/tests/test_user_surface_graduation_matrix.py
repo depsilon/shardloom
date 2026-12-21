@@ -97,7 +97,9 @@ class UserSurfaceGraduationMatrixTests(unittest.TestCase):
             source.replace("class ShardLoomContext(_LocalScope, ", "class ShardLoomContext("),
             source.replace("from ._scope import LocalScope", "from .other import LocalScope"),
             source.replace("    def read_vortex(", "    def read_csv("),
-            source.replace('foundry_generated_output = _DeferredMethod(', 'unknown_output = _DeferredMethod('),
+            source.replace('"foundry_generated_output",', '"unknown_output",'),
+            source.replace('"foundry_generated_output",', '"foundry_generated_output", "foundry_generated_output",'),
+            source.replace('"_context_outputs", "GeneratedOutputs"', '"_context_outputs", "OtherOutputs"'),
         ):
             self.assertNotEqual(source, stale)
             with tempfile.TemporaryDirectory() as directory:
@@ -109,6 +111,29 @@ class UserSurfaceGraduationMatrixTests(unittest.TestCase):
                     (target.parent / name).write_bytes((package / name).read_bytes())
                 with self.assertRaisesRegex(ValueError, "shared public methods|declarations differ"):
                     module.public_methods(root, relative, "ShardLoomContext")
+
+    def test_client_inventory_rejects_detached_or_shadowed_command_groups(self) -> None:
+        module = load_graduation_module()
+        relative = "python/src/shardloom/client.py"
+        package = (REPO_ROOT / relative).parent
+        source = (REPO_ROOT / relative).read_text(encoding="utf-8")
+        for old, new in (
+            ('install(locals(), "_client_commands"', 'install(globals(), "_client_commands"'),
+            ('"status", "doctor"', '"doctor", "doctor"'),
+            ('"status", "doctor"', 'command_name, "doctor"'),
+            ('"_client_commands", "ClientCommands"', '"_client_commands", "Other"'),
+            ("class ShardLoomClient(_ClientCommands):", "class ShardLoomClient:"),
+        ):
+            with self.subTest(change=new), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                target = root / relative
+                target.parent.mkdir(parents=True)
+                self.assertIn(old, source)
+                target.write_text(source.replace(old, new), encoding="utf-8")
+                commands = package / "_client_commands.py"
+                (target.parent / commands.name).write_bytes(commands.read_bytes())
+                with self.assertRaisesRegex(ValueError, "deferred method|declarations differ|must inherit"):
+                    module.public_methods(root, relative, "ShardLoomClient")
 
     def test_current_repo_graduation_matrix_covers_cli_and_python_surfaces(self) -> None:
         module = load_graduation_module()

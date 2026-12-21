@@ -42,6 +42,20 @@ class SqlPythonDataFrameParityTests(unittest.TestCase):
         self.assertEqual(matrix.rows, DATAFRAME_METHOD_CAPABILITY_ROWS)
         self.assertGreater(len(matrix.rows), 0)
 
+    def test_query_declarations_must_match_their_lazy_method_owners(self) -> None:
+        module = load_parity_module()
+        source = (REPO_ROOT / "python/src/shardloom/query.py").read_text(encoding="utf8")
+        self.assertFalse(module.deferred_method_blockers(source))
+        for old, new in (
+            ('"_frame_joins", "FrameJoins"', '"_frame_joins", "Other"'),
+            ('"_text_expressions", "TextExpressions"', '"_other", "TextExpressions"'),
+            ('"join", "join_asof"', '"join", "join"'),
+            ('install(locals(), "_frame_sets"', 'install({}, "_frame_sets"'),
+        ):
+            with self.subTest(change=new):
+                self.assertIn(old, source)
+                self.assertTrue(module.deferred_method_blockers(source.replace(old, new)))
+
     def test_current_repo_parity_gate_is_honest_about_scope_and_gaps(self) -> None:
         module = load_parity_module()
 

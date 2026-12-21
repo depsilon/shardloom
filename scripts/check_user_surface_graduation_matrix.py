@@ -132,6 +132,34 @@ def read_text(path: Path) -> str:
     return path.read_text(encoding="utf-8") if path.exists() else ""
 
 
+def deferred_methods(tree: ast.Module, mixin: str, module: str, owner: str) -> list[str]:
+    """Read the literal descriptor groups without importing their runtime owners."""
+    names = []
+    for group in ast.walk(tree):
+        if not isinstance(group, ast.ClassDef) or group.name != mixin:
+            continue
+        for item in group.body:
+            if not isinstance(item, ast.Expr) or not isinstance(item.value, ast.Call):
+                continue
+            call = item.value
+            if not (isinstance(call.func, ast.Attribute) and call.func.attr == "install"
+                    and isinstance(call.func.value, ast.Name) and call.func.value.id == "_DeferredMethod"):
+                continue
+            if len(call.args) != 4 or call.keywords:
+                raise ValueError(f"invalid deferred method declaration on {mixin}")
+            namespace, source, target, members = call.args
+            if not (isinstance(namespace, ast.Call) and isinstance(namespace.func, ast.Name)
+                    and namespace.func.id == "locals" and not namespace.args and not namespace.keywords
+                    and isinstance(source, ast.Constant) and isinstance(target, ast.Constant)
+                    and isinstance(members, ast.Tuple) and members.elts
+                    and all(isinstance(x, ast.Constant) and isinstance(x.value, str)
+                            and x.value.isidentifier() for x in members.elts)):
+                raise ValueError(f"invalid deferred method declaration on {mixin}")
+            if (source.value, target.value) == (module, owner):
+                names.extend(member.value for member in members.elts)
+    return names
+
+
 def public_methods(repo_root: Path, relative: str, class_name: str) -> list[str]:
     path = repo_root / relative
     tree = ast.parse(read_text(path))
@@ -169,18 +197,7 @@ def public_methods(repo_root: Path, relative: str, class_name: str) -> list[str]
         if len(public) != 1 or not any(isinstance(base, ast.Name) and base.id == mixin for base in public[0].bases):
             raise ValueError(f"{class_name} must inherit its declared {mixin} methods")
         owners = methods(ast.parse(read_text(path.with_name(module + ".py"))), owner)
-        bindings = [
-            target.id
-            for group in ast.walk(tree)
-            if isinstance(group, ast.ClassDef) and group.name == mixin
-            for node in group.body
-            if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call)
-            and isinstance(node.value.func, ast.Name) and node.value.func.id == "_DeferredMethod"
-            and len(node.value.args) == 2 and not node.value.keywords
-            and all(isinstance(arg, ast.Constant) for arg in node.value.args)
-            and [arg.value for arg in node.value.args] == [module, owner]
-            for target in node.targets if isinstance(target, ast.Name)
-        ]
+        bindings = deferred_methods(tree, mixin, module, owner)
         if not owners or Counter(bindings) != Counter(owners) or set(bindings).intersection(names):
             raise ValueError(f"{class_name} declarations differ from their public methods in {module}")
         names.extend(bindings)
