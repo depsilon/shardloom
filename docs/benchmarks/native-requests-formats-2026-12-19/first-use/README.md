@@ -30,6 +30,9 @@ outer joins from an inner join control and the first CLI launch.
 The [fragment checks](fragment-facts/README.md) reduced tokenization
 before binding. Both decision groups took longer to complete. Keep
 the outer join build for the next comparison.
+The [integer count merge](aligned-counts/README.md) saved 0.064774 s
+of engine time over twelve high-cardinality counts. The complete 489
+workflows took 0.043791 s longer. Keep the same outer join parent.
 
 This check compares the local Python changes with `f891ca925`. It starts
 no native session, opens no dataset and takes no timings. The [first-use

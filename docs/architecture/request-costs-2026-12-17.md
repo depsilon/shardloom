@@ -445,6 +445,12 @@ requires two fresh hashes after an identical partial required none.
 A group can [return after a different group](../../shardloom-vortex/src/local_primitives/native_relational_aggregate_count_partial_tests.rs)
 even when its dictionary code has changed. Keep its state live.
 
+The [aligned count trial](../benchmarks/native-requests-formats-2026-12-19/first-use/aligned-counts/README.md)
+covered the last merge of two integer directories. Visiting their shared
+range once reduced slot visits from 4,608 to 3,328 on the overlap test.
+Each of the three largest counts improved. The 489 workflows together
+took longer, so the original merge stays in the engine.
+
 **Windows.** The 14 window calls recorded 140 frame spans. These
 count calls, not values read. The [moment test](../../shardloom-vortex/src/local_primitives/native_relational_window_moments.rs)
 tracks input reads across three disjoint ranges. Repeating the same

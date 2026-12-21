@@ -601,6 +601,13 @@ records completed decisions. Preserve the per-request regressions.
       which rose 0.014126 s on the original 489. Workflow rose
       0.076248 s there and fell 0.260078 s across 1,125. Drop the change
       and retain the outer join build.
+    - [x] **Measure the final integer count merge.** The
+      [aligned count trial](../benchmarks/native-requests-formats-2026-12-19/first-use/aligned-counts/README.md)
+      visited the overlapping slots once. All three large counts
+      improved and the twelve count queries saved 0.064774 s in
+      execution. Other workflows added 0.107705 s. Keep the existing
+      merge and the outer join baseline. A new count design should
+      also avoid scanning empty slots.
     - [x] **Test shared operator work.** The [results](operator-experiments-2026-12-17.md#results-on-the-retained-build)
       map all thirty proposals to their trials or inspection evidence.
       Stable integer placement avoided comparisons across shuffled

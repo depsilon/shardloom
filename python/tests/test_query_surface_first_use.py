@@ -436,6 +436,38 @@ class FirstUseEvidenceTests(unittest.TestCase):
             self.assertIn(text, report)
         self.assertIn(report.split("\n\n")[0], (folder / "README.md").read_text(encoding="utf8"))
 
+    def test_count_merge_keeps_scale_controls_and_slower_complete_workflow(self):
+        folder = HERE / "aligned-counts"
+        runs = json.loads((folder / "runs.json").read_bytes())
+        self.assertEqual(runs["retained_record"], self.verify["MATCH_RUNS"])
+        self.assertEqual(runs["controls"], 560)
+        for key in ("binary", "library"):
+            self.assertNotEqual(runs["candidate"]["runtime"][key], runs["parent"]["runtime"][key])
+        self.assertFalse(self.verify["comparison"](aligned_counts=True)[2])
+        _, changes, pairs = self.verify["verified"](aligned_counts=True)
+        self.assertEqual(changes["all"].faster, (157, 203, 169, 179, 337, 159))
+        self.assertLess(changes["all"].delta[1], 0)
+        self.assertGreater(changes["prepared"].delta[1], 0)
+        for group in ("matched", "prepared", "all"):
+            self.assertGreater(changes[group].delta[-1], 0)
+        counts = [(r, old, new) for r, old, new in pairs if r["query"] == "high_cardinality_group"]
+        self.assertEqual(len(counts), 12)
+        self.assertEqual(sum(new[1] < old[1] for _, old, new in counts), 10)
+        large = [(r["seq"], new[1] < old[1]) for r, old, new in counts if r["profile"] == "scale"]
+        self.assertEqual(large, [("742", True), ("750", True), ("789", True)])
+        launches = self.verify["cli_history"](through="aligned-counts")
+        self.assertEqual(len(launches), 18)
+        self.assertEqual(launches[-1][2], [b[2] for row, _, b in pairs if row["surface"] == "cli_sql"])
+        report = self.verify["report"](aligned_counts=True)
+        for text in (
+            "24.810008 → 24.853798", "24.765810 → 24.810207",
+            "12.688864 → 12.671955", "0.754543 → 0.689769", "0.653150 → 0.599331",
+            "23.740131 → 23.847836", "145.529480 → 145.449035", "120.719473 → 120.595237",
+            "Supplementary inputs identical to the paired parent (80/80)",
+        ):
+            self.assertIn(text, report)
+        self.assertIn(report.split("\n\n")[0], (folder / "README.md").read_text(encoding="utf8"))
+
     def test_current_reader_files_are_checked_against_the_paired_build(self):
         _, _, previous = self.verify["_supplemental_parent"]("nullable-matches")
         with (HERE / "nullable-matches/candidate/sources.csv").open(encoding="utf8", newline="") as f:

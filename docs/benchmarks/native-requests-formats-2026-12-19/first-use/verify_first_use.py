@@ -30,6 +30,7 @@ GRANT_RUNS = "bc915afc66bebadd30969a2408a2be28e68f4cdab641c6f20b8d6f1885444973"
 OPERATION_RUNS = "88066949e60425feab9110bc6b7406d6e7ac479adb59685de86bf79bf5f4bc52"
 MATCH_RUNS = "a48937db8a71505aff659711cd305a045fe4b6f57c6c7ae7a54652cfc4c645aa"
 FRAGMENT_RUNS = "294bfd797998e48116dbb6a2ff7d4fefcd5817cfbea85d2e35ba3d8361923933"
+COUNT_RUNS = "950a3645bb9a50c0f3536ca0be03ad4db47ca4859434145307cb65ab1bee741e"
 ORC_PAIR = "cada7954e156122a76466a3bd336a53db1798495c8d9ce56fbd42830c59a92b5"
 ARCHIVED = {
     # Receipt, retention, and the exact retained parent used for its 489 controls.
@@ -42,6 +43,7 @@ ARCHIVED = {
     "lazy-operations": (OPERATION_RUNS, True, "worker-grants", GRANT_RUNS),
     "nullable-matches": (MATCH_RUNS, True, "lazy-operations", OPERATION_RUNS),
     "fragment-facts": (FRAGMENT_RUNS, False, "nullable-matches", MATCH_RUNS),
+    "aligned-counts": (COUNT_RUNS, False, "nullable-matches", MATCH_RUNS),
 }
 OFFSETS = "6672b668f6fc521987625f7bd83b0e530e5efb99f8e6e8ddc68c8630bf291ca8"
 
@@ -78,7 +80,7 @@ def check_builds(runs, *, owners=False, archived=False):
     # Native changes name their control count. Other trials changed only Python.
     native_trials = {
         "window-declarations": 210, "join-declarations": 560, "selected-codes": 560, "worker-grants": 560,
-        "nullable-matches": 560,
+        "nullable-matches": 560, "aligned-counts": 560,
     }
     binaries = {"binary", "library"}
     if set(parent["runtime"]) != binaries or set(candidate["runtime"]) != binaries:
@@ -408,8 +410,19 @@ def report(*, regressions=False, **options):
         lines.extend(_clock_lines(joined))
     if folder.name in {"selected-codes", "nullable-matches"}:
         lines.extend(_join_lines(folder, pairs))
+    if folder.name == "aligned-counts":
+        counts = [p for p in pairs if p[0]["query"] == "high_cardinality_group"]
+        largest = [p for p in counts if p[0]["profile"] == "scale"]
+        other = [p for p in pairs if p[0]["query"] != "high_cardinality_group"]
+        if (len(counts) != 12 or len(other) != 477
+                or [p[0]["seq"] for p in largest] != ["742", "750", "789"]):
+            raise ValueError("changed count workloads or scales")
+        for title, selected in (("High-cardinality counts", counts),
+                                ("Five-million-row counts", largest),
+                                ("Other original requests", other)):
+            lines.extend(["", f"{title} ({len(selected)})", *_clock_lines(selected)])
     supplementary = {}
-    if folder.name in {"worker-grants", "lazy-operations", "nullable-matches", "fragment-facts"}:
+    if folder.name in {"worker-grants", "lazy-operations", "nullable-matches", "fragment-facts", "aligned-counts"}:
         supplementary = supplemental_changes(folder.name, [r for r, _, _ in pairs])
         lines.extend(["", "Supplementary inputs identical to the paired parent (80/80)"])
         reduced = [p for p in pairs if p[0]["seq"] != "795"]
@@ -419,7 +432,7 @@ def report(*, regressions=False, **options):
         extra = [p for records in supplementary.values() for p in records]
         lines.extend(["", "Supplementary only (636)", *_clock_lines(extra),
                       "", "All requests against the latest input controls (1125)", *_clock_lines(pairs + extra)])
-    if folder.name in {"window-declarations", "join-declarations", "selected-codes", "worker-grants", "lazy-operations", "nullable-matches", "fragment-facts"}:
+    if folder.name in {"window-declarations", "join-declarations", "selected-codes", "worker-grants", "lazy-operations", "nullable-matches", "fragment-facts", "aligned-counts"}:
         lines.extend(["", "CLI time outside the engine in public collection (ms)",
                       "Executable   Source       795 join   799 top-K   803 window"])
         for binary, source, values in cli_history(through=folder.name):
@@ -462,5 +475,6 @@ if __name__ == "__main__":
     group.add_argument("--lazy-operations", action="store_true", help="Verify deferred Python operations.")
     group.add_argument("--nullable-matches", action="store_true", help="Check outer join coverage and saved inputs.")
     group.add_argument("--fragment-facts", action="store_true", help="Verify the shared declaration checks.")
+    group.add_argument("--aligned-counts", action="store_true", help="Verify the count merge and retained input controls.")
     group.add_argument("--owners", action="store_true", help="Verify deferred Python owners on the new writer.")
     print(report(**vars(parser.parse_args())))
