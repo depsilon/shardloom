@@ -374,6 +374,51 @@ class FirstUseEvidenceTests(unittest.TestCase):
         self.assertIn("22.987866 → 20.831988", report)
         self.assertIn(report.split("\n\n")[0], (folder / "README.md").read_text(encoding="utf8"))
 
+    def test_outer_matches_pair_nullable_joins_and_keep_cli_and_reader_losses(self):
+        folder = HERE / "nullable-matches"
+        runs = json.loads((folder / "runs.json").read_bytes())
+        self.assertEqual(runs["retained_record"], self.verify["OPERATION_RUNS"])
+        self.assertEqual(runs["controls"], 560)
+        for key in ("binary", "library"):
+            self.assertNotEqual(runs["candidate"]["runtime"][key], runs["parent"]["runtime"][key])
+        _, changes, pairs = self.verify["verified"](nullable_matches=True)
+        self.assertEqual(changes["all"].faster, (285, 301, 289, 299, 179, 326))
+        for group in ("matched", "prepared", "all"):
+            self.assertLess(changes[group].delta[1], 0)
+            self.assertLess(changes[group].delta[-1], 0)
+        self.assertEqual(len(pairs), 489)
+        launches = self.verify["cli_history"](through="nullable-matches")
+        self.assertEqual(len(launches), 16)
+        self.assertEqual(launches[-1][2], [new[2] for r, _, new in pairs if r["surface"] == "cli_sql"])
+        report = self.verify["report"](regressions=True, nullable_matches=True)
+        for text in (
+            "705 entity_left_group engine  0.280386 → 0.189345",
+            "709 full_outer_group engine  0.309248 → 0.233165",
+            "705 entity_left_group engine  0.284591 → 0.193517",
+            "709 full_outer_group engine  0.309370 → 0.233712",
+            "25.644295 → 24.810008", "25.031338 → 24.765810",
+            "69.322939 → 69.827266", "33.013295 → 33.040523",
+            "146.082718 → 145.529480", "62.535602 → 62.059119",
+            "Supplementary inputs identical to the paired parent (80/80)",
+        ):
+            self.assertIn(text, report)
+        self.assertIn(report.split("\n\n")[0], (folder / "README.md").read_text(encoding="utf8"))
+
+    def test_current_reader_files_are_checked_against_the_paired_build(self):
+        _, _, previous = self.verify["_supplemental_parent"]("nullable-matches")
+        with (HERE / "nullable-matches/candidate/sources.csv").open(encoding="utf8", newline="") as f:
+            rows = list(csv.DictReader(f))
+        check = self.verify["_same_files"]
+        check(previous, list(reversed(rows)))
+        for field in ("original_ipc_sha256", "sha256", "rows", "bytes", "profile"):
+            broken = deepcopy(rows)
+            next(r for r in broken if r["format"] == "direct-vortex")[field] = "0"
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                check(previous, broken)
+        for missing in (rows[1:], rows + rows[:1]):
+            with self.assertRaises(ValueError):
+                check(previous, missing)
+
     def test_worker_comparison_rejects_an_outdated_or_mixed_reader_control(self):
         folder = HERE / "worker-grants/candidate"
         with (folder / "formats.csv").open(encoding="utf8", newline="") as f:
@@ -381,7 +426,7 @@ class FirstUseEvidenceTests(unittest.TestCase):
         with (folder / "source-workers.csv").open(encoding="utf8", newline="") as f:
             lanes = list(csv.DictReader(f))
         read = self.verify["_supplemental_parent"]
-        prior, workers = read("worker-grants")
+        prior, workers, _ = read("worker-grants")
         compare = self.verify["compare_readers"]
         groups = compare(prior, workers, rows, lanes)
         self.assertEqual({k: len(v) for k, v in groups.items()},

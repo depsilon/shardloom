@@ -19,6 +19,13 @@ pub(crate) struct TakeIndices {
     identity: bool,
 }
 
+/// Only successful lookups of present rows count as reused. An absent
+/// prefix means every present coordinate was proved, so no take is due.
+pub(in crate::local_primitives) struct MaskedPrefix {
+    pub(in crate::local_primitives) indices: Option<TakeIndices>,
+    pub(in crate::local_primitives) reused: usize,
+}
+
 impl TakeIndices {
     fn bind(
         array: &ArrayRef,
@@ -61,13 +68,15 @@ impl TakeIndices {
     /// A validation-only selection may turn already proved entries into
     /// holes. Keep the immutable coordinate buffer, including its original
     /// owner. Only a fresh validity bitmap is charged to the current pool.
+    /// The predicate receives source coordinates, never output ordinals
+    /// or null placeholders. A missing build row stays missing.
     /// No result gather or key lookup can inherit this temporary mask.
     pub(in crate::local_primitives) fn try_masked_prefix(
         &self,
         rows: usize,
         context: &NativeExecutionContext<'_>,
         covered: impl Fn(usize) -> bool,
-    ) -> Result<Option<(Self, usize)>> {
+    ) -> Result<Option<MaskedPrefix>> {
         use crate::owned_buffers::{
             ReservedHostAllocator, allocation_capacity, bool_array_with_retained_buffer,
         };
@@ -79,8 +88,27 @@ impl TakeIndices {
         if rows > self.owner.len() {
             return Err(failed("retained positions exceed the checked selection"));
         }
-        if !self.owner.all_valid() || rows == 0 {
-            return Ok(None);
+        let positions = crate::local_primitives::native_payload::Rows::Native(&self.owner);
+        let mut reused = 0;
+        // Defer the bitmap until an actual value still needs validation.
+        let mut first = 0;
+        while first < rows {
+            if first.is_multiple_of(1024) {
+                context.check_cancelled()?;
+            }
+            if let Some(index) = positions.at(first) {
+                if !covered(index) {
+                    break;
+                }
+                reused += 1;
+            }
+            first += 1;
+        }
+        if first == rows {
+            return Ok((reused != 0).then_some(MaskedPrefix {
+                indices: None,
+                reused,
+            }));
         }
         let bytes = rows.div_ceil(8);
         let alignment = Alignment::none();
@@ -96,12 +124,15 @@ impl TakeIndices {
         };
         let bits = buffer.as_mut_slice();
         bits.fill(0);
-        let mut reused = 0;
-        for row in 0..rows {
+        bits[first / 8] |= 1 << (first % 8);
+        for row in first + 1..rows {
             if row.is_multiple_of(1024) {
                 context.check_cancelled()?;
             }
-            if covered(row) {
+            let Some(index) = positions.at(row) else {
+                continue;
+            };
+            if covered(index) {
                 reused += 1;
             } else {
                 bits[row / 8] |= 1 << (row % 8);
@@ -125,7 +156,10 @@ impl TakeIndices {
         };
         let array = result_batch::primitive(values.ptype(), data.clone(), Validity::Array(mask));
         let indices = Self::bind(&array, self.source_len, rows, false, context)?;
-        Ok(Some((indices, reused)))
+        Ok(Some(MaskedPrefix {
+            indices: Some(indices),
+            reused,
+        }))
     }
 
     pub(in crate::local_primitives) fn prefix(

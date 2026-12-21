@@ -432,8 +432,12 @@ fn onpair_labels(rows: usize) -> ArrayRef {
 /// a group key, but still owes selected-value validation before counting.
 #[test]
 fn direct_join_aggregate_reuses_hidden_encoded_text_only_within_each_execution() {
+    check_hidden_label_reuse(JoinKind::Inner, [2047, 64, 0, 129]);
+    check_hidden_label_reuse(JoinKind::Left, [2047, 64, -1, 129]);
+}
+
+fn check_hidden_label_reuse(kind: JoinKind, ids: [i64; 4]) {
     const N: usize = 2048;
-    let ids = [2047_i64, 64, 0, 129];
     let fact = Fixture::new(
         StructArray::from_fields(&[(
             "k",
@@ -455,7 +459,7 @@ fn direct_join_aggregate_reuses_hidden_encoded_text_only_within_each_execution()
     let joined = VortexRelationalPlan::Join(Box::new(VortexRelationalJoin {
         left: fact.scan(),
         right: dim.scan(),
-        kind: JoinKind::Inner,
+        kind,
         condition: None,
         keys: vec![VortexRelationalJoinKey {
             left: ColumnRef::new("k").unwrap(),
@@ -492,14 +496,12 @@ fn direct_join_aggregate_reuses_hidden_encoded_text_only_within_each_execution()
         {
             let counts = observation.finish();
             assert_eq!(counts.join_output_rows, 0);
-            assert!(counts.payload_validation_view_gather_rows > 0);
             assert_eq!(counts.join_retained_right_rows, 2048);
             assert_eq!(counts.join_build_hash_rows, 0);
-            assert!(counts.join_reused_text_rows >= 6144);
-            assert_eq!(
-                counts.payload_validation_view_gather_rows + counts.join_reused_text_rows,
-                8192
-            );
+            // Only present positions in the last three frames can reuse proof.
+            let hits = ids.into_iter().filter(|&key| key >= 0).count() as u64;
+            assert_eq!(counts.payload_validation_view_gather_rows, N as u64);
+            assert_eq!(counts.join_reused_text_rows, 3 * hits * (N as u64 / 4));
         }
         drop(result);
         assert_eq!(

@@ -24,6 +24,9 @@ ceilings and memory ownership against this build, using the intervening
 The [deferred operation comparison](lazy-operations/README.md)
 uses that worker build for every input. It holds the native binaries
 fixed and follows first use through result delivery.
+The [outer join comparison](nullable-matches/README.md) tests present
+build positions on those same inputs. It separates the two largest
+outer joins from an inner join control and the first CLI launch.
 
 This check compares the local Python changes with `f891ca925`. It starts
 no native session, opens no dataset and takes no timings. The [first-use

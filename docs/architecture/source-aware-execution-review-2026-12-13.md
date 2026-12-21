@@ -838,7 +838,7 @@ control groups and slot reads without timing the tests.
 
 ### Reusing validation for a hidden build field
 
-A unique inner join can select the same dimension row in many match
+A join can select the same dimension row in many match
 batches. When a deferred text field is needed only for validation, the
 [bound column](../../shardloom-vortex/src/local_primitives/native_relational_match_source.rs)
 can keep one bit for each build row. The bit applies to that field in
@@ -854,8 +854,8 @@ original index buffer and charges a fresh validity bitmap. Vortex
 groups the valid positions by chunk and restores their original output
 coordinates. A new error keeps its place in the validator's input.
 
-Only a hidden build field can use this mask. Missing coordinates,
-keys, output columns and other inputs retain their own obligations.
+Only a hidden build field can use this mask. Keys, output columns
+and other inputs retain their own obligations.
 A dropped column releases its
 [charged bitmap](../../shardloom-vortex/src/local_primitives/native_row_coverage.rs).
 A 500,000-row build needs 62,504 bytes per admitted field for coverage.
@@ -902,6 +902,35 @@ ordinal. Only a successful frame earns new coverage. The
 include empty and sliced children, a mixed FSST segment, an invalid
 unused token, the first visible error, duplicate coordinates, grant
 refusal, cancellation and a second independent source.
+
+### Outer joins with missing build positions
+
+The [physical encoding inventory](../../shardloom-vortex/examples/physical_encoding_inventory.rs)
+in summary mode inspected the prepared and direct scale entity files
+separately. For `entity_label`, both have 62 payload segment references
+covering 2,559,856 referenced bytes, with OnPair, FSST, constant,
+primitive and bit-packed encodings. Their zone references differ,
+38,732 bytes for prepared and 26,288 for direct. Treat the files as
+distinct. The [comparison](../benchmarks/native-requests-formats-2026-12-19/first-use/nullable-matches/README.md)
+checks each against the same input on its parent.
+
+The hidden build validator previously declined coverage if any position
+had no match. The [checked indices](../../shardloom-vortex/src/local_primitives/native_relational_indices.rs)
+now expose only present source coordinates to the field's proof.
+Absent slots stay at their original ordinals. The suffix scan passes
+over them without counting a hit. For the remaining prefix, only the
+first unresolved value triggers a mask reservation. Pressure still
+allows ordinary validation. An entirely absent selection cannot open
+coverage or mark the row encoded by its placeholder.
+
+The [mixed-encoding test](../../shardloom-vortex/src/local_primitives/native_relational_match_onpair_tests.rs)
+shows 130 present values in 137 slots passing without another gather.
+An unproved FSST position at offset 125 keeps a prefix of 126 slots,
+including 119 masked values. Another execution or a probe cannot
+inherit the result. The [width checks](../../shardloom-vortex/src/local_primitives/native_relational_match_coverage_tests.rs)
+exercise all three index widths, bit boundaries, missing slots and
+the credit returned to the caller. The original selected validator
+owns first errors, cancellation and all remaining value checks.
 
 ### Applying field demand to Arrow IPC files
 
