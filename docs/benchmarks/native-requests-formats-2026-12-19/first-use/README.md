@@ -59,6 +59,10 @@ rose by 0.084979 s, so the existing dictionary proof remains in use.
 on nine of twelve high-cardinality counts. The remaining requests
 outweighed that saving and the 489 workflows rose by 0.155337 s.
 Keep the existing directory and grouping visitor.
+[Borrowing key values](relational-key-values/README.md) at comparison
+and hashing saved 0.297889 s in the engine and 0.184596 s across
+the 489 workflows. Retain this build. The 1,125 workflows together
+rose 0.315075 s against the updated reader controls.
 
 This check compares the local Python changes with `f891ca925`. It starts
 no native session, opens no dataset and takes no timings. The [first-use

@@ -537,6 +537,41 @@ class FirstUseEvidenceTests(unittest.TestCase):
             self.assertIn(text, report)
         self.assertIn(report.split("\n\n")[0], (folder / "README.md").read_text(encoding="utf8"))
 
+    def test_relational_keys_use_both_reader_controls_and_preserve_the_csv_loss(self):
+        name = "relational-key-values"
+        folder, digest, keep = self.verify["comparison"](relational_key_values=True)
+        self.assertTrue(keep)
+        self.assertEqual(folder, HERE / name)
+        runs = json.loads(self.verify["formats"].checked(folder / "runs.json", digest))
+        self.assertEqual(runs["retained_record"], self.verify["BOUNDARY_RUNS"])
+        _, changes, pairs = self.verify["verified"](relational_key_values=True)
+        self.assertEqual(changes["all"].faster, (107, 200, 72, 142, 141, 129))
+        for role in ("all", "matched", "prepared"):
+            self.assertLess(changes[role].delta[1], 0)
+            self.assertLess(changes[role].delta[5], 0)
+        extra = self.verify["supplemental_changes"](name, [r for r, _, _ in pairs])
+        for kind, reader in (("csv", "calendar"), ("avro", "avro-bytes")):
+            with (HERE.parent / "reader-validation" / reader / "observations.csv").open(
+                    encoding="utf8", newline="") as f:
+                expected = [self.verify["clocks"].phases(r, r) for r in csv.DictReader(f)]
+            self.assertEqual([old for _, old, _ in extra[kind]], expected)
+        report = self.verify["report"](relational_key_values=True)
+        for text in ("24.082950 → 23.898355", "12.818847 → 12.520958", "24.040425 → 23.855484",
+                     "4.423330 → 4.315421", "2.455347 → 2.352698", "1.074877 → 0.994196",
+                     "57.389198 → 58.272744", "31.435828 → 31.272345", "130.331276 → 130.646351"):
+            self.assertIn(text, report)
+        self.assertIn(report.split("\n\n")[0], (folder / "README.md").read_text(encoding="utf8"))
+
+    def test_reader_substitution_requires_the_exact_format_and_slots(self):
+        replace = self.verify["replace_reader"]
+        a, b = (dict(format="csv", seq=str(i)) for i in range(2))
+        other = dict(format="avro", seq="0")
+        updated = dict(a, packet_sha256="fresh")
+        self.assertEqual(replace("csv", [a, other, b], [b, updated]), [updated, other, b])
+        for invalid in ([a], [a, a], [other, b], [a, b, other], [a, dict(b, seq="2")]):
+            with self.subTest(rows=invalid), self.assertRaises(ValueError):
+                replace("csv", [a, other, b], invalid)
+
     def test_integer_batches_include_the_other_477_and_the_interface_controls(self):
         folder = HERE / "integer-batches"
         runs = json.loads((folder / "runs.json").read_bytes())

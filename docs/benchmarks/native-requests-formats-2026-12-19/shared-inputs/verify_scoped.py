@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Reconcile one new file format against the complete saved population."""
 import json
+from pathlib import Path
 
-from verify_inputs import HERE as PRIOR, RUNS, clocks, formats, load
+from verify_inputs import HERE as PRIOR, KEYS, RUNS, clocks, formats, index, load
 
 
 def validate_pair(pair, run, parent, kind):
@@ -64,6 +65,58 @@ def check_reader_counters(kind, trace, observations):
                 or int(row["data_read_requests"]) < 0
                 or (row["data_read_requests"] == "0") != (row["data_read_bytes"] == "0")):
             raise ValueError("reader counters differ from the recorded request")
+
+
+_ROOT = Path(__file__).resolve().parents[1]
+RETAINED_READERS = {
+    "csv": (_ROOT / "reader-validation/calendar",
+            "e935615756c831e4674b2d55e2b2e56f86cabae4a8a58964ac7bb4e6a6c368e9",
+            _ROOT / "declared-pages/branches/reader.csv"),
+    "avro": (_ROOT / "reader-validation/avro-bytes",
+             "a72faab56550ac351407e66a935aaed84dd43866b36b4bea2f84141b81c99d1a",
+             _ROOT / "avro-buffer/candidate/reader.csv"),
+}
+
+
+def retained_reader(kind, main, parent, saved, seen):
+    """Read one replacement column with the same worker, byte and answer proofs."""
+    folder, digest, trace_file = RETAINED_READERS[kind]
+    pair = json.loads(formats.checked(folder / "verified.json", digest))
+    run = json.loads(formats.checked(folder / "run.json", pair["manifest"]))
+    validate_pair(pair, run, parent, kind)
+    if pair["trace"] != pair["prior_trace"]:
+        raise ValueError("different reader counters or workers")
+    trace = formats.rows(trace_file, pair["trace"])
+
+    sources = index(saved("sources.csv"), "format", "profile", "table")
+    files = formats.rows(folder / "sources.csv", run["sources"])
+    check_files(kind, files, sources)
+    recipe = json.loads(formats.checked(clocks.ROOT / "native-requests-2026-12-13/requests.json",
+                                        clocks.DECLARATIONS))
+    formats.validate_sources([r for r in sources.values() if r["format"] != kind] + files, recipe)
+
+    prior = saved("formats.csv")
+    new = formats.rows(folder / "observations.csv", run["observations"])
+    seen.update(r["packet_sha256"] for r in prior)
+    if any(r["packet_sha256"] in seen for r in new):
+        raise ValueError("reused observation")
+    seen.update(r["packet_sha256"] for r in new)
+    all_inputs = [r for r in prior if r["format"] != kind] + new
+    fresh = formats.validate_requests(main, all_inputs, denied=None)[kind]
+    old = [r for r in prior if r["format"] == kind]
+    lanes = [r for r in saved("source-workers.csv") if r["format"] == kind]
+    return fresh, compare_reader(kind, old, new, lanes, trace)
+
+
+def compare_reader(kind, old, new, lanes, trace):
+    check_trace(kind, trace, old, lanes)
+    check_trace(kind, trace, new, lanes)
+    pairs = []
+    for before, after in zip(old, new, strict=True):
+        if any(before[k] != after[k] for k in KEYS):
+            raise ValueError("changed request or output row count")
+        pairs.append((after, clocks.phases(before, before), clocks.phases(after, after)))
+    return pairs
 
 
 class Comparison:
