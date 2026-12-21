@@ -12,6 +12,7 @@ from verify_scoped import check_files, check_trace, validate_pair
 
 PARENT = baseline.HERE / "report-owners"
 CALENDAR = "e935615756c831e4674b2d55e2b2e56f86cabae4a8a58964ac7bb4e6a6c368e9"
+AVRO_BYTES = "a72faab56550ac351407e66a935aaed84dd43866b36b4bea2f84141b81c99d1a"
 
 
 def compare(kind, before, after, lanes, trace):
@@ -56,7 +57,7 @@ def trial(kind, folder, digest, trace_file, main, parent, seen):
     return fresh, compare(kind, old, new, lanes, trace)
 
 
-def verified():
+def verified(*, avro_bytes=False):
     totals, _, original = baseline.verified(report_owners=True)
     main = [r for r, _, _ in original]
     parent = json.loads(formats.checked(PARENT / "runs.json", baseline.BOUNDARY_RUNS))["candidate"]
@@ -65,11 +66,18 @@ def verified():
                          HERE.parent / "declared-pages/branches/reader.csv", main, parent, seen)
     if fresh[5] >= totals["csv"][5] or fresh[1] <= totals["csv"][1]:
         raise ValueError("expected lower CSV workflow with higher engine time")
-    return dict(totals, csv=fresh), pairs
+    totals["csv"] = fresh
+    if avro_bytes:
+        fresh, pairs = trial("avro", HERE / "avro-bytes", AVRO_BYTES,
+                             HERE.parent / "avro-buffer/candidate/reader.csv", main, parent, seen)
+        if any(fresh[i] >= totals["avro"][i] for i in (1, 3, 5)):
+            raise ValueError("expected lower Avro engine, collection and workflow totals")
+        totals["avro"] = fresh
+    return totals, pairs
 
 
-def report(*, regressions=False):
-    totals, pairs = verified()
+def report(*, regressions=False, avro_bytes=False):
+    totals, pairs = verified(avro_bytes=avro_bytes)
     lines = [clocks.table(totals, columns=formats.COLUMNS)]
     for name in ("All", "small", "shuffled", "million", "scale"):
         rows = [p for p in pairs if name == "All" or p[0]["profile"] == name]
@@ -88,4 +96,4 @@ def report(*, regressions=False):
 
 
 if __name__ == "__main__":
-    print(report(regressions="--regressions" in sys.argv))
+    print(report(regressions="--regressions" in sys.argv, avro_bytes="--avro-bytes" in sys.argv))

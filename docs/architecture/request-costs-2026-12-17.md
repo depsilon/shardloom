@@ -831,6 +831,20 @@ under pressure, with serving limits and with a one-row prefix.
 record 127,253 and 32,002 data reads for the same bytes, rows and batches.
 Keep the block loan and buffer limit together for this trial.
 
+### Checking omitted Avro byte lengths
+
+[The projection cursor](../../vendor/arrow-avro/src/reader/cursor.rs)
+advances over omitted byte values with one- or two-byte nonnegative
+lengths only if the complete payload fits in its current slice. This
+also applies inside sized collections. Other encodings and short values
+use the ordinary byte reader, preserving its position on a failure.
+The [Avro comparison](../benchmarks/native-requests-formats-2026-12-19/reader-validation/avro-bytes/README.md)
+kept the same reader counters and saved 1.357859 seconds in the engine
+across 159 requests. The four higher engine observations came from the
+small profile. Reusing decoded block capacity remains a separate question.
+A larger retained allocation would have to fit alongside the next payload,
+including fragments and returned batches, without weakening the grant.
+
 ### Recording delimited file boundaries
 
 For uncompressed CSV and TSV only, the held discovery cursor can record

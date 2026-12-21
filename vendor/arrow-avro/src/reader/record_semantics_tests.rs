@@ -316,6 +316,153 @@ fn projected_long_width_matches_scalar_decode_at_every_possible_terminator() {
 }
 
 #[test]
+fn projected_byte_lengths_preserve_first_error_and_position() {
+    fn compare(data: &[u8]) {
+        let mut full = AvroCursor::new(data);
+        let mut omitted = AvroCursor::new(data);
+        let expected = full.get_bytes().map(|_| ()).map_err(|e| e.to_string());
+        let actual = omitted.skip_bytes().map_err(|e| e.to_string());
+        assert_eq!(
+            expected,
+            actual,
+            "length {} prefix {:?}",
+            data.len(),
+            data.first_chunk::<2>()
+        );
+        assert_eq!(full.position(), omitted.position());
+    }
+
+    compare(&[]);
+    // Every one- and two-byte prefix, including overlong, negative and
+    // unterminated encodings. The complete payload ends just before a sentinel.
+    let mut data = vec![12; 8192 + 3];
+    for lo in 0..=u8::MAX {
+        data[0] = lo;
+        compare(&data[..1]);
+        for hi in 0..=u8::MAX {
+            data[1] = hi;
+            compare(&data[..2]);
+            if lo & 1 == 0 && (lo < 128 || hi < 128) {
+                let end = if lo < 128 {
+                    1 + usize::from(lo >> 1)
+                } else {
+                    2 + usize::from((lo & 127) >> 1) + (usize::from(hi) << 6)
+                };
+                for last in [end - 1, end, end + 1] {
+                    compare(&data[..last]);
+                }
+            }
+        }
+    }
+    for terminal in [0, 1, 2, 0xff] {
+        let mut bytes = [0x80; 11];
+        bytes[9] = terminal;
+        for end in 2..=bytes.len() {
+            compare(&bytes[..end]);
+        }
+    }
+    // Three-byte length for 8192 bytes, both short and complete.
+    data[..3].copy_from_slice(&[0x80, 0x80, 1]);
+    compare(&data[..data.len() - 1]);
+    compare(&data);
+}
+
+#[test]
+fn projected_byte_runs_stop_at_the_next_field_or_sized_block() {
+    for order in [
+        None,
+        Some(Nullability::NullFirst),
+        Some(Nullability::NullSecond),
+    ] {
+        let mut data = Vec::new();
+        for present in [false, true, true] {
+            if let Some(n) = order {
+                data.push(if present == (n == Nullability::NullFirst) {
+                    2
+                } else {
+                    0
+                });
+                if !present {
+                    continue;
+                }
+            }
+            if present {
+                data.extend_from_slice(&[0x80, 1]);
+                data.extend_from_slice(&[0x80; 64]);
+            } else {
+                data.push(0);
+            }
+        }
+        let end = data.len();
+        data.push(18);
+        for length in 0..=end {
+            let mut scalar = AvroCursor::new(&data);
+            let mut grouped = AvroCursor::new(&data);
+            let expected = scalar.sized_block(length, |b| {
+                for _ in 0..3 {
+                    if present(b, order)? {
+                        b.get_bytes()?;
+                    }
+                }
+                Ok(())
+            });
+            let actual = grouped.sized_block(length, |b| SkipKind::Bytes(order).skip(3, b));
+            assert_eq!(actual.is_ok(), length == end);
+            assert_eq!(
+                expected.map_err(|e| e.to_string()),
+                actual.map_err(|e| e.to_string())
+            );
+            assert_eq!(scalar.position(), grouped.position());
+            if length == end {
+                assert_eq!(grouped.get_long().unwrap(), 9);
+            }
+        }
+    }
+}
+
+#[test]
+fn projected_bytes_stop_before_an_invalid_branch_or_map_value() {
+    for order in [Nullability::NullFirst, Nullability::NullSecond] {
+        let tag = if order == Nullability::NullFirst {
+            2
+        } else {
+            0
+        };
+        for invalid in [&[4][..], &[1], &[0x84, 0], &[0x80]] {
+            let mut wire = vec![tag, 2, b'a'];
+            wire.extend_from_slice(invalid);
+            let mut scalar = AvroCursor::new(&wire);
+            let mut grouped = AvroCursor::new(&wire);
+            assert!(read_non_null(&mut scalar, order).unwrap());
+            assert_eq!(scalar.get_bytes().unwrap(), b"a");
+            let expected = read_non_null(&mut scalar, order).unwrap_err();
+            let actual = SkipKind::Bytes(Some(order))
+                .skip(2, &mut grouped)
+                .unwrap_err();
+            assert_eq!(expected.to_string(), actual.to_string());
+            assert_eq!(scalar.position(), grouped.position());
+        }
+    }
+
+    let map = Skipper::Map(Box::new(Skipper::Boolean));
+    // One sized entry. A bad boolean must not hide truncation of its key.
+    for (len, marker, at) in [
+        (2, "Unexpected EOF reading bytes", 3),
+        (4, "Invalid boolean byte 2", 6),
+    ] {
+        let wire = [1, len * 2, 4, b'a', b'b', 2, 0, 18];
+        let mut cursor = AvroCursor::new(&wire);
+        assert!(
+            map.skip(&mut cursor)
+                .unwrap_err()
+                .to_string()
+                .contains(marker)
+        );
+        assert_eq!(cursor.position(), at);
+    }
+}
+
+#[test]
 fn projected_list_runs_match_individual_items_through_sized_and_unsized_blocks() {
     // Two items, then a sized two-item block, terminator and a projected field.
     for (item, payload) in [

@@ -178,6 +178,13 @@ own reservation through the last batch from that block. Raw blocks,
 readers without a reservation and the asynchronous reader still own
 their encoded bytes.
 
+The projection cursor can advance over an omitted string, byte array,
+variable decimal or map key when a one- or two-byte nonnegative length
+and the complete payload fit in the current cursor. Short inputs, wider
+or negative lengths use the original byte reader from the same position.
+Omitted fields still validate framing, including sized collection bounds.
+Selected fields retain their value and type checks.
+
 All local changes are original integration/correctness work. They add no execution
 engine or fallback. Physical geometry and shared source
 integration are exercised through the workspace's pinned provider graph.
