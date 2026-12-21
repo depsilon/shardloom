@@ -14,14 +14,6 @@ from ._exports import (
     DeferredMethod as _DeferredMethod, DeferredProperty as _DeferredProperty,
     deferred_exports as _deferred_exports,
 )
-from ._client_fields import (
-    ABSENT_REFERENCE_VALUES,
-    BLOCKER_FIELDS,
-    LOCAL_VORTEX_CERTIFIED_FIELDS,
-    LOCAL_VORTEX_FALLBACK_ATTEMPTED_FIELDS,
-    NO_WRITE_FALSE_FIELDS,
-    REPORT_ONLY_EXECUTION_VALUES,
-)
 from ._compat import dataclass
 from ._version import __version__
 from .errors import (
@@ -56,80 +48,6 @@ ENV_PROFILE_ORDER = "SHARDLOOM_PROFILE_ORDER"
 ENV_TIMEOUT_SECONDS = "SHARDLOOM_TIMEOUT_SECONDS"
 ENV_PERSISTENT_WORKER = "SHARDLOOM_PERSISTENT_WORKER"
 BUNDLED_CLI_RESOURCE_DIR = "bin"
-DEFAULT_COMPATIBILITY_SOURCE_SMOKE_INPUTS = (
-    ("csv", "examples/local/fact.csv"),
-    ("jsonl", "examples/local/events.jsonl"),
-    ("parquet", "examples/local/fact.parquet"),
-    ("arrow_ipc", "examples/local/fact.arrow"),
-)
-DEFAULT_WORKFLOW_READINESS_TARGET_URI = "file://tmp/shardloom-output-readiness/out.vortex"
-DEFAULT_WORKFLOW_READINESS_COMPATIBILITY_TARGET_URI = (
-    "file://tmp/shardloom-output-readiness/out.parquet"
-)
-DEFAULT_WORKFLOW_READINESS_WORKSPACE = "target/shardloom-output-readiness-stage"
-DEFAULT_WORKFLOW_READINESS_REMOTE_SOURCES = (
-    ("s3_parquet", "s3://bucket/data.parquet"),
-    ("gcs_parquet", "gs://bucket/data.parquet"),
-    ("azure_parquet", "abfs://container/data.parquet"),
-    ("http_parquet", "https://example.invalid/data.parquet"),
-)
-DEFAULT_VORTEX_WRITE_INTENT_SIGNALS = (
-    "native-vortex-target",
-    "schema-known",
-    "schema-compatible",
-    "delete-semantics-known",
-    "tombstone-semantics-known",
-    "commit-protocol-available",
-    "staged-output-required",
-)
-DEFAULT_VORTEX_OUTPUT_PAYLOAD_SIGNALS = (
-    "write-intent-ready",
-    "staged-output-ready",
-    "finalized-manifest-ready",
-    "payload-content-available",
-    "local-workspace",
-    "feature-gate-enabled",
-)
-DEFAULT_VORTEX_STAGED_MANIFEST_SIGNALS = (
-    "draft-ready",
-    "workspace-known",
-    "marker-written",
-    "local-workspace",
-)
-DEFAULT_VORTEX_COMMIT_MARKER_SIGNALS = (
-    "commit-protocol-ready",
-    "manifest-finalization-available",
-    "local-workspace",
-    "feature-gate-enabled",
-)
-DEFAULT_VORTEX_COMMIT_INTENT_SIGNALS = (
-    "commit-requested",
-    "staged-manifest-draft-written",
-    "manifest-finalization-available",
-    "commit-protocol-available",
-    "schema-known",
-    "schema-compatible",
-    "delete-semantics-known",
-    "tombstone-semantics-known",
-    "recovery-ready",
-    "retry-gate-open",
-    "cancellation-gate-open",
-    "feature-gate-enabled",
-)
-DEFAULT_VORTEX_COMMIT_PROTOCOL_SIGNALS = (
-    "commit-intent-ready",
-    "draft-manifest-ready",
-    "manifest-finalization-available",
-    "commit-marker-available",
-    "recovery-ready",
-    "feature-gate-enabled",
-)
-DEFAULT_VORTEX_LOCAL_COMMIT_RECOVERY_SIGNALS = (
-    "rollback-requested",
-    "committed-manifest-written",
-    "local-workspace",
-    "cleanup-allowed",
-)
 
 
 class _BoundCommand(tuple):
@@ -177,7 +95,9 @@ if _TYPE_CHECKING:
     from ._client_binary import BinaryResolution as _BinaryResolution
     from ._client_commands import ClientCommands as _Commands
 
-    class _ClientCommands(_Commands, _BinaryResolution):
+    from ._workflow_arguments import WorkflowArguments as _WorkflowArguments
+
+    class _ClientCommands(_Commands, _BinaryResolution, _WorkflowArguments):
         pass
 else:
     class _ClientCommands:
@@ -188,6 +108,10 @@ else:
         _DeferredMethod.install(locals(), "_client_binary", "BinaryResolution", (
             "_command", "_command_args", "_worker_enabled", "_binary_parts", "_resolved_binary",
             "_resolve_configured_binary", "_repo_binary_candidate", "_bundled_binary_candidate",
+            "_effective_env",
+        ))
+        _DeferredMethod.install(locals(), "_workflow_arguments", "WorkflowArguments", (
+            "_public_workflow_facade_args",
         ))
 
         _DeferredMethod.install(locals(), "_client_commands", "ClientCommands", (
@@ -488,21 +412,6 @@ class ShardLoomClient(_ClientCommands):
             self, surface, batch_rows, input_batches, output_window_bytes, kwargs,
         )
 
-    def _public_workflow_facade_args(
-        self, command: str, surface: str, *, memory_gb: int | None = None,
-        memory_bytes: int | None = None, max_parallelism: int | None = None,
-        resources: ExecutionResources | None = None, **options,
-    ) -> Sequence[CommandPart]:
-        from ._workflow_arguments import workflow_arguments
-
-        # A route can be inspected without allocating an execution grant.
-        allocate = local_declaration if command == "route" else local_resources
-        allocation = allocate(
-            memory_gb=memory_gb, memory_bytes=memory_bytes, max_parallelism=max_parallelism,
-            resources=resources, inherited=self.resources, limits=self.resource_limits,
-        )
-        return _BoundCommand(self, [command, *workflow_arguments(surface, resources=allocation, **options)])
-
     def binary_command(self) -> tuple[str, ...]:
         """Resolve the CLI binary command without running a ShardLoom command."""
 
@@ -651,62 +560,6 @@ class ShardLoomClient(_ClientCommands):
             from ._client_process import finish_worker
             finish_worker(process)
 
-    def _effective_env(self) -> Mapping[str, str]:
-        if self._env is None:
-            return os.environ
-        effective_env = dict(os.environ)
-        effective_env.update(self._env)
-        return effective_env
-
-    @staticmethod
-    def _append_json_format(command: list[str]) -> None:
-        if "--format" not in command:
-            command.extend(["--format", "json"])
-            return
-        index = command.index("--format")
-        try:
-            value = command[index + 1]
-        except IndexError as exc:
-            raise ValueError("--format requires a value") from exc
-        if value != "json":
-            raise ValueError("ShardLoom Python client requires --format json")
-
-    @staticmethod
-    def _parse_stdout(stdout: str, command: Sequence[str]) -> OutputEnvelope:
-        first_line = stdout.splitlines()[0] if stdout else ""
-        if not first_line:
-            raise ShardLoomProtocolError(
-                f"ShardLoom command emitted no JSON output: {' '.join(command)}"
-            )
-        try:
-            payload = json.loads(first_line)
-        except json.JSONDecodeError as exc:
-            raise ShardLoomProtocolError(
-                f"ShardLoom command emitted invalid JSON: {exc}"
-            ) from exc
-        if not isinstance(payload, dict):
-            raise ShardLoomProtocolError("ShardLoom JSON output envelope must be an object")
-        try:
-            return OutputEnvelope.from_json(payload)
-        except ValueError as exc:
-            raise ShardLoomProtocolError(str(exc)) from exc
-
-
-def _iter_fanout_outputs(
-    fanout_outputs: FanoutOutputs | None,
-) -> tuple[tuple[str, str], ...]:
-    if fanout_outputs is None:
-        return ()
-    if isinstance(fanout_outputs, Mapping):
-        items = fanout_outputs.items()
-    else:
-        items = fanout_outputs
-    normalized: list[tuple[str, str]] = []
-    for item in items:
-        fanout_format, fanout_path = item
-        normalized.append((str(fanout_format), str(fanout_path)))
-    return tuple(normalized)
-
 
 def _schema_command_arg(
     schema: Mapping[str, object] | Sequence[tuple[str, object]] | str | None,
@@ -725,26 +578,6 @@ def _schema_command_arg(
             raise ValueError("schema entries must have non-empty column names and dtype values")
         parts.append(f"{name_text}:{dtype_text}")
     return ",".join(parts) if parts else None
-
-
-def _jsonl_object_rows(value: str, *, field_name: str) -> tuple[Mapping[str, Any], ...]:
-    rows: list[Mapping[str, Any]] = []
-    for line_number, line in enumerate(value.splitlines(), start=1):
-        text = line.strip()
-        if not text:
-            continue
-        try:
-            payload = json.loads(text)
-        except json.JSONDecodeError as exc:
-            raise ShardLoomProtocolError(
-                f"ShardLoom field {field_name} contains invalid JSONL at line {line_number}"
-            ) from exc
-        if not isinstance(payload, Mapping):
-            raise ShardLoomProtocolError(
-                f"ShardLoom field {field_name} line {line_number} is not a JSON object"
-            )
-        rows.append(dict(payload))
-    return tuple(rows)
 
 
 def _profile_order_from_env(env: Mapping[str, str]) -> tuple[str, ...]:
@@ -777,12 +610,51 @@ if _TYPE_CHECKING:
         EvidenceSummary as EvidenceSummary,
         RuntimeActivationSummary as RuntimeActivationSummary,
     )
+    from ._client_fields import (
+        ABSENT_REFERENCE_VALUES,
+        BLOCKER_FIELDS,
+        LOCAL_VORTEX_CERTIFIED_FIELDS,
+        LOCAL_VORTEX_FALLBACK_ATTEMPTED_FIELDS,
+        NO_WRITE_FALSE_FIELDS,
+        REPORT_ONLY_EXECUTION_VALUES,
+    )
+    from ._client_defaults import (
+        DEFAULT_COMPATIBILITY_SOURCE_SMOKE_INPUTS,
+        DEFAULT_VORTEX_COMMIT_INTENT_SIGNALS,
+        DEFAULT_VORTEX_COMMIT_MARKER_SIGNALS,
+        DEFAULT_VORTEX_COMMIT_PROTOCOL_SIGNALS,
+        DEFAULT_VORTEX_LOCAL_COMMIT_RECOVERY_SIGNALS,
+        DEFAULT_VORTEX_OUTPUT_PAYLOAD_SIGNALS,
+        DEFAULT_VORTEX_STAGED_MANIFEST_SIGNALS,
+        DEFAULT_VORTEX_WRITE_INTENT_SIGNALS,
+        DEFAULT_WORKFLOW_READINESS_COMPATIBILITY_TARGET_URI,
+        DEFAULT_WORKFLOW_READINESS_REMOTE_SOURCES,
+        DEFAULT_WORKFLOW_READINESS_TARGET_URI,
+        DEFAULT_WORKFLOW_READINESS_WORKSPACE,
+    )
+    from ._client_fields import _jsonl_object_rows as _jsonl_object_rows
+    from ._write_options import _iter_fanout_outputs as _iter_fanout_outputs
     from ._client_reports import *  # noqa: F403
 
 __getattr__, __dir__, __all__ = _deferred_exports(
     globals(), {
         **_models._SUMMARY_TYPES,
         **dict.fromkeys(_reports._OWNERS, "_client_reports"),
+        **dict.fromkeys((
+            "ABSENT_REFERENCE_VALUES", "BLOCKER_FIELDS", "LOCAL_VORTEX_CERTIFIED_FIELDS",
+            "LOCAL_VORTEX_FALLBACK_ATTEMPTED_FIELDS", "NO_WRITE_FALSE_FIELDS",
+            "REPORT_ONLY_EXECUTION_VALUES", "_jsonl_object_rows",
+        ), "_client_fields"),
+        **dict.fromkeys((
+            "DEFAULT_COMPATIBILITY_SOURCE_SMOKE_INPUTS", "DEFAULT_WORKFLOW_READINESS_TARGET_URI",
+            "DEFAULT_WORKFLOW_READINESS_COMPATIBILITY_TARGET_URI",
+            "DEFAULT_WORKFLOW_READINESS_WORKSPACE", "DEFAULT_WORKFLOW_READINESS_REMOTE_SOURCES",
+            "DEFAULT_VORTEX_WRITE_INTENT_SIGNALS", "DEFAULT_VORTEX_OUTPUT_PAYLOAD_SIGNALS",
+            "DEFAULT_VORTEX_STAGED_MANIFEST_SIGNALS", "DEFAULT_VORTEX_COMMIT_MARKER_SIGNALS",
+            "DEFAULT_VORTEX_COMMIT_INTENT_SIGNALS", "DEFAULT_VORTEX_COMMIT_PROTOCOL_SIGNALS",
+            "DEFAULT_VORTEX_LOCAL_COMMIT_RECOVERY_SIGNALS",
+        ), "_client_defaults"),
+        "_iter_fanout_outputs": "_write_options",
         **dict.fromkeys((
             "_bundled_cli_platform_tags", "_normalized_bundled_cli_system_tag",
             "_normalized_bundled_cli_arch_tag", "_is_executable_file", "_looks_like_path",

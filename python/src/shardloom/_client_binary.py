@@ -14,6 +14,13 @@ from .errors import ShardLoomBinaryNotFoundError
 class BinaryResolution:
     """Search once per client, honoring explicit configuration first."""
 
+    def _effective_env(self) -> Mapping[str, str]:
+        if self._env is None:
+            return os.environ
+        effective_env = dict(os.environ)
+        effective_env.update(self._env)
+        return effective_env
+
     def _command(self, args: Sequence[CommandPart]) -> list[str]:
         command = self._binary_parts()
         command.extend(self._command_args(args))
@@ -29,7 +36,7 @@ class BinaryResolution:
             command_args.extend(("--float-policy", self.float_policy))
         if self.recursion_limit != 1000:
             command_args.extend(("--recursion-limit", str(self.recursion_limit)))
-        self._append_json_format(command_args)
+        _append_json_format(command_args)
         return command_args
 
     def _worker_enabled(self) -> bool:
@@ -148,6 +155,18 @@ class BinaryResolution:
                 continue
         return None
 
+
+def _append_json_format(command: list[str]) -> None:
+    if "--format" not in command:
+        command.extend(["--format", "json"])
+        return
+    index = command.index("--format")
+    try:
+        value = command[index + 1]
+    except IndexError as exc:
+        raise ValueError("--format requires a value") from exc
+    if value != "json":
+        raise ValueError("ShardLoom Python client requires --format json")
 
 def _bundled_cli_platform_tags() -> tuple[str, ...]:
     system = _normalized_bundled_cli_system_tag()

@@ -410,6 +410,128 @@ user.close()
         )
         self.assertEqual(completed.returncode, 0, completed.stderr)
 
+    def test_command_dependencies_load_only_for_the_requested_transport(self) -> None:
+        script = r'''
+import pickle
+import sys
+import shardloom as sl
+from shardloom import client
+
+def loaded(*names):
+    return {name for name in names if "shardloom." + name in sys.modules}
+
+optional = ("_workflow_arguments", "_client_process", "_client_commands", "_client_defaults",
+            "_client_binary", "_client_fields", "_write_options", "query", "_batches")
+user = sl.ShardLoomClient(transport="subprocess", binary=("absent",), use_persistent_worker=False)
+assert not loaded(*optional), loaded(*optional)
+from types import SimpleNamespace
+from shardloom._native_backend import NativeBackend
+import shardloom._native_backend as backend
+
+# A single native write need not open the fanout or SQL helpers.
+calls = []
+plan = SimpleNamespace(write=lambda path, fmt, **kwargs: calls.append((path, fmt)) or {})
+native = SimpleNamespace(timeout=None, module=None, _plan=lambda *args, **kwargs: plan)
+resources = backend.native_resources
+try:
+    backend.native_resources = lambda module, allocation: ()
+    NativeBackend.execute(native, {"requested_output": "write_vortex", "output_ref": "absent"},
+                          None, check=True)
+finally:
+    backend.native_resources = resources
+assert calls == [("absent", "write_vortex")]
+assert not loaded(*optional), loaded(*optional)
+assert sl.testing.DEFAULT_COMPATIBILITY_SOURCE_SMOKE_INPUTS is client.DEFAULT_COMPATIBILITY_SOURCE_SMOKE_INPUTS
+assert loaded(*optional) == {"_client_defaults"}, loaded(*optional)
+args = user._public_workflow_facade_args("run", "sql", sql_statement="SELECT 1")
+assert args.client is user and "--fanout-output" not in args
+assert loaded(*optional) == {"_client_defaults", "_workflow_arguments"}, loaded(*optional)
+assert pickle.loads(b"\x80\x04cshardloom.client\nShardLoomClient._public_workflow_facade_args\n.") is type(user)._public_workflow_facade_args
+assert user._command(["status"]) == ["absent", "status", "--format", "json"]
+assert loaded(*optional) == {"_client_defaults", "_workflow_arguments", "_client_binary"}
+for bad in (["--format"], ["--format", "invalid"]):
+    try:
+        user._command(bad)
+    except ValueError as exc:
+        assert "--format" in str(exc)
+    else:
+        raise AssertionError(bad)
+args = user._public_workflow_facade_args("run", "sql", sql_statement="SELECT 1",
+                                        fanout_outputs=[("csv", "a"), ("csv", "b")])
+assert [args[i+1] for i, arg in enumerate(args) if arg == "--fanout-output"] == ["csv=a", "csv=b"]
+assert loaded(*optional) == {"_client_defaults", "_workflow_arguments", "_client_binary", "_write_options"}
+assert user._native_backend is None and user._worker_process is None
+user.close()
+'''
+        completed = subprocess.run(
+            [sys.executable, "-IBS", "-c", f"import sys\nsys.path.insert(0, {str(PACKAGE.parent)!r})\n" + script],
+            cwd=ROOT, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+
+    def test_native_rows_skip_report_fields_and_command_defaults(self) -> None:
+        script = r'''
+import pickle
+import sys
+from types import SimpleNamespace
+
+import shardloom as sl
+from shardloom import client, models, query
+from shardloom.errors import ShardLoomProtocolError
+
+optional = {"shardloom._client_fields", "shardloom._client_commands",
+            "shardloom._workflow_details", "shardloom._workflow_arguments"}
+user = sl.ShardLoomClient(transport="native")
+frame = sl.read_parquet("absent.parquet", client=user).select("id")
+envelope = models.OutputEnvelope.from_field_mapping({"fallback_attempted": "false"})
+owner = SimpleNamespace(row_export=lambda **kwargs: ([{"id": 7}], None))
+object.__setattr__(envelope, "_native_result", owner)
+result = query.Result(frame, "collect", envelope)
+assert result.to_rows() == result.result_rows == ({"id": 7},)
+assert result.result_jsonl == '{"id": 7}\n'
+assert user._native_backend is None and user._worker_process is None
+names = ("ABSENT_REFERENCE_VALUES", "BLOCKER_FIELDS", "LOCAL_VORTEX_CERTIFIED_FIELDS",
+         "LOCAL_VORTEX_FALLBACK_ATTEMPTED_FIELDS", "NO_WRITE_FALSE_FIELDS",
+         "REPORT_ONLY_EXECUTION_VALUES", "DEFAULT_COMPATIBILITY_SOURCE_SMOKE_INPUTS",
+         "DEFAULT_WORKFLOW_READINESS_WORKSPACE", "DEFAULT_VORTEX_COMMIT_INTENT_SIGNALS")
+assert set(names) <= set(dir(client)) and set(names) <= set(client.__all__)
+assert not optional.intersection(sys.modules), optional.intersection(sys.modules)
+for text, expected in (("", ()), ('{"x":1}\n\n{"x":2}', ({"x":1}, {"x":2}))):
+    output = models.OutputEnvelope.from_field_mapping({"result_jsonl": text})
+    assert query.Result(frame, "collect", output).result_rows == expected
+assert optional.intersection(sys.modules) == {"shardloom._client_fields"}
+from shardloom import _client_fields
+assert client._jsonl_object_rows is query._jsonl_object_rows is _client_fields._jsonl_object_rows
+assert query._required_field is _client_fields._required_field
+for name in names[:6]:
+    assert getattr(client, name) is getattr(_client_fields, name)
+for fields, detail in (({}, "required field"), ({"result_jsonl": "\n[]"}, "line 2"),
+                       ({"result_jsonl": "{}\nx"}, "line 2"), ({"result_values_json": "[1]"}, "array of row objects")):
+    try:
+        query.Result(frame, "collect", models.OutputEnvelope.from_field_mapping(fields)).result_rows
+    except ShardLoomProtocolError as error:
+        assert detail in str(error), str(error)
+    else:
+        raise AssertionError(fields)
+assert pickle.loads(b"cshardloom.client\n_jsonl_object_rows\n.") is client._jsonl_object_rows
+assert client._iter_fanout_outputs({"csv": "one", "json": "two"}) == (("csv", "one"), ("json", "two"))
+assert client._iter_fanout_outputs([("csv", "one"), ("csv", "two")]) == (("csv", "one"), ("csv", "two"))
+assert pickle.loads(b"cshardloom.client\n_iter_fanout_outputs\n.") is client._iter_fanout_outputs
+assert "shardloom._client_commands" not in sys.modules
+assert sl.testing.DEFAULT_COMPATIBILITY_SOURCE_SMOKE_INPUTS is client.DEFAULT_COMPATIBILITY_SOURCE_SMOKE_INPUTS
+from shardloom import _client_defaults
+assert "shardloom._client_commands" not in sys.modules
+for name in names[6:]:
+    assert getattr(client, name) is getattr(_client_defaults, name)
+assert user._native_backend is None and "shardloom._native" not in sys.modules
+user.close()
+'''
+        completed = subprocess.run(
+            [sys.executable, "-IBS", "-c", f"import sys\nsys.path.insert(0, {str(PACKAGE.parent)!r})\n" + script],
+            cwd=ROOT, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+
     def test_client_defers_process_io_and_runtime_reports_until_requested(self) -> None:
         script = r'''
 import sys
@@ -488,7 +610,7 @@ assert "shardloom._client_process" not in sys.modules
                 declarations = by_owner.setdefault((member.module, member.owner), {})
                 self.assertNotIn(name, declarations)
                 declarations[name] = isinstance(member, DeferredProperty)
-        self.assertEqual(len(by_owner), 20)
+        self.assertEqual(len(by_owner), 21)
         for (module, owner), declarations in by_owner.items():
             with self.subTest(module=module, owner=owner):
                 provider = getattr(importlib.import_module("shardloom." + module), owner)

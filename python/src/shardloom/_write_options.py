@@ -8,8 +8,7 @@ from pathlib import Path
 from typing import Mapping, Sequence
 
 from ._workflow_io import _LOCAL_FORMATS
-from .client import CommandPart
-from .query import _is_non_string_sequence, _require_non_empty
+from .client import CommandPart, FanoutOutputs
 
 
 def _normalize_optional_quarantine_output_format(
@@ -63,9 +62,27 @@ def _public_write_request_for_format(output_format: str) -> str:
     }[normalized]
 
 
+def _iter_fanout_outputs(
+    fanout_outputs: FanoutOutputs | None,
+) -> tuple[tuple[str, str], ...]:
+    if fanout_outputs is None:
+        return ()
+    if isinstance(fanout_outputs, Mapping):
+        items = fanout_outputs.items()
+    else:
+        items = fanout_outputs
+    normalized: list[tuple[str, str]] = []
+    for item in items:
+        fanout_format, fanout_path = item
+        normalized.append((str(fanout_format), str(fanout_path)))
+    return tuple(normalized)
+
+
 def _normalize_fanout_outputs(
     outputs: Mapping[str, CommandPart] | Sequence[tuple[str, CommandPart]],
 ) -> tuple[tuple[str, CommandPart], ...]:
+    from .query import _is_non_string_sequence, _require_non_empty
+
     if isinstance(outputs, Mapping):
         items = outputs.items()
     elif _is_non_string_sequence(outputs):
