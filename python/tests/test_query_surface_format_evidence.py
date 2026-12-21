@@ -40,6 +40,38 @@ class FormatEvidenceTests(unittest.TestCase):
         self.rows = records(ROOT / "observations.csv")
         self.failure = next(row for row in self.rows if row["status"] != "passed")
 
+    def test_calendar_trial_keeps_the_workflow_gain_and_engine_regression(self):
+        directory = ROOT / "reader-validation"
+        verifier = scoped_verifier(directory / "verify_readers.py")
+        self.assertIn(verifier["report"](), (directory / "calendar/README.md").read_text(encoding="utf8"))
+        totals, pairs = verifier["verified"]()
+        self.assertEqual(len(pairs), 159)
+        self.assertEqual(totals["csv"][5], sum(new[5] for _, _, new in pairs))
+        self.assertEqual([sum(new[i] < old[i] for _, old, new in pairs) for i in range(6)],
+                         [16, 69, 154, 155, 83, 118])
+        self.assertEqual({p: sum(new[5] < old[5] for r, old, new in pairs if r["profile"] == p)
+                          for p in ("small", "shuffled", "million", "scale")},
+                         {"small": 9, "shuffled": 48, "million": 49, "scale": 12})
+        self.assertIn("442 shuffled nullable_expression_order Engine execution +",
+                      verifier["report"](regressions=True))
+
+    def test_calendar_trial_rejects_changed_reader_work_or_identity(self):
+        directory = ROOT / "reader-validation"
+        verifier = scoped_verifier(directory / "verify_readers.py")
+        parent = verifier["PARENT"] / "candidate"
+        before = [r for r in records(parent / "formats.csv") if r["format"] == "csv"]
+        after = records(directory / "calendar/observations.csv")
+        lanes = [r for r in records(parent / "source-workers.csv") if r["format"] == "csv"]
+        trace = records(ROOT / "declared-pages/branches/reader.csv")
+        check = verifier["compare"]
+        self.assertEqual(len(check("csv", before, after, lanes, trace)), 159)
+        for rows, key in ((after, "rows"), (after, "query"), (trace, "schema_discovery_read_bytes"),
+                          (before, "data_read_bytes"), (lanes, "source_workers")):
+            with self.subTest(key=key), patch.dict(rows[-1], {key: "987654321"}), self.assertRaises(ValueError):
+                check("csv", before, after, lanes, trace)
+        with self.assertRaises(ValueError):
+            check("csv", before, after[:-1], lanes, trace)
+
     def test_orc_range_trial_counts_all_workers_and_retains_the_slower_requests(self):
         directory = ROOT / "orc-stripes"
         verifier = scoped_verifier(directory / "verify_orc.py")

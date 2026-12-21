@@ -964,6 +964,24 @@ The [paired comparison](../benchmarks/native-requests-formats-2026-12-19/declare
 keeps discovery and data bytes, projections, workers and batches fixed.
 It measures the two changes together on the same 159 CSV requests.
 
+### Checking calendar fields during discovery
+
+The [calendar checks](../../shardloom-cli/src/sql_local_source_runtime/delimited_calendar.rs)
+apply only when an unrequested declared field needs validation after
+sampling. For a four-digit, nonzero year, validate the day against
+the engine's month length. For a UTC timestamp also prove the clock
+bounds, separators and optional one to six fractional digits. An
+unproved spelling always goes through the existing scalar parser,
+including offset clocks and malformed tokens. Required values and
+the sample still use that parser.
+
+In the [CSV comparison](../benchmarks/native-requests-formats-2026-12-19/reader-validation/calendar/README.md),
+all 159 requests preserved their file and batch counts. Work outside
+the engine during collection fell by 12.753078 seconds. The complete
+workflow fell by 12.576715 seconds despite higher setup and engine
+totals. Preserve the small-profile increase. CSV and TSV tests cover
+quotes, nulls and both orders of invalid calendar fields across pages.
+
 ## Verification
 
 The diagnostic used the original frozen inputs, expected answers and

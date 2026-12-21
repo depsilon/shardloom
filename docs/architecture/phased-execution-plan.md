@@ -446,9 +446,10 @@ records completed decisions. Preserve the per-request regressions.
        [writer controls](../benchmarks/evidence/native-request-costs-2026-12-17/README.md#separate-writer-observations)
        cover complete ingest and independent readback of all 20 real
        Vortex payloads per revision. Keep both probes.
-    5. **CSV and TSV.** Separate discovery, parsing, validation and repeated
-       work outside the engine clock. Preserve raw token spelling, bounded
-       handoff, quoted fields, source order and first errors.
+    5. **CSV and TSV.** The [calendar checks](request-costs-2026-12-17.md#checking-calendar-fields-during-discovery)
+       saved 12.576715 seconds across 159 CSV workflows. Discovery bytes,
+       data reads and batch counts stayed fixed. Preserve the small-input
+       regression and measure remaining parsing work separately from I/O.
     6. **Avro.** Reconcile remaining block, skip and decode costs against the
        [projection controls](../benchmarks/native-requests-formats-2026-12-19/input-work/README.md).
        Preserve full validation and memory accounting on skipped fields.
@@ -553,6 +554,10 @@ records completed decisions. Preserve the per-request regressions.
       after 159 matched answers and identical reader counters. Every
       public collection improved. Preserve the remaining 56.138 seconds
       outside engine execution as a separate investigation.
+    - [x] **Validate hidden calendar cells without constructing values.** The
+      [CSV pass](../benchmarks/native-requests-formats-2026-12-19/reader-validation/calendar/README.md)
+      matched all 159 answers and reader traces. Retain the workflow gain
+      and the higher engine observation. TSV shares correctness coverage.
     - [x] **Size Avro batches from admitted blocks.** Preserve the shared
       [decoder limits](request-costs-2026-12-17.md#sizing-avro-batches),
       ordered errors and incremental growth under pressure. The
@@ -692,7 +697,9 @@ At intake, windows, joins and grouped aggregates accounted for 66.06% of the
 on `4cfb042b7`. Sum the differences between the public calls for
 those three families and divide by the total difference for all 318
 requests. The [retained comparison](operator-experiments-2026-12-17.md#results-on-the-retained-build) puts the same three at 59.65%.
-Only the two complete engine cohorts decide a performance change. The [trial record](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#what-the-trials-tested)
+Those operator trials used the two complete engine cohorts. Item 20
+uses the complete workflow on the affected requests, preserving all
+engine observations. The [trial record](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#what-the-trials-tested)
 lists the measured preconditions and negative controls. Keep discarded
 mechanisms retired unless an input or ownership condition changes.
 

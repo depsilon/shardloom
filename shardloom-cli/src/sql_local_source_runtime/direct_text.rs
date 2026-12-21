@@ -24,6 +24,9 @@ use shardloom_vortex::universal_format_io::text_stream::{
 };
 use std::{collections::HashMap, path::Path, sync::Arc};
 
+#[path = "delimited_calendar.rs"]
+mod calendar;
+
 #[cfg(test)]
 thread_local! {
     static SCALAR_OBSERVATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -422,6 +425,8 @@ impl RecordDecoder {
                         false
                     }
                     LogicalDType::Boolean if matches!(raw, "true" | "false") => false,
+                    LogicalDType::Date32 if calendar::date(raw.as_bytes()) => false,
+                    LogicalDType::TimestampMicros if calendar::utc_micros(raw.as_bytes()) => false,
                     LogicalDType::Binary => super::csv_null_token(raw.trim()),
                     LogicalDType::List => json_record::check_integer_list(
                         &delimited::unescape(span),

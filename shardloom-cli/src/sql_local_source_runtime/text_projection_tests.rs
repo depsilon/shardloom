@@ -816,6 +816,101 @@ fn declared_discovery_checks_bounded_numbers_without_materializing_hidden_values
 }
 
 #[test]
+fn declared_discovery_checks_hidden_dates_and_utc_clocks_without_building_scalars() {
+    use crate::test_dir::TestDir;
+    use shardloom_vortex::universal_format_io::first_batch_profile::MAX_PROFILE_SAMPLE_ROWS;
+
+    let root = TestDir::new("declared-calendar-cells");
+    let memory = LiveMemoryPool::new(16 << 20).unwrap();
+    let token = CancellationToken::default();
+    let hints = Hints::parsed(
+        &[
+            ("ts".into(), LogicalDType::TimestampMicros),
+            ("d".into(), LogicalDType::Date32),
+        ],
+        &memory,
+    )
+    .unwrap();
+    let initial = memory.snapshot().reserved_bytes;
+    let prefix = format!(
+        "d|ts\n{}",
+        "2000-02-29|1969-12-31T23:59:59.123456Z\n".repeat(MAX_PROFILE_SAMPLE_ROWS)
+    );
+    let tail = concat!(
+        "0001-01-01|0001-01-01T00:00:00Z\n",
+        "\"2000-02-29\"|\"2024-02-29T23:59:59.1Z\"\n",
+        "9999-12-31|9999-12-31T23:59:59.999999Z\n",
+        "|\n",
+    );
+    for (format, delimiter) in [("csv", ','), ("tsv", '\t')] {
+        let path = root.join(format!("calendar.{format}"));
+        let write = |suffix: &str| {
+            let input = format!("{prefix}{suffix}").replace('|', &delimiter.to_string());
+            std::fs::write(&path, input).unwrap();
+        };
+        write(&tail.repeat(100));
+        SCALAR_OBSERVATIONS.set(0);
+        let source = prepare(&path, format, &hints, None, &memory, &token).unwrap();
+        assert_eq!(source.rows(), MAX_PROFILE_SAMPLE_ROWS + 400);
+        assert!(source.schema().fields().iter().all(|f| f.is_nullable()));
+        assert_eq!(SCALAR_OBSERVATIONS.get(), MAX_PROFILE_SAMPLE_ROWS * 2);
+        drop(source);
+        assert_eq!(memory.snapshot().reserved_bytes, initial);
+
+        let decoder = RecordDecoder::bind(
+            Some(delimiter),
+            vec!["d".into(), "ts".into()],
+            Arc::clone(&hints),
+            &memory,
+        )
+        .unwrap();
+        let held = memory.snapshot().reserved_bytes;
+        for suffix in [
+            "1900-02-29|2020-01-01T00:00:00Z",
+            "2000-02-29|1900-02-29T00:00:00Z",
+            "0000-01-01|2000-02-29T00:00:00Z",
+            "2000-04-31|2000-02-29T24:00:00Z",
+            "2000-00-01|2000-02-29T00:00:00Z",
+            "2024-01-00|2024-02-29T00:00:00Z",
+            "2024-02-29|2024-01-01T24:00:00Z",
+            "2024-02-29|2024-01-01T23:60:00Z",
+            "2024-02-29|2024-01-01T23:59:60Z",
+            "2024-02-29|2024-01-01T23:59:59.Z",
+            "2024-02-29|2024-01-01T23:59:59.1234567Z",
+            "2024-02-29|2024-01-01T23:59:59.12aZ",
+            "2024-02-29|2024-01-01T23:59:59",
+            "2024-02-29|2024-01-01T23:59:59.01-03:30",
+            " 2024-02-29 | 2024-01-01T23:59:59+01:00 ",
+            "null|\"Null\"",
+            "\"\"|",
+            "2024-02-29|\"2024-01-01T23:59:59\"\"Z\"",
+            "２０２４-01-01|null",
+            "2024-02-29|2024-01-01T23:59:5éZ",
+            "2024-02-29|2000-02-29T12:00:00.123456Z|extra",
+        ] {
+            let row = suffix.replace('|', &delimiter.to_string());
+            let reference = decoder.decode_delimited(&row, delimiter, None, &token);
+            write(suffix);
+            let source = prepare(&path, format, &hints, None, &memory, &token);
+            match (reference, source) {
+                (Err(left), Err(right)) => assert_eq!(left.to_string(), right.to_string(), "{row}"),
+                (Ok(values), Ok(source)) => {
+                    for (i, value) in values.iter().enumerate() {
+                        assert_eq!(
+                            source.schema().field(i).is_nullable(),
+                            matches!(value, ScalarValue::Null),
+                            "{row}"
+                        );
+                    }
+                }
+                _ => panic!("discovery differs from decoding for {row}"),
+            }
+            assert_eq!(memory.snapshot().reserved_bytes, held);
+        }
+    }
+}
+
+#[test]
 fn demanded_text_exact_types_refuse_invalid_cells_and_restore_credit() {
     use crate::test_dir::TestDir;
     let root = TestDir::new("rejected-typed-cells");
