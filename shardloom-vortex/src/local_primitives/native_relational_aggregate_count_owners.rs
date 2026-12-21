@@ -43,14 +43,52 @@ impl<'a> Domain<'a> {
         }))
     }
 
-    #[inline]
-    fn slot(&self, key: i128) -> u32 {
-        usize::try_from(key - self.first)
-            .ok()
-            .and_then(|index| self.slots.get(index))
-            .copied()
-            .unwrap_or(0)
+    fn split_before(&self, key: i128) -> (&'a [u32], &'a [u32]) {
+        // Two valid domains can be more than usize::MAX positions apart.
+        let cut = usize::try_from(key - self.first).unwrap_or(usize::MAX);
+        self.slots.split_at(cut.min(self.slots.len()))
     }
+}
+
+/// Visit each occupied key once, in its requested tie order. At most
+/// three contiguous pieces exist. Gaps outside both directories cost
+/// nothing even when the keys sit at opposite integer extremes.
+fn visit_keys(
+    a: &Domain<'_>,
+    b: &Domain<'_>,
+    descending: bool,
+    context: &NativeExecutionContext<'_>,
+    mut visit: impl FnMut(i128, u32, u32) -> Result<()>,
+) -> Result<()> {
+    let start = a.first.max(b.first);
+    let (a_lead, a_rest) = a.split_before(start);
+    let (b_lead, b_rest) = b.split_before(start);
+    let shared = a_rest.len().min(b_rest.len());
+    let (a_pair, a_tail) = a_rest.split_at(shared);
+    let (b_pair, b_tail) = b_rest.split_at(shared);
+    let mut spans = [
+        (a.first.min(b.first), a_lead, b_lead),
+        (start, a_pair, b_pair),
+        (start + shared as i128, a_tail, b_tail),
+    ];
+    if descending {
+        spans.reverse();
+    }
+    for (first, left, right) in spans {
+        let len = left.len().max(right.len());
+        for offset in 0..len {
+            if offset.is_multiple_of(1024) {
+                context.check_cancelled()?;
+            }
+            let index = if descending { len - 1 - offset } else { offset };
+            let left_slot = left.get(index).copied().unwrap_or(0);
+            let right_slot = right.get(index).copied().unwrap_or(0);
+            if left_slot != 0 || right_slot != 0 {
+                visit(first + index as i128, left_slot, right_slot)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy)]
@@ -112,25 +150,51 @@ impl Program {
         {
             return Ok(None);
         }
-        let Some(mut heap) = ReservedVec::try_with_capacity(context.memory(), prefix.limit)? else {
+        let Some(mut heap) =
+            ReservedVec::<Candidate>::try_with_capacity(context.memory(), prefix.limit)?
+        else {
             return Ok(None);
         };
+        let key_order = prefix.order.values.iter().find(|column| column.slot == 0);
+        let descending = key_order.is_some_and(|column| column.descending);
+        let primary = &prefix.order.values[0];
         let mut total = 0_u64;
-        // Ordinals only break ties. All new right-hand groups follow the
-        // left domain in right encounter order, even if that order has gaps.
-        for (index, &slot) in a.slots.iter().enumerate() {
-            if index.is_multiple_of(1024) {
-                context.check_cancelled()?;
+        #[cfg(all(test, debug_assertions))]
+        let mut offers = 0_u64;
+        visit_keys(&a, &b, descending, context, |key, left_slot, right_slot| {
+            // Preserve first-encounter order for the published rows even when
+            // the directory traversal runs backwards or keys have gaps.
+            let (ordinal, count) = if left_slot == 0 {
+                let row = (right_slot - 1) as usize;
+                (a.rows + row, b.counts.at(row))
+            } else {
+                let row = (left_slot - 1) as usize;
+                let mut count = a.counts.at(row);
+                if right_slot != 0 {
+                    update_count(&mut count, b.counts.at((right_slot - 1) as usize))?;
+                }
+                (row, count)
+            };
+            total += 1;
+            // Check every sum before using the bound. Keys are unique and
+            // arrive best first, so no later key wins a tie. With COUNT
+            // alone the original ordinal must still settle equal counts.
+            if heap.values.len() == prefix.limit {
+                let worst = heap.values[0].count;
+                if primary.slot == 0
+                    || (count == worst && key_order.is_some())
+                    || (if primary.descending {
+                        count < worst
+                    } else {
+                        count > worst
+                    })
+                {
+                    return Ok(());
+                }
             }
-            if slot == 0 {
-                continue;
-            }
-            let key = a.first + index as i128;
-            let ordinal = (slot - 1) as usize;
-            let mut count = a.counts.at(ordinal);
-            let other = b.slot(key);
-            if other != 0 {
-                update_count(&mut count, b.counts.at((other - 1) as usize))?;
+            #[cfg(all(test, debug_assertions))]
+            {
+                offers += 1;
             }
             native_order::offer(
                 &mut heap.values,
@@ -142,30 +206,8 @@ impl Program {
                 },
                 |x, y| compare(prefix, x, y),
             )?;
-            total += 1;
-        }
-        for (index, &slot) in b.slots.iter().enumerate() {
-            if index.is_multiple_of(1024) {
-                context.check_cancelled()?;
-            }
-            if slot == 0 {
-                continue;
-            }
-            let key = b.first + index as i128;
-            if a.slot(key) != 0 {
-                continue;
-            }
-            let row = (slot - 1) as usize;
-            let candidate = Candidate {
-                key,
-                ordinal: a.rows + row,
-                count: b.counts.at(row),
-            };
-            native_order::offer(&mut heap.values, prefix.limit, candidate, |x, y| {
-                compare(prefix, x, y)
-            })?;
-            total += 1;
-        }
+            Ok(())
+        })?;
         context.check_cancelled()?;
         heap.values.sort_unstable_by_key(|row| row.ordinal);
         let output = self.retain_counts(&heap.values, context, batch_rows)?;
@@ -174,6 +216,7 @@ impl Program {
             work.aggregate_completed_count_keys += total;
             work.aggregate_completed_count_overlaps += (a.rows + b.rows) as u64 - total;
             work.aggregate_completed_count_winners += heap.values.len() as u64;
+            work.aggregate_completed_count_offers += offers;
         });
         Ok(Some((output, total)))
     }
