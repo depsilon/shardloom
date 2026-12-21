@@ -215,7 +215,7 @@ impl PreparedColumnarSource {
                 source: Arc::clone(&self.source),
                 projection,
                 row_groups: indexed_groups.unwrap_or_else(|| self.row_groups.clone()),
-                indexed_file_batches: indexed.then_some(count),
+                indexed_file_batches: indexed.then(|| count.into()),
                 max_rows: None,
                 metadata: credit,
                 region_selection: self.region_selection,

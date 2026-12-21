@@ -225,7 +225,7 @@ pub(crate) struct PreparedColumnarSource {
     row_groups: Vec<SourceGroup>,
     // Coordinates belong to the admitted read. Keep the original
     // physical total even if selection retains no groups.
-    indexed_file_batches: Option<usize>,
+    indexed_file_batches: Option<independent::BatchDirectory>,
     max_rows: Option<u64>,
     metadata: MemoryLease,
     region_selection: Option<decisions::RegionSelection>,

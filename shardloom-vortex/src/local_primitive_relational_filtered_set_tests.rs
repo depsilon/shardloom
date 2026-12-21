@@ -53,7 +53,23 @@ fn expected(kind: SetKind) -> Vec<Value> {
             json!({"k":1, "v":null, "n":1}),
             json!({"k":7, "v":1, "n":1}),
         ],
-        _ => unreachable!(),
+        SetKind::UnionAll | SetKind::UnionDistinct => {
+            // The right branch includes offsets 1, 4, 5 and 9. A NULL in
+            // the predicate column contributes only its left occurrence.
+            let [a, b, c] = if kind == SetKind::UnionAll {
+                [3, 3, 5]
+            } else {
+                [1, 1, 1]
+            };
+            vec![
+                json!({"k":9, "v":1, "n":a}),
+                json!({"k":2, "v":2, "n":b}),
+                json!({"k":null, "v":3, "n":c}),
+                json!({"k":4, "v":null, "n":1}),
+                json!({"k":1, "v":null, "n":1}),
+                json!({"k":7, "v":1, "n":1}),
+            ]
+        }
     }
 }
 
@@ -70,8 +86,8 @@ fn stored() -> Fixture {
     )
 }
 
-fn parquet() -> ParquetFixture {
-    let values = RecordBatch::try_new(
+fn columns() -> RecordBatch {
+    RecordBatch::try_new(
         Arc::new(Schema::new(
             ["k", "v", "s", "unused"]
                 .map(|name| Field::new(name, DataType::Int64, true))
@@ -81,8 +97,11 @@ fn parquet() -> ParquetFixture {
             .map(|values| Arc::new(Int64Array::from(values.to_vec())) as arrow_array::ArrayRef)
             .into(),
     )
-    .unwrap();
-    ParquetFixture::with_batch_rows(values, EnabledStatistics::Chunk, 2)
+    .unwrap()
+}
+
+fn parquet() -> ParquetFixture {
+    ParquetFixture::with_batch_rows(columns(), EnabledStatistics::Chunk, 2)
 }
 
 fn filtered(input: Plan, cutoff: i64) -> Plan {
@@ -168,7 +187,12 @@ fn check_single(prepared: &PreparedVortexRelational, kind: SetKind, local: bool)
 #[test]
 fn filtered_set_preserves_earliest_left_keys_in_stored_nullable_pages() {
     let fixture = stored();
-    for kind in [SetKind::Intersect, SetKind::Except] {
+    for kind in [
+        SetKind::Intersect,
+        SetKind::Except,
+        SetKind::UnionDistinct,
+        SetKind::UnionAll,
+    ] {
         let prepared = prepare_relational(&plan(fixture.scan(), kind), policy()).unwrap();
         check_single(&prepared, kind, false);
     }
@@ -177,7 +201,12 @@ fn filtered_set_preserves_earliest_left_keys_in_stored_nullable_pages() {
 #[test]
 fn filtered_set_proves_one_held_parquet_read_before_recording_replay() {
     let fixture = parquet();
-    for kind in [SetKind::Intersect, SetKind::Except] {
+    for kind in [
+        SetKind::Intersect,
+        SetKind::Except,
+        SetKind::UnionDistinct,
+        SetKind::UnionAll,
+    ] {
         let query = plan(fixture.scan(&[], None), kind).compact_streaming();
         let prepared = fixture.prepare(&query);
         check_single(&prepared, kind, true);
@@ -185,7 +214,232 @@ fn filtered_set_proves_one_held_parquet_read_before_recording_replay() {
 }
 
 #[test]
-fn filtered_set_except_preserves_text_and_predicate_only_parquet_columns() {
+fn filtered_set_holds_ipc_batch_coordinates_and_counts_header_reads_once() {
+    let files = indexed::Indexed::new();
+    let data = columns();
+    let first = files.write("first.arrow", &[data.slice(0, 2), data.slice(2, 3)], None);
+    let last = files.write("second.arrow", &[data.slice(5, 5)], None);
+    let token = CancellationToken::default();
+    let serial = files.prepare(|scan| scan);
+    let reference = serial.collect_jsonl(&token).unwrap();
+    let baseline = reference.execution.input.as_ref().unwrap();
+    for kind in [
+        SetKind::Intersect,
+        SetKind::Except,
+        SetKind::UnionDistinct,
+        SetKind::UnionAll,
+    ] {
+        let prepared = files.prepare(|scan| plan(scan, kind));
+        check_single(&prepared, kind, true);
+        let result = prepared.collect_jsonl(&token).unwrap();
+        let report = result.execution.input.as_ref().unwrap();
+        assert_eq!(
+            report.columnar_metadata_read_bytes,
+            baseline.columnar_metadata_read_bytes + first + last
+        );
+        assert_eq!(report.columnar_rows_decoded, 10);
+        assert_eq!(report.columnar_row_groups_total, 3);
+        assert_eq!(report.columnar_row_groups_read, 3);
+    }
+    let prepared = files.prepare(|scan| plan(scan, SetKind::UnionAll));
+    fs::rename(files.0.join("first.arrow"), files.0.join("old.arrow")).unwrap();
+    files.write("first.arrow", &[data], None);
+    assert!(prepared.collect_jsonl(&token).is_err());
+    assert_eq!(prepared.snapshot().completed_executions, 0);
+}
+
+#[test]
+fn filtered_set_reuses_large_ipc_directories_across_lanes_and_memory_refusal() {
+    use shardloom_core::{ExecutionResourceOrigin, ExecutionResources};
+    let files = indexed::Indexed::new();
+    let arrays = [K, V, S, V].map(|values| {
+        Arc::new(Int64Array::from_iter(
+            values.into_iter().cycle().take(10_000),
+        )) as arrow_array::ArrayRef
+    });
+    let data = RecordBatch::try_new(columns().schema(), arrays.into()).unwrap();
+    let headers = files.write("held.arrow", &[data.clone(), data], None);
+    let token = CancellationToken::default();
+    let policy = |lanes, mib: u64| {
+        VortexLocalPrimitiveExecutionPolicy::from_resources(
+            ExecutionResources::from_bytes(
+                mib << 20,
+                lanes,
+                ExecutionResourceOrigin::ExecutionCall,
+            )
+            .unwrap(),
+        )
+        .unwrap()
+    };
+    let serial = files.with_policy(policy(1, 64), |scan| scan);
+    let baseline = serial
+        .for_each_batch(&token, |_, _| Ok(()))
+        .unwrap()
+        .input
+        .unwrap();
+    let mut want = expected(SetKind::UnionAll);
+    for row in &mut want {
+        row["n"] = json!(row["n"].as_i64().unwrap() * 2000);
+    }
+    for (lanes, mib, replay) in [(1, 64, false), (2, 64, false), (2, 8, true)] {
+        let query = files.with_policy(policy(lanes, mib), |scan| plan(scan, SetKind::UnionAll));
+        let reserved = query.snapshot().memory.reserved_bytes;
+        for _ in 0..2 {
+            let result = query.collect_jsonl(&token).unwrap();
+            assert_eq!(json_rows(&result), want);
+            let report = result.execution.input.as_ref().unwrap();
+            assert_eq!(
+                report.columnar_metadata_read_bytes,
+                baseline.columnar_metadata_read_bytes + headers
+            );
+            assert_eq!(report.columnar_rows_decoded, 20_000);
+            assert_eq!(report.columnar_row_groups_read, 2);
+            assert_eq!(report.columnar_projected_columns, 3);
+            assert_eq!(report.replay_passes, u64::from(replay));
+            assert_eq!(
+                report.parallel_range_workers,
+                if lanes == 2 && !replay { 2 } else { 0 }
+            );
+            assert_eq!(
+                result.execution.scan_rows_delivered,
+                if replay { 28_000 } else { 20_000 }
+            );
+            assert!(result.execution.native_io_certificate.is_certified());
+            drop(result);
+            assert_eq!(query.snapshot().memory.reserved_bytes, reserved);
+        }
+    }
+}
+
+#[test]
+fn filtered_set_accepts_a_single_indexed_batch_but_declines_unfunded_coordinates() {
+    let files = indexed::Indexed::new();
+    let token = CancellationToken::default();
+    files.write("single.arrow", &[columns()], None);
+    let query = files.prepare(|scan| plan(scan, SetKind::UnionDistinct));
+    check_single(&query, SetKind::UnionDistinct, true);
+    let mut ordinary = files.prepare(|scan| scan);
+    let pool = ordinary.session.shared_memory_pool();
+    let snapshot = pool.snapshot();
+    let lease = pool
+        .reserve(snapshot.limit_bytes - snapshot.reserved_bytes)
+        .unwrap();
+    let source = ordinary.batch_sources[0].local.as_mut().unwrap();
+    assert_eq!(
+        source
+            .hold_complete_extent(&ordinary.session, &token)
+            .unwrap(),
+        None
+    );
+    assert_eq!(source.row_group_count(), 0);
+    drop(lease);
+    assert_eq!(
+        source
+            .hold_complete_extent(&ordinary.session, &token)
+            .unwrap(),
+        Some(10)
+    );
+    assert_eq!(source.row_group_count(), 1);
+    let before = pool.snapshot().reserved_bytes;
+    assert_eq!(
+        source
+            .hold_complete_extent(&ordinary.session, &token)
+            .unwrap(),
+        Some(10)
+    );
+    assert_eq!(pool.snapshot().reserved_bytes, before);
+}
+
+#[test]
+fn filtered_set_preserves_replay_for_unindexed_ipc_stream() {
+    let files = indexed::Indexed::new();
+    let data = columns();
+    let file = fs::File::create(files.0.join("stream.arrow")).unwrap();
+    let mut writer = arrow_ipc::writer::StreamWriter::try_new(file, &data.schema()).unwrap();
+    writer.write(&data).unwrap();
+    writer.finish().unwrap();
+    drop(writer);
+    let query = files.prepare(|scan| plan(scan, SetKind::UnionAll));
+    let result = query.collect_jsonl(&CancellationToken::default()).unwrap();
+    assert_eq!(json_rows(&result), expected(SetKind::UnionAll));
+    assert_eq!(result.execution.scan_rows_delivered, 14);
+    assert_eq!(result.execution.input.as_ref().unwrap().replay_passes, 1);
+}
+
+#[test]
+fn filtered_set_counts_only_non_null_values_on_both_sides_of_union_all() {
+    let fixture = parquet();
+    let scan = fixture.scan(&[], None);
+    let query = aggregate(
+        pair(scan.clone(), filtered(scan, 9), SetKind::UnionAll),
+        &["k"],
+        vec![measure("count", Some("v"), "rows")],
+    )
+    .compact_streaming();
+    let result = fixture
+        .prepare(&query)
+        .collect_jsonl(&CancellationToken::default())
+        .unwrap();
+    // The right side contributes a row for k=1 with v=NULL, and
+    // never sees k=4. Both groups must still be published with count 0.
+    assert_eq!(
+        json_rows(&result),
+        [
+            json!({"k":9, "rows":3}),
+            json!({"k":2, "rows":3}),
+            json!({"k":null, "rows":6}),
+            json!({"k":4, "rows":0}),
+            json!({"k":1, "rows":0}),
+            json!({"k":7, "rows":2}),
+        ]
+    );
+    assert_eq!(result.execution.scan_rows_delivered, 10);
+    let report = result.execution.input.unwrap();
+    assert_eq!(report.columnar_projected_columns, 3);
+    assert_eq!(report.replay_passes, 0);
+    assert_eq!(report.replay_rows_detached, 0);
+}
+
+#[test]
+fn filtered_set_keeps_union_all_replay_when_values_or_branch_order_matter() {
+    let fixture = parquet();
+    let scan = fixture.scan(&[], None);
+    let subset = filtered(scan.clone(), 3);
+    let union = pair(scan.clone(), subset.clone(), SetKind::UnionAll);
+    let collect = |input: &Plan| {
+        let result = fixture
+            .prepare(input)
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        assert_eq!(result.execution.input.as_ref().unwrap().replay_passes, 1);
+        json_rows(&result)
+    };
+    let direct: Vec<_> = (0..K.len())
+        .chain([1, 4, 5, 9])
+        .map(|i| json!({"k":K[i], "v":V[i]}))
+        .collect();
+    assert_eq!(collect(&union), direct);
+    let sum = aggregate(union, &["k"], vec![measure("sum", Some("v"), "total")]);
+    let values = collect(&sum);
+    assert_eq!(
+        values,
+        [
+            json!({"k":9, "total":3.0}),
+            json!({"k":2, "total":6.0}),
+            json!({"k":null, "total":15.0}),
+            json!({"k":4, "total":null}),
+            json!({"k":1, "total":null}),
+            json!({"k":7, "total":1.0}),
+        ]
+    );
+    let reversed = grouped(pair(subset, scan, SetKind::UnionAll));
+    let mut expected = expected(SetKind::UnionAll);
+    expected.swap(0, 1);
+    assert_eq!(collect(&reversed), expected);
+}
+
+#[test]
+fn filtered_set_preserves_text_and_predicate_only_parquet_columns() {
     let prefix = "repeat-a-long-shared-prefix-β";
     let text = [
         Some(prefix),
@@ -233,6 +487,31 @@ fn filtered_set_except_preserves_text_and_predicate_only_parquet_columns() {
     assert_eq!(input.columnar_projected_columns, 3);
     assert_eq!(input.replay_sources, 0);
     assert_eq!(input.replay_rows_detached, 0);
+
+    let scan = fixture.scan(&[], None);
+    let query = aggregate(
+        pair(scan.clone(), filtered(scan, 9), SetKind::UnionAll),
+        &["k"],
+        vec![measure("count", Some("v"), "rows")],
+    )
+    .compact_streaming();
+    let result = fixture
+        .prepare(&query)
+        .collect_jsonl(&CancellationToken::default())
+        .unwrap();
+    assert_eq!(
+        json_rows(&result),
+        [
+            json!({"k":prefix,"rows":3}),
+            json!({"k":"","rows":3}),
+            json!({"k":null,"rows":6}),
+            json!({"k":"a\0b","rows":0}),
+            json!({"k":"a\0c","rows":0}),
+            json!({"k":"repeat-a-long-shared-prefix-γ","rows":2}),
+        ]
+    );
+    assert_eq!(result.execution.scan_rows_delivered, 10);
+    assert_eq!(result.execution.input.unwrap().replay_rows_detached, 0);
 }
 
 #[test]
@@ -296,15 +575,20 @@ fn filtered_set_except_distinguishes_binary_nulls_and_declines_variable_intersec
 fn filtered_set_refuses_changed_generation_and_different_sources() {
     let a = stored();
     let b = stored();
-    let query = grouped(pair(a.scan(), filtered(b.scan(), 3), SetKind::Intersect));
-    let prepared = prepare_relational(&query, policy()).unwrap();
-    let rows = prepared
-        .collect_jsonl(&CancellationToken::default())
-        .unwrap();
-    assert_eq!(json_rows(&rows), expected(SetKind::Intersect));
-    assert_eq!(rows.execution.prepared_file_sources, 2);
-    assert_eq!(rows.execution.scan_rows_delivered, 14);
-    drop(rows);
+    for kind in [
+        SetKind::Intersect,
+        SetKind::UnionAll,
+        SetKind::UnionDistinct,
+    ] {
+        let query = grouped(pair(a.scan(), filtered(b.scan(), 3), kind));
+        let prepared = prepare_relational(&query, policy()).unwrap();
+        let rows = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        assert_eq!(json_rows(&rows), expected(kind));
+        assert_eq!(rows.execution.prepared_file_sources, 2);
+        assert_eq!(rows.execution.scan_rows_delivered, 14);
+    }
     let same = prepare_relational(&plan(a.scan(), SetKind::Except), policy()).unwrap();
     a.replace();
     assert!(same.collect_jsonl(&CancellationToken::default()).is_err());
@@ -312,7 +596,7 @@ fn filtered_set_refuses_changed_generation_and_different_sources() {
 }
 
 #[test]
-fn filtered_set_keeps_streaming_and_union_replay_and_checks_renamed_columns() {
+fn filtered_set_keeps_streaming_replay_and_checks_renamed_columns() {
     let fixture = parquet();
     let scan = fixture.scan(&[], None);
     let left = pair(scan.clone(), filtered(scan.clone(), 3), SetKind::Intersect);
@@ -326,8 +610,12 @@ fn filtered_set_keeps_streaming_and_union_replay_and_checks_renamed_columns() {
     assert_eq!(changed_rows.execution.input.unwrap().replay_passes, 1);
     for query in [
         left,
-        plan(scan.clone(), SetKind::UnionAll),
-        plan(scan.clone(), SetKind::UnionDistinct),
+        pair(scan.clone(), filtered(scan.clone(), 3), SetKind::UnionAll),
+        pair(
+            scan.clone(),
+            filtered(scan.clone(), 3),
+            SetKind::UnionDistinct,
+        ),
     ] {
         let rows = fixture
             .prepare(&query)
@@ -344,7 +632,12 @@ fn filtered_set_keeps_streaming_and_union_replay_and_checks_renamed_columns() {
 fn filtered_set_preserves_null_unknown_and_empty_or_universal_subsets() {
     let fixture = stored();
     for cutoff in [i64::MIN, i64::MAX] {
-        for kind in [SetKind::Intersect, SetKind::Except] {
+        for kind in [
+            SetKind::Intersect,
+            SetKind::Except,
+            SetKind::UnionAll,
+            SetKind::UnionDistinct,
+        ] {
             let query = grouped(pair(fixture.scan(), filtered(fixture.scan(), cutoff), kind));
             let rows = prepare_relational(&query, policy())
                 .unwrap()
@@ -352,14 +645,29 @@ fn filtered_set_preserves_null_unknown_and_empty_or_universal_subsets() {
                 .unwrap();
             let count = match (cutoff, kind) {
                 (i64::MIN, SetKind::Intersect) => 0,
-                (i64::MIN, SetKind::Except) => 6,
+                (i64::MIN, SetKind::Except) | (_, SetKind::UnionAll | SetKind::UnionDistinct) => 6,
                 (_, SetKind::Intersect) => 5,
                 (_, SetKind::Except) => 1,
-                _ => unreachable!(),
             };
             let got = json_rows(&rows);
             assert_eq!(got.len(), count);
-            assert_eq!(got.iter().any(|row| row["k"] == 4), kind == SetKind::Except);
+            assert_eq!(
+                got.iter().any(|row| row["k"] == 4),
+                kind != SetKind::Intersect
+            );
+            if matches!(kind, SetKind::UnionAll | SetKind::UnionDistinct) {
+                let expected = match (kind, cutoff) {
+                    (SetKind::UnionDistinct, _) => vec![1; 6],
+                    (_, i64::MIN) => vec![2, 2, 3, 1, 1, 1],
+                    _ => vec![3, 4, 6, 1, 2, 2],
+                };
+                assert_eq!(
+                    got.iter()
+                        .map(|row| row["n"].as_u64().unwrap())
+                        .collect::<Vec<_>>(),
+                    expected
+                );
+            }
             assert_eq!(rows.execution.scan_rows_delivered, 10);
         }
     }
@@ -391,6 +699,17 @@ fn batch(
 
 #[test]
 fn filtered_set_keeps_one_shot_replay_and_terminal_errors() {
+    for kind in [
+        SetKind::Intersect,
+        SetKind::Except,
+        SetKind::UnionAll,
+        SetKind::UnionDistinct,
+    ] {
+        check_one_shot_replay(kind);
+    }
+}
+
+fn check_one_shot_replay(kind: SetKind) {
     let uri = DatasetUri::new("memory://filtered-set").unwrap();
     let prepared = prepare_relational_with_schema(policy(), |binding| {
         binding.register_batch_source(uri.clone(), |session| batch(session, 0..0))?;
@@ -400,7 +719,7 @@ fn filtered_set_keeps_one_shot_replay_and_terminal_errors() {
                 projection: ProjectionRequest::All,
                 predicate: None,
             }),
-            SetKind::Intersect,
+            kind,
         ))
     })
     .unwrap();
@@ -428,7 +747,7 @@ fn filtered_set_keeps_one_shot_replay_and_terminal_errors() {
             assert_eq!(prepared.snapshot().completed_executions, 0);
         } else {
             let result = output.unwrap();
-            assert_eq!(json_rows(&result), expected(SetKind::Intersect));
+            assert_eq!(json_rows(&result), expected(kind));
             let report = result.execution.input.as_ref().unwrap();
             assert!(report.end_of_input_observed);
             assert_eq!(report.replay_rows_detached, 10);

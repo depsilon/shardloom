@@ -517,6 +517,57 @@ fn canonical_uncapped_set_operations_above_10k_rows_and_distinct_ops() {
 }
 
 #[test]
+fn canonical_filtered_set_aggregates_count_each_occurrence_from_one_held_source() {
+    let dir = TestDir::new("filtered-unions");
+    let path = dir.join("subset.parquet");
+    write_parquet_rows(
+        &path,
+        &batch_i64_str(
+            &[
+                ("v", vec![Some(7), Some(9), Some(7), None, Some(5), None]),
+                ("s", vec![None, Some(3), Some(1), Some(1), Some(0), None]),
+            ],
+            &[(
+                "k",
+                vec![Some("a"), Some("b"), Some("a"), Some("b"), None, Some("c")],
+            )],
+        ),
+        2,
+    );
+    let source = path.display();
+    for (op, expected) in [("UNION ALL", [3, 1, 0, 2]), ("UNION", [1, 1, 0, 1])] {
+        let sql = format!(
+            "SELECT k, COUNT(v) AS n FROM \
+             (SELECT k, v FROM '{source}' {op} SELECT k, v FROM '{source}' WHERE s < 2) AS united \
+             GROUP BY k ORDER BY k ASC NULLS LAST LIMIT 10"
+        );
+        assert!(canonical::parse_canonical_plan(&sql).is_some());
+        let (_session, prepared) = prepare_file_sql(&sql);
+        let result = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        let actual: Vec<Value> = result
+            .result_jsonl
+            .value()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let want: Vec<_> = [Some("a"), Some("b"), Some("c"), None]
+            .into_iter()
+            .zip(expected)
+            .map(|(k, n)| json!({"k": k,"n": n}))
+            .collect();
+        assert_eq!(actual, want, "{op}");
+        assert_eq!(result.execution.scan_rows_delivered, 6, "{op}");
+        let input = result.execution.input.as_ref().unwrap();
+        assert_eq!(input.replay_rows_detached, 0, "{op}");
+        assert_eq!(input.replay_passes, 0, "{op}");
+        assert!(input.end_of_input_observed);
+        assert!(result.execution.native_io_certificate.is_certified());
+    }
+}
+
+#[test]
 fn canonical_multi_ref_cte_materializes_shared_plan_and_respects_not_materialized() {
     let dir = TestDir::new("cte");
     let path = dir.join("cte_src.parquet");

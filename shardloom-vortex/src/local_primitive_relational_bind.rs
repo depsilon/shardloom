@@ -459,10 +459,12 @@ impl<'a> Binder<'a> {
         spill: Option<&VortexQueryPrimitiveRequest>,
     ) -> Result<Node> {
         let mut root = self.bind(plan, 0)?;
+        // Resolve the union of all input requirements before asking for
+        // exact cardinality. A shared scan must retain those same roots.
+        self.apply_source_demand(&mut root)?;
         if self.execution.is_none() && spill.is_none() {
             self.share_filtered_set(&mut root)?;
         }
-        self.apply_source_demand(&mut root)?;
         Ok(root)
     }
 

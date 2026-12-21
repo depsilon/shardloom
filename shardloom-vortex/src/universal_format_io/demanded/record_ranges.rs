@@ -90,7 +90,7 @@ impl PreparedColumnarSource {
             source: Arc::new(Self {
                 source: Arc::clone(&self.source),
                 projection: self.projection.clone(),
-                indexed_file_batches: Some(row_groups.len()),
+                indexed_file_batches: Some(row_groups.len().into()),
                 row_groups,
                 max_rows: None,
                 metadata,
