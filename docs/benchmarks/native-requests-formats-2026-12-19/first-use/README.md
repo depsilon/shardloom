@@ -32,7 +32,11 @@ before binding. Both decision groups took longer to complete. Keep
 the outer join build for the next comparison.
 The [integer count merge](aligned-counts/README.md) saved 0.064774 s
 of engine time over twelve high-cardinality counts. The complete 489
-workflows took 0.043791 s longer. Keep the same outer join parent.
+workflows took 0.043791 s longer. The
+[shared Python member declarations](shared-members/README.md) used the
+same outer join parent, improved 453 of 459 DataFrame setups and saved
+0.328398 s across the 489 workflows. Retain this Python build with the
+unchanged native binaries and keep both engine observations.
 
 This check compares the local Python changes with `f891ca925`. It starts
 no native session, opens no dataset and takes no timings. The [first-use

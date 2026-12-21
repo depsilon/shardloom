@@ -221,6 +221,15 @@ on all 489. Neither observation justifies moving a second parser into
 the adapter. Keep the existing binder and measure the work that
 still runs before the first declaration.
 
+The [deferred member comparison](../benchmarks/native-requests-formats-2026-12-19/first-use/shared-members/README.md)
+kept the implementation modules deferred and shared how Python installs
+the names on each public class. Setup fell on 453 of 459 DataFrame
+requests, with the median moving from 18.926 to 18.114 ms. The original
+489 workflows saved 0.328398 s despite an increase of 0.089286 s in
+public collection. Keep the native observations separate. The next
+first-use question is how much of the remaining common module work the
+first request actually uses.
+
 [Caller detail](../benchmarks/evidence/native-request-costs-2026-12-17/dataframe.csv)
 also separates file opening (1.693 ms) from reading Parquet footers
 (75.191), Vortex footers (26.349) and IPC footers (0.996).

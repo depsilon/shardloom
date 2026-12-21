@@ -395,7 +395,10 @@ records completed decisions. Preserve the per-request regressions.
        way to avoid work before binding. The
        [shared fragment trial](../benchmarks/native-requests-formats-2026-12-19/first-use/fragment-facts/README.md)
        tested that approach. Fewer lexical passes did not improve setup.
-       Prioritize the cost of constructing the request on first use.
+       The [shared member declarations](../benchmarks/native-requests-formats-2026-12-19/first-use/shared-members/README.md)
+       reduced first-use source by 20,051 bytes and improved 453 of
+       459 DataFrame setups. Keep the same deferred implementations.
+       Look next for work that can leave the common import path.
        Keep raw SQL on its admitted binder and preserve name resolution,
        error order, source identity, grants and cancellation. Check the
        same physical work across SQL, CLI, typed and DataFrame requests.
@@ -608,6 +611,12 @@ records completed decisions. Preserve the per-request regressions.
       execution. Other workflows added 0.107705 s. Keep the existing
       merge and the outer join baseline. A new count design should
       also avoid scanning empty slots.
+    - [x] **Group the Python adapter declarations by owner.** The
+      [retained comparison](../benchmarks/native-requests-formats-2026-12-19/first-use/shared-members/README.md)
+      kept both binaries and all 343 declarations. Across the 489,
+      setup fell 0.418167 s and workflow fell 0.328398 s. Engine time
+      rose 0.073774 s. Preserve the native references, the CSV increase
+      and both dropped trials against the same retained parent.
     - [x] **Test shared operator work.** The [results](operator-experiments-2026-12-17.md#results-on-the-retained-build)
       map all thirty proposals to their trials or inspection evidence.
       Stable integer placement avoided comparisons across shuffled
