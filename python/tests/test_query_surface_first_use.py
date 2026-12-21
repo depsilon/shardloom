@@ -537,6 +537,36 @@ class FirstUseEvidenceTests(unittest.TestCase):
             self.assertIn(text, report)
         self.assertIn(report.split("\n\n")[0], (folder / "README.md").read_text(encoding="utf8"))
 
+    def test_integer_batches_include_the_other_477_and_the_interface_controls(self):
+        folder = HERE / "integer-batches"
+        runs = json.loads((folder / "runs.json").read_bytes())
+        parent = json.loads((HERE / "report-owners/runs.json").read_bytes())["candidate"]
+        self.assertEqual(runs["retained_record"], self.verify["BOUNDARY_RUNS"])
+        self.assertEqual(runs["parent"]["revision"], parent["revision"])
+        for key in ("binary", "library"):
+            self.assertNotEqual(runs["candidate"]["runtime"][key], parent["runtime"][key])
+        self.assertFalse(self.verify["comparison"](integer_batches=True)[2])
+        _, changes, pairs = self.verify["verified"](integer_batches=True)
+        self.assertEqual(changes["all"].faster, (102, 116, 174, 116, 214, 95))
+        self.assertGreater(changes["all"].delta[1], 0)
+        self.assertGreater(changes["all"].delta[5], 0)
+        launches = self.verify["cli_history"](through="integer-batches")
+        self.assertEqual(len(launches), 25)
+        self.assertEqual(launches[-1][0], runs["candidate"]["runtime"]["binary"])
+        self.assertEqual(launches[-1][2], [b[2] for row, _, b in pairs if row["surface"] == "cli_sql"])
+        report = self.verify["report"](integer_batches=True)
+        for text in (
+            "24.082950 → 24.238287", "12.818847 → 12.893213", "24.040425 → 24.196054",
+            "High-cardinality counts (12)", "0.758256 → 0.739667  9 faster",
+            "Five-million-row counts (3)", "0.655579 → 0.640205  3 faster",
+            "Other original requests (477)", "23.030667 → 23.202997",
+            "144.132203 → 144.039562", "56.989321 → 56.554519",
+            "Supplementary inputs identical to the paired parent (80/80)",
+        ):
+            self.assertIn(text, report)
+        self.assertIn(report.split("\n\n")[0], (folder / "README.md").read_text(encoding="utf8"))
+
+
     def test_label_domains_keep_original_workflows_and_supplementary_movements_separate(self):
         folder = HERE / "label-domains"
         runs = json.loads((folder / "runs.json").read_bytes())

@@ -97,6 +97,10 @@ thread_local! {
 #[path = "aggregate_chunk_job_observation.rs"]
 pub(super) mod observation;
 
+#[cfg(test)]
+#[path = "aggregate_chunk_result_observation.rs"]
+mod result_observation;
+
 impl ChunkWorkerContext {
     pub(super) fn worker_index(&self) -> usize {
         match self {
@@ -119,11 +123,28 @@ struct Window {
     peak: AtomicUsize,
 }
 
-struct WindowPermit(Arc<Window>);
+struct WindowPermit {
+    window: Arc<Window>,
+    #[cfg(test)]
+    sample: Option<Arc<result_observation::Sample>>,
+}
+
+#[cfg(test)]
+impl WindowPermit {
+    fn take_for_merge(&self) {
+        if let Some(sample) = &self.sample {
+            sample.take_for_merge();
+        }
+    }
+}
 
 impl Drop for WindowPermit {
     fn drop(&mut self) {
-        self.0.outstanding.fetch_sub(1, Ordering::AcqRel);
+        #[cfg(test)]
+        if let Some(sample) = &self.sample {
+            sample.release(Instant::now());
+        }
+        self.window.outstanding.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -174,6 +195,8 @@ impl<T> CompletedChunk<T> {
             ..
         } = self;
         let outcome = consume_completed(&cancellation, &failure, || {
+            #[cfg(test)]
+            permit.take_for_merge();
             let outcome = merge(result.value());
             drop(result);
             outcome
@@ -194,7 +217,11 @@ impl<T> CompletedChunk<T> {
             ..
         } = self;
         let (value, lease) = result.into_parts();
-        let result = consume_completed(&cancellation, &failure, || merge(value));
+        let result = consume_completed(&cancellation, &failure, || {
+            #[cfg(test)]
+            permit.take_for_merge();
+            merge(value)
+        });
         drop(lease);
         drop(permit);
         result
@@ -247,6 +274,8 @@ pub(super) struct AggregateChunkJobs<T> {
     join_wait_nanos: u128,
     #[cfg(test)]
     observation_active: bool,
+    #[cfg(test)]
+    results: Option<result_observation::Tracker>,
     #[cfg(test)]
     retired_pool_observation: Option<observation::PoolRecord>,
 }
@@ -413,6 +442,8 @@ impl<T: Send + 'static> AggregateChunkJobs<T> {
             #[cfg(test)]
             observation_active: observation::active(),
             #[cfg(test)]
+            results: observation::observe_waits().then(result_observation::Tracker::default),
+            #[cfg(test)]
             retired_pool_observation: None,
         })
     }
@@ -520,7 +551,25 @@ impl<T: Send + 'static> AggregateChunkJobs<T> {
         };
         let count = self.window.outstanding.fetch_add(1, Ordering::AcqRel) + 1;
         self.window.peak.fetch_max(count, Ordering::AcqRel);
-        let permit = WindowPermit(Arc::clone(&self.window));
+        let permit = WindowPermit {
+            window: Arc::clone(&self.window),
+            #[cfg(test)]
+            sample: self
+                .results
+                .as_ref()
+                .map(result_observation::Tracker::start),
+        };
+        #[cfg(test)]
+        let job = {
+            let sample = permit.sample.clone();
+            move |worker: &ChunkWorkerContext, lease: &mut MemoryLease| {
+                let value = job(worker, lease)?;
+                if let Some(sample) = sample {
+                    sample.returned();
+                }
+                Ok(value)
+            }
+        };
         #[cfg(test)]
         let start_hook = WORKER_START_TEST_HOOK.with(|hook| hook.borrow_mut().take());
         let pending = if let Some(pool) = self.pool.as_ref() {
@@ -592,10 +641,15 @@ impl<T: Send + 'static> AggregateChunkJobs<T> {
             Pending::Worker(task) => task.join(),
             Pending::Inline(result) => Ok(result),
         };
-        self.join_wait_nanos += started.elapsed().as_nanos();
+        let elapsed = started.elapsed();
+        self.join_wait_nanos += elapsed.as_nanos();
         match result {
             Ok(result) => {
                 self.joined += 1;
+                #[cfg(test)]
+                if let Some(sample) = &permit.sample {
+                    sample.joined(started, elapsed, result.reserved_bytes());
+                }
                 Ok(Some(CompletedChunk {
                     ordinal,
                     result,
@@ -666,6 +720,10 @@ impl<T> Drop for AggregateChunkJobs<T> {
                 worker_busy_nanos: self.worker_busy_nanos.load(Ordering::Relaxed),
                 inline_busy_nanos: self.inline_busy_nanos,
                 join_wait_nanos: self.join_wait_nanos,
+                results: self
+                    .results
+                    .as_ref()
+                    .map(result_observation::Tracker::snapshot),
                 pool: self.retired_pool_observation.map(|(snapshot, _)| snapshot),
                 workers: self
                     .retired_pool_observation

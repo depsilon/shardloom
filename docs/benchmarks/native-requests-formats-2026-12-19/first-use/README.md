@@ -55,6 +55,10 @@ The complete 489 rose by 0.416925 s, keeping the same retained build.
 [Checking larger resident dictionaries](label-domains/README.md)
 saved 0.012185 s inside the engine on the original 489. The workflows
 rose by 0.084979 s, so the existing dictionary proof remains in use.
+[Batch integer keys](integer-batches/README.md) lowered engine time
+on nine of twelve high-cardinality counts. The remaining requests
+outweighed that saving and the 489 workflows rose by 0.155337 s.
+Keep the existing directory and grouping visitor.
 
 This check compares the local Python changes with `f891ca925`. It starts
 no native session, opens no dataset and takes no timings. The [first-use

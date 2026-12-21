@@ -37,6 +37,7 @@ BOUNDARY_RUNS = "ca41b4c8aef78d7212b3ec5734f31361d86e8bf630d6fff16286fc53fdbc38d
 SAMPLE_RUNS = "232ea8619768d6dbec4b490b95f2ab5fe6e988fba62831e98ea2bba20fd46ac5"
 FRAME_RUNS = "910485db4dba3e9d7556320dc01cb8c84c59f68591e8af682f209f35bed35d56"
 LABEL_RUNS = "b43c594852be2b408979d6378cc3db1e54425f3c8b77fe6ce94e974657c48708"
+INTEGER_BATCH_RUNS = "f1bbc0f3dbe38fce35dd2e28d1e5458759ea9b2fec5f8e06e574a97083517e23"
 ORC_PAIR = "cada7954e156122a76466a3bd336a53db1798495c8d9ce56fbd42830c59a92b5"
 ARCHIVED = {
     # Receipt, retention, and the exact retained parent used for its 489 controls.
@@ -56,6 +57,7 @@ ARCHIVED = {
     "key-admission": (SAMPLE_RUNS, False, "report-owners", BOUNDARY_RUNS),
     "frame-actions": (FRAME_RUNS, False, "report-owners", BOUNDARY_RUNS),
     "label-domains": (LABEL_RUNS, False, "report-owners", BOUNDARY_RUNS),
+    "integer-batches": (INTEGER_BATCH_RUNS, False, "report-owners", BOUNDARY_RUNS),
 }
 OFFSETS = "6672b668f6fc521987625f7bd83b0e530e5efb99f8e6e8ddc68c8630bf291ca8"
 
@@ -92,7 +94,8 @@ def check_builds(runs, *, owners=False, archived=False):
     # Native changes name their control count. Other trials changed only Python.
     native_trials = {
         "window-declarations": 210, "join-declarations": 560, "selected-codes": 560, "worker-grants": 560,
-        "nullable-matches": 560, "aligned-counts": 560, "unique-positions": 560, "key-admission": 560, "label-domains": 560,
+        "nullable-matches": 560, "aligned-counts": 560, "unique-positions": 560, "key-admission": 560,
+        "label-domains": 560, "integer-batches": 560,
     }
     binaries = {"binary", "library"}
     if set(parent["runtime"]) != binaries or set(candidate["runtime"]) != binaries:
@@ -436,7 +439,7 @@ def report(*, regressions=False, **options):
         if len(dataframes) != 459:
             raise ValueError("changed DataFrame setup controls")
         lines.extend(["", "All DataFrame requests (459)", *_clock_lines(dataframes)])
-    if folder.name == "aligned-counts":
+    if folder.name in {"aligned-counts", "integer-batches"}:
         counts = [p for p in pairs if p[0]["query"] == "high_cardinality_group"]
         largest = [p for p in counts if p[0]["profile"] == "scale"]
         other = [p for p in pairs if p[0]["query"] != "high_cardinality_group"]
@@ -512,5 +515,6 @@ if __name__ == "__main__":
     group.add_argument("--key-admission", action="store_true", help="Verify the inline key sample trial.")
     group.add_argument("--frame-actions", action="store_true", help="Verify deferred frame edits, inspection and command transport.")
     group.add_argument("--label-domains", action="store_true", help="Verify the resident Vortex dictionary trial.")
+    group.add_argument("--integer-batches", action="store_true", help="Verify traversal of integer group and set keys.")
     group.add_argument("--owners", action="store_true", help="Verify deferred Python owners on the new writer.")
     print(report(**vars(parser.parse_args())))

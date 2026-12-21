@@ -502,6 +502,11 @@ covered the last merge of two integer directories. Visiting their shared
 range once reduced slot visits from 4,608 to 3,328 on the overlap test.
 Each of the three largest counts improved. The 489 workflows together
 took longer, so the original merge stays in the engine.
+The [integer batch trial](../benchmarks/native-requests-formats-2026-12-19/first-use/integer-batches/README.md)
+instead changed updates and partials. Borrowing the integer slices once
+per batch lowered engine time on nine of twelve counts. Their workflows
+saved 0.016993 s. The other 477 cost an additional 0.172330 s, so keep
+the existing update as well.
 
 **Windows.** The 14 window calls recorded 140 frame spans. These
 count calls, not values read. The [moment test](../../shardloom-vortex/src/local_primitives/native_relational_window_moments.rs)
@@ -551,6 +556,36 @@ and read back the values. A constant array compressed by a probe can
 be discarded by the dictionary strategy. Only the storage writer
 establishes which representation persisted. Measure new writer choices
 on regenerated files with independent readback.
+The [ingest controls](../benchmarks/evidence/native-request-costs-2026-12-17/README.md#separate-writer-observations)
+already covered both probes on 20 sources each. All four builds produced
+the same Vortex bytes and matched the independent IPC reference. The
+single fixed-order comparison cannot separate run order from probe cost.
+
+### Ordered worker results
+
+An empty work queue does not tell us whether the caller has anything
+to merge. The [test observer](../../shardloom-vortex/src/local_primitives/aggregate_chunk_result_observation.rs)
+adds one summary per stage and one sample per live window slot when
+wait observation is on. It records successful ordered joins only.
+
+| Interval | What it includes |
+| --- | --- |
+| Job returns before join starts | Time before the caller asks for the result. It can include publication or work on an earlier result. |
+| Join starts before job returns | Time waiting for that job, including any time in the queue. |
+| Handoff | The rest of the measured join, including the pool and channel. A job return does not establish that the channel is ready. |
+| Join ends to merge callback | Time holding a joined receipt before merge starts. The callback can still fail. |
+| Merge starts to release | The callback, cancellation checks and cleanup until the permit is released. |
+| Join ends to drop without merge | Time held if the callback never runs, including cancellation before merge. |
+
+Only the second and third rows sum to the existing join clock. Other
+intervals can overlap across slots. Joined bytes use the lease after
+resizing. Peak held bytes include only simultaneous joined receipts,
+excluding pending work, the destination state and other allocations.
+The [ownership tests](../../shardloom-vortex/src/local_primitives/aggregate_chunk_jobs_tests.rs)
+check borrowed and owned merges, cancellation before entry, unwinding,
+abandoned receipts, inline work and worker pools. The earlier traces
+cannot supply these new measurements. No scheduling decision consumes
+them.
 
 ## Reader work at the format boundary
 
