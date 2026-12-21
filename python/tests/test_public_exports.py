@@ -628,6 +628,82 @@ user.close()
         )
         self.assertEqual(completed.returncode, 0, completed.stderr)
 
+    def test_common_declaration_defers_independent_operation_families(self) -> None:
+        script = r'''
+from inspect import isfunction, signature
+import pickle
+import sys
+from typing import get_type_hints
+
+import shardloom as sl
+from shardloom import functions as f, query
+from shardloom._native_backend import NativeBackend
+
+optional = {f"shardloom._{name}" for name in (
+    "frame_joins", "frame_sets", "batch_declarations", "native_inspection",
+    "native_memory", "result_exports", "workflow_details", "scalar_functions",
+    "temporal_functions", "window_functions",
+)}
+client = sl.ShardLoomClient(transport="native", memory_bytes=1 << 27, max_parallelism=2)
+frame = sl.read("absent.parquet", client=client)
+other = sl.read("absent.vortex", client=client)
+frame.filter(sl.col("id") > f.lit(0)).select("id").sort("id").limit(1)
+assert {"join", "intersect", "schema", "iter_batches"} <= set(dir(frame))
+assert {"date_year", "lag", "substring"} <= set(dir(f))
+assert {"observations", "to_numpy"} <= set(dir(sl.Result))
+assert {"schema", "route", "from_rows", "batches"} <= set(dir(NativeBackend))
+
+def admitted(*names):
+    actual = optional.intersection(sys.modules)
+    assert actual == {f"shardloom._{name}" for name in names}, actual
+    assert client._native_backend is None and client._worker_process is None
+    assert "shardloom._native" not in sys.modules
+
+admitted()
+join = pickle.loads(b"\x80\x04cshardloom.query\nLazyFrame.join\n.")
+assert join is sl.LazyFrame.join and isfunction(join)
+assert frame.join.__self__ is frame and other.join.__self__ is other
+assert frame.join.__func__ is other.join.__func__ is join
+assert get_type_hints(join)["other"] == query.LazyFrame | str
+assert "on" in signature(frame.join).parameters
+assert isinstance(frame.join(other, on="id"), sl.LazyFrame)
+assert isinstance(frame.join_asof(other, on="id"), sl.LazyFrame)
+admitted("frame_joins")
+left, right = frame.select("id"), other.select("id")
+assert isinstance(left.intersect(right), sl.LazyFrame)
+assert isinstance(left.except_rows(right), sl.LazyFrame)
+admitted("frame_joins", "frame_sets")
+
+for method, owner in (
+    (NativeBackend.batches, "batch_declarations"),
+    (NativeBackend.route, "native_inspection"),
+    (NativeBackend.from_rows, "native_memory"),
+):
+    assert isfunction(method) and method.__module__ == f"shardloom._{owner}"
+    assert pickle.loads(pickle.dumps(method)) is method
+assert get_type_hints(sl.LazyFrame.schema)["return"]
+assert get_type_hints(sl.LazyFrame.iter_batches)["resources"]
+admitted("frame_joins", "frame_sets", "batch_declarations", "native_inspection", "native_memory")
+for label, family in (
+    ("substring", "scalar_functions"), ("lag", "window_functions"),
+    ("date_year", "temporal_functions"),
+):
+    target = pickle.loads(f"cshardloom.functions\n{label}\n.".encode())
+    assert target is getattr(f, label)
+    assert target.__module__ == f"shardloom._{family}"
+    assert get_type_hints(target)["return"] is sl.ColumnExpression
+assert f.substring is f.substr
+assert "shardloom._result_exports" not in sys.modules
+assert "shardloom._workflow_details" not in sys.modules
+assert client._native_backend is None and "shardloom._native" not in sys.modules
+client.close()
+'''
+        completed = subprocess.run(
+            [sys.executable, "-IBS", "-c", f"import sys\nsys.path.insert(0, {str(PACKAGE.parent)!r})\n" + script],
+            cwd=ROOT, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+
     def test_file_plan_avoids_optional_commands_batches_and_expression_owners(self) -> None:
         script = r'''
 from importlib import import_module

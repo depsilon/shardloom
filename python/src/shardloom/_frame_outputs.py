@@ -13,9 +13,7 @@ from .client import CommandPart
 from .execution_resources import ExecutionResources, local_resources
 from .query import (
     LazyFrame, Result, UnsupportedWorkflowOperationReport, _frame_action,
-    _is_declared_local_source, _normalize_fanout_outputs, _normalize_local_output_format,
-    _prepare_vortex_schema_hints, _public_write_request_for_format, _result_to_arrow_ipc,
-    _result_to_arrow_table, _result_to_numpy, _result_to_pandas, _terminal_resource_kwargs,
+    _is_declared_local_source, _prepare_vortex_schema_hints, _terminal_resource_kwargs,
     _validate_positive_row_count,
 )
 
@@ -91,8 +89,9 @@ class FrameOutputs:
         Result | UnsupportedWorkflowOperationReport
     ):
         """Write this complete native declaration through the requested output adapter."""
-        normalized_output_format = _normalize_local_output_format(output_format)
-        requested_output = _public_write_request_for_format(normalized_output_format)
+        from ._write_options import _public_write_request_for_format
+
+        requested_output = _public_write_request_for_format(output_format)
         return self._public_workflow_write_report(
             target_uri, requested_output=requested_output, allow_overwrite=allow_overwrite, reuse=reuse,
             memory_gb=memory_gb, memory_bytes=memory_bytes, resources=resources, max_parallelism=max_parallelism, spill=spill, check=check,
@@ -312,6 +311,8 @@ class FrameOutputs:
         Result | UnsupportedWorkflowOperationReport
     ):
         """Write one declared workflow through the common multi-output owner."""
+        from ._write_options import _normalize_fanout_outputs, _public_write_request_for_format
+
         normalized_outputs = _normalize_fanout_outputs(outputs)
         output_format, output_path = normalized_outputs[0]
         return self._public_workflow_write_report(
@@ -348,6 +349,7 @@ class FrameOutputs:
         report = self._bounded_materialization_report(limit=limit, check=check, resources=allocation)
         if isinstance(report, UnsupportedWorkflowOperationReport):
             return report
+        from ._result_exports import _result_to_pandas
         return _result_to_pandas(report, pandas)
 
     def to_arrow(
@@ -377,6 +379,7 @@ class FrameOutputs:
         report = self._bounded_materialization_report(limit=limit, check=check, resources=allocation)
         if isinstance(report, UnsupportedWorkflowOperationReport):
             return report
+        from ._result_exports import _result_to_arrow_table
         return _result_to_arrow_table(report, pyarrow)
 
     def to_arrow_table(
@@ -406,6 +409,7 @@ class FrameOutputs:
         report = self._bounded_materialization_report(limit=limit, check=check, resources=allocation)
         if isinstance(report, UnsupportedWorkflowOperationReport):
             return report
+        from ._result_exports import _result_to_arrow_table
         return _result_to_arrow_table(report, pyarrow)
 
     def to_arrow_ipc(
@@ -435,6 +439,7 @@ class FrameOutputs:
         report = self._bounded_materialization_report(limit=limit, check=check, resources=allocation)
         if isinstance(report, UnsupportedWorkflowOperationReport):
             return report
+        from ._result_exports import _result_to_arrow_ipc
         return _result_to_arrow_ipc(report, pyarrow)
 
     def to_numpy(
@@ -464,6 +469,7 @@ class FrameOutputs:
         report = self._bounded_materialization_report(limit=limit, check=check, resources=allocation)
         if isinstance(report, UnsupportedWorkflowOperationReport):
             return report
+        from ._result_exports import _result_to_numpy
         return _result_to_numpy(report, numpy)
 
     def to_python_objects(

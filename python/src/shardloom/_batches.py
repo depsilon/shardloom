@@ -130,7 +130,7 @@ class ResultBatch:
         return tuple(python_rows(self.result_rows, self.result_schema))
 
     def to_pandas(self):
-        from .query import _result_to_pandas
+        from ._result_exports import _result_to_pandas
         import pandas
         return _result_to_pandas(self, pandas)
 
@@ -139,12 +139,12 @@ class ResultBatch:
             from ._tensor import restore_arrow_schema
             import pyarrow
             return restore_arrow_schema(self._arrow_table, self.result_schema, pyarrow)
-        from .query import _result_to_arrow_table
+        from ._result_exports import _result_to_arrow_table
         import pyarrow
         return _result_to_arrow_table(self, pyarrow)
 
     def to_numpy(self):
-        from .query import _result_to_numpy
+        from ._result_exports import _result_to_numpy
         import numpy
         return _result_to_numpy(self, numpy)
 

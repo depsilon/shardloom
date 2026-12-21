@@ -202,6 +202,15 @@ The worker had already loaded the native library. Fresh worker launch,
 harness imports, loading the library and checking answers are outside the
 public action. This is a first-use measurement with uncontrolled file caches.
 
+The [later operation split](../benchmarks/native-requests-formats-2026-12-19/first-use/lazy-operations/README.md)
+kept unrelated join, set, batch, inspection and export modules out of
+ordinary collection. Across 459 DataFrame declarations, median setup
+fell from 20.743 to 18.989 ms. Both native binaries matched. The first
+CLI launch still added 0.566 s outside execution against its parent.
+Measure process launch separately before changing the public adapter.
+The installed checks compare what loads and which plans bind. They do
+not predict a repeated call's latency.
+
 [Caller detail](../benchmarks/evidence/native-request-costs-2026-12-17/dataframe.csv)
 also separates file opening (1.693 ms) from reading Parquet footers
 (75.191), Vortex footers (26.349) and IPC footers (0.996).

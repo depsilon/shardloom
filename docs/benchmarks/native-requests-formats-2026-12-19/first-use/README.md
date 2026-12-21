@@ -21,6 +21,9 @@ separately with the same declarations and Python source. The
 [shared worker comparison](worker-grants/README.md) checks worker
 ceilings and memory ownership against this build, using the intervening
 [ORC reader measurements](../orc-stripes/README.md) for ORC only.
+The [deferred operation comparison](lazy-operations/README.md)
+uses that worker build for every input. It holds the native binaries
+fixed and follows first use through result delivery.
 
 This check compares the local Python changes with `f891ca925`. It starts
 no native session, opens no dataset and takes no timings. The [first-use

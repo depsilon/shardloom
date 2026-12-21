@@ -557,34 +557,11 @@ class ShardLoomClient(_ClientCommands):
     ):
         """Iterate native result batches; use a context manager for early close."""
         self._ensure_open()
-        from ._native_backend import validate_output_window_bytes
-        output_window_bytes = validate_output_window_bytes(output_window_bytes)
-        if self.transport == "native":
-            request = dict(kwargs, surface=surface, input_batches=input_batches)
-            if output_window_bytes:
-                request["output_window_bytes"] = output_window_bytes
-            allocation = local_resources(
-                memory_gb=kwargs.get("memory_gb"), memory_bytes=kwargs.get("memory_bytes"),
-                max_parallelism=kwargs.get("max_parallelism"), resources=kwargs.get("resources"),
-                inherited=self.resources, limits=self.resource_limits,
-            )
-            iterator = self._native_backend_for().batches(request, allocation, batch_rows)
-            with self._native_backend_lock:
-                self._ensure_open()
-                iterator._client = self
-                self._batch_streams.add(iterator)
-            return iterator
-        if output_window_bytes:
-            raise ValueError("output_window_bytes requires transport='native'")
-        kwargs.pop("_native_plan", None)
-        kwargs.pop("_native_frame", None)
-        from ._batches import ResultBatchIterator, validate_inputs
-        if kwargs.get("requested_output", "collect") != "collect":
-            raise ValueError("incremental result consumption requires collect output")
-        kwargs.setdefault("bounded", True)
-        args = self._public_workflow_facade_args("run", surface, **kwargs)
-        validate_inputs(kwargs.get("source_bindings"), input_batches)
-        return ResultBatchIterator(self, args, inputs=input_batches, batch_rows=batch_rows)
+        from ._batch_declarations import workflow_batches
+
+        return workflow_batches(
+            self, surface, batch_rows, input_batches, output_window_bytes, kwargs,
+        )
 
     def _public_workflow_facade_args(
         self, command: str, surface: str, *, memory_gb: int | None = None,

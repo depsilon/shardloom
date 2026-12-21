@@ -337,6 +337,73 @@ class NativeBindingTests(unittest.TestCase):
         self.assertEqual(second.report["resident_relational_declaration_reused"], "true")
         self.assertEqual(pa.RecordBatchReader.from_stream(second).read_all().to_pylist(), expected)
 
+    def test_file_collection_keeps_optional_owners_out_through_delivery(self):
+        """Check the first real action in a clean interpreter for each install."""
+        self.arrow()
+        import shardloom as sl
+
+        script = r'''
+import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+sys.path[:0] = sys.argv[1:]
+from test_native_binding import _load_native
+_load_native()
+import pyarrow as pa
+import pyarrow.parquet as parquet
+import shardloom as sl
+
+optional = {f"shardloom._{name}" for name in (
+    "frame_joins", "frame_sets", "frame_outputs", "write_options", "result_exports",
+    "batch_declarations", "native_inspection", "native_memory", "workflow_details",
+    "scalar_functions", "temporal_functions", "window_functions",
+)}
+expected = ({"id": 2, "label": None}, {"id": 3, "label": "third"})
+
+def check(frame):
+    report = frame.collect(check=True)
+    assert report.python_objects == expected
+    assert report.native_result is not None
+    assert not optional.intersection(sys.modules), optional.intersection(sys.modules)
+    return report
+
+def select(source):
+    return source.filter(sl.col("id") > 1).select("id", "label").sort("id")
+
+with TemporaryDirectory() as work:
+    file = Path(work) / "rows.parquet"
+    parquet.write_table(pa.table({"id": [3, 1, 2], "label": ["third", "first", None]}), file)
+    client = sl.ShardLoomClient(transport="native", memory_bytes=128 << 20, max_parallelism=2)
+    try:
+        source = sl.read(file, client=client)
+        frame = select(source)
+        check(frame)
+        check(frame)
+        sql = "SELECT id, label FROM records WHERE id > 1 ORDER BY id"
+        check(sl.sql(sql, relations={"records": source}, client=client))
+        check(select(sl.context(client=client).read_parquet(file)))
+        session = sl.ShardLoomSession(client)
+        report = check(session.sql(sql, relations={"records": source}))
+        assert report.observations == {}
+        assert "shardloom._workflow_details" in sys.modules
+        assert "shardloom._result_exports" not in sys.modules
+        assert report.to_arrow().to_pylist() == list(expected)
+        assert "shardloom._result_exports" in sys.modules
+        assert "shardloom._write_options" not in sys.modules
+        session.close()
+    finally:
+        client.close()
+'''
+        completed = subprocess.run(
+            [sys.executable, "-IB", "-c", script, str(Path(sl.__file__).resolve().parents[1]),
+             str(Path(__file__).resolve().parent)],
+            env={**os.environ, "SHARDLOOM_NATIVE_TEST_LIBRARY": str(Path(self.native.__file__).resolve()),
+                 "SHARDLOOM_REQUIRE_NATIVE_PYTHON": "1"},
+            capture_output=True, text=True, timeout=60, check=False,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+
     def test_public_native_columnar_workflow_retains_results_and_preparation(self):
         import shardloom as sl
 

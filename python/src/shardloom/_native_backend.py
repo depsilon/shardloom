@@ -17,7 +17,7 @@ import weakref
 from collections.abc import Mapping
 from typing import TYPE_CHECKING as _TYPE_CHECKING
 
-from ._exports import deferred_exports as _deferred_exports
+from ._exports import DeferredMethod as _DeferredMethod, deferred_exports as _deferred_exports
 from .execution_resources import ExecutionResources, ShardLoomResourceConfigurationError, _LocalRequest
 from .models import OutputEnvelope
 
@@ -200,7 +200,28 @@ def _checked_native_call(function, *args, **kwargs):
         return _failure(error, check=True)
 
 
-class NativeBackend:
+if _TYPE_CHECKING:
+    from ._batch_declarations import NativeBatches as _NativeBatches
+    from ._native_inspection import NativeInspection as _NativeInspection
+    from ._native_memory import NativeMemory as _NativeMemory
+
+    class _NativeMethods(_NativeBatches, _NativeInspection, _NativeMemory):
+        pass
+else:
+    class _NativeMethods:
+        __slots__ = ()
+
+        batches = _DeferredMethod("_batch_declarations", "NativeBatches")
+        explain = _DeferredMethod("_native_inspection", "NativeInspection")
+        schema = _DeferredMethod("_native_inspection", "NativeInspection")
+        route = _DeferredMethod("_native_inspection", "NativeInspection")
+        from_arrow = _DeferredMethod("_native_memory", "NativeMemory")
+        from_rows = _DeferredMethod("_native_memory", "NativeMemory")
+        from_vortex_ipc = _DeferredMethod("_native_memory", "NativeMemory")
+        selected_result = _DeferredMethod("_native_memory", "NativeMemory")
+
+
+class NativeBackend(_NativeMethods):
     def __init__(self, allocation: ExecutionResources | _LocalRequest | None, limits, timeout=None, *, float_policy="strict", recursion_limit=1000):
         float_policy = normalize_float_policy(float_policy)
         recursion_limit = normalize_recursion_limit(recursion_limit)
@@ -225,48 +246,6 @@ class NativeBackend:
         from ._connected import native_declaration
         return native_declaration(self, frame, _spill_argument(spill), inspect_only=inspect_only)
 
-    def explain(self, frame, *, check):
-        """Inspect exactly the native binding used by this frame's actions."""
-        from .errors import ShardLoomCommandError
-
-        try:
-            plan = self.declaration(frame, inspect_only=True)
-            fields = _checked_native_call(plan.declaration_fields)
-        except ShardLoomCommandError as error:
-            # Binding normally runs inside an action. Preserve its diagnostic
-            # and identify this call as inspection even when binding fails.
-            report = OutputEnvelope.from_json({**error.envelope.raw, "command": "explain"})
-            if check:
-                raise ShardLoomCommandError(("shardloom._native", "explain"),
-                    error.returncode, report, error.stderr) from error
-            return report
-        def describe_count(field, noun):
-            count = fields[field]
-            return f"{count} {noun}" if count == "1" else f"{count} {noun}s"
-
-        sources = describe_count("source_count", "distinct source")
-        relations = describe_count("bound_relation_count", "direct relation binding")
-        repeated = describe_count("repeated_source_count", "source")
-        summary = f"Native declaration with {sources} and {relations}"
-        return OutputEnvelope.from_field_mapping(
-            {**fields, "explain_scope": "native_declaration", "python_execution_transport": "native",
-             "runtime_execution": False, "data_read": False, "write_io": False,
-             "fallback_attempted": False, "external_engine_invoked": False},
-            command="explain", summary=summary,
-            human_text=(
-                f"{summary}. The declaration references {repeated} more than once. "
-                "No inputs were opened. Physical planning and resource admission "
-                "are deferred to the action."
-            ),
-        )
-
-    def schema(self, frame, allocation):
-        from ._result_schema import schema_fields
-
-        raw = _checked_native_call(self.declaration(frame).schema_json,
-            resources=native_resources(self.module, allocation), timeout=self.timeout)
-        return schema_fields(raw, "vortex.dtype.serde.v1")
-
     def close(self):
         self.session.close()
 
@@ -282,67 +261,6 @@ class NativeBackend:
                 if state.plan is not None:
                     _checked_native_call(state.plan.release_prepared)
                 state.key, state.plan = None, None
-
-    def from_arrow(self, producer, allocation):
-        from ._native_batches import NativeResultBatch
-        from .query import Result
-        from .session import SessionSqlResult
-
-        # Only our exact wrappers have a trusted retained-owner accessor. Do not
-        # inspect arbitrary producer attributes before native resource admission.
-        producer_type = type(producer)
-        retained = (producer.native_result
-                    if any(producer_type is candidate for candidate in (Result, NativeResultBatch, SessionSqlResult))
-                    else None)
-        return _checked_native_call(self.session.from_arrow,
-            producer if retained is None else retained,
-            resources=native_resources(self.module, allocation),
-            timeout=self.timeout,
-        )
-
-    def selected_result(self, result, flags, allocation):
-        """Retain exactly the classified positions under the same native grant."""
-        return _checked_native_call(
-            self.session._selected_result, result, flags,
-            resources=native_resources(self.module, allocation), timeout=self.timeout,
-        )
-
-    def from_rows(self, rows, schema, allocation):
-        from ._input_schema import normalize_schema
-
-        fields = None if schema is None else _native_fields(normalize_schema(schema))
-        return _checked_native_call(self.session.from_rows,
-            rows, fields=fields, resources=native_resources(self.module, allocation),
-            timeout=self.timeout,
-        )
-
-    def from_vortex_ipc(self, array_message, dtype_message, allocation):
-        return _checked_native_call(self.session.from_vortex_ipc,
-            array_message, dtype_message=dtype_message,
-            resources=native_resources(self.module, allocation), timeout=self.timeout,
-        )
-
-    def route(self, request, allocation, *, check):
-        """Inspect a bound action without turning live owners into CLI source paths."""
-        from .client import PublicWorkflowRoute
-        from .errors import ShardLoomCommandError
-
-        try:
-            resources = native_resources(self.module, allocation) if isinstance(allocation, ExecutionResources) else None
-            fields = self._plan(request, allocation, resources=resources, inspect_only=True)
-        except Exception as error:
-            envelope = error.envelope if isinstance(error, ShardLoomCommandError) else _failure(error, check=False)
-            report = OutputEnvelope.from_json({**envelope.raw, "command": "route"})
-        else:
-            blocked = fields["route_status"] == "blocked"
-            summary = fields.get("action_diagnostic", "Bound native action. Physical planning and memory admission are pending.")
-            report = OutputEnvelope.from_field_mapping(
-                {**fields, "python_execution_transport": "native"}, command="route",
-                status="unsupported" if blocked else "success", summary=summary, human_text=summary,
-            )
-        if report.is_error and check:
-            raise ShardLoomCommandError(("shardloom._native", "route"), 2, report, "")
-        return PublicWorkflowRoute(report)
 
     def _plan(self, request, allocation, *, resources=None, inspect_only=False):
         if request.get("fanout_outputs") and request.get("requested_output", "collect") == "collect":
@@ -393,7 +311,7 @@ class NativeBackend:
                 options = dict(overwrite=request.get("allow_overwrite", False),
                                resources=resources, timeout=_remaining(deadline))
                 if fanout:
-                    from .query import _public_write_request_for_format
+                    from ._write_options import _public_write_request_for_format
                     targets = [(path, output)] + [
                         (target, _public_write_request_for_format(format_name))
                         for format_name, target in fanout
@@ -405,20 +323,6 @@ class NativeBackend:
         except Exception as error:
             envelope = _failure(error, check=check)
         return PublicWorkflowExecution(envelope)
-
-    def batches(self, request, allocation, batch_rows):
-        output_window_bytes = validate_output_window_bytes(request.get("output_window_bytes", 0))
-        if "output_window_bytes" in request:
-            request = dict(request, output_window_bytes=output_window_bytes)
-        if type(batch_rows) is not int or batch_rows <= 0:
-            raise ValueError("batch_rows must be a positive integer")
-        if request.get("requested_output", "collect") != "collect":
-            raise ValueError("incremental result consumption requires collect output")
-        # Retain an inert declaration until first demand; validation above does
-        # not advance a producer or start native execution.
-        from ._native_batches import NativeBatchIterator
-
-        return NativeBatchIterator(self, request, allocation, batch_rows)
 
 
 if _TYPE_CHECKING:
