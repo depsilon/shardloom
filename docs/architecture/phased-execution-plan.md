@@ -403,6 +403,10 @@ records completed decisions. Preserve the per-request regressions.
        from the scan and join declaration. Setup improved on 458 of 459
        DataFrame requests. Preserve the native reference and the
        distinction between plain reads and explicitly requested reports.
+       [Deferred frame actions](../benchmarks/native-requests-formats-2026-12-19/first-use/frame-actions/README.md)
+       improved 456 of 459 DataFrame setups. Keep the current owners.
+       The full 489 rose with a slower first CLI launch. Preserve all
+       controls and investigate first-use work before splitting more methods.
        Keep raw SQL on its admitted binder and preserve name resolution,
        error order, source identity, grants and cancellation. Check the
        same physical work across SQL, CLI, typed and DataFrame requests.

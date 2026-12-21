@@ -502,6 +502,41 @@ class FirstUseEvidenceTests(unittest.TestCase):
             self.assertIn(text, report)
         self.assertIn(report.split("\n\n")[0], (folder / "README.md").read_text(encoding="utf8"))
 
+    def test_frame_actions_keep_first_launch_and_the_original_native_parent(self):
+        folder = HERE / "frame-actions"
+        runs = json.loads((folder / "runs.json").read_bytes())
+        parent = json.loads((HERE / "report-owners/runs.json").read_bytes())["candidate"]
+        self.assertEqual(runs["retained_record"], self.verify["BOUNDARY_RUNS"])
+        self.assertEqual(runs["parent"]["revision"], parent["revision"])
+        self.assertEqual(runs["candidate"]["runtime"], parent["runtime"])
+        self.assertEqual(runs["checks"]["wheel_declarations"]["pairs"], 18)
+        self.assertFalse(self.verify["comparison"](frame_actions=True)[2])
+        _, changes, pairs = self.verify["verified"](frame_actions=True)
+        self.assertEqual(changes["all"].faster, (482, 235, 42, 105, 291, 437))
+        self.assertLess(changes["all"].delta[1], 0)
+        self.assertGreater(changes["all"].delta[-1], 0)
+        for name in ("matched", "prepared"):
+            self.assertLess(changes[name].delta[-1], 0)
+        frames = [(a, b) for r, a, b in pairs if r["surface"] == "dataframe"]
+        self.assertEqual(len(frames), 459)
+        self.assertEqual(sum(b[0] < a[0] for a, b in frames), 456)
+        cli = [(r["seq"], a, b) for r, a, b in pairs if r["surface"] == "cli_sql"]
+        self.assertEqual(cli[0][0], "795")
+        self.assertGreater(cli[0][2][2] - cli[0][1][2], changes["all"].delta[-1])
+        launches = self.verify["cli_history"](through="frame-actions")
+        self.assertEqual(len(launches), 23)
+        self.assertEqual(launches[-1][0], parent["runtime"]["binary"])
+        self.assertEqual(launches[-1][2], [b[2] for _, _, b in cli])
+        report = self.verify["report"](frame_actions=True)
+        for text in (
+            "8.097513 → 7.823921", "24.082950 → 24.499875", "24.040425 → 23.839394",
+            "12.818847 → 12.810642", "23.526621 → 23.330708", "17.173 → 16.466 ms",
+            "144.132203 → 144.417630", "18.891936 → 18.150244  1108 faster",
+            "Supplementary inputs identical to the paired parent (80/80)",
+        ):
+            self.assertIn(text, report)
+        self.assertIn(report.split("\n\n")[0], (folder / "README.md").read_text(encoding="utf8"))
+
     def test_key_admission_keeps_the_parent_despite_join_and_engine_gains(self):
         folder = HERE / "key-admission"
         runs = json.loads((folder / "runs.json").read_bytes())

@@ -254,6 +254,14 @@ proposal is avoiding group updates or repeated identity construction
 across a whole admitted batch. Preserve visit order, equality and
 accounted memory even if an early sample contains only one key.
 
+The [frame action trial](../benchmarks/native-requests-formats-2026-12-19/first-use/frame-actions/README.md)
+removed 8,949 bytes of common Python source and lowered DataFrame setup
+by 0.268029 s. Other work in DataFrame collection rose 0.084816 s.
+The first CLI request added 0.617957 s end to end. Excluding it changes
+the direction of the comparison, so keep it in the decision and preserve
+the launch history by executable digest. Neither that observation nor
+a matching binary establishes a cause. Retain the prior implementation.
+
 [Caller detail](../benchmarks/evidence/native-request-costs-2026-12-17/dataframe.csv)
 also separates file opening (1.693 ms) from reading Parquet footers
 (75.191), Vortex footers (26.349) and IPC footers (0.996).
