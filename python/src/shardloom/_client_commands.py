@@ -7,12 +7,7 @@ import os
 from typing import Mapping, Sequence
 
 from . import _client_reports as _reports
-from ._version import __version__
-from .client import (
-    CommandPart,
-    FanoutOutputs,
-    PublicWorkflowExecution,
-    _BoundCommand,
+from ._client_defaults import (
     DEFAULT_COMPATIBILITY_SOURCE_SMOKE_INPUTS,
     DEFAULT_VORTEX_COMMIT_INTENT_SIGNALS,
     DEFAULT_VORTEX_COMMIT_MARKER_SIGNALS,
@@ -25,6 +20,13 @@ from .client import (
     DEFAULT_WORKFLOW_READINESS_REMOTE_SOURCES,
     DEFAULT_WORKFLOW_READINESS_TARGET_URI,
     DEFAULT_WORKFLOW_READINESS_WORKSPACE,
+)
+from ._version import __version__
+from .client import (
+    CommandPart,
+    FanoutOutputs,
+    PublicWorkflowExecution,
+    _BoundCommand,
     _schema_command_arg,
 )
 from ._workflow_arguments import _columns_arg, _positive_int

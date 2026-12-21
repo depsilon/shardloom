@@ -8,8 +8,27 @@ import math
 import os
 from typing import Mapping, Sequence
 
-from .client import CommandPart, FanoutOutputs, _iter_fanout_outputs, _schema_command_arg
-from .execution_resources import ExecutionResources, _LocalRequest, resource_command_args
+from .client import CommandPart, FanoutOutputs, _BoundCommand, _schema_command_arg
+from .execution_resources import (
+    ExecutionResources, _LocalRequest, local_declaration, local_resources, resource_command_args,
+)
+
+
+class WorkflowArguments:
+    """Bind the same command options for route inspection, preparation and execution."""
+
+    def _public_workflow_facade_args(
+        self, command: str, surface: str, *, memory_gb: int | None = None,
+        memory_bytes: int | None = None, max_parallelism: int | None = None,
+        resources: ExecutionResources | None = None, **options,
+    ) -> Sequence[CommandPart]:
+        # A route can be inspected without allocating an execution grant.
+        allocate = local_declaration if command == "route" else local_resources
+        allocation = allocate(
+            memory_gb=memory_gb, memory_bytes=memory_bytes, max_parallelism=max_parallelism,
+            resources=resources, inherited=self.resources, limits=self.resource_limits,
+        )
+        return _BoundCommand(self, [command, *workflow_arguments(surface, resources=allocation, **options)])
 
 
 def workflow_arguments(
@@ -70,8 +89,11 @@ def workflow_arguments(
     args.extend(["--request", requested_output])
     if output_ref is not None:
         args.extend(["--output", str(output_ref)])
-    for fanout_format, fanout_path in _iter_fanout_outputs(fanout_outputs):
-        args.extend(["--fanout-output", f"{fanout_format}={fanout_path}"])
+    if fanout_outputs is not None:
+        from ._write_options import _iter_fanout_outputs
+
+        for fanout_format, fanout_path in _iter_fanout_outputs(fanout_outputs):
+            args.extend(["--fanout-output", f"{fanout_format}={fanout_path}"])
     args.extend(["--execution-policy", execution_policy])
     args.extend(["--materialization-policy", materialization_policy])
     args.extend(["--evidence-level", evidence_level])

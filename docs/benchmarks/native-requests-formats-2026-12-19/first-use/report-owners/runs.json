@@ -1,0 +1,167 @@
+{
+  "admission": "dcd26ae8b7d4b4093970efe9ab847033ea0a17d05211cc5b29b4d51ed9368212",
+  "candidate": {
+    "answer_digest": "0ebd16e7804b2768b24464f0b8323dda8d2d8006120832eeeef16d2d4f15ac29",
+    "archive_evidence": {
+      "checks": "8d03355e32daf70a3475d36196d8b6b9f86c73650269d2e605da8e57639348b2",
+      "export": "aad07a5ba581c539a290a25f2760b88bc08079dc8b6729a12b463af8cd1f4156",
+      "format_seal": "29c89511ec8d16ef49eafd394000378f9d7ca3cb3c50e6c570b3e1b773842d74",
+      "formats": "0136e7832f56c5bf538049937859e9dab6a9db963dd77b0e720f73df73e440c9",
+      "native": "e46d99e89a71bcd6d5a3ecf96271afcc0f052fab12047fb8d35610f96beca938",
+      "native_receipt": "9cc7eb6a9e3491d59829e1f946bc15bcdf6e4b9c3d4e9dd8fbeb29e165a2b2ba",
+      "packages": "231b87840db2f515299adc516c4a84b2e206dd5907d8e10a0ac54294efa6e96c",
+      "programs": "0756c87f94aa97d46004729d86b2a018b65e3fb59633da0886925279d40fc537",
+      "runner": "13e0455cb0e536ca9d129777c782a0ffb62dcd966b05180b75722b636270f28b",
+      "surface_audit": "9f22321ccab03465191a08055683b55c6e1ea00ceb9b16061d459cce6b60869e"
+    },
+    "attempts": 1125,
+    "controls": 212,
+    "files": {
+      "formats.csv": "98e277058862db9895750383e4c8f2af6ebfbfa59246ccf92420d54809facddb",
+      "observations.csv": "101b77ca0cd982cb01e01a298b975d9d6adad3cd006fa8a515b7738e09e04bf8",
+      "public-clocks.csv": "f9d41bf55475cabbf699d11d0431491dfb9faf34a04ef5f5845d881ad688d107",
+      "source-workers.csv": "6d4d7cef148a7754e2e51668e6673086089340c172c525f4a50c27a81f4678b9",
+      "sources.csv": "85b61f4c5102cc0b6f6b9843c56d8e2938f7b2fbbe483bf7d3a25b4bb3d1d112"
+    },
+    "inputs": "27d4cdf332047320a74674d272e8ca2e4805d5e54c955834f9c4917415f6dbe9",
+    "native_no_fallback": 1125,
+    "new_polars": 0,
+    "original_seal": "42790337ebf836a99fab2a46f0e5b6474849e5c591e911885044e288756faf0b",
+    "paired_digest": "33f514780b114337214e7951bdd82c46fda60be5456a16acf22ae8a2498136b2",
+    "passed": 1125,
+    "reused_polars": 318,
+    "revision": "1090e1058f12d45f02547a70eec578cde5f1ae17",
+    "runtime": {
+      "binary": "3b0ad3d27075ec9b60082bc4bf058718c96961f6b5483762bacd318d8b8865be",
+      "library": "bdfbc615f321b741beebcf96e6a79be16715d55ed007288e0ca8a1f020a1d318"
+    },
+    "sources": "85b61f4c5102cc0b6f6b9843c56d8e2938f7b2fbbe483bf7d3a25b4bb3d1d112",
+    "timeout_seconds": 120,
+    "tolerance_fields": 21,
+    "tree": "992ded5a83ca94143dcfcb9ab29eb976027ca3ab",
+    "two_gib_limit": true,
+    "workers": 2,
+    "writers": {
+      "cramjam": "2.11.0",
+      "fastavro": "1.12.2",
+      "pyarrow": "25.0.1"
+    }
+  },
+  "checks": {
+    "binding": {
+      "ran": 108,
+      "reported_skips": 0
+    },
+    "core": {
+      "ran": 1029,
+      "reported_skips": 81
+    },
+    "declarations": {
+      "count": 343,
+      "sha256": "29cf595342d375bba840434ec6a4deef6eebceb2edc596151607a783c67e694a"
+    },
+    "io": {
+      "ran": 186,
+      "reported_skips": 0
+    },
+    "joins": {
+      "ran": 120,
+      "reported_skips": 0
+    },
+    "matrices": {
+      "ran": 14,
+      "reported_skips": 0
+    },
+    "methods": {
+      "ran": 375,
+      "reported_skips": 0
+    },
+    "new": {
+      "ran": 48,
+      "reported_skips": 0
+    },
+    "public": {
+      "ran": 590,
+      "reported_skips": 2
+    },
+    "safety": {
+      "ran": 97,
+      "reported_skips": 0
+    },
+    "schemas": {
+      "ran": 96,
+      "reported_skips": 0
+    },
+    "stores": {
+      "ran": 123,
+      "reported_skips": 2
+    },
+    "wheel": {
+      "errors": 0,
+      "failures": 0,
+      "skipped": 0,
+      "status": "passed",
+      "tests": 646
+    },
+    "wheel_declarations": {
+      "pairs": 18,
+      "sha256": "8dfe2057384aeeb94a407242cc78608c51f2c7ebda24c05804027ab97e614afa"
+    },
+    "window_declarations": {
+      "typed_sha256": "2be3d40aa968e5b77c1f382cee7aff135a997a6e1fb6d9f2a0d22a14aaca0e98",
+      "typed_windows": 28
+    }
+  },
+  "controls": 560,
+  "freeze": [
+    489,
+    636
+  ],
+  "installed_packages": {
+    "artifacts": 41,
+    "files": 992,
+    "inventory": "25399d02262dca7b895ba504db662bca56c6d4c33ab98889c81c1a7138b33abd"
+  },
+  "parent": {
+    "answer_digest": "33f514780b114337214e7951bdd82c46fda60be5456a16acf22ae8a2498136b2",
+    "archive_evidence": {
+      "checks": "ad20050f4f763e7a1554b6a49ed21fca2242424ea6c5ce3082dff9b56927717a",
+      "native": "a69a3144da1e24f6b5f286b904a2019a95acf4cd12eff8f228368bae09f34f94",
+      "native_receipt": "1b6b9833de4f79f91b1110afe3bcfb2a4c47a84439af12591d5d9bb22dd7e89e",
+      "packages": "52fa98b8b5008cd51b53052994e7522216a9ecc1d4f1983d5ef380709cf154b9",
+      "programs": "cab745849e9e92b34c450a5bce89b8fbeceb8c63e6dce724d620c7caec5a6b09",
+      "runner": "c5742aa286abc9ddd2452d3163edc50ee5fa8f3f4e36b41c9f1ffc5ea430021b",
+      "surface_audit": "b3b4972257d603146589ba5833184e5346cdf6836cff6b96f02127877f9d2dd4"
+    },
+    "attempts": 489,
+    "files": {
+      "observations.csv": "d0b5c5a5935d64887337b29964f156fd19c86048e02f97bad9319366e98b015a",
+      "public-clocks.csv": "a4ecbb4e34f91bb0b8de50ef8457f7ca14451d9a90d744e8b96190f2762ad80b"
+    },
+    "native_no_fallback": 489,
+    "new_polars": 0,
+    "original_seal": "8e706ae914ef848da370463bdedb1dea9cd279abf6a27536ad749432a0d83e7e",
+    "paired_digest": "33f514780b114337214e7951bdd82c46fda60be5456a16acf22ae8a2498136b2",
+    "passed": 489,
+    "reused_polars": 318,
+    "revision": "f32e37fc1a524d86fcc19f30c4ad129228b0abba",
+    "runtime": {
+      "binary": "3b0ad3d27075ec9b60082bc4bf058718c96961f6b5483762bacd318d8b8865be",
+      "library": "bdfbc615f321b741beebcf96e6a79be16715d55ed007288e0ca8a1f020a1d318"
+    },
+    "timeout_seconds": 120,
+    "tolerance_fields": 9,
+    "tree": "8dcbd155385521a3bbf18816c014e58239add1d6",
+    "two_gib_limit": true,
+    "workers": 2
+  },
+  "retained_record": "e9767f21189c4e9fbf49504e275bdf976712e9776dfd9c054b77f96b2cf4ec72",
+  "reused_native": 489,
+  "unchanged_format_files": {
+    "avro": 20,
+    "csv": 20,
+    "direct-vortex": 16,
+    "orc": 20
+  },
+  "workspace_tests": 3442
+}

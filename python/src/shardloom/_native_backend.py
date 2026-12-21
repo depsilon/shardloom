@@ -305,8 +305,11 @@ class NativeBackend(_NativeMethods):
                 path = request.get("output_ref")
                 if path is None:
                     raise ValueError("native output requires output_ref")
-                from .client import _iter_fanout_outputs
-                fanout = _iter_fanout_outputs(request.get("fanout_outputs"))
+                fanout = request.get("fanout_outputs")
+                if fanout is not None:
+                    from ._write_options import _iter_fanout_outputs
+
+                    fanout = _iter_fanout_outputs(fanout)
                 options = dict(overwrite=request.get("allow_overwrite", False),
                                resources=resources, timeout=_remaining(deadline))
                 if fanout:

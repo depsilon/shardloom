@@ -238,6 +238,13 @@ into validation. The logical cell counts include values with proofs.
 Use those counts to identify obligations, and separate actual reads,
 decodes and validation work before attributing the difference.
 
+The [client dependency comparison](../benchmarks/native-requests-formats-2026-12-19/first-use/report-owners/README.md)
+loaded report fields only on serialized results and used the same
+argument owners for native and command paths. The 459 DataFrame setups
+fell from 8.278287 to 7.906555 s. Complete 489-request workflows saved
+0.327803 s. Public collection and both engine groups rose with the
+same native binaries. Preserve the native observations independently.
+
 [Caller detail](../benchmarks/evidence/native-request-costs-2026-12-17/dataframe.csv)
 also separates file opening (1.693 ms) from reading Parquet footers
 (75.191), Vortex footers (26.349) and IPC footers (0.996).

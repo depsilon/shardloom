@@ -27,6 +27,26 @@ _URI_WITH_AUTHORITY_RE = re.compile(
 _MAX_COMMAND_PART_REDACTION_CHARS = 16_384
 
 
+def _parse_stdout(stdout: str, command: Sequence[str]) -> OutputEnvelope:
+    first_line = stdout.splitlines()[0] if stdout else ""
+    if not first_line:
+        raise ShardLoomProtocolError(
+            f"ShardLoom command emitted no JSON output: {' '.join(command)}"
+        )
+    try:
+        payload = json.loads(first_line)
+    except json.JSONDecodeError as exc:
+        raise ShardLoomProtocolError(
+            f"ShardLoom command emitted invalid JSON: {exc}"
+        ) from exc
+    if not isinstance(payload, dict):
+        raise ShardLoomProtocolError("ShardLoom JSON output envelope must be an object")
+    try:
+        return OutputEnvelope.from_json(payload)
+    except ValueError as exc:
+        raise ShardLoomProtocolError(str(exc)) from exc
+
+
 def _redact_command_for_error(command: Sequence[str]) -> tuple[str, ...]:
     return tuple(_redact_command_part_for_error(part) for part in command)
 
@@ -124,7 +144,7 @@ def run_subprocess(
             process.communicate()
             raise
         client._check_process_cancelled(process, redacted_command)
-        envelope = client._parse_stdout(stdout, redacted_command)
+        envelope = _parse_stdout(stdout, redacted_command)
         if check and (process.returncode != 0 or envelope.is_error):
             raise ShardLoomCommandError(redacted_command, process.returncode, envelope, stderr)
         return envelope
@@ -166,7 +186,7 @@ def run_worker(
                     raise ShardLoomProtocolError(
                         "ShardLoom worker exited without a response; execution may have begun. No request was replayed."
                     )
-                envelope = client._parse_stdout(response_line, redacted_command)
+                envelope = _parse_stdout(response_line, redacted_command)
                 expected_command = command_args[0] if command_args else ""
                 if expected_command and envelope.command == "python-worker":
                     raise ShardLoomProtocolError(

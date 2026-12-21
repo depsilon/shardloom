@@ -42,9 +42,7 @@ from .client import (
     DEFAULT_PROFILE_ORDER,
     PublicWorkflowExecution,
     ShardLoomClient,
-    _jsonl_object_rows,
 )
-from ._client_fields import _required_field
 from . import models as _models
 from .models import Diagnostic, OutputEnvelope
 from .execution_resources import (
@@ -454,6 +452,7 @@ class ColumnExpression(_ColumnMethods, _deferred.ExpressionInputs):
 
 
 if _TYPE_CHECKING:
+    from ._client_fields import _jsonl_object_rows as _jsonl_object_rows, _required_field as _required_field
     from ._workflow_details import ResultDetails as _ResultDetails
 else:
     class _ResultDetails:
@@ -527,6 +526,8 @@ class Result(_ResultDetails):
 
         if self.native_result is not None or self.envelope.field("result_values_json") is not None:
             return "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in self.result_rows)
+        from ._client_fields import _required_field
+
         return _required_field(self.envelope, "result_jsonl", allow_empty=True)
 
     @property
@@ -537,6 +538,8 @@ class Result(_ResultDetails):
             return tuple(self.native_result.row_export(wire_values=True)[0])
         values = self.envelope.field("result_values_json")
         if values is None:
+            from ._client_fields import _jsonl_object_rows
+
             return _jsonl_object_rows(self.result_jsonl, field_name="result_jsonl")
         try:
             rows = json.loads(values)
@@ -552,6 +555,8 @@ class Result(_ResultDetails):
 
         if self.native_result is not None:
             return schema_fields(self.native_result.schema_json, "vortex.dtype.serde.v1")
+        from ._client_fields import _required_field
+
         return schema_fields(_required_field(self.envelope, "result_schema_json"),
                              _required_field(self.envelope, "result_schema_format"))
 
@@ -2124,6 +2129,8 @@ __getattr__, __dir__, __all__ = _deferred_exports(
     {
         **_models._SUMMARY_TYPES,
         **_reports._REPORTS,
+        "_jsonl_object_rows": "_client_fields",
+        "_required_field": "_client_fields",
         **dict.fromkeys((
             "_join_key_names", "_normalize_join_how", "_normalize_join_condition",
             "_sql_join_keyword",

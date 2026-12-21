@@ -416,7 +416,8 @@ class ResultBatchIterator:
                     self._next_index += 1
                     self._rows += row_count
                     return ResultBatch._from_arrow_table(self._ack, table, schema)
-                envelope = self._client._parse_stdout(text, self._command)
+                from ._client_process import _parse_stdout
+                envelope = _parse_stdout(text, self._command)
                 if len({field.key for field in envelope.fields}) != len(envelope.fields):
                     raise ShardLoomProtocolError("native batch final report has duplicate fields")
                 remaining = None if deadline is None else max(0.001, deadline - time.monotonic())

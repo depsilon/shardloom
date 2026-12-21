@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any, Mapping, Sequence
 
 from .errors import ShardLoomProtocolError
@@ -16,6 +17,26 @@ def _required_field(envelope: OutputEnvelope, key: str, *, allow_empty: bool = F
             f"ShardLoom command {envelope.command!r} did not emit required field {key!r}"
         )
     return value
+
+
+def _jsonl_object_rows(value: str, *, field_name: str) -> tuple[Mapping[str, Any], ...]:
+    rows: list[Mapping[str, Any]] = []
+    for line_number, line in enumerate(value.splitlines(), start=1):
+        text = line.strip()
+        if not text:
+            continue
+        try:
+            payload = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise ShardLoomProtocolError(
+                f"ShardLoom field {field_name} contains invalid JSONL at line {line_number}"
+            ) from exc
+        if not isinstance(payload, Mapping):
+            raise ShardLoomProtocolError(
+                f"ShardLoom field {field_name} line {line_number} is not a JSON object"
+            )
+        rows.append(dict(payload))
+    return tuple(rows)
 
 
 def _csv_values(value: str | None) -> tuple[str, ...]:

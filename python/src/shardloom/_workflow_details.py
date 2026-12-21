@@ -10,9 +10,8 @@ from __future__ import annotations
 from typing import Any, Mapping, Sequence
 
 from . import models as _models
-from ._client_fields import _csv_values, _envelope_external_engine_invoked, _required_field
+from ._client_fields import _csv_values, _envelope_external_engine_invoked, _jsonl_object_rows, _required_field
 from ._result_schema import python_rows, schema_fields
-from .client import _jsonl_object_rows
 from .errors import ShardLoomProtocolError
 from .models import OutputEnvelope
 

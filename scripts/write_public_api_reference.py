@@ -145,7 +145,7 @@ def python_reference(root: Path) -> tuple[list[dict], dict[str, str]]:
         "_exports", "_client_fields", "_client_reports", "_client_process",
         "_runtime_activation", "_runtime_validation", "_workflow_reports", "_workflow_details",
         "_extension_ids", "_input_schema", "_native_batches",
-        "_client_commands", "_workflow_arguments", "_native_backend",
+        "_client_commands", "_client_defaults", "_workflow_arguments", "_native_backend",
         "_frame_outputs", "_frame_inspection", "_frame_transforms", "_scope",
         "_frame_joins", "_frame_sets", "_batch_declarations", "_native_inspection", "_write_options",
         "_native_memory", "_result_exports", "_scalar_functions", "_temporal_functions", "_window_functions",
