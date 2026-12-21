@@ -12,6 +12,8 @@ The [ORC stripe comparison](orc-stripes/README.md) updates just the ORC
 column after the shared reader admitted independent stripe ranges.
 The [calendar comparison](reader-validation/calendar/README.md) updates
 CSV against the later report ownership build and separates the four profiles.
+The [Avro projection comparison](reader-validation/avro-bytes/README.md)
+includes that CSV result and updates Avro only.
 
 ## Same 159 requests per column
 

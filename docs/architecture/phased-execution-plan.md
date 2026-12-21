@@ -450,9 +450,10 @@ records completed decisions. Preserve the per-request regressions.
        saved 12.576715 seconds across 159 CSV workflows. Discovery bytes,
        data reads and batch counts stayed fixed. Preserve the small-input
        regression and measure remaining parsing work separately from I/O.
-    6. **Avro.** Reconcile remaining block, skip and decode costs against the
-       [projection controls](../benchmarks/native-requests-formats-2026-12-19/input-work/README.md).
-       Preserve full validation and memory accounting on skipped fields.
+    6. **Avro.** [Short omitted lengths](request-costs-2026-12-17.md#checking-omitted-avro-byte-lengths)
+       improved engine time on 155 of 159 requests with unchanged reader
+       counters. Preserve branch checks, original cursor errors and block
+       credits for any further work on omitted fields or decompression.
   - Execution checklist:
     - [x] **Attribute the hidden conversions.** The [separate field trace](request-costs-2026-12-17.md#which-values-converted)
       reconciles all 6,898 calls in join 791. One build label accounts
@@ -571,6 +572,10 @@ records completed decisions. Preserve the per-request regressions.
       [integer and list trial](../benchmarks/native-requests-formats-2026-12-19/avro-buffer/README.md#projected-integer-and-list-validation)
       increased total engine time by 1.018364 s on the same 159 requests.
       Keep the scalar cursor tests and borrowed blocks. Drop the trial.
+    - [x] **Bound omitted Avro strings and byte arrays.** The
+      [byte length comparison](../benchmarks/native-requests-formats-2026-12-19/reader-validation/avro-bytes/README.md)
+      saved 1.224212 seconds on the full 159 workflows. Keep the small
+      profile increase and preserve the earlier integer trial separately.
     - [x] **Check nested coordinate widths and record validation.** The
       [shared Vortex writer](request-costs-2026-12-17.md#narrowing-nested-vortex-offsets)
       keeps masks and owners through serialization. Both

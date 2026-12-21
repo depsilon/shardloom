@@ -40,6 +40,22 @@ class FormatEvidenceTests(unittest.TestCase):
         self.rows = records(ROOT / "observations.csv")
         self.failure = next(row for row in self.rows if row["status"] != "passed")
 
+    def test_avro_byte_trial_preserves_calendar_and_all_reader_counts(self):
+        directory = ROOT / "reader-validation"
+        verifier = scoped_verifier(directory / "verify_readers.py")
+        prior, _ = verifier["verified"]()
+        totals, pairs = verifier["verified"](avro_bytes=True)
+        self.assertEqual([k for k in prior if prior[k] != totals[k]], ["avro"])
+        self.assertEqual(len(pairs), 159)
+        self.assertEqual(totals["avro"][1], sum(new[1] for _, _, new in pairs))
+        self.assertEqual([sum(new[i] < old[i] for _, old, new in pairs) for i in range(6)],
+                         [8, 155, 91, 153, 74, 102])
+        self.assertEqual([r["seq"] for r, a, b in pairs if b[1] > a[1]], ["215", "223", "224", "240"])
+        self.assertIn(verifier["report"](avro_bytes=True),
+                      (directory / "avro-bytes/README.md").read_text(encoding="utf8"))
+        self.assertIn("215 small entity_left_group Engine execution +",
+                      verifier["report"](avro_bytes=True, regressions=True))
+
     def test_calendar_trial_keeps_the_workflow_gain_and_engine_regression(self):
         directory = ROOT / "reader-validation"
         verifier = scoped_verifier(directory / "verify_readers.py")
