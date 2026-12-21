@@ -1,0 +1,187 @@
+{
+  "blocks": [
+    26,
+    171
+  ],
+  "candidate": {
+    "archive_evidence": {
+      "admission.json": "b6cf2f329f8e1ed5e7218bb4ee8ebaa76fb039c81805bc34d9b378d26d37f657",
+      "archive.py": "b74ea1416ef58867c353d7b28b7eef8b20c413860e8f00610c15ed19a769c1a1",
+      "finished.json": "15e518d090bc90d2530bcad6505c76287e9ce3a3d0eab51bbe5b6c0bfc4dc2ac",
+      "freeze.json": "88afc2e2eb503cbbf6460c61d1d0be7ee5408d69a53b2ffb58a37cc98a0f0bf7",
+      "logs/package-identity.json": "27ff3216f52bfb1a54b139213ffee4ad9de98889b4edd5eb669c37ecda073552",
+      "logs/preflight-build.json": "e13adea7ebcb0836fb8a63a63d21bc91e6bb72663ac9616e97ad56c345373632",
+      "logs/scale-replay.md": "ac86ce4efb8736b176517bca0865f996022c460b0d303898f0807e6eaf5de5b7",
+      "report/summary.json": "410fad4bc87784a756315a982b276a2d1dfa5e4aa4c634a44ecadbb97ec60944",
+      "run_followup.py": "3ca194119b8f0132b3570782b5c04ae8db7c0a6a9a2aef4ed379172c317d7e93",
+      "scope.json": "b312e7652a9735149b5e20aa47b93b521c7c393f2e1e02badc7336d3e3ffe1b1",
+      "started.json": "6976f160a6d0969d13388ec0a5dccdb0e5edb0002d420655f372dbd1dc463c51",
+      "verify_followup.py": "af6fcfd1d31269a710c7752f4d1ee27b33096fea3ef029dde29e097ca1401903"
+    },
+    "attempts": 197,
+    "files": {
+      "changes.csv": "ba0d1828f1f3658dc4e7ca25449e5d61ee5fc5d3d9ed43b9e27fb07277e4aab4",
+      "observations.csv": "c47ad9efa19d1014d829aa20adf0e81fd905e0767d23bdaed212fabcfb6b9cc2",
+      "public-clocks.csv": "b3a9fd07482e1bef1290338f67126d9ac65d1eb47602136fee433a52f3eb1f5e",
+      "scale.json": "b4d59e5ef4bc44c13cfe2c5f7223e3084ffbdf4db87981cbf1e255be3656c68d",
+      "work.csv": "7765397a7aa2176c49261eecf1de308274255cd1bb06443a91300b2fdebe1a05"
+    },
+    "native_no_fallback": 197,
+    "original_seal": "d53717fd701041f54558504890593f533d65bac5cbc25ee45b7b9e14d38f397c",
+    "passed": 197,
+    "revision": "6285380cbe60930ffd68ab06910728595f4d8df8",
+    "runtime": {
+      "_native.abi3.so": "4501d616767d9488afff69f268a00f2742ca70229fe2a963e01e206b76ea2c6c",
+      "shardloom": "9e5f191889a18029a1e358d47616b41f2fa3827583315f4b661fa979548c4004"
+    },
+    "scale_seal": "79674ca4a3e52751413b12b95c5c41442f1f19c8e765c22b01fb3167bad24dc9",
+    "tree": "d1f2682b4240fcbb3f2ab75fb632f07e7cd224e9"
+  },
+  "checks": {
+    "public": {
+      "binding": 41,
+      "complete": 41,
+      "offline": 23,
+      "protocol": 5
+    },
+    "rust": {
+      "cli": {
+        "failed": 0,
+        "filtered": 36,
+        "ignored": 0,
+        "measured": 0,
+        "passed": 1373
+      },
+      "coverage": {
+        "failed": 0,
+        "filtered": 5331,
+        "ignored": 0,
+        "measured": 0,
+        "passed": 22
+      },
+      "vt": {
+        "failed": 0,
+        "filtered": 46,
+        "ignored": 42,
+        "measured": 0,
+        "passed": 5265
+      },
+      "wt": {
+        "failed": 0,
+        "filtered": 8,
+        "ignored": 0,
+        "measured": 0,
+        "passed": 3434
+      }
+    },
+    "wheel_proof_sha256": "1b897ad6a46681149d5aa20528316b0e7b0843ef1708a16b9644bf9fe2e57d38"
+  },
+  "parent": {
+    "record": "76bb2eccc72eab9ffa48008e8fd66984a57d40f6f9af569fcc34e806c8f7459a",
+    "revision": "9203b181990bddc9a8817177076bd9368fae083e",
+    "runtime": {
+      "_native.abi3.so": "9d4b540b45d707b4f3bc708f85c3de6b25ed5b94dc4f4084a0f860abbcaf5822",
+      "shardloom": "9cd5620d064e4ee23d35ea273536c20de66153198047d555ab66fc568af20968"
+    },
+    "seal": "2f08527a25a8f456690dce8944b980beafdb6ae75bc16c09c5ed245e6fd5ba68",
+    "tree": "3d9ead58d7253e533b6f55f913348c162702d94a"
+  },
+  "scale_control": "b3bb33cbf1f5350820f87a7900991e7a810bd6d053a3d2fa8d72de844b0db3fd",
+  "scale_engine_improved": false,
+  "schema": "shardloom.parquet_request_coverage.v1",
+  "scoring": "Complete engine sum across 26 affected scale queries versus the last retained grouping release. Report same-file end-to-end clocks separately. Check exact answers and ownership, all 171 smaller public requests, total workflow and engine time separately. Withhold invalid totals. Do not call mixed observations a fresh complete run.",
+  "settings": {
+    "attempts": 1,
+    "cache_reset": false,
+    "legacy_workers": 2,
+    "memory_bytes": 2147483648,
+    "query_parallelism": 1,
+    "retries": 0,
+    "scale_workers": 4,
+    "warmups": 0
+  },
+  "totals": {
+    "candidate": {
+      "1000000": {
+        "engine_ns": 146760794,
+        "sql_to_arrow_ns": 164944665
+      },
+      "5000000": {
+        "engine_ns": 533113291,
+        "sql_to_arrow_ns": 546458919
+      },
+      "interface": {
+        "attempts": 12,
+        "collect_s": "0.0678019990446045988",
+        "delivery_s": "0.00482137501239776613",
+        "engine_s": "0.014057208",
+        "other_collect_s": "0.0537447910446045988",
+        "setup_s": "0.0866995417745783935",
+        "workflow_s": "0.1593229158315807595"
+      },
+      "matched": {
+        "attempts": 159,
+        "collect_s": "5.0258364204782992658",
+        "delivery_s": "0.01651225215755403050",
+        "engine_s": "3.873496793",
+        "other_collect_s": "1.1523396274782992658",
+        "setup_s": "2.8144743716111406655",
+        "workflow_s": "7.856823044246993957"
+      },
+      "parquet171": {
+        "attempts": 171,
+        "collect_s": "5.0936384195229038646",
+        "delivery_s": "0.02133362716995179663",
+        "engine_s": "3.887554001",
+        "other_collect_s": "1.2060844185229038646",
+        "setup_s": "2.9011739133857190590",
+        "workflow_s": "8.0161459600785747165"
+      },
+      "scale26": {
+        "engine_ns": 679874085,
+        "sql_to_arrow_ns": 711403584
+      }
+    },
+    "parent": {
+      "1000000": {
+        "engine_ns": 132477709,
+        "sql_to_arrow_ns": 150618874
+      },
+      "5000000": {
+        "engine_ns": 494225709,
+        "sql_to_arrow_ns": 507655914
+      },
+      "interface": {
+        "attempts": 12,
+        "collect_s": "0.0775467898929491653",
+        "delivery_s": "0.00484450301155447952",
+        "engine_s": "0.016718249",
+        "other_collect_s": "0.0608285408929491653",
+        "setup_s": "0.0864877951098605998",
+        "workflow_s": "0.1688790880143642429"
+      },
+      "matched": {
+        "attempts": 159,
+        "collect_s": "5.0118961272528395217",
+        "delivery_s": "0.01717791729606688028",
+        "engine_s": "3.860307711",
+        "other_collect_s": "1.1515884162528395217",
+        "setup_s": "2.8098266283050179515",
+        "workflow_s": "7.838900672853924347"
+      },
+      "parquet171": {
+        "attempts": 171,
+        "collect_s": "5.0894429171457886870",
+        "delivery_s": "0.02202242030762135980",
+        "engine_s": "3.877025960",
+        "other_collect_s": "1.2124169571457886870",
+        "setup_s": "2.8963144234148785513",
+        "workflow_s": "8.0077797608682885899"
+      },
+      "scale26": {
+        "engine_ns": 626703418,
+        "sql_to_arrow_ns": 658274788
+      }
+    }
+  }
+}
