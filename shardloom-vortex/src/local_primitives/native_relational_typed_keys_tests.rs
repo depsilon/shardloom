@@ -23,6 +23,141 @@ fn hash(column: &KeyColumn, row: usize) -> (bool, u64) {
 }
 
 #[test]
+fn native_typed_keys_compare_nullable_integers_and_dictionary_bytes_once() {
+    let memory = LiveMemoryPool::new(1 << 20).unwrap();
+    let number = key(
+        &PrimitiveArray::from_option_iter([Some(-7_i16), None, Some(7)]).into_array(),
+        &memory,
+    );
+    let wider = key(
+        &PrimitiveArray::from_option_iter([Some(7_u64), Some(u64::MAX), None]).into_array(),
+        &memory,
+    );
+    let dictionary = DictArray::try_new(
+        PrimitiveArray::from_option_iter([Some(2_u8), None, Some(0), Some(1)]).into_array(),
+        VarBinViewArray::from_iter_nullable_str([None, Some(""), Some("東京\0long label")])
+            .into_array(),
+    )
+    .unwrap()
+    .into_array();
+    let words = key(&dictionary, &memory);
+    assert!(matches!(&words, KeyColumn::Variable(owner) if owner.codes.is_some()));
+    let raw = VarBinViewArray::from_iter_nullable_str([
+        Some("東京\0long label"),
+        None,
+        Some(""),
+        Some("東京\0long labeL"),
+    ])
+    .into_array();
+    let direct = KeyColumn::for_membership(
+        &raw,
+        &mut vortex::session::VortexSession::empty().create_execution_ctx(),
+        &memory,
+        &CancellationToken::default(),
+    )
+    .unwrap();
+    let reserved = memory.snapshot().reserved_bytes;
+    #[cfg(debug_assertions)]
+    let observation = super::super::native_relational_observation::Session::start();
+    assert!(number.equals_at(2, &wider, 0, false).unwrap());
+    assert!(!number.equals_at(0, &wider, 1, true).unwrap());
+    assert!(number.equals_at(1, &wider, 2, true).unwrap());
+    assert!(!number.equals_at(1, &wider, 2, false).unwrap());
+    assert_eq!(hash(&number, 2), hash(&wider, 0));
+    assert!(words.equals_at(0, &direct, 0, false).unwrap());
+    assert!(!words.equals_at(0, &direct, 3, true).unwrap());
+    assert!(words.equals_at(3, &direct, 2, false).unwrap());
+    assert!(words.equals_at(1, &direct, 1, true).unwrap());
+    assert!(!words.equals_at(2, &direct, 1, false).unwrap());
+    assert_eq!(hash(&words, 0), hash(&direct, 0));
+    #[cfg(debug_assertions)]
+    {
+        let counts = observation.finish();
+        assert_eq!(
+            (
+                counts.variable_key_indices,
+                counts.variable_key_buffers,
+                counts.integer_key_cells,
+                counts.variable_hash_on_demand_values,
+            ),
+            (5 * 2 + 2, 0, 0, 1)
+        );
+    }
+    assert_eq!(memory.snapshot().reserved_bytes, reserved);
+    for nulls_equal in [false, true] {
+        for (left, right) in [(&number, &wider), (&words, &direct)] {
+            for i in 0..left.len() {
+                for j in 0..right.len() {
+                    let expected = left.cell(i).unwrap() == right.cell(j).unwrap()
+                        && (nulls_equal || !left.is_null(i).unwrap());
+                    assert_eq!(left.equals_at(i, right, j, nulls_equal).unwrap(), expected);
+                    assert_eq!(right.equals_at(j, left, i, nulls_equal).unwrap(), expected);
+                }
+            }
+            assert!(left.equals_at(1, right, right.len(), nulls_equal).is_err());
+            assert!(left.equals_at(usize::MAX, right, 1, nulls_equal).is_err());
+        }
+    }
+    drop((number, wider, words, direct));
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn native_typed_keys_integer_hash_keeps_exact_signed_tags_at_every_width() {
+    let memory = LiveMemoryPool::new(4096).unwrap();
+    macro_rules! check {
+        ($($ty:ty),+) => { $(
+            let values = PrimitiveArray::from_option_iter([
+                Some(<$ty>::MIN), Some(0), None, Some(<$ty>::MAX),
+            ]).into_array();
+            let owner = key(&values, &memory);
+            for row in 0..values.len() {
+                let mut expected = rustc_hash::FxHasher::default();
+                let cell = owner.cell(row).unwrap();
+                match cell {
+                    Cell::NegativeInteger(n) => {
+                        expected.write_u8(1);
+                        expected.write_i64(n);
+                    }
+                    Cell::NonnegativeInteger(n) => {
+                        expected.write_u8(2);
+                        expected.write_u64(n);
+                    }
+                    Cell::Null => expected.write_u8(0),
+                    _ => panic!("unexpected integer cell"),
+                }
+                assert_eq!(hash(&owner, row), (cell != Cell::Null, expected.finish()));
+            }
+            assert!(owner.hash_into(values.len(), &mut rustc_hash::FxHasher::default()).is_err());
+        )+ };
+    }
+    check!(i8, i16, i32, i64, u8, u16, u32, u64);
+}
+
+#[test]
+fn native_typed_keys_equality_still_observes_invalid_codes_across_nulls() {
+    let memory = LiveMemoryPool::new(4096).unwrap();
+    let dictionary = DictArray::try_new(
+        PrimitiveArray::from_option_iter([Some(0_u8), None, Some(2)]).into_array(),
+        VarBinViewArray::from_iter_str(["one"]).into_array(),
+    )
+    .unwrap()
+    .into_array();
+    let words = key(&dictionary, &memory);
+    for nulls_equal in [false, true] {
+        assert!(words.equals_at(0, &words, 0, nulls_equal).unwrap());
+        for (a, b) in [(2, 1), (1, 2), (2, usize::MAX)] {
+            let error = words.equals_at(a, &words, b, nulls_equal).unwrap_err();
+            assert!(error.to_string().contains("dictionary code exceeds"));
+        }
+        let error = words
+            .equals_at(usize::MAX, &words, 2, nulls_equal)
+            .unwrap_err();
+        assert!(error.to_string().contains("null-check row index"));
+    }
+}
+
+#[test]
 fn native_typed_keys_binary_dictionary_domains_preserve_bytes_nulls_and_credits() {
     let memory = LiveMemoryPool::new(4096).unwrap();
     let a = DictArray::try_new(

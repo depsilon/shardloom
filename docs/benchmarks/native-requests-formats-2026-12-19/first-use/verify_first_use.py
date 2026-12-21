@@ -8,7 +8,7 @@ import sys
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "shared-inputs"))
 from verify_inputs import KEYS, clocks, formats, index
-from verify_scoped import check_reader_counters, validate_pair
+from verify_scoped import check_reader_counters, retained_reader, validate_pair
 
 RUNS = "e4b257192d1c611a98cc4fbbf86f92db96b1af1fb6259431d3deafcccac9ea1f"
 SOURCES = {
@@ -38,6 +38,7 @@ SAMPLE_RUNS = "232ea8619768d6dbec4b490b95f2ab5fe6e988fba62831e98ea2bba20fd46ac5"
 FRAME_RUNS = "910485db4dba3e9d7556320dc01cb8c84c59f68591e8af682f209f35bed35d56"
 LABEL_RUNS = "b43c594852be2b408979d6378cc3db1e54425f3c8b77fe6ce94e974657c48708"
 INTEGER_BATCH_RUNS = "f1bbc0f3dbe38fce35dd2e28d1e5458759ea9b2fec5f8e06e574a97083517e23"
+KEY_VALUE_RUNS = "e1b6da6329741faa82645625d8a1812bf40752bc0ab1584db449a1d92ef0f42a"
 ORC_PAIR = "cada7954e156122a76466a3bd336a53db1798495c8d9ce56fbd42830c59a92b5"
 ARCHIVED = {
     # Receipt, retention, and the exact retained parent used for its 489 controls.
@@ -58,6 +59,7 @@ ARCHIVED = {
     "frame-actions": (FRAME_RUNS, False, "report-owners", BOUNDARY_RUNS),
     "label-domains": (LABEL_RUNS, False, "report-owners", BOUNDARY_RUNS),
     "integer-batches": (INTEGER_BATCH_RUNS, False, "report-owners", BOUNDARY_RUNS),
+    "relational-key-values": (KEY_VALUE_RUNS, True, "report-owners", BOUNDARY_RUNS),
 }
 OFFSETS = "6672b668f6fc521987625f7bd83b0e530e5efb99f8e6e8ddc68c8630bf291ca8"
 
@@ -95,7 +97,7 @@ def check_builds(runs, *, owners=False, archived=False):
     native_trials = {
         "window-declarations": 210, "join-declarations": 560, "selected-codes": 560, "worker-grants": 560,
         "nullable-matches": 560, "aligned-counts": 560, "unique-positions": 560, "key-admission": 560,
-        "label-domains": 560, "integer-batches": 560,
+        "label-domains": 560, "integer-batches": 560, "relational-key-values": 560,
     }
     binaries = {"binary", "library"}
     if set(parent["runtime"]) != binaries or set(candidate["runtime"]) != binaries:
@@ -179,6 +181,14 @@ def _same_files(previous, current):
         raise ValueError("supplementary inputs differ from retained parent")
 
 
+def replace_reader(kind, original, replacement):
+    by_key = index(replacement, "format", "seq")
+    expected = {(r["format"], r["seq"]) for r in original if r["format"] == kind}
+    if by_key.keys() != expected:
+        raise ValueError(f"unpaired {kind} reader control")
+    return [by_key.get((r["format"], r["seq"]), r) for r in original]
+
+
 def _supplemental_parent(name):
     """Use the retained 636 observations, including any intervening reader-only change."""
     prior = ARCHIVED[name][2]
@@ -199,14 +209,15 @@ def _supplemental_parent(name):
         trace = formats.rows(path / "reader.csv", proof["trace"])
         check_reader_counters("orc", trace, fresh)
 
-        def replace_orc(original, replacement):
-            by_key = index(replacement, "format", "seq")
-            expected = {(r["format"], r["seq"]) for r in original if r["format"] == "orc"}
-            if by_key.keys() != expected:
-                raise ValueError("unpaired ORC reader control")
-            return [by_key.get((r["format"], r["seq"]), r) for r in original]
-
-        rows, lanes = replace_orc(rows, fresh), replace_orc(lanes, trace)
+        rows = replace_reader("orc", rows, fresh)
+        lanes = replace_reader("orc", lanes, trace)
+    if name == "relational-key-values":
+        # The independent CSV and Avro reader changes left the 489 control unchanged.
+        main = read("observations.csv")
+        seen = {r["current_packet_sha256"] for r in main}
+        for kind in ("csv", "avro"):
+            _, pairs = retained_reader(kind, main, saved, read, seen)
+            rows = replace_reader(kind, rows, [r for r, _, _ in pairs])
     return rows, lanes, read("sources.csv")
 
 
@@ -424,7 +435,7 @@ def report(*, regressions=False, **options):
         joined = [p for p in frames if p[0]["family"] in {"joins", "multiway_joins"}]
         lines.extend(["", f"DataFrame named joins ({len(joined)})"])
         lines.extend(_clock_lines(joined))
-    if folder.name in {"unique-positions", "key-admission", "label-domains"}:
+    if folder.name in {"unique-positions", "key-admission", "label-domains", "relational-key-values"}:
         joined = [p for p in pairs if p[0]["role"] != "interface"
                   and p[0]["family"] in {"joins", "multiway_joins"}]
         scale = [p for p in joined if p[0]["profile"] == "scale"]
@@ -432,14 +443,20 @@ def report(*, regressions=False, **options):
             raise ValueError("changed join cohort or scale controls")
         lines.extend(["", "Joins on original inputs (102)", *_clock_lines(joined),
                       "", "Five-million-row joins (3)", *_clock_lines(scale)])
-    if folder.name in {"selected-codes", "nullable-matches", "unique-positions", "key-admission", "label-domains"}:
+    if folder.name in {"selected-codes", "nullable-matches", "unique-positions", "key-admission", "label-domains", "relational-key-values"}:
         lines.extend(_join_lines(folder, pairs))
     if folder.name in {"shared-members", "report-owners", "frame-actions"}:
         dataframes = [p for p in pairs if p[0]["surface"] == "dataframe"]
         if len(dataframes) != 459:
             raise ValueError("changed DataFrame setup controls")
         lines.extend(["", "All DataFrame requests (459)", *_clock_lines(dataframes)])
-    if folder.name in {"aligned-counts", "integer-batches"}:
+    if folder.name == "relational-key-values":
+        for family, count in (("grouped_aggregation", 90), ("sets", 36)):
+            section = [p for p in pairs if p[0]["role"] != "interface" and p[0]["family"] == family]
+            if len(section) != count:
+                raise ValueError("changed relational key workloads")
+            lines.extend(["", f"{family} ({count})", *_clock_lines(section)])
+    if folder.name in {"aligned-counts", "integer-batches", "relational-key-values"}:
         counts = [p for p in pairs if p[0]["query"] == "high_cardinality_group"]
         largest = [p for p in counts if p[0]["profile"] == "scale"]
         other = [p for p in pairs if p[0]["query"] != "high_cardinality_group"]
@@ -516,5 +533,6 @@ if __name__ == "__main__":
     group.add_argument("--frame-actions", action="store_true", help="Verify deferred frame edits, inspection and command transport.")
     group.add_argument("--label-domains", action="store_true", help="Verify the resident Vortex dictionary trial.")
     group.add_argument("--integer-batches", action="store_true", help="Verify traversal of integer group and set keys.")
+    group.add_argument("--relational-key-values", action="store_true", help="Verify shared value comparison and hashing.")
     group.add_argument("--owners", action="store_true", help="Verify deferred Python owners on the new writer.")
     print(report(**vars(parser.parse_args())))

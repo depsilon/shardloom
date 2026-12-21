@@ -84,6 +84,10 @@ impl VariableDomain {
     }
 
     pub(super) fn bytes_at(&self, row: usize) -> Result<ByteBuffer> {
+        #[cfg(all(test, debug_assertions))]
+        super::super::native_relational_observation::record(|counts| {
+            counts.variable_key_buffers += 1;
+        });
         match self {
             Self::Views(values) => Ok(values.bytes_at(row)),
             Self::Offsets(domain) => {

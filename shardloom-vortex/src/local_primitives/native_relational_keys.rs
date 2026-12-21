@@ -523,6 +523,12 @@ impl KeyColumn {
         match self {
             Self::Null(_) => Ok(Cell::Null),
             Self::Numeric(values) => {
+                #[cfg(all(test, debug_assertions))]
+                if values.is_integer() {
+                    super::native_relational_observation::record(|counts| {
+                        counts.integer_key_cells += 1;
+                    });
+                }
                 normalize_numeric(&values.distinct_value(row)?, values.float_policy())
             }
             Self::Boolean { values, valid } => Ok(if valid.value(row) {
@@ -625,10 +631,15 @@ impl KeyColumn {
         compare_cells(&self.cell(row)?, &other.cell(other_row)?)
     }
 
-    pub(super) fn is_null(&self, row: usize) -> Result<bool> {
+    fn check_null_row(&self, row: usize) -> Result<()> {
         if row >= self.len() {
             return Err(failed("null-check row index exceeds key owner"));
         }
+        Ok(())
+    }
+
+    pub(super) fn is_null(&self, row: usize) -> Result<bool> {
+        self.check_null_row(row)?;
         Ok(match self {
             Self::Null(_) => true,
             Self::Numeric(values)
@@ -650,6 +661,32 @@ impl KeyColumn {
         other_row: usize,
         nulls_equal: bool,
     ) -> Result<bool> {
+        // In both domains the resolved position/value already carries
+        // validity. Do not read the code or native scalar again to compare.
+        match (self, other) {
+            (Self::Variable(left), Self::Variable(right)) if left.binary == right.binary => {
+                self.check_null_row(row)?;
+                let a = left.index(row)?;
+                other.check_null_row(other_row)?;
+                return Ok(match (a, right.index(other_row)?) {
+                    (Some(a), Some(b)) => {
+                        left.values.borrowed_bytes(a)? == right.values.borrowed_bytes(b)?
+                    }
+                    (None, None) => nulls_equal,
+                    _ => false,
+                });
+            }
+            (Self::Numeric(left), Self::Numeric(right))
+                if left.is_integer() && right.is_integer() =>
+            {
+                self.check_null_row(row)?;
+                other.check_null_row(other_row)?;
+                let a = left.integer_ordinal(row)?;
+                let b = right.integer_ordinal(other_row)?;
+                return Ok((nulls_equal || a.is_some()) && a == b);
+            }
+            _ => {}
+        }
         let nulls = (self.is_null(row)?, other.is_null(other_row)?);
         if nulls.0 || nulls.1 {
             return Ok(nulls_equal && nulls.0 && nulls.1);
@@ -700,14 +737,14 @@ impl KeyColumn {
                 let value_hash = match &values.hashes {
                     VariableHashing::Prepared(hashes) => hashes.values[index],
                     VariableHashing::OnDemand => {
-                        let bytes = values.values.bytes_at(index)?;
+                        let bytes = values.values.borrowed_bytes(index)?;
                         #[cfg(all(test, debug_assertions))]
                         super::native_relational_observation::record(|counts| {
                             counts.variable_hash_values += 1;
                             counts.variable_hash_bytes += bytes.len() as u64;
                             counts.variable_hash_on_demand_values += 1;
                         });
-                        compound_count_partial::string_hash(bytes.as_slice())
+                        compound_count_partial::string_hash(bytes)
                     }
                     VariableHashing::Unavailable { .. } => {
                         return Err(failed("value-only text owner has no admitted hash state"));
@@ -720,30 +757,27 @@ impl KeyColumn {
             hash.write_u8(0);
             return Ok(false);
         }
+        if let Self::Numeric(values) = self
+            && values.is_integer()
+        {
+            let Some(integer) = values.integer_ordinal(row)? else {
+                hash.write_u8(0);
+                return Ok(false);
+            };
+            hash_integer(integer, hash);
+            return Ok(true);
+        }
         match self.cell(row)? {
             Cell::Null => {
                 hash.write_u8(0);
                 return Ok(false);
             }
-            Cell::NegativeInteger(value) => {
-                hash.write_u8(1);
-                hash.write_i64(value);
-            }
-            Cell::NonnegativeInteger(value) => {
-                hash.write_u8(2);
-                hash.write_u64(value);
+            Cell::NegativeInteger(_) | Cell::NonnegativeInteger(_) => {
+                unreachable!("integer owners handled above")
             }
             Cell::Float(bits) => {
                 if let Some(integer) = exact_float_integer(f64::from_bits(bits)) {
-                    if integer < 0 {
-                        hash.write_u8(1);
-                        hash.write_i64(i64::try_from(integer).expect("bounded negative integer"));
-                    } else {
-                        hash.write_u8(2);
-                        hash.write_u64(
-                            u64::try_from(integer).expect("bounded nonnegative integer"),
-                        );
-                    }
+                    hash_integer(integer, hash);
                 } else {
                     hash.write_u8(3);
                     hash.write_u64(bits);
@@ -896,6 +930,18 @@ pub(super) fn compare_cells(left: &Cell, right: &Cell) -> Result<Ordering> {
             ));
         }
     })
+}
+
+// Both native integer widths and exactly integral floats share this
+// encoding. In particular, -1 and u64::MAX must retain different tags.
+fn hash_integer(integer: i128, hash: &mut rustc_hash::FxHasher) {
+    if integer < 0 {
+        hash.write_u8(1);
+        hash.write_i64(i64::try_from(integer).expect("bounded negative integer"));
+    } else {
+        hash.write_u8(2);
+        hash.write_u64(u64::try_from(integer).expect("bounded nonnegative integer"));
+    }
 }
 
 const MIN_INTEGER_FLOAT: f64 = -9_223_372_036_854_775_808.0;
@@ -1058,33 +1104,29 @@ impl VariableColumn {
             if index.is_multiple_of(4096) {
                 cancellation.check()?;
             }
-            if purpose != Preparation::Hash {
-                if valid.value(index) {
-                    Self::validate_unhashed_value(&values, index, binary)?;
-                }
-                continue;
-            }
-            let hash = if valid.value(index) {
-                // Hashing preserves the same complete-domain validation as
-                // value-only and demand-hash preparation above.
-                let value = values.bytes_at(index);
-                if !binary {
-                    values.utf8_slice_at(index).map_err(vortex_error)?;
-                }
-                if hashes.is_some() {
+            // The admitted view is also the hash input. It never leaves
+            // this iteration, so keep the validation and borrow together.
+            let bytes = if valid.value(index) {
+                Some(if binary {
+                    super::native_utf8::borrowed_bytes(&values, index)
+                } else {
+                    values
+                        .utf8_slice_at(index)
+                        .map_err(vortex_error)?
+                        .as_bytes()
+                })
+            } else {
+                None
+            };
+            if let Some(hashes) = &mut hashes {
+                let hash = bytes.map_or(0, |bytes| {
                     #[cfg(all(test, debug_assertions))]
                     super::native_relational_observation::record(|counts| {
                         counts.variable_hash_values += 1;
-                        counts.variable_hash_bytes += value.len() as u64;
+                        counts.variable_hash_bytes += bytes.len() as u64;
                     });
-                    compound_count_partial::string_hash(value.as_slice())
-                } else {
-                    0
-                }
-            } else {
-                0
-            };
-            if let Some(hashes) = &mut hashes {
+                    compound_count_partial::string_hash(bytes)
+                });
                 hashes.values.push(hash);
             }
         }
@@ -1125,18 +1167,6 @@ impl VariableColumn {
         Ok(owner)
     }
 
-    fn validate_unhashed_value(values: &VarBinViewArray, index: usize, binary: bool) -> Result<()> {
-        if binary {
-            // Keep the ordinary complete native-domain access.
-            drop(values.bytes_at(index));
-        } else {
-            // The checked borrowed view discharges the same UTF-8 obligation
-            // without cloning an unused byte owner.
-            values.utf8_slice_at(index).map_err(vortex_error)?;
-        }
-        Ok(())
-    }
-
     pub(super) fn is_utf8(&self) -> bool {
         !self.binary
     }
@@ -1172,6 +1202,8 @@ impl VariableColumn {
     }
 
     pub(super) fn index(&self, row: usize) -> Result<Option<usize>> {
+        #[cfg(all(test, debug_assertions))]
+        super::native_relational_observation::record(|counts| counts.variable_key_indices += 1);
         let index = match &self.codes {
             None => row,
             Some(codes) => match codes.distinct_value(row)? {

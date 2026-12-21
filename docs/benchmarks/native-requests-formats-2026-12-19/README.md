@@ -14,6 +14,9 @@ The [calendar comparison](reader-validation/calendar/README.md) updates
 CSV against the later report ownership build and separates the four profiles.
 The [Avro projection comparison](reader-validation/avro-bytes/README.md)
 includes that CSV result and updates Avro only.
+The [relational key comparison](first-use/relational-key-values/README.md)
+then measured all seven inputs on one build. It uses both retained
+reader controls.
 
 ## Same 159 requests per column
 

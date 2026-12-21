@@ -364,7 +364,8 @@ records completed decisions. Preserve the per-request regressions.
 - [ ] **Remove repeated work between declaration and consumption (item 20, RFC 0044)**
   - Source and current state: the [request traces and research decisions](request-costs-2026-12-17.md)
     identify the owners. Every traced action ran a single plan.
-    Its construction and conversion to a public result remain open.
+    Keep the observed delivery clock and full result checks. The maintainer
+    removed delivery from the optimization queue on December 21.
     The numbered observations below refer to the earlier intake.
   - Intake and scope: extend the existing join, reader, ordered output
     and public request work. Correctness and ownership are
@@ -374,9 +375,34 @@ records completed decisions. Preserve the per-request regressions.
     and Vortex encodings before conversion. Keep Capillary credit until
     consumption. PulseWeave advice needs an applied grant and evidence of
     imbalance. Preserve separate diagnostic, engine and public clocks.
-  - Work in this order. Include every affected input in checks of a shared
-    change. Finish the common work before opening either reader trial.
-    1. **Shared request setup and delivery.** Follow the
+  - Test the next opportunities in this order. Check every affected
+    input and keep CSV, TSV and Avro after shared work.
+    1. **Source-aware execution.** Follow a selection through FileKernel,
+       the Vortex provider and the consuming join, group or window.
+       The [selected-code change](../benchmarks/native-requests-formats-2026-12-19/first-use/selected-codes/README.md)
+       removed 8,037 gathered codes per selection in the match fixture.
+       Its prepared join time fell while direct join time rose. The
+       [layout check](source-aware-execution-review-2026-12-13.md#outer-joins-with-missing-build-positions)
+       found the same label payload encodings and different zone metadata.
+       Nullable build selections now use that field's prior proof for
+       present coordinates. The sealed index now supplies unique build
+       positions without constructing duplicate iterators. The
+       [shorter key sample](../benchmarks/native-requests-formats-2026-12-19/first-use/key-admission/README.md)
+       reduced repeated probes but missed the 489 workflow decision.
+       Keep the original cache admission rule. The
+       [larger dictionary trial](../benchmarks/native-requests-formats-2026-12-19/first-use/label-domains/README.md)
+       avoided gathering labels in the join fixture but increased the
+       489 workflows by 0.084979 s. Retain the existing label proof.
+       [Visiting integer keys once per batch](../benchmarks/native-requests-formats-2026-12-19/first-use/integer-batches/README.md)
+       improved nine of twelve high-cardinality counts in the engine.
+       Keep the existing group update. All 489 workflows together rose
+       by 0.155337 s. Require a different mechanism before revisiting it.
+       [Direct key comparison and hashing](../benchmarks/native-requests-formats-2026-12-19/first-use/relational-key-values/README.md)
+       saved 0.184596 s across the 489 workflows. Use that build for
+       shared comparisons. Next, prove which set branches over a single
+       held source can avoid replay. Preserve first occurrence, NULLs,
+       validation and every occurrence owed by `UNION ALL`.
+    2. **Shared request setup.** Follow the
        [first-use breakdown](../benchmarks/native-requests-formats-2026-12-19/first-use/setup-profile/README.md).
        The [shared declaration change](../benchmarks/native-requests-formats-2026-12-19/first-use/thin-declarations/README.md)
        reduced first use. The [typed window and binding change](../benchmarks/native-requests-formats-2026-12-19/first-use/window-declarations/README.md)
@@ -384,9 +410,9 @@ records completed decisions. Preserve the per-request regressions.
        then reduced setup across all seven inputs. Keep the first CLI
        observation in the total and show it separately. Its variation
        remains unexplained even on a byte-identical executable.
-       Continue checking source and installed imports, new and cached
-       bindings and complete delivery.
-    2. **Typed declarations.** Reuse known expression identities with the
+       Check source and installed imports, class construction and the
+       distinction between new and cached bindings.
+    3. **Typed declarations.** Reuse known expression identities with the
        existing Rust binder where a new frame repeats SQL fragment work.
        Factory window keys, bounds and aliases now reach Rust. The
        [named join trial](../benchmarks/native-requests-formats-2026-12-19/first-use/join-declarations/README.md)
@@ -410,26 +436,6 @@ records completed decisions. Preserve the per-request regressions.
        Keep raw SQL on its admitted binder and preserve name resolution,
        error order, source identity, grants and cancellation. Check the
        same physical work across SQL, CLI, typed and DataFrame requests.
-    3. **Source-aware execution.** Follow a selection through FileKernel,
-       the Vortex provider and the consuming join, group or window.
-       The [selected-code change](../benchmarks/native-requests-formats-2026-12-19/first-use/selected-codes/README.md)
-       removed 8,037 gathered codes per selection in the match fixture.
-       Its prepared join time fell while direct join time rose. The
-       [layout check](source-aware-execution-review-2026-12-13.md#outer-joins-with-missing-build-positions)
-       found the same label payload encodings and different zone metadata.
-       Nullable build selections now use that field's prior proof for
-       present coordinates. The sealed index now supplies unique build
-       positions without constructing duplicate iterators. The
-       [shorter key sample](../benchmarks/native-requests-formats-2026-12-19/first-use/key-admission/README.md)
-       reduced repeated probes but missed the 489 workflow decision.
-       Keep the original cache admission rule. The
-       [larger dictionary trial](../benchmarks/native-requests-formats-2026-12-19/first-use/label-domains/README.md)
-       avoided gathering labels in the join fixture but increased the
-       489 workflows by 0.084979 s. Retain the existing label proof.
-       [Visiting integer keys once per batch](../benchmarks/native-requests-formats-2026-12-19/first-use/integer-batches/README.md)
-       improved nine of twelve high-cardinality counts in the engine.
-       Keep the existing group update. All 489 workflows together rose
-       by 0.155337 s. Require a different mechanism before revisiting it.
     4. **Scheduling, memory and writers.** The [shared ORC range reader](../benchmarks/native-requests-formats-2026-12-19/orc-stripes/README.md)
        improved all 53 requests with a second reader and reduced engine
        time by 2.310114 s over 159. Preserve the 106 unchanged worker
@@ -671,6 +677,10 @@ records completed decisions. Preserve the per-request regressions.
       kept first errors and avoided opening cold values. Both versions
       of join 791 improved. All 1,125 answers matched. The complete
       original cohort missed the workflow rule, so drop this change.
+    - [x] **Borrow validated keys.** The [joint comparison](../benchmarks/native-requests-formats-2026-12-19/first-use/relational-key-values/README.md)
+      checked all 1,125 results. Joins, groups and sets saved 0.291239 s
+      in the engine on the original inputs. All 1,125 workflows together
+      rose 0.315075 s. Preserve the CSV regression and both reader controls.
     - [x] **Test shared operator work.** The [results](operator-experiments-2026-12-17.md#results-on-the-retained-build)
       map all thirty proposals to their trials or inspection evidence.
       Stable integer placement avoided comparisons across shuffled
