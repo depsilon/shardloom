@@ -3239,6 +3239,16 @@ merge. The scan reports all final groups, including the discarded ones.
 Joins can still add unmatched positions after a range merge, so they
 cannot claim this terminal condition.
 
+The [ordered merge](../benchmarks/parquet-arrow-2026-12-21/ranked-key-sweep/README.md)
+visits each occupied integer key in the requested direction. Split the
+two borrowed directories into the leading interval, the shared interval
+and the tail. Skip gaps outside both directories. A full heap can reject
+equal counts if the next tie breaker is the key, because later keys
+cannot outrank earlier ones. When no key was requested, compare the
+original encounter ordinals for ties. An order led by the unique key
+fills the heap once. Every case still checks the total of every shared
+key and restores encounter order before publication.
+
 ## What an ordinary request can use
 
 The [component inventory](native-shared-capability-owner-map-2026-11-17.md)

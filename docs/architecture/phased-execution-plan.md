@@ -417,11 +417,16 @@ records completed decisions. Preserve the per-request regressions.
         [first trial](../benchmarks/parquet-arrow-2026-12-21/held-set-consumption/README.md)
         stays excluded. Retain the complete change after checking all 833
         answers. All 36 set requests with fewer delivered rows improved.
-      - [ ] Trace group key identity and window partition ownership next.
-        Keep original error order and validated source positions across
-        chunk boundaries and worker merges.
-    - Use the remaining positive gaps at 5M to reprioritize the next
-      three tests after the shared work. Their combined share is 65.42%.
+      - [x] [Rank completed counts](../benchmarks/parquet-arrow-2026-12-21/ranked-key-sweep/README.md)
+        with the exact integer keys already held by the final two scan
+        owners. Retain the change. All five 5M counts improved and a
+        losing group still reports overflow.
+      - [ ] Trace window partition ownership across batches. Reuse the
+        integer domain of the shared order where possible. Check late
+        extrema, duplicate keys, stable ties and worker boundaries.
+    - The next three tests account for 65.54% of positive 5M gaps to
+      the fastest rival per query on the ranked count build. Use the
+      same SQL-through-Arrow comparison after the shared work.
     - [ ] **String prefix filtering.** Check dictionary and selection
       reuse across FileKernel and Vortex before any string conversion.
     - [ ] **Top 100.** Keep value and ID ordering plus selected source

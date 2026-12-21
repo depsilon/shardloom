@@ -23,6 +23,7 @@ STUDIES = {
     "held-set-consumption": ("range-ownership", False),
     "complete-domain-validation": ("range-ownership", False),
     "indexed-set-input": ("complete-domain-validation", False),
+    "ranked-key-sweep": ("indexed-set-input", False),
 }
 
 
