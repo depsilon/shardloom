@@ -474,6 +474,43 @@ fn declared_discovery_keeps_source_order_for_hidden_codecs_invalid_utf8_and_quot
 }
 
 #[test]
+fn declared_discovery_reports_the_first_invalid_hidden_calendar_cell_across_pages() {
+    let fixture = Fixture::new();
+    let valid = "7|2000-02-29|\"1969-12-31T23:59:59.000001Z\"|unchanged-padding-for-workers\n";
+    let bad_date = "7|1900-02-29|2000-02-29T00:00:00Z|x\n";
+    let bad_time = "7|2000-02-29|2000-02-29T00:00:60Z|x\n";
+    let prefix = valid.repeat(16_383);
+    let middle = valid.repeat(8192);
+    for (format, delimiter) in [("csv", ","), ("tsv", "\t")] {
+        let path = fixture.0.join(format!("hidden-calendar.{format}"));
+        for (first, later, expected) in [
+            (bad_date, bad_time, "day must be in 01..=28"),
+            (bad_time, bad_date, "second must be in 00..=59"),
+        ] {
+            let body = format!("id|d|ts|s\n{prefix}{first}{middle}{later}");
+            fs::write(&path, body.replace('|', delimiter)).unwrap();
+            let mut request = Fixture::request(
+                &path,
+                format,
+                format!("SELECT id FROM '{}' LIMIT 1", path.display()),
+            );
+            request.source_schema = Some("ts:timestamp_micros,id:int64,s:utf8,d:date32".into());
+            request.resources.memory_bytes = Some((256_u64 << 20).to_string());
+            let mut error = |lanes: &str| {
+                request.resources.max_parallelism = Some(lanes.into());
+                Fixture::prepare(&request)
+                    .err()
+                    .expect("invalid hidden calendar field")
+                    .to_string()
+            };
+            let serial = error("1");
+            assert!(serial.contains(expected), "{serial}");
+            assert_eq!(error("2"), serial);
+        }
+    }
+}
+
+#[test]
 fn declared_discovery_passes_through_a_single_plain_wildcard() {
     let fixture = Fixture::new();
     let path = fixture.0.join("subquery.csv");
