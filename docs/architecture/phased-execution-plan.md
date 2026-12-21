@@ -400,9 +400,12 @@ records completed decisions. Preserve the per-request regressions.
        the Vortex provider and the consuming join, group or window.
        The [selected-code change](../benchmarks/native-requests-formats-2026-12-19/first-use/selected-codes/README.md)
        removed 8,037 gathered codes per selection in the match fixture.
-       Keep the proof local to one owner and selection. Prepared join
-       time fell while direct join time rose. Check the physical layouts
-       separately before extending the proof. Preserve selection order,
+       Its prepared join time fell while direct join time rose. The
+       [layout check](source-aware-execution-review-2026-12-13.md#outer-joins-with-missing-build-positions)
+       found the same label payload encodings and different zone metadata.
+       Nullable build selections now use that field's prior proof for
+       present coordinates. Follow remaining repeated work into key
+       preparation and grouped updates. Preserve selection order,
        validity, cancellation and the original error for unproved values.
     4. **Scheduling, memory and writers.** The [shared ORC range reader](../benchmarks/native-requests-formats-2026-12-19/orc-stripes/README.md)
        improved all 53 requests with a second reader and reduced engine
@@ -581,6 +584,13 @@ records completed decisions. Preserve the per-request regressions.
       Setup fell on 485 of 489 requests and the complete sum fell
       0.424078 s. Across 1,125, setup fell 2.155878 s while public
       collection rose 0.055466 s. Keep the native reference.
+    - [x] **Keep hidden field evidence across missing build matches.** The
+      [outer join comparison](../benchmarks/native-requests-formats-2026-12-19/first-use/nullable-matches/README.md)
+      cut left-join gathers from 8,192 to 2,048 on the repeated fixture.
+      Both the matched 318 and prepared 159 improved in execution.
+      Across 489 requests engine time fell from 12.909533 to 12.688864 s
+      and workflow from 25.644295 to 24.810008 s. Keep the separate
+      CLI launch control and slower CSV and Avro workflows in the record.
     - [x] **Test shared operator work.** The [results](operator-experiments-2026-12-17.md#results-on-the-retained-build)
       map all thirty proposals to their trials or inspection evidence.
       Stable integer placement avoided comparisons across shuffled
