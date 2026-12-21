@@ -9,14 +9,18 @@ Follow the [ordered group change](bounded-key-sums/README.md),
 [dictionary validation](complete-domain-validation/README.md),
 [indexed set inputs](indexed-set-input/README.md),
 [ranked group counts](ranked-key-sweep/README.md),
-[window partition trial](window-partition-histogram/README.md) and
-[borrowed text trial](borrowed-text-predicate/README.md) for subsequent decisions.
-The last two trials share the ranked count parent and were dropped.
+[window partition trial](window-partition-histogram/README.md),
+[borrowed text trial](borrowed-text-predicate/README.md) and
+[exact source intervals](exact-source-intervals/README.md) for subsequent decisions.
+The last three trials share the ranked count parent and missed the
+original 489-workflow decision.
 
 The [scale analysis](scale-review/README.md) separates the costs of adding
 rows, changing row-group width and reusing prior columns. It includes
 the 96-answer unscored diagnostic, pinned implementation references and
-an ordered set of shared engine changes to test.
+an ordered set of shared engine changes to test. The [workload
+breakdown](scale-review/exposure.md) identifies the queries that drive
+the largest costs and compares their scan and ownership counters.
 
 The first set trial and dictionary validation share the range correction
 as their parent. The second set trial uses the retained dictionary change.

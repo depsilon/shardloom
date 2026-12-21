@@ -431,16 +431,27 @@ records completed decisions. Preserve the per-request regressions.
     - [x] [Borrowed text and literal ranges](../benchmarks/parquet-arrow-2026-12-21/borrowed-text-predicate/README.md)
       reduced the 5M prefix engine time from 95.389 to 18.225 ms.
       Drop the combined change. The 489 workflows regressed.
-    - [ ] **Shared scan predicates.** Express exact literal prefixes as
-      source bounds. Check when a completed predicate can discharge
-      consecutive integer membership without a second traversal.
-    - [ ] **Top 100.** Reduce before handoff. Keep value and ID ordering,
-      selected source coordinates and stable ties with bounded ownership.
-    - [ ] **String DISTINCT.** Reuse proven dictionary identity for
-      group lookup across batches. Test permuted and partial domains.
-    - [ ] **Numeric filters and joins.** Separate scattered and clustered
-      masks, measure repeated key work and keep validation obligations.
-      Test first use and prior coverage on inputs above the resident cap.
+    - [x] [Exact intervals](../benchmarks/parquet-arrow-2026-12-21/exact-source-intervals/README.md)
+      tested literal prefixes and dense integer membership together.
+      The 26 scale probes improved. The 489 workflows regressed.
+      Keep the original decision and separate a future prefix-only trial.
+    - [ ] [Shared execution priorities](../benchmarks/parquet-arrow-2026-12-21/scale-review/exposure.md).
+      Use the [acceptance checks](../benchmarks/parquet-arrow-2026-12-21/scale-review/README.md#execution-queue-and-acceptance-tests)
+      in order. Check both first use and prior coverage above the resident cap.
+      - [ ] **Top-K.** Reject only proven losing pages and compact at
+        the held input boundary. Preserve validation and stable order.
+      - [ ] **String DISTINCT.** Check dictionary delivery to the existing
+        cross-batch map before changing key lookup or retention.
+      - [ ] **Joins.** Trace live fields, source ranges and match positions
+        for the same grouped joins on direct and prepared Vortex.
+      - [ ] **Grouping.** Compare partial reduction with the state bytes
+        and final merge it creates for each worker.
+      - [ ] **Filters.** Carry clustered or fragmented selections into
+        the next operator without assembling unnecessary payload.
+      - [ ] **Locality and workers.** Vary key layout and work assignment
+        independently. Confirm the executing owner applies each change.
+      - [ ] **Windows.** Test growing partitions and reuse compatible
+        partition and peer order across frames.
     - Reuse saved comparisons. Preserve every failed observation and
       report both sizes and the original decision cohorts separately.
   - Supporting evidence by area, in the order of the original intake.
