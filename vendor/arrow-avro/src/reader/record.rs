@@ -2534,7 +2534,7 @@ impl SkipKind {
             Self::Bytes(order) => {
                 for _ in 0..count {
                     if present(buf, order)? {
-                        buf.get_bytes()?;
+                        buf.skip_bytes()?;
                     }
                 }
             }
@@ -2797,20 +2797,13 @@ impl Skipper {
                 buf.get_double()?;
                 Ok(())
             }
-            Self::Bytes | Self::String | Self::UuidString => {
-                buf.get_bytes()?;
-                Ok(())
-            }
+            Self::Bytes | Self::String | Self::UuidString | Self::Decimal(None) => buf.skip_bytes(),
             Self::Fixed(sz) => {
                 buf.get_fixed(*sz)?;
                 Ok(())
             }
-            Self::Decimal(size) => {
-                if let Some(s) = size {
-                    buf.get_fixed(*s)
-                } else {
-                    buf.get_bytes()
-                }?;
+            Self::Decimal(Some(size)) => {
+                buf.get_fixed(*size)?;
                 Ok(())
             }
             Self::Enum => {
@@ -2838,7 +2831,7 @@ impl Skipper {
             }
             Self::Map(value) => {
                 read_blocks(buf, |c| {
-                    c.get_bytes()?; // key
+                    c.skip_bytes()?; // key
                     value.skip(c)
                 })?;
                 Ok(())

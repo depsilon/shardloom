@@ -1,4 +1,4 @@
-// Modified by ShardLoom on 2026-12-19 for strict booleans and projected reads.
+// Modified by ShardLoom for strict booleans and projected reads.
 // Licensed to the Apache Software Foundation (ASF) under one
 // or more contributor license agreements.  See the NOTICE file
 // distributed with this work for additional information
@@ -125,6 +125,28 @@ impl<'a> AvroCursor<'a> {
         let ret = &self.buf[..len];
         self.buf = &self.buf[len..];
         Ok(ret)
+    }
+
+    /// Advance over an omitted length-delimited field. A nonnegative
+    /// zigzag length has a clear low bit. Accept a short prefix only if
+    /// the whole value fits in this cursor (including a sized child).
+    /// Leave all other prefixes untouched for the ordinary parser so that
+    /// even a truncated value consumes exactly its original length prefix.
+    #[inline]
+    pub(crate) fn skip_bytes(&mut self) -> Result<(), AvroError> {
+        let end = match self.buf {
+            [lo, ..] if lo & 0x81 == 0 => 1 + usize::from(lo >> 1),
+            [lo, hi, ..] if lo & 0x81 == 0x80 && *hi < 0x80 => {
+                2 + usize::from((lo & 0x7f) >> 1) + (usize::from(*hi) << 6)
+            }
+            _ => return self.get_bytes().map(|_| ()),
+        };
+        if let Some(rest) = self.buf.get(end..) {
+            self.buf = rest;
+            Ok(())
+        } else {
+            self.get_bytes().map(|_| ())
+        }
     }
 
     #[inline]

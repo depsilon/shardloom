@@ -2,7 +2,7 @@
   "added_files_sha256": {
     "LICENSE": "03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72",
     "NOTICE": "e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6",
-    "README.shardloom.md": "e6f1b4c603e0da348ca972c1ac70eb2acb68cd8e92129e16216314b29d92be69",
+    "README.shardloom.md": "c1cd423658f9091f2b44918f83537c9d87a6eac64a4421835136e7be29177cca",
     "src/compression_reserved.rs": "e3f1ce888222835d4f13830129ab17365d84576ea9c6d30c90b165591e786538",
     "src/compression_reserved_tests.rs": "e8e5f83292a3b6077c7eb589fa631e208b9f9e5084b6b2e8bb3a48ef5281eb7b",
     "src/reader/block_memory.rs": "b5540f2085025411a17ecb65d77853af1a4e9d79e044652f665a765a334bc8f7",
@@ -11,7 +11,7 @@
     "src/reader/record_admission.rs": "5adf44902cbbc28107b1338d2620529dfa82cc208b70e045ee77c2112ee49469",
     "src/reader/record_buffers.rs": "0b7365dea9b623bb3b8262101903c09ea984214f8e07de0fa4bac5cf2cad9ae2",
     "src/reader/record_memory_tests.rs": "193cfd02242d5ee2c453cb4b0a48a8ad616aacf4a7b8d5c6b743a3159837a0cc",
-    "src/reader/record_semantics_tests.rs": "958e68e89595c7571a138e8bc64d39977ad6723c835aabe8f8f86dea37bb19e6",
+    "src/reader/record_semantics_tests.rs": "b298a89d8c8639adf2c438982e03cf8ce7312bd287b3a4c0bda9a4bfb4f89271",
     "src/reader/schema_memory.rs": "ac5be8206ce9258d854f6538e5ea846515dd18f50e01a29abd1f82e00c821831",
     "src/reader/schema_memory_tests.rs": "da104acfa45bbbeb1eae90f2588bacc193a5fdcd4293a2393fca21a2499bca1a",
     "src/reader/structure_memory.rs": "81b06627c265ded97cc72319ec769720119e8281f7b5297a9b708fd59136a85d",
@@ -65,7 +65,7 @@
   "license_url": "https://static.crates.io/crates/arrow-avro/arrow-avro-59.3.2.crate#LICENSE.txt",
   "local_changes_documentation": {
     "path": "README.shardloom.md",
-    "sha256": "e6f1b4c603e0da348ca972c1ac70eb2acb68cd8e92129e16216314b29d92be69"
+    "sha256": "c1cd423658f9091f2b44918f83537c9d87a6eac64a4421835136e7be29177cca"
   },
   "migration_status": "retained_local_contract_port",
   "modified_files_sha256": {
@@ -73,10 +73,10 @@
     "src/codec.rs": "9c9e260bd5bfdabba94ac2369592abaa14fb3cdaefa9e148896eba352d8fd9d6",
     "src/compression.rs": "e0a7354a371faba2a81ae0352a6b12cef692188ae6cd9b94bc15d3ef97bef716",
     "src/reader/block.rs": "a8a9295c05c34c653f67ef9188f44482009c4bf2cd4430bdd3c0434c6d9a1509",
-    "src/reader/cursor.rs": "9cf1c59fb400f0900d226156b9dff80798c4764aabe8cc4f4e8f329727013c17",
+    "src/reader/cursor.rs": "d1821ef444192a849eb3a0f7573bbf110b12817fbf0eb66bc4e4ac63d5266a8c",
     "src/reader/header.rs": "e82abafe9e15cc1850cb7f8095ffeb0aa8b9b5590615f564e25b0751e2485265",
     "src/reader/mod.rs": "5ffcc4cadff5e9ca573ff087eb567a4e2e2713a3956a650746e294061d46da6e",
-    "src/reader/record.rs": "d700a15999a9bf1dc064a8a2d3fadd71661c001fc7913b349562fcb28333b1e5",
+    "src/reader/record.rs": "eb119feab4ff8d76ea73a837554aab2b317bf32148b7c23b616df6b853925195",
     "src/reader/vlq.rs": "86d1859b4f8129bdf3b515f20abb0ad20e84ffef974a65470b7f595b8eb54ce1"
   },
   "notice_sha256": "e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6",
