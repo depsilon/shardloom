@@ -408,6 +408,17 @@ records completed decisions. Preserve the per-request regressions.
       Chrysalis and Vortex into joins, set operations, groups and windows.
       Verify nulls, duplicate counts, stable ordering, eviction and errors
       at the shared consumer before changing how much data it reads.
+      - [x] [Dictionary validation](../benchmarks/parquet-arrow-2026-12-21/complete-domain-validation/README.md)
+        covers complete and sliced join ranges. Reject live invalid codes
+        before provider access. Retain the correction and the separate
+        scale losses. Use this build as the next comparison parent.
+      - [ ] [Shared set inputs](../benchmarks/parquet-arrow-2026-12-21/held-set-consumption/README.md)
+        reduced the work of 24 requests but increased the 489 workflow.
+        Exclude that build. Test a verified extent from IPC batch headers
+        with one directory shared by binding and ordered reading.
+      - [ ] Trace group key identity and window partition ownership next.
+        Keep original error order and validated source positions across
+        chunk boundaries and worker merges.
     - Use the remaining positive gaps at 5M to reprioritize the next
       three tests after the shared work. Their combined share is 65.42%.
     - [ ] **String prefix filtering.** Check dictionary and selection
@@ -440,10 +451,10 @@ records completed decisions. Preserve the per-request regressions.
        Keep the existing group update. All 489 workflows together rose
        by 0.155337 s. Require a different mechanism before revisiting it.
        [Direct key comparison and hashing](../benchmarks/native-requests-formats-2026-12-19/first-use/relational-key-values/README.md)
-       saved 0.184596 s across the 489 workflows. Use that build for
-       shared comparisons. Next, prove which set branches over a single
-       held source can avoid replay. Preserve first occurrence, NULLs,
-       validation and every occurrence owed by `UNION ALL`.
+       saved 0.184596 s across the 489 workflows. Preserve that earlier
+       observation. The December 21 order above tracks subsequent parents.
+       For shared sets, preserve first occurrence, NULLs, validation and
+       every occurrence owed by `UNION ALL`.
     - **Shared request setup.** Follow the
        [first-use breakdown](../benchmarks/native-requests-formats-2026-12-19/first-use/setup-profile/README.md).
        The [shared declaration change](../benchmarks/native-requests-formats-2026-12-19/first-use/thin-declarations/README.md)
@@ -846,6 +857,12 @@ and unchanged memory refusal. A filtered subset can contain a later
 copy of a key whose first occurrence determines its order. Preserve the
 existing replay and effect limits on one-shot inputs.
 `UNION ALL` still owes every occurrence.
+
+The [December 21 set trial](../benchmarks/parquet-arrow-2026-12-21/held-set-consumption/README.md)
+proved the whole and subset counts on four input forms. All six IPC
+requests retained replay. Before another decision, test the same held
+extent under source replacement, unsupported streams, memory pressure,
+nullable group counts and parallel range admission.
 
 #### When a text filter can consume a dictionary directly
 
