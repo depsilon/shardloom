@@ -3249,6 +3249,28 @@ original encounter ordinals for ties. An order led by the unique key
 fills the heap once. Every case still checks the total of every shared
 key and restores encounter order before publication.
 
+### Preserve the scope of a completed source decision
+
+The [scale study](../benchmarks/parquet-arrow-2026-12-21/scale-review/README.md)
+separates physical width and prior use in the same held context. When
+group width was fixed and earlier column reuse excluded, five of six
+query shapes got cheaper per row with more rows. The inner join was
+the exception. Reusing fields does not necessarily preserve their
+encoding or the work previously done on them.
+
+A literal UTF-8 prefix can define an exact interval. Ordered comparisons
+must preserve nulls, Unicode scalar order, the final maximum scalar and
+SQL escape handling. An applied runtime interval can also prove exact
+integer membership for a sealed, gapless build. A min/max pair by
+itself cannot establish that every intermediate key is present.
+Retain residual work for unproved predicates. Selection does not
+discharge multiplicity, output order, source identity or late errors.
+
+The [combined text experiment](../benchmarks/parquet-arrow-2026-12-21/borrowed-text-predicate/README.md)
+and the [partition experiment](../benchmarks/parquet-arrow-2026-12-21/window-partition-histogram/README.md)
+are excluded from the retained build. The improvements on individual
+requests motivate new experiments.
+
 ## What an ordinary request can use
 
 The [component inventory](native-shared-capability-owner-map-2026-11-17.md)

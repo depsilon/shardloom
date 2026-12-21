@@ -421,18 +421,26 @@ records completed decisions. Preserve the per-request regressions.
         with the exact integer keys already held by the final two scan
         owners. Retain the change. All five 5M counts improved and a
         losing group still reports overflow.
-      - [ ] Trace window partition ownership across batches. Reuse the
-        integer domain of the shared order where possible. Check late
-        extrema, duplicate keys, stable ties and worker boundaries.
-    - The next three tests account for 65.54% of positive 5M gaps to
-      the fastest rival per query on the ranked count build. Use the
-      same SQL-through-Arrow comparison after the shared work.
-    - [ ] **String prefix filtering.** Check dictionary and selection
-      reuse across FileKernel and Vortex before any string conversion.
-    - [ ] **Top 100.** Keep value and ID ordering plus selected source
-      coordinates through the final label gather. Preserve stable ties.
-    - [ ] **String DISTINCT.** Check dictionary identity and group
-      remapping before hashing independently materialized labels.
+      - [x] [Window partition histograms](../benchmarks/parquet-arrow-2026-12-21/window-partition-histogram/README.md)
+        lowered engine time and missed the original workflow decision.
+        Leave this version out.
+    - [x] [Scale and source reuse](../benchmarks/parquet-arrow-2026-12-21/scale-review/README.md).
+      Separate added time and relative gap growth. All 96 answers
+      matched at fixed sizes, group widths and primer identities.
+      Preserve the original scored observations and the unchanged controls.
+    - [x] [Borrowed text and literal ranges](../benchmarks/parquet-arrow-2026-12-21/borrowed-text-predicate/README.md)
+      reduced the 5M prefix engine time from 95.389 to 18.225 ms.
+      Drop the combined change. The 489 workflows regressed.
+    - [ ] **Shared scan predicates.** Express exact literal prefixes as
+      source bounds. Check when a completed predicate can discharge
+      consecutive integer membership without a second traversal.
+    - [ ] **Top 100.** Reduce before handoff. Keep value and ID ordering,
+      selected source coordinates and stable ties with bounded ownership.
+    - [ ] **String DISTINCT.** Reuse proven dictionary identity for
+      group lookup across batches. Test permuted and partial domains.
+    - [ ] **Numeric filters and joins.** Separate scattered and clustered
+      masks, measure repeated key work and keep validation obligations.
+      Test first use and prior coverage on inputs above the resident cap.
     - Reuse saved comparisons. Preserve every failed observation and
       report both sizes and the original decision cohorts separately.
   - Supporting evidence by area, in the order of the original intake.

@@ -7,8 +7,17 @@ Follow the [ordered group change](bounded-key-sums/README.md),
 [range memory correction](range-ownership/README.md),
 [set consumption trial](held-set-consumption/README.md),
 [dictionary validation](complete-domain-validation/README.md),
-[indexed set inputs](indexed-set-input/README.md) and
-[ranked group counts](ranked-key-sweep/README.md) for subsequent decisions.
+[indexed set inputs](indexed-set-input/README.md),
+[ranked group counts](ranked-key-sweep/README.md),
+[window partition trial](window-partition-histogram/README.md) and
+[borrowed text trial](borrowed-text-predicate/README.md) for subsequent decisions.
+The last two trials share the ranked count parent and were dropped.
+
+The [scale analysis](scale-review/README.md) separates the costs of adding
+rows, changing row-group width and reusing prior columns. It includes
+the 96-answer unscored diagnostic, pinned implementation references and
+an ordered set of shared engine changes to test.
+
 The first set trial and dictionary validation share the range correction
 as their parent. The second set trial uses the retained dictionary change.
 The table below preserves the original four-engine comparison.
@@ -19,7 +28,7 @@ cover 13 requests at each size. This profile supplements the
 [original workflow comparison](../native-requests-formats-2026-12-19/README.md).
 The earlier first-use and Python delivery clocks stay separate.
 
-The biggest gap is inside the shared aggregate. On 5M rows its workers emitted
+The biggest gap in the original comparison was inside the shared aggregate. On 5M rows its workers emitted
 4,139,019 partial groups, merged 3,103,908 and exposed 2,529,988 groups to the
 ordering prefix for 1,000 rows of output. Native execution took 521.457 ms of
 the 522.136 ms SQL-to-Arrow interval. This makes ordered key reduction a more

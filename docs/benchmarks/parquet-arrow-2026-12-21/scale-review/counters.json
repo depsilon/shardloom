@@ -1,0 +1,440 @@
+{
+  "borrowed-text-predicate": {
+    "1000000": {
+      "queries": {
+        "broad_filter": {
+          "native_input_batches": 80,
+          "native_input_columnar_buffer_bytes_copied": 0,
+          "native_input_ordering_batches_detached": 0,
+          "native_input_ordering_rows_detached": 0,
+          "native_input_parquet_key_filter_rows_decoded": 1000000,
+          "native_input_parquet_key_filter_rows_selected": 500267,
+          "native_input_parquet_payload_rows_decoded": 500267,
+          "native_source_ranked_sources": 0
+        },
+        "inner_join": {
+          "native_input_batches": 30,
+          "native_input_columnar_buffer_bytes_copied": 0,
+          "native_input_ordering_batches_detached": 0,
+          "native_input_ordering_rows_detached": 0,
+          "native_input_parquet_key_filter_rows_decoded": 1000000,
+          "native_input_parquet_key_filter_rows_selected": 20201,
+          "native_input_parquet_payload_rows_decoded": 20201,
+          "native_source_ranked_sources": 0
+        },
+        "selective_filter": {
+          "native_input_batches": 28,
+          "native_input_columnar_buffer_bytes_copied": 0,
+          "native_input_ordering_batches_detached": 0,
+          "native_input_ordering_rows_detached": 0,
+          "native_input_parquet_key_filter_rows_decoded": 1000000,
+          "native_input_parquet_key_filter_rows_selected": 4979,
+          "native_input_parquet_payload_rows_decoded": 4979,
+          "native_source_ranked_sources": 0
+        },
+        "string_distinct": {
+          "native_input_batches": 140,
+          "native_input_columnar_buffer_bytes_copied": 6696220,
+          "native_input_ordering_batches_detached": 1,
+          "native_input_ordering_rows_detached": 2048,
+          "native_input_parquet_key_filter_rows_decoded": 0,
+          "native_input_parquet_key_filter_rows_selected": 0,
+          "native_input_parquet_payload_rows_decoded": 0,
+          "native_source_ranked_sources": 0
+        },
+        "string_filter": {
+          "dictionary_text_batches": null,
+          "dictionary_text_dictionary_batches": null,
+          "dictionary_text_dictionary_kernel_calls": null,
+          "dictionary_text_logical_rows": null,
+          "dictionary_text_no_dictionary_batches": null,
+          "dictionary_text_no_reduction_batches": null,
+          "dictionary_text_row_kernel_calls": null,
+          "native_input_batches": 122,
+          "native_input_columnar_buffer_bytes_copied": 0,
+          "native_input_ordering_batches_detached": 0,
+          "native_input_ordering_rows_detached": 0,
+          "native_input_parquet_key_filter_rows_decoded": 150000,
+          "native_input_parquet_key_filter_rows_selected": 4698,
+          "native_input_parquet_payload_rows_decoded": 4698,
+          "native_source_ranked_sources": 0
+        },
+        "top_k": {
+          "native_input_batches": 140,
+          "native_input_columnar_buffer_bytes_copied": 533224,
+          "native_input_ordering_batches_detached": 201,
+          "native_input_ordering_rows_detached": 20100,
+          "native_input_parquet_key_filter_rows_decoded": 0,
+          "native_input_parquet_key_filter_rows_selected": 0,
+          "native_input_parquet_payload_rows_decoded": 0,
+          "native_source_ranked_sources": 0
+        }
+      },
+      "sha256": "32bdf11cb61432e0d83de92e34b96ae017b24f2d1bb178b487e96e6cb539798e"
+    },
+    "5000000": {
+      "queries": {
+        "broad_filter": {
+          "native_input_batches": 320,
+          "native_input_columnar_buffer_bytes_copied": 0,
+          "native_input_ordering_batches_detached": 0,
+          "native_input_ordering_rows_detached": 0,
+          "native_input_parquet_key_filter_rows_decoded": 5000000,
+          "native_input_parquet_key_filter_rows_selected": 2499338,
+          "native_input_parquet_payload_rows_decoded": 2499338,
+          "native_source_ranked_sources": 0
+        },
+        "inner_join": {
+          "native_input_batches": 31,
+          "native_input_columnar_buffer_bytes_copied": 0,
+          "native_input_ordering_batches_detached": 0,
+          "native_input_ordering_rows_detached": 0,
+          "native_input_parquet_key_filter_rows_decoded": 5000000,
+          "native_input_parquet_key_filter_rows_selected": 100361,
+          "native_input_parquet_payload_rows_decoded": 100361,
+          "native_source_ranked_sources": 0
+        },
+        "selective_filter": {
+          "native_input_batches": 30,
+          "native_input_columnar_buffer_bytes_copied": 0,
+          "native_input_ordering_batches_detached": 0,
+          "native_input_ordering_rows_detached": 0,
+          "native_input_parquet_key_filter_rows_decoded": 5000000,
+          "native_input_parquet_key_filter_rows_selected": 24979,
+          "native_input_parquet_payload_rows_decoded": 24979,
+          "native_source_ranked_sources": 0
+        },
+        "string_distinct": {
+          "native_input_batches": 620,
+          "native_input_columnar_buffer_bytes_copied": 30310245,
+          "native_input_ordering_batches_detached": 1,
+          "native_input_ordering_rows_detached": 2048,
+          "native_input_parquet_key_filter_rows_decoded": 0,
+          "native_input_parquet_key_filter_rows_selected": 0,
+          "native_input_parquet_payload_rows_decoded": 0,
+          "native_source_ranked_sources": 0
+        },
+        "string_filter": {
+          "dictionary_text_batches": null,
+          "dictionary_text_dictionary_batches": null,
+          "dictionary_text_dictionary_kernel_calls": null,
+          "dictionary_text_logical_rows": null,
+          "dictionary_text_no_dictionary_batches": null,
+          "dictionary_text_no_reduction_batches": null,
+          "dictionary_text_row_kernel_calls": null,
+          "native_input_batches": 116,
+          "native_input_columnar_buffer_bytes_copied": 0,
+          "native_input_ordering_batches_detached": 0,
+          "native_input_ordering_rows_detached": 0,
+          "native_input_parquet_key_filter_rows_decoded": 4250000,
+          "native_input_parquet_key_filter_rows_selected": 132927,
+          "native_input_parquet_payload_rows_decoded": 132927,
+          "native_source_ranked_sources": 0
+        },
+        "top_k": {
+          "native_input_batches": 620,
+          "native_input_columnar_buffer_bytes_copied": 26449680,
+          "native_input_ordering_batches_detached": 262,
+          "native_input_ordering_rows_detached": 27080,
+          "native_input_parquet_key_filter_rows_decoded": 0,
+          "native_input_parquet_key_filter_rows_selected": 0,
+          "native_input_parquet_payload_rows_decoded": 0,
+          "native_source_ranked_sources": 0
+        }
+      },
+      "sha256": "e355be14ae3f248ea6fb133e1f820ca0e67c23423a3fbe9f1c299ff71bf7e3a3"
+    }
+  },
+  "covered-domains": {
+    "1000000": {
+      "queries": {
+        "broad_filter": {
+          "native_input_batches": 80,
+          "native_input_columnar_buffer_bytes_copied": 0,
+          "native_input_ordering_batches_detached": 0,
+          "native_input_ordering_rows_detached": 0,
+          "native_input_parquet_key_filter_rows_decoded": 1000000,
+          "native_input_parquet_key_filter_rows_selected": 500267,
+          "native_input_parquet_payload_rows_decoded": 500267,
+          "native_source_ranked_sources": 0
+        },
+        "inner_join": {
+          "native_input_batches": 30,
+          "native_input_columnar_buffer_bytes_copied": 0,
+          "native_input_ordering_batches_detached": 0,
+          "native_input_ordering_rows_detached": 0,
+          "native_input_parquet_key_filter_rows_decoded": 1000000,
+          "native_input_parquet_key_filter_rows_selected": 20201,
+          "native_input_parquet_payload_rows_decoded": 20201,
+          "native_source_ranked_sources": 0
+        },
+        "selective_filter": {
+          "native_input_batches": 28,
+          "native_input_columnar_buffer_bytes_copied": 0,
+          "native_input_ordering_batches_detached": 0,
+          "native_input_ordering_rows_detached": 0,
+          "native_input_parquet_key_filter_rows_decoded": 1000000,
+          "native_input_parquet_key_filter_rows_selected": 4979,
+          "native_input_parquet_payload_rows_decoded": 4979,
+          "native_source_ranked_sources": 0
+        },
+        "string_distinct": {
+          "native_input_batches": 140,
+          "native_input_columnar_buffer_bytes_copied": 654160,
+          "native_input_ordering_batches_detached": 1,
+          "native_input_ordering_rows_detached": 2048,
+          "native_input_parquet_key_filter_rows_decoded": 0,
+          "native_input_parquet_key_filter_rows_selected": 0,
+          "native_input_parquet_payload_rows_decoded": 0,
+          "native_source_ranked_sources": 0
+        },
+        "string_filter": {
+          "dictionary_text_batches": 500,
+          "dictionary_text_dictionary_batches": 0,
+          "dictionary_text_dictionary_kernel_calls": 0,
+          "dictionary_text_logical_rows": 1000000,
+          "dictionary_text_no_dictionary_batches": 500,
+          "dictionary_text_no_reduction_batches": 0,
+          "dictionary_text_row_kernel_calls": 1000000,
+          "native_input_batches": 140,
+          "native_input_columnar_buffer_bytes_copied": 65416,
+          "native_input_ordering_batches_detached": 0,
+          "native_input_ordering_rows_detached": 0,
+          "native_input_parquet_key_filter_rows_decoded": 0,
+          "native_input_parquet_key_filter_rows_selected": 0,
+          "native_input_parquet_payload_rows_decoded": 0,
+          "native_source_ranked_sources": 0
+        },
+        "top_k": {
+          "native_input_batches": 140,
+          "native_input_columnar_buffer_bytes_copied": 65416,
+          "native_input_ordering_batches_detached": 201,
+          "native_input_ordering_rows_detached": 20100,
+          "native_input_parquet_key_filter_rows_decoded": 0,
+          "native_input_parquet_key_filter_rows_selected": 0,
+          "native_input_parquet_payload_rows_decoded": 0,
+          "native_source_ranked_sources": 0
+        }
+      },
+      "sha256": "f16b896c72946e9e72a38d1bad4469e19170324ccfabd86ed2378115f10ee840"
+    },
+    "5000000": {
+      "queries": {
+        "broad_filter": {
+          "native_input_batches": 320,
+          "native_input_columnar_buffer_bytes_copied": 0,
+          "native_input_ordering_batches_detached": 0,
+          "native_input_ordering_rows_detached": 0,
+          "native_input_parquet_key_filter_rows_decoded": 5000000,
+          "native_input_parquet_key_filter_rows_selected": 2499338,
+          "native_input_parquet_payload_rows_decoded": 2499338,
+          "native_source_ranked_sources": 0
+        },
+        "inner_join": {
+          "native_input_batches": 31,
+          "native_input_columnar_buffer_bytes_copied": 0,
+          "native_input_ordering_batches_detached": 0,
+          "native_input_ordering_rows_detached": 0,
+          "native_input_parquet_key_filter_rows_decoded": 5000000,
+          "native_input_parquet_key_filter_rows_selected": 100361,
+          "native_input_parquet_payload_rows_decoded": 100361,
+          "native_source_ranked_sources": 0
+        },
+        "selective_filter": {
+          "native_input_batches": 30,
+          "native_input_columnar_buffer_bytes_copied": 0,
+          "native_input_ordering_batches_detached": 0,
+          "native_input_ordering_rows_detached": 0,
+          "native_input_parquet_key_filter_rows_decoded": 5000000,
+          "native_input_parquet_key_filter_rows_selected": 24979,
+          "native_input_parquet_payload_rows_decoded": 24979,
+          "native_source_ranked_sources": 0
+        },
+        "string_distinct": {
+          "native_input_batches": 620,
+          "native_input_columnar_buffer_bytes_copied": 654160,
+          "native_input_ordering_batches_detached": 1,
+          "native_input_ordering_rows_detached": 2048,
+          "native_input_parquet_key_filter_rows_decoded": 0,
+          "native_input_parquet_key_filter_rows_selected": 0,
+          "native_input_parquet_payload_rows_decoded": 0,
+          "native_source_ranked_sources": 0
+        },
+        "string_filter": {
+          "dictionary_text_batches": 2460,
+          "dictionary_text_dictionary_batches": 0,
+          "dictionary_text_dictionary_kernel_calls": 0,
+          "dictionary_text_logical_rows": 5000000,
+          "dictionary_text_no_dictionary_batches": 2460,
+          "dictionary_text_no_reduction_batches": 0,
+          "dictionary_text_row_kernel_calls": 5000000,
+          "native_input_batches": 620,
+          "native_input_columnar_buffer_bytes_copied": 621452,
+          "native_input_ordering_batches_detached": 0,
+          "native_input_ordering_rows_detached": 0,
+          "native_input_parquet_key_filter_rows_decoded": 0,
+          "native_input_parquet_key_filter_rows_selected": 0,
+          "native_input_parquet_payload_rows_decoded": 0,
+          "native_source_ranked_sources": 0
+        },
+        "top_k": {
+          "native_input_batches": 620,
+          "native_input_columnar_buffer_bytes_copied": 523328,
+          "native_input_ordering_batches_detached": 262,
+          "native_input_ordering_rows_detached": 27080,
+          "native_input_parquet_key_filter_rows_decoded": 0,
+          "native_input_parquet_key_filter_rows_selected": 0,
+          "native_input_parquet_payload_rows_decoded": 0,
+          "native_source_ranked_sources": 0
+        }
+      },
+      "sha256": "1d9e523664c381cbac62a09a9a52e0c3e696218c5e6944881959e2eb81898bb8"
+    }
+  },
+  "ranked-key-sweep": {
+    "1000000": {
+      "queries": {
+        "broad_filter": {
+          "native_input_batches": 80,
+          "native_input_columnar_buffer_bytes_copied": 0,
+          "native_input_ordering_batches_detached": 0,
+          "native_input_ordering_rows_detached": 0,
+          "native_input_parquet_key_filter_rows_decoded": 1000000,
+          "native_input_parquet_key_filter_rows_selected": 500267,
+          "native_input_parquet_payload_rows_decoded": 500267,
+          "native_source_ranked_sources": 0
+        },
+        "inner_join": {
+          "native_input_batches": 30,
+          "native_input_columnar_buffer_bytes_copied": 0,
+          "native_input_ordering_batches_detached": 0,
+          "native_input_ordering_rows_detached": 0,
+          "native_input_parquet_key_filter_rows_decoded": 1000000,
+          "native_input_parquet_key_filter_rows_selected": 20201,
+          "native_input_parquet_payload_rows_decoded": 20201,
+          "native_source_ranked_sources": 0
+        },
+        "selective_filter": {
+          "native_input_batches": 28,
+          "native_input_columnar_buffer_bytes_copied": 0,
+          "native_input_ordering_batches_detached": 0,
+          "native_input_ordering_rows_detached": 0,
+          "native_input_parquet_key_filter_rows_decoded": 1000000,
+          "native_input_parquet_key_filter_rows_selected": 4979,
+          "native_input_parquet_payload_rows_decoded": 4979,
+          "native_source_ranked_sources": 0
+        },
+        "string_distinct": {
+          "native_input_batches": 140,
+          "native_input_columnar_buffer_bytes_copied": 6696220,
+          "native_input_ordering_batches_detached": 1,
+          "native_input_ordering_rows_detached": 2048,
+          "native_input_parquet_key_filter_rows_decoded": 0,
+          "native_input_parquet_key_filter_rows_selected": 0,
+          "native_input_parquet_payload_rows_decoded": 0,
+          "native_source_ranked_sources": 0
+        },
+        "string_filter": {
+          "dictionary_text_batches": 500,
+          "dictionary_text_dictionary_batches": 0,
+          "dictionary_text_dictionary_kernel_calls": 0,
+          "dictionary_text_logical_rows": 1000000,
+          "dictionary_text_no_dictionary_batches": 500,
+          "dictionary_text_no_reduction_batches": 0,
+          "dictionary_text_row_kernel_calls": 1000000,
+          "native_input_batches": 140,
+          "native_input_columnar_buffer_bytes_copied": 228956,
+          "native_input_ordering_batches_detached": 0,
+          "native_input_ordering_rows_detached": 0,
+          "native_input_parquet_key_filter_rows_decoded": 0,
+          "native_input_parquet_key_filter_rows_selected": 0,
+          "native_input_parquet_payload_rows_decoded": 0,
+          "native_source_ranked_sources": 0
+        },
+        "top_k": {
+          "native_input_batches": 140,
+          "native_input_columnar_buffer_bytes_copied": 837506,
+          "native_input_ordering_batches_detached": 201,
+          "native_input_ordering_rows_detached": 20100,
+          "native_input_parquet_key_filter_rows_decoded": 0,
+          "native_input_parquet_key_filter_rows_selected": 0,
+          "native_input_parquet_payload_rows_decoded": 0,
+          "native_source_ranked_sources": 0
+        }
+      },
+      "sha256": "8a2dc545c79ab08ee47338f5f09526810278a844496444d1d88f449956dcab34"
+    },
+    "5000000": {
+      "queries": {
+        "broad_filter": {
+          "native_input_batches": 320,
+          "native_input_columnar_buffer_bytes_copied": 0,
+          "native_input_ordering_batches_detached": 0,
+          "native_input_ordering_rows_detached": 0,
+          "native_input_parquet_key_filter_rows_decoded": 5000000,
+          "native_input_parquet_key_filter_rows_selected": 2499338,
+          "native_input_parquet_payload_rows_decoded": 2499338,
+          "native_source_ranked_sources": 0
+        },
+        "inner_join": {
+          "native_input_batches": 31,
+          "native_input_columnar_buffer_bytes_copied": 0,
+          "native_input_ordering_batches_detached": 0,
+          "native_input_ordering_rows_detached": 0,
+          "native_input_parquet_key_filter_rows_decoded": 5000000,
+          "native_input_parquet_key_filter_rows_selected": 100361,
+          "native_input_parquet_payload_rows_decoded": 100361,
+          "native_source_ranked_sources": 0
+        },
+        "selective_filter": {
+          "native_input_batches": 30,
+          "native_input_columnar_buffer_bytes_copied": 0,
+          "native_input_ordering_batches_detached": 0,
+          "native_input_ordering_rows_detached": 0,
+          "native_input_parquet_key_filter_rows_decoded": 5000000,
+          "native_input_parquet_key_filter_rows_selected": 24979,
+          "native_input_parquet_payload_rows_decoded": 24979,
+          "native_source_ranked_sources": 0
+        },
+        "string_distinct": {
+          "native_input_batches": 620,
+          "native_input_columnar_buffer_bytes_copied": 30719502,
+          "native_input_ordering_batches_detached": 1,
+          "native_input_ordering_rows_detached": 2048,
+          "native_input_parquet_key_filter_rows_decoded": 0,
+          "native_input_parquet_key_filter_rows_selected": 0,
+          "native_input_parquet_payload_rows_decoded": 0,
+          "native_source_ranked_sources": 0
+        },
+        "string_filter": {
+          "dictionary_text_batches": 2460,
+          "dictionary_text_dictionary_batches": 0,
+          "dictionary_text_dictionary_kernel_calls": 0,
+          "dictionary_text_logical_rows": 5000000,
+          "dictionary_text_no_dictionary_batches": 2460,
+          "dictionary_text_no_reduction_batches": 0,
+          "dictionary_text_row_kernel_calls": 5000000,
+          "native_input_batches": 620,
+          "native_input_columnar_buffer_bytes_copied": 28494876,
+          "native_input_ordering_batches_detached": 0,
+          "native_input_ordering_rows_detached": 0,
+          "native_input_parquet_key_filter_rows_decoded": 0,
+          "native_input_parquet_key_filter_rows_selected": 0,
+          "native_input_parquet_payload_rows_decoded": 0,
+          "native_source_ranked_sources": 0
+        },
+        "top_k": {
+          "native_input_batches": 620,
+          "native_input_columnar_buffer_bytes_copied": 29083142,
+          "native_input_ordering_batches_detached": 262,
+          "native_input_ordering_rows_detached": 27080,
+          "native_input_parquet_key_filter_rows_decoded": 0,
+          "native_input_parquet_key_filter_rows_selected": 0,
+          "native_input_parquet_payload_rows_decoded": 0,
+          "native_source_ranked_sources": 0
+        }
+      },
+      "sha256": "a801f1a33f35035820b02cc4ff799e9ebd7544ffdc95008757f452446a0b1286"
+    }
+  }
+}
