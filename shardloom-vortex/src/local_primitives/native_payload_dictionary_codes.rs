@@ -101,11 +101,16 @@ pub(super) fn collect(
         }
         // Order and repeats cannot change membership. A failed UTF-8
         // proof is diagnosed later with the original ordered take.
+        // A complete slice is already expressed in the code owner's
+        // coordinates. Only a gather needs a second position bitmap.
         let mut selected = [0_u64; ROWS / WORD];
-        for (i, row) in rows.iter().enumerate() {
-            super::super::check(i, context)?;
-            if let Some(at) = row.filter(|&at| live(at)) {
-                selected[at / WORD] |= 1 << (at % WORD);
+        let complete = matches!(rows, Rows::All(len) if len == codes.len());
+        if !complete {
+            for (i, row) in rows.iter().enumerate() {
+                super::super::check(i, context)?;
+                if let Some(at) = row.filter(|&at| live(at)) {
+                    selected[at / WORD] |= 1 << (at % WORD);
+                }
             }
         }
         let mut start = 0;
@@ -116,7 +121,12 @@ pub(super) fn collect(
                     return Err(failed("packed dictionary block exceeds its source"));
                 }
                 for (at, &value) in (start..).zip(block) {
-                    if selected[at / WORD] & (1 << (at % WORD)) != 0 {
+                    let present = if complete {
+                        live(at)
+                    } else {
+                        selected[at / WORD] & (1 << (at % WORD)) != 0
+                    };
+                    if present {
                         refs.add(i128::from(value), domain)?;
                     }
                 }

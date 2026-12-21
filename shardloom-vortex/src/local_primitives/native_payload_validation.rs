@@ -7,13 +7,28 @@ use super::{
 use crate::resident_session::NativeExecutionContext;
 use shardloom_core::Result;
 use vortex::array::{
-    ArrayRef, Columnar, ExecutionCtx, IntoArray, VortexSessionExecute as _, dtype::DType,
-    memory::HostMemorySessionExt as _,
+    ArrayRef, Columnar, ExecutionCtx, IntoArray, VortexSessionExecute as _, arrays::Dict,
+    dtype::DType, memory::HostMemorySessionExt as _,
 };
 
 #[path = "native_payload_validation_typed.rs"]
 mod typed;
+pub(super) use typed::dictionary::checked_selection;
 pub(super) use typed::{prove_decimal, prove_nested, prove_selection};
+
+/// A complete source or slice has already resolved its row domain. Never
+/// widen this proof across a parent mask or an earlier dictionary owner.
+pub(super) fn prove_complete_dictionary(
+    column: &ArrayRef,
+    dtype: &DType,
+    rows: Rows<'_>,
+    context: &NativeExecutionContext<'_>,
+) -> Result<bool> {
+    if !matches!(rows, Rows::All(n) if n == column.len()) || column.dtype() != dtype {
+        return Ok(false);
+    }
+    typed::dictionary::prove(column, rows, context)
+}
 
 /// Visit the same complete field domains as `detach`, keeping no payload rows.
 /// Rich and nullable records share the copier's parent masks and field order;
@@ -45,7 +60,23 @@ pub(in crate::local_primitives) fn validate_record(
     let mut execution = context.native_session().create_execution_ctx();
     for (name, dtype) in fields {
         context.check_cancelled()?;
-        let column = super::super::logical_field_from_native_array(array, name)?
+        let column = super::super::logical_field_from_native_array(array, name)?;
+        let column = if column.is::<Dict>() {
+            let rows = Rows::All(array.len());
+            if prove_complete_dictionary(&column, dtype, rows, context)? {
+                continue;
+            }
+            checked_selection(
+                &column,
+                rows,
+                &context.native_session().host_allocator(),
+                &mut execution,
+                context,
+            )?
+        } else {
+            column
+        };
+        let column = column
             .execute::<Columnar>(&mut execution)
             .map(IntoArray::into_array)
             .map_err(vortex_error)?;
