@@ -502,6 +502,44 @@ class FirstUseEvidenceTests(unittest.TestCase):
             self.assertIn(text, report)
         self.assertIn(report.split("\n\n")[0], (folder / "README.md").read_text(encoding="utf8"))
 
+    def test_key_admission_keeps_the_parent_despite_join_and_engine_gains(self):
+        folder = HERE / "key-admission"
+        runs = json.loads((folder / "runs.json").read_bytes())
+        parent = json.loads((HERE / "report-owners/runs.json").read_bytes())["candidate"]
+        self.assertEqual(runs["retained_record"], self.verify["BOUNDARY_RUNS"])
+        self.assertEqual(runs["parent"]["revision"], parent["revision"])
+        for key in ("binary", "library"):
+            self.assertNotEqual(runs["candidate"]["runtime"][key], parent["runtime"][key])
+        self.assertFalse(self.verify["comparison"](key_admission=True)[2])
+        _, changes, pairs = self.verify["verified"](key_admission=True)
+        self.assertEqual(changes["all"].faster, (103, 237, 251, 211, 307, 154))
+        for group in ("all", "matched", "prepared"):
+            self.assertLess(changes[group].delta[1], 0)
+        self.assertGreater(changes["all"].delta[0], 0)
+        self.assertGreater(changes["all"].delta[-1], 0)
+        self.assertLess(changes["prepared"].delta[-1], 0)
+        joins = [(r, a, b) for r, a, b in pairs
+                 if r["role"] != "interface" and r["family"] in {"joins", "multiway_joins"}]
+        self.assertEqual(len(joins), 102)
+        self.assertEqual(sum(b[1] < a[1] for _, a, b in joins), 58)
+        self.assertLess(sum(b[1] - a[1] for _, a, b in joins), 0)
+        scale = [(r["seq"], b[1] < a[1]) for r, a, b in joins if r["profile"] == "scale"]
+        self.assertEqual(scale, [("759", True), ("762", True), ("791", True)])
+        launches = self.verify["cli_history"](through="key-admission")
+        self.assertEqual(len(launches), 22)
+        self.assertEqual(launches[-1][0], runs["candidate"]["runtime"]["binary"])
+        self.assertEqual(launches[-1][2], [b[2] for row, _, b in pairs if row["surface"] == "cli_sql"])
+        report = self.verify["report"](key_admission=True)
+        for text in (
+            "24.082950 → 24.109531", "12.818847 → 12.754966", "24.040425 → 24.067221",
+            "4.423330 → 4.364713  58 faster", "1.240912 → 1.203741  3 faster",
+            "791 engine  0.709271 → 0.685284", "791 engine  0.688915 → 0.692980",
+            "144.132203 → 143.001430", "125.108274 → 123.883634",
+            "Supplementary inputs identical to the paired parent (80/80)",
+        ):
+            self.assertIn(text, report)
+        self.assertIn(report.split("\n\n")[0], (folder / "README.md").read_text(encoding="utf8"))
+
     def test_report_owners_improve_setup_preserve_native_binaries_and_keep_original_parent(self):
         folder = HERE / "report-owners"
         runs = json.loads((folder / "runs.json").read_bytes())

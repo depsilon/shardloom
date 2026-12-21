@@ -245,6 +245,15 @@ fell from 8.278287 to 7.906555 s. Complete 489-request workflows saved
 0.327803 s. Public collection and both engine groups rose with the
 same native binaries. Preserve the native observations independently.
 
+The [inline key sample trial](../benchmarks/native-requests-formats-2026-12-19/first-use/key-admission/README.md)
+stopped after 33 or 34 lookups on repeated validated keys while retaining
+the ordered check of all 256 direct dictionary codes. The three largest
+original joins saved 0.037171 s in the engine. The complete 489 added
+0.026581 s. Keep the existing sampling rule. The focus for a new
+proposal is avoiding group updates or repeated identity construction
+across a whole admitted batch. Preserve visit order, equality and
+accounted memory even if an early sample contains only one key.
+
 [Caller detail](../benchmarks/evidence/native-request-costs-2026-12-17/dataframe.csv)
 also separates file opening (1.693 ms) from reading Parquet footers
 (75.191), Vortex footers (26.349) and IPC footers (0.996).

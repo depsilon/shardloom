@@ -415,7 +415,10 @@ records completed decisions. Preserve the per-request regressions.
        found the same label payload encodings and different zone metadata.
        Nullable build selections now use that field's prior proof for
        present coordinates. The sealed index now supplies unique build
-       positions without constructing duplicate iterators. Check which
+       positions without constructing duplicate iterators. The
+       [shorter key sample](../benchmarks/native-requests-formats-2026-12-19/first-use/key-admission/README.md)
+       reduced repeated probes but missed the 489 workflow decision.
+       Keep the original cache admission rule. Check which
        hidden values a held source can prove before opening their data,
        then follow work into grouped updates. Preserve selection order,
        validity, cancellation and the original error for unproved values.
@@ -630,6 +633,17 @@ records completed decisions. Preserve the per-request regressions.
       skipped hot-group inspection. The 102 original joins added
       0.039289 s of engine time despite 81 faster requests. Preserve
       both Vortex regressions and the differing read counts.
+    - [x] **Check plain reads through the reporting boundary.** The
+      [dependency comparison](../benchmarks/native-requests-formats-2026-12-19/first-use/report-owners/README.md)
+      improved setup on 458 of 459 DataFrame calls and saved 0.327803 s
+      across the 489 workflows. Keep the native reference and the two
+      higher engine observations on byte-identical native binaries.
+    - [x] **Check conclusive group key samples.** The
+      [admission trial](../benchmarks/native-requests-formats-2026-12-19/first-use/key-admission/README.md)
+      preserved the last direct-key error and checked all 1,125 answers.
+      The 102 original joins saved 0.058617 s in the engine. The 489
+      workflows added 0.026581 s. Drop the candidate and retain the
+      report dependency control for the next test.
     - [x] **Test shared operator work.** The [results](operator-experiments-2026-12-17.md#results-on-the-retained-build)
       map all thirty proposals to their trials or inspection evidence.
       Stable integer placement avoided comparisons across shuffled

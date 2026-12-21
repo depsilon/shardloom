@@ -44,7 +44,11 @@ alongside the increased costs on both Vortex joins at scale.
 [Deferring report and command dependencies](report-owners/README.md)
 then saved 0.327803 s across the 489 workflows. The same native binaries
 recorded 0.056861 s more engine time. Setup improved on 458 of 459
-DataFrame requests.
+DataFrame requests. The [shorter key sample](key-admission/README.md)
+improved the 102 joins in aggregate and lowered both engine totals.
+The 489 workflows rose by 0.026581 s, so the report and command change
+remains the retained control. The larger 1,125 total fell by 1.130773 s.
+CSV collection outside the engine contributed 0.991099 s of that fall.
 
 This check compares the local Python changes with `f891ca925`. It starts
 no native session, opens no dataset and takes no timings. The [first-use
