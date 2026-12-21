@@ -1,0 +1,244 @@
+{
+  "admission": "19524ae65f69d544696b479c7c8188046c0dc3d54c984dfb83ecdd1157e08a5e",
+  "blocks": [
+    26,
+    489,
+    159,
+    159
+  ],
+  "candidate": {
+    "archive_evidence": {
+      "admission": "19524ae65f69d544696b479c7c8188046c0dc3d54c984dfb83ecdd1157e08a5e",
+      "checks": "4c0cd7955b35fb5e7870c1c3186aa55f532d85a67cde8c60ad694ef9fd9ecf54",
+      "direct-vortex_export": "b39869b4e9cf12090337c70cac89ec9eb96ac6eb0e53c1665e63271492a8b671",
+      "direct-vortex_format_seal": "059711088fb31ffcd43f26930002fa0752acb25711c280f94b1507c4b64e3245",
+      "direct-vortex_formats": "ffcf674177d9b679bd8c6925811b755bdb47f08d5f25b8648c55ac4da734c716",
+      "native": "80f257631b23c051b194c17f712ee22b6555f4fa1ba6c3c2704c36192bece493",
+      "native_receipt": "d9e88612874e7af2a2c020ac6c92f0b5d1ce34e75971aa6eb4d1016f5475c749",
+      "orc_export": "7eb4d8e13e592a5cf17de7c3f7058ac9fe615721805d4bc034cf5613baa1a51d",
+      "orc_format_seal": "7f89bd2b838f63deb9b660b43596cf82c156dbd872cdbcbb353f33f50a7ef0de",
+      "orc_formats": "bcb079eb4288bf0250edb52f779f15dff777e400f3a58a1180e52ab18dca1071",
+      "packages": "27ff3216f52bfb1a54b139213ffee4ad9de98889b4edd5eb669c37ecda073552",
+      "programs": "9ccecd119fce63550f703dc56a83ea253a83b34cd31fb63cc9f40d5fbfed4e71",
+      "runner": "510307b89bda55ecfd836dc9103cfc53eab90435937646626faa6532e95b0d5d",
+      "scale_replay": "215ccee2e5346ec91e5a2239b5ecdfab37c46a826b1d316c51d9d6643cba2079",
+      "scope": "4da93748e7417e6f7fdaf7d3388298a65294ac7cdd28be664d1f7638da348750",
+      "started": "c25121ffdaf4d8669fabcf5c85082591b2c357169bddc8dc3760bb8c34f5b44f",
+      "surface_audit": "13350890de316e81f38278ac2572ac435801fb630fc982f45d318734e935d9d6"
+    },
+    "attempts": 833,
+    "files": {
+      "changes.csv": "b6749dd0d356da71fd85a5b542d1716d845e6b146fba04d87f7acd7ee99ed22a",
+      "formats.csv": "33a3c137c26ddc5d9b979ecfd93d3e69d307a88b17eab17b3e6b5e8d6e192b8a",
+      "observations.csv": "f08ef8c41ce5f7ff6377fd679c93b24417c44bbbb524c0931f519813f010588d",
+      "public-clocks.csv": "ffc05e99a23d989bf252c0f47114e7cdf6f496a63d4579523cabbae67f661f5f",
+      "scale.json": "a19b5443a94c86514e127c73dd9cad0a3954e98cda3227bf2d7d6548ed0020fd",
+      "sources.csv": "8646541ddfdf84f25dce481d50aa414c4b1ec8595c1622d604f159513868328d",
+      "work.csv": "2b83ef0ec6cf94698623c52b011de50289404b687e2eee0ebdb37e4909689a88"
+    },
+    "native_no_fallback": 833,
+    "original_seal": "1d3937e71a0c62ad45569a5e9bf8688baa61af527968deba691fc6aa5754b399",
+    "passed": 833,
+    "revision": "939371c172a376c7097e8a6bea320a151ebdd648",
+    "runtime": {
+      "_native.abi3.so": "f5a9f728e70bbe5e17fac3eba7f7661cd556a3adafd5dcf0db2126341d6f4478",
+      "shardloom": "1cb06d7e19364cf11752298d6752f4206f4db7d65820fb4052326382f4b890f9"
+    },
+    "scale_seal": "d2eff2741d563f1b9bb3addcfa5953c60920e6279b47caad95c318c7e3a9a659",
+    "tree": "fb338039bb8da945e0d23620162c0ab8d7b28fa1"
+  },
+  "checks": {
+    "public": {
+      "binding": 38,
+      "complete": 38,
+      "controls": 400,
+      "offline": 23,
+      "protocol": 5
+    },
+    "rust": {
+      "cli": {
+        "failed": 0,
+        "filtered": 36,
+        "ignored": 0,
+        "measured": 0,
+        "passed": 1373
+      },
+      "ranges": {
+        "failed": 0,
+        "filtered": 5342,
+        "ignored": 0,
+        "measured": 0,
+        "passed": 7
+      },
+      "vt": {
+        "failed": 0,
+        "filtered": 46,
+        "ignored": 42,
+        "measured": 0,
+        "passed": 5261
+      },
+      "wt": {
+        "failed": 0,
+        "filtered": 8,
+        "ignored": 0,
+        "measured": 0,
+        "passed": 3434
+      }
+    }
+  },
+  "parent": {
+    "record": "76bb2eccc72eab9ffa48008e8fd66984a57d40f6f9af569fcc34e806c8f7459a",
+    "revision": "9203b181990bddc9a8817177076bd9368fae083e",
+    "runtime": {
+      "_native.abi3.so": "9d4b540b45d707b4f3bc708f85c3de6b25ed5b94dc4f4084a0f860abbcaf5822",
+      "shardloom": "9cd5620d064e4ee23d35ea273536c20de66153198047d555ab66fc568af20968"
+    },
+    "seal": "2f08527a25a8f456690dce8944b980beafdb6ae75bc16c09c5ed245e6fd5ba68",
+    "tree": "3d9ead58d7253e533b6f55f913348c162702d94a"
+  },
+  "scale_control": {
+    "portable": "36caeae3dfdffbf68acd8e4414e452b647549dbe8607924d27ae3b16c829ec06",
+    "scale": "b278d30e7436db102de0bd68291e97e742b8a23092af17858fc652aa49bf864a",
+    "scale_source": "1118f3395e0c018dba09fc9cb5150b71e3b46bb7"
+  },
+  "scale_engine_improved": false,
+  "schema": "shardloom.parquet_arrow_and_regression.v1",
+  "scoring": "Required accounting correction. Validate all results and compare the full 489 workflow plus both engine cohorts, scale 26, direct and ORC to the immediate retained grouping parent. Do not score the dropped Python build as parent. A correction of premature release is independent of a speed claim, preserve losses and the existing speed reference when slower.",
+  "settings": {
+    "attempts": 1,
+    "cache_reset": false,
+    "legacy_workers": 2,
+    "memory_bytes": 2147483648,
+    "query_parallelism": 1,
+    "retries": 0,
+    "scale_workers": 4,
+    "warmups": 0
+  },
+  "totals": {
+    "candidate": {
+      "1000000": {
+        "engine_ns": 132642750,
+        "sql_to_arrow_ns": 150752543
+      },
+      "5000000": {
+        "engine_ns": 507699709,
+        "sql_to_arrow_ns": 521596625
+      },
+      "all489": {
+        "attempts": 489,
+        "current_collect_s": "15.4989873219747095668",
+        "current_engine_s": "12.391911287",
+        "delivery_s": "0.06043541792314499625",
+        "setup_s": "8.5325071332044899287",
+        "workflow_s": "24.0919298731023446777"
+      },
+      "direct-vortex": {
+        "attempts": 159,
+        "current_collect_s": "5.9620967813534662186",
+        "current_engine_s": "4.973307462",
+        "delivery_s": "0.02166846906766295436",
+        "setup_s": "2.816678098984994009",
+        "workflow_s": "8.800443349406123184"
+      },
+      "interface": {
+        "attempts": 12,
+        "current_collect_s": "0.0673765831161290413",
+        "current_engine_s": "0.013766167",
+        "delivery_s": "0.00482216686941683300",
+        "setup_s": "0.0871466230601072317",
+        "workflow_s": "0.1593453730456531097"
+      },
+      "matched": {
+        "attempts": 318,
+        "current_collect_s": "9.4949990304885432324",
+        "current_engine_s": "7.429806163",
+        "delivery_s": "0.03402774804271757600",
+        "setup_s": "5.630242266692221152",
+        "workflow_s": "15.159269045223481991"
+      },
+      "orc": {
+        "attempts": 159,
+        "current_collect_s": "5.7639320821035653187",
+        "current_engine_s": "4.842317537",
+        "delivery_s": "0.01672016724478453397",
+        "setup_s": "2.833333833492361009",
+        "workflow_s": "8.613986082840710921"
+      },
+      "prepared": {
+        "attempts": 159,
+        "current_collect_s": "5.9366117083700372931",
+        "current_engine_s": "4.948338957",
+        "delivery_s": "0.02158550301101058725",
+        "setup_s": "2.815118243452161545",
+        "workflow_s": "8.773315454833209577"
+      },
+      "scale26": {
+        "engine_ns": 640342459,
+        "sql_to_arrow_ns": 672349168
+      }
+    },
+    "parent": {
+      "1000000": {
+        "engine_ns": 132477709,
+        "sql_to_arrow_ns": 150618874
+      },
+      "5000000": {
+        "engine_ns": 494225709,
+        "sql_to_arrow_ns": 507655914
+      },
+      "all489": {
+        "attempts": 489,
+        "current_collect_s": "15.5569715530145913679",
+        "current_engine_s": "12.452953129",
+        "delivery_s": "0.06065550923813134431",
+        "setup_s": "8.5182519999798387227",
+        "workflow_s": "24.1358790622325614459"
+      },
+      "direct-vortex": {
+        "attempts": 159,
+        "current_collect_s": "5.9919959180988371332",
+        "current_engine_s": "4.991650794",
+        "delivery_s": "0.02213450276758521797",
+        "setup_s": "2.8383559189969673784",
+        "workflow_s": "8.852486339863389680"
+      },
+      "interface": {
+        "attempts": 12,
+        "current_collect_s": "0.0775467898929491653",
+        "current_engine_s": "0.016718249",
+        "delivery_s": "0.00484450301155447952",
+        "setup_s": "0.0864877951098605998",
+        "workflow_s": "0.1688790880143642429"
+      },
+      "matched": {
+        "attempts": 318,
+        "current_collect_s": "9.4725176736246794925",
+        "current_engine_s": "7.413434378",
+        "delivery_s": "0.03443467826582491402",
+        "setup_s": "5.6216352091869339365",
+        "workflow_s": "15.128587561077438298"
+      },
+      "orc": {
+        "attempts": 159,
+        "current_collect_s": "5.7101203720085323359",
+        "current_engine_s": "4.784210169",
+        "delivery_s": "0.01697183807846158741",
+        "setup_s": "2.814183833310380583",
+        "workflow_s": "8.541276043397374460"
+      },
+      "prepared": {
+        "attempts": 159,
+        "current_collect_s": "6.0069070894969627101",
+        "current_engine_s": "5.022800502",
+        "delivery_s": "0.02137632796075195077",
+        "setup_s": "2.8101289956830441864",
+        "workflow_s": "8.838412413140758905"
+      },
+      "scale26": {
+        "engine_ns": 626703418,
+        "sql_to_arrow_ns": 658274788
+      }
+    }
+  },
+  "workflow489_improved": true
+}

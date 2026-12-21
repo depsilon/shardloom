@@ -1904,6 +1904,14 @@ The grant, observed background limit and credit release remain under
 test. This change uses an existing lane. It leaves the PulseWeave
 ceiling, range assignment and Capillary handoff limits unchanged.
 
+The [ordered consumption check](../benchmarks/parquet-arrow-2026-12-21/range-ownership/README.md)
+also fills the remaining grant before the two summaries are accepted.
+Removing a completed task from the queue used to release 4,096 bytes
+before the consumer finished. Keep its reservation through the callback,
+including an error return. Drop any unconsumed result before releasing
+that reservation. Arrays retained by the caller keep independent payload
+owners after this point.
+
 ### Counting IPC file rows from checked message headers
 
 The same #1737 evidence contains three unfiltered IPC `COUNT(*)` requests

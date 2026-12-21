@@ -396,11 +396,13 @@ records completed decisions. Preserve the per-request regressions.
     - **December 21 maintainer order.** Finish the following two shared
       items before resuming the individual operator trials. Numbers in
       parentheses refer to the maintainer's six-item queue.
-    - [ ] **Shared contracts (6), first.** Remove unnecessary work from
-      Python declarations and check SQL, DataFrame and CLI parity. Compare
-      first use through collection on identical native binaries. Keep
-      task and payload reservations until consumption, including failures.
-      Check both ingest probes against persisted Vortex values and layouts.
+    - [x] **Shared contracts (6).** The [scalar declaration trial](../benchmarks/parquet-arrow-2026-12-21/deferred-scalars/README.md)
+      reduced setup but lost the complete workflow on identical binaries.
+      Keep the current declarations. The [range ownership fix](../benchmarks/parquet-arrow-2026-12-21/range-ownership/README.md)
+      keeps task credit through ordered consumption. Preserve the separate
+      payload owners. All 400 public controls passed and both retained
+      writer probes passed persisted byte and readback checks. Keep the
+      earlier scale reference alongside this corrected build.
     - [ ] **Source-aware execution (5), second.** Trace selected positions,
       generation, dictionary identity and live ownership through FileKernel,
       Chrysalis and Vortex into joins, set operations, groups and windows.
