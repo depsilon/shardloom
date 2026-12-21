@@ -383,13 +383,19 @@ records completed decisions. Preserve the per-request regressions.
       The 26-query engine sum fell from 1,214.600 to 626.703 ms.
       Keep the preceding 489 workflow reference. Setup increased
       0.349480 s despite lower engine time on both main cohorts.
-    - [ ] **Shared work before more operators.** Trace FileKernel demand
-      through Chrysalis and the Vortex owner. At 5M the two-key query
-      reused none of 15M field rows. Check dictionary retention, exact
-      generation and row coverage, allocation credit and eviction together.
-      Measure worker use, queues and retained capacity before changing
-      PulseWeave grants. Separate fresh source and wheel setup from new
-      and repeated declarations. Keep one shared native request path.
+    - [x] **First use and worker measurements.** The [unscored diagnostic](../benchmarks/parquet-arrow-2026-12-21/shared-costs/README.md)
+      verified 60 public actions and 16 range traces. Source compilation
+      accounted for 71% of fresh DataFrame setup. Declaring another frame
+      on the same client averaged about 0.1 ms. No phase waited for a
+      worker limit or memory grant. Keep PulseWeave defaults. Investigate
+      ordered consumption for Top 100 and input readiness for joins.
+    - [ ] **Shared source coverage.** At 5M the ordered two-key query
+      reused none of 15M field rows. Check dictionary retention through
+      FileKernel and Chrysalis, exact generation, row coverage, allocation
+      credit and eviction together. Keep each Vortex domain with its owner.
+    - [ ] **Fresh setup.** Reduce mandatory Python definitions without
+      moving the cost into first collection. Verify lazy exports, bindings
+      and every public entry point against a byte-identical native build.
     - Use the remaining positive gaps at 5M to reprioritize the next
       three tests after the shared work. Their combined share is 65.42%.
     - [ ] **String prefix filtering.** Check dictionary and selection

@@ -1,0 +1,54 @@
+{
+  "comparators": 0,
+  "control": "76bb2eccc72eab9ffa48008e8fd66984a57d40f6f9af569fcc34e806c8f7459a",
+  "files": {
+    "answers.csv": "eb2fa0cc98875810147058362368227d8891a28ee180cd112e95326d6f6893ee",
+    "components.csv": "cc996681ebf0f28f914b9ab17048b1818ec2c78dcb1b9fe98704a3b2b5d36af7",
+    "phases.csv": "2ecb03776413becf2100e6905b615f192f04d9a4c833e100ef8c80e6796bb045",
+    "ranges.csv": "7e279aa1810c29a8724dd8ef3ad5fce3d0b711eb986e253824246686849d49d0",
+    "stages.csv": "54ee3bbaaabf0507b8b44f4bb15e41d9d35241c7d97cc6e91c0751a4e109e22c"
+  },
+  "hardware": {
+    "chip": "Apple M5",
+    "python": "3.13.13 (main, Apr  7 2026, 18:19:01) [Clang 21.0.0 (clang-2100.0.123.102)]",
+    "ram": 17179869184,
+    "system": "macOS-27.2.1-arm64-arm-64bit-Mach-O"
+  },
+  "scored": false,
+  "setup": {
+    "analysis": "2a2cd03a1fa3170dd70fba10a8ec47ad642999236eb60356b46161674a49bbcf",
+    "attempts": 66,
+    "code": {
+      "analysis.py": "9179c6bc0a83ce8c1dab6cdbef35b31d024c525226d615545c8e85a94f0cf08c",
+      "study.py": "d6e66caf515b0af5dcfc86082dde78a4abb80951462b52479136c28abf93d3d6",
+      "trace_setup.py": "f14678894c88aa7855fb43a4f80507eff3804261247c31fcf378a8d4bf04f097"
+    },
+    "completion": "719313c6c742c7db43c081d25a23e352c3a8ef240a7dd0b5138aa49191015841",
+    "methods": "One first use per declared cell. Fresh process, opposite package order on alternating pairs. New client, new frame in that session, same frame bind only after the verified action. Application examples stop at plan declaration.",
+    "plan": "bdf223b5c4c067fc2ad407fd2de607cfaba01a428f88380e9875e98579de5073",
+    "revision": "9203b181990bddc9a8817177076bd9368fae083e",
+    "runtime": {
+      "_native.abi3.so": "9d4b540b45d707b4f3bc708f85c3de6b25ed5b94dc4f4084a0f860abbcaf5822",
+      "shardloom": "9cd5620d064e4ee23d35ea273536c20de66153198047d555ab66fc568af20968"
+    }
+  },
+  "workers": {
+    "attempts": 16,
+    "code": {
+      "SHA256SUMS": "2bcf644b8dfb2fd38a2764073d3e1a205cf5a614a6a44d9604209186973ab921",
+      "instrumentation.patch": "a5053141a3b49733afe760d970eb8ea0d4b34a28f00f3b3d2a8f353f4c4bf527",
+      "range_worker.py": "6d07c98e4abdb14138111a7b1d25e5a058b67af69bce86c7552fd4938eadc09a",
+      "release-build-1.json": "4555a4b2d60ff3778c056917f321960dca339dc36549fa1883f337e0432c6ee6",
+      "study.py": "6ade67031b36a6c9fc350b94b3363318f24905823b8d4881b2eff1bff73c4dda"
+    },
+    "completion": "831a5f1fb758b9859a8231dbc19cbf600f2a86a661e4083c836a81a7de26d37f",
+    "memory_gb": 2,
+    "methods": "Unscored. Full-aggregate scan, grouping variants, text, ordered handoff and join with one registered context per size. No rivals, retries, resets or warmups. Keep only these eight statements at each size in original order. Ordered waits overlap lane and consumer activity. No claim of an exact reproduction of prior context state.",
+    "parent": "c9ed07a413ca104e6b6c149cc14191d1ff62f342",
+    "plan": "d3de523263b9824d581dd72d0b196665da5b04120d402cb203d24ec81c29e2c1",
+    "revision": "4088245d6c2cfa3928a8f32d98acb6e3fa60cced",
+    "runtime": "7aa7c0e55a9c2ead457dcdbfbfaac01446308b5c5694a4d8b9fa758be15bb64d",
+    "threads": 4,
+    "tree": "4ae059dbe3937e55b934390bc8e8aff55d1a2829"
+  }
+}
