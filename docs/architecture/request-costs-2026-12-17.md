@@ -211,6 +211,16 @@ Measure process launch separately before changing the public adapter.
 The installed checks compare what loads and which plans bind. They do
 not predict a repeated call's latency.
 
+The [fragment validation comparison](../benchmarks/native-requests-formats-2026-12-19/first-use/fragment-facts/README.md)
+checked whether lexical analysis was the limiting cost. Across 47
+DataFrame shapes for a single input, setup made 13 tokenizer calls
+instead of 156. The larger reduction came during binding, from 1,960
+to 100. Median setup on the 459 timed DataFrame requests rose
+from 18.926 to 18.961 ms. Other work inside collection fell 0.031048 s
+on all 489. Neither observation justifies moving a second parser into
+the adapter. Keep the existing binder and measure the work that
+still runs before the first declaration.
+
 [Caller detail](../benchmarks/evidence/native-request-costs-2026-12-17/dataframe.csv)
 also separates file opening (1.693 ms) from reading Parquet footers
 (75.191), Vortex footers (26.349) and IPC footers (0.996).

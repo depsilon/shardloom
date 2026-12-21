@@ -392,7 +392,10 @@ records completed decisions. Preserve the per-request regressions.
        [named join trial](../benchmarks/native-requests-formats-2026-12-19/first-use/join-declarations/README.md)
        saved 13 SQL calls per format but lost 0.235171 s on the full 489.
        Keep the original join binder. Revisit joins only with a different
-       way to avoid work before binding.
+       way to avoid work before binding. The
+       [shared fragment trial](../benchmarks/native-requests-formats-2026-12-19/first-use/fragment-facts/README.md)
+       tested that approach. Fewer lexical passes did not improve setup.
+       Prioritize the cost of constructing the request on first use.
        Keep raw SQL on its admitted binder and preserve name resolution,
        error order, source identity, grants and cancellation. Check the
        same physical work across SQL, CLI, typed and DataFrame requests.
@@ -591,6 +594,13 @@ records completed decisions. Preserve the per-request regressions.
       Across 489 requests engine time fell from 12.909533 to 12.688864 s
       and workflow from 25.644295 to 24.810008 s. Keep the separate
       CLI launch control and slower CSV and Avro workflows in the record.
+    - [x] **Check shared declaration validation.** The
+      [fragment trial](../benchmarks/native-requests-formats-2026-12-19/first-use/fragment-facts/README.md)
+      kept both binaries fixed. The same 343 declarations reached
+      binding. The smaller tokenizer count did not carry into setup,
+      which rose 0.014126 s on the original 489. Workflow rose
+      0.076248 s there and fell 0.260078 s across 1,125. Drop the change
+      and retain the outer join build.
     - [x] **Test shared operator work.** The [results](operator-experiments-2026-12-17.md#results-on-the-retained-build)
       map all thirty proposals to their trials or inspection evidence.
       Stable integer placement avoided comparisons across shuffled

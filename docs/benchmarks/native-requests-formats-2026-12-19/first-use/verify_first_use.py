@@ -29,6 +29,7 @@ CODE_RUNS = "7cec8ddfa1e5126131980d9d8159368d8d662e0067e61041d64c07101b043984"
 GRANT_RUNS = "bc915afc66bebadd30969a2408a2be28e68f4cdab641c6f20b8d6f1885444973"
 OPERATION_RUNS = "88066949e60425feab9110bc6b7406d6e7ac479adb59685de86bf79bf5f4bc52"
 MATCH_RUNS = "a48937db8a71505aff659711cd305a045fe4b6f57c6c7ae7a54652cfc4c645aa"
+FRAGMENT_RUNS = "294bfd797998e48116dbb6a2ff7d4fefcd5817cfbea85d2e35ba3d8361923933"
 ORC_PAIR = "cada7954e156122a76466a3bd336a53db1798495c8d9ce56fbd42830c59a92b5"
 ARCHIVED = {
     # Receipt, retention, and the exact retained parent used for its 489 controls.
@@ -40,6 +41,7 @@ ARCHIVED = {
     "worker-grants": (GRANT_RUNS, True, "selected-codes", CODE_RUNS),
     "lazy-operations": (OPERATION_RUNS, True, "worker-grants", GRANT_RUNS),
     "nullable-matches": (MATCH_RUNS, True, "lazy-operations", OPERATION_RUNS),
+    "fragment-facts": (FRAGMENT_RUNS, False, "nullable-matches", MATCH_RUNS),
 }
 OFFSETS = "6672b668f6fc521987625f7bd83b0e530e5efb99f8e6e8ddc68c8630bf291ca8"
 
@@ -84,7 +86,7 @@ def check_builds(runs, *, owners=False, archived=False):
     if any((parent["runtime"][key] != candidate["runtime"][key]) != (comparison_name in native_trials) for key in binaries):
         raise ValueError("unexpected change to native runtime")
     schedule = [489, 636] if archived else [489, 489, 636]
-    controls = 560 if comparison_name == "lazy-operations" else native_trials.get(comparison_name, 105)
+    controls = 560 if comparison_name in {"lazy-operations", "fragment-facts"} else native_trials.get(comparison_name, 105)
     if (runs["freeze"] != schedule or runs["controls"] != controls
             or runs["installed_packages"]["files"] != 992 or runs["installed_packages"]["artifacts"] != 41
             or not formats.valid_sha(runs["installed_packages"]["inventory"])
@@ -407,7 +409,7 @@ def report(*, regressions=False, **options):
     if folder.name in {"selected-codes", "nullable-matches"}:
         lines.extend(_join_lines(folder, pairs))
     supplementary = {}
-    if folder.name in {"worker-grants", "lazy-operations", "nullable-matches"}:
+    if folder.name in {"worker-grants", "lazy-operations", "nullable-matches", "fragment-facts"}:
         supplementary = supplemental_changes(folder.name, [r for r, _, _ in pairs])
         lines.extend(["", "Supplementary inputs identical to the paired parent (80/80)"])
         reduced = [p for p in pairs if p[0]["seq"] != "795"]
@@ -417,7 +419,7 @@ def report(*, regressions=False, **options):
         extra = [p for records in supplementary.values() for p in records]
         lines.extend(["", "Supplementary only (636)", *_clock_lines(extra),
                       "", "All requests against the latest input controls (1125)", *_clock_lines(pairs + extra)])
-    if folder.name in {"window-declarations", "join-declarations", "selected-codes", "worker-grants", "lazy-operations", "nullable-matches"}:
+    if folder.name in {"window-declarations", "join-declarations", "selected-codes", "worker-grants", "lazy-operations", "nullable-matches", "fragment-facts"}:
         lines.extend(["", "CLI time outside the engine in public collection (ms)",
                       "Executable   Source       795 join   799 top-K   803 window"])
         for binary, source, values in cli_history(through=folder.name):
@@ -459,5 +461,6 @@ if __name__ == "__main__":
     group.add_argument("--worker-grants", action="store_true", help="Verify shared worker and reader controls.")
     group.add_argument("--lazy-operations", action="store_true", help="Verify deferred Python operations.")
     group.add_argument("--nullable-matches", action="store_true", help="Check outer join coverage and saved inputs.")
+    group.add_argument("--fragment-facts", action="store_true", help="Verify the shared declaration checks.")
     group.add_argument("--owners", action="store_true", help="Verify deferred Python owners on the new writer.")
     print(report(**vars(parser.parse_args())))

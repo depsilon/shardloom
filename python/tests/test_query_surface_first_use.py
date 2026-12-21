@@ -404,6 +404,38 @@ class FirstUseEvidenceTests(unittest.TestCase):
             self.assertIn(text, report)
         self.assertIn(report.split("\n\n")[0], (folder / "README.md").read_text(encoding="utf8"))
 
+    def test_fragment_checks_keep_the_retained_join_owner_and_record_both_decisions(self):
+        folder = HERE / "fragment-facts"
+        runs = json.loads((folder / "runs.json").read_bytes())
+        parent = json.loads((HERE / "nullable-matches/runs.json").read_bytes())["candidate"]
+        self.assertEqual(runs["retained_record"], self.verify["MATCH_RUNS"])
+        self.assertEqual(runs["parent"]["revision"], parent["revision"])
+        self.assertEqual(runs["candidate"]["runtime"], parent["runtime"])
+        self.assertEqual(runs["controls"], 560)
+        self.assertEqual(runs["checks"]["declarations"]["count"], 343)
+        self.assertEqual(runs["checks"]["wheel_declarations"]["pairs"], 18)
+        self.assertEqual(runs["checks"]["wheel"],
+                         dict(tests=647, failures=0, errors=0, skipped=0, status="passed"))
+        self.assertFalse(self.verify["comparison"](fragment_facts=True)[2])
+        _, changes, pairs = self.verify["verified"](fragment_facts=True)
+        self.assertEqual(changes["all"].faster, (210, 157, 271, 247, 100, 231))
+        self.assertLess(changes["all"].delta[2], 0)
+        for group in ("all", "matched", "prepared"):
+            self.assertGreater(changes[group].delta[-1], 0)
+        launches = self.verify["cli_history"](through="fragment-facts")
+        self.assertEqual(len(launches), 17)
+        self.assertEqual(launches[-1][0], launches[-2][0])
+        self.assertEqual(launches[-1][2], [b[2] for row, _, b in pairs if row["surface"] == "cli_sql"])
+        report = self.verify["report"](fragment_facts=True)
+        for text in (
+            "24.810008 → 24.886256", "24.765810 → 24.842422",
+            "12.688864 → 12.780746", "8.950519 → 8.964645",
+            "145.529480 → 145.269402", "120.719473 → 120.383147",
+            "Supplementary inputs identical to the paired parent (80/80)",
+        ):
+            self.assertIn(text, report)
+        self.assertIn(report.split("\n\n")[0], (folder / "README.md").read_text(encoding="utf8"))
+
     def test_current_reader_files_are_checked_against_the_paired_build(self):
         _, _, previous = self.verify["_supplemental_parent"]("nullable-matches")
         with (HERE / "nullable-matches/candidate/sources.csv").open(encoding="utf8", newline="") as f:

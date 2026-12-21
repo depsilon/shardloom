@@ -27,6 +27,9 @@ fixed and follows first use through result delivery.
 The [outer join comparison](nullable-matches/README.md) tests present
 build positions on those same inputs. It separates the two largest
 outer joins from an inner join control and the first CLI launch.
+The [fragment checks](fragment-facts/README.md) reduced tokenization
+before binding. Both decision groups took longer to complete. Keep
+the outer join build for the next comparison.
 
 This check compares the local Python changes with `f891ca925`. It starts
 no native session, opens no dataset and takes no timings. The [first-use
