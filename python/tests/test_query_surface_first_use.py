@@ -537,6 +537,34 @@ class FirstUseEvidenceTests(unittest.TestCase):
             self.assertIn(text, report)
         self.assertIn(report.split("\n\n")[0], (folder / "README.md").read_text(encoding="utf8"))
 
+    def test_label_domains_keep_original_workflows_and_supplementary_movements_separate(self):
+        folder = HERE / "label-domains"
+        runs = json.loads((folder / "runs.json").read_bytes())
+        parent = json.loads((HERE / "report-owners/runs.json").read_bytes())["candidate"]
+        self.assertEqual(runs["retained_record"], self.verify["BOUNDARY_RUNS"])
+        self.assertEqual(runs["parent"]["revision"], parent["revision"])
+        for key in ("binary", "library"):
+            self.assertNotEqual(runs["candidate"]["runtime"][key], parent["runtime"][key])
+        self.assertFalse(self.verify["comparison"](label_domains=True)[2])
+        _, changes, pairs = self.verify["verified"](label_domains=True)
+        self.assertEqual(changes["all"].faster, (90, 182, 159, 140, 207, 103))
+        self.assertLess(changes["all"].delta[1], 0)
+        self.assertGreater(changes["all"].delta[5], 0)
+        launches = self.verify["cli_history"](through="label-domains")
+        self.assertEqual(len(launches), 24)
+        self.assertEqual(launches[-1][0], runs["candidate"]["runtime"]["binary"])
+        self.assertEqual(launches[-1][2], [b[2] for row, _, b in pairs if row["surface"] == "cli_sql"])
+        report = self.verify["report"](label_domains=True)
+        for text in (
+            "24.082950 → 24.167929", "12.818847 → 12.806662", "24.040425 → 24.125701",
+            "4.423330 → 4.402272  32 faster", "1.240912 → 1.225951  2 faster",
+            "791 engine  0.709271 → 0.690813", "791 engine  0.688915 → 0.687867",
+            "144.132203 → 143.397455", "56.989321 → 56.222807",
+            "Supplementary inputs identical to the paired parent (80/80)",
+        ):
+            self.assertIn(text, report)
+        self.assertIn(report.split("\n\n")[0], (folder / "README.md").read_text(encoding="utf8"))
+
     def test_key_admission_keeps_the_parent_despite_join_and_engine_gains(self):
         folder = HERE / "key-admission"
         runs = json.loads((folder / "runs.json").read_bytes())

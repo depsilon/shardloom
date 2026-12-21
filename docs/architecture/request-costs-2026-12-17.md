@@ -254,13 +254,24 @@ proposal is avoiding group updates or repeated identity construction
 across a whole admitted batch. Preserve visit order, equality and
 accounted memory even if an early sample contains only one key.
 
+The [resident dictionary trial](../benchmarks/native-requests-formats-2026-12-19/first-use/label-domains/README.md)
+checked five referenced labels in a 3,000-label dictionary without
+gathering codes or text. Prepared and direct Vortex join 791 improved
+by 18.458 and 1.048 ms respectively. The timed calls included no
+activation counters. The original 489 workflows took 0.084979 s longer.
+Keep the existing proof and avoid assigning changes in CSV setup or
+collection to the Vortex validation fixture.
+
 The [frame action trial](../benchmarks/native-requests-formats-2026-12-19/first-use/frame-actions/README.md)
 removed 8,949 bytes of common Python source and lowered DataFrame setup
 by 0.268029 s. Other work in DataFrame collection rose 0.084816 s.
 The first CLI request added 0.617957 s end to end. Excluding it changes
 the direction of the comparison, so keep it in the decision and preserve
 the launch history by executable digest. Neither that observation nor
-a matching binary establishes a cause. Retain the prior implementation.
+a matching binary establishes a cause. The
+[CLI control](../../benchmarks/traditional_analytics/query_surface/adapters.py)
+uses a fresh subprocess with persistent workers disabled. Retain the
+prior implementation.
 
 [Caller detail](../benchmarks/evidence/native-request-costs-2026-12-17/dataframe.csv)
 also separates file opening (1.693 ms) from reading Parquet footers

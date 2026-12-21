@@ -422,9 +422,11 @@ records completed decisions. Preserve the per-request regressions.
        positions without constructing duplicate iterators. The
        [shorter key sample](../benchmarks/native-requests-formats-2026-12-19/first-use/key-admission/README.md)
        reduced repeated probes but missed the 489 workflow decision.
-       Keep the original cache admission rule. Check which
-       hidden values a held source can prove before opening their data,
-       then follow work into grouped updates. Preserve selection order,
+       Keep the original cache admission rule. The
+       [larger dictionary trial](../benchmarks/native-requests-formats-2026-12-19/first-use/label-domains/README.md)
+       avoided gathering labels in the join fixture but increased the
+       489 workflows by 0.084979 s. Retain the existing label proof.
+       Follow integer keys through grouped updates. Preserve selection order,
        validity, cancellation and the original error for unproved values.
     4. **Scheduling, memory and writers.** The [shared ORC range reader](../benchmarks/native-requests-formats-2026-12-19/orc-stripes/README.md)
        improved all 53 requests with a second reader and reduced engine
@@ -648,6 +650,11 @@ records completed decisions. Preserve the per-request regressions.
       The 102 original joins saved 0.058617 s in the engine. The 489
       workflows added 0.026581 s. Drop the candidate and retain the
       report dependency control for the next test.
+    - [x] **Check resident dictionary size and selection density.** The
+      [larger label proof](../benchmarks/native-requests-formats-2026-12-19/first-use/label-domains/README.md)
+      kept first errors and avoided opening cold values. Both versions
+      of join 791 improved. All 1,125 answers matched. The complete
+      original cohort missed the workflow rule, so drop this change.
     - [x] **Test shared operator work.** The [results](operator-experiments-2026-12-17.md#results-on-the-retained-build)
       map all thirty proposals to their trials or inspection evidence.
       Stable integer placement avoided comparisons across shuffled
