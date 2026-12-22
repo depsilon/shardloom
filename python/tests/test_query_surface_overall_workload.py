@@ -53,11 +53,21 @@ class OverallWorkloadTests(unittest.TestCase):
 
     def test_repaired_workload_keeps_the_same_queries_clocks_and_competitor_receipts(self):
         root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
-        repaired = root / "relational"
+        self.check_transition(root, root / "relational", 89, 21)
+
+    def test_join_demand_keeps_both_comparisons_and_reuses_the_local_rivals(self):
+        root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
+        newest = root / "join-demand"
+        self.check_transition(root / "relational", newest, 110, 0)
+        inherited = self.check_transition(root, newest, 89, 21, immediate=False)
+        self.assertEqual(inherited["candidate_ns"], 8_855_064_002)
+
+    def check_transition(self, root, repaired, required, gained, *, immediate=True):
         parent = json.loads((root / "environment.json").read_text())
         evidence = json.loads((repaired / "environment.json").read_text())
         self.assertEqual(evidence["comparison"], parent["comparison"])
-        self.assertEqual(evidence["parent_sha256"], recheck.FIRST["ShardLoom"])
+        if immediate:
+            self.assertEqual(evidence["parent_sha256"], parent["engines"]["ShardLoom"]["receipt_sha256"])
         for engine in packet.ENGINES[1:]:
             self.assertEqual(evidence["engines"][engine], parent["engines"][engine])
         with (root / "cases.csv").open(newline="") as stream:
@@ -74,9 +84,10 @@ class OverallWorkloadTests(unittest.TestCase):
 
         # Compare the exact parent population before crediting restored coverage.
         verdict = score.decision(native_run(original), native_run(current))
-        self.assertEqual(json.loads(json.dumps(verdict)), evidence["decision"])
-        self.assertEqual(verdict["cases"], 89)
-        self.assertEqual(len(verdict["gained"]), 21)
+        if immediate:
+            self.assertEqual(json.loads(json.dumps(verdict)), evidence["decision"])
+        self.assertEqual(verdict["cases"], required)
+        self.assertEqual(len(verdict["gained"]), gained)
         self.assertEqual(len(current), 111)
         for old, new in zip(original, current, strict=True):
             self.assertEqual(packet.key(old), packet.key(new))
@@ -91,6 +102,7 @@ class OverallWorkloadTests(unittest.TestCase):
                 self.assertEqual(new["DuckDB_detail"], "verified nearest-even cast")
             self.assertEqual(new["common"] == "True", all(new[e + "_status"] == "pass" for e in packet.ENGINES))
         self.check_portable_clocks(repaired, evidence, current, 109)
+        return verdict
 
     def check_portable_clocks(self, base, evidence, cases, common_size):
         self.assertEqual(len(cases), 111)

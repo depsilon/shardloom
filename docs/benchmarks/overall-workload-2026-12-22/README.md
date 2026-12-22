@@ -7,7 +7,9 @@
 The [shared relational fixes](relational/README.md) restored all 21 missing
 answers. The [updated comparison](relational/timings.md) covers 109 answers
 common to all four engines. The original 89-case comparison below remains
-the performance reference.
+the performance reference for those cases. The [ordered join run](join-demand/README.md)
+also completed all 111. It improved the original 89 but missed the 110-case
+workflow control by 0.48%. The interrupted attempt has no score.
 
 The first local comparison completed 444 calls. Each of the four engines
 received the same statements, one execution each, on identical Parquet bytes.
