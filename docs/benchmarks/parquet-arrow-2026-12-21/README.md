@@ -11,10 +11,13 @@ Follow the [ordered group change](bounded-key-sums/README.md),
 [ranked group counts](ranked-key-sweep/README.md),
 [window partition trial](window-partition-histogram/README.md),
 [borrowed text trial](borrowed-text-predicate/README.md),
-[exact source intervals](exact-source-intervals/README.md) and
-[Top-K page trial](ordered-page-cutoff/README.md) for subsequent decisions.
-The last four trials share the ranked count parent and missed the
-original 489-workflow decision.
+[exact source intervals](exact-source-intervals/README.md),
+[Top-K page trial](ordered-page-cutoff/README.md) and
+[dictionary consumption](dictionary-consumption/README.md) for subsequent decisions.
+The last five trials share the ranked count parent and missed the
+original 489-workflow decision. The maintainer retained dictionary
+consumption on December 22. [Three workload comparisons](workloads.md)
+now include both the 1M and 5M probes in the decision.
 
 The [scale analysis](scale-review/README.md) separates the costs of adding
 rows, changing row-group width and reusing prior columns. It includes
@@ -22,6 +25,8 @@ the 96-answer unscored diagnostic, pinned implementation references and
 an ordered set of shared engine changes to test. The [workload
 breakdown](scale-review/exposure.md) identifies the queries that drive
 the largest costs and compares their scan and ownership counters.
+The [join analysis](scale-review/join-fields.md) traces ten saved
+requests to the first difference in projected fields.
 
 The first set trial and dictionary validation share the range correction
 as their parent. The second set trial uses the retained dictionary change.

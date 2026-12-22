@@ -9,6 +9,29 @@ use super::{
 use crate::resident_session::columnar_coverage::{Acquisition, Region, Ticket};
 use vortex::array::ArrayRef;
 
+impl PreparedColumnarSource {
+    pub(crate) fn prefers_dictionary(&self) -> bool {
+        self.prefer_dictionary_on_miss
+    }
+
+    /// A single immediately reduced field can use its physical codes directly.
+    /// Preserve the normal reader and cache policy for other projections.
+    pub(crate) fn prefer_dictionary_on_miss(self: &mut Arc<Self>) {
+        if let Some(prepared) = Arc::get_mut(self)
+            && prepared.source.can_realize_columns()
+            && prepared.max_rows.is_none()
+            && let [column] = prepared.projection.as_slice()
+            && let Some(metadata) = prepared.source.parquet_file(0).encoded_metadata
+            && matches!(
+                metadata.schema().field(*column).data_type(),
+                arrow_schema::DataType::Dictionary(..)
+            )
+        {
+            prepared.prefer_dictionary_on_miss = true;
+        }
+    }
+}
+
 impl super::LocalColumnarSource {
     fn can_realize_columns(&self) -> bool {
         self.physical_parquet && self.files.len() == 1 && self.collection.is_single_file()
@@ -82,6 +105,11 @@ impl ReaderCoverage {
             rows: group.rows,
         };
         let acquired = store.acquire(identity, region, &prepared.projection, operation)?;
+        // Completed values are cheaper than opening a decoder. On a miss,
+        // don't flatten this dictionary solely for speculative publication.
+        if prepared.prefer_dictionary_on_miss && !acquired.missing.is_empty() {
+            return None;
+        }
         let expected_rows = group.rows.min(remaining);
         let coverage = Self {
             acquired,

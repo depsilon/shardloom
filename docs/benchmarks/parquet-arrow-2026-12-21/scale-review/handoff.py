@@ -39,7 +39,7 @@ def identity(row):
             row.get("current_packet_sha256") or row["packet_sha256"])
 
 
-def extract(root, row):
+def verified_fields(root, row):
     profile, query, fmt, seq, sha = identity(row)
     extra = fmt in {"direct-vortex", "orc"}
     folder, prefix = (root / fmt, fmt + "-") if extra else (root, "")
@@ -63,6 +63,11 @@ def extract(root, row):
     fields = observation["fields"]
     evidence.check(fields["native_query_timing_clock"] == "monotonic_wall_not_cpu"
                    and fields["native_query_timing_reported"] == "true", "missing native clock")
+    return fields, receipt
+
+
+def extract(root, row):
+    fields, receipt = verified_fields(root, row)
     return dict(zip(("profile", "query", "format", "seq", "packet_sha256"), identity(row), strict=True),
                 **{k: int(fields[k]) for k in FIELDS}, **{k: receipt[k] for k in CHILD})
 

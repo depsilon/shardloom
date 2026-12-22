@@ -438,13 +438,20 @@ records completed decisions. Preserve the per-request regressions.
     - [ ] [Shared execution priorities](../benchmarks/parquet-arrow-2026-12-21/scale-review/exposure.md).
       Use the [acceptance checks](../benchmarks/parquet-arrow-2026-12-21/scale-review/README.md#execution-queue-and-acceptance-tests)
       in order. Check both first use and prior coverage above the resident cap.
-      - [ ] **Top-K.** Reject only proven losing pages and compact at
-        the held input boundary. Preserve validation and stable order.
-      - [ ] **String DISTINCT.** Check dictionary delivery to the existing
-        cross-batch map before changing key lookup or retention.
-      - [ ] **Joins.** Trace live fields, source ranges and match positions
-        for the same grouped joins on direct and prepared Vortex.
-      - [ ] **Grouping.** Compare partial reduction with the state bytes
+      - [x] **String DISTINCT.** The [dictionary handoff trial](../benchmarks/parquet-arrow-2026-12-21/dictionary-consumption/README.md)
+        restored codes on first use. Retain it by maintainer decision.
+        The 489 workflow rose. Both 1M and 5M improved.
+      - [ ] **Prefix filtering and Top-K.** Integrate the exact source
+        intervals and the [first page trial](../benchmarks/parquet-arrow-2026-12-21/ordered-page-cutoff/README.md)
+        against the retained dictionary build. Apply the [three workload
+        comparison](../benchmarks/parquet-arrow-2026-12-21/workloads.md).
+        Keep the separate question of proving losing payload unnecessary.
+      - [ ] **Joins.** [Ten saved requests](../benchmarks/parquet-arrow-2026-12-21/scale-review/join-fields.md)
+        show nine extra probe fields and one build field on both Vortex
+        inputs. Address repeated probe work with the same selected-value
+        checks, source identity, memory grants and match order.
+      - [ ] **Grouping.** Check dictionary reuse on mixed keys. Compare
+        partial reduction with the state bytes
         and final merge it creates for each worker.
       - [ ] **Filters.** Carry clustered or fragmented selections into
         the next operator without assembling unnecessary payload.

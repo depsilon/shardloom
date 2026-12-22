@@ -40,6 +40,7 @@ pub(crate) struct Counts {
     pub(crate) key_cache_batches: u64,
     pub(crate) key_cache_slots: u64,
     pub(crate) key_cache_hits: u64,
+    pub(crate) set_dictionary_rows: u64,
     pub(crate) provider_records_forwarded: u64,
     pub(crate) provider_records_mapped: u64,
     pub(crate) sort_prefetched_segments: u64,

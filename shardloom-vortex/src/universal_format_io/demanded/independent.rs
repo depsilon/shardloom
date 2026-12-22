@@ -230,6 +230,7 @@ impl PreparedColumnarSource {
                 max_rows: None,
                 metadata,
                 region_selection: self.region_selection,
+                prefer_dictionary_on_miss: false,
             }),
             workspace,
         }))

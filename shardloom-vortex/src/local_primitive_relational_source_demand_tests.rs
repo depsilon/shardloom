@@ -174,7 +174,15 @@ impl ParquetFixture {
     }
 
     fn prepare(&self, plan: &VortexRelationalPlan) -> PreparedVortexRelational {
-        prepare_relational_with_schema(policy(), |preparation| {
+        self.prepare_with_policy(plan, policy())
+    }
+
+    fn prepare_with_policy(
+        &self,
+        plan: &VortexRelationalPlan,
+        allocation: VortexLocalPrimitiveExecutionPolicy,
+    ) -> PreparedVortexRelational {
+        prepare_relational_with_schema(allocation, |preparation| {
             let source = LocalColumnarSource::admit(
                 &self.path(),
                 "parquet",

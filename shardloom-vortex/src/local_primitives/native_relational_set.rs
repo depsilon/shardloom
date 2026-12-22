@@ -535,6 +535,10 @@ impl<'a> RowSet<'a> {
                 context,
             )?
         {
+            #[cfg(all(test, debug_assertions))]
+            super::native_relational_observation::record(|counts| {
+                counts.set_dictionary_rows += batch.len() as u64;
+            });
             slots.visit(
                 codes,
                 valid,

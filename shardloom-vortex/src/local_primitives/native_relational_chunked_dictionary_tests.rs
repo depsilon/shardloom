@@ -162,6 +162,23 @@ fn chunked_dictionaries_keep_unreferenced_slots_and_all_null_codes() {
 }
 
 #[test]
+fn chunked_dictionaries_keep_single_offset_domains_and_the_original_codes() {
+    let nullable = VarBinArray::from(vec![Some("東京"), None, Some(""), Some("東京")]).into_array();
+    let codes =
+        PrimitiveArray::from_option_iter([Some(3_i32), Some(1), None, Some(2)]).into_array();
+    let input = chunks(vec![dictionary(codes, nullable)]);
+    check_prepared(&input, 4, PType::I32);
+    let labels = VarBinArray::from(
+        (0..2048)
+            .map(|i| format!("unseen label {i}"))
+            .collect::<Vec<_>>(),
+    )
+    .into_array();
+    let codes = PrimitiveArray::from_iter((0..2048).map(|i| (i * 13) % 37)).into_array();
+    check_prepared(&chunks(vec![dictionary(codes, labels)]), 2048, PType::I32);
+}
+
+#[test]
 fn chunked_dictionaries_keep_source_credit_through_last_hash_or_value_owner() {
     let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
     let memory = session.memory().clone();
@@ -177,26 +194,34 @@ fn chunked_dictionaries_keep_source_credit_through_last_hash_or_value_owner() {
                 512,
             )
         };
-        let input = chunks(vec![leaf(), leaf()])
-            .with_retained_owner(Arc::new(producer.reserve(8192).unwrap()))
-            .unwrap();
-        let prepared = session
-            .with_native_execution_context(&CancellationToken::default(), |context| {
-                KeyColumn::prepare(
-                    &input,
-                    &mut context.native_session().create_execution_ctx(),
-                    &memory,
-                    context.cancellation(),
-                    purpose,
-                    FloatPolicy::Strict,
-                )
-            })
-            .unwrap();
-        drop(input);
-        assert_eq!(producer.snapshot().reserved_bytes, 8192);
-        assert_eq!(prepared.cell(512).unwrap(), prepared.cell(0).unwrap());
-        drop(prepared);
-        assert_eq!(producer.snapshot().reserved_bytes, 0);
+        for input in [
+            chunks(vec![leaf(), leaf()]),
+            chunks(vec![repeated(
+                VarBinArray::from(vec!["long string value", "next"]).into_array(),
+                1024,
+            )]),
+        ] {
+            let input = input
+                .with_retained_owner(Arc::new(producer.reserve(8192).unwrap()))
+                .unwrap();
+            let prepared = session
+                .with_native_execution_context(&CancellationToken::default(), |context| {
+                    KeyColumn::prepare(
+                        &input,
+                        &mut context.native_session().create_execution_ctx(),
+                        &memory,
+                        context.cancellation(),
+                        purpose,
+                        FloatPolicy::Strict,
+                    )
+                })
+                .unwrap();
+            drop(input);
+            assert_eq!(producer.snapshot().reserved_bytes, 8192);
+            assert_eq!(prepared.cell(512).unwrap(), prepared.cell(0).unwrap());
+            drop(prepared);
+            assert_eq!(producer.snapshot().reserved_bytes, 0);
+        }
     }
     drop(session);
     assert_eq!(memory.snapshot().reserved_bytes, 0);
@@ -204,6 +229,7 @@ fn chunked_dictionaries_keep_source_credit_through_last_hash_or_value_owner() {
 
 #[test]
 fn chunked_dictionaries_decline_unproved_codes_and_shapes_before_rewriting() {
+    use vortex::array::{ArrayParts, dtype::Nullability};
     let session = ResidentVortexSession::new(1 << 20, 1).unwrap();
     let memory = session.memory().clone();
     session
@@ -215,7 +241,33 @@ fn chunked_dictionaries_decline_unproved_codes_and_shapes_before_rewriting() {
                 |i| dictionary(PrimitiveArray::from_iter([0_i16, i]).into_array(), values());
             let unproved = VarBinViewArray::from_iter_str(["unproved"]).into_array();
             assert!(!unproved.as_::<VarBinView>().has_validated_utf8());
+            let binary = VarBinArray::from(vec![&b"good"[..], &b"\xff"[..]]);
+            let slots = binary.slots().iter().cloned().collect();
+            let invalid_text = VarBinArray::try_from_parts(ArrayParts::new(
+                VarBin,
+                DType::Utf8(Nullability::NonNullable),
+                2,
+                binary.into_data(),
+                slots,
+            ))
+            .unwrap()
+            .into_array();
+            let offsets = || VarBinArray::from(vec!["a", "b"]).into_array();
             for input in [
+                chunks(vec![dictionary(
+                    PrimitiveArray::from_iter([0_u16; 4]).into_array(),
+                    invalid_text,
+                )]),
+                chunks(vec![dictionary(
+                    PrimitiveArray::from_iter([1_i32, -1]).into_array(),
+                    offsets(),
+                )]),
+                chunks(vec![dictionary(
+                    PrimitiveArray::from_iter([0_u64, u64::MAX]).into_array(),
+                    offsets(),
+                )]),
+                chunks(vec![repeated(offsets(), 1)]),
+                chunks(vec![repeated(offsets(), 32), repeated(offsets(), 32)]),
                 chunks(vec![invalid(-1), valid()]),
                 // Remapping without validating against the first domain would
                 // silently select a value from the following dictionary.

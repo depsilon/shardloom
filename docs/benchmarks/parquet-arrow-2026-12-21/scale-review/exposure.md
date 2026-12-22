@@ -119,7 +119,10 @@ group. The [reader](../../../../shardloom-vortex/src/universal_format_io/demande
 chooses ordinary metadata with column coverage. Dictionary pages on disk
 therefore cannot prove the operator saw a dictionary. The prefix has
 a measured count of zero dictionary batches on this build. DISTINCT
-has no equivalent raw measurement.
+has no equivalent raw measurement on the scored parent. A later
+[fixture and trial](../dictionary-consumption/README.md) confirmed the
+loss at the reader and at the offset dictionary wrapper. The mixed-key
+request remains a separate test.
 
 Check the actual consumer on a separate fixture. If it receives flat
 labels, prefer a single source unit's encoded values for consumers that
@@ -151,7 +154,9 @@ unique build](https://github.com/pola-rs/polars/blob/08b2814ce6386c0efe0fea51291
 [reusing that order](https://github.com/pola-rs/polars/blob/08b2814ce6386c0efe0fea512912353f42a8b7b6/crates/polars-stream/src/nodes/joins/equi_join/probe.rs#L694-L702).
 Duplicate keys, residual predicates, null extension, outer unmatched rows
 and hidden-field errors are required controls. If work diverges before
-the first match, fix source demand first.
+the first match, fix source demand first. The [ten saved joins](join-fields.md)
+show that both Vortex inputs already diverge at projection. Prioritize
+fact-side field demand and validation before changing the index.
 
 ### 4. Decide on local reduction from observed keys and bytes
 

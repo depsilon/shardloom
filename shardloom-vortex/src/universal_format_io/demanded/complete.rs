@@ -196,6 +196,7 @@ impl LocalColumnarSource {
             max_rows: None,
             metadata,
             region_selection: None,
+            prefer_dictionary_on_miss: false,
         });
         let owned_parquet = native_ingest && self.format == "parquet";
         let stream_plan = complete_stream_plan(self, row_count_hint, owned_parquet);

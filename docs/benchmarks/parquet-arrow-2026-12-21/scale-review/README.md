@@ -253,9 +253,20 @@ test needs a separate decision on representation in the workload.
 
 The [first Top-K trial](../ordered-page-cutoff/README.md) reduced
 the 5M prefix batches from 2,460 to 620, still validating all 5M rows.
-The original 489 workflows rose 0.31%. Leave it out. The remaining
+The original 489 workflows rose 0.31%. Keep that observation. The remaining
 ordering question is whether the reader can delay fetching payload
 for proven losers without hiding invalid values.
+
+The [single text reduction](../dictionary-consumption/README.md)
+kept dictionary codes through the shared reducer. On the 5M Parquet
+probe the same 20 groups took 15.121 ms instead of 75.228 ms. The
+original 489 workflows rose 0.67%. The maintainer retained this build
+after considering the two larger workloads. The original DISTINCT
+groups two fields. Generalize the handoff to mixed keys separately.
+
+Use [all three workloads](../workloads.md) for further decisions.
+Test prefix filtering and Top-K together on the retained dictionary
+build. Do not add their separate savings or replace the original results.
 
 [Measurements across both workloads](exposure.md) rank these tests.
 Each row needs a counter at the executing operator, an untimed control
@@ -265,8 +276,8 @@ count while increasing total cost.
 | Priority | Change in shared execution | Evidence of less work | Controls |
 | --- | --- | --- | --- |
 | 1. Top-K | Tested page rejection and compaction. Next, use the winner bound before payload handoff when validation permits. | Count payload rows fetched, prefix batches, heap selections, comparisons, detached values and bytes. | Final tie breaker, nullable keys, offsets, projected streams, wide invalid losers and scarce credit. |
-| 2. String DISTINCT | Check whether the existing dictionary map actually receives codes under first-use coverage. Reduce codes at the consuming operator. | Measure dictionary batches, domain checks, exact lookups and bytes copied. | Rotated and duplicate labels, partially used dictionaries, plain pages, nulls and revoked memory. Identical codes across domains do not prove equality. |
-| 3. Joins | Locate the first extra field, buffer or gather on the two Vortex paths. Carry exact, unique matches in probe order when legal. | Compare the same join across five formats. Count fields read, probes, retained buffers, matches and gathers. | Duplicate build keys, residuals, unmatched outer rows, hidden field failures, source identity and match fan-out. |
+| 2. String DISTINCT | First misses lost the codes at two boundaries. Test shared key preparation on mixed groups with the same dictionary controls. | Measure dictionary batches, domain checks, exact lookups and bytes copied. | Rotated and duplicate labels, partially used dictionaries, plain pages, nulls and revoked memory. Identical codes across domains do not prove equality. |
+| 3. Joins | Both Vortex inputs [retain ten extra fields](join-fields.md). Address repeated work on the fact side. Carry exact, unique matches in probe order when legal. | Compare the same join across five formats. Count fields read, probes, retained buffers, matches and gathers. | Duplicate build keys, residuals, unmatched outer rows, hidden field failures, source identity and match fan-out. |
 | 4. Grouping | Choose local reduction based on saved rows and state bytes at the existing worker boundary. | Measure lane skew, inflight state and final merge cost at fixed cardinality, then vary cardinality. | Overflow, ordered statistics, one hot key, disjoint and shared worker domains. |
 | 5. Filters | Let the next consumer take a physical mask, run or row selection without a second assembly. | Count decoded keys, transitions, payload rows, partial sums and gathered bytes. | Equal selectivity with clustered, alternating and scattered positions, nullable payloads, no matches, duplicate coordinates and late errors. |
 | 6. Locality and workers | Keep the grant fixed. Vary probe table size and order separately from work assignment. | Compare comparisons, held bytes, work per lane and last finish. Require an applied assignment for a scheduling claim. | Cancellation, uneven input, blocked consumers, bounded queues and no hidden warming. |
@@ -277,8 +288,8 @@ data larger than the resident coverage budget. Keep generation and file
 ownership explicit. A repeated request cannot justify a hidden warmup,
 a private execution path or unbounded retention.
 
-These are hypotheses. The original 489 complete workflows remain the
-retention decision. Preserve both engine cohorts, the 26 scale probes,
+These are hypotheses. Preserve the separate 489-workflow result,
+both engine cohorts, the 26 scale probes,
 ORC and direct Vortex separately. The historical workload does not test
 every new mechanism. Add matching focused correctness checks and record
 the work removed on the target query. Preserve losses independently.

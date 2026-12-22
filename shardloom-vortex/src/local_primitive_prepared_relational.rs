@@ -2300,11 +2300,12 @@ impl PreparedVortexRelational {
                 "zero_decode count requires exact held source metadata; choose bounded materialization",
             ));
         }
+        let input_rows = self.aggregate_scan_rows(input, batch_rows, context);
         let produce = |accept: &mut dyn FnMut(ArrayRef) -> Result<()>| {
             grouping::produce(
                 expansion,
                 context,
-                |accept| self.run(input, context, metrics, batch_rows, parameter, accept),
+                |accept| self.run(input, context, metrics, input_rows, parameter, accept),
                 accept,
             )
         };
@@ -2369,7 +2370,7 @@ impl PreparedVortexRelational {
                 count_partial,
                 context,
                 metrics,
-                batch_rows,
+                input_rows,
             )? {
                 return aggregate.finish_with_prefix(
                     spec.prefix.as_ref(),

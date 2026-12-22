@@ -57,6 +57,7 @@ fn scan(
         max_rows: limit,
         metadata: pool.reserve(8192).unwrap(),
         region_selection: None,
+        prefer_dictionary_on_miss: false,
     };
     let metrics = Arc::new(LocalReadMetrics::default());
     let mut reader = generic::Reader::new();

@@ -3281,15 +3281,23 @@ separates opportunities on the scale probes from those across all
 engine total. Joins alone account for 32.3% on the wider workload.
 The Vortex join has a larger process footprint than the corresponding
 IPC join at the same scan rows and worker counts. Their grouped
-control is much closer. Check actual source fields, range ownership
-and retained positions before moving work into a different hash table.
+control is much closer. [Ten archived joins](../benchmarks/parquet-arrow-2026-12-21/scale-review/join-fields.md)
+show 15 projected fields on each Vortex input and five on each
+compatibility input. Both Vortex inputs retain nine extra fact fields.
+The per-frame count covers validation obligations. A proof can clear
+many of those together. Check repeated fact preparation at the scan
+and match boundary before changing the index.
 
 For ordered DISTINCT, the existing [dictionary map](../../shardloom-vortex/src/local_primitives/native_relational_set_dictionary.rs)
 already checks exact domain equivalence across batches. The
 [Parquet reader](../../shardloom-vortex/src/universal_format_io/demanded/parquet_decoder.rs)
-can select ordinary metadata when coverage is active. Record what
-the reducer receives on a fresh miss as well as a hit before
-proposing another cache. The [ordered tests](../benchmarks/parquet-arrow-2026-12-21/scale-review/README.md#execution-queue-and-acceptance-tests)
+can select ordinary metadata when coverage is active. A [first-miss
+trial](../benchmarks/parquet-arrow-2026-12-21/dictionary-consumption/README.md)
+also found a one-chunk offset domain that the key owner could not
+reuse. The full 489 workflow did not improve. The maintainer retained
+this revision with the improvements on both larger workloads. The
+[comparison](../benchmarks/parquet-arrow-2026-12-21/workloads.md) records
+all three, including increases. The [ordered tests](../benchmarks/parquet-arrow-2026-12-21/scale-review/README.md#execution-queue-and-acceptance-tests)
 also cover operator-local state, selection representation, worker
 assignment and growing partitions.
 

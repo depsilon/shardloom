@@ -1,0 +1,170 @@
+[
+  {
+    "data_bytes": 38710797,
+    "match_batches": 3050,
+    "match_rows": 4901137,
+    "packet_sha256": "05145995e9c0f8fc1f042dcb51ef9717a78d160c00da9d4d5b6226d9752b8e84",
+    "projected": 5,
+    "validated_cells": 14703411
+  },
+  {
+    "data_bytes": 131977600,
+    "match_batches": 2442,
+    "match_rows": 4901137,
+    "packet_sha256": "c760faf95f5b2f1bc91e6bc62796b7d2c4047ac6c8b169c3558f46400df7e01e",
+    "projected": 5,
+    "validated_cells": 14703411
+  },
+  {
+    "build": [
+      "entity_id",
+      "region",
+      "entity_label"
+    ],
+    "match_batches": 2442,
+    "match_rows": 4901137,
+    "packet_sha256": "499b00fd2632de7b5eb0127d50b2b6521a306e394921bcea252e89bbb07e0b1c",
+    "positional_bytes": [
+      3935088,
+      573160188
+    ],
+    "probe": [
+      "entity_id",
+      "group_key",
+      "signed_value",
+      "category",
+      "short_text",
+      "long_text",
+      "unicode_text",
+      "unique_text",
+      "optional_text",
+      "items",
+      "detail",
+      "json_text"
+    ],
+    "projected": 15,
+    "validated_cells": 63714781
+  },
+  {
+    "build": [
+      "entity_id",
+      "region",
+      "entity_label"
+    ],
+    "match_batches": 2442,
+    "match_rows": 4901137,
+    "packet_sha256": "02beb1dd306a7844f0a124974a91babc7c16c6fa0a1a2d2b5d870d9a31ae3d71",
+    "positional_bytes": [
+      3909136,
+      555080268
+    ],
+    "probe": [
+      "entity_id",
+      "group_key",
+      "signed_value",
+      "category",
+      "short_text",
+      "long_text",
+      "unicode_text",
+      "unique_text",
+      "optional_text",
+      "items",
+      "detail",
+      "json_text"
+    ],
+    "projected": 15,
+    "validated_cells": 63714781
+  },
+  {
+    "data_bytes": 24304095,
+    "match_batches": 2442,
+    "match_rows": 4901137,
+    "packet_sha256": "0e3cec883c6647a10f8ca803e6651bae3c5f52fd47af6167b33ba534f779b6d9",
+    "projected": 5,
+    "validated_cells": 14703411
+  },
+  {
+    "data_bytes": 7010863,
+    "match_batches": 489,
+    "match_rows": 1000000,
+    "packet_sha256": "ffbc0bce2be4cd55a9583d0d2d4232776b3c9cb28842e979fb79d5b47699c2cc",
+    "projected": 5,
+    "validated_cells": 3000000
+  },
+  {
+    "data_bytes": 18772484,
+    "match_batches": 489,
+    "match_rows": 1000000,
+    "packet_sha256": "e604f94260ff79ad11c6d9324518bd8db9c15842e9785b8e3d42a029f1d7bbdc",
+    "projected": 5,
+    "validated_cells": 3000000
+  },
+  {
+    "build": [
+      "entity_id",
+      "region",
+      "entity_label"
+    ],
+    "match_batches": 489,
+    "match_rows": 1000000,
+    "packet_sha256": "014ae8940244797f2f7fb1c1efd6b8da8220b30475f86a3bd198a1fc1815938f",
+    "positional_bytes": [
+      788196,
+      114858080
+    ],
+    "probe": [
+      "entity_id",
+      "optional_value",
+      "nullable_flag",
+      "category",
+      "short_text",
+      "long_text",
+      "unicode_text",
+      "unique_text",
+      "optional_text",
+      "items",
+      "detail",
+      "json_text"
+    ],
+    "projected": 15,
+    "validated_cells": 13000000
+  },
+  {
+    "build": [
+      "entity_id",
+      "region",
+      "entity_label"
+    ],
+    "match_batches": 489,
+    "match_rows": 1000000,
+    "packet_sha256": "567478f965f9bc53a9bdc31f3a1237b1e00baeda2653eaa462060ef301493185",
+    "positional_bytes": [
+      782668,
+      111027792
+    ],
+    "probe": [
+      "entity_id",
+      "optional_value",
+      "nullable_flag",
+      "category",
+      "short_text",
+      "long_text",
+      "unicode_text",
+      "unique_text",
+      "optional_text",
+      "items",
+      "detail",
+      "json_text"
+    ],
+    "projected": 15,
+    "validated_cells": 13000000
+  },
+  {
+    "data_bytes": 4191754,
+    "match_batches": 489,
+    "match_rows": 1000000,
+    "packet_sha256": "f1b50ecf2514b4c8261a27920adbad2640bf5372ca524f92c7ab032b630104d6",
+    "projected": 5,
+    "validated_cells": 3000000
+  }
+]

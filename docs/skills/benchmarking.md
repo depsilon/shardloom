@@ -264,6 +264,15 @@ Advance the retained source parent on a workflow gain and preserve
 the independent native references. A lower workflow total alone does
 not establish an engine improvement.
 
+On December 22 the maintainer retained the dictionary consumption
+change and asked that both large profiles count in this series.
+Preserve the original 489 result and all earlier decisions. For
+subsequent trials use the [three-workload comparison](../benchmarks/parquet-arrow-2026-12-21/workloads.md).
+Report the 489 workflows and the two sizes separately. Compare each
+clock only with that same clock on the immediate retained parent.
+Keep the engine breakdown separate and count each workload once.
+The new comparison does not authorize repeats or additional baselines.
+
 ## Local end-to-end observations
 
 ### November 16 prospective material-potential screen
