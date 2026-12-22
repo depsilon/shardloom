@@ -297,11 +297,15 @@ fn enter<'a, const RETAIN: bool>(
                 rows,
                 &visit.dtype,
                 visit.copy.policy,
-                context,
+                context.into(),
                 &visit.allocator,
             )?
         {
-            return Ok(Start::Complete(array));
+            #[cfg(all(test, debug_assertions))]
+            super::super::native_relational_observation::record(|counts| {
+                counts.decimal_output_copy_rows += rows.len() as u64;
+            });
+            return Ok(Start::Complete(array.into_array()));
         }
         let array = storage::decimal::<RETAIN>(
             visit.source.as_ref(),

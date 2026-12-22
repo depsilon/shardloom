@@ -15,6 +15,117 @@ use vortex::{
 };
 
 #[test]
+fn decimal_key_selection_preserves_unobserved_bits_and_credits() {
+    use vortex::buffer::Buffer;
+    let source = DecimalArray::try_new(
+        Buffer::from(vec![i128::MAX, -99, i128::MIN, 0]),
+        DecimalDType::new(2, 0),
+        Validity::NonNullable,
+    )
+    .unwrap()
+    .into_array();
+    let selected = source
+        .take(PrimitiveArray::from_iter([2_u32, 3, 1, 1]).into_array())
+        .unwrap();
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let mut execution = context.native_session().create_execution_ctx();
+            let memory = context.memory();
+            let before = memory.snapshot().reserved_bytes;
+            #[cfg(debug_assertions)]
+            let work = crate::local_primitives::native_relational_observation::Session::start();
+            let keys = decimal_key(&selected, &mut execution, memory, context.cancellation())?;
+            assert_eq!(keys.buffer::<i128>().as_slice(), &[i128::MIN, 0, -99, -99]);
+            #[cfg(debug_assertions)]
+            {
+                let counts = work.finish();
+                assert_eq!(counts.decimal_dictionary_rows, 4);
+                assert_eq!(counts.decimal_precision_checks, 0);
+            }
+            assert!(memory.snapshot().reserved_bytes >= before + 64);
+            drop(keys);
+            assert_eq!(memory.snapshot().reserved_bytes, before);
+            let cancelled = CancellationToken::default();
+            cancelled.cancel();
+            assert!(decimal_key(&selected, &mut execution, memory, &cancelled).is_err());
+            let pressure = memory.reserve(memory.snapshot().limit_bytes - before - 1)?;
+            assert!(
+                decimal_key(&selected, &mut execution, memory, context.cancellation()).is_err()
+            );
+            drop(pressure);
+            assert_eq!(memory.snapshot().reserved_bytes, before);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn decimal_filter_slice_skips_hidden_errors_and_keeps_raw_width() {
+    use vortex::{
+        array::arrays::{Decimal, FilterArray, SliceArray},
+        buffer::Buffer,
+        mask::Mask,
+    };
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let raw = DecimalArray::try_new(
+        Buffer::from(vec![i128::MAX, i128::MIN, 17, 10_000, -99, 100]),
+        DecimalDType::new(2, 0),
+        Validity::NonNullable,
+    )
+    .unwrap()
+    .into_array();
+    let filtered =
+        FilterArray::try_new(raw, Mask::from_iter([true, false, true, false, true, true]))
+            .unwrap()
+            .into_array();
+    let view = |range| {
+        let view = SliceArray::try_new(filtered.clone(), range)
+            .unwrap()
+            .into_array();
+        ChunkedArray::try_new(vec![view], filtered.dtype().clone())
+            .unwrap()
+            .into_array()
+    };
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let before = context.memory().snapshot().reserved_bytes;
+            let select = |range, policy| {
+                take_with_policy(&view(range), None, filtered.dtype(), policy, context)
+            };
+            #[cfg(debug_assertions)]
+            let work = crate::local_primitives::native_relational_observation::Session::start();
+            let valid = select(1..3, CopyPolicy::ValidateValues)?;
+            assert_eq!(
+                valid.as_::<Decimal>().buffer::<i128>().as_slice(),
+                &[17, -99]
+            );
+            drop(valid);
+            #[cfg(debug_assertions)]
+            {
+                let counts = work.finish();
+                assert_eq!(counts.decimal_filter_rows, 2);
+                assert_eq!(counts.decimal_precision_checks, 2);
+            }
+            for bad in [0..2, 1..4] {
+                let error = select(bad, CopyPolicy::ValidateValues).err().unwrap();
+                assert!(error.to_string().contains("precision"), "{error}");
+            }
+            let private = select(0..4, CopyPolicy::PreserveUnobserved)?;
+            assert_eq!(
+                private.as_::<Decimal>().buffer::<i128>().as_slice(),
+                &[i128::MAX, 17, -99, 100]
+            );
+            drop(private);
+            assert_eq!(context.memory().snapshot().reserved_bytes, before);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn complete_decimal_ranges_resolve_only_the_intersecting_parts_once() {
     use super::validation_tests::{check_copy_agreement, record};
     use vortex::array::arrays::SliceArray;
