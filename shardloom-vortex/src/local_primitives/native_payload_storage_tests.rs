@@ -288,10 +288,15 @@ fn native_payload_scalar_counter_covers_nested_values_and_preserves_raw_storage(
             .into_array();
             let (output, scalars) =
                 detach_with_scalar_count(&source, CopyPolicy::PreserveUnobserved, context)?;
-            // Three decimals and one sizing pass over three text values.
-            // Numeric buffers, visible list elements and the hidden 999
-            // require no adapter scalar construction.
-            assert_eq!(scalars, 6);
+            // Only sizing the text column needs scalar construction. Even
+            // out-of-domain private coefficients stay in decimal buffers.
+            assert_eq!(scalars, 3);
+            let (_, raw_scalars) = detach_with_scalar_count(
+                &field(&source, "raw")?,
+                CopyPolicy::PreserveUnobserved,
+                context,
+            )?;
+            assert_eq!(raw_scalars, 0);
             assert_eq!(output.dtype(), source.dtype());
             verify(&field(&output, "raw")?, 0..3, context)?;
             let mut execution = context.native_session().create_execution_ctx();
