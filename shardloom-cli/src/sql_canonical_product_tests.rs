@@ -129,6 +129,25 @@ fn product_keeps_encounter_order_for_direct_output_and_prefix_consumers() {
         vec![json!({"v":2}), json!({"v":7}), json!({"v":3})]
     );
     assert_eq!(query(&format!("{base} LIMIT 1")), vec![json!({"v":2})]);
+    let product = format!("'{}' a, '{}' b WHERE a.k=b.k", a.display(), b.display());
+    for (statement, expected) in [
+        (
+            format!("SELECT a.k AS k FROM {product} GROUP BY a.k LIMIT 1"),
+            json!({"k":9}),
+        ),
+        (
+            format!(
+                "SELECT a.k AS k, count(*) AS n FROM {product} GROUP BY a.k ORDER BY a.k - a.k LIMIT 1"
+            ),
+            json!({"k":9,"n":2}),
+        ),
+        (
+            format!("SELECT b.v AS v FROM {product} ORDER BY b.k - a.k LIMIT 1"),
+            json!({"v":2}),
+        ),
+    ] {
+        assert_eq!(query(&statement), vec![expected], "{statement}");
+    }
     assert_eq!(
         query(&format!(
             "SELECT sum(v) AS total FROM ({base} LIMIT 2) chosen"

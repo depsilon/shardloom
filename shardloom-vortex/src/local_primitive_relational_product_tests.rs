@@ -96,6 +96,64 @@ fn parquet_join_product_binds_only_required_equalities_and_keeps_original_residu
 }
 
 #[test]
+fn nonadjacent_keys_preserve_product_order_without_building_a_cartesian_prefix() {
+    use crate::relational_query::VortexRelationalFilter;
+    let a = key_fixture(&[Some(9), Some(1)]);
+    let b = key_fixture(&[Some(2), Some(1), Some(0), Some(2)]);
+    let c = key_fixture(&[Some(9), Some(1), Some(9), None]);
+    let columns = [
+        (Side::Left, "left_n", "ak"),
+        (Side::Left, "left_other", "ai"),
+        (Side::Left, "right_n", "bk"),
+        (Side::Left, "right_other", "bi"),
+        (Side::Right, "n", "ck"),
+        (Side::Right, "other", "ci"),
+    ]
+    .into_iter()
+    .map(|(side, name, alias)| VortexRelationalJoinColumn {
+        side,
+        column: ColumnRef::new(name).unwrap(),
+        output_column: alias.into(),
+    })
+    .collect();
+    let plan = VortexRelationalPlan::Filter(Box::new(VortexRelationalFilter {
+        input: VortexRelationalPlan::Join(Box::new(VortexRelationalJoin {
+            left: joined(&a, &b, JoinKind::Cross),
+            right: c.scan(&[], None),
+            kind: JoinKind::Cross,
+            keys: vec![],
+            condition: None,
+            columns,
+        })),
+        predicate: and_expr(eq("ak", "ck"), eq("ci", "bk")),
+    }));
+    let prepared = prepare(&[&a, &b, &c], &plan);
+    let PreparedRoot::Bound(root) = &prepared.root else {
+        panic!("expected a bound product")
+    };
+    let NodeKind::Join { spec, right, .. } = &root.kind else {
+        panic!("expected the outer equijoin")
+    };
+    assert_eq!(spec.kind, JoinKind::Inner);
+    assert_eq!(spec.left_keys, ["n"]);
+    assert_eq!(spec.right_keys, ["ck"]);
+    let NodeKind::Join { spec, .. } = &right.kind else {
+        panic!("expected a keyed right subtree")
+    };
+    assert_eq!(spec.kind, JoinKind::Inner);
+    assert_eq!(spec.left_keys, ["n"]);
+    assert_eq!(spec.right_keys, ["other"]);
+    let output = prepared
+        .collect_jsonl(&CancellationToken::default())
+        .unwrap();
+    let positions = json_rows(&output)
+        .into_iter()
+        .map(|row| ["ai", "bi", "ci"].map(|key| row[key].as_i64().unwrap()))
+        .collect::<Vec<_>>();
+    assert_eq!(positions, [[0, 0, 2], [0, 2, 0], [0, 3, 2], [1, 1, 1]]);
+}
+
+#[test]
 fn product_does_not_absorb_disjuncts_that_can_raise_an_error() {
     use crate::relational_query::VortexRelationalFilter;
     use shardloom_core::ScalarValue;

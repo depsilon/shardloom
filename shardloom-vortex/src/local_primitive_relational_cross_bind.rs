@@ -7,20 +7,53 @@ use crate::local_primitives::{
     native_relational_expression::{Expression, Kind},
     native_relational_join::Spec,
 };
+use crate::relational_query::NATIVE_RECURSION_LIMIT as MAX_INPUTS;
 use crate::relational_query::{VortexRelationalPlan as Plan, VortexRelationalStage as Stage};
 use shardloom_core::{BinaryOp, ComparisonOp};
 use std::collections::BTreeSet;
+use std::ops::Range;
 
 type Edge = (usize, usize);
 
-// A projected product without a consuming sort or reduction has observable
-// encounter order. A limit, window, callback or other intervening operator
-// restores that requirement, even if a later consumer sorts its own result.
+// A stable sort breaks ties by input ordinal. Only a sort that includes
+// every grouping column makes the first appearance of each group immaterial.
+// Follow plain column aliases, never a calculated key (which can collapse
+// distinct values). Stop at any intervening order-sensitive operation.
+fn orders_all_groups(sort: &crate::relational_query::VortexRelationalSort) -> bool {
+    let mut input = &sort.input;
+    let mut keys: Vec<_> = sort.keys.iter().map(|key| key.column.as_str()).collect();
+    loop {
+        match input {
+            Plan::Aggregate(a) => {
+                return a.grouping_sets.is_none()
+                    && a.group_by.iter().all(|c| keys.contains(&c.as_str()));
+            }
+            Plan::Project(p) => {
+                keys = keys
+                    .into_iter()
+                    .filter_map(|name| {
+                        let (_, expr) = p.expressions.iter().find(|(alias, _)| alias == name)?;
+                        match &expr.kind {
+                            shardloom_core::ExpressionKind::Column(c) => Some(c.as_str()),
+                            _ => None,
+                        }
+                    })
+                    .collect();
+                input = &p.input;
+            }
+            Plan::Filter(f) => input = &f.input,
+            _ => return false,
+        }
+    }
+}
+
+// Limits, windows, callbacks and direct output observe encounter order.
 pub(super) fn allows_reordering(plan: &Plan, parent: bool) -> bool {
     match plan {
-        Plan::Sort(_) => true,
+        Plan::Sort(s) => orders_all_groups(s),
         Plan::Aggregate(a) => {
-            a.grouping_sets.is_none()
+            (a.group_by.is_empty() || parent)
+                && a.grouping_sets.is_none()
                 && a.measures.iter().all(|m| {
                     m.order_by.is_empty()
                         && matches!(
@@ -189,7 +222,7 @@ impl Binder<'_> {
         // depth. Keep nested products, arbitrary derived inputs and
         // caller-owned streams under their original evaluation contracts.
         if !leaves(input, &mut inputs)
-            || inputs.len() > crate::relational_query::NATIVE_RECURSION_LIMIT
+            || inputs.len() > MAX_INPUTS
             || inputs.iter().any(|node| match &node.kind {
                 NodeKind::Scan {
                     source: ScanSource::Batch { index, .. },
@@ -240,21 +273,16 @@ impl Binder<'_> {
             }
         }
         let order = if self.reorder_products
-            && let Some(rows) = rows
+            && let Some(rows) = &rows
         {
-            connected_order(&origins, &edges, &rows, &filtered)
+            let Some(order) = connected_order(&origins, &edges, rows, &filtered) else {
+                return Ok(());
+            };
+            order
         } else {
-            // Unknown cardinality and retained definitions may still use
-            // exact keys with unchanged scan, build and duplicate order.
-            let connected = (1..inputs.len()).all(|next| {
-                edges.iter().any(|&(a, b)| {
-                    let (a, b) = (origins[a].leaf, origins[b].leaf);
-                    a.max(b) == next && a.min(b) < next
-                })
-            });
-            connected.then(|| (0..inputs.len()).collect())
+            (0..inputs.len()).collect()
         };
-        let Some(order) = order else {
+        let Some(splits) = connected_splits(&order, &origins, &edges, rows.is_some()) else {
             return Ok(());
         };
         // Retain every residual, including the entire disjunction when a
@@ -271,80 +299,138 @@ impl Binder<'_> {
             }),
             &mut nodes,
         );
-        *input = *self.build_connected(&fields, &origins, &edges, &order, &mut nodes)?;
+        let tree = ProductTree {
+            outputs: &fields,
+            origins: &origins,
+            edges: &edges,
+            order: &order,
+            splits,
+        };
+        *input = *self.build_connected(&tree, 0..order.len(), &mut nodes)?;
         Ok(())
     }
 
     fn build_connected(
         &mut self,
-        outputs: &[(String, DType)],
-        origins: &[Origin],
-        edges: &BTreeSet<Edge>,
-        order: &[usize],
+        tree: &ProductTree<'_>,
+        range: Range<usize>,
         nodes: &mut [Option<Box<Node>>],
     ) -> Result<Box<Node>> {
-        let mut take = |i: usize| {
-            nodes[i]
+        if range.len() == 1 {
+            return nodes[tree.order[range.start]]
                 .take()
-                .ok_or_else(|| failed("duplicate cross join input"))
-        };
-        let mut left = take(order[0])?;
-        for (step, &next) in order.iter().enumerate().skip(1) {
-            let right = take(next)?;
-            let prior = &order[..step];
-            let left_name = |i: usize| {
-                if step == 1 {
-                    &origins[i].column
-                } else {
-                    &outputs[i].0
-                }
-            };
-            let mut left_keys = Vec::new();
-            let mut right_keys = Vec::new();
-            for &(a, b) in edges {
-                let (l, r) = if origins[a].leaf == next {
-                    (b, a)
-                } else {
-                    (a, b)
-                };
-                if origins[r].leaf == next && prior.contains(&origins[l].leaf) {
-                    super::validate_key_pair(&outputs[l].1, &outputs[r].1, self.schema_scope())?;
-                    self.charge_names([left_name(l).as_str(), origins[r].column.as_str()])?;
-                    left_keys.push(left_name(l).clone());
-                    right_keys.push(origins[r].column.clone());
-                }
+                .ok_or_else(|| failed("duplicate cross join input"));
+        }
+        let mid = usize::from(tree.splits[range.start][range.end - 1]);
+        let left = self.build_connected(tree, range.start..mid, nodes)?;
+        let right = self.build_connected(tree, mid..range.end, nodes)?;
+        let lhs = &tree.order[range.start..mid];
+        let rhs = &tree.order[mid..range.end];
+        let name = |i: usize, group: &[usize]| {
+            if group.len() == 1 {
+                &tree.origins[i].column
+            } else {
+                &tree.outputs[i].0
             }
-            self.charge_named_fields(outputs)?;
-            let mut fields = Vec::new();
-            let mut columns = Vec::new();
-            for (i, source) in origins.iter().enumerate() {
-                if source.leaf == next {
-                    columns.push((Side::Right, source.column.clone()));
-                } else if prior.contains(&source.leaf) {
-                    columns.push((Side::Left, left_name(i).clone()));
-                } else {
+        };
+        let mut left_keys = Vec::new();
+        let mut right_keys = Vec::new();
+        for &(a, b) in tree.edges {
+            let (l, r) = if lhs.contains(&tree.origins[a].leaf) {
+                (a, b)
+            } else {
+                (b, a)
+            };
+            if lhs.contains(&tree.origins[l].leaf) && rhs.contains(&tree.origins[r].leaf) {
+                super::validate_key_pair(
+                    &tree.outputs[l].1,
+                    &tree.outputs[r].1,
+                    self.schema_scope(),
+                )?;
+                self.charge_names([name(l, lhs).as_str(), name(r, rhs).as_str()])?;
+                left_keys.push(name(l, lhs).clone());
+                right_keys.push(name(r, rhs).clone());
+            }
+        }
+        self.charge_named_fields(tree.outputs)?;
+        let mut fields = Vec::new();
+        let mut columns = Vec::new();
+        for (i, source) in tree.origins.iter().enumerate() {
+            if lhs.contains(&source.leaf) {
+                columns.push((Side::Left, name(i, lhs).clone()));
+            } else if rhs.contains(&source.leaf) {
+                columns.push((Side::Right, name(i, rhs).clone()));
+            } else {
+                continue;
+            }
+            fields.push(tree.outputs[i].clone());
+        }
+        let spec = Spec {
+            kind: JoinKind::Inner,
+            asof: None,
+            left_keys,
+            right_keys,
+            right_key_fields: Vec::new(),
+            fields: fields.clone(),
+            columns,
+            retained: None,
+            condition: None,
+        };
+        Ok(Box::new(Node {
+            fields,
+            kind: NodeKind::Join { left, right, spec },
+        }))
+    }
+}
+
+type Splits = [[u8; MAX_INPUTS]; MAX_INPUTS];
+
+struct ProductTree<'a> {
+    outputs: &'a [(String, DType)],
+    origins: &'a [Origin],
+    edges: &'a BTreeSet<Edge>,
+    order: &'a [usize],
+    splits: Splits,
+}
+
+// Each native inner join visits its left rows, then matching right rows in
+// build order. Combining adjacent intervals preserves the product's exact
+// lexicographic order, even when the first two sources have no direct key.
+// Prefer left-deep plans. Keep opaque and retained inputs in their original
+// build positions. Leave the whole product intact if no keyed tree exists.
+fn connected_splits(
+    order: &[usize],
+    origins: &[Origin],
+    edges: &BTreeSet<Edge>,
+    can_nest: bool,
+) -> Option<Splits> {
+    let mut splits = [[0; MAX_INPUTS]; MAX_INPUTS];
+    let mut position = [0; MAX_INPUTS];
+    for (pos, &source) in order.iter().enumerate() {
+        position[source] = pos;
+    }
+    for width in 2..=order.len() {
+        for start in 0..=order.len() - width {
+            let end = start + width;
+            let first = if can_nest { start + 1 } else { end - 1 };
+            for mid in (first..end).rev() {
+                if (mid > start + 1 && splits[start][mid - 1] == 0)
+                    || (end > mid + 1 && splits[mid][end - 1] == 0)
+                {
                     continue;
                 }
-                fields.push(outputs[i].clone());
+                if edges.iter().any(|&(a, b)| {
+                    let a = position[origins[a].leaf];
+                    let b = position[origins[b].leaf];
+                    (start..mid).contains(&a.min(b)) && (mid..end).contains(&a.max(b))
+                }) {
+                    splits[start][end - 1] = u8::try_from(mid).ok()?;
+                    break;
+                }
             }
-            let spec = Spec {
-                kind: JoinKind::Inner,
-                asof: None,
-                left_keys,
-                right_keys,
-                right_key_fields: Vec::new(),
-                fields: fields.clone(),
-                columns,
-                retained: None,
-                condition: None,
-            };
-            left = Box::new(Node {
-                fields,
-                kind: NodeKind::Join { left, right, spec },
-            });
         }
-        Ok(left)
     }
+    (splits[0][order.len() - 1] != 0).then_some(splits)
 }
 
 fn connected_order(
