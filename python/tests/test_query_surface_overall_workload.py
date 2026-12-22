@@ -49,10 +49,54 @@ class OverallWorkloadTests(unittest.TestCase):
         self.assertEqual({e: v["receipt_sha256"] for e, v in evidence["engines"].items()}, recheck.FIRST)
         with (base / "cases.csv").open(newline="") as stream:
             cases = list(csv.DictReader(stream))
+        self.check_portable_clocks(base, evidence, cases, 89)
+
+    def test_repaired_workload_keeps_the_same_queries_clocks_and_competitor_receipts(self):
+        root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
+        repaired = root / "relational"
+        parent = json.loads((root / "environment.json").read_text())
+        evidence = json.loads((repaired / "environment.json").read_text())
+        self.assertEqual(evidence["comparison"], parent["comparison"])
+        self.assertEqual(evidence["parent_sha256"], recheck.FIRST["ShardLoom"])
+        for engine in packet.ENGINES[1:]:
+            self.assertEqual(evidence["engines"][engine], parent["engines"][engine])
+        with (root / "cases.csv").open(newline="") as stream:
+            original = list(csv.DictReader(stream))
+        with (repaired / "cases.csv").open(newline="") as stream:
+            current = list(csv.DictReader(stream))
+
+        def native_run(rows):
+            return dict(engine="ShardLoom", comparison=evidence["comparison"], rows={
+                packet.key(dict(c, budget_mib=int(c["budget_mib"]))):
+                dict(status=c["ShardLoom_status"], sql_to_arrow_ns=int(c["ShardLoom_sql_to_arrow_ns"] or 0))
+                for c in rows
+            })
+
+        # Compare the exact parent population before crediting restored coverage.
+        verdict = score.decision(native_run(original), native_run(current))
+        self.assertEqual(json.loads(json.dumps(verdict)), evidence["decision"])
+        self.assertEqual(verdict["cases"], 89)
+        self.assertEqual(len(verdict["gained"]), 21)
+        self.assertEqual(len(current), 111)
+        for old, new in zip(original, current, strict=True):
+            self.assertEqual(packet.key(old), packet.key(new))
+            self.assertEqual(old["sql_sha256"], new["sql_sha256"])
+            for k in old:
+                if k.startswith(tuple(packet.ENGINES[1:])) or "_supplied_" in k:
+                    self.assertEqual(old[k], new[k], (packet.key(new), k))
+            passed = new["case"] != "monthly_like"
+            self.assertEqual(new["ShardLoom_status"], "pass" if passed else "semantics")
+            if not passed:
+                self.assertEqual(new["ShardLoom_detail"], "verified truncating cast")
+                self.assertEqual(new["DuckDB_detail"], "verified nearest-even cast")
+            self.assertEqual(new["common"] == "True", all(new[e + "_status"] == "pass" for e in packet.ENGINES))
+        self.check_portable_clocks(repaired, evidence, current, 109)
+
+    def check_portable_clocks(self, base, evidence, cases, common_size):
         self.assertEqual(len(cases), 111)
         self.assertEqual(len({packet.key(c) for c in cases}), 111)
         common = [c for c in cases if c["common"] == "True"]
-        self.assertEqual(len(common), 89)
+        self.assertEqual(len(common), common_size)
         displayed = (base / "timings.md").read_text()
         columns = []
         for e in packet.ENGINES:

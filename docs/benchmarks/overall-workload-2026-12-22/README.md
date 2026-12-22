@@ -4,6 +4,11 @@
 [Environment and receipts](environment.json) ·
 [Replay procedure](../../../benchmarks/traditional_analytics/query_surface/overall_workload/README.md)
 
+The [shared relational fixes](relational/README.md) restored all 21 missing
+answers. The [updated comparison](relational/timings.md) covers 109 answers
+common to all four engines. The original 89-case comparison below remains
+the performance reference.
+
 The first local comparison completed 444 calls. Each of the four engines
 received the same statements, one execution each, on identical Parquet bytes.
 The **89 common answers** include 80 standard synthetic cases, eight constrained
