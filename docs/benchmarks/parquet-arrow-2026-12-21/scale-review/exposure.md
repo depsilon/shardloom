@@ -87,6 +87,10 @@ mechanism, and the whole workload to decide whether to keep it.
 
 ## Investigations in priority order
 
+This ranking describes the earlier ranked count build. See the
+[current execution queue](README.md#execution-queue-and-acceptance-tests)
+for the order after the grouping and ordering trials.
+
 ### 1. Reduce what reaches the ordering heap
 
 The [streaming sort](../../../../shardloom-vortex/src/local_primitives/native_relational_sort_streaming.rs)

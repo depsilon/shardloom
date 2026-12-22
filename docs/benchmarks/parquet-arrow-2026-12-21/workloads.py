@@ -83,12 +83,13 @@ def render(studies):
     return "\n\n".join(tables)
 
 
-CURRENT = ("scale-intervals-and-ordering", "held-probe-pages", "mixed-group-intake")
+CURRENT = ("scale-intervals-and-ordering", "held-probe-pages", "mixed-group-intake", "ordered-dictionary-payload")
 FOCUS = {
     "dictionary-consumption": ("string_distinct",),
     "scale-intervals-and-ordering": ("string_filter", "top_k", "inner_join", "string_distinct"),
     "held-probe-pages": ("inner_join", "left_join"),
     "mixed-group-intake": ("multikey_group", "string_distinct", "high_group"),
+    "ordered-dictionary-payload": ("top_k",),
 }
 
 

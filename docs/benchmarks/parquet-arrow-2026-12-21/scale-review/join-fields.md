@@ -50,6 +50,14 @@ once. There is no conversion count in those numbers.
 
 ## Validation and reuse
 
+The December 22 maintainer decision distinguishes a lazy DataFrame
+join's available columns from an explicit output list. An implicit
+join can omit raw fields its consumers never use. Explicit selections,
+typed outputs and SQL wildcards still own their declared values.
+Predicates, keys, calculations, and their original errors remain
+observable. The [new comparison](vortex-demand.md) establishes the
+pre-change workload for this decision.
+
 The [held input trial](../held-probe-pages/README.md) tested step 2
 below with a later parent. It kept all validation obligations and
 reduced the number of times the join bound the probe. Questions about

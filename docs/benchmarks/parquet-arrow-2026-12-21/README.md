@@ -29,6 +29,9 @@ the 96-answer unscored diagnostic, pinned implementation references and
 an ordered set of shared engine changes to test. The [workload
 breakdown](scale-review/exposure.md) identifies the queries that drive
 the largest costs and compares their scan and ownership counters.
+The [Vortex comparison](scale-review/vortex-demand.md) checks the two
+5M layouts against the matched Parquet cases on the retained mixed
+grouping build. It sets the next three execution priorities.
 The [join analysis](scale-review/join-fields.md) traces ten saved
 requests to the first difference in projected fields.
 

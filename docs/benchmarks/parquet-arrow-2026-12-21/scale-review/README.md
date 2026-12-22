@@ -245,6 +245,13 @@ All links above are for design review. No rival code is incorporated into ShardL
 
 ## Execution queue and acceptance tests
 
+Start with [prepared and direct Vortex](vortex-demand.md). Test field
+demand, then the Top-K payload, then sparse reads. Each change must
+operate in the shared engine or at the existing file boundary. Keep the
+[mixed grouping build](../mixed-group-intake/README.md) as the parent.
+The [ordered text trial](../ordered-dictionary-payload/README.md)
+improved Top 100 at both sizes but increased the overall score.
+
 The [exact interval trial](../exact-source-intervals/README.md)
 tested the prefix and dense membership proposals together. It lowered
 the 26-query engine total by 14.3% but increased the original 489
@@ -280,13 +287,14 @@ count while increasing total cost.
 
 | Priority | Change in shared execution | Evidence of less work | Controls |
 | --- | --- | --- | --- |
-| 1. Top-K | Tested page rejection and compaction. Next, use the winner bound before payload handoff when validation permits. | Count payload rows fetched, prefix batches, heap selections, comparisons, detached values and bytes. | Final tie breaker, nullable keys, offsets, projected streams, wide invalid losers and scarce credit. |
-| 2. Grouping | Compare the cost of worker reduction with state bytes and final merge work on high-cardinality counts and integer pairs. | Measure lane skew, inflight state and final merge cost at fixed cardinality, then vary cardinality. | Overflow, nullable measures, one hot key, disjoint or shared worker domains, changed dictionary identities and revoked memory. |
-| 3. Joins | [Held probe pages](../held-probe-pages/README.md) now feed several match frames. Both Vortex inputs still [retain ten extra fields](join-fields.md). Test exact matches in probe order and require a proof before omitting a field. | Compare the same join across five formats. Count fields read, probes, retained buffers, matches and gathers. | Duplicate build keys, residuals, unmatched outer rows, hidden field failures, source identity and match fan-out. |
-| 4. Scan and sum | Reuse selection and validity information for broad and nullable reductions. | Count payload reads, validity visits, and state updates. | Missing values, all-null input, overflow, partial reads and previous coverage. |
-| 5. Filters | Let the next consumer take a physical mask, run or row selection without a second assembly. | Count decoded keys, transitions, payload rows, partial sums and gathered bytes. | Equal selectivity with clustered, alternating and scattered positions, nullable payloads, no matches, duplicate coordinates and late errors. |
-| 6. Locality and workers | Keep the grant fixed. Vary probe table size and order separately from work assignment. | Compare comparisons, held bytes, work per lane and last finish. Require an applied assignment for a scheduling claim. | Cancellation, uneven input, blocked consumers, bounded queues and no hidden warming. |
-| 7. Windows | Share partition and peer order across compatible frames. Test growing partitions outside the fixed 10K comparison. | Count partition builds, sorting, peer visits and frame updates. | Stable ties, shifts, null placement, changed frame ends and incompatible order. |
+| 1. Vortex joins and subqueries | Remove unused raw fields in implicit lazy joins. Trace the [remaining obligations](join-fields.md) to their producers. Reuse matched positions and checked encoded values across frames. | Compare the same joins across five formats. Count fields, selected positions, conversion work, retained bytes and file reads independently. | Explicit outputs, duplicate keys, aliases, null-aware membership, match fan-out, invalid matched and unmatched values, residuals and source replacement. |
+| 2. Vortex Top-K | Tested page rejection and compaction. Next, use the winner bound before payload handoff when validation permits. | Count payload rows fetched, prefix batches, heap selections, comparisons, detached values and bytes. | Final tie breaker, nullable keys, offsets, projected streams, wide invalid losers and scarce credit. |
+| 3. Vortex file reads | Use the existing provider to submit disjoint spans together. Keep ownership for each returned buffer. | Compare worker jobs, useful and completed bytes, peak grants and last-owner release. | Dense sequential reads, tiny budgets, changed generations, partial failure, cancellation and no hidden prefetch. |
+| 4. Grouping | Compare the cost of worker reduction with state bytes and final merge work on high-cardinality counts and integer pairs. | Measure lane skew, inflight state and final merge cost at fixed cardinality, then vary cardinality. | Overflow, nullable measures, one hot key, disjoint or shared worker domains, changed dictionary identities and revoked memory. |
+| 5. Scan and sum | Reuse selection and validity information for broad and nullable reductions. | Count payload reads, validity visits, and state updates. | Missing values, all-null input, overflow, partial reads and previous coverage. |
+| 6. Filters | Let the next consumer take a physical mask, run or row selection without a second assembly. | Count decoded keys, transitions, payload rows, partial sums and gathered bytes. | Equal selectivity with clustered, alternating and scattered positions, nullable payloads, no matches, duplicate coordinates and late errors. |
+| 7. Locality and workers | Keep the grant fixed. Vary probe table size and order separately from work assignment. | Compare comparisons, held bytes, work per lane and last finish. Require an applied assignment for a scheduling claim. | Cancellation, uneven input, blocked consumers, bounded queues and no hidden warming. |
+| 8. Windows | Share partition and peer order across compatible frames. Test growing partitions outside the fixed 10K comparison. | Count partition builds, sorting, peer visits and frame updates. | Stable ties, shifts, null placement, changed frame ends and incompatible order. |
 
 For each reader, check the first call and explicit prior use. Include
 data larger than the resident coverage budget. Keep generation and file

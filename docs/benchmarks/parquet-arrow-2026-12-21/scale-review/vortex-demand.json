@@ -1,0 +1,1206 @@
+{
+  "direct-vortex": {
+    "fields": {
+      "all_null": {
+        "data": [
+          611,
+          68432
+        ],
+        "zones": [
+          611,
+          95316
+        ]
+      },
+      "amount": {
+        "data": [
+          611,
+          12136940
+        ],
+        "zones": [
+          611,
+          193076
+        ]
+      },
+      "anti_correlated_key": {
+        "data": [
+          611,
+          12605572
+        ],
+        "zones": [
+          611,
+          166660
+        ]
+      },
+      "category": {
+        "data": [
+          611,
+          2605188
+        ],
+        "values": [
+          611,
+          232180
+        ],
+        "zones": [
+          611,
+          254176
+        ]
+      },
+      "constant_value": {
+        "data": [
+          611,
+          68432
+        ],
+        "zones": [
+          611,
+          163748
+        ]
+      },
+      "correlated_key": {
+        "data": [
+          611,
+          12605572
+        ],
+        "zones": [
+          611,
+          166588
+        ]
+      },
+      "detail": {
+        "data": [
+          611,
+          83025396
+        ]
+      },
+      "entity_id": {
+        "data": [
+          611,
+          12693532
+        ],
+        "zones": [
+          611,
+          165540
+        ]
+      },
+      "entropy_value": {
+        "data": [
+          611,
+          40114868
+        ],
+        "zones": [
+          611,
+          190628
+        ]
+      },
+      "event_date": {
+        "data": [
+          611,
+          6418876
+        ],
+        "zones": [
+          611,
+          163748
+        ]
+      },
+      "event_time": {
+        "data": [
+          611,
+          28924628
+        ]
+      },
+      "flag": {
+        "data": [
+          611,
+          710540
+        ],
+        "zones": [
+          611,
+          180856
+        ]
+      },
+      "group_key": {
+        "data": [
+          611,
+          2605188
+        ],
+        "zones": [
+          611,
+          163748
+        ]
+      },
+      "high_key": {
+        "data": [
+          611,
+          14480644
+        ],
+        "zones": [
+          611,
+          168636
+        ]
+      },
+      "independent_key": {
+        "data": [
+          611,
+          12605572
+        ],
+        "zones": [
+          611,
+          166612
+        ]
+      },
+      "items": {
+        "data": [
+          611,
+          65734148
+        ]
+      },
+      "json_text": {
+        "data": [
+          611,
+          5730308
+        ],
+        "values": [
+          611,
+          2147668
+        ],
+        "zones": [
+          611,
+          268840
+        ]
+      },
+      "long_text": {
+        "data": [
+          611,
+          7733996
+        ],
+        "values": [
+          610,
+          27674368
+        ],
+        "zones": [
+          611,
+          317720
+        ]
+      },
+      "medium_key": {
+        "data": [
+          611,
+          7605380
+        ],
+        "zones": [
+          611,
+          163748
+        ]
+      },
+      "metric": {
+        "data": [
+          611,
+          28304492
+        ],
+        "zones": [
+          611,
+          224848
+        ]
+      },
+      "monotone_value": {
+        "data": [
+          611,
+          75760
+        ],
+        "zones": [
+          611,
+          168628
+        ]
+      },
+      "mostly_null": {
+        "data": [
+          611,
+          1746660
+        ],
+        "zones": [
+          611,
+          168636
+        ]
+      },
+      "nullable_flag": {
+        "data": [
+          611,
+          1423524
+        ],
+        "zones": [
+          611,
+          180856
+        ]
+      },
+      "nullable_no_null": {
+        "data": [
+          611,
+          7732444
+        ],
+        "zones": [
+          611,
+          163748
+        ]
+      },
+      "optional_text": {
+        "data": [
+          611,
+          1980164
+        ],
+        "values": [
+          611,
+          290836
+        ],
+        "zones": [
+          611,
+          244400
+        ]
+      },
+      "optional_value": {
+        "data": [
+          611,
+          7732444
+        ],
+        "zones": [
+          611,
+          168636
+        ]
+      },
+      "product_id": {
+        "data": [
+          611,
+          10818460
+        ],
+        "zones": [
+          611,
+          163748
+        ]
+      },
+      "row_id": {
+        "data": [
+          611,
+          75760
+        ],
+        "zones": [
+          611,
+          168628
+        ]
+      },
+      "run_value": {
+        "data": [
+          611,
+          319752
+        ],
+        "zones": [
+          611,
+          163748
+        ]
+      },
+      "selection_key": {
+        "data": [
+          611,
+          12605572
+        ],
+        "zones": [
+          611,
+          166588
+        ]
+      },
+      "short_text": {
+        "data": [
+          611,
+          1980164
+        ],
+        "values": [
+          611,
+          255732
+        ],
+        "zones": [
+          611,
+          244400
+        ]
+      },
+      "signed_value": {
+        "data": [
+          611,
+          7019460
+        ],
+        "zones": [
+          611,
+          163748
+        ]
+      },
+      "skew_key": {
+        "data": [
+          611,
+          1583228
+        ],
+        "zones": [
+          611,
+          163748
+        ]
+      },
+      "small_value": {
+        "data": [
+          611,
+          5144388
+        ],
+        "zones": [
+          611,
+          180856
+        ]
+      },
+      "sparse_value": {
+        "data": [
+          611,
+          7732444
+        ],
+        "zones": [
+          611,
+          163748
+        ]
+      },
+      "unicode_text": {
+        "data": [
+          611,
+          1980164
+        ],
+        "values": [
+          611,
+          266396
+        ],
+        "zones": [
+          611,
+          244400
+        ]
+      },
+      "unique_text": {
+        "data": [
+          611,
+          86729308
+        ],
+        "zones": [
+          611,
+          283504
+        ]
+      },
+      "unsigned_value": {
+        "data": [
+          611,
+          10730500
+        ],
+        "zones": [
+          611,
+          163748
+        ]
+      }
+    },
+    "file": [
+      566378520,
+      "cab064983b953937307bea9a752d75eddd2b06f6a711afb2403456e352812b6c"
+    ],
+    "flat": [
+      48268,
+      561635336
+    ],
+    "requests": {
+      "broad_filter": {
+        "available": 38,
+        "completed": 32951124,
+        "delivered": 5000000,
+        "packet": "a20f60ae619ff3798e30940a9d62b66e6acee843514baa8cdee4c6e60f67f35b",
+        "projected": [
+          "optional_value",
+          "selection_key",
+          "independent_key"
+        ],
+        "pushed": [],
+        "reads": 1223,
+        "scans": 1,
+        "segments": 1833
+      },
+      "distinct": {
+        "available": 38,
+        "completed": 4849144,
+        "delivered": 5000000,
+        "packet": "f9c0d0ac6816de623d726b40d482b64e56d98ffca5d1de259cb70fee408b2c48",
+        "projected": [
+          "group_key",
+          "short_text"
+        ],
+        "pushed": [],
+        "reads": 1222,
+        "scans": 1,
+        "segments": 1833
+      },
+      "high_cardinality_group": {
+        "available": 38,
+        "completed": 22218232,
+        "delivered": 5000000,
+        "packet": "90d8e7182e7ba597e33e1b6c8e9417e68c517c313f686c1e68836d765bad4829",
+        "projected": [
+          "high_key",
+          "optional_value"
+        ],
+        "pushed": [],
+        "reads": 1222,
+        "scans": 1,
+        "segments": 1222
+      },
+      "join": {
+        "available": 38,
+        "completed": 555080268,
+        "delivered": 5000000,
+        "packet": "dbb2364695e8c249428dc702630b82c2ed71225c90ccca996ee500b33959d4f5",
+        "projected": [
+          "entity_id",
+          "group_key",
+          "signed_value",
+          "category",
+          "short_text",
+          "long_text",
+          "unicode_text",
+          "unique_text",
+          "optional_text",
+          "items",
+          "detail",
+          "json_text"
+        ],
+        "pushed": [],
+        "reads": 611,
+        "scans": 1,
+        "segments": 10997
+      },
+      "low_cardinality_group": {
+        "available": 38,
+        "completed": 9629696,
+        "delivered": 5000000,
+        "packet": "34bda648a3a17604745a79085dbdf128d6176f02108f5e7329d4b4fa470e7e6e",
+        "projected": [
+          "group_key",
+          "signed_value"
+        ],
+        "pushed": [],
+        "reads": 1222,
+        "scans": 1,
+        "segments": 1222
+      },
+      "multikey_group": {
+        "available": 38,
+        "completed": 12471924,
+        "delivered": 5000000,
+        "packet": "c3ee13cae08dcfa1e3ee1d2b3d0354f42373ca8b004f99cd783cfc4615cd1015",
+        "projected": [
+          "group_key",
+          "signed_value",
+          "category"
+        ],
+        "pushed": [],
+        "reads": 1835,
+        "scans": 1,
+        "segments": 2444
+      },
+      "nullable_aggregate": {
+        "available": 38,
+        "completed": 0,
+        "delivered": 0,
+        "packet": "3024fe7465ec9edbac8695509b6461b565df5b190666209d029e3434ef1e96ac",
+        "projected": [
+          "optional_value"
+        ],
+        "pushed": [],
+        "reads": 0,
+        "scans": 0,
+        "segments": 0
+      },
+      "scan_sum": {
+        "available": 38,
+        "completed": 0,
+        "delivered": 0,
+        "packet": "ca21d7807e6913ba97c1e28b92d7535fd5dcb77c0226c0a2ac1cef7c2a2a0d78",
+        "projected": [
+          "signed_value"
+        ],
+        "pushed": [],
+        "reads": 0,
+        "scans": 0,
+        "segments": 0
+      },
+      "selective_filter": {
+        "available": 38,
+        "completed": 33289324,
+        "delivered": 24958,
+        "packet": "a5f68fbaf363d6140d117dd7367fcea6c0d931ff87bfe121e46f169036c36c67",
+        "projected": [
+          "optional_value"
+        ],
+        "pushed": [
+          "selection_key",
+          "independent_key"
+        ],
+        "reads": 3055,
+        "scans": 1,
+        "segments": 3055
+      },
+      "string_filter": {
+        "available": 38,
+        "completed": 9273080,
+        "delivered": 5000000,
+        "packet": "e7e8e1643f5f1c816d1a292f4017681fcdcd66b2c6e3a9adfc27dc30b8ac7b4d",
+        "projected": [
+          "signed_value",
+          "unicode_text"
+        ],
+        "pushed": [],
+        "reads": 1222,
+        "scans": 1,
+        "segments": 1833
+      },
+      "top_k": {
+        "available": 38,
+        "completed": 225782620,
+        "delivered": 5000000,
+        "packet": "b53c480ff767f02a06e43ceb7b853105dde01a9e27643f789206494f8dfd2b56",
+        "projected": [
+          "row_id",
+          "signed_value",
+          "amount",
+          "flag",
+          "category",
+          "event_time",
+          "items"
+        ],
+        "pushed": [],
+        "reads": 2444,
+        "scans": 1,
+        "segments": 4888
+      },
+      "window": {
+        "available": 38,
+        "completed": 10421192,
+        "delivered": 5000000,
+        "packet": "ad146eb7b29c5edca203262d1ec86748cf257d4690b08fc222ef467297e3cc91",
+        "projected": [
+          "row_id",
+          "group_key",
+          "optional_value"
+        ],
+        "pushed": [],
+        "reads": 1833,
+        "scans": 1,
+        "segments": 1833
+      }
+    }
+  },
+  "vortex": {
+    "fields": {
+      "__shardloom_derived_date_trunc_minute_event_time": {
+        "data": [
+          611,
+          16399708
+        ],
+        "zones": [
+          611,
+          280332
+        ]
+      },
+      "__shardloom_derived_extract_minute_event_time": {
+        "data": [
+          611,
+          3855236
+        ],
+        "zones": [
+          611,
+          180856
+        ]
+      },
+      "all_null": {
+        "data": [
+          611,
+          68432
+        ],
+        "zones": [
+          611,
+          95316
+        ]
+      },
+      "amount": {
+        "data": [
+          611,
+          12136940
+        ],
+        "zones": [
+          611,
+          352148
+        ]
+      },
+      "anti_correlated_key": {
+        "data": [
+          611,
+          12605572
+        ],
+        "zones": [
+          611,
+          270612
+        ]
+      },
+      "category": {
+        "data": [
+          611,
+          2605188
+        ],
+        "values": [
+          611,
+          232180
+        ],
+        "zones": [
+          611,
+          254176
+        ]
+      },
+      "constant_value": {
+        "data": [
+          611,
+          68432
+        ],
+        "zones": [
+          611,
+          163748
+        ]
+      },
+      "correlated_key": {
+        "data": [
+          611,
+          12605572
+        ],
+        "zones": [
+          611,
+          270612
+        ]
+      },
+      "detail": {
+        "data": [
+          611,
+          93026668
+        ]
+      },
+      "entity_id": {
+        "data": [
+          611,
+          12693532
+        ],
+        "zones": [
+          611,
+          298572
+        ]
+      },
+      "entropy_value": {
+        "data": [
+          611,
+          40114868
+        ],
+        "zones": [
+          611,
+          500912
+        ]
+      },
+      "event_date": {
+        "data": [
+          611,
+          6418876
+        ],
+        "zones": [
+          611,
+          164708
+        ]
+      },
+      "event_time": {
+        "data": [
+          611,
+          28924628
+        ]
+      },
+      "flag": {
+        "data": [
+          611,
+          710540
+        ],
+        "zones": [
+          611,
+          180856
+        ]
+      },
+      "group_key": {
+        "data": [
+          611,
+          2605188
+        ],
+        "zones": [
+          611,
+          163748
+        ]
+      },
+      "high_key": {
+        "data": [
+          611,
+          14480644
+        ],
+        "zones": [
+          611,
+          275820
+        ]
+      },
+      "independent_key": {
+        "data": [
+          611,
+          12605572
+        ],
+        "zones": [
+          611,
+          271116
+        ]
+      },
+      "items": {
+        "data": [
+          611,
+          75735252
+        ]
+      },
+      "json_text": {
+        "data": [
+          611,
+          5730308
+        ],
+        "values": [
+          611,
+          2147668
+        ],
+        "zones": [
+          611,
+          268840
+        ]
+      },
+      "long_text": {
+        "data": [
+          611,
+          7651724
+        ],
+        "values": [
+          610,
+          27674408
+        ],
+        "zones": [
+          611,
+          330304
+        ]
+      },
+      "medium_key": {
+        "data": [
+          611,
+          7605380
+        ],
+        "zones": [
+          611,
+          222516
+        ]
+      },
+      "metric": {
+        "data": [
+          611,
+          28304492
+        ],
+        "zones": [
+          611,
+          276040
+        ]
+      },
+      "monotone_value": {
+        "data": [
+          611,
+          75760
+        ],
+        "zones": [
+          611,
+          280164
+        ]
+      },
+      "mostly_null": {
+        "data": [
+          611,
+          1746660
+        ],
+        "zones": [
+          611,
+          297140
+        ]
+      },
+      "nullable_flag": {
+        "data": [
+          611,
+          1423524
+        ],
+        "zones": [
+          611,
+          231340
+        ]
+      },
+      "nullable_no_null": {
+        "data": [
+          611,
+          7019460
+        ],
+        "zones": [
+          611,
+          187788
+        ]
+      },
+      "optional_text": {
+        "data": [
+          611,
+          1980164
+        ],
+        "values": [
+          611,
+          290836
+        ],
+        "zones": [
+          611,
+          299968
+        ]
+      },
+      "optional_value": {
+        "data": [
+          611,
+          7732444
+        ],
+        "zones": [
+          611,
+          247276
+        ]
+      },
+      "product_id": {
+        "data": [
+          611,
+          10818460
+        ],
+        "zones": [
+          611,
+          296068
+        ]
+      },
+      "row_id": {
+        "data": [
+          611,
+          75760
+        ],
+        "zones": [
+          611,
+          278828
+        ]
+      },
+      "run_value": {
+        "data": [
+          611,
+          212392
+        ],
+        "zones": [
+          611,
+          271108
+        ]
+      },
+      "selection_key": {
+        "data": [
+          611,
+          12605572
+        ],
+        "zones": [
+          611,
+          270612
+        ]
+      },
+      "short_text": {
+        "data": [
+          611,
+          1980164
+        ],
+        "values": [
+          611,
+          255732
+        ],
+        "zones": [
+          611,
+          244400
+        ]
+      },
+      "signed_value": {
+        "data": [
+          611,
+          7019460
+        ],
+        "zones": [
+          611,
+          189132
+        ]
+      },
+      "skew_key": {
+        "data": [
+          611,
+          1583228
+        ],
+        "zones": [
+          611,
+          212060
+        ]
+      },
+      "small_value": {
+        "data": [
+          611,
+          5144388
+        ],
+        "zones": [
+          611,
+          163776
+        ]
+      },
+      "sparse_value": {
+        "data": [
+          611,
+          7732444
+        ],
+        "zones": [
+          611,
+          239596
+        ]
+      },
+      "unicode_text": {
+        "data": [
+          611,
+          1980164
+        ],
+        "values": [
+          611,
+          266396
+        ],
+        "zones": [
+          611,
+          244400
+        ]
+      },
+      "unique_text": {
+        "data": [
+          611,
+          86729308
+        ],
+        "zones": [
+          611,
+          442104
+        ]
+      },
+      "unsigned_value": {
+        "data": [
+          611,
+          10730500
+        ],
+        "zones": [
+          611,
+          269004
+        ]
+      }
+    },
+    "file": [
+      608894147,
+      "7c8899f817902ed3971747cfba5efe1c1a4ea3ff046bb53f6ac0842a807d6e42"
+    ],
+    "flat": [
+      50712,
+      603895820
+    ],
+    "requests": {
+      "broad_filter": {
+        "available": 40,
+        "completed": 32951180,
+        "delivered": 5000000,
+        "packet": "9de368de1ee5315b6aa571274215d01d008100b9c5785947deadc1baabd4e49e",
+        "projected": [
+          "optional_value",
+          "selection_key",
+          "independent_key"
+        ],
+        "pushed": [],
+        "reads": 1223,
+        "scans": 1,
+        "segments": 1833
+      },
+      "distinct": {
+        "available": 40,
+        "completed": 4850464,
+        "delivered": 5000000,
+        "packet": "7084dc3993211c3ad22ceac6b443dd55b20fd1492cfed15a39a410297559cebb",
+        "projected": [
+          "group_key",
+          "short_text"
+        ],
+        "pushed": [],
+        "reads": 1222,
+        "scans": 1,
+        "segments": 1833
+      },
+      "high_cardinality_group": {
+        "available": 40,
+        "completed": 22219656,
+        "delivered": 5000000,
+        "packet": "e08563d229be4f2b4841a0d5ec2a2643cef12382ebac2078b69acb7628b85bf2",
+        "projected": [
+          "high_key",
+          "optional_value"
+        ],
+        "pushed": [],
+        "reads": 1222,
+        "scans": 1,
+        "segments": 1222
+      },
+      "join": {
+        "available": 40,
+        "completed": 574181908,
+        "delivered": 5000000,
+        "packet": "fdaa11aaa65185cb42d66d0c4c41868b2097e6e958c96b88d798bd8044462c54",
+        "projected": [
+          "entity_id",
+          "group_key",
+          "signed_value",
+          "category",
+          "short_text",
+          "long_text",
+          "unicode_text",
+          "unique_text",
+          "optional_text",
+          "items",
+          "detail",
+          "json_text"
+        ],
+        "pushed": [],
+        "reads": 613,
+        "scans": 1,
+        "segments": 10997
+      },
+      "low_cardinality_group": {
+        "available": 40,
+        "completed": 9630896,
+        "delivered": 5000000,
+        "packet": "e31628f3fbe793a74c7b13169d88e0b9cddc85ab13df0d1cc48e5902187e59ea",
+        "projected": [
+          "group_key",
+          "signed_value"
+        ],
+        "pushed": [],
+        "reads": 1222,
+        "scans": 1,
+        "segments": 1222
+      },
+      "multikey_group": {
+        "available": 40,
+        "completed": 12473096,
+        "delivered": 5000000,
+        "packet": "636106021c214c46c6c8bd88a12fa0aff69e8ca2b94c4fcc72c882e357a47507",
+        "projected": [
+          "group_key",
+          "signed_value",
+          "category"
+        ],
+        "pushed": [],
+        "reads": 1840,
+        "scans": 1,
+        "segments": 2444
+      },
+      "nullable_aggregate": {
+        "available": 40,
+        "completed": 0,
+        "delivered": 0,
+        "packet": "da537b29868d808c2c03155788d207a1aebe338489f486df0c2f89bc30398d76",
+        "projected": [
+          "optional_value"
+        ],
+        "pushed": [],
+        "reads": 0,
+        "scans": 0,
+        "segments": 0
+      },
+      "scan_sum": {
+        "available": 40,
+        "completed": 0,
+        "delivered": 0,
+        "packet": "6744ef55c974d507bcc7f886c1d3c65ca747f0545482dbdf6fa66732d4695102",
+        "projected": [
+          "signed_value"
+        ],
+        "pushed": [],
+        "reads": 0,
+        "scans": 0,
+        "segments": 0
+      },
+      "selective_filter": {
+        "available": 40,
+        "completed": 33502636,
+        "delivered": 24958,
+        "packet": "c81fd586b19c6a3df00a4d42333f2c0ac8337f5d045ed27715ced55f62fc7a0c",
+        "projected": [
+          "optional_value"
+        ],
+        "pushed": [
+          "selection_key",
+          "independent_key"
+        ],
+        "reads": 3055,
+        "scans": 1,
+        "segments": 3055
+      },
+      "string_filter": {
+        "available": 40,
+        "completed": 9273148,
+        "delivered": 5000000,
+        "packet": "af8bfbdfc9390a03758b44abc0d8ca3737768b95d56a0e8000480cdf8e783b98",
+        "projected": [
+          "signed_value",
+          "unicode_text"
+        ],
+        "pushed": [],
+        "reads": 1227,
+        "scans": 1,
+        "segments": 1833
+      },
+      "top_k": {
+        "available": 40,
+        "completed": 235677492,
+        "delivered": 5000000,
+        "packet": "bca05bb31e17812dbd3fd2c01611ef17e42d7ec3ea3691b7cf6496415759e841",
+        "projected": [
+          "row_id",
+          "signed_value",
+          "amount",
+          "flag",
+          "category",
+          "event_time",
+          "items"
+        ],
+        "pushed": [],
+        "reads": 2444,
+        "scans": 1,
+        "segments": 4888
+      },
+      "window": {
+        "available": 40,
+        "completed": 10423936,
+        "delivered": 5000000,
+        "packet": "bd0fc71d627e9c352cf424465f1bc2ef51a4091cf000958d48436a1c2559b210",
+        "projected": [
+          "row_id",
+          "group_key",
+          "optional_value"
+        ],
+        "pushed": [],
+        "reads": 1833,
+        "scans": 1,
+        "segments": 1833
+      }
+    }
+  }
+}

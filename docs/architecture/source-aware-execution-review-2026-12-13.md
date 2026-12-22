@@ -3328,6 +3328,17 @@ The build was retained by exception after its three-workload score
 rose 0.40%. Single-text DISTINCT and two-integer grouping remain
 separate controls.
 
+### Next actions on prepared and direct Vortex
+
+The [file and request comparison](../benchmarks/parquet-arrow-2026-12-21/scale-review/vortex-demand.md)
+puts both Vortex inputs first. Follow field demand into joins and
+subqueries, apply stable Top-K bounds before loading eligible payload,
+then test batching disjoint reads without retaining the intervening
+bytes. The [ordered text experiment](../benchmarks/parquet-arrow-2026-12-21/ordered-dictionary-payload/README.md)
+reduced Parquet copies and improved Top 100, but missed the full decision.
+Keep the existing input owner and the shared operator. A field projection,
+a validated selection and a completed read are different observations.
+
 ## What an ordinary request can use
 
 The [component inventory](native-shared-capability-owner-map-2026-11-17.md)
