@@ -45,6 +45,10 @@ def extract(root, packets, study):
                 continue
             fields = raw["fields"]
             rows = {k: int(fields[k]) for k in FIELDS}
+            if q == "top_k":
+                for key in ("prefix_batches", "prefix_rows_validated", "payload_buffer_bytes_copied"):
+                    name = "native_input_ordering_" + key
+                    rows[name] = int(fields[name])
             if q == "string_filter":
                 proof = fields["local_primitive_native_io_pushdown_proof_basis"]
                 for name in TEXT:

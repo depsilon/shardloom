@@ -3266,10 +3266,40 @@ itself cannot establish that every intermediate key is present.
 Retain residual work for unproved predicates. Selection does not
 discharge multiplicity, output order, source identity or late errors.
 
-The [combined text experiment](../benchmarks/parquet-arrow-2026-12-21/borrowed-text-predicate/README.md)
-and the [partition experiment](../benchmarks/parquet-arrow-2026-12-21/window-partition-histogram/README.md)
+The [combined text experiment](../benchmarks/parquet-arrow-2026-12-21/borrowed-text-predicate/README.md),
+[partition experiment](../benchmarks/parquet-arrow-2026-12-21/window-partition-histogram/README.md)
+[exact source intervals](../benchmarks/parquet-arrow-2026-12-21/exact-source-intervals/README.md)
+and [Top-K page comparison](../benchmarks/parquet-arrow-2026-12-21/ordered-page-cutoff/README.md)
 are excluded from the retained build. The improvements on individual
-requests motivate new experiments.
+requests motivate new experiments. Comparing pages to a stable winner
+reduced repeated ordering work. The next test must address payload
+intake before that boundary and retain validation of losing rows.
+
+The [cross-format comparison](../benchmarks/parquet-arrow-2026-12-21/scale-review/exposure.md)
+separates opportunities on the scale probes from those across all
+489 requests. The three label queries account for 54.8% of the 5M
+engine total. Joins alone account for 32.3% on the wider workload.
+The Vortex join has a larger process footprint than the corresponding
+IPC join at the same scan rows and worker counts. Their grouped
+control is much closer. [Ten archived joins](../benchmarks/parquet-arrow-2026-12-21/scale-review/join-fields.md)
+show 15 projected fields on each Vortex input and five on each
+compatibility input. Both Vortex inputs retain nine extra fact fields.
+The per-frame count covers validation obligations. A proof can clear
+many of those together. Check repeated fact preparation at the scan
+and match boundary before changing the index.
+
+For ordered DISTINCT, the existing [dictionary map](../../shardloom-vortex/src/local_primitives/native_relational_set_dictionary.rs)
+already checks exact domain equivalence across batches. The
+[Parquet reader](../../shardloom-vortex/src/universal_format_io/demanded/parquet_decoder.rs)
+can select ordinary metadata when coverage is active. A [first-miss
+trial](../benchmarks/parquet-arrow-2026-12-21/dictionary-consumption/README.md)
+also found a one-chunk offset domain that the key owner could not
+reuse. The full 489 workflow did not improve. The maintainer retained
+this revision with the improvements on both larger workloads. The
+[comparison](../benchmarks/parquet-arrow-2026-12-21/workloads.md) records
+all three, including increases. The [ordered tests](../benchmarks/parquet-arrow-2026-12-21/scale-review/README.md#execution-queue-and-acceptance-tests)
+also cover operator-local state, selection representation, worker
+assignment and growing partitions.
 
 ## What an ordinary request can use
 
