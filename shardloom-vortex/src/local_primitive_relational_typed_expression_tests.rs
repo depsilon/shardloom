@@ -291,7 +291,7 @@ fn native_typed_expressions_promote_decimal_branches_losslessly_before_reading_r
         ),
         function(
             "coalesce",
-            vec![col("amount"), literal(ScalarValue::Int64(1))],
+            vec![col("amount"), literal(ScalarValue::Float64(1.0))],
         ),
     ] {
         for input in [fixture.scan(), empty(fixture.scan())] {
@@ -447,10 +447,10 @@ fn native_typed_expressions_decimal_arithmetic_and_rounding() {
     assert_eq!(
         rows,
         vec![
-            json!({"add":"decimal128(13,2):1434","sub":"decimal128(13,2):1034","mul":"decimal128(20,2):2468","div":"decimal128(38,6):6170000","neg":"decimal128(10,2):-1234","abs":"decimal128(10,2):1234","floor":"decimal128(9,0):12","ceil":"decimal128(9,0):13","round":"decimal128(9,0):12"}),
-            json!({"add":"decimal128(13,2):150","sub":"decimal128(13,2):-450","mul":"decimal128(20,2):-450","div":"decimal128(38,6):-500000","neg":"decimal128(10,2):150","abs":"decimal128(10,2):150","floor":"decimal128(9,0):-2","ceil":"decimal128(9,0):-1","round":"decimal128(9,0):-2"}),
+            json!({"add":"decimal128(13,2):1434","sub":"decimal128(13,2):1034","mul":"decimal128(20,2):2468","div":"decimal128(38,12):6170000000000","neg":"decimal128(10,2):-1234","abs":"decimal128(10,2):1234","floor":"decimal128(9,0):12","ceil":"decimal128(9,0):13","round":"decimal128(9,0):12"}),
+            json!({"add":"decimal128(13,2):150","sub":"decimal128(13,2):-450","mul":"decimal128(20,2):-450","div":"decimal128(38,12):-500000000000","neg":"decimal128(10,2):150","abs":"decimal128(10,2):150","floor":"decimal128(9,0):-2","ceil":"decimal128(9,0):-1","round":"decimal128(9,0):-2"}),
             json!({"add":null,"sub":null,"mul":null,"div":null,"neg":null,"abs":null,"floor":null,"ceil":null,"round":null}),
-            json!({"add":"decimal128(13,2):10099","sub":"decimal128(13,2):9899","mul":"decimal128(20,2):9999","div":"decimal128(38,6):99990000","neg":"decimal128(10,2):-9999","abs":"decimal128(10,2):9999","floor":"decimal128(9,0):99","ceil":"decimal128(9,0):100","round":"decimal128(9,0):100"}),
+            json!({"add":"decimal128(13,2):10099","sub":"decimal128(13,2):9899","mul":"decimal128(20,2):9999","div":"decimal128(38,12):99990000000000","neg":"decimal128(10,2):-9999","abs":"decimal128(10,2):9999","floor":"decimal128(9,0):99","ceil":"decimal128(9,0):100","round":"decimal128(9,0):100"}),
         ]
     );
     let empty = project(empty(fixture.scan()), expressions);
@@ -630,13 +630,39 @@ fn native_typed_expressions_literals_lazy_selection_and_empty_denials() {
             4
         ]
     );
+    let arithmetic = project(
+        fixture.scan(),
+        vec![
+            (
+                "sum",
+                binary(decimal(1, 38, 2), BinaryOp::Add, decimal(2, 38, 2)),
+            ),
+            (
+                "product",
+                binary(decimal(2, 10, 2), BinaryOp::Multiply, decimal(3, 10, 3)),
+            ),
+            (
+                "larger",
+                expr(ExpressionKind::Compare {
+                    left: Box::new(col("amount")),
+                    op: ComparisonOp::Gt,
+                    right: Box::new(col("n")),
+                }),
+            ),
+        ],
+    );
+    assert_eq!(
+        collect(&arithmetic),
+        [Some(true), Some(false), None, Some(true)].map(|larger| json!({
+            "sum":"decimal128(38,2):3","product":"decimal128(20,5):6","larger":larger
+        }))
+    );
     for value in [
         decimal(i128::MIN, 38, 0),
         decimal(100, 2, 0),
         decimal(0, 0, 0),
         decimal(0, 39, 0),
-        binary(decimal(0, 38, 2), BinaryOp::Add, decimal(0, 38, 2)),
-        binary(decimal(0, 10, 2), BinaryOp::Multiply, decimal(0, 10, 3)),
+        binary(decimal(0, 38, 37), BinaryOp::Multiply, decimal(0, 10, 3)),
         binary(
             col("amount"),
             BinaryOp::Add,
@@ -648,7 +674,7 @@ fn native_typed_expressions_literals_lazy_selection_and_empty_denials() {
         expr(ExpressionKind::Compare {
             left: Box::new(col("amount")),
             op: ComparisonOp::Eq,
-            right: Box::new(col("n")),
+            right: Box::new(col("text")),
         }),
     ] {
         assert!(

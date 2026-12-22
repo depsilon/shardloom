@@ -155,8 +155,8 @@ impl Binder<'_> {
                 return self.unary_expression(*op, expr, fields, depth);
             }
             ExpressionKind::Binary { left, op, right } => {
-                let left = Box::new(self.expression(left, fields, depth + 1)?);
-                let right = Box::new(self.expression(right, fields, depth + 1)?);
+                let (left, right) = self.binary_operands(left, right, fields, depth, false)?;
+                let (left, right) = (Box::new(left), Box::new(right));
                 let dtype = if matches!(op, BinaryOp::And | BinaryOp::Or) {
                     boolean(&left.dtype)?;
                     boolean(&right.dtype)?;
@@ -164,11 +164,14 @@ impl Binder<'_> {
                 } else {
                     arithmetic_dtype(&left.dtype, *op, &right.dtype)?
                 };
-                (dtype, Kind::Binary(left, *op, right))
+                if let Some(value) = left.integer_literal(*op, &right) {
+                    (dtype, Kind::Literal(value))
+                } else {
+                    (dtype, Kind::Binary(left, *op, right))
+                }
             }
             ExpressionKind::Compare { left, op, right } => {
-                let lhs = self.bind_expression(left, fields, depth + 1, Some(right))?;
-                let rhs = self.bind_expression(right, fields, depth + 1, Some(left))?;
+                let (lhs, rhs) = self.binary_operands(left, right, fields, depth, true)?;
                 let (left, right) = comparison_operands(self, lhs, rhs)?;
                 (
                     DType::Bool(nullable(&left.dtype, &right.dtype)),
@@ -187,14 +190,7 @@ impl Binder<'_> {
                 }
                 let dtype = cast_dtype(&child.dtype, target_dtype, tolerant)?;
                 let temporal = bind_temporal_cast(self, &child.dtype, &dtype)?;
-                (
-                    dtype,
-                    Kind::Cast {
-                        input: child,
-                        tolerant,
-                        temporal,
-                    },
-                )
+                return Ok(cast_expression(*child, dtype, tolerant, temporal));
             }
             ExpressionKind::RelationalValue { .. } => {
                 return Err(failed(
@@ -489,6 +485,28 @@ impl Binder<'_> {
         let nullable = function_nullability(definition.null_rule, &args);
         let dtype = typed_function_dtype(definition.type_rule, &args, nullable)?;
         Ok(Expression::new(dtype, Kind::Function { function, args }))
+    }
+
+    fn binary_operands(
+        &mut self,
+        left: &Input,
+        right: &Input,
+        fields: &[(String, DType)],
+        depth: usize,
+        comparison: bool,
+    ) -> Result<(Expression, Expression)> {
+        let mut lhs = self.bind_expression(left, fields, depth + 1, comparison.then_some(right))?;
+        let mut rhs = self.bind_expression(right, fields, depth + 1, comparison.then_some(left))?;
+        if matches!(lhs.dtype, DType::Decimal(..))
+            && let Some(value) = right.decimal_literal()?
+        {
+            rhs = self.literal_expression(&value)?;
+        } else if matches!(rhs.dtype, DType::Decimal(..))
+            && let Some(value) = left.decimal_literal()?
+        {
+            lhs = self.literal_expression(&value)?;
+        }
+        Ok((lhs, rhs))
     }
 
     fn literal_expression(&mut self, value: &ScalarValue) -> Result<Expression> {
@@ -1008,15 +1026,12 @@ fn comparison_operands(
         let dtype = left.dtype.with_nullability(right.dtype.nullability());
         right = bound_cast(binder, right, dtype)?;
     }
-    if matches!(
-        (&left.dtype, &right.dtype),
-        (DType::Decimal(..), DType::Decimal(..))
-    ) {
-        let dtype = common(&left.dtype, &right.dtype, "comparison")?;
-        let left_dtype = dtype.with_nullability(left.dtype.nullability());
-        let right_dtype = dtype.with_nullability(right.dtype.nullability());
-        left = bound_cast(binder, left, left_dtype)?;
-        right = bound_cast(binder, right, right_dtype)?;
+    if decimal_pair(&left.dtype, &right.dtype) {
+        // A comparison does not need a common output coefficient. Aligning
+        // two precision-38 operands first could overflow even at zero rows.
+        selected_operand(&left.dtype, binder.schema_scope())?;
+        selected_operand(&right.dtype, binder.schema_scope())?;
+        return Ok((Box::new(left), Box::new(right)));
     }
     compatible(&left.dtype, &right.dtype, binder.schema_scope())?;
     Ok((Box::new(left), Box::new(right)))
@@ -1037,14 +1052,42 @@ fn bound_cast(binder: &mut Binder<'_>, expression: Expression, dtype: DType) -> 
     }
     binder.charge(PREPARATION_BYTES)?;
     let temporal = bind_temporal_cast(binder, &expression.dtype, &dtype)?;
-    Ok(Expression::new(
+    Ok(cast_expression(expression, dtype, false, temporal))
+}
+
+// A successful literal parse cannot fail per row. Expose its storage scalar to
+// the existing predicate, pruning and typed constant paths. Leave invalid casts
+// in place so lazy branches and TRY_CAST retain their evaluation semantics.
+fn cast_expression(
+    input: Expression,
+    dtype: DType,
+    tolerant: bool,
+    temporal: Option<Box<TemporalCast>>,
+) -> Expression {
+    if let Some(cast) = &temporal
+        && let Kind::Literal(value) = &input.kind
+        && let Some(vortex::array::scalar::ScalarValue::Utf8(text)) = value.value()
+        && let Ok(ticks) = cast.parse_text(text.as_str())
+        && let Some(domain) = crate::native_temporal::temporal_dtype(&dtype)
+        && domain.validate_value(ticks).is_ok()
+    {
+        let storage = match crate::native_temporal::temporal_storage(&dtype) {
+            Some(PType::I32) => i32::try_from(ticks).ok().map(Scalar::from),
+            Some(PType::I64) => Some(Scalar::from(ticks)),
+            _ => None,
+        };
+        if let Some(value) = storage {
+            return Expression::new(dtype, Kind::Literal(value));
+        }
+    }
+    Expression::new(
         dtype,
         Kind::Cast {
-            input: Box::new(expression),
-            tolerant: false,
+            input: Box::new(input),
+            tolerant,
             temporal,
         },
-    ))
+    )
 }
 
 fn compatible(
@@ -1077,12 +1120,18 @@ fn selected_operand(dtype: &DType, scope: crate::native_payload_schema::Scope<'_
     }
 }
 
+fn decimal_pair(left: &DType, right: &DType) -> bool {
+    let integral = |dtype: &DType| matches!(dtype, DType::Primitive(p, _) if p.is_int());
+    matches!(left, DType::Decimal(..)) && (matches!(right, DType::Decimal(..)) || integral(right))
+        || matches!(right, DType::Decimal(..)) && integral(left)
+}
+
 fn common(left: &DType, right: &DType, operation: &'static str) -> Result<DType> {
     if left == &DType::Null {
         Ok(right.as_nullable())
     } else if right == &DType::Null {
         Ok(left.as_nullable())
-    } else if matches!((left, right), (DType::Decimal(..), DType::Decimal(..))) {
+    } else if decimal_pair(left, right) {
         let (precision, scale) =
             decimal_operand(0, left)?.common_type(decimal_operand(0, right)?)?;
         Ok(DType::Decimal(

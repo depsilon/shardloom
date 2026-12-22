@@ -332,7 +332,7 @@ impl State {
                 if let Some(output) = spec.decimal_output {
                     native_decimal_reduce::declared_dtype(output)
                 } else {
-                    native_decimal_reduce::output_dtype(source, true)?
+                    native_decimal_reduce::interpolation_dtype(source)?
                 },
                 vortex::array::dtype::Nullability::Nullable,
             )

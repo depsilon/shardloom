@@ -116,9 +116,10 @@ impl Parser {
             return self.relational(id, RelationalBinding::Scalar(Box::new(query)));
         }
         if let Ok(value) = parse_top_level_projection_literal_value(raw) {
-            return Ok(Expression::literal(
+            return Ok(Expression::sql_literal(
                 ExprId::new(format!("{id}.literal"))?,
                 value,
+                raw,
             ));
         }
         if let Some(values) = super::parse_array_literal_projection_values(raw)? {
@@ -269,7 +270,7 @@ impl Parser {
         let inner = &raw[open + 1..close];
         if matches!(name.as_str(), "extract" | "date_trunc") && inner.trim_end().ends_with(',') {
             return Err(unsupported_sql_error(
-                "minute SQL arguments must not end with a comma",
+                "date function arguments must not end with a comma",
             ));
         }
         // SQL spellings normalize into the existing native scalar declarations.
@@ -277,17 +278,13 @@ impl Parser {
         let (name, arguments) = match name.as_str() {
             "extract" => {
                 let from = find_keyword_outside_quotes_and_parentheses(inner, "from")?.ok_or_else(
-                    || unsupported_sql_error("EXTRACT requires minute FROM expression"),
+                    || unsupported_sql_error("EXTRACT requires a field FROM expression"),
                 )?;
-                if !inner[..from].trim().eq_ignore_ascii_case("minute") {
-                    return Err(unsupported_sql_error(
-                        "EXTRACT admits only the minute field",
-                    ));
-                }
-                (
-                    "extract_minute".to_owned(),
-                    split_sql_csv(&inner[from + 4..])?,
-                )
+                let kernel = shardloom_plan::sql_binder::expr::extract_kernel(inner[..from].trim())
+                    .ok_or_else(|| {
+                        unsupported_sql_error("EXTRACT requires year, month, day or minute")
+                    })?;
+                (kernel.to_owned(), split_sql_csv(&inner[from + 4..])?)
             }
             "date_trunc" => {
                 let arguments = split_sql_csv(inner)?;

@@ -16,6 +16,9 @@ use serde_json::json;
 #[path = "local_primitive_relational_source_demand_join_lifecycle_tests.rs"]
 mod lifecycle_tests;
 
+#[path = "local_primitive_relational_product_tests.rs"]
+mod product_tests;
+
 #[cfg(debug_assertions)]
 #[path = "local_primitive_relational_source_demand_dictionary_tail_tests.rs"]
 mod dictionary_tail;

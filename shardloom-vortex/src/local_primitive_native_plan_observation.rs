@@ -89,6 +89,13 @@ fn project(
                         ".cast"
                     }
                 }
+                Kind::Literal(_) => ".literal",
+                Kind::Unary(..) => ".unary",
+                Kind::Binary(..) => ".binary",
+                Kind::Compare(..) => ".compare",
+                Kind::Conditional(..) => ".conditional",
+                Kind::Cast { .. } => ".typed_cast",
+                Kind::Function { .. } => ".function",
                 _ => return Err(fmt::Error),
             });
         }
@@ -203,11 +210,21 @@ fn describe<const PHYSICAL: bool>(node: &Node, out: &mut String, budget: &mut u8
             write!(out, "{kind:?}(")?;
             return children::<PHYSICAL>(left, right, out, budget);
         }
-        NodeKind::Join { left, right, spec } if spec.asof.is_none() && spec.condition.is_none() => {
+        NodeKind::Join { left, right, spec } if spec.asof.is_none() => {
             let retained = (0..spec.columns.len())
                 .filter(|&index| spec.retains(index))
                 .count();
-            write!(out, "{:?}{}.{retained}(", spec.kind, spec.left_keys.len())?;
+            let condition = if spec.condition.is_some() {
+                ".residual"
+            } else {
+                ""
+            };
+            write!(
+                out,
+                "{:?}{}.{retained}{condition}(",
+                spec.kind,
+                spec.left_keys.len()
+            )?;
             return children::<PHYSICAL>(left, right, out, budget);
         }
         _ => return Err(fmt::Error),

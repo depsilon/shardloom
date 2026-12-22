@@ -1929,7 +1929,7 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
                         with self.subTest(decimal=decimal, format=format, operation="grouped"):
                             self.assertEqual(actual.to_pylist(), expected)
                             self.assertEqual(actual.schema.field("total").type, pa.decimal128(38, 2) if decimal else pa.float64())
-                            self.assertEqual(actual.schema.field("average").type, pa.decimal128(38, 6) if decimal else pa.float64())
+                            self.assertEqual(actual.schema.field("average").type, pa.decimal128(38, 12) if decimal else pa.float64())
                     spec = sl.Window.partition_by("fund").order_by("id").rows_between(-2, 0)
                     expressions = [f.sum_distinct("value").over(spec).alias("total"),
                                    f.avg("value", distinct=True).over(spec).alias("average"),
@@ -1950,7 +1950,7 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
                         with self.subTest(decimal=decimal, format=format, operation="window"):
                             self.assertEqual(actual.to_pylist(), expected)
                             self.assertEqual(actual.schema.field("total").type, pa.decimal128(38, 2) if decimal else pa.float64())
-                            self.assertEqual(actual.schema.field("average").type, pa.decimal128(38, 6) if decimal else pa.float64())
+                            self.assertEqual(actual.schema.field("average").type, pa.decimal128(38, 12) if decimal else pa.float64())
 
     def test_exact_quantiles_match_all_five_surfaces(self):
         import math
@@ -3428,6 +3428,42 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
                         self.assertTrue(actual.equals(wanted, check_metadata=True), (actual, wanted))
                         self.assertEqual(result.report["resident_relational_declaration_reused"],
                                          "true" if repetition else "false")
+
+    def test_default_decimal_ratios_and_means_match_all_five_surfaces(self):
+        from decimal import Decimal
+        import pyarrow.parquet as parquet
+        import shardloom as sl
+
+        pa, native = self.pa, self.native
+        client = sl.ShardLoomClient(transport="native", memory_bytes=128 << 20, max_parallelism=2)
+        self.addCleanup(client.close)
+        with tempfile.TemporaryDirectory(prefix="shardloom-decimal-ratios-") as directory:
+            path = Path(directory) / "amounts.parquet"
+            values = [Decimal("1.00"), Decimal("-2.00"), None, Decimal("2.00")]
+            parquet.write_table(pa.table({"amount": pa.array(values, pa.decimal128(12, 2))}),
+                                path, row_group_size=2)
+            base = sl.read_parquet(path, client=client)
+            scan = native.Relation.scan(str(path))
+            expr = native.Expression
+            cases = [
+                (base.select((sl.col("amount") / 3).alias("ratio")),
+                 scan.project([("ratio", expr.column("amount") / expr.literal(3))]),
+                 "amount / 3", ["0.333333333333", "-0.666666666667", None, "0.666666666667"]),
+                (base.agg(ratio="AVG(amount)"),
+                 scan.aggregate([], [("avg", "amount", "ratio")]),
+                 "AVG(amount)", ["0.333333333333"]),
+            ]
+            for frame, relation, operation, ratios in cases:
+                with self.subTest(operation=operation):
+                    sql = f"SELECT {operation} AS ratio FROM '{path}'"
+                    expected = [None if value is None else Decimal(value) for value in ratios]
+                    shape = "group0.Avg/batch1" if operation == "AVG(amount)" else "project1.binary/batch1"
+                    for result in self.all_surfaces(
+                        frame, relation, sql,
+                        report_check=lambda get, plan=shape: self.assert_execution_shape(get, 2, plan, plan),
+                    ):
+                        self.assertEqual(result.schema.field("ratio").type, pa.decimal128(38, 12))
+                        self.assertEqual(result["ratio"].to_pylist(), expected)
 
     def test_sql_arithmetic_uses_shared_signed_float_and_nullable_binding(self):
         import shardloom as sl

@@ -10,6 +10,9 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+#[path = "sql_canonical_product_tests.rs"]
+mod product_tests;
+
 fn write_parquet_rows(path: &Path, batch: &RecordBatch, row_group_rows: usize) {
     let props = WriterProperties::builder()
         .set_statistics_enabled(EnabledStatistics::Chunk)

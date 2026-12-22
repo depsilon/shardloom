@@ -78,7 +78,17 @@ fn native_decimal_unary_writers_preserve_full_values_scales_nulls_and_empty_sche
         );
         for (aggregate, precision, scale, values) in [
             ("sum", 38, 2, [100, 100, 400, 700]),
-            ("mean", 38, 6, [1_000_000, 1_000_000, 2_000_000, 3_500_000]),
+            (
+                "mean",
+                38,
+                12,
+                [
+                    1_000_000_000_000i128,
+                    1_000_000_000_000i128,
+                    2_000_000_000_000i128,
+                    3_500_000_000_000,
+                ],
+            ),
             ("min", 12, 2, [100, 100, 100, 300]),
             ("max", 12, 2, [100, 100, 300, 400]),
         ] {
@@ -108,7 +118,16 @@ fn native_decimal_unary_writers_preserve_full_values_scales_nulls_and_empty_sche
         };
         for (aggregate, precision, scale, values) in [
             ("sum", 38, 2, [400, 1200, 1600]),
-            ("mean", 38, 6, [2_000_000, 6_000_000, 4_000_000]),
+            (
+                "mean",
+                38,
+                12,
+                [
+                    2_000_000_000_000i128,
+                    6_000_000_000_000i128,
+                    4_000_000_000_000i128,
+                ],
+            ),
             ("min", 12, 2, [100, 500, 100]),
             ("max", 12, 2, [300, 700, 700]),
         ] {

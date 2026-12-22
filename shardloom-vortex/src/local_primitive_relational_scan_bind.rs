@@ -375,11 +375,24 @@ impl Binder<'_> {
         predicate: BoundExpression,
         predicate_metadata: u64,
     ) -> Result<Option<BoundExpression>> {
-        let NodeKind::Join { left, right, spec } = &mut input.kind else {
+        let NodeKind::Join { spec, .. } = &input.kind else {
             return Ok(Some(predicate));
         };
         let mut conjuncts = Vec::new();
         predicate.split_conjuncts(&mut conjuncts);
+        // Factoring a conjunction that every disjunct requires is valid
+        // under SQL three-valued logic. Reuse the ordinary pushdown rules.
+        if matches!(spec.kind, JoinKind::Inner | JoinKind::Cross)
+            && conjuncts
+                .iter()
+                .any(|e| matches!(e.kind, Kind::Binary(_, BinaryOp::Or, _)))
+        {
+            factor_common_predicates(&mut conjuncts);
+        }
+        self.bind_cross_keys(input, &mut conjuncts)?;
+        let NodeKind::Join { left, right, spec } = &mut input.kind else {
+            unreachable!("product reduction preserves a join root")
+        };
         let mut remaining = Vec::new();
         for conjunct in conjuncts {
             let mut referenced = BTreeSet::new();
@@ -669,20 +682,107 @@ fn restore_join_output_columns(
 }
 
 fn conjoin_bound_expressions(exprs: Vec<BoundExpression>) -> Option<BoundExpression> {
-    let mut iter = exprs.into_iter();
-    let first = iter.next()?;
-    Some(iter.fold(first, |acc, next| {
-        let nullable = acc.dtype.is_nullable() || next.dtype.is_nullable();
+    combine(exprs, BinaryOp::And)
+}
+
+// Move subtrees instead of cloning codecs or literal payloads. Keep both
+// the search and the reconstructed tree bounded even on large IN lists.
+fn factor_common_predicates(conjuncts: &mut Vec<BoundExpression>) {
+    const LIMIT: usize = 16;
+    fn count(expr: &BoundExpression, op: BinaryOp, limit: usize) -> usize {
+        if limit == 0 {
+            return 1;
+        }
+        if let Kind::Binary(left, kind, right) = &expr.kind
+            && *kind == op
+        {
+            let n = count(left, op, limit);
+            if n >= limit {
+                return limit + 1;
+            }
+            return n + count(right, op, limit - n);
+        }
+        1
+    }
+    fn branches(expr: BoundExpression, out: &mut Vec<Vec<BoundExpression>>) {
+        if let Kind::Binary(left, BinaryOp::Or, right) = expr.kind {
+            branches(*left, out);
+            branches(*right, out);
+        } else {
+            let mut terms = Vec::new();
+            expr.split_conjuncts(&mut terms);
+            out.push(terms);
+        }
+    }
+    let mut output = Vec::with_capacity(conjuncts.len());
+    for expr in conjuncts.drain(..) {
+        if !matches!(expr.kind, Kind::Binary(_, BinaryOp::Or, _))
+            || count(&expr, BinaryOp::Or, LIMIT) > LIMIT
+            || !expr.is_infallible_for_join_pushdown(true)
+        {
+            output.push(expr);
+            continue;
+        }
+        let mut rows = Vec::new();
+        branches(expr, &mut rows);
+        if rows.iter().all(|row| row.len() <= LIMIT) {
+            let mut i = 0;
+            while i < rows[0].len() {
+                let term = &rows[0][i];
+                if rows[1..]
+                    .iter()
+                    .all(|row| row.iter().any(|other| term.same_expression(other)))
+                {
+                    let common = rows[0].remove(i);
+                    for row in &mut rows[1..] {
+                        let j = row
+                            .iter()
+                            .position(|t| common.same_expression(t))
+                            .expect("tested common predicate");
+                        row.remove(j);
+                    }
+                    output.push(common);
+                } else {
+                    i += 1;
+                }
+            }
+        }
+        // P OR (P AND Q) reduces to P, including when P is NULL.
+        if rows.iter().all(|row| !row.is_empty()) {
+            let branches = rows
+                .into_iter()
+                .filter_map(conjoin_bound_expressions)
+                .collect();
+            output.push(combine(branches, BinaryOp::Or).expect("nonempty disjunction"));
+        }
+    }
+    *conjuncts = output;
+}
+
+fn combine(exprs: Vec<BoundExpression>, op: BinaryOp) -> Option<BoundExpression> {
+    fn build(
+        exprs: &mut impl Iterator<Item = BoundExpression>,
+        op: BinaryOp,
+        count: usize,
+    ) -> Option<BoundExpression> {
+        if count < 2 {
+            return exprs.next();
+        }
+        let left = build(exprs, op, count / 2)?;
+        let right = build(exprs, op, count - count / 2)?;
+        let nullable = left.dtype.is_nullable() || right.dtype.is_nullable();
         let dtype = DType::Bool(if nullable {
             Nullability::Nullable
         } else {
             Nullability::NonNullable
         });
-        BoundExpression::new(
+        Some(BoundExpression::new(
             dtype,
-            Kind::Binary(Box::new(acc), BinaryOp::And, Box::new(next)),
-        )
-    }))
+            Kind::Binary(Box::new(left), op, Box::new(right)),
+        ))
+    }
+    let count = exprs.len();
+    build(&mut exprs.into_iter(), op, count)
 }
 
 /// COUNT(*) and constant projections still consume the source row population.

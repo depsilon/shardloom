@@ -11,6 +11,13 @@ const MAX_NODES: usize = 64;
 mod tests;
 
 impl Expression {
+    /// Equality for an optimization is conservative and bounded. Unknown or
+    /// oversized expressions remain independently evaluated.
+    pub(in crate::local_primitives) fn same_expression(&self, other: &Self) -> bool {
+        let mut remaining = MAX_NODES;
+        same(self, other, &mut remaining)
+    }
+
     pub(in crate::local_primitives) fn bind_projection_reuse(expressions: &mut [Self]) {
         // Projection narrowing can remove column-only outputs. Rebind from
         // expression trees so no output index refers to its old position.

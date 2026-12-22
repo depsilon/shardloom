@@ -25,6 +25,7 @@ pub use batch::{
 
 use regex::Regex;
 
+use crate::decimal_output::{DecimalOutput, DecimalRounding};
 use crate::{
     ColumnRef, ComparisonOp, Diagnostic, DiagnosticCode, DiagnosticSeverity, EncodingKind,
     ExecutionState, LogicalDType, MaterializationRequirement, Result, ShardLoomError,
@@ -231,6 +232,7 @@ pub struct Expression {
     pub kind: ExpressionKind,
     pub dtype: Option<LogicalDType>,
     pub diagnostics: Vec<Diagnostic>,
+    sql_fraction: Option<Box<comparison_literal::SqlFraction>>,
 }
 impl Expression {
     #[must_use]
@@ -240,6 +242,7 @@ impl Expression {
             kind,
             dtype: None,
             diagnostics: Vec::new(),
+            sql_fraction: None,
         }
     }
     #[must_use]
@@ -249,6 +252,7 @@ impl Expression {
             dtype: Some(value.dtype()),
             kind: ExpressionKind::Literal(value),
             diagnostics: Vec::new(),
+            sql_fraction: None,
         }
     }
     #[must_use]
@@ -265,6 +269,7 @@ impl Expression {
                 target_dtype,
             },
             diagnostics: Vec::new(),
+            sql_fraction: None,
         }
     }
     #[must_use]
@@ -277,6 +282,7 @@ impl Expression {
                 target_dtype,
             },
             diagnostics: Vec::new(),
+            sql_fraction: None,
         }
     }
     #[must_use]
@@ -813,23 +819,31 @@ fn eval_expression_with_policy(
             let value = eval_expression_with_policy(expr, row, float_policy)?;
             eval_unary_with_policy(*op, value, float_policy)
         }
-        ExpressionKind::Binary { left, op, right } => {
-            let left = eval_expression_with_policy(left, row, float_policy)?;
-            let right = eval_expression_with_policy(right, row, float_policy)?;
-            eval_binary_with_policy(left, *op, right, float_policy)
-        }
-        ExpressionKind::Compare { left, op, right } => {
+        ExpressionKind::Binary { left, right, .. }
+        | ExpressionKind::Compare { left, right, .. } => {
+            let literal = |v: &ScalarValue| {
+                EvalValue::new(v.clone(), v.dtype(), NullBehavior::NullPropagating)
+            };
             let operand = |input: &Expression, peer: &Expression| {
-                if let Some(value) = input.eval_comparison_literal(peer)? {
-                    let dtype = value.dtype();
-                    Ok(EvalValue::new(value, dtype, NullBehavior::NullPropagating))
+                if matches!(expression.kind, ExpressionKind::Compare { .. })
+                    && let Some(value) = input.eval_comparison_literal(peer)?
+                {
+                    Ok(literal(&value))
                 } else {
                     eval_expression_with_policy(input, row, float_policy)
                 }
             };
-            let lhs = operand(left, right)?;
-            let rhs = operand(right, left)?;
-            eval_compare_with_policy(&lhs, *op, &rhs, float_policy)
+            let (lhs, rhs) =
+                Expression::eval_pair(left, right, operand, |v| v.dtype.clone(), literal)?;
+            match &expression.kind {
+                ExpressionKind::Compare { op, .. } => {
+                    eval_compare_with_policy(&lhs, *op, &rhs, float_policy)
+                }
+                ExpressionKind::Binary { op, .. } => {
+                    eval_binary_with_policy(lhs, *op, rhs, float_policy)
+                }
+                _ => unreachable!(),
+            }
         }
         ExpressionKind::FunctionCall { name, args } => {
             eval_function_call(name, args, row, float_policy)
@@ -2388,12 +2402,6 @@ fn eval_numeric_binary_with_policy(
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Decimal128OperandSource {
-    Decimal,
-    Integer,
-}
-
 /// A validated unscaled decimal or an integer with its declared precision.
 /// Native binders use zero-valued operands to derive types before reading rows.
 #[derive(Debug, Clone, Copy)]
@@ -2401,7 +2409,6 @@ pub struct Decimal128Operand {
     value: i128,
     precision: u8,
     scale: u8,
-    source: Decimal128OperandSource,
 }
 
 fn decimal_eval_value(value: Decimal128Operand) -> EvalValue {
@@ -2491,13 +2498,11 @@ fn decimal128_operand_from_scalar(value: &ScalarValue) -> EvalResult<Option<Deci
             value: i128::from(*value),
             precision: 19,
             scale: 0,
-            source: Decimal128OperandSource::Integer,
         })),
         ScalarValue::UInt64(value) => Ok(Some(Decimal128Operand {
             value: i128::from(*value),
             precision: 20,
             scale: 0,
-            source: Decimal128OperandSource::Integer,
         })),
         ScalarValue::Float64(_) => Err(EvalFailure::unsupported(
             "decimal128_arithmetic",
@@ -2513,17 +2518,31 @@ fn eval_decimal128_add_sub(
     right: Decimal128Operand,
 ) -> EvalResult<Decimal128Operand> {
     let (precision, common_scale) = decimal128_binary_metadata(left, op, right)?;
-    let left = decimal128_rescale(left, common_scale)?;
-    let right = decimal128_rescale(right, common_scale)?;
-    let value = match op {
-        BinaryOp::Add => left.value.checked_add(right.value),
-        BinaryOp::Subtract => left.value.checked_sub(right.value),
-        _ => unreachable!("decimal add/sub called with non add/sub op"),
+    let rescale = |operand: Decimal128Operand| {
+        if operand.scale == common_scale {
+            Some(operand.value)
+        } else {
+            operand
+                .value
+                .checked_mul(decimal128_power10(common_scale - operand.scale)?)
+        }
+    };
+    // Rounding or validating the aligned operands before subtraction can
+    // reject cancellation that yields an exactly representable result.
+    if let (Some(a), Some(b)) = (rescale(left), rescale(right)) {
+        let value = match op {
+            BinaryOp::Add => a.checked_add(b),
+            BinaryOp::Subtract => a.checked_sub(b),
+            _ => unreachable!("decimal add/sub called with non add/sub op"),
+        }
+        .ok_or_else(|| {
+            EvalFailure::invalid("decimal128_arithmetic", "decimal128 arithmetic overflow")
+        })?;
+        return decimal128_checked_operand(value, precision, common_scale);
     }
-    .ok_or_else(|| {
-        EvalFailure::invalid("decimal128_arithmetic", "decimal128 arithmetic overflow")
-    })?;
-    decimal128_checked_operand(value, precision, common_scale)
+    DecimalOutput::new(precision, common_scale, DecimalRounding::Exact)
+        .and_then(|output| output.binary(left, op, right))
+        .map_err(|error| EvalFailure::invalid("decimal128_arithmetic", error.to_string()))
 }
 
 fn eval_decimal128_multiply(
@@ -2542,68 +2561,9 @@ fn eval_decimal128_divide(
     right: Decimal128Operand,
 ) -> EvalResult<Decimal128Operand> {
     let (precision, scale) = decimal128_binary_metadata(left, BinaryOp::Divide, right)?;
-    let value = decimal128_exact_scaled_divide(left, right, scale)?;
-    decimal128_checked_operand(value, precision, scale)
-}
-
-fn decimal128_common_scale(left: Decimal128Operand, right: Decimal128Operand) -> u8 {
-    left.scale.max(right.scale)
-}
-
-fn validate_decimal128_arithmetic_scale_boundary(
-    left: Decimal128Operand,
-    right: Decimal128Operand,
-) -> EvalResult<()> {
-    if left.source == Decimal128OperandSource::Decimal
-        && right.source == Decimal128OperandSource::Decimal
-        && left.scale != right.scale
-    {
-        return Err(EvalFailure::unsupported(
-            "decimal128_arithmetic",
-            "mixed-scale decimal128 arithmetic is not admitted by this scoped slice; use matching decimal scales or integer operands",
-        ));
-    }
-    Ok(())
-}
-
-fn decimal128_rescale(
-    operand: Decimal128Operand,
-    target_scale: u8,
-) -> EvalResult<Decimal128Operand> {
-    if operand.scale == target_scale {
-        return Ok(operand);
-    }
-    if operand.scale > target_scale {
-        return Err(EvalFailure::unsupported(
-            "decimal128_arithmetic",
-            "decimal128 down-scaling is not admitted by this scoped slice",
-        ));
-    }
-    let delta = target_scale - operand.scale;
-    let factor = decimal128_power10(delta).ok_or_else(|| {
-        EvalFailure::invalid("decimal128_arithmetic", "decimal128 scale is out of range")
-    })?;
-    let value = operand.value.checked_mul(factor).ok_or_else(|| {
-        EvalFailure::invalid("decimal128_arithmetic", "decimal128 rescale overflow")
-    })?;
-    let precision = operand.precision.checked_add(delta).ok_or_else(|| {
-        EvalFailure::invalid(
-            "decimal128_arithmetic",
-            "decimal128 rescale precision overflow",
-        )
-    })?;
-    if precision > 38 {
-        return Err(EvalFailure::unsupported(
-            "decimal128_arithmetic",
-            "decimal128 rescale output precision exceeds decimal128(38,s) in this scoped slice",
-        ));
-    }
-    Ok(Decimal128Operand {
-        value,
-        precision,
-        scale: target_scale,
-        source: operand.source,
-    })
+    DecimalOutput::new(precision, scale, DecimalRounding::HalfEven)
+        .and_then(|output| output.binary(left, BinaryOp::Divide, right))
+        .map_err(|error| EvalFailure::invalid("divide", error.to_string()))
 }
 
 fn decimal128_checked_operand(
@@ -2627,106 +2587,7 @@ fn decimal128_checked_operand(
         value,
         precision,
         scale,
-        source: Decimal128OperandSource::Decimal,
     })
-}
-
-fn decimal128_exact_scaled_divide(
-    left: Decimal128Operand,
-    right: Decimal128Operand,
-    output_scale: u8,
-) -> EvalResult<i128> {
-    if right.value == 0 {
-        return Err(EvalFailure::invalid(
-            "divide",
-            "decimal128 division by zero",
-        ));
-    }
-    let negative = left.value.is_negative() ^ right.value.is_negative();
-    let mut numerator_terms = [
-        left.value.unsigned_abs(),
-        decimal128_power10_u128(right.scale)?,
-        decimal128_power10_u128(output_scale)?,
-    ];
-    let mut denominator_terms = [
-        right.value.unsigned_abs(),
-        decimal128_power10_u128(left.scale)?,
-    ];
-    reduce_decimal128_division_terms(&mut numerator_terms, &mut denominator_terms);
-    let numerator = checked_product_u128(&numerator_terms)?;
-    let denominator = checked_product_u128(&denominator_terms)?;
-    if denominator == 0 {
-        return Err(EvalFailure::invalid(
-            "divide",
-            "decimal128 division by zero",
-        ));
-    }
-    if numerator % denominator != 0 {
-        return Err(EvalFailure::unsupported(
-            "decimal128_arithmetic",
-            "decimal128 division requires an exact quotient at the scoped fixed output scale",
-        ));
-    }
-    let quotient = numerator / denominator;
-    let signed = i128::try_from(quotient).map_err(|_| {
-        EvalFailure::invalid(
-            "decimal128_arithmetic",
-            "decimal128 division quotient overflow",
-        )
-    })?;
-    if negative {
-        signed.checked_neg().ok_or_else(|| {
-            EvalFailure::invalid(
-                "decimal128_arithmetic",
-                "decimal128 division quotient overflow",
-            )
-        })
-    } else {
-        Ok(signed)
-    }
-}
-
-fn decimal128_power10_u128(scale: u8) -> EvalResult<u128> {
-    decimal128_power10(scale)
-        .and_then(|value| u128::try_from(value).ok())
-        .ok_or_else(|| {
-            EvalFailure::invalid("decimal128_arithmetic", "decimal128 scale is out of range")
-        })
-}
-
-fn reduce_decimal128_division_terms(
-    numerator_terms: &mut [u128; 3],
-    denominator_terms: &mut [u128; 2],
-) {
-    for numerator in numerator_terms.iter_mut() {
-        for denominator in denominator_terms.iter_mut() {
-            let divisor = gcd_u128(*numerator, *denominator);
-            if divisor > 1 {
-                *numerator /= divisor;
-                *denominator /= divisor;
-            }
-        }
-    }
-}
-
-fn checked_product_u128(values: &[u128]) -> EvalResult<u128> {
-    values.iter().try_fold(1_u128, |acc, value| {
-        acc.checked_mul(*value).ok_or_else(|| {
-            EvalFailure::invalid(
-                "decimal128_arithmetic",
-                "decimal128 arithmetic intermediate overflow",
-            )
-        })
-    })
-}
-
-fn gcd_u128(mut left: u128, mut right: u128) -> u128 {
-    while right != 0 {
-        let remainder = left % right;
-        left = right;
-        right = remainder;
-    }
-    left
 }
 
 fn i64_to_exact_f64(value: i64) -> EvalResult<f64> {
@@ -2902,7 +2763,6 @@ fn decimal128_operand_from_eval_value(value: &EvalValue) -> EvalResult<Option<De
                 value: 0,
                 precision,
                 scale,
-                source: Decimal128OperandSource::Decimal,
             }));
         }
         return Ok(Some(Decimal128Operand {
@@ -2914,7 +2774,6 @@ fn decimal128_operand_from_eval_value(value: &EvalValue) -> EvalResult<Option<De
                 _ => return Ok(None),
             },
             scale: 0,
-            source: Decimal128OperandSource::Integer,
         }));
     }
     decimal128_operand_from_scalar(&value.value)
@@ -3038,40 +2897,36 @@ fn decimal128_compare_scaled_values(
     left: Decimal128Operand,
     right: Decimal128Operand,
 ) -> std::cmp::Ordering {
-    use std::cmp::Ordering::{Equal, Greater, Less};
-
-    let left_negative = left.value.is_negative();
-    let right_negative = right.value.is_negative();
-    match (left_negative, right_negative) {
-        (true, false) => return Less,
-        (false, true) => return Greater,
-        _ => {}
-    }
-    let common_scale = decimal128_common_scale(left, right);
-    let left_digits = decimal128_scaled_abs_digits(left, common_scale);
-    let right_digits = decimal128_scaled_abs_digits(right, common_scale);
-    let magnitude_ordering = left_digits
-        .len()
-        .cmp(&right_digits.len())
-        .then_with(|| left_digits.cmp(&right_digits));
-    if left_negative && right_negative {
-        magnitude_ordering.reverse()
-    } else if magnitude_ordering == Equal {
-        Equal
-    } else {
-        magnitude_ordering
-    }
+    decimal_order(
+        left.value,
+        i32::from(left.scale),
+        right.value,
+        i32::from(right.scale),
+    )
 }
 
-fn decimal128_scaled_abs_digits(operand: Decimal128Operand, target_scale: u8) -> String {
-    let delta = target_scale.saturating_sub(operand.scale);
-    let mut digits = operand.value.unsigned_abs().to_string();
-    digits.extend(std::iter::repeat_n('0', usize::from(delta)));
-    let trimmed = digits.trim_start_matches('0');
-    if trimmed.is_empty() {
-        "0".to_string()
-    } else {
-        trimmed.to_string()
+/// Compare signed coefficients without rounding or widening either domain.
+/// A nonzero coefficient multiplied by 10^39 exceeds every i128 magnitude.
+#[must_use]
+pub fn decimal_order(left: i128, ls: i32, right: i128, rs: i32) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    fn scaled(value: i128, places: u32, other: i128) -> Ordering {
+        if value == 0 {
+            return 0.cmp(&other);
+        }
+        match 10i128
+            .checked_pow(places)
+            .and_then(|m| value.checked_mul(m))
+        {
+            Some(n) => n.cmp(&other),
+            None if value.is_negative() => Ordering::Less,
+            None => Ordering::Greater,
+        }
+    }
+    match ls.cmp(&rs) {
+        Ordering::Equal => left.cmp(&right),
+        Ordering::Less => scaled(left, rs.abs_diff(ls), right),
+        Ordering::Greater => scaled(right, ls.abs_diff(rs), left).reverse(),
     }
 }
 
@@ -5465,7 +5320,7 @@ mod tests {
     }
 
     #[test]
-    fn expression_semantics_blocks_mixed_scale_decimal128_arithmetic_without_fallback() {
+    fn expression_semantics_evaluates_mixed_scale_decimal128_arithmetic_without_fallback() {
         let add = Expression::new(
             expr_id("decimal-mixed-scale"),
             ExpressionKind::Binary {
@@ -5490,9 +5345,13 @@ mod tests {
         );
         let add_report = evaluate_expression(&add, &ExpressionInputRow::new());
 
-        assert_eq!(add_report.status, ExpressionEvaluationStatus::Unsupported);
-        assert!(
-            format!("{:?}", add_report.diagnostics).contains("mixed-scale decimal128 arithmetic")
+        assert_eq!(
+            add_report.value,
+            Some(ScalarValue::Decimal128 {
+                value: 13_574,
+                precision: 12,
+                scale: 3,
+            })
         );
         assert!(!add_report.fallback_attempted);
         assert!(!add_report.external_engine_invoked);
@@ -5523,12 +5382,12 @@ mod tests {
             evaluate_expression(&scale_zero_decimal_add, &ExpressionInputRow::new());
 
         assert_eq!(
-            scale_zero_report.status,
-            ExpressionEvaluationStatus::Unsupported
-        );
-        assert!(
-            format!("{:?}", scale_zero_report.diagnostics)
-                .contains("mixed-scale decimal128 arithmetic")
+            scale_zero_report.value,
+            Some(ScalarValue::Decimal128 {
+                value: 1325,
+                precision: 13,
+                scale: 2,
+            })
         );
         assert!(!scale_zero_report.fallback_attempted);
         assert!(!scale_zero_report.external_engine_invoked);
@@ -5558,19 +5417,20 @@ mod tests {
         let multiply_report = evaluate_expression(&multiply, &ExpressionInputRow::new());
 
         assert_eq!(
-            multiply_report.status,
-            ExpressionEvaluationStatus::Unsupported
-        );
-        assert!(
-            format!("{:?}", multiply_report.diagnostics)
-                .contains("mixed-scale decimal128 arithmetic")
+            multiply_report.value,
+            Some(ScalarValue::Decimal128 {
+                value: 1_522_756,
+                precision: 20,
+                scale: 5,
+            })
         );
         assert!(!multiply_report.fallback_attempted);
         assert!(!multiply_report.external_engine_invoked);
     }
 
     #[test]
-    fn expression_semantics_blocks_mixed_scale_typed_null_decimal128_division_without_fallback() {
+    fn expression_semantics_evaluates_mixed_scale_typed_null_decimal128_division_without_fallback()
+    {
         let typed_null_divide = Expression::new(
             expr_id("decimal-mixed-scale-null-divide"),
             ExpressionKind::Binary {
@@ -5592,8 +5452,8 @@ mod tests {
         );
         let report = evaluate_expression(&typed_null_divide, &ExpressionInputRow::new());
 
-        assert_eq!(report.status, ExpressionEvaluationStatus::Unsupported);
-        assert!(format!("{:?}", report.diagnostics).contains("mixed-scale decimal128 arithmetic"));
+        assert_eq!(report.value, Some(ScalarValue::Null));
+        assert_eq!(report.output_dtype, Some(decimal128_dtype(38, 12)));
         assert!(!report.fallback_attempted);
         assert!(!report.external_engine_invoked);
     }
@@ -5718,18 +5578,18 @@ mod tests {
         assert_eq!(
             report.value,
             Some(ScalarValue::Decimal128 {
-                value: 617_0000,
+                value: 6_170_000_000_000,
                 precision: 38,
-                scale: 6,
+                scale: 12,
             })
         );
-        assert_eq!(report.output_dtype, Some(decimal128_dtype(38, 6)));
+        assert_eq!(report.output_dtype, Some(decimal128_dtype(38, 12)));
         assert!(!report.fallback_attempted);
         assert!(!report.external_engine_invoked);
     }
 
     #[test]
-    fn expression_semantics_blocks_non_exact_decimal128_division_without_fallback() {
+    fn expression_semantics_rounds_repeating_decimal128_division_without_fallback() {
         let expression = Expression::new(
             expr_id("decimal-non-exact-division"),
             ExpressionKind::Binary {
@@ -5747,12 +5607,14 @@ mod tests {
         );
         let report = evaluate_expression(&expression, &ExpressionInputRow::new());
 
-        assert_eq!(report.status, ExpressionEvaluationStatus::Unsupported);
-        assert!(report.has_errors());
-        let diagnostics = format!("{:?}", report.diagnostics);
-        assert!(
-            diagnostics.contains("decimal128 division requires an exact quotient"),
-            "{diagnostics}"
+        assert_eq!(report.status, ExpressionEvaluationStatus::Evaluated);
+        assert_eq!(
+            report.value,
+            Some(ScalarValue::Decimal128 {
+                value: 333_333_333_333,
+                precision: 38,
+                scale: 12,
+            })
         );
         assert!(!report.fallback_attempted);
         assert!(!report.external_engine_invoked);

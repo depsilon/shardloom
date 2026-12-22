@@ -158,10 +158,20 @@ fn reference_result(
             .unwrap();
         let divisor = DecimalValue::I128(i128::try_from(count).unwrap());
         let quotient = numerator.checked_div(&divisor).unwrap();
-        if quotient.checked_mul(&divisor) != Some(numerator) {
-            return Err("nonzero fractional digits");
+        let remainder = numerator
+            .checked_sub(&quotient.checked_mul(&divisor).unwrap())
+            .unwrap()
+            .cast::<i128>()
+            .unwrap();
+        let twice = remainder.unsigned_abs() * 2;
+        let divisor = u128::try_from(count).unwrap();
+        if twice > divisor || (twice == divisor && quotient.as_i256().to_le_bytes()[0] & 1 == 1) {
+            quotient
+                .checked_add(&DecimalValue::I128(remainder.signum()))
+                .unwrap()
+        } else {
+            quotient
         }
-        quotient
     } else {
         sum
     };

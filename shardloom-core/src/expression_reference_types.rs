@@ -28,8 +28,13 @@ fn common_dtype(left: &LogicalDType, right: &LogicalDType) -> EvalResult<Logical
     if right == &LogicalDType::Unknown || left == right {
         return Ok(left.clone());
     }
-    if let (Some((lp, ls)), Some((rp, rs))) =
-        (decimal128_dtype_parts(left), decimal128_dtype_parts(right))
+    let parts = |dtype: &LogicalDType| match dtype {
+        LogicalDType::Int64 => Some((19, 0)),
+        LogicalDType::UInt64 => Some((20, 0)),
+        _ => decimal128_dtype_parts(dtype),
+    };
+    if (decimal128_dtype_parts(left).is_some() || decimal128_dtype_parts(right).is_some())
+        && let (Some((lp, ls)), Some((rp, rs))) = (parts(left), parts(right))
     {
         let (precision, scale) = Decimal128Operand::decimal(0, lp, ls)
             .and_then(|left| left.common_type(Decimal128Operand::decimal(0, rp, rs)?))
@@ -157,8 +162,7 @@ impl Resolver<'_> {
                 }
             }
             ExpressionKind::Binary { left, op, right } => {
-                let left = self.dtype(left, depth + 1)?;
-                let right = self.dtype(right, depth + 1)?;
+                let (left, right) = self.operands(left, right, depth, false)?;
                 if matches!(op, BinaryOp::And | BinaryOp::Or) {
                     accepts(&left, &[LogicalDType::Boolean])?;
                     accepts(&right, &[LogicalDType::Boolean])?;
@@ -168,10 +172,8 @@ impl Resolver<'_> {
                 }
             }
             ExpressionKind::Compare { left, right, .. } => {
-                comparable(
-                    &self.dtype(left, depth + 1)?,
-                    &self.dtype(right, depth + 1)?,
-                )?;
+                let (left, right) = self.operands(left, right, depth, true)?;
+                comparable(&left, &right)?;
                 Ok(LogicalDType::Boolean)
             }
             ExpressionKind::FunctionCall { name, args } => self.function(name, args, depth),
@@ -185,6 +187,32 @@ impl Resolver<'_> {
                 Err(EvalFailure::unsupported(feature.clone(), reason.clone()))
             }
         }
+    }
+
+    fn operands(
+        &mut self,
+        left: &Expression,
+        right: &Expression,
+        depth: usize,
+        comparison: bool,
+    ) -> EvalResult<(LogicalDType, LogicalDType)> {
+        Expression::eval_pair(
+            left,
+            right,
+            |input, peer| {
+                if comparison && let Some(literal) = input.comparison_literal(peer) {
+                    return Ok(match literal {
+                        super::ComparisonLiteral::Binary(_) => LogicalDType::Binary,
+                        super::ComparisonLiteral::Decimal {
+                            precision, scale, ..
+                        } => decimal128_dtype(precision, scale),
+                    });
+                }
+                self.dtype(input, depth + 1)
+            },
+            Clone::clone,
+            ScalarValue::dtype,
+        )
     }
 
     fn function(

@@ -70,7 +70,7 @@ fn native_decimal_rolling_matches_independent_windows_across_batches_and_limits(
                             let total = values.iter().sum::<i128>();
                             let (value, precision, scale) = match aggregate {
                                 "sum" => (total, 38, 2),
-                                "mean" => { let numerator = total * 10_000; let count = i128::try_from(values.len()).unwrap(); assert_eq!(numerator % count, 0); (numerator / count, 38, 6) },
+                                "mean" => { let numerator = total * 10_000_000_000; let count = i128::try_from(values.len()).unwrap(); assert_eq!(numerator % count, 0); (numerator / count, 38, 12) },
                                 "min" => (*values.iter().min().unwrap(), 8, 2),
                                 "max" => (*values.iter().max().unwrap(), 8, 2),
                                 _ => unreachable!(),
@@ -109,6 +109,9 @@ fn native_decimal_rolling_wide_totals_exact_averages_and_explicit_failures() {
                 maximum,
             ),
             (vec![Some(maximum), Some(maximum)], "mean", maximum),
+            (vec![Some(1), Some(0), Some(0)], "mean", 0),
+            (vec![Some(2), Some(0), Some(0)], "mean", 1),
+            (vec![Some(-1), Some(-2)], "mean", -2),
         ] {
             let fixture = fixture(&input, 38, 6, 1);
             let req = rolling(aggregate, input.len(), input.len(), center);
@@ -126,9 +129,9 @@ fn native_decimal_rolling_wide_totals_exact_averages_and_explicit_failures() {
                 "precision overflow",
             ),
             (
-                vec![Some(1), Some(0), Some(0)],
-                "mean",
-                "nonzero fractional digits",
+                vec![Some(-maximum), Some(-maximum)],
+                "sum",
+                "precision overflow",
             ),
         ] {
             let fixture = fixture(&input, 38, 6, 1);
@@ -141,19 +144,21 @@ fn native_decimal_rolling_wide_totals_exact_averages_and_explicit_failures() {
 }
 
 #[test]
-fn native_decimal_rolling_limit_stops_before_unused_inexact_eof_windows() {
+fn native_decimal_rolling_limit_stops_before_rounded_eof_windows() {
     // The first three means are exact; the final shrinking frame is 4/3.
     // Only the first two results become ready before the source ends.
     for chunk in [1, 4] {
         let fixture = fixture(&[Some(0), Some(0), Some(3), Some(1)], 8, 0, chunk);
         let req = rolling("mean", 5, 1, true);
         for direct in [false, true] {
-            assert!(denied(&fixture, &req, direct).contains("nonzero fractional digits"));
+            let all = rows(&fixture, &req, direct);
+            assert_eq!(all.len(), 4);
+            assert_eq!(all[3], json!({"value":"decimal128(38,12):1333333333333"}));
             let mut limited = req.clone();
             limited.source_order_limit = Some(3);
             assert_eq!(
                 rows(&fixture, &limited, direct),
-                vec![json!({"value":"decimal128(38,6):1000000"}); 3]
+                vec![json!({"value":"decimal128(38,12):1000000000000"}); 3]
             );
         }
     }
@@ -172,8 +177,17 @@ fn native_decimal_rolling_relational_limits_cap_only_safe_output_prefixes() {
         }))
     };
     for chunk in [1, 4] {
-        let fixture = fixture(&[Some(0), Some(0), Some(3), Some(1)], 8, 0, chunk);
-        let request = rolling("mean", 5, 1, true);
+        // Only the final shrinking frame overflows, after the negative
+        // value leaves it. A safe prefix must never evaluate that frame.
+        let max = 10i128.pow(38) - 1;
+        let fixture = fixture(&[Some(-max), Some(0), Some(max), Some(max)], 38, 0, chunk);
+        let value = |v| format!("decimal128(38,0):{v}");
+        let expected = [
+            json!({"renamed":value(0)}),
+            json!({"renamed":value(max)}),
+            json!({"renamed":value(max)}),
+        ];
+        let request = rolling("sum", 5, 1, true);
         let rolling = || unary(fixture.scan(), request.clone());
         let projected = || {
             VortexRelationalPlan::Project(Box::new(VortexRelationalProject {
@@ -190,26 +204,26 @@ fn native_decimal_rolling_relational_limits_cap_only_safe_output_prefixes() {
         for (offset, count) in [(0, 0), (0, 3), (1, 2), (2, 1)] {
             assert_eq!(
                 collect(&range(projected(), offset, count)),
-                vec![json!({"renamed":"decimal128(38,6):1000000"}); count],
+                expected[offset..offset + count],
             );
             assert_eq!(
                 collect(&range(projected(), offset, count).compact_streaming()),
-                vec![json!({"renamed":"decimal128(38,6):1000000"}); count],
+                expected[offset..offset + count],
             );
         }
         assert_eq!(
             collect(&range(range(projected(), 1, 3), 1, 1)),
-            vec![json!({"renamed":"decimal128(38,6):1000000"})],
+            expected[2..],
         );
         assert_eq!(
             collect(&range(range(projected(), 1, 3), 1, 1).compact_streaming()),
-            vec![json!({"renamed":"decimal128(38,6):1000000"})],
+            expected[2..],
         );
         let mut already_limited = request.clone();
         already_limited.source_order_limit = Some(2);
         assert_eq!(
             collect(&range(unary(fixture.scan(), already_limited), 1, 3)),
-            vec![json!({"value":"decimal128(38,6):1000000"})],
+            vec![json!({"value":value(max)})],
         );
         // These operators need more than a fixed input prefix. A filter that
         // keeps every row is deliberately not special-cased by this rule.
@@ -236,7 +250,7 @@ fn native_decimal_rolling_relational_limits_cap_only_safe_output_prefixes() {
                 .collect_jsonl(&CancellationToken::default())
                 .err()
                 .unwrap();
-            assert!(error.to_string().contains("nonzero fractional digits"));
+            assert!(error.to_string().contains("precision overflow"), "{error}");
             assert_eq!(prepared.snapshot().memory.reserved_bytes, baseline);
         }
     }

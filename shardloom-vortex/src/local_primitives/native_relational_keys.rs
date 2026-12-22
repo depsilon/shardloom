@@ -921,6 +921,23 @@ pub(super) fn compare_float_keys(left: f64, right: f64) -> Ordering {
     left.total_cmp(&right)
 }
 
+/// Numeric predicates can compare different decimal scales. Hash keys
+/// retain their declared dtype and therefore require a stricter comparison.
+pub(super) fn compare_numeric_cells(left: &Cell, right: &Cell) -> Result<Ordering> {
+    use Cell::{Decimal, NegativeInteger, NonnegativeInteger};
+    let decimal_order = |a, sa: i8, b, sb: i8| {
+        shardloom_core::expression::decimal_order(a, i32::from(sa), b, i32::from(sb))
+    };
+    Ok(match (left, right) {
+        (Decimal(a, ad), Decimal(b, bd)) => decimal_order(*a, ad.scale(), *b, bd.scale()),
+        (Decimal(a, ad), NegativeInteger(b)) => decimal_order(*a, ad.scale(), i128::from(*b), 0),
+        (Decimal(a, ad), NonnegativeInteger(b)) => decimal_order(*a, ad.scale(), i128::from(*b), 0),
+        (NegativeInteger(a), Decimal(b, bd)) => decimal_order(i128::from(*a), 0, *b, bd.scale()),
+        (NonnegativeInteger(a), Decimal(b, bd)) => decimal_order(i128::from(*a), 0, *b, bd.scale()),
+        _ => return compare_cells(left, right),
+    })
+}
+
 pub(super) fn compare_cells(left: &Cell, right: &Cell) -> Result<Ordering> {
     use Cell::{
         Binary, Boolean, Date, Decimal, Float, NegativeInteger, NonnegativeInteger, Null, Temporal,

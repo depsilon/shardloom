@@ -300,11 +300,14 @@ Variant keys, ordinary casts, row-literal hints and general JSON conversion
 remain outside these contracts.
 General Variant/extension operations, nested
 arithmetic/string operations and broader state-spill families remain explicit
-gaps. Current source builds admit typed literals, explicit CAST/TRY_CAST, exact
-decimal arithmetic/rounding and scoped binary/calendar functions through the
-shared native expression binder. Decimal arithmetic
-output metadata binds before execution; explicit decimal downscaling requires
-zero discarded digits. Key compatibility still requires matching decimal
+gaps. The shared native expression binder admits typed literals, explicit
+CAST/TRY_CAST, checked decimal arithmetic and scoped binary/calendar functions.
+Decimal arithmetic binds output metadata before execution. SQL fractions
+paired with decimals preserve the original digits. Addition, subtraction
+and multiplication preserve fractional places. Division uses the
+[default rounding rule](native-analytical-aggregates.md#default-decimal-output).
+Explicit decimal downscaling requires zero discarded digits. Scalar comparisons
+can use different scales. Key compatibility still requires matching decimal
 precision/scale and preserves distinct temporal types. Wider analytic-window
 semantics, broader adapters and state spill remain separate. See the [typed
 expression contract](../architecture/native-typed-expressions-2026-10-03.md).
@@ -341,10 +344,11 @@ replaces a NULL parent with the prior complete valid value. Direct
 file requests and composed unary stages share binding and native ownership.
 Typed sampling weights remain unsupported. The
 [typed reduction continuation](../architecture/native-typed-reductions-2026-10-04.md)
-adds computed aggregate arguments and exact Decimal128 SUM/AVG, rolling
-sum/mean/min/max and numeric pivot cells/margins through the existing owners.
-SUM binds precision 38 at the input scale; AVG binds precision 38 at scale
-`max(input_scale,6)` and fails on inexact division. Extrema preserve the input
+adds computed aggregate arguments, Decimal128 SUM/AVG, rolling sum/mean/min/max
+and numeric pivot cells and margins through the existing owners. SUM binds
+precision 38 at the input scale. AVG rounds once at the
+[declared output scale](native-analytical-aggregates.md#default-decimal-output).
+Use an explicit `exact` output to reject an inexact average. Extrema preserve the input
 decimal type, and numeric pivot NULL values remain errors. Wide intermediate
 totals allow cancellation and representable averages without floating conversion.
 Complete local acceptance passes 20,445 public checks and all 129 shared-engine

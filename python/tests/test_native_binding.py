@@ -2272,7 +2272,7 @@ assert later.row_count == 2
                         check(grouped, expected, pa.schema([
                             pa.field("group_id", pa.int64(), nullable=True),
                             pa.field("total", pa.decimal128(38, 2), nullable=True),
-                            pa.field("mean", pa.decimal128(38, 6), nullable=True),
+                            pa.field("mean", pa.decimal128(38, 12), nullable=True),
                         ]))
                         # Repeat on one declaration so preparation reuse cannot
                         # turn a correct first result into a different provider.

@@ -330,7 +330,12 @@ fn ordered_window_nonempty_frames_ignore_unobserved_invalid_decimal_storage() {
 fn ordered_window_decimal_totals_widen_precision_and_preserve_exact_cancellation() {
     let maximum = 10i128.pow(38) - 1;
     for (values, dtype, sum, average) in [
-        (vec![99i128, 99], DecimalDType::new(2, 1), 198, 9_900_000),
+        (
+            vec![99i128, 99],
+            DecimalDType::new(2, 1),
+            198,
+            9_900_000_000_000,
+        ),
         (
             vec![maximum, maximum, -maximum],
             DecimalDType::new(38, 6),
@@ -345,7 +350,11 @@ fn ordered_window_decimal_totals_widen_precision_and_preserve_exact_cancellation
         );
         for (function, value, scale) in [
             (Function::Sum(column("value")), sum, dtype.scale()),
-            (Function::Avg(column("value")), average, 6),
+            (
+                Function::Avg(column("value")),
+                average,
+                if dtype.precision() == 38 { 6 } else { 12 },
+            ),
         ] {
             let plan = window_frame_tests::one(
                 &fixture,

@@ -8,8 +8,8 @@ use vortex::{
     array::{
         Array, ArrayRef, ArrayVTable, ArrayView, IntoArray as _, VortexSessionExecute as _,
         arrays::{
-            Bool, Chunked, Constant, ConstantArray, Dict, Primitive, PrimitiveArray, Slice, VarBin,
-            VarBinArray, VarBinView,
+            Bool, Chunked, Constant, ConstantArray, Decimal, Dict, Extension, Primitive,
+            PrimitiveArray, Slice, VarBin, VarBinArray, VarBinView,
         },
         buffer::BufferHandle,
         dtype::{DType, NativePType, Nullability},
@@ -224,6 +224,14 @@ pub(crate) fn retain_metadata(array: &ArrayRef, credit: &Arc<MemoryLease>) -> Re
     }
     if let Some(array) = array.as_opt::<Primitive>() {
         retain(&Primitive, array, credit)
+    } else if let Some(array) = array.as_opt::<Decimal>() {
+        retain(&Decimal, array, credit)
+    } else if let Some(array) = array.as_opt::<Extension>()
+        && crate::native_temporal::temporal_storage(array.dtype()).is_some()
+    {
+        // The wrapper and its physical date/time child share the lifetime
+        // of the admitted schema, including dictionary and sliced children.
+        retain(&Extension, array, credit)
     } else if let Some(array) = array.as_opt::<Bool>() {
         retain(&Bool, array, credit)
     } else if let Some(array) = array.as_opt::<VarBin>() {
@@ -254,9 +262,10 @@ pub(crate) fn retain_metadata(array: &ArrayRef, credit: &Arc<MemoryLease>) -> Re
             .with_retained_owner(credit.clone())
             .map_err(native_error)
     } else {
-        Err(memory_error(
-            "owned intake metadata encountered an unadmitted encoding",
-        ))
+        Err(memory_error(&format!(
+            "owned intake metadata encountered an unadmitted encoding {}",
+            array.encoding_id().as_str()
+        )))
     }
 }
 

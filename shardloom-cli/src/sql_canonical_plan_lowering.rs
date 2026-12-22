@@ -336,7 +336,9 @@ fn rel_output_qualifiers(rel: &LogicalRelation, out: &mut BTreeSet<String>) {
         | LogicalRelation::TableFunction { alias: Some(a), .. } => {
             out.insert(a.to_ascii_lowercase());
         }
-        LogicalRelation::Subquery { input, alias: None }
+        LogicalRelation::Subquery {
+            input, alias: None, ..
+        }
         | LogicalRelation::Filter { input, .. }
         | LogicalRelation::Project { input, .. }
         | LogicalRelation::Aggregate { input, .. }
@@ -839,6 +841,7 @@ pub(super) fn expr_supported_with_sources(
 ) -> bool {
     match expr {
         LogicalExpr::Literal(_)
+        | LogicalExpr::Number { .. }
         | LogicalExpr::Column { .. }
         | LogicalExpr::Parameter(_)
         | LogicalExpr::Wildcard { .. } => true,
@@ -1329,8 +1332,14 @@ impl CanonicalLowering<'_, '_, '_> {
                     .series(memory_inputs::bound_range(name, args)?)?;
                 self.lower_leaf(leaf, alias.as_deref())
             }
-            LogicalRelation::Subquery { input, alias } => {
-                let lowered = self.lower_relation(input)?;
+            LogicalRelation::Subquery {
+                input,
+                alias,
+                columns,
+            } => {
+                let lowered = self
+                    .lower_relation(input)?
+                    .rename_columns(alias.as_deref().unwrap_or("derived table"), columns)?;
                 Ok(lowered.with_qualifier(alias.as_deref()))
             }
             LogicalRelation::Filter { input, predicate } => {
@@ -1443,31 +1452,9 @@ impl CanonicalLowering<'_, '_, '_> {
     ) -> NativeResult<ScopedRelation> {
         let saved = self.ctes.clone();
         for (cte, retain) in cte_retention(ctes, body) {
-            let mut cte_rel = self.lower_relation(&cte.query)?;
-            if !cte.columns.is_empty() {
-                if cte.columns.len() != cte_rel.entries.len() {
-                    self.ctes = saved;
-                    return Err(unsupported_sql_error(&format!(
-                        "CTE {:?} column list has {} names for {} output columns",
-                        cte.name,
-                        cte.columns.len(),
-                        cte_rel.entries.len()
-                    )));
-                }
-                let mut expressions = Vec::with_capacity(cte.columns.len());
-                let mut renamed = Vec::with_capacity(cte.columns.len());
-                for (entry, alias) in cte_rel.entries.iter().zip(&cte.columns) {
-                    expressions.push((alias.clone(), column(&entry.internal)?));
-                    renamed.push(ScopeColumn::named(alias));
-                }
-                cte_rel = ScopedRelation {
-                    plan: Plan::Project(Box::new(Project {
-                        input: cte_rel.plan,
-                        expressions,
-                    })),
-                    entries: renamed,
-                };
-            }
+            let mut cte_rel = self
+                .lower_relation(&cte.query)?
+                .rename_columns(&cte.name, &cte.columns)?;
             let cte_key = cte.name.to_ascii_lowercase();
             if retain {
                 cte_rel.plan = Plan::Materialized(Arc::new(cte_rel.plan));
@@ -2560,6 +2547,11 @@ impl CanonicalLowering<'_, '_, '_> {
             LogicalExpr::Literal(v) => {
                 Ok(Expression::literal(self.next_id("canon.lit")?, v.clone()))
             }
+            LogicalExpr::Number { token, value } => Ok(Expression::sql_literal(
+                self.next_id("canon.lit")?,
+                ScalarValue::Float64(*value),
+                token,
+            )),
             LogicalExpr::Parameter(name) => self
                 .lowerer
                 .parameters

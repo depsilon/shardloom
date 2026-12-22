@@ -443,20 +443,26 @@ fn native_typed_keys_keep_incompatible_numeric_and_mixed_type_denials_on_empty_i
         count: 0,
     }));
     for name in FIELDS {
-        for value in [
-            function("lower", vec![col(name)]),
-            comparison(
-                col(name),
-                expression(ExpressionKind::Literal(ScalarValue::Int64(0))),
-                ComparisonOp::Eq,
-            ),
-        ] {
-            assert!(
-                prepare_relational(&project(empty.clone(), vec![("invalid", value)]), policy())
-                    .is_err(),
-                "{name}"
-            );
-        }
+        assert!(
+            prepare_relational(
+                &project(
+                    empty.clone(),
+                    vec![("invalid", function("lower", vec![col(name)]))]
+                ),
+                policy()
+            )
+            .is_err()
+        );
+        let zero = comparison(
+            col(name),
+            expression(ExpressionKind::Literal(ScalarValue::Int64(0))),
+            ComparisonOp::Eq,
+        );
+        assert_eq!(
+            prepare_relational(&project(empty.clone(), vec![("zero", zero)]), policy()).is_ok(),
+            name == "amount",
+            "{name}"
+        );
         assert!(
             prepare_relational(
                 &project(
