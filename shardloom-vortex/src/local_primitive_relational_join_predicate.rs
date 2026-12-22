@@ -65,16 +65,17 @@ fn safe_domain(dtype: &DType) -> bool {
 }
 
 impl Binder<'_> {
-    pub(super) fn bind_build_predicate(
+    pub(super) fn bind_join_predicate(
         &mut self,
         join: &JoinInput<'_>,
+        left: &[(String, DType)],
         right: &mut Node,
-        condition: Option<Condition>,
-        metadata: u64,
     ) -> Result<Option<Condition>> {
-        let Some(condition) = condition else {
+        let before = self.metadata.bytes();
+        let Some(condition) = self.join_condition(join.condition, left, &right.fields)? else {
             return Ok(None);
         };
+        let metadata = self.metadata.bytes() - before;
         if join.keys.is_empty()
             || !matches!(
                 join.kind,

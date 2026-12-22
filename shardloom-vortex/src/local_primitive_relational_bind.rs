@@ -952,14 +952,7 @@ impl<'a> Binder<'a> {
             columns.push((column.side, column.column.as_str().to_owned()));
         }
         validate_unique(&fields)?;
-        let before = self.metadata.bytes();
-        let condition = self.join_condition(join.condition, &left.fields, &right.fields)?;
-        let condition = self.bind_build_predicate(
-            &join,
-            &mut right,
-            condition,
-            self.metadata.bytes() - before,
-        )?;
+        let condition = self.bind_join_predicate(&join, &left.fields, &mut right)?;
         let mut right_key_fields = Vec::new();
         if matches!(join.kind, JoinKind::LeftSemi | JoinKind::LeftAnti) && condition.is_none() {
             self.charge_names(right_keys.iter().map(String::as_str))?;
