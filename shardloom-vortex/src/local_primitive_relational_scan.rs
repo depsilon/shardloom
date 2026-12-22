@@ -20,6 +20,44 @@ use vortex::io::runtime::BlockingRuntime as _;
 
 pub(super) const SCAN_ROWS: usize = 8192;
 
+impl super::PreparedVortexRelational {
+    /// Consume an admitted dictionary once per source batch. The grouping
+    /// owner still emits bounded output pages. The source sizer and all
+    /// allocation checks stay authoritative under pressure.
+    pub(super) fn aggregate_scan_rows(
+        &self,
+        input: &super::Node,
+        batch_rows: usize,
+        context: &NativeExecutionContext<'_>,
+    ) -> usize {
+        #[cfg(not(all(feature = "vortex-write", feature = "universal-format-io")))]
+        let _ = (input, context);
+        #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+        if batch_rows == super::BATCH_ROWS
+            && !self.batch_sources.is_empty()
+            && let super::NodeKind::Scan {
+                source: ScanSource::Batch { index, .. },
+                ..
+            } = input.before_column_projections().semantic_kind()
+            && self
+                .batch_sources
+                .get(*index)
+                .and_then(|s| s.local.as_ref())
+                .is_some_and(|s| s.prefers_dictionary())
+            && let Ok(cost) = crate::native_work_sizing::fields_cost(&input.fields, 2, context)
+        {
+            let bytes = cost
+                .fixed_bytes
+                .saturating_add(cost.bytes_per_unit.saturating_mul(SCAN_ROWS as u64))
+                .saturating_mul(context.cpu_lanes() as u64);
+            if crate::owned_buffers::has_headroom(context.memory(), bytes) {
+                return SCAN_ROWS;
+            }
+        }
+        batch_rows
+    }
+}
+
 pub(super) fn scan_batch_rows(metrics: &Metrics<'_>, batch_rows: usize) -> usize {
     match metrics.file_scan_batching.get() {
         super::FileScanBatching::Native => SCAN_ROWS,

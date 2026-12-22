@@ -17,7 +17,7 @@ use shardloom_core::{
     ScalarValue,
 };
 
-fn with_parallelism(
+pub(super) fn with_parallelism(
     max_parallelism: usize,
     memory_bytes: u64,
 ) -> VortexLocalPrimitiveExecutionPolicy {
@@ -37,20 +37,7 @@ fn prepare_with_policy(
     execution_policy: VortexLocalPrimitiveExecutionPolicy,
     plan: &VortexRelationalPlan,
 ) -> PreparedVortexRelational {
-    prepare_relational_with_schema(execution_policy, |preparation| {
-        let source = LocalColumnarSource::admit(
-            &fixture.path(),
-            "parquet",
-            &preparation.shared_memory_pool(),
-            &preparation.cancellation_token(),
-        )?;
-        preparation.register_local_source(
-            DatasetUri::new(fixture.path().display().to_string())?,
-            source,
-        )?;
-        Ok(plan.clone())
-    })
-    .unwrap()
+    fixture.prepare_with_policy(plan, execution_policy)
 }
 
 fn measure(function: &str, column: Option<&str>, alias: &str) -> VortexSimpleAggregateMeasure {

@@ -145,6 +145,7 @@ impl LocalColumnarSource {
             max_rows: demand.max_rows,
             metadata: credit,
             region_selection,
+            prefer_dictionary_on_miss: false,
         }))
     }
 
@@ -229,6 +230,7 @@ pub(crate) struct PreparedColumnarSource {
     max_rows: Option<u64>,
     metadata: MemoryLease,
     region_selection: Option<decisions::RegionSelection>,
+    prefer_dictionary_on_miss: bool,
 }
 
 /// Positions include excluded groups and preceding files in the held inventory.

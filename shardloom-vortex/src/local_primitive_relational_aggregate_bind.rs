@@ -44,7 +44,77 @@ fn plain_aggregate(input: Box<Node>, spec: kernel::Spec) -> Node {
     }
 }
 
+/// A blocking reduction can have filters, projections, sorting and limits
+/// above it. Do not infer demand through a join, a retained definition,
+/// a correlated input, an application or a partial aggregate.
+fn complete_aggregate(mut node: &mut Node) -> Option<&mut Node> {
+    loop {
+        match node.kind {
+            NodeKind::Aggregate {
+                expansion: None, ..
+            } => return Some(node),
+            NodeKind::Limit { ref mut input, .. }
+            | NodeKind::Sort { ref mut input, .. }
+            | NodeKind::Filter { ref mut input, .. }
+            | NodeKind::Project { ref mut input, .. } => node = input,
+            NodeKind::Pipeline {
+                ref mut input,
+                ref stages,
+            } if stages.iter().all(|stage| {
+                matches!(
+                    stage.kind,
+                    super::super::PipelineKind::Limit { .. }
+                        | super::super::PipelineKind::Project(_)
+                        | super::super::PipelineKind::Filter(_)
+                )
+            }) =>
+            {
+                node = input;
+            }
+            _ => return None,
+        }
+    }
+}
+
 impl Binder<'_> {
+    pub(super) fn apply_aggregate_demand(&mut self, root: &mut Node) -> Result<()> {
+        if !self.retained.values.is_empty() || !self.deferred.values.is_empty() {
+            return Ok(());
+        }
+        let Some(consumer) = complete_aggregate(root) else {
+            return Ok(());
+        };
+        #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+        if let NodeKind::Aggregate { input, spec, .. } = &consumer.kind
+            && spec.measures.is_empty()
+            && matches!(spec.groups.as_ref(), [(_, DType::Utf8(_))])
+        {
+            self.prefer_group_dictionary(input);
+        }
+        self.share_filtered_set(consumer)
+    }
+
+    /// The single grouping key consumes an entire dictionary before the next
+    /// source batch. No shared or caller-owned declaration acquires this hint.
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+    fn prefer_group_dictionary(&mut self, input: &Node) {
+        let NodeKind::Scan {
+            source: super::ScanSource::Batch { index, .. },
+            predicate: None,
+            residual: None,
+            ..
+        } = input.before_column_projections().semantic_kind()
+        else {
+            return;
+        };
+        if let Some(declaration) = self.batch_sources.values.get_mut(*index)
+            && declaration.usage.admits_independent_read()
+            && let Some(local) = &mut declaration.local
+        {
+            local.prefer_dictionary_on_miss();
+        }
+    }
+
     /// An unfiltered file COUNT(*) binds cardinality, even if the root
     /// array is scalar. No value or field needs to be admitted or decoded.
     /// Only the metadata kernel can consume this column-free declaration.

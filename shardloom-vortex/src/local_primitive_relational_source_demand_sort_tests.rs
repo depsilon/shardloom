@@ -27,6 +27,201 @@ fn limited(input: VortexRelationalPlan, offset: usize, count: usize) -> VortexRe
     }))
 }
 
+fn distinct_label(fixture: &ParquetFixture) -> VortexRelationalPlan {
+    use crate::query_primitive::{VortexQueryPrimitiveKind, VortexQueryPrimitiveRequest};
+    let projected = project(fixture.scan(&[], None), &[("label", "name")]);
+    let distinct =
+        VortexRelationalPlan::Unary(Box::new(crate::relational_query::VortexRelationalUnary {
+            input: projected,
+            request: VortexQueryPrimitiveRequest::for_relational_input(
+                VortexQueryPrimitiveKind::DistinctRows,
+                ProjectionRequest::columns(vec![ColumnRef::new("name").unwrap()]),
+            ),
+        }));
+    ordered(distinct, "name", false)
+}
+
+#[test]
+fn parquet_ordered_distinct_keeps_dictionary_groups_until_the_reducer() {
+    const ROWS: usize = 65_536;
+    const GROUP: usize = 16_384;
+    const LABELS: [&str; 5] = ["", "a", "alpha", "λ", "雪"];
+    let expected = LABELS.map(|l| json!({"name": l}));
+    let labels =
+        StringArray::from_iter_values((0..ROWS).map(|i| LABELS[(i + i / GROUP) % LABELS.len()]));
+    let batch = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![Field::new(
+            "label",
+            DataType::Utf8,
+            false,
+        )])),
+        vec![Arc::new(labels)],
+    )
+    .unwrap();
+    for dictionary in [false, true] {
+        let fixture = ParquetFixture::with_properties(
+            batch.clone(),
+            WriterProperties::builder()
+                .set_max_row_group_row_count(Some(GROUP))
+                .set_dictionary_enabled(dictionary)
+                .build(),
+        );
+        let plan = distinct_label(&fixture);
+        for (workers, memory) in [(1, 128 << 20), (4, 128 << 20), (1, 8 << 20)] {
+            let prepared = fixture.prepare_with_policy(
+                &plan,
+                super::track_a_tests::with_parallelism(workers, memory),
+            );
+            let pool = prepared.session.shared_memory_pool();
+            #[cfg(debug_assertions)]
+            let observed = crate::local_primitives::native_relational_observation::Session::start();
+            let result = prepared
+                .collect_jsonl(&CancellationToken::default())
+                .unwrap();
+            assert_eq!(json_rows(&result), expected);
+            let report = result.execution.input.as_ref().unwrap();
+            assert_eq!(report.columnar_rows_decoded, ROWS as u64);
+            assert_eq!(report.columnar_native_coverage_field_rows, 0);
+            #[cfg(debug_assertions)]
+            {
+                let counts = observed.finish();
+                if workers == 1 {
+                    assert_eq!(
+                        counts.set_dictionary_rows,
+                        if dictionary { ROWS as u64 } else { 0 }
+                    );
+                    if dictionary {
+                        assert!(counts.key_cache_hits >= (ROWS - 4 * LABELS.len()) as u64);
+                        if memory == 8 << 20 {
+                            assert!(counts.key_cache_batches >= 32, "{counts:?}");
+                        } else {
+                            assert_eq!(counts.key_cache_batches, 8);
+                        }
+                    }
+                }
+            }
+            drop(result);
+            drop(prepared);
+            assert_eq!(pool.snapshot().reserved_bytes, 0);
+        }
+    }
+}
+
+#[test]
+fn parquet_ordered_distinct_resolves_dense_dictionary_epochs_and_late_failures() {
+    let rows = 65_536;
+    let group = 16_384;
+    let labels: Vec<_> = (0..2048)
+        .map(|i| format!("dictionary value {i:04}"))
+        .collect();
+    let batch = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![Field::new(
+            "label",
+            DataType::Utf8,
+            false,
+        )])),
+        vec![Arc::new(StringArray::from_iter_values(
+            (0..rows).map(|i| &labels[(i + i / group) % labels.len()]),
+        ))],
+    )
+    .unwrap();
+    let fixture = ParquetFixture::with_batch_rows(batch, EnabledStatistics::Chunk, group);
+    let plan = distinct_label(&fixture);
+    let expected: Vec<_> = labels.iter().map(|name| json!({"name":name})).collect();
+    let token = CancellationToken::default();
+    for workers in [1, 4] {
+        let prepared = fixture.prepare_with_policy(
+            &plan,
+            super::track_a_tests::with_parallelism(workers, 128 << 20),
+        );
+        let pool = prepared.session.shared_memory_pool();
+        #[cfg(debug_assertions)]
+        let observed = crate::local_primitives::native_relational_observation::Session::start();
+        let result = prepared.collect_jsonl(&token).unwrap();
+        assert_eq!(json_rows(&result), expected);
+        let report = result.execution.input.as_ref().unwrap();
+        assert_eq!(report.columnar_rows_decoded, rows as u64);
+        assert_eq!(report.columnar_native_coverage_field_rows, 0);
+        if workers == 4 {
+            assert!(report.parallel_range_tasks > 1);
+            assert!(report.persistent_aggregate_states > 1);
+        }
+        #[cfg(debug_assertions)]
+        {
+            let counts = observed.finish();
+            if workers == 1 {
+                assert_eq!(counts.set_dictionary_rows, rows as u64);
+                assert_eq!(counts.key_cache_batches, 8);
+                assert!(counts.key_cache_hits >= (rows - labels.len() * 4) as u64);
+            }
+        }
+        drop(result);
+        drop(prepared);
+        assert_eq!(pool.snapshot().reserved_bytes, 0);
+    }
+    fixture.corrupt_chunk(3, 0);
+    let prepared = fixture.prepare(&limited(plan, 0, 1));
+    let pool = prepared.session.shared_memory_pool();
+    assert!(prepared.collect_jsonl(&token).is_err());
+    assert_eq!(prepared.snapshot().completed_executions, 0);
+    drop(prepared);
+    assert_eq!(pool.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn parquet_ordered_distinct_respects_completed_values_before_dictionary_reads() {
+    use crate::relational_query::VortexRelationalAggregate;
+    let labels = [None, Some("b"), Some("a"), None, Some("b")];
+    let batch = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![Field::new("label", DataType::Utf8, true)])),
+        vec![Arc::new(StringArray::from_iter(
+            labels.into_iter().cycle().take(32768),
+        ))],
+    )
+    .unwrap();
+    let fixture = ParquetFixture::with_batch_rows(batch, EnabledStatistics::Chunk, 16384);
+    let label = ColumnRef::new("label").unwrap();
+    let grouped = VortexRelationalPlan::Aggregate(Box::new(VortexRelationalAggregate {
+        input: fixture.scan(&[], None),
+        group_by: vec![label.clone()],
+        grouping_sets: None,
+        measures: vec![],
+    }));
+    let prepared = fixture.prepare(&ordered(grouped, "label", false));
+    let token = CancellationToken::default();
+    let pool = prepared.session.shared_memory_pool();
+    let local = prepared.batch_sources[0].local.as_ref().unwrap();
+    let seed = local
+        .source
+        .realize_native_columns(&prepared.session, &[label], &token)
+        .unwrap();
+    assert_eq!(seed.rows_decoded, 32768);
+    for cached in [true, false] {
+        if !cached {
+            pool.reclaim_optional_memory();
+        }
+        let result = prepared.collect_jsonl(&token).unwrap();
+        assert_eq!(
+            json_rows(&result),
+            [
+                json!({"label":"a"}),
+                json!({"label":"b"}),
+                json!({"label":null})
+            ]
+        );
+        let input = result.execution.input.as_ref().unwrap();
+        assert_eq!(
+            input.columnar_native_coverage_field_rows,
+            if cached { 32768 } else { 0 }
+        );
+        assert_eq!(input.columnar_rows_decoded, if cached { 0 } else { 32768 });
+        assert_eq!(input.columnar_data_read_bytes == 0, cached);
+        assert!(result.execution.native_io_certificate.is_certified());
+    }
+    drop(prepared);
+    assert_eq!(pool.snapshot().reserved_bytes, 0);
+}
+
 #[test]
 fn parquet_demand_sort_keeps_hidden_keys_and_skips_unused_corrupt_payload() {
     let fixture = ParquetFixture::new();

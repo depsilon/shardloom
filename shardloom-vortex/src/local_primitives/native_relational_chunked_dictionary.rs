@@ -15,8 +15,12 @@ use std::sync::Arc;
 use vortex::array::{
     ArrayRef, ExecutionCtx, IntoArray as _,
     arrays::{
-        Chunked, Dict, DictArray, VarBinView, chunked::ChunkedArrayExt as _,
-        dict::DictArraySlotsExt as _, varbinview::VarBinViewArrayExt as _,
+        Chunked, Dict, DictArray, Primitive, PrimitiveArray, VarBin, VarBinView,
+        chunked::ChunkedArrayExt as _,
+        dict::DictArraySlotsExt as _,
+        primitive::PrimitiveArrayExt,
+        varbin::{VarBinArrayExt as _, VarBinArraySlotsExt as _, VarBinData},
+        varbinview::VarBinViewArrayExt as _,
     },
     dtype::{DType, PType},
 };
@@ -41,6 +45,14 @@ pub(super) fn concatenate(
         return Ok(None);
     };
     cancellation.check()?;
+    if chunks.nchunks() == 1 && !array.is_empty() {
+        let child = chunks.chunk(0);
+        if let Some(dict) = child.as_opt::<Dict>()
+            && dict.values().is::<VarBin>()
+        {
+            return single_offset_dictionary(array, child, context, cancellation);
+        }
+    }
     if array.is_empty()
         || chunks.nchunks() > 4096
         || chunks
@@ -120,9 +132,71 @@ pub(super) fn concatenate(
         shared,
         context,
         cancellation,
-    )?
-    .with_retained_owner(Arc::new(array.clone()))
-    .map_err(vortex_error)?;
+    )?;
+    retain_dictionary(array, codes, domain)
+}
+
+/// A one-chunk projection owns credit independently of its buffers. Retain
+/// the wrapper through the codes so key preparation can convert only the
+/// dictionary values to views and preserve the original code width.
+fn single_offset_dictionary(
+    array: &ArrayRef,
+    child: &ArrayRef,
+    context: &mut ExecutionCtx,
+    cancellation: &CancellationToken,
+) -> Result<Option<ArrayRef>> {
+    let dict = child.as_::<Dict>();
+    let domain = dict.values();
+    let values = domain.as_::<VarBin>();
+    let validity = values.varbin_validity();
+    if !matches!(array.dtype(), DType::Utf8(_))
+        || child.dtype() != array.dtype()
+        || child.len() != array.len()
+        || domain.is_empty()
+        || domain.len() > array.len()
+        || !domain.is_host()
+        || !values.offsets().is::<Primitive>()
+        || !resident_validity(&validity)
+        || !values.bytes_handle().is_on_host()
+    {
+        return Ok(None);
+    }
+    // A malformed, unreferenced entry must not change the outcome of
+    // ordinary chunk execution. Decline the rewrite if any proof fails.
+    let Some(codes) = plain_codes(dict.codes(), domain.len(), context, cancellation)? else {
+        return Ok(None);
+    };
+    if VarBinData::validate(
+        values.offsets(),
+        values.bytes_handle(),
+        domain.dtype(),
+        &validity,
+        context,
+    )
+    .is_err()
+    {
+        return Ok(None);
+    }
+    cancellation.check()?;
+    // Only the array header is new. Its value and validity buffers stay shared.
+    let owner = codes.primitive();
+    let retained = PrimitiveArray::from_buffer_handle(
+        owner.buffer_handle().clone(),
+        codes.ptype(),
+        PrimitiveArrayExt::validity(owner),
+    )
+    .into_array();
+    retain_dictionary(array, retained, domain.clone())
+}
+
+fn retain_dictionary(
+    array: &ArrayRef,
+    codes: ArrayRef,
+    domain: ArrayRef,
+) -> Result<Option<ArrayRef>> {
+    let codes = codes
+        .with_retained_owner(Arc::new(array.clone()))
+        .map_err(vortex_error)?;
     let normalized = DictArray::try_new(codes, domain)
         .map_err(vortex_error)?
         .into_array();

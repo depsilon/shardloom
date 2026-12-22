@@ -34,13 +34,7 @@ const COUNT: &str = "__shardloom_set_count";
 const EXTRA: &str = "__shardloom_set_extra";
 
 impl Binder<'_> {
-    pub(super) fn share_filtered_set(&mut self, root: &mut Node) -> Result<()> {
-        if !self.retained.values.is_empty() || !self.deferred.values.is_empty() {
-            return Ok(());
-        }
-        let Some(consumer) = complete_aggregate(root) else {
-            return Ok(());
-        };
+    pub(super) fn share_filtered_set(&mut self, consumer: &mut Node) -> Result<()> {
         let NodeKind::Aggregate {
             input: set, spec, ..
         } = &mut consumer.kind
@@ -133,36 +127,6 @@ impl Binder<'_> {
 }
 
 type HeldRows = (u64, Option<(usize, Usage)>);
-
-/// Replacing a streaming set with a blocking reduction is safe only below
-/// an existing full consumer. No joins, nested branches, retained definitions,
-/// correlated input, applications or intervening prefixes can cross this proof.
-fn complete_aggregate(mut node: &mut Node) -> Option<&mut Node> {
-    loop {
-        match node.kind {
-            NodeKind::Aggregate {
-                expansion: None, ..
-            } => return Some(node),
-            NodeKind::Limit { ref mut input, .. }
-            | NodeKind::Sort { ref mut input, .. }
-            | NodeKind::Filter { ref mut input, .. }
-            | NodeKind::Project { ref mut input, .. } => node = input,
-            NodeKind::Pipeline {
-                ref mut input,
-                ref stages,
-            } if stages.iter().all(|stage| {
-                matches!(
-                    stage.kind,
-                    PipelineKind::Limit { .. } | PipelineKind::Project(_) | PipelineKind::Filter(_)
-                )
-            }) =>
-            {
-                node = input;
-            }
-            _ => return None,
-        }
-    }
-}
 
 // UNION ALL has observable multiplicities. Only a complete COUNT can
 // fold the second branch into a filtered count. Require every original

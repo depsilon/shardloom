@@ -219,6 +219,7 @@ impl PreparedColumnarSource {
                 max_rows: None,
                 metadata: credit,
                 region_selection: self.region_selection,
+                prefer_dictionary_on_miss: false,
             }),
             visits,
             next_group: 0,

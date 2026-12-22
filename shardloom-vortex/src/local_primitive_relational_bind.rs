@@ -463,7 +463,7 @@ impl<'a> Binder<'a> {
         // exact cardinality. A shared scan must retain those same roots.
         self.apply_source_demand(&mut root)?;
         if self.execution.is_none() && spill.is_none() {
-            self.share_filtered_set(&mut root)?;
+            self.apply_aggregate_demand(&mut root)?;
         }
         Ok(root)
     }
