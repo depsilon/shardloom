@@ -71,6 +71,12 @@ clock starts at SQL construction and ends at Arrow return. The previous
 parent's full set of verified results is mandatory. A lower sum on those
 cases passes. Newly correct cases appear separately and enter the next
 retained cohort. The four-engine table uses only common correct answers.
+A second table breaks those same ShardLoom calls down by query family.
+Engine time is elapsed time inside the prepared query, including I/O,
+generation, validation and certification. Other collection time is the
+remainder of the public call after subtracting that clock. Use `cases.csv`
+for individual statements and budgets. A family total covers complete
+queries, so it cannot isolate the cost of an individual operator.
 A case can therefore contribute to the ShardLoom decision before all four
 engines support it. Reusing the old Linux timings for a local decision is
 prohibited. Keep historical format trials under their original rules.

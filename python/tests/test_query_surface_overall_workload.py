@@ -42,6 +42,27 @@ def fixture():
 
 
 class OverallWorkloadTests(unittest.TestCase):
+    def test_engine_breakdown_charges_whole_queries_once_and_excludes_other_rows(self):
+        common = [dict(case(), case="inner_10"), dict(case(), case="inner_10", budget_mib=256),
+                  dict(case(), case="q10", profile="tpch")]
+
+        def timed(engine):
+            return dict(status="pass", declaration_ns=1_000, engine_ns=engine, other_ns=2_000,
+                        collect_ns=engine + 2_000, arrow_export_ns=3_000, sql_to_arrow_ns=engine + 6_000)
+
+        rows = {packet.key(c): timed(t) for c, t in zip(common, [5_000, 15_000, 60_000], strict=True)}
+        rows[packet.key(case(99))] = timed(9_000_000_000)
+        run = dict(sessions=[], rows=rows)
+        lines = report.query_breakdown(common, run)
+        self.assertEqual(lines[-3:], [
+            "| TPC-H | 1 | 75.00% | 0.000001 | 0.000060 | 0.000002 | 0.000003 | 0.000066 |",
+            "| Joins | 2 | 25.00% | 0.000002 | 0.000020 | 0.000004 | 0.000006 | 0.000032 |",
+            "| **All common answers** | 3 | 100.00% | 0.000003 | 0.000080 | 0.000006 | 0.000009 | 0.000098 |",
+        ])
+        rows[packet.key(common[0])]["other_ns"] += 1
+        with self.assertRaisesRegex(ValueError, "incomplete ShardLoom"):
+            report.query_breakdown(common, run)
+
     def test_portable_evidence_preserves_populations_and_all_clocks(self):
         base = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
         evidence = json.loads((base / "environment.json").read_text())
