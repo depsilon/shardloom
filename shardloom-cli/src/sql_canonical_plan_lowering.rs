@@ -2713,16 +2713,21 @@ impl CanonicalLowering<'_, '_, '_> {
                         }
                     }
                 };
-                let regex = canonical_like_to_regex(&pat, esc, *case_insensitive)?;
+                let (op, value) = super::super::lower_like_pattern(&pat, esc, *case_insensitive)?;
+                if op == super::super::StringPredicateOp::LikePattern {
+                    regex::Regex::new(&value).map_err(|_| {
+                        unsupported_sql_error("LIKE pattern could not be compiled as regex")
+                    })?;
+                }
                 let call = Expression::new(
                     self.next_id("canon.like")?,
                     ExpressionKind::FunctionCall {
-                        name: "utf8_regex_match".into(),
+                        name: op.function_name().into(),
                         args: vec![
                             target,
                             Expression::literal(
                                 self.next_id("canon.like_pat")?,
-                                ScalarValue::Utf8(regex),
+                                ScalarValue::Utf8(value),
                             ),
                         ],
                     },
@@ -3557,49 +3562,5 @@ fn count_rel_cte_refs(
         | LogicalRelation::Values { .. }
         | LogicalRelation::Unit
         | LogicalRelation::TableFunction { .. } => {}
-    }
-}
-
-fn canonical_like_to_regex(
-    pattern: &str,
-    escape: Option<char>,
-    case_insensitive: bool,
-) -> NativeResult<String> {
-    let mut regex = String::from(if case_insensitive { r"\A(?i)" } else { r"\A" });
-    let mut chars = pattern.chars();
-    while let Some(ch) = chars.next() {
-        if escape.is_some_and(|esc| ch == esc) {
-            let Some(next) = chars.next() else {
-                return Err(unsupported_sql_error(
-                    "LIKE ESCAPE pattern cannot end with the escape character",
-                ));
-            };
-            if next != '%' && next != '_' && Some(next) != escape {
-                return Err(unsupported_sql_error(
-                    "LIKE ESCAPE may only escape %, _, or the escape character",
-                ));
-            }
-            push_regex_escaped(&mut regex, next);
-            continue;
-        }
-        match ch {
-            '%' => regex.push_str("(?s:.*)"),
-            '_' => regex.push_str("(?s:.)"),
-            ch => push_regex_escaped(&mut regex, ch),
-        }
-    }
-    regex.push_str(r"\z");
-    regex::Regex::new(&regex)
-        .map_err(|_| unsupported_sql_error("LIKE pattern could not be compiled as regex"))?;
-    Ok(regex)
-}
-
-fn push_regex_escaped(regex: &mut String, ch: char) {
-    match ch {
-        '\\' | '.' | '+' | '*' | '?' | '(' | ')' | '|' | '[' | ']' | '{' | '}' | '^' | '$' => {
-            regex.push('\\');
-            regex.push(ch);
-        }
-        ch => regex.push(ch),
     }
 }

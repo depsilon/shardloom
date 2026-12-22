@@ -91,10 +91,19 @@ impl<'a> Sort<'a> {
         array: ArrayRef,
         context: &NativeExecutionContext<'_>,
     ) -> Result<()> {
-        let batch = Batch::for_ordering(array, &self.spec.names, context)?;
-        batch.sort_checks(&self.spec.keys).all(context)?;
+        let batch = self.checked_batch(array, context)?;
         self.table.push(batch)?;
         Ok(())
+    }
+
+    fn checked_batch(
+        &self,
+        array: ArrayRef,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Batch> {
+        let batch = Batch::for_ordering(array, &self.spec.names, context)?;
+        batch.sort_checks(&self.spec.keys).all(context)?;
+        Ok(batch)
     }
 
     pub(super) fn ordered_rows(

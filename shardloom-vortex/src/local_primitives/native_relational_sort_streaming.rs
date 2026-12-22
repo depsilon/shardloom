@@ -106,9 +106,16 @@ impl<'a> StreamingPrefix<'a> {
             (input_rows, bytes)
         } else {
             let fields = &self.sort.spec.fields;
+            // Only compaction establishes K winners in one sorted batch.
+            // A set of tiny owned inputs can have K rows in arbitrary order.
+            let settled = !self.positions.values.is_empty();
             let mut check_page = |page: ArrayRef| {
                 native_payload::validate_record(&page, fields, context)?;
-                self.sort.build(page, context)
+                let batch = self.sort.checked_batch(page, context)?;
+                if !settled || !super::numeric::outside_prefix(&self.sort, &batch, context)? {
+                    self.sort.table.push(batch)?;
+                }
+                Ok(())
             };
             if input_rows > self.validation_rows {
                 LocalSelection::all(input_rows).for_each_batch(
@@ -121,7 +128,11 @@ impl<'a> StreamingPrefix<'a> {
             } else {
                 check_page(array)?;
             }
-            self.compact(context)?
+            if settled && self.sort.table.rows() == self.cap {
+                (0, 0)
+            } else {
+                self.compact(context)?
+            }
         };
         #[cfg(all(test, debug_assertions))]
         crate::local_primitives::native_relational_observation::record(|counts| {

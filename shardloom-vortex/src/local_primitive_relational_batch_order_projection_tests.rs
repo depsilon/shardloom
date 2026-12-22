@@ -3,6 +3,102 @@
 use super::*;
 use crate::relational_query::{VortexRelationalPipeline, VortexRelationalStage};
 
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+#[test]
+fn streamed_ordering_large_projected_arrow_batch_keeps_offset_ties_and_replay() {
+    use arrow_array::{Int64Array, RecordBatch};
+    use arrow_schema::{DataType, Field, Schema};
+    use std::sync::Arc;
+
+    const ROWS: usize = 16_387;
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("n", DataType::Int64, false),
+        Field::new("id", DataType::Int64, false),
+    ]));
+    let mut scores = vec![0_i64; ROWS];
+    scores[10] = 38;
+    scores[2049] = 39;
+    scores[8192] = 39;
+    scores[ROWS - 1] = 40;
+    let batch = RecordBatch::try_new(
+        schema.clone(),
+        vec![
+            Arc::new(Int64Array::from(scores)),
+            Arc::new(Int64Array::from_iter_values(
+                0..i64::try_from(ROWS).unwrap(),
+            )),
+        ],
+    )
+    .unwrap();
+    for repeated in [false, true] {
+        let projected = VortexRelationalPlan::Project(Box::new(VortexRelationalProject {
+            input: scan(),
+            expressions: vec![("renamed".into(), col("n")), ("id".into(), col("id"))],
+        }));
+        let prefix = limited(
+            sorted(projected, vec![key("renamed", true, NullOrder::Last)]),
+            1,
+            3,
+        );
+        let plan = if repeated {
+            VortexRelationalPlan::Set(Box::new(VortexRelationalSet {
+                left: prefix.clone(),
+                right: prefix,
+                kind: crate::relational_query::VortexRelationalSetKind::UnionAll,
+            }))
+        } else {
+            prefix
+        };
+        let prepared = prepare_relational_with_schema(policy(), |schemas| {
+            schemas.register_arrow_batch_source(
+                DatasetUri::new("memory://stream")?,
+                schema.clone(),
+                &CancellationToken::default(),
+            )?;
+            Ok(plan)
+        })
+        .unwrap();
+        let memory = prepared.session.memory().clone();
+        let baseline = memory.snapshot().reserved_bytes;
+        let mut held = Some(batch.clone());
+        let mut calls = 0;
+        let mut input = || {
+            calls += 1;
+            Ok(held.take())
+        };
+        let result = prepared
+            .with_arrow_batch_input(&mut input)
+            .unwrap()
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        let expected = [(39, 2049), (39, 8192), (38, 10)];
+        let passes = 1 + usize::from(repeated);
+        assert_eq!(
+            json_rows(&result),
+            (0..passes)
+                .flat_map(|_| expected)
+                .map(|(n, id)| serde_json::json!({"renamed": n, "id": id}))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(calls, 2);
+        let report = result.execution.input.as_ref().unwrap();
+        assert!(report.end_of_input_observed && report.output_ownership_detached);
+        assert_eq!(report.rows, ROWS as u64);
+        assert_eq!(report.replay_sources, u64::from(repeated));
+        assert_eq!(
+            report.ordering_prefix_rows_validated,
+            (ROWS * passes) as u64
+        );
+        if !repeated {
+            assert_eq!(report.ordering_prefix_batches, 3);
+        }
+        drop(result);
+        assert_eq!(memory.snapshot().reserved_bytes, baseline);
+        drop(prepared);
+        assert_eq!(memory.snapshot().reserved_bytes, 0);
+    }
+}
+
 fn projected(input: VortexRelationalPlan, compact: bool) -> VortexRelationalPlan {
     let first = vec![
         ("ordinal".into(), col("id")),

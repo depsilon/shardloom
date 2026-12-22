@@ -2,7 +2,7 @@
 
 use super::super::BoundScanExpressions;
 use super::super::native_relational_probe_filter::{
-    ProbeRuntimeFilter, apply_membership_mask, is_infallible_payload_dtype,
+    ProbeRuntimeFilter, apply_membership_mask, exact_probe_interval, is_infallible_payload_dtype,
 };
 use super::{
     ArrayRef, DType, LocalSelection, LocalVortexScanPlan, MaterializedPredicateEvaluator, Metrics,
@@ -258,6 +258,21 @@ impl RuntimePredicate {
         })
     }
 
+    fn apply_probe(
+        self,
+        plan: &LocalVortexScanPlan,
+        probes: &[ProbeRuntimeFilter],
+        dtype: &DType,
+    ) -> ProbePlan {
+        // Check the admitted runtime expression before conjoining the
+        // scan's own predicate. A declined range proves nothing.
+        let exact = exact_probe_interval(probes, Some(&self.predicate), dtype).is_some();
+        ProbePlan {
+            plan: self.apply(plan),
+            exact,
+        }
+    }
+
     fn apply(self, plan: &LocalVortexScanPlan) -> LocalVortexScanPlan {
         let mut updated = plan.clone();
         updated.filter = Some(match updated.filter.take() {
@@ -310,14 +325,36 @@ pub(super) fn empty_probe(
         })
 }
 
+/// The reduced set of delivery obligations is valid only for this scan.
+pub(super) struct ProbePlan {
+    plan: LocalVortexScanPlan,
+    exact: bool,
+}
+
+impl ProbePlan {
+    fn remaining<'p>(&self, probes: &'p [ProbeRuntimeFilter]) -> &'p [ProbeRuntimeFilter] {
+        if self.exact { &[] } else { probes }
+    }
+}
+
 pub(super) enum FileProbe {
     Unchanged,
     Exclude,
     Membership,
-    Narrow(Box<LocalVortexScanPlan>),
+    Narrow(Box<ProbePlan>),
 }
 
 impl FileProbe {
+    pub(super) fn remaining<'p>(
+        &self,
+        probes: &'p [ProbeRuntimeFilter],
+    ) -> &'p [ProbeRuntimeFilter] {
+        match self {
+            Self::Narrow(applied) => applied.remaining(probes),
+            _ => probes,
+        }
+    }
+
     pub(super) fn assess(
         source: &PreparedVortexSource,
         plan: &LocalVortexScanPlan,
@@ -338,7 +375,13 @@ impl FileProbe {
             use super::super::file_pruning::{RuntimePredicateUse, runtime_predicate_use};
             match runtime_predicate_use(source.file(), &runtime.predicate) {
                 RuntimePredicateUse::Exclude => return Self::Exclude,
-                RuntimePredicateUse::Filter => return Self::Narrow(Box::new(runtime.apply(plan))),
+                RuntimePredicateUse::Filter => {
+                    return Self::Narrow(Box::new(runtime.apply_probe(
+                        plan,
+                        probes,
+                        source.dtype(),
+                    )));
+                }
                 RuntimePredicateUse::Decline => {}
             }
         }
@@ -354,12 +397,17 @@ impl FileProbe {
 }
 
 #[cfg(feature = "vortex-write")]
-pub(super) fn owned_plan(
+pub(super) fn owned_plan<'p>(
     source: &crate::owned_array_source::OwnedArraySource,
     plan: &LocalVortexScanPlan,
-    probes: &[ProbeRuntimeFilter],
-) -> Option<LocalVortexScanPlan> {
-    RuntimePredicate::admit(probes, source.dtype()).map(|runtime| runtime.apply(plan))
+    probes: &'p [ProbeRuntimeFilter],
+) -> (Option<LocalVortexScanPlan>, &'p [ProbeRuntimeFilter]) {
+    let Some(runtime) = RuntimePredicate::admit(probes, source.dtype()) else {
+        return (None, probes);
+    };
+    let applied = runtime.apply_probe(plan, probes, source.dtype());
+    let pending = applied.remaining(probes);
+    (Some(applied.plan), pending)
 }
 
 // Relational binding sets a physical range only when no predicate or
@@ -384,7 +432,7 @@ pub(super) fn run(
         fields: path.fields,
         columns: path.columns,
         residual: path.residual,
-        probes: &path.probes,
+        probes: path.file_probe.remaining(&path.probes),
         batch_rows,
     };
     let fields = path.fields;
@@ -392,9 +440,10 @@ pub(super) fn run(
     let mut apply = |array| {
         super::source_path::apply(path.steps.iter().rev().copied(), array, context, consume)
     };
-    let mut accept = |array: ArrayRef| {
+    let mut accept = |array: ArrayRef, probes: &[ProbeRuntimeFilter]| {
         let mut counts = ScanBatchCounts::default();
-        let result = delivery.accept(&array, context, &mut counts, &mut apply);
+        let result =
+            Delivery { probes, ..delivery }.accept(&array, context, &mut counts, &mut apply);
         counts.merge_into(metrics)?;
         result
     };
@@ -413,12 +462,14 @@ pub(super) fn run(
                     range,
                     context,
                     scan_batches,
-                    &mut accept,
+                    &mut |array| accept(array, delivery.probes),
                 )
             },
         ),
         ScanSource::Memory(projection) => {
-            run_memory_scan(projection, plan, delivery, context, metrics, &mut accept)
+            run_memory_scan(projection, plan, delivery, context, metrics, &mut |array| {
+                accept(array, delivery.probes)
+            })
         }
         #[cfg(feature = "vortex-write")]
         ScanSource::OwnedArray { index, .. } => {
@@ -537,7 +588,7 @@ fn file_input<'a>(
     context: &NativeExecutionContext<'_>,
 ) -> Result<(&'a LocalVortexScanPlan, Arc<BoundScanExpressions>)> {
     let plan = match &path.file_probe {
-        FileProbe::Narrow(updated) => updated.as_ref(),
+        FileProbe::Narrow(updated) => &updated.plan,
         FileProbe::Exclude | FileProbe::Unchanged | FileProbe::Membership => path.plan,
     };
     let Some(first) = path.file_expressions else {
@@ -704,7 +755,7 @@ fn run_owned_array_with_probe_filters(
     context: &NativeExecutionContext<'_>,
     metrics: &Metrics<'_>,
     scan_batches: usize,
-    accept: &mut dyn FnMut(ArrayRef) -> Result<()>,
+    accept: &mut dyn FnMut(ArrayRef, &[ProbeRuntimeFilter]) -> Result<()>,
 ) -> Result<()> {
     if empty_probe(owned.dtype(), residual_present, probe_filters) {
         if count_source_scan {
@@ -712,7 +763,7 @@ fn run_owned_array_with_probe_filters(
         }
         return Ok(());
     }
-    let updated = owned_plan(owned, plan, probe_filters);
+    let (updated, pending) = owned_plan(owned, plan, probe_filters);
     let plan = updated.as_ref().unwrap_or(plan);
     with_owned(owned, plan, count_source_scan, context, metrics, || {
         read_owned_range(
@@ -721,7 +772,7 @@ fn run_owned_array_with_probe_filters(
             requested_rows(plan, owned.row_count()),
             context,
             scan_batches,
-            accept,
+            &mut |array| accept(array, pending),
         )
     })
 }
@@ -782,11 +833,11 @@ pub(super) fn run_owned_source_pushdown(
         return Ok(false);
     }
     let scan_batches = scan_batch_rows(metrics, batch_rows);
-    let mut accept = |array: ArrayRef| {
+    let mut accept = |array: ArrayRef, pending: &[ProbeRuntimeFilter]| {
         if array.len() > SCAN_ROWS {
             return Err(failed("scan exceeded its admitted batch size"));
         }
-        let mask = apply_membership_mask(&array, probe_filters, None, context)?.into_mask();
+        let mask = apply_membership_mask(&array, pending, None, context)?.into_mask();
         LocalSelection::from_mask(&mask, context)?.for_each_batch(
             &array,
             fields,

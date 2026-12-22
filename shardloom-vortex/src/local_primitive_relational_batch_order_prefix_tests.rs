@@ -81,6 +81,50 @@ fn streamed_ordering_bounded_prefix_releases_each_source_and_amortizes_tiny_batc
 }
 
 #[test]
+fn streamed_ordering_skips_only_proven_losers_after_the_first_compaction() {
+    let keys = vec![key("n", false, NullOrder::First)];
+    let rows = (0..4096)
+        .map(|id| Row {
+            n: if id == 4095 {
+                None
+            } else {
+                Some(i64::from(id >= 64))
+            },
+            s: Some("payload"),
+            id,
+        })
+        .collect::<Vec<_>>();
+    let prepared = prepare_rows(&limited(sorted(scan(), keys), 1, 3));
+    let mut pages = rows.chunks(64);
+    let mut input = |session: &ResidentVortexSession| {
+        pages
+            .next()
+            .map(|page| rows_source(session, page))
+            .transpose()
+    };
+    #[cfg(debug_assertions)]
+    let observation = crate::local_primitives::native_relational_observation::Session::start();
+    let result = prepared
+        .with_batch_input(&mut input)
+        .unwrap()
+        .collect_jsonl(&CancellationToken::default())
+        .unwrap();
+    assert_eq!(
+        json_rows(&result),
+        rows[..3].iter().map(Row::json).collect::<Vec<_>>()
+    );
+    let report = result.execution.input.as_ref().unwrap();
+    assert_eq!(report.ordering_prefix_rows_validated, 4096);
+    assert_eq!(report.ordering_rows_detached, 8);
+    #[cfg(debug_assertions)]
+    {
+        let counts = observation.finish();
+        assert_eq!(counts.sort_numeric_prefixes, 2);
+        assert!(counts.sort_numeric_prefix_comparisons < 200);
+    }
+}
+
+#[test]
 fn streamed_ordering_reuses_an_owned_prefix_until_a_later_row_wins() {
     // Five large inputs exercise compaction on every callback. Equal keys
     // must retain the earliest payloads, including those before the offset.

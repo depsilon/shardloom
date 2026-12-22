@@ -252,6 +252,10 @@ fn parquet_join_count_and_mixed_measures_construct_only_consumed_columns() {
 }
 
 fn key_fixture(keys: &[Option<i64>]) -> ParquetFixture {
+    grouped_key_fixture(keys, 2)
+}
+
+fn grouped_key_fixture(keys: &[Option<i64>], group_rows: usize) -> ParquetFixture {
     ParquetFixture::with_batch_rows(
         RecordBatch::try_new(
             Arc::new(Schema::new(vec![
@@ -271,7 +275,7 @@ fn key_fixture(keys: &[Option<i64>]) -> ParquetFixture {
         )
         .unwrap(),
         EnabledStatistics::Chunk,
-        2,
+        group_rows,
     )
 }
 
@@ -308,6 +312,71 @@ fn expected_pairs(
         }
     }
     rows
+}
+
+#[test]
+fn parquet_dense_probe_interval_applies_membership_once_and_keeps_duplicate_matches() {
+    // One physical group so the debug observer sees the complete input.
+    let probe = (0..8209)
+        .map(|i| (i % 17 != 0).then_some((i % 251) - 44))
+        .collect::<Vec<_>>();
+    let left = grouped_key_fixture(&probe, probe.len());
+    for descending in [false, true] {
+        let mut build = (-17..=115).map(Some).collect::<Vec<_>>();
+        if descending {
+            build.reverse();
+        }
+        build.push(Some(22));
+        build.push(None);
+        let right = grouped_key_fixture(&build, build.len());
+        let kind = JoinKind::Inner;
+        let plan = project(
+            joined(&left, &right, kind),
+            &[("left_other", "l"), ("right_other", "r")],
+        );
+        let prepared = prepare(&[&left, &right], &plan);
+        let initial = prepared.snapshot().memory.reserved_bytes;
+        #[cfg(debug_assertions)]
+        let observed = Observation::start();
+        let result = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        #[cfg(debug_assertions)]
+        let counts = observed.finish();
+        let input = result.execution.input.as_ref().unwrap();
+        assert_eq!(input.columnar_key_filter_rows_decoded, probe.len() as u64);
+        let hits = probe
+            .iter()
+            .filter(|key| key.is_some_and(|v| (-17..=115).contains(&v)))
+            .count();
+        assert_eq!(input.columnar_key_filter_rows_selected, hits as u64);
+        assert_eq!(input.columnar_payload_rows_decoded, hits as u64);
+        assert_eq!(json_rows(&result), expected_pairs(&probe, &build, kind));
+        let filter = result
+            .execution
+            .native_io_certificate
+            .join_work
+            .runtime_filter;
+        assert_eq!(
+            (filter.build_keys, filter.admitted, filter.retained_bytes),
+            (133, 1, 0)
+        );
+        #[cfg(debug_assertions)]
+        assert_eq!(counts.source_ordinal_membership_rows, 0);
+        assert!(
+            !result
+                .execution
+                .native_io_certificate
+                .side_effects
+                .fallback_attempted
+        );
+        drop(result);
+        prepared
+            .session
+            .shared_memory_pool()
+            .reclaim_optional_memory();
+        assert_eq!(prepared.snapshot().memory.reserved_bytes, initial);
+    }
 }
 
 #[test]
@@ -827,11 +896,113 @@ fn vortex_multifile_inner_join_prunes_probe_files_via_runtime_filter() {
 }
 
 #[test]
-fn owned_array_source_inner_join_prunes_probe_splits_via_runtime_filter() {
-    use crate::owned_array_source::OwnedArraySourceBounds;
-    use arrow_array::Int64Array;
-    use arrow_schema::{DataType, Field, Schema};
+fn vortex_dense_probe_interval_skips_only_an_applied_range() {
+    use super::super::{Fixture, join};
+    use vortex::array::{IntoArray as _, arrays::PrimitiveArray, expr::stats::Stat};
 
+    let fixture = |keys: Vec<Option<i64>>| {
+        let rows = keys.len();
+        let array = StructArray::new(
+            FieldNames::from(["entity", "amount"]),
+            vec![
+                PrimitiveArray::from_option_iter(keys).into_array(),
+                PrimitiveArray::from_iter(0..u32::try_from(rows).unwrap()).into_array(),
+            ],
+            rows,
+            Validity::NonNullable,
+        )
+        .into_array();
+        Fixture::with_strategy_statistics(
+            array,
+            rows,
+            vec![],
+            crate::local_primitives::native_flat_layout::SequentialNativeFlatLayout::strategy(1),
+            vec![Stat::Min, Stat::Max, Stat::NullCount],
+        )
+    };
+    let build = fixture((10..138).map(Some).chain([Some(15), None]).collect());
+    for (last, submitted) in [(2000, true), (138, false)] {
+        let probe = fixture(vec![Some(9), Some(15), None, Some(137), Some(last)]);
+        let plan = join(&probe, &build, JoinKind::Inner);
+        let prepared = prepare_relational(&plan, policy()).unwrap();
+        #[cfg(debug_assertions)]
+        let observed = Observation::start();
+        let result = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        #[cfg(debug_assertions)]
+        let counts = observed.finish();
+        assert_eq!(
+            json_rows(&result),
+            [
+                json!({"debit":1,"credit":5}),
+                json!({"debit":1,"credit":128}),
+                json!({"debit":3,"credit":127}),
+            ]
+        );
+        let scans = &result.execution.native_io_certificate.file_scans;
+        let input = scans.contracts.iter().find(|c| c.source_rows == 5).unwrap();
+        assert_eq!(
+            input.pushed_predicate_columns,
+            Some(if submitted {
+                vec!["entity".to_owned()]
+            } else {
+                Vec::new()
+            })
+        );
+        assert_eq!(input.delivered_rows, if submitted { 2 } else { 5 });
+        #[cfg(debug_assertions)]
+        assert_eq!(
+            counts.source_ordinal_membership_rows,
+            if submitted { 0 } else { 5 }
+        );
+    }
+}
+
+#[test]
+fn owned_array_source_inner_join_prunes_probe_splits_via_runtime_filter() {
+    check_owned_probe(vec![18_000, 18_500], false);
+}
+
+#[test]
+fn owned_dense_probe_interval_reuses_the_native_selection() {
+    check_owned_probe((18_000..18_128).collect(), true);
+}
+
+fn owned_probe_source(
+    session: &ResidentVortexSession,
+    batch: RecordBatch,
+) -> crate::owned_array_source::OwnedArraySource {
+    use crate::owned_array_source::OwnedArraySourceBounds;
+    let columns: Vec<String> = batch
+        .schema()
+        .fields()
+        .iter()
+        .map(|field| field.name().clone())
+        .collect();
+    let column_refs: Vec<&str> = columns.iter().map(String::as_str).collect();
+    let mem = session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            ResidentMemorySource::from_local_arrow_with_ownership(
+                session,
+                batch,
+                ctx,
+                crate::vortex_ingest::arrow_ownership::ArrowOwnershipPolicy::ValidatedCopy,
+            )
+        })
+        .unwrap();
+    mem.prepare_projection(&column_refs, None, None)
+        .unwrap()
+        .execute_arrays()
+        .unwrap()
+        .into_owned_array_source(
+            OwnedArraySourceBounds::default(),
+            &CancellationToken::default(),
+        )
+        .unwrap()
+}
+
+fn check_owned_probe(keys: Vec<i64>, exact: bool) {
     let session =
         ResidentVortexSession::new(policy().resource_envelope.memory_budget_bytes, 1).unwrap();
     let fact_batch = RecordBatch::try_new(
@@ -847,39 +1018,11 @@ fn owned_array_source_inner_join_prunes_probe_splits_via_runtime_filter() {
     .unwrap();
     let dim_batch = RecordBatch::try_new(
         Arc::new(Schema::new(vec![Field::new("k", DataType::Int64, false)])),
-        vec![Arc::new(Int64Array::from_iter_values([18_000, 18_500]))],
+        vec![Arc::new(Int64Array::from_iter_values(keys.iter().copied()))],
     )
     .unwrap();
-    let make_owned = |batch: RecordBatch| {
-        let columns: Vec<String> = batch
-            .schema()
-            .fields()
-            .iter()
-            .map(|field| field.name().clone())
-            .collect();
-        let column_refs: Vec<&str> = columns.iter().map(String::as_str).collect();
-        let mem = session
-            .with_native_execution_context(&CancellationToken::default(), |ctx| {
-                ResidentMemorySource::from_local_arrow_with_ownership(
-                    &session,
-                    batch,
-                    ctx,
-                    crate::vortex_ingest::arrow_ownership::ArrowOwnershipPolicy::ValidatedCopy,
-                )
-            })
-            .unwrap();
-        mem.prepare_projection(&column_refs, None, None)
-            .unwrap()
-            .execute_arrays()
-            .unwrap()
-            .into_owned_array_source(
-                OwnedArraySourceBounds::default(),
-                &CancellationToken::default(),
-            )
-            .unwrap()
-    };
-    let fact = make_owned(fact_batch);
-    let dim = make_owned(dim_batch);
+    let fact = owned_probe_source(&session, fact_batch);
+    let dim = owned_probe_source(&session, dim_batch);
     let fact_uri = DatasetUri::new("memory://rf-owned-fact").unwrap();
     let dim_uri = DatasetUri::new("memory://rf-owned-dim").unwrap();
     let plan = VortexRelationalPlan::Join(Box::new(VortexRelationalJoin {
@@ -918,16 +1061,30 @@ fn owned_array_source_inner_join_prunes_probe_splits_via_runtime_filter() {
         Ok(plan.clone())
     })
     .unwrap();
+    #[cfg(debug_assertions)]
+    let observed = Observation::start();
     let result = prepared
         .collect_jsonl(&CancellationToken::default())
         .unwrap();
+    #[cfg(debug_assertions)]
+    let counts = observed.finish();
     assert_eq!(
         json_rows(&result),
-        vec![
-            json!({"k": 18_000, "v": 180_000}),
-            json!({"k": 18_500, "v": 185_000}),
-        ]
+        keys.into_iter()
+            .map(|key| json!({"k":key,"v":key*10}))
+            .collect::<Vec<_>>()
     );
+    assert_eq!(
+        result
+            .execution
+            .native_io_certificate
+            .join_work
+            .runtime_filter
+            .admitted,
+        u64::from(exact)
+    );
+    #[cfg(debug_assertions)]
+    assert_eq!(counts.source_ordinal_membership_rows, 0);
     assert!(fact.pruned_splits() >= 2);
 }
 
