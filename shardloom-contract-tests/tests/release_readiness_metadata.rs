@@ -4718,7 +4718,9 @@ fn gar_0033_a_etl_workflow_capability_matrix_remains_claim_safe() {
     }
 
     let python_context = read_repo_file("python/src/shardloom/context.py");
-    assert!(python_context.contains("def etl_workflow_matrix("));
+    assert!(python_context.contains("\"etl_workflow_matrix\""));
+    let services = read_repo_file("python/src/shardloom/_context_services.py");
+    assert!(services.contains("def etl_workflow_matrix("));
     let routes = read_repo_file("python/src/shardloom/_context_routes.py");
     for required in [
         "class ETLWorkflowCapabilityRow:",
@@ -5094,7 +5096,9 @@ fn gar_0037_a_wrapper_connector_registry_remains_claim_safe() {
     }
 
     let python_context = read_repo_file("python/src/shardloom/context.py");
-    assert!(python_context.contains("def wrapper_connector_registry("));
+    assert!(python_context.contains("\"wrapper_connector_registry\""));
+    let services = read_repo_file("python/src/shardloom/_context_services.py");
+    assert!(services.contains("def wrapper_connector_registry("));
     let reports = read_repo_file("python/src/shardloom/_context_compatibility.py");
     for required in [
         "class WrapperConnectorRegistryRow:",

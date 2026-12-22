@@ -93,6 +93,42 @@ class OverallWorkloadTests(unittest.TestCase):
         self.assertEqual((verdict["cases"], verdict["parent_ns"], verdict["candidate_ns"], verdict["decision"]),
                          (111, 30_417_444_166, 29_631_835_369, "retain"))
 
+    def test_first_use_preserves_native_binaries_and_separates_fresh_sessions(self):
+        root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
+        parent, newest = root / "ordered-ranges", root / "first-use"
+        self.check_transition(parent, newest, 110, 0)
+        builds = []
+        for folder, totals in ((parent, (32_728_377, 283_352_834, 17_789_709, 10_770_286)),
+                               (newest, (33_362_125, 266_370_459, 17_083_787, 8_222_580))):
+            evidence = json.loads((folder / "environment.json").read_text())
+            native = evidence["engines"]["ShardLoom"]
+            builds.append(tuple(native["build"][k] for k in ("library_sha256", "cli_sha256")))
+            remaining = {(s["profile"], s["budget_mib"]) for s in native["sessions"]}
+            fresh, later = [], []
+            with (folder / "cases.csv").open(newline="") as stream:
+                for case in csv.DictReader(stream):
+                    key = case["profile"], int(case["budget_mib"])
+                    if case["ShardLoom_status"] == "pass":
+                        (fresh if key in remaining else later).append(case)
+                    remaining.discard(key)
+            self.assertFalse(remaining)
+            self.assertEqual((len(fresh), len(later)), (6, 104))
+            self.assertEqual(tuple(sum(int(row[f"ShardLoom_{name}_ns"]) for row in calls)
+                                   for calls in (fresh, later)
+                                   for name in ("declaration", "arrow_export")), totals)
+        self.assertEqual(builds[0], builds[1])
+        self.assertEqual(evidence["decision"]["candidate_ns"], 28_382_157_496)
+        with (newest / "diagnostic-stages.csv").open(newline="") as stream:
+            stages = {r["stage"]: r for r in csv.DictReader(stream)}
+        with (newest / "diagnostic-imports.csv").open(newline="") as stream:
+            owners = list(csv.DictReader(stream))
+        self.assertEqual(set(stages), {r["stage"] for r in owners})
+        for stage, row in stages.items():
+            self.assertEqual(int(row["calls"]), 10 if stage.endswith("_repeat") else 5)
+            self.assertEqual(int(row["total_ns"]), sum(int(r["ns"]) for r in owners if r["stage"] == stage))
+            self.assertEqual(int(row["total_ns"]), sum(int(v) for k, v in row.items()
+                                                       if k.endswith("_ns") and k != "total_ns"))
+
     def test_full_decision_requires_the_same_exact_cast_and_can_reverse_the_110(self):
         data, expected, run = fixture()
         parent = score.replay(data, expected, run)
