@@ -435,7 +435,8 @@ impl<'n, 'p> ScanPath<'n, 'p> {
 
     /// A blocking reduction consumes the held batch before any output sink
     /// can see it. Preserve smaller explicit pages and the reader's grant.
-    /// A separate transform could enlarge intermediate work.
+    /// Direct projections only borrow or rename fields. Filters and
+    /// computed expressions still need the original evaluation pages.
     pub(super) fn lend_file_batch(
         &mut self,
         batch_rows: usize,
@@ -443,7 +444,11 @@ impl<'n, 'p> ScanPath<'n, 'p> {
     ) {
         self.lend_batch = batch_rows == super::BATCH_ROWS
             && matches!(self.source, ScanSource::File(_))
-            && matches!(self.steps.as_slice(), [] | [Step::ProjectionKernel(_)])
+            && self.steps.iter().all(|step| match step {
+                Step::ProjectionKernel(_) => true,
+                Step::Project(_, expressions) => transform::column_projection(expressions),
+                Step::Filter(..) => false,
+            })
             && self.residual.is_none()
             && self.plan.filter.is_none()
             && self.plan.pushdown_predicate.is_none()

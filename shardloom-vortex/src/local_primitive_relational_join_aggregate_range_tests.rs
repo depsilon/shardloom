@@ -634,6 +634,8 @@ fn grouped_probe_ranges_respect_aliases_before_the_probe_and_after_the_build_tai
             .direct_aggregate;
         assert_eq!(work.match_rows, ROWS as u64);
         assert_eq!(work.source_batches_declined, 0);
+        assert_eq!(work.source_batches_direct, 2);
+        assert_eq!(work.match_batches, 8);
         drop(actual);
         assert_eq!(
             prepared.snapshot().reserved_without_source_segment_cache(),
