@@ -1,7 +1,8 @@
 //! Bounded per-batch reuse of identities proved by the ordinary exact index.
 
-use super::{KeyColumn, KeyView, NativeNumericOwner, VariableColumn, failed};
+use super::{KeyColumn, KeyView, dictionary_position, failed, ordinal};
 use crate::local_primitives::native_capacity::{ReservedVec, bytes, has_headroom};
+use crate::local_primitives::native_numeric_owner::BoundNumericColumn;
 use shardloom_core::Result;
 use shardloom_exec::{compute_pool::CancellationToken, live_memory::LiveMemoryPool};
 use vortex::{array::arrays::bool::BoolArrayExt as _, buffer::BitBufferView, mask::Mask};
@@ -188,10 +189,13 @@ enum Domain<'a> {
         valid: &'a Mask,
     },
     Integer {
-        values: &'a NativeNumericOwner,
+        values: BoundNumericColumn<'a>,
         min: i128,
     },
-    Dictionary(&'a VariableColumn),
+    Dictionary {
+        codes: BoundNumericColumn<'a>,
+        valid: &'a Mask,
+    },
 }
 
 struct Field<'a> {
@@ -238,14 +242,27 @@ impl<'a> Field<'a> {
                 else {
                     return Ok(None);
                 };
-                (Domain::Integer { values, min }, span)
+                (
+                    Domain::Integer {
+                        values: values.bind_column(),
+                        min,
+                    },
+                    span,
+                )
             }
-            KeyColumn::Variable(values)
-                if values.codes.is_some() && values.values.len() <= span_limit =>
-            {
+            KeyColumn::Variable(values) if values.values.len() <= span_limit => {
                 // The codebook bounds storage. Do not sample codes or look
                 // through the value mask until this row is actually selected.
-                (Domain::Dictionary(values), values.values.len())
+                let Some(codes) = &values.codes else {
+                    return Ok(None);
+                };
+                (
+                    Domain::Dictionary {
+                        codes: codes.bind_column(),
+                        valid: &values.valid,
+                    },
+                    values.values.len(),
+                )
             }
             _ => return Ok(None),
         };
@@ -270,9 +287,12 @@ impl<'a> Field<'a> {
                     0
                 })
             }
-            Domain::Dictionary(values) => Ok(values.index(row)?.map_or(0, |index| index + 1)),
+            Domain::Dictionary { codes, valid } => {
+                let code = dictionary_position(ordinal(codes, row)?, self.slots - 1, valid)?;
+                Ok(code.map_or(0, |index| index + 1))
+            }
             Domain::Integer { values, min } => {
-                let Some(value) = values.integer_ordinal(row)? else {
+                let Some(value) = ordinal(values, row)? else {
                     return Ok(0);
                 };
                 usize::try_from(value - min + 1)

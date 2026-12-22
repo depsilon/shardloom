@@ -433,19 +433,22 @@ impl<'n, 'p> ScanPath<'n, 'p> {
         })
     }
 
-    /// A direct consumer can keep the immutable file batch across multiple
-    /// output pages. A projection kernel maps already bound fields at
-    /// the reader. A separate transform could enlarge intermediate work.
+    /// A blocking reduction consumes the held batch before any output sink
+    /// can see it. Preserve smaller explicit pages and the reader's grant.
+    /// Direct projections only borrow or rename fields. Filters and
+    /// computed expressions still need the original evaluation pages.
     pub(super) fn lend_file_batch(
         &mut self,
         batch_rows: usize,
-        metrics: &Metrics<'_>,
         context: &NativeExecutionContext<'_>,
     ) {
         self.lend_batch = batch_rows == super::BATCH_ROWS
-            && scan::scan_batch_rows(metrics, batch_rows) > batch_rows
             && matches!(self.source, ScanSource::File(_))
-            && matches!(self.steps.as_slice(), [] | [Step::ProjectionKernel(_)])
+            && self.steps.iter().all(|step| match step {
+                Step::ProjectionKernel(_) => true,
+                Step::Project(_, expressions) => transform::column_projection(expressions),
+                Step::Filter(..) => false,
+            })
             && self.residual.is_none()
             && self.plan.filter.is_none()
             && self.plan.pushdown_predicate.is_none()

@@ -249,8 +249,8 @@ fn grouped_probe_lends_each_held_batch_across_bounded_frames() {
         for lanes in [1, 4] {
             let prepared = prepare_relational(&plan, with_lanes(lanes)).unwrap();
             let before = prepared.snapshot().reserved_without_source_segment_cache();
-            // The bounded JSON reader requests smaller file ranges. Use
-            // those original frames as a reference, including absent rows.
+            // A blocking join owns its input. JSON and native collection
+            // must agree on the scan even when their output sinks differ.
             let reference = prepared
                 .collect_jsonl(&CancellationToken::default())
                 .unwrap();
@@ -259,7 +259,6 @@ fn grouped_probe_lends_each_held_batch_across_bounded_frames() {
                 .native_io_certificate
                 .join_work
                 .direct_aggregate;
-            assert_eq!(prior.source_batches_direct, 8);
             assert_eq!(prior.match_batches, 8);
             let pool = prepared.session.shared_memory_pool();
             let mut sink =
@@ -296,6 +295,10 @@ fn grouped_probe_lends_each_held_batch_across_bounded_frames() {
                 work.source_batches_direct, batches,
                 "{kind:?} on {lanes} lanes"
             );
+            assert_eq!(
+                prior.source_batches_direct, batches,
+                "{kind:?} on {lanes} lanes"
+            );
             assert_eq!(result.operator_workers, if lanes == 1 { 1 } else { 2 });
             drop((reference, result, actual));
             assert_eq!(
@@ -303,6 +306,39 @@ fn grouped_probe_lends_each_held_batch_across_bounded_frames() {
                 before
             );
         }
+    }
+}
+
+#[test]
+fn grouped_probe_keeps_explicit_small_delivery_pages() {
+    let source = sources(PrimitiveArray::from_option_iter((0..ROWS).map(amount)).into_array());
+    for lanes in [1, 4] {
+        let prepared =
+            prepare_relational(&request(&source, JoinKind::Full), with_lanes(lanes)).unwrap();
+        let token = CancellationToken::default();
+        let before = prepared.snapshot().reserved_without_source_segment_cache();
+        let reference = prepared.collect_jsonl(&token).unwrap();
+        let mut actual = Vec::new();
+        let page = 512;
+        let result = prepared
+            .for_each_json_batch(&token, page, 1 << 20, |batch| {
+                assert!(batch.rows <= page);
+                actual.extend(
+                    serde_json::from_str::<Vec<serde_json::Value>>(batch.values_json.value())
+                        .unwrap(),
+                );
+                Ok(())
+            })
+            .unwrap();
+        let work = &result.native_io_certificate.join_work.direct_aggregate;
+        assert_eq!(work.source_batches_direct, (ROWS / page) as u64);
+        assert_eq!(work.match_batches, (ROWS / page) as u64);
+        assert_eq!(actual, json_rows(&reference));
+        drop((result, reference));
+        assert_eq!(
+            prepared.snapshot().reserved_without_source_segment_cache(),
+            before
+        );
     }
 }
 
@@ -376,14 +412,11 @@ fn held_join_checks_only_selected_values_in_each_sparse_page() {
                     sink.append_native(&array, context)
                 });
             let actual = sink.finish().unwrap();
+            let reference = prepared.collect_jsonl(&CancellationToken::default());
             if invalid_last {
                 assert_eq!(actual.value(), "");
                 let err = result.err().unwrap().to_string();
-                let reference = prepared
-                    .collect_jsonl(&CancellationToken::default())
-                    .err()
-                    .unwrap();
-                assert_eq!(err, reference.to_string());
+                assert_eq!(err, reference.err().unwrap().to_string());
                 assert!(err.contains("finite"), "{err}");
                 assert_eq!(prepared.snapshot().completed_executions, 0);
             } else {
@@ -394,11 +427,17 @@ fn held_join_checks_only_selected_values_in_each_sparse_page() {
                 assert_eq!(work.source_batches_direct, 3);
                 assert_eq!(work.match_batches, 9);
                 assert_eq!(work.validated_cells, 27);
-                let reference = prepared
-                    .collect_jsonl(&CancellationToken::default())
-                    .unwrap();
+                let reference = reference.unwrap();
                 assert_eq!(actual.value(), reference.result_jsonl.value());
                 assert_eq!(json_rows(&reference), vec![json!({"tag":303, "rows":9})]);
+                let json = &reference
+                    .execution
+                    .native_io_certificate
+                    .join_work
+                    .direct_aggregate;
+                assert_eq!(json.source_batches_direct, work.source_batches_direct);
+                assert_eq!(json.match_batches, work.match_batches);
+                assert_eq!(json.validated_cells, work.validated_cells);
             }
             drop(actual);
             assert_eq!(
@@ -595,6 +634,8 @@ fn grouped_probe_ranges_respect_aliases_before_the_probe_and_after_the_build_tai
             .direct_aggregate;
         assert_eq!(work.match_rows, ROWS as u64);
         assert_eq!(work.source_batches_declined, 0);
+        assert_eq!(work.source_batches_direct, 2);
+        assert_eq!(work.match_batches, 8);
         drop(actual);
         assert_eq!(
             prepared.snapshot().reserved_without_source_segment_cache(),

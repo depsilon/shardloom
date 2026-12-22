@@ -1,0 +1,248 @@
+//! Group mixed integer and text keys identically across physical encodings.
+
+use super::*;
+use serde_json::json;
+
+const ROWS: usize = 65_539;
+const GROUP: usize = 16_384;
+type Pair = (Option<i64>, Option<&'static str>);
+
+fn fixture(dictionary: bool) -> (ParquetFixture, Vec<Value>) {
+    let mut totals = std::collections::BTreeMap::<Pair, Option<i32>>::new();
+    let mut first = Vec::new();
+    let mut numbers = Vec::new();
+    let mut text = Vec::new();
+    let mut values = Vec::new();
+    for row in 0..ROWS {
+        let number = [Some(-2), Some(1), None][row % 3];
+        // Rotate the first label of each physical group, including the short tail.
+        let label = [
+            Some(""),
+            Some("λ"),
+            None,
+            Some("東京"),
+            Some("a long label"),
+        ][(row + row / GROUP) % 5];
+        let value = (number.is_some() && !row.is_multiple_of(7))
+            .then(|| i32::try_from(row % 41).unwrap() - 20);
+        let pair = (number, label);
+        let total = totals.entry(pair).or_insert_with(|| {
+            first.push(pair);
+            None
+        });
+        if let Some(v) = value {
+            *total.get_or_insert(0) += v;
+        }
+        numbers.push(number);
+        text.push(label);
+        values.push(value.map(i64::from));
+    }
+    let expected = first.into_iter().map(|pair| {
+        json!({"number": pair.0, "label": pair.1, "total": totals[&pair].map(f64::from)})
+    }).collect();
+    let batch = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![
+            Field::new("number", DataType::Int64, true),
+            Field::new("label", DataType::Utf8, true),
+            Field::new("value", DataType::Int64, true),
+        ])),
+        vec![
+            Arc::new(Int64Array::from(numbers)),
+            Arc::new(StringArray::from(text)),
+            Arc::new(Int64Array::from(values)),
+        ],
+    )
+    .unwrap();
+    let properties = WriterProperties::builder()
+        .set_max_row_group_row_count(Some(GROUP))
+        .set_dictionary_enabled(dictionary)
+        .build();
+    (ParquetFixture::with_properties(batch, properties), expected)
+}
+
+#[test]
+fn parquet_mixed_group_respects_complete_and_partial_coverage() {
+    let (fixture, expected) = fixture(true);
+    let plan = aggregate(
+        fixture.scan(&[], None),
+        &["number", "label"],
+        vec![measure("sum", Some("value"), "total")],
+    );
+    for names in [
+        &["number"][..],
+        &["label"][..],
+        &["number", "label", "value"][..],
+    ] {
+        let prepared = prepare_with_policy(&fixture, with_parallelism(1, 128 << 20), &plan);
+        let pool = prepared.session.shared_memory_pool();
+        let token = CancellationToken::default();
+        let projection = names
+            .iter()
+            .map(|&name| ColumnRef::new(name).unwrap())
+            .collect::<Vec<_>>();
+        let local = prepared.batch_sources[0].local.as_ref().unwrap();
+        let seed = local
+            .source
+            .realize_native_columns(&prepared.session, &projection, &token)
+            .unwrap();
+        assert_eq!(seed.rows_decoded, ROWS as u64);
+        for retained in [true, false] {
+            if !retained {
+                pool.reclaim_optional_memory();
+            }
+            let result = prepared.collect_jsonl(&token).unwrap();
+            assert_eq!(json_rows(&result), expected);
+            let report = result.execution.input.as_ref().unwrap();
+            let present = if retained { names.len() } else { 0 };
+            assert_eq!(
+                report.columnar_native_coverage_field_rows,
+                (present * ROWS) as u64
+            );
+            assert_eq!(report.columnar_data_read_bytes == 0, present == 3);
+            assert_eq!(
+                report.columnar_rows_decoded,
+                if present == 3 { 0 } else { ROWS as u64 }
+            );
+        }
+        drop(prepared);
+        assert_eq!(pool.snapshot().reserved_bytes, 0);
+    }
+}
+
+#[test]
+fn parquet_mixed_group_rejects_corruption_in_the_last_dictionary() {
+    let (fixture, _) = fixture(true);
+    fixture.corrupt_chunk(4, 1);
+    let plan = aggregate(
+        fixture.scan(&[], None),
+        &["label", "number"],
+        vec![measure("sum", Some("value"), "total")],
+    );
+    let prepared = fixture.prepare(&plan);
+    let pool = prepared.session.shared_memory_pool();
+    assert!(
+        prepared
+            .collect_jsonl(&CancellationToken::default())
+            .is_err()
+    );
+    assert_eq!(prepared.snapshot().completed_executions, 0);
+    drop(prepared);
+    assert_eq!(pool.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn parquet_mixed_group_distinct_keeps_aliases_null_order_and_offset() {
+    use crate::query_primitive::{VortexQueryPrimitiveKind, VortexQueryPrimitiveRequest};
+    use crate::relational_query::{
+        VortexRelationalLimit, VortexRelationalNullOrder, VortexRelationalOrderKey,
+        VortexRelationalSort, VortexRelationalUnary,
+    };
+
+    for dictionary in [true, false] {
+        let (fixture, _) = fixture(dictionary);
+        let input = project(
+            fixture.scan(&[], None),
+            &[("label", "name"), ("number", "n")],
+        );
+        let names = ["n", "name"].map(|name| ColumnRef::new(name).unwrap());
+        let distinct = VortexRelationalPlan::Unary(Box::new(VortexRelationalUnary {
+            input,
+            request: VortexQueryPrimitiveRequest::for_relational_input(
+                VortexQueryPrimitiveKind::DistinctRows,
+                ProjectionRequest::columns(names.to_vec()),
+            ),
+        }));
+        let sort = VortexRelationalPlan::Sort(Box::new(VortexRelationalSort {
+            input: distinct,
+            keys: names
+                .into_iter()
+                .map(|column| VortexRelationalOrderKey {
+                    column,
+                    descending: false,
+                    nulls: Some(VortexRelationalNullOrder::Last),
+                })
+                .collect(),
+        }));
+        let plan = VortexRelationalPlan::Limit(Box::new(VortexRelationalLimit {
+            input: sort,
+            offset: 2,
+            count: 12,
+        }));
+        let prepared = prepare_with_policy(&fixture, with_parallelism(1, 128 << 20), &plan);
+        let pool = prepared.session.shared_memory_pool();
+        let local = prepared.batch_sources[0].local.as_ref().unwrap();
+        assert_eq!(local.prefers_dictionary(), dictionary);
+        let expected = [Some(-2), Some(1), None]
+            .into_iter()
+            .flat_map(|n| {
+                [
+                    Some(""),
+                    Some("a long label"),
+                    Some("λ"),
+                    Some("東京"),
+                    None,
+                ]
+                .into_iter()
+                .map(move |name| json!({"n":n,"name":name}))
+            })
+            .skip(2)
+            .take(12)
+            .collect::<Vec<_>>();
+        let result = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        assert_eq!(json_rows(&result), expected);
+        assert!(result.execution.native_io_certificate.is_certified());
+        drop((result, prepared));
+        assert_eq!(pool.snapshot().reserved_bytes, 0);
+    }
+}
+
+#[test]
+fn parquet_mixed_group_keeps_physical_codes_for_both_key_orders() {
+    for dictionary in [true, false] {
+        let (fixture, expected) = fixture(dictionary);
+        for keys in [["label", "number"], ["number", "label"]] {
+            let plan = aggregate(
+                fixture.scan(&[], None),
+                &keys,
+                vec![measure("sum", Some("value"), "total")],
+            );
+            for (workers, memory) in [(1, 128 << 20), (4, 128 << 20), (1, 8 << 20)] {
+                let prepared =
+                    prepare_with_policy(&fixture, with_parallelism(workers, memory), &plan);
+                let pool = prepared.session.shared_memory_pool();
+                #[cfg(debug_assertions)]
+                let observed =
+                    crate::local_primitives::native_relational_observation::Session::start();
+                let result = prepared
+                    .collect_jsonl(&CancellationToken::default())
+                    .unwrap();
+                assert_eq!(json_rows(&result), expected);
+                let input = result.execution.input.as_ref().unwrap();
+                assert_eq!(input.columnar_rows_decoded, ROWS as u64);
+                assert_eq!(input.columnar_native_coverage_field_rows, 0);
+                assert!(result.execution.native_io_certificate.is_certified());
+                if workers > 1 {
+                    assert!(input.persistent_aggregate_states > 1);
+                }
+                #[cfg(debug_assertions)]
+                {
+                    let counts = observed.finish();
+                    if dictionary && workers == 1 && memory > 8 << 20 {
+                        assert_eq!(counts.key_inline_cache_batches, 0);
+                        assert_eq!(counts.key_cache_batches, 8);
+                        assert!(counts.key_cache_hits >= (ROWS - 8 * expected.len() - 3) as u64);
+                        // Only directory misses, the short tail and final
+                        // output should need the variable-key accessor.
+                        assert!(
+                            counts.variable_key_indices <= (4 * (8 * expected.len() + 3)) as u64
+                        );
+                    }
+                }
+                drop((result, prepared));
+                assert_eq!(pool.snapshot().reserved_bytes, 0);
+            }
+        }
+    }
+}

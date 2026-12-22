@@ -3,8 +3,9 @@
 
 use super::{NativeExecutionContext, ReservedVec, Result, failed};
 use crate::local_primitives::{
-    native_capacity::bytes, native_numeric_owner::NativeNumericOwner,
-    native_relational_keys::VariableDomain, vortex_error,
+    native_capacity::bytes,
+    native_numeric_owner::NativeNumericOwner,
+    native_relational_keys::{VariableDomain, dictionary_position},
 };
 use vortex::mask::Mask;
 
@@ -225,18 +226,7 @@ impl EpochDomainMap {
             if row.is_multiple_of(1024) {
                 context.check_cancelled()?;
             }
-            let code = match value {
-                None => None,
-                Some(value) => {
-                    let code = usize::try_from(value).map_err(vortex_error)?;
-                    if code >= self.slots.values.len() {
-                        return Err(super::super::native_relational_keys::failed(
-                            "dictionary code exceeds its value domain",
-                        ));
-                    }
-                    valid.value(code).then_some(code)
-                }
-            };
+            let code = dictionary_position(value, self.slots.values.len(), valid)?;
             let known = match code {
                 Some(code) => {
                     let slot = self.slots.values[code];

@@ -414,14 +414,15 @@ impl Admitted<'_> {
                    probes: Arc<[ProbeRuntimeFilter]>,
                    ctx: &NativeExecutionContext<'_>|
          -> Result<Totals> {
+            let delivery_rows = chain.delivery_rows(batch_rows);
             let work = WorkerScan {
                 transforms,
                 fields: chain.fields.to_vec(),
                 columns: chain.columns.to_vec(),
                 residual: chain.residual.cloned(),
                 probes,
-                scan_rows: scan::scan_batch_rows(metrics, batch_rows),
-                batch_rows: chain.delivery_rows(batch_rows),
+                scan_rows: scan::scan_batch_rows(metrics, delivery_rows),
+                batch_rows: delivery_rows,
             };
             let mut totals = Totals::default();
             ranges.run(
