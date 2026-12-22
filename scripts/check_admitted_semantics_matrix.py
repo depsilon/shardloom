@@ -685,11 +685,11 @@ def decimal_arithmetic_projection_case() -> SqlFixtureCase:
         ),
         expected_jsonl=(
             '{"id":1,"adjusted":"decimal128(11,2):1359",'
-            '"half":"decimal128(38,6):6170000","scaled":"decimal128(13,4):185100"}\n'
+            '"half":"decimal128(38,12):6170000000000","scaled":"decimal128(13,4):185100"}\n'
             '{"id":2,"adjusted":"decimal128(11,2):1675",'
-            '"half":"decimal128(38,6):7750000","scaled":"decimal128(13,4):232500"}\n'
+            '"half":"decimal128(38,12):7750000000000","scaled":"decimal128(13,4):232500"}\n'
             '{"id":3,"adjusted":"decimal128(11,2):2250",'
-            '"half":"decimal128(38,6):10625000","scaled":"decimal128(13,4):318750"}\n'
+            '"half":"decimal128(38,12):10625000000000","scaled":"decimal128(13,4):318750"}\n'
         ),
     )
 
@@ -3120,9 +3120,9 @@ def decimal_property_case() -> SqlFixtureCase:
         ),
         expected_jsonl=(
             '{"id":2,"adjusted":"decimal128(11,2):1325",'
-            '"half":"decimal128(38,6):6250000","scaled":"decimal128(13,4):156250"}\n'
+            '"half":"decimal128(38,12):6250000000000","scaled":"decimal128(13,4):156250"}\n'
             '{"id":3,"adjusted":"decimal128(11,2):2100",'
-            '"half":"decimal128(38,6):10125000","scaled":"decimal128(13,4):253125"}\n'
+            '"half":"decimal128(38,12):10125000000000","scaled":"decimal128(13,4):253125"}\n'
         ),
         property_seed=20260624,
     )
