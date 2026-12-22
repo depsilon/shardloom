@@ -14,10 +14,14 @@ Follow the [ordered group change](bounded-key-sums/README.md),
 [exact source intervals](exact-source-intervals/README.md),
 [Top-K page trial](ordered-page-cutoff/README.md) and
 [dictionary consumption](dictionary-consumption/README.md) for subsequent decisions.
-The last five trials share the ranked count parent and missed the
+The five trials from the window histogram through dictionary
+consumption share the ranked count parent and missed the
 original 489-workflow decision. The maintainer retained dictionary
 consumption on December 22. [Three workload comparisons](workloads.md)
-now include both the 1M and 5M probes in the decision.
+now include both the 1M and 5M probes in the decision. The
+[combined filter and ordering build](scale-intervals-and-ordering/README.md)
+improved all three workloads on top of dictionary consumption. Its
+per-query table uses the immediately preceding build.
 
 The [scale analysis](scale-review/README.md) separates the costs of adding
 rows, changing row-group width and reusing prior columns. It includes

@@ -434,18 +434,18 @@ records completed decisions. Preserve the per-request regressions.
     - [x] [Exact intervals](../benchmarks/parquet-arrow-2026-12-21/exact-source-intervals/README.md)
       tested literal prefixes and dense integer membership together.
       The 26 scale probes improved. The 489 workflows regressed.
-      Keep the original decision and separate a future prefix-only trial.
+      Keep this observation separate from the later combined test below.
     - [ ] [Shared execution priorities](../benchmarks/parquet-arrow-2026-12-21/scale-review/exposure.md).
       Use the [acceptance checks](../benchmarks/parquet-arrow-2026-12-21/scale-review/README.md#execution-queue-and-acceptance-tests)
       in order. Check both first use and prior coverage above the resident cap.
       - [x] **String DISTINCT.** The [dictionary handoff trial](../benchmarks/parquet-arrow-2026-12-21/dictionary-consumption/README.md)
         restored codes on first use. Retain it by maintainer decision.
         The 489 workflow rose. Both 1M and 5M improved.
-      - [ ] **Prefix filtering and Top-K.** Integrate the exact source
-        intervals and the [first page trial](../benchmarks/parquet-arrow-2026-12-21/ordered-page-cutoff/README.md)
-        against the retained dictionary build. Apply the [three workload
-        comparison](../benchmarks/parquet-arrow-2026-12-21/workloads.md).
-        Keep the separate question of proving losing payload unnecessary.
+      - [x] **Prefix filtering and Top-K.** The [combined trial](../benchmarks/parquet-arrow-2026-12-21/scale-intervals-and-ordering/README.md)
+        included dense integer membership. Retain it on top of the
+        dictionary build. All [three workloads](../benchmarks/parquet-arrow-2026-12-21/workloads.md)
+        improved. The 5M filter and Top 100 used 83.73% and 33.51%
+        less engine time respectively. Both still owe key inspection.
       - [ ] **Joins.** [Ten saved requests](../benchmarks/parquet-arrow-2026-12-21/scale-review/join-fields.md)
         show nine extra probe fields and one build field on both Vortex
         inputs. Address repeated probe work with the same selected-value
@@ -455,6 +455,8 @@ records completed decisions. Preserve the per-request regressions.
         and final merge it creates for each worker.
       - [ ] **Filters.** Carry clustered or fragmented selections into
         the next operator without assembling unnecessary payload.
+        Test delaying Top-K payload reads only with a proof that losing
+        rows cannot hide an error or change the winner order.
       - [ ] **Locality and workers.** Vary key layout and work assignment
         independently. Confirm the executing owner applies each change.
       - [ ] **Windows.** Test growing partitions and reuse compatible

@@ -1,11 +1,26 @@
 # Preserving a text dictionary through the first reduction
 
+**String DISTINCT used 79.90% less engine time at 5M and 67.19% less at
+1M.** These are the two affected queries. The parent took 4.98 and
+3.05 times as long respectively. Both read the same bytes.
+
+| Query | Rows | Parent ms | Trial ms | Change | Parent ÷ trial |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `string_distinct` | 5,000,000 | 75.228 | 15.121 | -79.90% | 4.98× |
+| `string_distinct` | 1,000,000 | 17.062 | 5.597 | -67.19% | 3.05× |
+
+Across all 26 probes, engine time fell 9.47%. The equally weighted
+change across the 489, 1M and 5M workloads was −5.75% on engine
+clocks and −5.22% on public clocks. [Recompute the comparisons](../workloads.md)
+from the saved observations with `python3.13 -IB ../workloads.py`
+from this directory.
+
 **Retain this change by maintainer decision.** All 833 native answers matched on
 `27ff6ad58`. The 489 workflows rose from 23.322528 to 23.478866 s
 (+0.67%). The engine component rose from 11.726969 to 11.773522 s.
 The separate 26 scale probes fell from 635.908 to 575.660 ms of
-engine time (−9.5%). The reader,
-validation and batch sizing changes were tested together.
+engine time. The reader, validation and batch sizing changes were
+tested together.
 
 The [original record](runs.json) keeps its failed workflow comparison.
 The maintainer chose this exact build as the new parent on December 22.
