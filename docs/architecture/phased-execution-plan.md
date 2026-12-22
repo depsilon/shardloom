@@ -456,13 +456,31 @@ records completed decisions. Preserve the per-request regressions.
         by exception. All eight target requests improved. The original
         workflow score rose 0.40% across the three workloads. The two
         large SQL profiles have no mixed-key case.
+      - [x] **Ordered text payload.** Drop [the trial](../benchmarks/parquet-arrow-2026-12-21/ordered-dictionary-payload/README.md).
+        Top 100 improved at both sizes. The combined workflow score
+        rose 1.09%. Keep the mixed grouping parent.
+      - [ ] **Prepared and direct Vortex first.** Use [the same twelve
+        requests and two file layouts](../benchmarks/parquet-arrow-2026-12-21/scale-review/vortex-demand.md)
+        to separate field demand, physical access and operator costs.
+        1. Follow join and subquery demand through the shared binder.
+           The December 22 maintainer decision permits omitting unused
+           raw fields from a lazy DataFrame join. Preserve explicit
+           selections, SQL wildcards, typed outputs, predicates, keys,
+           calculations, masks, matched error order and late failures.
+           Keep existing validation for every remaining obligation.
+        2. Carry the stable Top-K winner bound into Vortex payload demand.
+           Read only eligible winner values. Check losing rows wherever
+           a payload error can still change the result.
+        3. Submit nearby sparse ranges together under one source owner.
+           Test useful bytes, completed reads, worker submissions and
+           live backing independently. Preserve broad reads, cancellation,
+           generation checks and admission. A smaller gap alone already
+           [lost](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#local-read-gaps).
       - [ ] **Grouping.** Compare partial reduction with the state
         bytes and final merge it creates for each worker. Include
         nullable counts and high-cardinality integer pairs.
-      - [ ] **Filters.** Carry clustered or fragmented selections into
-        the next operator without assembling unnecessary payload.
-        Test delaying Top-K payload reads only with a proof that losing
-        rows cannot hide an error or change the winner order.
+      - [ ] **Scans and filters.** Carry clustered or fragmented selections
+        and validity into reductions without assembling unnecessary payload.
       - [ ] **Locality and workers.** Vary key layout and work assignment
         independently. Confirm the executing owner applies each change.
       - [ ] **Windows.** Test growing partitions and reuse compatible
