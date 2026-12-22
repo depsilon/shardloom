@@ -24,7 +24,7 @@ use crate::{
         native_capacity::ReservedVec,
         native_relational_batch::{mask_run, take_column, take_indices},
         native_relational_probe_filter::{
-            ProbeRuntimeFilter, ProbeSelection, apply_membership_mask,
+            ProbeRuntimeFilter, ProbeSelection, apply_membership_mask, exact_probe_interval,
         },
         predicate_to_vortex_expr,
     },
@@ -345,6 +345,7 @@ pub(super) fn run_stage1(
         Decoder::open(reader, source_group, Read::Keys(&plan.key_indices), context)?;
 
     let mut predicates = None;
+    let mut pending_probes = reader.probe_filters.as_ref();
     let allocator = session.native_allocator();
     let mut exec_ctx = context.native_session().create_execution_ctx();
     let mut positions = GroupRows::new(source_group.rows, context)?;
@@ -371,15 +372,25 @@ pub(super) fn run_stage1(
 
         // Bind every obligation before deciding whether the first mask
         // already disproves the entire batch.
-        let bound = match &predicates {
-            Some(bound) => bound,
-            None => predicates.insert([
-                bind_filter(
-                    reader.mandatory_predicate.as_ref().map(|(p, _)| p),
-                    key_array.dtype(),
-                )?,
-                bind_filter(reader.runtime_predicate.as_ref(), key_array.dtype())?,
-            ]),
+        let bound = if let Some(bound) = &predicates {
+            bound
+        } else {
+            let mandatory = bind_filter(
+                reader.mandatory_predicate.as_ref().map(|(p, _)| p),
+                key_array.dtype(),
+            )?;
+            let predicate = reader.runtime_predicate.as_ref();
+            let mut runtime = bind_filter(predicate, key_array.dtype())?;
+            if exact_probe_interval(pending_probes, predicate, key_array.dtype()).is_some() {
+                // Match Vortex ScanBuilder's fused comparison on this key
+                // batch. Only the installed filter discharges membership.
+                runtime = runtime
+                    .map(vortex::expr::transform::find_between)
+                    .transpose()
+                    .map_err(failed)?;
+                pending_probes = &[];
+            }
+            predicates.insert([mandatory, runtime])
         };
         let mut pred_mask: Option<Mask> = None;
         for filter in bound.iter().flatten() {
@@ -396,8 +407,7 @@ pub(super) fn run_stage1(
             )?);
         }
 
-        let selection =
-            apply_membership_mask(key_array, &reader.probe_filters, pred_mask, context)?;
+        let selection = apply_membership_mask(key_array, pending_probes, pred_mask, context)?;
         all_filters_satisfied &= matches!(selection, ProbeSelection::Complete(_));
         let selected = selection.into_mask();
         let count = selected.true_count();

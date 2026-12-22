@@ -410,17 +410,16 @@ impl Admitted<'_> {
         let workers = ranges.workers as u64;
         #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
         let tasks = ranges.task_count() as u64;
-        let run = |reader: Reader, ctx: &NativeExecutionContext<'_>| -> Result<Totals> {
+        let run = |reader: Reader,
+                   probes: Arc<[ProbeRuntimeFilter]>,
+                   ctx: &NativeExecutionContext<'_>|
+         -> Result<Totals> {
             let work = WorkerScan {
                 transforms,
                 fields: chain.fields.to_vec(),
                 columns: chain.columns.to_vec(),
                 residual: chain.residual.cloned(),
-                probes: match &reader {
-                    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-                    Reader::Batch(input) => input.probes(),
-                    _ => Arc::from(chain.probes.as_ref()),
-                },
+                probes,
                 scan_rows: scan::scan_batch_rows(metrics, batch_rows),
                 batch_rows,
             };
@@ -459,16 +458,26 @@ impl Admitted<'_> {
                     context,
                     metrics,
                     |file, expressions, _, ctx| {
-                        Ok(run(Reader::File(file.clone(), expressions), ctx)?.delivered)
+                        let probes = chain.file_probe.remaining(&chain.probes);
+                        Ok(run(
+                            Reader::File(file.clone(), expressions),
+                            Arc::from(probes),
+                            ctx,
+                        )?
+                        .delivered)
                     },
                 )?;
             }
             #[cfg(feature = "vortex-write")]
             Target::Owned(source) => {
-                let updated = scan::owned_plan(source, chain.plan, &chain.probes);
+                let (updated, pending) = scan::owned_plan(source, chain.plan, &chain.probes);
                 let plan = updated.as_ref().unwrap_or(chain.plan);
                 scan::with_owned(source, plan, true, context, metrics, || {
-                    let totals = run(Reader::Owned(source.clone(), plan.clone()), context)?;
+                    let totals = run(
+                        Reader::Owned(source.clone(), plan.clone()),
+                        Arc::from(pending),
+                        context,
+                    )?;
                     Ok((totals.delivered, totals.pruned))
                 })?;
             }
@@ -478,7 +487,8 @@ impl Admitted<'_> {
                     .input
                     .ok_or_else(|| failed("admitted input provider disappeared"))?;
                 reader.execute(provider, workers, tasks, context, |source| {
-                    Ok(run(Reader::Batch(source), context)?.input)
+                    let probes = source.probes();
+                    Ok(run(Reader::Batch(source), probes, context)?.input)
                 })?;
             }
         }

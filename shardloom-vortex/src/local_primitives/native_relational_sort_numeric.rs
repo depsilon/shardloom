@@ -1,7 +1,7 @@
 //! Borrow numeric and temporal keys and K row locations after complete ordinary validation.
 //! Payload ownership, gathering and the shared stable heap remain unchanged.
 
-use super::{NativeExecutionContext, Ordering, Result, Sort, failed};
+use super::{Batch, NativeExecutionContext, Ordering, Result, Sort, failed};
 use crate::local_primitives::{
     aggregate_dense_pages::allocate,
     native_capacity::bytes,
@@ -10,6 +10,60 @@ use crate::local_primitives::{
     native_relational_keys::KeyColumn,
     native_relational_order,
 };
+use vortex::array::match_each_integer_ptype;
+
+/// The first batch is an already sorted, independently held prefix. Its
+/// worst key is a safe bound even if intervening pages have better candidates.
+/// A later tie can only lose unconditionally for a single ordering key.
+pub(super) fn outside_prefix(
+    sort: &Sort<'_>,
+    page: &Batch,
+    context: &NativeExecutionContext<'_>,
+) -> Result<bool> {
+    let Some((_, prefix)) = sort.table.batches().next() else {
+        return Ok(false);
+    };
+    let Some(order) = sort.spec.keys.first() else {
+        return Ok(false);
+    };
+    let (Some(KeyColumn::Numeric(held)), Some(KeyColumn::Numeric(values))) =
+        (prefix.key_column(0), page.key_column(0))
+    else {
+        return Ok(false);
+    };
+    if !values.is_integer()
+        || !values.all_valid()
+        || !held.all_valid()
+        || held.len() != prefix.array.len()
+        || values.len() != page.array.len()
+    {
+        return Ok(false);
+    }
+    for key in 0..sort.spec.keys.len() {
+        if !prefix.key(key)?.same_flat_order_domain(page.key(key)?) {
+            return Ok(false);
+        }
+    }
+    let ties_matter = sort.spec.keys.len() > 1;
+    match_each_integer_ptype!(values.ptype(), |T| {
+        let Some(&bound) = held.primitive().as_slice::<T>().last() else {
+            return Ok(false);
+        };
+        for block in values.primitive().as_slice::<T>().chunks(1024) {
+            context.check_cancelled()?;
+            let best = if order.descending {
+                block.iter().max().map(|v| bound.cmp(v))
+            } else {
+                block.iter().min().map(|v| v.cmp(&bound))
+            };
+            if best == Some(Ordering::Less) || ties_matter && best == Some(Ordering::Equal) {
+                return Ok(false);
+            }
+        }
+    });
+    Ok(true)
+}
+
 #[derive(Clone, Copy)]
 struct Row {
     ordinal: usize,

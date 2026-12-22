@@ -6,6 +6,146 @@ use crate::relational_query::{
 };
 use serde_json::json;
 
+fn text_prefix(input: VortexRelationalPlan, needle: &str) -> VortexRelationalPlan {
+    let aliases = project(input, &[("word", "label"), ("n", "value")]);
+    let filter = VortexRelationalPlan::Filter(Box::new(VortexRelationalFilter {
+        input: aliases,
+        predicate: Expression::new(
+            ExprId::new("prefix").unwrap(),
+            ExpressionKind::FunctionCall {
+                name: "utf8_starts_with".into(),
+                args: vec![
+                    column("label"),
+                    Expression::literal(
+                        ExprId::new("prefix_literal").unwrap(),
+                        ScalarValue::Utf8(needle.to_owned()),
+                    ),
+                ],
+            },
+        ),
+    }));
+    project(filter, &[("value", "row")])
+}
+
+#[test]
+fn parquet_demand_literal_prefix_prunes_and_decodes_only_selected_payloads() {
+    const GROUP: usize = 12_289;
+    for dictionary in [false, true] {
+        let labels = (0..3 * GROUP).map(|row| match row / GROUP {
+            0 => Some("before"),
+            2 => Some("later"),
+            _ if row % 19 == 0 => None,
+            _ if row % 101 == 0 => Some("hit🌐\n"),
+            _ if row % 37 == 0 => Some("hit"),
+            _ if row % 2 == 0 => Some("hi"),
+            _ => Some("hiu"),
+        });
+        let expected: Vec<_> = labels
+            .clone()
+            .enumerate()
+            .filter(|(_, text)| text.is_some_and(|s| s.starts_with("hit")))
+            .map(|(row, _)| json!({"row": row}))
+            .collect();
+        let fixture = ParquetFixture::with_properties(
+            RecordBatch::try_new(
+                Arc::new(Schema::new(vec![
+                    Field::new("n", DataType::Int64, false),
+                    Field::new("word", DataType::Utf8, true),
+                ])),
+                vec![
+                    Arc::new(Int64Array::from_iter_values(
+                        0..i64::try_from(GROUP * 3).unwrap(),
+                    )),
+                    Arc::new(StringArray::from_iter(labels)),
+                ],
+            )
+            .unwrap(),
+            WriterProperties::builder()
+                .set_max_row_group_row_count(Some(GROUP))
+                .set_statistics_enabled(EnabledStatistics::Chunk)
+                .set_dictionary_enabled(dictionary)
+                .build(),
+        );
+        let plan = text_prefix(fixture.scan(&[], None), "hit");
+        for equivalent in [plan.clone(), plan.compact_streaming()] {
+            let prepared = fixture.prepare(&equivalent);
+            let collected = prepared
+                .collect_jsonl(&CancellationToken::default())
+                .unwrap();
+            assert_eq!(json_rows(&collected), expected);
+            let work = collected.execution.input.as_ref().unwrap();
+            assert_eq!(work.columnar_row_groups_read, 1);
+            assert_eq!(work.columnar_key_filter_rows_decoded, GROUP as u64);
+            assert_eq!(
+                work.columnar_key_filter_rows_selected,
+                expected.len() as u64
+            );
+            assert_eq!(work.columnar_payload_rows_decoded, expected.len() as u64);
+        }
+    }
+}
+
+#[test]
+fn parquet_demand_literal_prefix_preserves_utf8_boundaries_and_nulls() {
+    let values = [
+        None,
+        Some(""),
+        Some("\0"),
+        Some("a"),
+        Some("a\u{10ffff}"),
+        Some("a\u{10ffff}bb"),
+        Some("b"),
+        Some("\u{d7ff}"),
+        Some("\u{d7ff}t"),
+        Some("\u{e000}"),
+        Some("\u{10ffff}"),
+        Some("\u{10ffff}a"),
+        Some("%_"),
+        Some("éλ"),
+        Some("ê"),
+    ];
+    let fixture = ParquetFixture::with_batch_rows(
+        RecordBatch::try_new(
+            Arc::new(Schema::new(vec![
+                Field::new("n", DataType::Int64, false),
+                Field::new("word", DataType::Utf8, true),
+            ])),
+            vec![
+                Arc::new(Int64Array::from_iter_values(
+                    0..i64::try_from(values.len()).unwrap(),
+                )),
+                Arc::new(StringArray::from_iter(values)),
+            ],
+        )
+        .unwrap(),
+        EnabledStatistics::Chunk,
+        4,
+    );
+    for prefix in [
+        "",
+        "\0",
+        "a",
+        "a\u{10ffff}",
+        "\u{d7ff}",
+        "\u{10ffff}",
+        "%_",
+        "é",
+        "absent",
+    ] {
+        let result = fixture
+            .prepare(&text_prefix(fixture.scan(&[], None), prefix))
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        let expected: Vec<_> = values
+            .iter()
+            .enumerate()
+            .filter(|(_, text)| text.is_some_and(|s| s.starts_with(prefix)))
+            .map(|(row, _)| json!({"row": row}))
+            .collect();
+        assert_eq!(json_rows(&result), expected, "{prefix:?}");
+    }
+}
+
 fn predicate(name: &str, op: ComparisonOp, value: i64) -> Expression {
     Expression::new(
         ExprId::new("predicate").unwrap(),

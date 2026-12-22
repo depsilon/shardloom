@@ -223,6 +223,68 @@ fn owned_rel_policy(bytes: u64) -> VortexLocalPrimitiveExecutionPolicy {
 }
 
 #[test]
+fn owned_scan_prunes_fused_bounds_without_losing_either_endpoint() {
+    use vortex::array::expr::{and, col, gt, gt_eq, lit, lt, lt_eq};
+    let session = ResidentVortexSession::new(16 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    let source = kv_memory_source(&session, 20_000, |k| k)
+        .prepare_projection(&["k"], None, None)
+        .unwrap()
+        .execute_arrays()
+        .unwrap()
+        .into_owned_array_source(
+            OwnedArraySourceBounds::default(),
+            &CancellationToken::default(),
+        )
+        .unwrap();
+    // These two endpoints are the last and first values of adjacent
+    // zones. The third zone cannot match any of the four predicates.
+    for (lower, upper, expected, pruned) in [
+        (
+            gt_eq(col("k"), lit(8191_i64)),
+            lt_eq(col("k"), lit(8192_i64)),
+            2,
+            1,
+        ),
+        (
+            gt(col("k"), lit(8191_i64)),
+            lt_eq(col("k"), lit(8192_i64)),
+            1,
+            2,
+        ),
+        (
+            lt_eq(lit(8191_i64), col("k")),
+            gt(lit(8192_i64), col("k")),
+            1,
+            2,
+        ),
+        (
+            gt(col("k"), lit(8191_i64)),
+            lt(col("k"), lit(8192_i64)),
+            0,
+            3,
+        ),
+    ] {
+        session
+            .with_native_session(|vortex_session, runtime| {
+                let (scan, stats) = source.scan_with_stats(vortex_session);
+                let filter = and(lower, upper).bind(source.dtype()).unwrap();
+                let rows: usize = scan
+                    .with_filter(filter)
+                    .into_array_iter(runtime)
+                    .unwrap()
+                    .map(|chunk| chunk.unwrap().len())
+                    .sum();
+                assert_eq!((rows, stats.excluded_zones()), (expected, pruned));
+                Ok(())
+            })
+            .unwrap();
+    }
+    drop((source, session));
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn owned_array_relational_scan_prunes_splits_with_zone_maps_and_preserves_values() {
     use crate::{
         local_primitives::prepared_relational::prepare_relational_with_schema_in_session,

@@ -165,6 +165,66 @@ fn numeric_prefix_preserves_original_integer_widths_nulls_ties_and_endpoints() {
     );
 }
 
+#[test]
+fn numeric_prefix_cutoff_requires_the_same_order_domain_and_preserves_ties() {
+    let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
+    let token = CancellationToken::default();
+    let memory = session.shared_memory_pool();
+    let error = session
+        .with_native_execution_context(&token, |context| {
+            for descending in [false, true] {
+                for multikey in [false, true] {
+                    let page = |v| record(&PrimitiveArray::from_iter([v; 1025]).into_array());
+                    let boundary = u64::MAX - 1;
+                    let retained = page(boundary);
+                    let mut binding =
+                        spec(&retained, if multikey { &["key", "tie"] } else { &["key"] });
+                    binding.keys[0].descending = descending;
+                    let mut sort = Sort::new(&binding, &memory)?;
+                    // Only the last key of the held prefix supplies a cutoff.
+                    let lead = if descending { u64::MAX } else { u64::MIN };
+                    sort.build(
+                        record(&PrimitiveArray::from_iter([lead, boundary]).into_array()),
+                        context,
+                    )?;
+                    let before = memory.snapshot().reserved_bytes;
+                    let outside = |array| {
+                        let batch = sort.checked_batch(array, context)?;
+                        numeric::outside_prefix(&sort, &batch, context)
+                    };
+                    assert_eq!(outside(retained)?, !multikey);
+                    let worse = if descending { u64::MIN } else { u64::MAX };
+                    assert!(outside(page(worse))?);
+                    let late =
+                        PrimitiveArray::from_iter(std::iter::repeat_n(worse, 1024).chain([lead]))
+                            .into_array();
+                    assert!(!outside(record(&late))?);
+                    let nullable =
+                        PrimitiveArray::from_option_iter([Some(worse), None]).into_array();
+                    assert!(!outside(record(&nullable))?);
+                    assert!(!outside(record(
+                        &PrimitiveArray::from_iter([i64::MIN]).into_array()
+                    ))?);
+                    assert_eq!(memory.snapshot().reserved_bytes, before);
+                }
+            }
+            let retained = record(&PrimitiveArray::from_iter([i64::MIN]).into_array());
+            let binding = spec(&retained, &["key"]);
+            let mut sort = Sort::new(&binding, &memory)?;
+            sort.build(retained, context)?;
+            let late = sort.checked_batch(
+                record(&PrimitiveArray::from_iter([i64::MAX; 1025]).into_array()),
+                context,
+            )?;
+            token.cancel();
+            assert!(numeric::outside_prefix(&sort, &late, context).is_err());
+            Ok(())
+        })
+        .unwrap_err();
+    assert!(error.to_string().contains("cancel"));
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
 fn temporal(kind: TemporalKind, storage: ArrayRef) -> ArrayRef {
     use vortex::array::{arrays::ExtensionArray, dtype::Nullability};
     let nullable = if storage.dtype().is_nullable() {

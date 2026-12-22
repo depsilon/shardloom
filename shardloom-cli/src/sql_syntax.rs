@@ -10155,8 +10155,22 @@ fn parse_like_string_predicate(
     pattern: &str,
     escape: Option<char>,
 ) -> Result<(StringPredicateOp, String), ShardLoomError> {
-    let percent_count = pattern.chars().filter(|ch| *ch == '%').count();
-    if escape.is_none() && !pattern.contains('_') {
+    let (op, value) = lower_like_pattern(pattern, escape, false)?;
+    if op == StringPredicateOp::LikePattern {
+        validate_regex_pattern(&value)?;
+    }
+    Ok((op, value))
+}
+
+/// Both SQL declaration paths use the same literal kernels. An escape,
+/// a single-character wildcard or case folding requires the full matcher.
+fn lower_like_pattern(
+    pattern: &str,
+    escape: Option<char>,
+    case_insensitive: bool,
+) -> Result<(StringPredicateOp, String), ShardLoomError> {
+    if !case_insensitive && escape.is_none() && !pattern.contains('_') {
+        let percent_count = pattern.bytes().filter(|&byte| byte == b'%').count();
         match (
             pattern.strip_prefix('%'),
             pattern.strip_suffix('%'),
@@ -10177,11 +10191,7 @@ fn parse_like_string_predicate(
             _ => {}
         }
     }
-    like_pattern_to_regex(pattern, escape).map(|regex| (StringPredicateOp::LikePattern, regex))
-}
-
-fn like_pattern_to_regex(pattern: &str, escape: Option<char>) -> Result<String, ShardLoomError> {
-    let mut regex = String::from(r"\A");
+    let mut regex = String::from(if case_insensitive { r"\A(?i)" } else { r"\A" });
     let mut chars = pattern.chars();
     while let Some(ch) = chars.next() {
         if escape.is_some_and(|escape| ch == escape) {
@@ -10205,8 +10215,7 @@ fn like_pattern_to_regex(pattern: &str, escape: Option<char>) -> Result<String, 
         }
     }
     regex.push_str(r"\z");
-    validate_regex_pattern(&regex)?;
-    Ok(regex)
+    Ok((StringPredicateOp::LikePattern, regex))
 }
 
 fn push_regex_escaped_char(regex: &mut String, ch: char) {

@@ -109,6 +109,36 @@ impl ProbeRuntimeFilter {
     }
 }
 
+/// Only a sealed, gapless build can turn a range into an exact membership
+/// test. Require the predicate actually submitted for this physical key.
+/// A prior selection, a file overlap estimate or a Bloom filter is not proof.
+pub(crate) fn exact_probe_interval<'a>(
+    probes: &'a [ProbeRuntimeFilter],
+    applied: Option<&PredicateExpr>,
+    dtype: &DType,
+) -> Option<(&'a str, i64, i64)> {
+    let [probe] = probes else { return None };
+    if probe.empty_build || dtype.is_nullable() || probe.key_predicate.as_ref() != applied {
+        return None;
+    }
+    let ProbeMembership::Ordinals(order) = probe.admitted_membership(dtype)? else {
+        return None;
+    };
+    let key = probe.probe_columns.first()?.as_str();
+    let (lo, hi) = order.bounds();
+    let PredicateExpr::And(bounds) = applied? else {
+        return None;
+    };
+    let matches_bound = |term: &PredicateExpr, expected, endpoint| {
+        matches!(term, PredicateExpr::Compare { column, op, value: StatValue::Int64(value) }
+            if column.as_str() == key && *op == expected && *value == endpoint)
+    };
+    matches!(bounds.as_slice(), [lower, upper]
+        if matches_bound(lower, ComparisonOp::GtEq, lo)
+            && matches_bound(upper, ComparisonOp::LtEq, hi))
+    .then_some((key, lo, hi))
+}
+
 pub(super) fn build_probe_filters<'a>(
     kind: Kind,
     has_asof: bool,
@@ -271,6 +301,12 @@ pub(crate) fn apply_membership_mask(
             complete = false;
             continue;
         };
+        #[cfg(all(test, debug_assertions))]
+        if matches!(test, ProbeTest::Signed(..)) {
+            super::native_relational_observation::record(|counts| {
+                counts.source_ordinal_membership_rows += len as u64;
+            });
+        }
         for row in 0..len {
             if row.is_multiple_of(1024) {
                 context.check_cancelled()?;
@@ -819,6 +855,88 @@ mod tests {
             context,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn exact_probe_interval_requires_the_sealed_key_and_the_applied_predicate() {
+        let range = |column: &str, lo, hi| {
+            range_predicate(
+                ColumnRef::new(column).unwrap(),
+                StatValue::Int64(lo),
+                StatValue::Int64(hi),
+            )
+        };
+        let probe = ProbeRuntimeFilter {
+            probe_columns: vec!["id".into()],
+            empty_build: false,
+            key_predicate: Some(range("id", -64, 63)),
+            membership: Some(Arc::new(ProbeMembership::Ordinals(
+                Ordinals::spanning(63, -64, 128).unwrap(),
+            ))),
+        };
+        let signed = i64_struct("id", &[None, Some(63)]);
+        let unsigned = u64_struct("id", &[0]);
+        let one = std::slice::from_ref(&probe);
+        let applied = probe.key_predicate.as_ref();
+        assert_eq!(
+            exact_probe_interval(one, applied, signed.dtype()),
+            Some(("id", -64, 63))
+        );
+        assert!(exact_probe_interval(one, applied, unsigned.dtype()).is_none());
+        assert!(exact_probe_interval(one, applied, &signed.dtype().as_nullable()).is_none());
+        assert!(exact_probe_interval(one, None, signed.dtype()).is_none());
+        assert!(
+            exact_probe_interval(one, Some(&PredicateExpr::AlwaysTrue), signed.dtype()).is_none()
+        );
+        assert!(
+            exact_probe_interval(&[probe.clone(), probe.clone()], applied, signed.dtype())
+                .is_none()
+        );
+        let mut changed = probe.clone();
+        changed.empty_build = true;
+        assert!(
+            exact_probe_interval(std::slice::from_ref(&changed), applied, signed.dtype()).is_none()
+        );
+        changed.empty_build = false;
+        for pred in [
+            range("id", -65, 63),
+            range("id", -64, 62),
+            range("alias", -64, 63),
+        ] {
+            changed.key_predicate = Some(pred);
+            assert!(
+                exact_probe_interval(
+                    std::slice::from_ref(&changed),
+                    changed.key_predicate.as_ref(),
+                    signed.dtype()
+                )
+                .is_none()
+            );
+        }
+        let alias = probe.remap(|_| Some("alias".into())).unwrap();
+        let mapped = i64_struct("alias", &[Some(0)]);
+        assert_eq!(
+            exact_probe_interval(
+                std::slice::from_ref(&alias),
+                alias.key_predicate.as_ref(),
+                mapped.dtype()
+            ),
+            Some(("alias", -64, 63))
+        );
+        assert!(
+            exact_probe_interval(std::slice::from_ref(&alias), applied, mapped.dtype()).is_none()
+        );
+        with_context(|context| {
+            let mut filters = text_filters(context);
+            // Matching endpoints alone cannot fill holes in a Bloom filter.
+            filters[0].probe_columns.clone_from(&probe.probe_columns);
+            filters[0].key_predicate.clone_from(&probe.key_predicate);
+            assert!(matches!(
+                filters[0].admitted_membership(signed.dtype()),
+                Some(ProbeMembership::Bloom(_))
+            ));
+            assert!(exact_probe_interval(&filters, applied, signed.dtype()).is_none());
+        });
     }
 
     #[test]

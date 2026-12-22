@@ -2,8 +2,8 @@
 
 On December 22 the maintainer retained the [dictionary change](dictionary-consumption/README.md)
 and asked to count both 1M and 5M results. Its original 489 comparison
-remains a loss. Keep both facts in the record. The next build starts
-from that exact runtime.
+remains a loss. The [combined filter and ordering build](scale-intervals-and-ordering/README.md)
+starts from that exact runtime. It passed all three comparisons.
 
 ## Decision for new native trials in this series
 
@@ -34,6 +34,23 @@ observations provide controls and cannot establish window scaling.
 Only a complete paired record can advance the parent. One observation
 per case cannot show repeatability. Report increases even on a win.
 
+## Decisions against the immediate retained build
+
+Keep the combined interval and ordering change. The 5M prefix
+filter alone went from 106.616 to 17.343 ms of engine time. Its
+83.73% reduction applies to one query. The 5M column below covers
+all 13 queries including those that got slower. The rightmost
+column includes the other two workloads as well. [See each query
+and its parent](scale-intervals-and-ordering/README.md#results-by-query).
+
+| Workflow change | Parent | 489 | 1M | 5M | Equal weight |
+| --- | --- | ---: | ---: | ---: | ---: |
+| [scale-intervals-and-ordering](scale-intervals-and-ordering/README.md) | dictionary-consumption | -0.05% | -15.98% | -27.69% | -15.32% |
+
+| Engine change | Parent | 489 | 1M | 5M | Equal weight |
+| --- | --- | ---: | ---: | ---: | ---: |
+| [scale-intervals-and-ordering](scale-intervals-and-ordering/README.md) | dictionary-consumption | -0.23% | -18.02% | -28.47% | -16.36% |
+
 ## Reassessment of the five trials from the ranked count parent
 
 Negative changes are improvements. The last column gives the geometric
@@ -56,15 +73,16 @@ They leave the original observations and flags intact.
 | [ordered-page-cutoff](ordered-page-cutoff/README.md) | ranked-key-sweep | -0.25% | -5.04% | -5.15% | -3.51% |
 | [dictionary-consumption](dictionary-consumption/README.md) | ranked-key-sweep | +0.40% | -7.29% | -10.05% | -5.75% |
 
-Retain dictionary consumption. Test exact source intervals and ordered
-page rejection together against this new parent before integrating.
+The maintainer retained dictionary consumption. The new trial above
+combined exact intervals and page rejection on that parent.
 The borrowed text work overlaps the interval change and regressed the
 489 workflows more. Leave it out. The window histogram lost at both
 sizes and remains out. Further work on windows needs a different
 mechanism and a test with growing partitions.
 
 From this directory run `python3.13 -IB workloads.py`. The [verifier](workloads.py)
-uses each study's source identities, exact parent, checked clocks,
+prints per-query comparisons before the broader totals. It uses
+each study's source identities, exact parent, checked clocks,
 13 requests per size, retained rival controls and 833 native results.
 It reads only saved evidence. The underlying [run protocol](README.md)
 and original per-study tables remain available.

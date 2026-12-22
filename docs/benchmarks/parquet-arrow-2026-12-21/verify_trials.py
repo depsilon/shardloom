@@ -29,6 +29,7 @@ STUDIES = {
     "exact-source-intervals": ("ranked-key-sweep", False),
     "ordered-page-cutoff": ("ranked-key-sweep", False),
     "dictionary-consumption": ("ranked-key-sweep", False),
+    "scale-intervals-and-ordering": ("dictionary-consumption", False),
 }
 
 

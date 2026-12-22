@@ -24,6 +24,75 @@ mod ipc;
 #[path = "local_primitive_relational_source_demand_ranked_vortex_tests.rs"]
 mod native_file;
 
+#[test]
+fn streamed_ordering_compacts_once_per_held_batch_and_preserves_secondary_winners() {
+    const BATCH: usize = 8192;
+    let count = 3 * BATCH;
+    let batch = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![
+            Field::new("n", DataType::Int64, true),
+            Field::new("id", DataType::Int64, true),
+            Field::new("text", DataType::Utf8, true),
+        ])),
+        vec![
+            Arc::new(Int64Array::from_iter_values((0..count).map(|i| {
+                if i < 8 || i + 1 == count {
+                    i64::MAX
+                } else {
+                    -1
+                }
+            }))),
+            Arc::new(Int64Array::from_iter_values((0..count).map(|i| {
+                if i + 1 == count {
+                    -1
+                } else {
+                    i64::try_from(i).unwrap()
+                }
+            }))),
+            Arc::new(StringArray::from_iter_values(
+                (0..count).map(|i| if i < BATCH { "first" } else { "later" }),
+            )),
+        ],
+    )
+    .unwrap();
+    let fixture = ParquetFixture::with_batch_rows(batch, EnabledStatistics::Chunk, BATCH);
+    let keys = vec![
+        key("n", true, NullOrder::Last),
+        key("id", false, NullOrder::Last),
+    ];
+    // The last page ties on the first key and wins on the second.
+    let prepared = fixture.prepare(&limit(sorted(fixture.scan(&[], None), keys), 0, 4));
+    let baseline = prepared.snapshot().reserved_without_source_segment_cache();
+    #[cfg(debug_assertions)]
+    let observation = crate::local_primitives::native_relational_observation::Session::start();
+    let result = prepared
+        .collect_jsonl(&CancellationToken::default())
+        .unwrap();
+    let expected = [-1, 0, 1, 2].map(|id| {
+        let text = if id < 0 { "later" } else { "first" };
+        json!({"n":i64::MAX, "id":id, "text":text})
+    });
+    assert_eq!(json_rows(&result), expected);
+    let report = result.execution.input.as_ref().unwrap();
+    assert!(report.end_of_input_observed && report.output_ownership_detached);
+    assert_eq!(report.ranked_sources, 0);
+    assert_eq!(report.ordering_prefix_rows_validated, count as u64);
+    assert_eq!(report.max_retained_input_batches, 1);
+    assert_eq!(report.ordering_rows_detached, 8);
+    assert_eq!(report.ordering_prefix_batches, 3);
+    #[cfg(debug_assertions)]
+    {
+        let counts = observation.finish();
+        assert_eq!(counts.sort_numeric_prefixes, 2);
+        assert!(counts.sort_numeric_prefix_comparisons < 13_000);
+    }
+    drop(result);
+    assert_eq!(
+        prepared.snapshot().reserved_without_source_segment_cache(),
+        baseline
+    );
+}
+
 fn key_value(id: i64) -> Option<i64> {
     (id % 11 != 0).then_some(((id * 97 + 23) % 397) % 13 - 6)
 }

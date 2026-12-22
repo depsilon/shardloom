@@ -34,8 +34,8 @@ use vortex::{
         dtype::{DType, FieldMask, FieldName, Nullability, PType},
         scalar::Scalar,
         scalar_fn::fns::{
-            binary::Binary, get_item::GetItem, is_not_null::IsNotNull, is_null::IsNull,
-            literal::Literal, not::Not, operators::Operator,
+            between::Between, binary::Binary, get_item::GetItem, is_not_null::IsNotNull,
+            is_null::IsNull, literal::Literal, not::Not, operators::Operator,
         },
     },
     buffer::BitBufferMut,
@@ -693,6 +693,25 @@ fn can_prune_split(expr: &BoundExpression, split_idx: usize, zones: &ZoneIndex) 
             .as_bool_opt()
             .and_then(|value| value.value())
             .unwrap_or(false);
+    }
+    // ScanBuilder fuses opposing comparisons before asking for zone
+    // exclusions. Preserve their strictness and the original operand order.
+    if let Some(options) = expr.as_opt::<Between>()
+        && let [value, lower, upper] = expr.children()
+    {
+        return can_prune_comparison(
+            options.lower_strict.to_operator(),
+            lower,
+            value,
+            split_idx,
+            zones,
+        ) || can_prune_comparison(
+            options.upper_strict.to_operator(),
+            value,
+            upper,
+            split_idx,
+            zones,
+        );
     }
     if let Some(&operator) = expr.as_opt::<Binary>() {
         let children = expr.children();

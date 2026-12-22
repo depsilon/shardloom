@@ -3301,6 +3301,15 @@ all three, including increases. The [ordered tests](../benchmarks/parquet-arrow-
 also cover operator-local state, selection representation, worker
 assignment and growing partitions.
 
+The [combined filter and ordering build](../benchmarks/parquet-arrow-2026-12-21/scale-intervals-and-ordering/README.md)
+retains the dictionary change. It passed the 489, 1M and 5M
+comparisons. At 5M it decoded 132,927 selected prefix payloads
+after inspecting 4,250,000 keys. Top 100 detached 13,600 rows
+instead of 27,080 and still validated all 5M. Keep validation
+before publishing any result. A future attempt to avoid reading a
+losing payload needs separate evidence that validation can be
+discharged without inspecting the value.
+
 ## What an ordinary request can use
 
 The [component inventory](native-shared-capability-owner-map-2026-11-17.md)

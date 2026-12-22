@@ -517,6 +517,52 @@ fn canonical_uncapped_set_operations_above_10k_rows_and_distinct_ops() {
 }
 
 #[test]
+fn canonical_like_uses_literal_and_general_matchers_with_the_same_sql_semantics() {
+    let dir = TestDir::new("literal-text-patterns");
+    let path = dir.join("patterns.parquet");
+    let text = vec![
+        Some("ab.\nλ"),
+        Some("AB.λ"),
+        Some("ab."),
+        Some("ab_λ"),
+        Some("ab%λ"),
+        Some("xab."),
+        Some(""),
+        None,
+    ];
+    write_parquet_rows(
+        &path,
+        &batch_i64_str(&[("id", (0..8).map(Some).collect())], &[("label", text)]),
+        3,
+    );
+    let file = path.display();
+    for (pred, ids) in [
+        ("LIKE 'ab.%'", vec![0, 2]),
+        ("LIKE '%λ'", vec![0, 1, 3, 4]),
+        ("LIKE '%ab.%'", vec![0, 2, 5]),
+        ("NOT LIKE 'ab.%'", vec![1, 3, 4, 5, 6]),
+        ("LIKE 'ab_λ'", vec![3, 4]),
+        ("LIKE 'ab!_%' ESCAPE '!'", vec![3]),
+        ("LIKE 'ab!%%' ESCAPE '!'", vec![4]),
+        ("LIKE '%'", (0..7).collect()),
+        ("LIKE ''", vec![6]),
+    ] {
+        let sql = format!("SELECT id FROM '{file}' WHERE label {pred} ORDER BY id");
+        assert!(canonical::parse_canonical_plan(&sql).is_some(), "{sql}");
+        let actual = collect_rows(&prepare_file_sql(&sql));
+        let expected: Vec<_> = ids.iter().map(|id| json!({"id": id})).collect();
+        assert_eq!(actual, expected, "{sql}");
+    }
+    let sql = format!("SELECT id FROM '{file}' WHERE label LIKE 'ab!' ESCAPE '!'");
+    assert!(try_prepare_file_sql(&sql).is_err());
+    let sql = format!("SELECT id FROM '{file}' WHERE label ILIKE 'ab.%'");
+    let error = try_prepare_file_sql(&sql)
+        .err()
+        .expect("ILIKE remains unadmitted");
+    assert!(error.to_string().contains("ILIKE"), "{error}");
+}
+
+#[test]
 fn canonical_filtered_set_aggregates_count_each_occurrence_from_one_held_source() {
     let dir = TestDir::new("filtered-unions");
     let path = dir.join("subset.parquet");

@@ -879,6 +879,40 @@ pub(in crate::local_primitives) fn predicate_preserves_typed_semantics(
     }
 }
 
+/// UTF-8 byte order preserves Unicode scalar order. All strings with this
+/// prefix form one half-open interval. Advance the last scalar that can
+/// grow, dropping any trailing maximal scalars. An empty or all-maximal
+/// prefix has no upper bound. The lower comparison still excludes NULL.
+fn prefix_predicate(column: ColumnRef, prefix: String) -> PredicateExpr {
+    let upper = prefix.char_indices().rev().find_map(|(end, ch)| {
+        let next = match ch {
+            char::MAX => return None,
+            '\u{d7ff}' => '\u{e000}',
+            _ => char::from_u32(u32::from(ch) + 1)?,
+        };
+        let mut value = String::with_capacity(end + next.len_utf8());
+        value.push_str(&prefix[..end]);
+        value.push(next);
+        Some(value)
+    });
+    let lower = PredicateExpr::Compare {
+        column: column.clone(),
+        op: ComparisonOp::GtEq,
+        value: StatValue::Utf8(prefix),
+    };
+    match upper {
+        Some(value) => PredicateExpr::And(vec![
+            lower,
+            PredicateExpr::Compare {
+                column,
+                op: ComparisonOp::Lt,
+                value: StatValue::Utf8(value),
+            },
+        ]),
+        None => lower,
+    }
+}
+
 fn predicate(expr: &Expression, columns: &BTreeMap<String, Value>) -> Option<PredicateExpr> {
     Some(match &expr.kind {
         E::Binary(left, BinaryOp::And, right) => {
@@ -963,21 +997,32 @@ fn predicate(expr: &Expression, columns: &BTreeMap<String, Value>) -> Option<Pre
                 negated: !negated,
             }
         }
-        E::Function {
-            function: Function::Contains,
-            args,
-        } => {
-            let StatValue::Utf8(needle) = stat_literal(&args[1])? else {
-                return None;
-            };
-            PredicateExpr::StringContains {
-                column: column(&args[0], columns)?,
-                needle,
-                negated: false,
-            }
-        }
+        E::Function { function, args } => text_predicate(function, args, columns)?,
         _ => return None,
     })
+}
+
+fn text_predicate(
+    function: &Function,
+    args: &[Expression],
+    columns: &BTreeMap<String, Value>,
+) -> Option<PredicateExpr> {
+    let [source, pattern] = args else {
+        return None;
+    };
+    let column = column(source, columns)?;
+    let StatValue::Utf8(needle) = stat_literal(pattern)? else {
+        return None;
+    };
+    match function {
+        Function::StartsWith => Some(prefix_predicate(column, needle)),
+        Function::Contains => Some(PredicateExpr::StringContains {
+            column,
+            needle,
+            negated: false,
+        }),
+        _ => None,
+    }
 }
 
 fn having_predicates(expr: &Expression) -> Option<Vec<VortexAggregateHavingExpr>> {

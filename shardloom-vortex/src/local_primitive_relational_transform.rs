@@ -373,20 +373,26 @@ impl PreparedVortexRelational {
             // never retain a second copy of a large value as a local winner.
             let input_rows = if parameter.is_none()
                 && batch_rows == super::BATCH_ROWS
-                && matches!(
-                    input.before_column_projections().semantic_kind(),
-                    NodeKind::Scan {
-                        source: super::ScanSource::File(_),
-                        predicate: None,
-                        residual: None,
-                        ..
+                && let NodeKind::Scan {
+                    source,
+                    predicate: None,
+                    residual: None,
+                    plan,
+                    ..
+                } = input.before_column_projections().semantic_kind()
+            {
+                // A provider batch is already bounded and held until its
+                // callback returns. Keep file delivery limits independent.
+                let held_rows = match source {
+                    super::ScanSource::File(_) => super::scan::scan_batch_rows(metrics, batch_rows),
+                    super::ScanSource::Batch { .. }
+                        if plan.source_order_limit.is_none() && plan.source_order_offset == 0 =>
+                    {
+                        super::scan::SCAN_ROWS
                     }
-                ) {
-                sort.admit_scan_batch(
-                    batch_rows,
-                    super::scan::scan_batch_rows(metrics, batch_rows),
-                    context,
-                )
+                    _ => batch_rows,
+                };
+                sort.admit_scan_batch(batch_rows, held_rows, context)
             } else {
                 batch_rows
             };

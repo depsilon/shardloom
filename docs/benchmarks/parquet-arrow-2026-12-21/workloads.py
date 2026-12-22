@@ -42,6 +42,26 @@ def improved(totals):
     return prod(ratios(totals, PUBLIC)) < 1
 
 
+def query_changes(study, queries):
+    """Report each selected query against its immediate parent, on the engine clock."""
+    baseline = evidence.read(evidence.HERE / "baseline.json")
+    evidence.packet.verify(baseline)
+    evidence.verify(study, baseline)
+    rows = evidence.rows(evidence.HERE / study / "work.csv")
+    times = {(row["query"], int(row["input_rows"]), row["build"]):
+             int(row["native_query_execution_nanos"]) for row in rows}
+    evidence.check(len(times) == len(rows), "duplicate query observation")
+    lines = ["| Query | Rows | Parent ms | Trial ms | Change | Parent ÷ trial |",
+             "| --- | ---: | ---: | ---: | ---: | ---: |"]
+    for query in queries:
+        for size in sorted(evidence.packet.ROWS, reverse=True):
+            a, b = (times[query, int(size), build] for build in ("parent", "candidate"))
+            evidence.check(a > 0 and b > 0, "missing positive engine time")
+            lines.append(f"| `{query}` | {int(size):,} | {a / 1e6:.3f} | {b / 1e6:.3f} "
+                         f"| {percent(Fraction(b, a))} | {a / b:.2f}× |")
+    return "\n".join(lines)
+
+
 def render(studies):
     baseline = evidence.read(evidence.HERE / "baseline.json")
     evidence.packet.verify(baseline)
@@ -63,5 +83,16 @@ def render(studies):
     return "\n\n".join(tables)
 
 
+CURRENT = ("scale-intervals-and-ordering",)
+FOCUS = {
+    "dictionary-consumption": ("string_distinct",),
+    "scale-intervals-and-ordering": ("string_filter", "top_k", "inner_join", "string_distinct"),
+}
+
+
 if __name__ == "__main__":
+    for trial, probes in FOCUS.items():
+        print(f"## {trial}\n\n{query_changes(trial, probes)}\n")
     print(render(HISTORICAL))
+    print()
+    print(render(CURRENT))

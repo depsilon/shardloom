@@ -248,8 +248,8 @@ All links above are for design review. No rival code is incorporated into ShardL
 The [exact interval trial](../exact-source-intervals/README.md)
 tested the prefix and dense membership proposals together. It lowered
 the 26-query engine total by 14.3% but increased the original 489
-workflow total by 0.44%. Preserve the original decision. A prefix-only
-test needs a separate decision on representation in the workload.
+workflow total by 0.44%. Preserve this observation separately from
+the later combined test on the retained dictionary build.
 
 The [first Top-K trial](../ordered-page-cutoff/README.md) reduced
 the 5M prefix batches from 2,460 to 620, still validating all 5M rows.
@@ -264,9 +264,12 @@ original 489 workflows rose 0.67%. The maintainer retained this build
 after considering the two larger workloads. The original DISTINCT
 groups two fields. Generalize the handoff to mixed keys separately.
 
-Use [all three workloads](../workloads.md) for further decisions.
-Test prefix filtering and Top-K together on the retained dictionary
-build. Do not add their separate savings or replace the original results.
+The [combined trial](../scale-intervals-and-ordering/README.md)
+improved [all three workloads](../workloads.md) on the retained
+dictionary build. At 5M, prefix filtering and Top 100 used 83.73%
+and 33.51% less engine time. The original character-length filters
+got slightly slower. The scan still validates every ordered row.
+Retain this build and use it as the next comparison.
 
 [Measurements across both workloads](exposure.md) rank these tests.
 Each row needs a counter at the executing operator, an untimed control

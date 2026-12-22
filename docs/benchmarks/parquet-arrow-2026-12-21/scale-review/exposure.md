@@ -241,8 +241,9 @@ that cannot explain the engine's marginal row cost.
 
 Require complete answers, deterministic errors, bounded ownership and
 native execution. Test SQL and DataFrame calls against the same shared
-owner. Keep the agreed 489-workflow decision and publish adverse cases,
-the separate engine cohorts and scale probes. These local observations
+owner. Preserve the original 489-workflow result. Apply the updated
+[three-workload comparison](../workloads.md) to new trials and publish
+adverse cases and separate engine totals. These local observations
 do not close CG-5 or CG-6.
 
 Run `python3.13 -IB docs/benchmarks/parquet-arrow-2026-12-21/scale-review/exposure.py`
