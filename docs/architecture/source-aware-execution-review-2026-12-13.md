@@ -3317,6 +3317,17 @@ both directions. The same projected fields reached the same selection
 checks, including the late failure fixtures. Treat input reuse and
 read avoidance as separate opportunities.
 
+The [mixed grouping comparison](../benchmarks/parquet-arrow-2026-12-21/mixed-group-intake/README.md)
+shows another distinction. For the same bytes and rows read, a first
+Parquet miss can hand one dictionary and the projected integers to the
+shared group directory. All eight mixed cases improved on the engine
+clock. SUM copied more bytes on the two largest inputs. Retaining no
+speculative coverage matters to a later consumer, so partially and
+fully covered requests still acquire the values that are present.
+The build was retained by exception after its three-workload score
+rose 0.40%. Single-text DISTINCT and two-integer grouping remain
+separate controls.
+
 ## What an ordinary request can use
 
 The [component inventory](native-shared-capability-owner-map-2026-11-17.md)

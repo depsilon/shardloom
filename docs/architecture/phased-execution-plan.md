@@ -452,9 +452,13 @@ records completed decisions. Preserve the per-request regressions.
         [selected fields](../benchmarks/parquet-arrow-2026-12-21/scale-review/join-fields.md).
         Fewer batches did not guarantee fewer reads. Field omission
         still requires an exact proof for that source and logical type.
-      - [ ] **Grouping.** Check dictionary reuse on mixed keys. Compare
-        partial reduction with the state bytes
-        and final merge it creates for each worker.
+      - [x] **Mixed grouping.** Retain [the mixed dictionary intake](../benchmarks/parquet-arrow-2026-12-21/mixed-group-intake/README.md)
+        by exception. All eight target requests improved. The original
+        workflow score rose 0.40% across the three workloads. The two
+        large SQL profiles have no mixed-key case.
+      - [ ] **Grouping.** Compare partial reduction with the state
+        bytes and final merge it creates for each worker. Include
+        nullable counts and high-cardinality integer pairs.
       - [ ] **Filters.** Carry clustered or fragmented selections into
         the next operator without assembling unnecessary payload.
         Test delaying Top-K payload reads only with a proof that losing
