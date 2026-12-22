@@ -1,0 +1,16 @@
+seq,case,expression.packed_mask,keys.codes,group.merge,scan.workers,ordering.topk,join.probe,join.extrema_probe,payload.decimal,direct_chains_considered,direct_aggregate_rows,source_demand_projected_columns,ordering_prefix_rows_validated,join_build_rows_detached,parquet_key_filter_rows_selected,parquet_payload_rows_decoded,parquet_row_groups_pruned
+31,lookup_hot,0,0,0,0,1,0,0,0,0,0,5,50011,0,50011,50011,0
+38,exception_union,0,0,0,0,0,0,0,0,0,0,3,0,0,0,0,0
+46,text_int,0,1,1,1,1,0,0,0,0,0,2,131136,0,0,0,0
+57,star_group,0,0,0,1,0,1,0,0,0,0,8,0,100100,2000000,2000000,0
+65,latest_per_user,1,0,0,0,1,0,0,0,0,0,2,39405,0,50000,50000,0
+66,text_search,0,0,1,1,0,0,0,0,0,0,1,0,0,0,0,0
+79,scan_32,0,0,1,1,0,0,0,0,0,0,32,0,0,0,0,0
+81,top_32,0,0,0,0,1,0,0,0,0,0,34,5000000,0,0,0,0
+85,high_distinct,0,0,1,1,0,0,0,0,0,0,1,0,0,0,0,0
+90,q01,1,1,1,1,0,0,0,1,0,0,7,0,0,0,0,0
+94,q05,1,0,0,0,0,1,0,1,0,0,16,0,5178348,71872,71872,0
+96,q07,1,1,0,1,0,1,0,1,0,0,13,0,1377850,0,0,0
+99,q10,1,1,0,0,1,1,0,1,0,0,16,31488,1274287,0,0,0
+107,q18,0,0,0,1,1,1,0,1,0,0,8,48,4981230,48,48,0
+110,q21,1,0,0,0,1,1,1,0,0,0,11,346,11883129,613424,613424,0

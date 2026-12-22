@@ -369,10 +369,12 @@ records completed decisions. Preserve the per-request regressions.
     engine difference cannot be attributed to an engine change. Six
     setups stayed near 206 ms. First Arrow export is dominated by dependency
     imports. Keep that work visible and keep row delivery closed.
-  - [ ] **Second — ClickBench reuse review.** Trace the old runtime,
-    source and layout changes to their current callers. Classify general
-    code, missing connections, rejected techniques and benchmark-only
-    preparation. Require ordinary inputs and shared entry-point tests.
+  - [x] **Second — ClickBench reuse review.** The [history and caller
+    audit](clickbench-shared-execution-review-2026-12-22.md) maps the
+    named cases to shared consumers and 44 passing controls. Use historical
+    code as a reference. Integrate each missing mechanism as a new trial
+    against the current retained build. Preserve the new work, reject
+    parallel routes and never inherit an old timing verdict.
   - [ ] **Third — internal engine costs.** Use the operator spans from
     the same unscored trace to target shared work. Distinguish nested and
     concurrent spans from the elapsed query clock. Prioritize the six
