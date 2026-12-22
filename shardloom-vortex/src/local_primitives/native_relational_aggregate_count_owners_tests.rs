@@ -129,6 +129,144 @@ fn count_owners_match_merged_positions_with_overlaps_shifted_domains_and_unsigne
 }
 
 #[test]
+fn count_owners_rank_exact_ties_once_in_either_key_direction() {
+    let session = ResidentVortexSession::new(32 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            let dtype = DType::Primitive(PType::I64, Nullability::NonNullable);
+            let mut program = declared(&dtype, false, ctx)?;
+            let mut states = [program.start(ctx.memory())?, program.start(ctx.memory())?];
+            // Counter-rotated encounter orders cannot double as key order.
+            // Both ranges contribute a non-null value to every key twice.
+            for (side, state) in states.iter_mut().enumerate() {
+                let rows =
+                    (0..4096_i64).map(|i| (i * 47 + 389 * i64::try_from(side).unwrap()) % 4096);
+                let batch = input(PrimitiveArray::from_iter(rows).into_array());
+                state.consume(&batch, ctx, 257)?;
+                state.consume(&batch, ctx, 257)?;
+            }
+            let expected = values(&states[0], ctx)?;
+            for (descending, count_first, limit) in [
+                (true, true, 1),
+                (false, true, 37),
+                (true, false, 37),
+                (false, false, 1),
+            ] {
+                let prefix = program.prefix.as_mut().unwrap();
+                prefix.limit = limit;
+                let order = &mut Arc::get_mut(&mut prefix.order).unwrap().values;
+                order[0].slot = usize::from(count_first);
+                order[1].slot = usize::from(!count_first);
+                for column in order {
+                    column.descending = descending;
+                }
+                #[cfg(debug_assertions)]
+                let observer =
+                    crate::local_primitives::native_relational_observation::Session::start();
+                let (reduced, groups) = program
+                    .merge_completed_counts(&states[0], &states[1], ctx, 7)?
+                    .expect("two complete directories");
+                #[cfg(debug_assertions)]
+                {
+                    let work = observer.finish();
+                    assert_eq!(work.aggregate_completed_count_keys, 4096);
+                    assert_eq!(work.aggregate_completed_count_offers, limit as u64);
+                }
+                assert_eq!(groups, 4096);
+                let winners = expected
+                    .iter()
+                    .filter_map(|&(key, n)| {
+                        let rank = if descending { 4095 - key } else { key };
+                        (rank < limit as i128).then_some((key, n * 2))
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(winners.len(), limit);
+                assert_eq!(values(&reduced, ctx)?, winners);
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn count_owners_sweep_holes_containment_touching_edges_and_distant_extremes() {
+    let session = ResidentVortexSession::new(32 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            let dtype = DType::Primitive(PType::I64, Nullability::NonNullable);
+            for (first, second, visits) in [
+                ((-1024, 2048), (-1024, 2048), 2304),
+                ((-1536, 3072), (-512, 1024), 3456),
+                ((0, 1024), (1152, 1024), 2304),
+                ((i64::MIN, 1024), (i64::MAX - 1023, 1024), 2304),
+            ] {
+                for domains in [[first, second], [second, first]] {
+                    let mut program = declared(&dtype, false, ctx)?;
+                    let order = &mut Arc::get_mut(&mut program.prefix.as_mut().unwrap().order)
+                        .unwrap()
+                        .values;
+                    order[0].descending = false;
+                    order[1].descending = true;
+                    let mut states = [program.start(ctx.memory())?, program.start(ctx.memory())?];
+                    let mut expected = BTreeMap::new();
+                    for (side, (start, width)) in domains.into_iter().enumerate() {
+                        let residue = i64::try_from(side).unwrap();
+                        // Leave different holes but keep both endpoints and
+                        // enough groups for the dense directory admission.
+                        let keys: Vec<i64> = (0..width)
+                            .rev()
+                            .filter(|&i| {
+                                width == 1024 || i == 0 || i == width - 1 || i % 4 != residue
+                            })
+                            .map(|i| start + i)
+                            .collect();
+                        let values = keys.iter().map(|&key| {
+                            let v = (key.rem_euclid(3) == residue).then_some(7_i64);
+                            let next = expected.len();
+                            let (count, _) =
+                                expected.entry(i128::from(key)).or_insert((0_u64, next));
+                            *count += 2 * u64::from(v.is_some());
+                            v
+                        });
+                        let batch = StructArray::from_fields(&[
+                            (
+                                "g",
+                                PrimitiveArray::from_iter(keys.iter().copied()).into_array(),
+                            ),
+                            ("v", PrimitiveArray::from_option_iter(values).into_array()),
+                        ])
+                        .map_err(vortex_error)?
+                        .into_array();
+                        // The first batch admits the keys. Only a subsequent
+                        // batch can replace the hash index with an exact domain.
+                        states[side].consume(&batch, ctx, 257)?;
+                        states[side].consume(&batch, ctx, 257)?;
+                    }
+                    let (reduced, groups) = program
+                        .merge_completed_counts(&states[0], &states[1], ctx, 7)?
+                        .expect("both complete directories");
+                    assert_eq!(groups, expected.len() as u64);
+                    assert!(groups <= visits);
+                    let mut all = expected.into_iter().collect::<Vec<_>>();
+                    all.sort_unstable_by_key(|&(key, (count, _))| (count, std::cmp::Reverse(key)));
+                    all.truncate(37);
+                    all.sort_unstable_by_key(|&(_, (_, ordinal))| ordinal);
+                    let expected = all
+                        .into_iter()
+                        .map(|(key, (count, _))| (key, count))
+                        .collect::<Vec<_>>();
+                    assert!(expected.iter().all(|&(_, count)| count == 0));
+                    assert_eq!(values(&reduced, ctx)?, expected);
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn count_owners_preserve_both_inputs_on_declines_and_check_every_sum() {
     let session = ResidentVortexSession::new(32 << 20, 1).unwrap();
     let token = CancellationToken::default();

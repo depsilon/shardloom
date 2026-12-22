@@ -101,6 +101,7 @@ pub(crate) struct Counts {
     pub(crate) aggregate_completed_count_keys: u64,
     pub(crate) aggregate_completed_count_overlaps: u64,
     pub(crate) aggregate_completed_count_winners: u64,
+    pub(crate) aggregate_completed_count_offers: u64,
     pub(crate) aggregate_count_contributions: u64,
     pub(crate) aggregate_count_partial_batches: u64,
     pub(crate) aggregate_count_partial_input_rows: u64,
