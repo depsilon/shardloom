@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 """Public SQL coverage recovered from sql_local_source_runtime_smoke.rs at 42eb2a033.
 
-The fixture identifies each statement by its original line. It restores 137
-literal answers and adds 12 answers derived from the archived inputs and 30
-explicit rejection checks. The current contract uses typed temporal scalars,
-floating SUM results and a single type per CSV column. The date fill at line
-4504 casts CSV text explicitly. The old CLI route is retired.
+The fixture identifies each statement by its original line. It checks 150
+typed answers and 29 explicit rejections. The default decimal divisions at
+lines 3186 and 3237 round once at scale 12, including repeating quotients.
+Other cases cover typed temporal scalars, floating SUM results and a single
+type per CSV column. The date fill at line 4504 casts CSV text explicitly.
+The old CLI route is retired.
 """
 
 from __future__ import annotations
@@ -66,7 +67,7 @@ class NativeSqlRegressionTests(unittest.TestCase):
 
         cases = json.loads(FIXTURE.read_text(encoding="utf-8"))
         self.assertEqual(len(cases), 179)
-        self.assertEqual(sum("error" in case for case in cases), 30)
+        self.assertEqual(sum("error" in case for case in cases), 29)
         self.assertEqual(len({case["line"] for case in cases}), len(cases))
         with tempfile.TemporaryDirectory() as directory, self.sl.context(
             transport="native", memory_bytes=128 << 20, max_parallelism=2,
