@@ -372,7 +372,6 @@ impl<'a> Plan<'a> {
         (direct, filters): (bool, &'p [ProbeRuntimeFilter]),
         spec: &Program,
         context: &NativeExecutionContext<'_>,
-        metrics: &Metrics<'_>,
         batch_rows: usize,
     ) -> (source_path::Input<'a, 'p>, bool) {
         let single = direct && self.stages.values.len() == 1;
@@ -384,7 +383,7 @@ impl<'a> Plan<'a> {
         let mut input =
             source_path::Input::resolve(prepared, self.fact, filters, try_workers || lend);
         if lend && let Some(chain) = &mut input.scan {
-            chain.lend_file_batch(batch_rows, metrics, context);
+            chain.lend_file_batch(batch_rows, context);
         }
         (input, try_workers)
     }
@@ -406,14 +405,8 @@ impl<'a> Plan<'a> {
             direct,
         } = self.seal(prepared, spec, context, metrics, batch_rows)?;
         context.check_cancelled()?;
-        let (input, try_workers) = self.probe_input(
-            prepared,
-            (direct, &filters),
-            spec,
-            context,
-            metrics,
-            batch_rows,
-        );
+        let (input, try_workers) =
+            self.probe_input(prepared, (direct, &filters), spec, context, batch_rows);
         let reduction = Reduction {
             dimensions,
             groups: self.groups,
