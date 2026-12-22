@@ -147,7 +147,9 @@ fn compare<const RETAIN: bool>(
         #[cfg(debug_assertions)]
         assert_eq!(
             before - after,
-            work.numeric_output_copy_rows + work.variable_output_copy_rows,
+            work.numeric_output_copy_rows
+                + work.variable_output_copy_rows
+                + work.decimal_output_copy_rows,
             "dtype={dtype} rows={rows:?} retained={RETAIN}"
         );
     }
@@ -243,6 +245,77 @@ fn fixtures() -> Vec<ArrayRef> {
         .into_array(),
     );
     result
+}
+
+#[test]
+fn decimal_buffers_keep_selected_order_precision_and_private_values() {
+    use vortex::array::{arrays::DecimalArray, dtype::DecimalDType};
+    use vortex::buffer::Buffer;
+
+    let part = |values: Vec<i128>| {
+        DecimalArray::try_new(
+            Buffer::from(values),
+            DecimalDType::new(15, 2),
+            Validity::NonNullable,
+        )
+        .unwrap()
+        .into_array()
+    };
+    let flat = part(vec![
+        1,
+        -92,
+        i128::MIN,
+        999_999_999_999_999,
+        1_000_000_000_000_000,
+    ]);
+    let dtype = flat.dtype().clone();
+    let chunks = ChunkedArray::try_new(
+        vec![
+            part(vec![]),
+            part(vec![1, -92]),
+            part(vec![]),
+            part(vec![i128::MIN, 999_999_999_999_999, 1_000_000_000_000_000]),
+        ],
+        dtype.clone(),
+    )
+    .unwrap()
+    .into_array();
+    for source in [flat, chunks] {
+        let selected = [Some(3), Some(0), None, Some(1), Some(3), Some(1)];
+        assert!(compare::<true>(
+            Some(&source),
+            &selected,
+            &dtype,
+            CopyPolicy::ValidateValues
+        ));
+        let (output, scalars) = observe::<true>(
+            Some(&source),
+            &selected,
+            &dtype,
+            CopyPolicy::ValidateValues,
+            false,
+            0,
+        )
+        .unwrap();
+        assert_eq!(scalars, 0);
+        assert_eq!(output.rows, selected.len());
+        for bad in [2, 4] {
+            let mut late = selected;
+            late[5] = Some(bad);
+            assert!(!compare::<true>(
+                Some(&source),
+                &late,
+                &dtype,
+                CopyPolicy::ValidateValues
+            ));
+            assert!(compare::<true>(
+                Some(&source),
+                &late,
+                &dtype,
+                CopyPolicy::PreserveUnobserved
+            ));
+        }
+    }
 }
 
 #[test]

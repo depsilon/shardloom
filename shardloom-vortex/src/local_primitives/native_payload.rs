@@ -54,6 +54,8 @@ pub(super) use rows::{
     Positions, Rows, primitive_leaf, resident_leaf, resident_validity, scalar_position,
 };
 
+#[path = "native_payload_decimal.rs"]
+mod decimal;
 #[path = "native_payload_storage.rs"]
 mod storage;
 pub(super) use storage::decimal_key;

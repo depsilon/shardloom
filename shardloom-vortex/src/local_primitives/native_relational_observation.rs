@@ -155,6 +155,7 @@ pub(crate) struct Counts {
     pub(crate) decimal_provider_rows: u64,
     pub(crate) decimal_width_proved_rows: u64,
     pub(crate) decimal_precision_checks: u64,
+    pub(crate) decimal_output_copy_rows: u64,
     pub(crate) decimal_diagnostic_scalars: u64,
     pub(crate) payload_recursive_typed_validation_columns: u64,
     pub(crate) aggregate_filter_selections: u64,

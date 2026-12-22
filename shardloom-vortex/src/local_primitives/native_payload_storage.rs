@@ -307,7 +307,11 @@ fn validate_decimal_ranges(
     Ok(())
 }
 
-fn check_decimal(value: Option<DecimalValue>, dtype: &DType, decimal: DecimalDType) -> Result<()> {
+pub(super) fn check_decimal(
+    value: Option<DecimalValue>,
+    dtype: &DType,
+    decimal: DecimalDType,
+) -> Result<()> {
     // Preserve Vortex's precise diagnostic for invalid precision or nullability.
     let fits = match value {
         Some(coefficient) => {
