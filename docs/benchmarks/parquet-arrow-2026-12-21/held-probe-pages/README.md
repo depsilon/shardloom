@@ -67,6 +67,24 @@ invalid values outside the selection, constrained memory, release and
 cancellation. With only 4 MiB available, the request kept the smaller
 input pages and returned identical results.
 
+### Entry point checks after the timing pass
+
+The release test for [joins across input pages](../../../../python/tests/test_native_grouped_state_binding.py)
+found that CLI SQL tied input size to its result sink. With direct column
+aliases, all three SQL callers used smaller batches than the DataFrame
+and typed relation. The correction on `a0dccb7e4` lets this blocking
+reduction borrow the admitted input independently of its output sink.
+Simple projections can rename or borrow columns. Filters and computed
+expressions retain their evaluation boundaries.
+
+The original and aliased Vortex queries each used three probe batches,
+nine match frames and 11,406 matches across CLI SQL, Python SQL,
+embedded workflow, DataFrame and typed relation. All five callers also
+agreed for Parquet and Arrow IPC. An explicit 512-row limit still
+produced 32 batches for the separate 16,384-row Rust fixture.
+These were correctness checks. The timings in this report belong
+to `1e6c79e3a` alone.
+
 ## Separate Parquet probes
 
 These queries do not use the held-file change. The 1M inner join
