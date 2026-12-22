@@ -186,13 +186,15 @@ def public_methods(repo_root: Path, relative: str, class_name: str) -> list[str]
             raise ValueError("context readers differ from their shared public methods")
         names.extend(readers)
     deferred = {
-        "ShardLoomClient": ("_ClientCommands", "_client_commands", "ClientCommands"),
-        "ShardLoomContext": ("_GeneratedOutputs", "_context_outputs", "GeneratedOutputs"),
+        "ShardLoomClient": (("_ClientCommands", "_client_commands", "ClientCommands"),),
+        "ShardLoomContext": (
+            ("_GeneratedOutputs", "_context_outputs", "GeneratedOutputs"),
+            ("_ContextServices", "_context_services", "ContextServices"),
+        ),
     }
-    if class_name in deferred:
+    for mixin, module, owner in deferred.get(class_name, ()):
         # Direct class and instance access expose these methods through the
         # same public API. A stale declaration must fail the inventory check.
-        mixin, module, owner = deferred[class_name]
         public = [node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == class_name]
         if len(public) != 1 or not any(isinstance(base, ast.Name) and base.id == mixin for base in public[0].bases):
             raise ValueError(f"{class_name} must inherit its declared {mixin} methods")

@@ -70,7 +70,7 @@ PRECISE_RUNTIME_GAP_STATUSES = {
 GENERIC_GAP_TERMS = {"unsupported", "blocked", "not complete", "not_complete"}
 
 REQUIRED_SOURCE_MARKERS = {
- 'python/src/shardloom/context.py': ['FRONT_DOOR_PARITY_ROWS',
+ 'python/src/shardloom/_context_services.py': ['FRONT_DOOR_PARITY_ROWS',
                                      'FRONT_DOOR_SEMANTIC_SURFACE_ROWS',
                                      'def front_door_parity_matrix(',
                                      'def front_door_semantic_surface_matrix('],
@@ -155,9 +155,8 @@ REQUIRED_SOURCE_MARKERS = {
                                               'cg21.workflow.map_rows.python_callable_or_row_udf_unsupported',
                                               'cg21.workflow.eval.expression_engine_unsupported',
                                               'cg21.workflow.fanout.multi_sink_atomicity_contract_missing'],
- 'python/src/shardloom/_result_schema.py': ['def schema_fields(',
-                                            'def python_rows(',
-                                            'def arrow_table('],
+ 'python/src/shardloom/_result_schema.py': ['def schema_fields('],
+ 'python/src/shardloom/_result_values.py': ['def python_rows(', 'def arrow_table('],
  'python/tests/test_native_relational_collection.py': ['test_sql_submits_the_whole_statement_once_for_all_relational_families',
                                                        'test_native_and_mixed_dataframe_relations_reach_the_same_route',
                                                        'test_flat_scalar_sql_preserves_source_bindings_and_reaches_native_admission',

@@ -206,6 +206,28 @@ class NativeAnalyticalWorkflowTests(unittest.TestCase):
         self.assertIn("_relational_sql", seen)
         self.assertEqual(raw.to_rows(), ({"shifted": 5}, {"shifted": 3}, {"shifted": 4}))
 
+    def test_plain_plans_keep_source_names_and_input_indices_inside_the_native_owner(self):
+        ctx = self.context
+        data, path = self.source(self.pa.table({"id": [2, 1, 3]}), "items")
+        unused = ctx.read_parquet(self.root / "absent.parquet")
+
+        def unexpected(_):
+            raise AssertionError("ordinary declaration exported native plan metadata")
+
+        with (
+            patch.object(self.native.Plan, "source_references", property(unexpected)),
+            patch.object(self.native.Plan, "bound_input_indices", property(unexpected)),
+        ):
+            relations = {"items": data, "inactive": unused}
+            first = ctx.sql("SELECT id FROM items ORDER BY id", relations=relations)
+            second = ctx.sql("SELECT id FROM items WHERE id > 1 ORDER BY id", relations=relations)
+            result = first.filter(self.sl.col("id") > 1).collect()
+            self.equal(result.to_arrow(), second.collect().to_arrow())
+            self.assertEqual(result.to_rows(), ({"id": 2}, {"id": 3}))
+        plan = ctx.client._native_backend_for().declaration(first)
+        self.assertEqual(plan.source_references, [str(path)])
+        self.assertEqual(plan.bound_input_indices, [0])
+
     def test_native_dag_binds_each_shared_source_once_and_retains_the_root(self):
         from shardloom import _connected
 

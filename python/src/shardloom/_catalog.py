@@ -9,8 +9,6 @@ from collections.abc import Mapping
 from datetime import datetime, time, timedelta
 from decimal import Decimal
 
-from ._temporal import temporal_parts
-
 
 def identifier(value, *, label="relation name"):
     if not isinstance(value, str) or re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", value) is None:
@@ -40,6 +38,7 @@ def normalize_relations(relations, client):
 
 def normalize_parameters(parameters):
     from ._connected import _is_typed_parameter, _PLAIN_SCALARS
+    from ._temporal import temporal_parts
 
     if not isinstance(parameters, Mapping):
         raise TypeError("parameters must map names to typed scalar values")

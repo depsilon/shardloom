@@ -28,8 +28,7 @@ from ._workflow_io import (
     _source_format_for_local_source_ref,
     _source_format_for_sql_input_ref, _source_kind_from_path, _workflow_source_bindings,
 )
-from ._result_schema import ResultType, arrow_table as arrow_table, python_rows, schema_fields
-from ._temporal import parse_temporal_declaration
+from ._result_schema import ResultType, schema_fields
 from .errors import ShardLoomProtocolError
 from . import client as _client
 from ._exports import (
@@ -572,6 +571,7 @@ class Result(_ResultDetails):
 
         if self.native_result is not None:
             return tuple(self.native_result.row_export()[0])
+        from ._result_values import python_rows
         return tuple(python_rows(self.result_rows, self.result_schema))
 
     def to_arrow(self):
@@ -2047,6 +2047,8 @@ if _TYPE_CHECKING:
         fixture_double_i64 as fixture_double_i64, abs as abs, floor as floor, ceil as ceil,
         round as round,
     )
+    from ._result_values import arrow_table as arrow_table, python_rows as python_rows
+    from ._temporal import parse_temporal_declaration as parse_temporal_declaration
     from ._temporal_expressions import (
         IntervalLiteral as IntervalLiteral, interval_days as interval_days,
         interval_hours as interval_hours, interval_minutes as interval_minutes,
@@ -2129,6 +2131,9 @@ __getattr__, __dir__, __all__ = _deferred_exports(
     {
         **_models._SUMMARY_TYPES,
         **_reports._REPORTS,
+        "parse_temporal_declaration": "_temporal",
+        "arrow_table": "_result_values",
+        "python_rows": "_result_values",
         "_jsonl_object_rows": "_client_fields",
         "_required_field": "_client_fields",
         **dict.fromkeys((

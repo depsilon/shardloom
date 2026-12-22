@@ -601,7 +601,7 @@ assert "shardloom._client_process" not in sys.modules
         for mixin in (
             query._ColumnMethods, query._FrameMethods, query._ResultDetails,
             client._ClientCommands, client._ExecutionDetails, context._GeneratedOutputs,
-            _native_backend._NativeMethods,
+            context._ContextServices, _native_backend._NativeMethods,
         ):
             for name, member in vars(mixin).items():
                 if not isinstance(member, DeferredMethod):
@@ -610,7 +610,7 @@ assert "shardloom._client_process" not in sys.modules
                 declarations = by_owner.setdefault((member.module, member.owner), {})
                 self.assertNotIn(name, declarations)
                 declarations[name] = isinstance(member, DeferredProperty)
-        self.assertEqual(len(by_owner), 21)
+        self.assertEqual(len(by_owner), 22)
         for (module, owner), declarations in by_owner.items():
             with self.subTest(module=module, owner=owner):
                 provider = getattr(importlib.import_module("shardloom." + module), owner)
@@ -1057,8 +1057,16 @@ import shardloom as sl
 context = importlib.import_module("shardloom.context")
 client = sl.ShardLoomClient(transport="native", memory_bytes=1 << 27, max_parallelism=2)
 ctx = sl.context(client=client)
+assert {"shardloom._context_services", "shardloom._native_stages",
+        "shardloom._result_values", "shardloom._temporal"}.isdisjoint(sys.modules)
 frame = ctx.read_parquet("absent.parquet").select("value")
 assert frame.client is client and callable(sl.context)
+assert "shardloom._context_services" not in sys.modules
+assert "front_door_parity_matrix" in dir(ctx)
+assert "shardloom._context_services" not in sys.modules
+service = ctx.front_door_parity_matrix
+assert service.__self__ is ctx and service.__func__ is sl.ShardLoomContext.front_door_parity_matrix
+assert "shardloom._context_services" in sys.modules
 frame = frame.filter(sl.col("value") > 1)
 assert {"shardloom._input_schema", "shardloom._window", "shardloom._sql_ast"}.isdisjoint(sys.modules)
 assert frame.filter("value > 2").client is client
@@ -1112,6 +1120,7 @@ assert not families.intersection(sys.modules)
 assert "shardloom._workflow_catalog" not in sys.modules
 
 matrix = ctx.front_door_parity_matrix()
+assert get_type_hints(service)["return"] is context.FrontDoorParityMatrix
 assert matrix.rows is context.FRONT_DOOR_PARITY_ROWS
 assert matrix.all_no_fallback_no_external_engine
 assert type(matrix) is get_type_hints(ctx.front_door_parity_matrix)["return"]

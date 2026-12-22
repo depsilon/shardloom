@@ -97,9 +97,8 @@ class NativeResultBatch:
 
     def to_arrow(self):
         import pyarrow
-        from ._tensor import restore_arrow_schema
-        table = pyarrow.RecordBatchReader.from_stream(self.native_result).read_all()
-        return restore_arrow_schema(table, self.result_schema, pyarrow)
+        from ._result_exports import _result_to_arrow_table
+        return _result_to_arrow_table(self, pyarrow)
 
     def to_pandas(self):
         from ._result_exports import _result_to_pandas

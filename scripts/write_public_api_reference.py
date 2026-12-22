@@ -152,11 +152,12 @@ def python_reference(root: Path) -> tuple[list[dict], dict[str, str]]:
         "_native_inputs", "_native_request", "_batch_input", "_scalar_expressions", "_aggregate_functions",
         "_window", "_window_expressions", "_catalog",
         "_deferred_expression", "_workflow_io", "_sql_sources", "_workflow_stages",
-        "_connected", "_client_binary", "_reductions", "_session_preparation", "_timeout",
+        "_connected", "_native_stages", "_client_binary", "_reductions", "_session_preparation", "_timeout",
         "_text_expressions", "_temporal_expressions", "_subquery_predicates", "_specialized_functions",
         "_dataframe_catalog", "_workflow_catalog", "_memory_sources",
         "_context_reports", "_context_capabilities", "_context_routes",
-        "_context_evidence", "_context_compatibility", "_context_outputs",
+        "_context_evidence", "_context_compatibility", "_context_outputs", "_context_services",
+        "_result_values",
     ):
         authority = f"python/src/shardloom/{owner}.py"
         sources[authority] = digest(root / authority)
