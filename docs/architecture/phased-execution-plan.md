@@ -375,10 +375,16 @@ records completed decisions. Preserve the per-request regressions.
     code as a reference. Integrate each missing mechanism as a new trial
     against the current retained build. Preserve the new work, reject
     parallel routes and never inherit an old timing verdict.
-  - [ ] **Third — internal engine costs.** Use the operator spans from
-    the same unscored trace to target shared work. Distinguish nested and
-    concurrent spans from the elapsed query clock. Prioritize the six
-    largest TPC-H engine observations and one case from each other family.
+  - [x] **Third — internal engine costs.** The [15-case diagnostic](../benchmarks/overall-workload-2026-12-22/shared-execution/README.md)
+    reconciles the nested and concurrent spans to each elapsed clock.
+    The six largest TPC-H calls on the ordered-ranges parent and one case
+    from each other family all passed. Extra timers stay out of scoring.
+  - [ ] **Trials from that evidence.** Start with shared selected-value
+    copying and typed expression and measure inputs. Then test join
+    gathering and build state, computed measures on matches, exact
+    grouped or distinct keys and wide ordered input. Use the current
+    engine as the parent of each trial, including the retained first-use
+    change. A negative result leaves the last retained parent in force.
   - Source and current state: the [request traces and research decisions](request-costs-2026-12-17.md)
     identify the owners. Every traced action ran a single plan.
     Keep the observed delivery clock and full result checks. The maintainer

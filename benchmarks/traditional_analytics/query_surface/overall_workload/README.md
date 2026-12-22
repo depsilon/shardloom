@@ -83,3 +83,8 @@ for individual statements and budgets. A family total covers complete
 queries, so it cannot isolate the cost of an individual operator.
 Keep historical trials under their original rules and the supplied Linux
 observations separate from same-host decisions.
+
+For the independent 15-case operator study, see the
+[trace analysis and replay](../../../../docs/benchmarks/overall-workload-2026-12-22/shared-execution/README.md).
+The offline reader validates archived answers and reconciles concurrent
+worker spans. It has no role in measuring or scoring a candidate.
