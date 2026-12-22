@@ -78,7 +78,6 @@ def reference(folder, check):
     customer_country = indexed(customers, "c_custkey", "c_nationkey")
     customer_key = vector(customers, "c_custkey")
     parts = read("part")
-    part_id = vector(parts, "p_partkey")
     types = indexed(parts, "p_partkey", "p_type")
     brand = indexed(parts, "p_partkey", "p_brand")
     size = indexed(parts, "p_partkey", "p_size")
@@ -236,7 +235,7 @@ def reference(folder, check):
     eligible = np.zeros(len(item), dtype=bool)
     for number, label, low, high, maximum in ((12, "SM", 1, 11, 5), (23, "MED", 10, 20, 10),
                                               (34, "LG", 20, 30, 15)):
-        forms = ("CASE", "BOX", "PACK", "PKG") if number == 12 else ("BAG", "BOX", "PKG", "PACK")
+        forms = ("BAG" if label == "MED" else "CASE", "BOX", "PACK", "PKG")
         allowed = ((brand == f"Brand#{number}") & (size >= 1) & (size <= maximum)
                    & np.isin(container, [f"{label} {form}" for form in forms]))
         eligible |= allowed[item] & (quantity >= low * 100) & (quantity <= high * 100)

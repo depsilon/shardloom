@@ -15,7 +15,7 @@ import zipfile
 ARCHIVE = "610a9e1eda15d4bab9435fb8fafeec733d44b2f82c28ed16ffdcfc059745832b"
 RESULTS = "4656b1e0181806d520f31419b2d7f51a7bf9c57de71dc44f8e1d15084c440174"
 ENGINES = ("ShardLoom", "Polars", "DuckDB", "DataFusion")
-ANSWERS = "161747e0b59ca3e555aae82e0d5b7a660ce0605513f0c5f37189b75e6665e784"
+ANSWERS = "36fc76aba7af6391b49c0ab02d50a04ce0ee75e59f119fc2a592d938b557ed91"
 IDENTITY = ("workload", "profile", "budget_mib", "case")
 
 

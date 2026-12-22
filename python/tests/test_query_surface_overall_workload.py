@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Unscored replay controls. No benchmark input, native module or competitor needed."""
 
+import csv
 from copy import deepcopy
+import json
 from decimal import Decimal
 from pathlib import Path
 import sys
@@ -12,7 +14,7 @@ sys.path[:0] = [str(ROOT / "python" / "src"), str(ROOT / "benchmarks" / "traditi
                 str(ROOT / "scripts")]
 
 from query_timing_report import TIMING_BOUNDARY, TIMING_CLOCK
-from query_surface.overall_workload import answers, packet, score
+from query_surface.overall_workload import answers, packet, recheck, report, score
 
 
 def case(index=0):
@@ -40,6 +42,41 @@ def fixture():
 
 
 class OverallWorkloadTests(unittest.TestCase):
+    def test_portable_evidence_preserves_populations_and_all_clocks(self):
+        base = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
+        evidence = json.loads((base / "environment.json").read_text())
+        self.assertEqual(evidence["comparison"]["protocol"], score.PROTOCOL)
+        self.assertEqual({e: v["receipt_sha256"] for e, v in evidence["engines"].items()}, recheck.FIRST)
+        with (base / "cases.csv").open(newline="") as stream:
+            cases = list(csv.DictReader(stream))
+        self.assertEqual(len(cases), 111)
+        self.assertEqual(len({packet.key(c) for c in cases}), 111)
+        common = [c for c in cases if c["common"] == "True"]
+        self.assertEqual(len(common), 89)
+        displayed = (base / "timings.md").read_text()
+        columns = []
+        for e in packet.ENGINES:
+            local = {}
+            for c in cases:
+                passed = c[e + "_status"] == "pass"
+                self.assertEqual(bool(c[e + "_sql_to_arrow_ns"]), passed)
+                if c["suite"] == "Constrained":
+                    self.assertNotEqual(c["local_fastest_eligible"], "Polars")
+                if c not in common:
+                    continue
+                self.assertTrue(passed)
+                data = {n: int(c[e + "_" + n]) if c[e + "_" + n] else None for n in report.ALL}
+                self.assertEqual(data["engine_ns"] is not None, e == "ShardLoom")
+                if e == "ShardLoom":
+                    self.assertEqual(data["engine_ns"] + data["other_ns"], data["collect_ns"])
+                if e in ("ShardLoom", "Polars"):
+                    self.assertEqual(sum(data[n] for n in score.CLOCKS[:3]), data["sql_to_arrow_ns"])
+                local[(*packet.key(c)[:2], int(c["budget_mib"]), c["case"])] = dict(data, status="pass")
+            run = dict(sessions=evidence["engines"][e]["sessions"], rows=local)
+            columns.append(report.clocks(run, list(local)))
+        for label, name in report.METRICS:
+            self.assertIn(report.line(label, [c[name] for c in columns]), displayed)
+
     def test_external_medians_and_statuses(self):
         c = case()
         rows = [dict(**c, engine=e, status="pass", timed_ms=[2, 3, 1], median_ms=2,
