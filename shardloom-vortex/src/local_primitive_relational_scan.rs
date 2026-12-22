@@ -44,18 +44,28 @@ impl super::PreparedVortexRelational {
                 .get(*index)
                 .and_then(|s| s.local.as_ref())
                 .is_some_and(|s| s.prefers_dictionary())
-            && let Ok(cost) = crate::native_work_sizing::fields_cost(&input.fields, 2, context)
+            && has_batch_headroom(&input.fields, context)
         {
-            let bytes = cost
-                .fixed_bytes
-                .saturating_add(cost.bytes_per_unit.saturating_mul(SCAN_ROWS as u64))
-                .saturating_mul(context.cpu_lanes() as u64);
-            if crate::owned_buffers::has_headroom(context.memory(), bytes) {
-                return SCAN_ROWS;
-            }
+            return SCAN_ROWS;
         }
         batch_rows
     }
+}
+
+/// Optional wider input ownership must leave room for every active lane.
+/// The adaptive reader and the individual allocations still enforce the grant.
+pub(super) fn has_batch_headroom(
+    fields: &[(String, DType)],
+    context: &NativeExecutionContext<'_>,
+) -> bool {
+    let Ok(cost) = crate::native_work_sizing::fields_cost(fields, 2, context) else {
+        return false;
+    };
+    let bytes = cost
+        .fixed_bytes
+        .saturating_add(cost.bytes_per_unit.saturating_mul(SCAN_ROWS as u64))
+        .saturating_mul(context.cpu_lanes() as u64);
+    crate::owned_buffers::has_headroom(context.memory(), bytes)
 }
 
 pub(super) fn scan_batch_rows(metrics: &Metrics<'_>, batch_rows: usize) -> usize {

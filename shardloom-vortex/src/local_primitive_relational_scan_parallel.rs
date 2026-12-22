@@ -421,7 +421,7 @@ impl Admitted<'_> {
                 residual: chain.residual.cloned(),
                 probes,
                 scan_rows: scan::scan_batch_rows(metrics, batch_rows),
-                batch_rows,
+                batch_rows: chain.delivery_rows(batch_rows),
             };
             let mut totals = Totals::default();
             ranges.run(

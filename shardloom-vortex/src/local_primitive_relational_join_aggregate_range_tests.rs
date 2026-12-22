@@ -242,6 +242,212 @@ fn grouped_outer_probe_never_aliases_a_missing_build_row_and_zero() {
 }
 
 #[test]
+fn grouped_probe_lends_each_held_batch_across_bounded_frames() {
+    let source = sources(PrimitiveArray::from_option_iter((0..ROWS).map(amount)).into_array());
+    for kind in [JoinKind::Inner, JoinKind::Full] {
+        let plan = request(&source, kind);
+        for lanes in [1, 4] {
+            let prepared = prepare_relational(&plan, with_lanes(lanes)).unwrap();
+            let before = prepared.snapshot().reserved_without_source_segment_cache();
+            // The bounded JSON reader requests smaller file ranges. Use
+            // those original frames as a reference, including absent rows.
+            let reference = prepared
+                .collect_jsonl(&CancellationToken::default())
+                .unwrap();
+            let prior = &reference
+                .execution
+                .native_io_certificate
+                .join_work
+                .direct_aggregate;
+            assert_eq!(prior.source_batches_direct, 8);
+            assert_eq!(prior.match_batches, 8);
+            let pool = prepared.session.shared_memory_pool();
+            let mut sink =
+                crate::local_primitives::collect::JsonRows::new(&pool, 1 << 20, true).unwrap();
+            let result = prepared
+                .for_each_batch(&CancellationToken::default(), |array, context| {
+                    sink.append_native(&array, context)
+                })
+                .unwrap();
+            let actual = sink.finish().unwrap();
+            assert_eq!(
+                actual.value(),
+                reference.result_jsonl.value(),
+                "{kind:?} on {lanes} lanes"
+            );
+            let certificate = &result.native_io_certificate;
+            assert!(certificate.is_certified());
+            assert!(!certificate.fallback_attempted);
+            let work = &certificate.join_work.direct_aggregate;
+            assert_eq!(work.source_batches_declined, 0);
+            assert_eq!(work.match_rows, prior.match_rows);
+            assert_eq!(work.validated_cells, prior.validated_cells);
+            // Sparse matches in the first page cannot pull values from
+            // the next page ahead of that page's validation barrier.
+            assert_eq!(work.match_batches, prior.match_batches);
+            // The serial full join keeps the file projection's four
+            // native chunks. The range scanner delivers two larger ones.
+            let batches = if kind == JoinKind::Full && lanes == 1 {
+                4
+            } else {
+                2
+            };
+            assert_eq!(
+                work.source_batches_direct, batches,
+                "{kind:?} on {lanes} lanes"
+            );
+            assert_eq!(result.operator_workers, if lanes == 1 { 1 } else { 2 });
+            drop((reference, result, actual));
+            assert_eq!(
+                prepared.snapshot().reserved_without_source_segment_cache(),
+                before
+            );
+        }
+    }
+}
+
+#[test]
+fn held_join_checks_only_selected_values_in_each_sparse_page() {
+    use vortex::array::arrays::VarBinViewArray;
+    // One match in each input page, including the final partial page.
+    // Keep a hole inside a build too large for the small IN list. The
+    // source bounds cannot remove it before the position lookup.
+    let rows = HALF * 2 + 23;
+    for invalid_last in [false, true] {
+        let survives = |row: usize| row % 2048 == 5;
+        let fact = StructArray::from_fields(&[
+            (
+                "k",
+                PrimitiveArray::from_iter((0..rows).map(|i| if survives(i) { 3_i64 } else { 2 }))
+                    .into_array(),
+            ),
+            (
+                "amount",
+                PrimitiveArray::from_iter((0..rows).map(|i| {
+                    if survives(i) && !(invalid_last && i == ROWS + 5) {
+                        0.25
+                    } else {
+                        f64::INFINITY
+                    }
+                }))
+                .into_array(),
+            ),
+            (
+                "label",
+                VarBinViewArray::from_iter_str(
+                    (0..rows).map(|i| if i % 2 == 0 { "alpha" } else { "βeta" }),
+                )
+                .into_array(),
+            ),
+        ])
+        .unwrap()
+        .into_array();
+        let build = StructArray::from_fields(&[
+            (
+                "k",
+                PrimitiveArray::from_iter((1_i64..70).filter(|&i| i != 2)).into_array(),
+            ),
+            (
+                "name",
+                PrimitiveArray::from_iter((1_i64..70).filter(|&i| i != 2).map(|i| 101 * i))
+                    .into_array(),
+            ),
+        ])
+        .unwrap()
+        .into_array();
+        let inputs = [Fixture::new(fact, HALF), Fixture::new(build, 68)];
+        let mut query = request(&inputs, JoinKind::Inner);
+        let VortexRelationalPlan::Aggregate(group) = &mut query else {
+            unreachable!()
+        };
+        group.measures.truncate(1);
+        let VortexRelationalPlan::Join(join) = &mut group.input else {
+            unreachable!()
+        };
+        join.columns.push(column(Side::Left, "label", "hidden"));
+        for lanes in [1, 4] {
+            let prepared = prepare_relational(&query, with_lanes(lanes)).unwrap();
+            let before = prepared.snapshot().reserved_without_source_segment_cache();
+            let pool = prepared.session.shared_memory_pool();
+            let mut sink =
+                crate::local_primitives::collect::JsonRows::new(&pool, 1 << 20, true).unwrap();
+            let result = prepared
+                .for_each_batch(&CancellationToken::default(), |array, context| {
+                    sink.append_native(&array, context)
+                });
+            let actual = sink.finish().unwrap();
+            if invalid_last {
+                assert_eq!(actual.value(), "");
+                let err = result.err().unwrap().to_string();
+                let reference = prepared
+                    .collect_jsonl(&CancellationToken::default())
+                    .err()
+                    .unwrap();
+                assert_eq!(err, reference.to_string());
+                assert!(err.contains("finite"), "{err}");
+                assert_eq!(prepared.snapshot().completed_executions, 0);
+            } else {
+                let execution = result.unwrap();
+                let work = &execution.native_io_certificate.join_work.direct_aggregate;
+                assert_eq!(work.source_batches_declined, 0);
+                assert_eq!(work.match_rows, 9);
+                assert_eq!(work.source_batches_direct, 3);
+                assert_eq!(work.match_batches, 9);
+                assert_eq!(work.validated_cells, 27);
+                let reference = prepared
+                    .collect_jsonl(&CancellationToken::default())
+                    .unwrap();
+                assert_eq!(actual.value(), reference.result_jsonl.value());
+                assert_eq!(json_rows(&reference), vec![json!({"tag":303, "rows":9})]);
+            }
+            drop(actual);
+            assert_eq!(
+                prepared.snapshot().reserved_without_source_segment_cache(),
+                before
+            );
+        }
+    }
+}
+
+#[test]
+fn held_join_respects_probe_headroom_and_releases_the_batch() {
+    let source = sources(PrimitiveArray::from_option_iter((0..ROWS).map(amount)).into_array());
+    let prepared = prepare_relational(&request(&source, JoinKind::Full), with_lanes(1)).unwrap();
+    let before = prepared.snapshot().reserved_without_source_segment_cache();
+    let pool = prepared.session.memory();
+    let budget = pool.snapshot();
+    let pressure = pool
+        .reserve(budget.limit_bytes - budget.reserved_bytes - (4 << 20))
+        .unwrap();
+    let collect = || {
+        let mut rows = Vec::new();
+        let result = prepared
+            .for_each_batch(&CancellationToken::default(), |array, context| {
+                let mut sink =
+                    crate::local_primitives::collect::JsonRows::new(context.memory(), 8192, true)?;
+                sink.append_native(&array, context)?;
+                rows.extend(sink.finish()?.value().lines().map(str::to_owned));
+                Ok(())
+            })
+            .unwrap();
+        let work = &result.native_io_certificate.join_work.direct_aggregate;
+        assert_eq!(work.match_batches, 8);
+        assert_eq!(work.aggregate_rows, ROWS as u64);
+        (work.source_batches_direct, rows)
+    };
+    let constrained = collect();
+    assert_eq!(constrained.0, 8);
+    drop(pressure);
+    let unconstrained = collect();
+    assert_eq!(unconstrained.0, 4);
+    assert_eq!(constrained.1, unconstrained.1);
+    assert_eq!(
+        prepared.snapshot().reserved_without_source_segment_cache(),
+        before
+    );
+}
+
+#[test]
 fn grouped_probe_ranges_keep_first_seen_order_exact_sums_and_one_build_tail() {
     let source = sources(PrimitiveArray::from_option_iter((0..ROWS).map(amount)).into_array());
     for kind in [
