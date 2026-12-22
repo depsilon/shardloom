@@ -7,7 +7,7 @@ use super::{
         Batch, IndexInput, SourceRow, Table, TakeIndices, failed, take_column, take_indices,
     },
     native_relational_expression::Expression,
-    native_relational_index::{JoinKeys, RowIndex},
+    native_relational_index::{JoinKeys, RowIndex, Sequence},
     native_relational_matches::ProbeRows,
     native_relational_probe_filter::BuildKeys,
     native_relational_set::{RowSet, SharedRef},
@@ -74,7 +74,7 @@ pub(super) struct Join<'a> {
     extrema: Option<extrema::Extrema>,
     build_finished: bool,
     integer: integer::State,
-    sequence: Option<integer::Sequence>,
+    sequence: Option<Sequence>,
 }
 
 impl<'a> Join<'a> {
@@ -109,7 +109,7 @@ impl<'a> Join<'a> {
         memory: &LiveMemoryPool,
     ) -> Result<Self> {
         let mut join = Self::new(spec, memory)?;
-        join.sequence = integer::Sequence::bind(spec, left);
+        join.sequence = integer::admits_sequence(spec, left).then(Sequence::default);
         if let Some(extrema) = extrema::Extrema::bind(spec, left, memory)? {
             join.index = RowIndex::for_set(memory)?;
             join.extrema = Some(extrema);
@@ -161,7 +161,7 @@ impl<'a> Join<'a> {
                 if prefix.extend(batch, rows.start, rows.end, context)? {
                     return context.check_cancelled();
                 }
-                // No entry has been published. A hole, duplicate, NULL or
+                // No entry has been published. An inversion, NULL or
                 // incompatible key gives the original index the full prefix.
                 self.sequence = None;
                 self.hash_from(0, context)?;
@@ -263,12 +263,14 @@ impl<'a> Join<'a> {
             membership.seal_join(order, context)?;
             self.integer.reuse_membership(membership.index()?);
         } else if !self.spec.right_keys.is_empty() {
-            let keys = if let Some(order) = self
-                .sequence
-                .as_ref()
-                .and_then(|s| s.completed(&self.spec, left_fields, self.right.rows()))
-            {
-                JoinKeys::Consecutive(order, self.right.rows())
+            let ordered = match (&self.sequence, left_fields) {
+                (Some(sequence), Some(fields)) if integer::admits_sequence(&self.spec, fields) => {
+                    sequence.completed(&self.right, context)?
+                }
+                _ => None,
+            };
+            let keys = if let Some(keys) = ordered {
+                keys
             } else {
                 if self.sequence.take().is_some() {
                     self.hash_from(0, context)?;
@@ -383,17 +385,26 @@ impl<'a> Join<'a> {
         };
         // If a batch changes physical type the signed slice cannot bind.
         // Use the ordinary key owner's exact conversion and equality proof.
-        if let Some(interval) = self.index.consecutive() {
+        let interval = self.index.consecutive();
+        let runs = self.index.runs();
+        if interval.is_some() || runs.is_some() {
             context.check_cancelled()?;
             let (key, selection) = left.first_key()?;
             let local = selection.map_or(row, |rows| rows[row]);
-            let Some(entry) = key
-                .exact_i64(local)?
-                .and_then(|value| interval.entry(value))
-            else {
+            let Some(value) = key.exact_i64(local)? else {
                 return Ok(None);
             };
-            return Ok(equal(entry)?.then_some(entry));
+            let found = if let Some(runs) = runs {
+                runs.entry(value).map(|entry| (entry, runs.first(entry)))
+            } else {
+                interval
+                    .and_then(|order| order.entry(value))
+                    .map(|entry| (entry, entry))
+            };
+            let Some((entry, first)) = found else {
+                return Ok(None);
+            };
+            return Ok(equal(first)?.then_some(entry));
         }
         self.index.find(hash, context.cancellation(), equal)
     }

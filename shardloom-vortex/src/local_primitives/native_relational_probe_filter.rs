@@ -70,7 +70,7 @@ impl ProbeRuntimeFilter {
                         field(name).is_some_and(|column| is_infallible_key_dtype(&column))
                     })
             }
-            ProbeMembership::Ordinals(_) => {
+            ProbeMembership::Ordinals(_) | ProbeMembership::Runs(_) => {
                 matches!(self.probe_columns.as_slice(), [name] if matches!(field(name), Some(DType::Primitive(PType::I64, _))))
             }
         };
@@ -219,15 +219,15 @@ pub(crate) struct SourceFilterSatisfaction {
 /// representation leaves the filter pending for exact join evaluation.
 enum ProbeTest<'a> {
     Hash(&'a Batch, &'a ProbeBloomFilter),
-    Signed(IntegerKey<'a>, Ordinals),
+    Signed(IntegerKey<'a>, &'a ProbeMembership),
 }
 
 impl<'a> ProbeTest<'a> {
     fn bind(batch: &'a Batch, membership: &'a ProbeMembership) -> Result<Option<Self>> {
         Ok(match membership {
             ProbeMembership::Bloom(bloom) => Some(Self::Hash(batch, bloom)),
-            ProbeMembership::Ordinals(order) => {
-                IntegerKey::bind(batch)?.map(|key| Self::Signed(key, *order))
+            ProbeMembership::Ordinals(_) | ProbeMembership::Runs(_) => {
+                IntegerKey::bind(batch)?.map(|key| Self::Signed(key, membership))
             }
         })
     }
@@ -237,10 +237,15 @@ impl<'a> ProbeTest<'a> {
             Self::Hash(batch, bloom) => Ok(batch
                 .hash(row, false)?
                 .is_some_and(|hash| bloom.contains(hash))),
-            Self::Signed(key, order) => Ok(key
-                .value(row)
-                .and_then(|value| order.entry(value))
-                .is_some()),
+            Self::Signed(key, membership) => {
+                Ok(key.value(row).is_some_and(|value| match membership {
+                    ProbeMembership::Ordinals(order) => order.entry(value).is_some(),
+                    ProbeMembership::Runs(runs) => runs.entry(value).is_some(),
+                    ProbeMembership::Bloom(_) => {
+                        unreachable!("signed membership requires ordered keys")
+                    }
+                }))
+            }
         }
     }
 }
@@ -460,8 +465,11 @@ impl SingleKeySummary {
         table: &dyn BuildKeys,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Self> {
-        if let Some(order) = index.ordinals() {
-            let (min, max) = order.bounds();
+        if let Some((min, max)) = index
+            .ordinals()
+            .map(Ordinals::bounds)
+            .or_else(|| index.runs().map(|runs| runs.bounds()))
+        {
             return Ok(Self::Signed {
                 min,
                 max,

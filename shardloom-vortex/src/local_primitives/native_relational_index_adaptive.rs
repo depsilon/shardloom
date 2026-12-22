@@ -1,7 +1,7 @@
 //! Optional adaptation of an immutable, fully validated native join build.
 
 use super::super::native_capacity::{ReservedVec, bytes, has_headroom};
-use super::{EMPTY, RowIndex, failed};
+use super::{EMPTY, RowIndex, failed, runs::Runs};
 use shardloom_core::{Result, ShardLoomError, native_join_work::NativeJoinWork};
 use shardloom_exec::compute_pool::CancellationToken;
 use std::sync::{
@@ -28,14 +28,6 @@ impl Ordinals {
             .then_some(Self { first, last })
     }
 
-    pub(in super::super) fn first(self) -> i64 {
-        self.first
-    }
-
-    pub(in super::super) fn last(self) -> i64 {
-        self.last
-    }
-
     pub(crate) fn bounds(self) -> (i64, i64) {
         (self.first.min(self.last), self.first.max(self.last))
     }
@@ -49,11 +41,12 @@ impl Ordinals {
     }
 }
 
-/// A scan and its join share one completed membership decision. Only a
-/// hashed membership allocates bits. A proven interval needs its endpoints.
+/// A scan and its join share one completed membership decision. Exact
+/// integer lookups use the same endpoints or ranges at both boundaries.
 pub(crate) enum ProbeMembership {
     Bloom(ProbeBloomFilter),
     Ordinals(Ordinals),
+    Runs(Arc<Runs>),
 }
 
 pub(crate) struct ProbeBloomFilter {
@@ -68,11 +61,11 @@ impl ProbeBloomFilter {
     }
 }
 
-#[derive(Clone, Copy)]
 pub(in super::super) enum JoinKeys {
     Membership(Option<Ordinals>),
     Rows(Option<Ordinals>),
     Consecutive(Ordinals, usize),
+    Runs(Arc<Runs>),
 }
 
 #[derive(Default)]
@@ -151,6 +144,51 @@ impl RowIndex {
         }
     }
 
+    pub(in super::super) fn runs(&self) -> Option<&Arc<Runs>> {
+        match self.adaptive.filter.as_deref() {
+            Some(ProbeMembership::Runs(runs)) => Some(runs),
+            _ => None,
+        }
+    }
+
+    // Physical runs are already stable ranges. The probe and scan can share
+    // their exact membership without allocating Bloom bits or hot-row lists.
+    fn seal_runs(&mut self, runs: Arc<Runs>, cancellation: &CancellationToken) -> Result<()> {
+        if self.unique_rows() != 0 || runs.len() < FILTER_MIN_KEYS {
+            return Err(failed());
+        }
+        let mut work = NativeJoinWork::default();
+        work.runtime_filter.considered = 1;
+        work.runtime_filter.build_keys = runs.len() as u64;
+        work.runtime_filter.admitted = 1;
+        work.runtime_filter.ordered_range_builds = 1;
+        work.runtime_filter.ordered_range_rows = runs.rows() as u64;
+        work.runtime_filter.ordered_range_bytes = runs.retained_bytes()?;
+        work.skew.considered = 1;
+        if runs.has_duplicates() {
+            for entry in 0..runs.len() {
+                if entry.is_multiple_of(1024) {
+                    cancellation.check()?;
+                }
+                let len = runs.range(entry).ok_or_else(failed)?.len();
+                if len >= HOT_MIN_ROWS {
+                    work.skew.hot_groups += 1;
+                    work.skew.hot_rows += len as u64;
+                }
+            }
+            work.skew.admitted_groups = work.skew.hot_groups;
+            work.skew.admitted_rows = work.skew.hot_rows;
+        }
+        cancellation.check()?;
+        self.adaptive = State {
+            sealed: true,
+            filter: Some(Arc::new(ProbeMembership::Runs(runs))),
+            work,
+            ..Default::default()
+        };
+        Ok(())
+    }
+
     /// Only completed join owners call this. Mutable grouping/window/set
     /// owners never acquire a filter whose membership they can invalidate.
     pub(in super::super) fn seal_join(
@@ -161,6 +199,9 @@ impl RowIndex {
         cancellation.check()?;
         if self.adaptive.sealed {
             return Ok(());
+        }
+        if let JoinKeys::Runs(runs) = keys {
+            return self.seal_runs(runs, cancellation);
         }
         let mut state = State::default();
         let mut work = NativeJoinWork::default();
@@ -173,6 +214,7 @@ impl RowIndex {
                 return Err(failed());
             }
             state.consecutive_rows = rows;
+            work.runtime_filter.consecutive_builds = 1;
             rows
         } else {
             self.unique_rows()
@@ -412,6 +454,14 @@ impl State {
             increment_atomic(&self.runtime_filter_index_lookups_avoided)?;
         }
         Ok(possible)
+    }
+
+    pub(super) fn visit_run(&self, len: usize) -> Result<bool> {
+        if len < HOT_MIN_ROWS {
+            return Ok(false);
+        }
+        increment_atomic(&self.skew_range_visits)?;
+        Ok(true)
     }
 
     pub(super) fn hot_rows(&self, entry: usize) -> Result<Option<&[usize]>> {

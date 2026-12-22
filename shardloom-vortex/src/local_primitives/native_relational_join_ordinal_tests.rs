@@ -4,6 +4,9 @@ use crate::local_primitives::native_relational_probe_filter::apply_membership_ma
 #[path = "native_relational_join_membership_order_tests.rs"]
 mod membership_order_tests;
 
+#[path = "native_relational_join_run_tests.rs"]
+mod run_tests;
+
 fn probe_schema() -> [(String, DType); 2] {
     [
         (
@@ -226,6 +229,7 @@ fn check_sequence_build(
             let work = shared.join_work()?;
             if implicit {
                 assert_eq!(work.runtime_filter.build_keys, keys.len() as u64);
+                assert_eq!(work.runtime_filter.consecutive_builds, 1);
                 assert_eq!(work.runtime_filter.retained_bytes, 0);
                 assert_eq!(work.runtime_filter.admitted, 1);
                 assert_eq!(work.skew.hot_groups, 0);

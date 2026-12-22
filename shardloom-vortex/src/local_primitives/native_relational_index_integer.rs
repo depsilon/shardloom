@@ -13,6 +13,7 @@ pub(in super::super) const MIN_KEYS: usize = 128;
 
 pub(in super::super) enum Directory {
     Ordered(Ordinals),
+    Runs(std::sync::Arc<super::runs::Runs>),
     Slots {
         minimum: i64,
         entries: ReservedVec<usize>,
@@ -23,6 +24,7 @@ impl Directory {
     pub(in super::super) fn entry(&self, value: i64) -> Option<usize> {
         match self {
             Self::Ordered(order) => order.entry(value),
+            Self::Runs(runs) => runs.entry(value),
             Self::Slots { minimum, entries } => {
                 usize::try_from(i128::from(value) - i128::from(*minimum))
                     .ok()
@@ -50,6 +52,9 @@ impl Directory {
         context.check_cancelled()?;
         if let Some(ordinals) = index.ordinals() {
             return Ok(Admission::Admitted(Self::Ordered(ordinals)));
+        }
+        if let Some(runs) = index.runs() {
+            return Ok(Admission::Admitted(Self::Runs(runs.clone())));
         }
         let keys = index.unique_rows();
         if keys < MIN_KEYS {
