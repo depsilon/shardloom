@@ -3249,6 +3249,50 @@ original encounter ordinals for ties. An order led by the unique key
 fills the heap once. Every case still checks the total of every shared
 key and restores encounter order before publication.
 
+### Preserve the scope of a completed source decision
+
+The [scale study](../benchmarks/parquet-arrow-2026-12-21/scale-review/README.md)
+separates physical width and prior use in the same held context. When
+group width was fixed and earlier column reuse excluded, five of six
+query shapes got cheaper per row with more rows. The inner join was
+the exception. Reusing fields does not necessarily preserve their
+encoding or the work previously done on them.
+
+A literal UTF-8 prefix can define an exact interval. Ordered comparisons
+must preserve nulls, Unicode scalar order, the final maximum scalar and
+SQL escape handling. An applied runtime interval can also prove exact
+integer membership for a sealed, gapless build. A min/max pair by
+itself cannot establish that every intermediate key is present.
+Retain residual work for unproved predicates. Selection does not
+discharge multiplicity, output order, source identity or late errors.
+
+The [combined text experiment](../benchmarks/parquet-arrow-2026-12-21/borrowed-text-predicate/README.md),
+[partition experiment](../benchmarks/parquet-arrow-2026-12-21/window-partition-histogram/README.md)
+[exact source intervals](../benchmarks/parquet-arrow-2026-12-21/exact-source-intervals/README.md)
+and [Top-K page comparison](../benchmarks/parquet-arrow-2026-12-21/ordered-page-cutoff/README.md)
+are excluded from the retained build. The improvements on individual
+requests motivate new experiments. Comparing pages to a stable winner
+reduced repeated ordering work. The next test must address payload
+intake before that boundary and retain validation of losing rows.
+
+The [cross-format comparison](../benchmarks/parquet-arrow-2026-12-21/scale-review/exposure.md)
+separates opportunities on the scale probes from those across all
+489 requests. The three label queries account for 54.8% of the 5M
+engine total. Joins alone account for 32.3% on the wider workload.
+The Vortex join has a larger process footprint than the corresponding
+IPC join at the same scan rows and worker counts. Their grouped
+control is much closer. Check actual source fields, range ownership
+and retained positions before moving work into a different hash table.
+
+For ordered DISTINCT, the existing [dictionary map](../../shardloom-vortex/src/local_primitives/native_relational_set_dictionary.rs)
+already checks exact domain equivalence across batches. The
+[Parquet reader](../../shardloom-vortex/src/universal_format_io/demanded/parquet_decoder.rs)
+can select ordinary metadata when coverage is active. Record what
+the reducer receives on a fresh miss as well as a hit before
+proposing another cache. The [ordered tests](../benchmarks/parquet-arrow-2026-12-21/scale-review/README.md#execution-queue-and-acceptance-tests)
+also cover operator-local state, selection representation, worker
+assignment and growing partitions.
+
 ## What an ordinary request can use
 
 The [component inventory](native-shared-capability-owner-map-2026-11-17.md)

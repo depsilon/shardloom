@@ -421,18 +421,37 @@ records completed decisions. Preserve the per-request regressions.
         with the exact integer keys already held by the final two scan
         owners. Retain the change. All five 5M counts improved and a
         losing group still reports overflow.
-      - [ ] Trace window partition ownership across batches. Reuse the
-        integer domain of the shared order where possible. Check late
-        extrema, duplicate keys, stable ties and worker boundaries.
-    - The next three tests account for 65.54% of positive 5M gaps to
-      the fastest rival per query on the ranked count build. Use the
-      same SQL-through-Arrow comparison after the shared work.
-    - [ ] **String prefix filtering.** Check dictionary and selection
-      reuse across FileKernel and Vortex before any string conversion.
-    - [ ] **Top 100.** Keep value and ID ordering plus selected source
-      coordinates through the final label gather. Preserve stable ties.
-    - [ ] **String DISTINCT.** Check dictionary identity and group
-      remapping before hashing independently materialized labels.
+      - [x] [Window partition histograms](../benchmarks/parquet-arrow-2026-12-21/window-partition-histogram/README.md)
+        lowered engine time and missed the original workflow decision.
+        Leave this version out.
+    - [x] [Scale and source reuse](../benchmarks/parquet-arrow-2026-12-21/scale-review/README.md).
+      Separate added time and relative gap growth. All 96 answers
+      matched at fixed sizes, group widths and primer identities.
+      Preserve the original scored observations and the unchanged controls.
+    - [x] [Borrowed text and literal ranges](../benchmarks/parquet-arrow-2026-12-21/borrowed-text-predicate/README.md)
+      reduced the 5M prefix engine time from 95.389 to 18.225 ms.
+      Drop the combined change. The 489 workflows regressed.
+    - [x] [Exact intervals](../benchmarks/parquet-arrow-2026-12-21/exact-source-intervals/README.md)
+      tested literal prefixes and dense integer membership together.
+      The 26 scale probes improved. The 489 workflows regressed.
+      Keep the original decision and separate a future prefix-only trial.
+    - [ ] [Shared execution priorities](../benchmarks/parquet-arrow-2026-12-21/scale-review/exposure.md).
+      Use the [acceptance checks](../benchmarks/parquet-arrow-2026-12-21/scale-review/README.md#execution-queue-and-acceptance-tests)
+      in order. Check both first use and prior coverage above the resident cap.
+      - [ ] **Top-K.** Reject only proven losing pages and compact at
+        the held input boundary. Preserve validation and stable order.
+      - [ ] **String DISTINCT.** Check dictionary delivery to the existing
+        cross-batch map before changing key lookup or retention.
+      - [ ] **Joins.** Trace live fields, source ranges and match positions
+        for the same grouped joins on direct and prepared Vortex.
+      - [ ] **Grouping.** Compare partial reduction with the state bytes
+        and final merge it creates for each worker.
+      - [ ] **Filters.** Carry clustered or fragmented selections into
+        the next operator without assembling unnecessary payload.
+      - [ ] **Locality and workers.** Vary key layout and work assignment
+        independently. Confirm the executing owner applies each change.
+      - [ ] **Windows.** Test growing partitions and reuse compatible
+        partition and peer order across frames.
     - Reuse saved comparisons. Preserve every failed observation and
       report both sizes and the original decision cohorts separately.
   - Supporting evidence by area, in the order of the original intake.

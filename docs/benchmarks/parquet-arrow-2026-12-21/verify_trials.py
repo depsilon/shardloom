@@ -24,6 +24,10 @@ STUDIES = {
     "complete-domain-validation": ("range-ownership", False),
     "indexed-set-input": ("complete-domain-validation", False),
     "ranked-key-sweep": ("indexed-set-input", False),
+    "window-partition-histogram": ("ranked-key-sweep", False),
+    "borrowed-text-predicate": ("ranked-key-sweep", False),
+    "exact-source-intervals": ("ranked-key-sweep", False),
+    "ordered-page-cutoff": ("ranked-key-sweep", False),
 }
 
 
