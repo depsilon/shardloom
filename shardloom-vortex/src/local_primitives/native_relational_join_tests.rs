@@ -13,6 +13,9 @@ mod condition_tests;
 #[path = "native_relational_join_existence_tests.rs"]
 mod existence_tests;
 
+#[path = "native_relational_join_extrema_tests.rs"]
+mod extrema_tests;
+
 #[path = "native_relational_asof_tests.rs"]
 mod asof_tests;
 

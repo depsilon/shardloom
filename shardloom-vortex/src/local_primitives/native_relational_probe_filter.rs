@@ -139,12 +139,31 @@ pub(crate) fn exact_probe_interval<'a>(
     .then_some((key, lo, hi))
 }
 
+/// Provide one validated representative per entry in the sealed index.
+/// Nested keys cannot supply scalar source bounds.
+pub(super) trait BuildKeys {
+    fn representative(&self, row: usize) -> Result<Option<(Cell, bool)>>;
+}
+
+impl BuildKeys for Table {
+    fn representative(&self, row: usize) -> Result<Option<(Cell, bool)>> {
+        let (column, local) = self.key(row, 0)?;
+        if column.is_nested() {
+            return Ok(None);
+        }
+        Ok(Some((
+            column.raw_cell(local)?,
+            column.prefers_unsigned_predicate(),
+        )))
+    }
+}
+
 pub(super) fn build_probe_filters<'a>(
     kind: Kind,
     has_asof: bool,
     keys: impl ExactSizeIterator<Item = &'a String>,
     need_membership: bool,
-    table: &Table,
+    table: &dyn BuildKeys,
     index: &RowIndex,
     context: &NativeExecutionContext<'_>,
 ) -> Result<Vec<ProbeRuntimeFilter>> {
@@ -438,7 +457,7 @@ enum SingleKeySummary {
 impl SingleKeySummary {
     fn for_index(
         index: &RowIndex,
-        table: &Table,
+        table: &dyn BuildKeys,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Self> {
         if let Some(order) = index.ordinals() {
@@ -454,14 +473,10 @@ impl SingleKeySummary {
             if entry.is_multiple_of(1024) {
                 context.check_cancelled()?;
             }
-            let (column, local_row) = table.key(first_row, 0)?;
-            if column.is_nested() {
+            let Some((value, unsigned)) = table.representative(first_row)? else {
                 return Ok(Self::Incompatible);
-            }
-            summary.observe(
-                column.raw_cell(local_row)?,
-                column.prefers_unsigned_predicate(),
-            )?;
+            };
+            summary.observe(value, unsigned)?;
             if matches!(summary, Self::Incompatible) {
                 break;
             }

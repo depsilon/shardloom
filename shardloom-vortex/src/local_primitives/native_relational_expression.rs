@@ -952,7 +952,7 @@ fn cast(array: &ArrayRef, dtype: &DType, context: &NativeExecutionContext<'_>) -
     }
 }
 
-fn compare(order: std::cmp::Ordering, op: ComparisonOp) -> bool {
+pub(super) fn compare(order: std::cmp::Ordering, op: ComparisonOp) -> bool {
     match op {
         ComparisonOp::Eq => order.is_eq(),
         ComparisonOp::NotEq => !order.is_eq(),

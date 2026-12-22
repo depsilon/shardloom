@@ -954,7 +954,7 @@ impl<'a> Binder<'a> {
         validate_unique(&fields)?;
         let condition = self.bind_join_predicate(&join, &left.fields, &mut right)?;
         let mut right_key_fields = Vec::new();
-        if matches!(join.kind, JoinKind::LeftSemi | JoinKind::LeftAnti) && condition.is_none() {
+        if matches!(join.kind, JoinKind::LeftSemi | JoinKind::LeftAnti) {
             self.charge_names(right_keys.iter().map(String::as_str))?;
             for name in &right_keys {
                 if !right_key_fields.iter().any(|(prior, _)| prior == name) {
