@@ -48,7 +48,12 @@ list. The 5M join therefore covers 49,011,370 extra obligations. The
 1M join covers 10,000,000 extra. A proof can clear many of these at
 once. There is no conversion count in those numbers.
 
-## Next test
+## Validation and reuse
+
+The [held input trial](../held-probe-pages/README.md) tested step 2
+below with a later parent. It kept all validation obligations and
+reduced the number of times the join bound the probe. Questions about
+individual fields and physical reads remain open.
 
 The [older field trace](../../../architecture/request-costs-2026-12-17.md#which-values-converted)
 predates the [build-side token directory](../../native-requests-source-reuse-2026-12-16/README.md#hidden-vortex-token-runs).

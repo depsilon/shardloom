@@ -111,12 +111,14 @@ impl Shared {
             &mut work,
         )? {
             work.source_batches_declined = 1;
-            self.before.apply(array, context, &mut |array| {
-                self.join
-                    .consume_shared(array, context, batch_rows, &mut |array| {
-                        self.output(aggregate, array, context, batch_rows)
-                    })
-                    .map(|_| ())
+            ordinary_pages(array, &self.fields, batch_rows, context, &mut |array| {
+                self.before.apply(array, context, &mut |array| {
+                    self.join
+                        .consume_shared(array, context, batch_rows, &mut |array| {
+                            self.output(aggregate, array, context, batch_rows)
+                        })
+                        .map(|_| ())
+                })
             })?;
         }
         record_work(context, work)
@@ -145,6 +147,22 @@ impl Shared {
         })?;
         context.record_native_join_work(&self.join.join_work()?)
     }
+}
+
+/// A declined position owner gives the ordinary operator its original
+/// bounded input pages, without another file scan or another build.
+pub(super) fn ordinary_pages(
+    array: ArrayRef,
+    fields: &[(String, DType)],
+    batch_rows: usize,
+    context: &NativeExecutionContext<'_>,
+    consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
+) -> Result<()> {
+    if array.len() <= batch_rows {
+        return consume(array);
+    }
+    super::super::LocalSelection::all(array.len())
+        .for_each_batch(&array, fields, batch_rows, context, consume)
 }
 
 impl Reduction {

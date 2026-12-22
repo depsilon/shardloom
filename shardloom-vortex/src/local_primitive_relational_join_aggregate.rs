@@ -57,6 +57,97 @@ struct Sealed<'a> {
     direct: bool,
 }
 
+/// A serial probe retains the completed builds through the unmatched
+/// tail. It uses the same position reduction and page contract as workers.
+struct Local<'a> {
+    stages: ReservedVec<Stage<'a>>,
+    joins: ReservedVec<Join<'a>>,
+    fact: &'a Node,
+    input: &'a Node,
+    reduction: Option<Reduction>,
+    work: NativeJoinAggregateWork,
+    count_partial: bool,
+}
+
+impl Local<'_> {
+    fn consume(
+        &mut self,
+        array: ArrayRef,
+        aggregate: &mut Aggregate<'_>,
+        context: &NativeExecutionContext<'_>,
+        batch_rows: usize,
+    ) -> Result<()> {
+        let array = if let Some(reduction) = &self.reduction {
+            let Some(array) = reduction.consume(
+                (&self.fact.fields, array),
+                Probe::local(&self.stages.values, &mut self.joins.values)?,
+                aggregate,
+                context,
+                batch_rows,
+                &mut self.work,
+            )?
+            else {
+                return Ok(());
+            };
+            array
+        } else {
+            array
+        };
+        self.work.merge(NativeJoinAggregateWork {
+            source_batches_declined: 1,
+            ..Default::default()
+        })?;
+        probe::ordinary_pages(
+            array,
+            &self.fact.fields,
+            batch_rows,
+            context,
+            &mut |array| {
+                Plan::ordinary(
+                    &self.stages.values,
+                    self.input,
+                    &mut self.joins.values,
+                    (self.fact, array),
+                    context,
+                    batch_rows,
+                    &mut |array| {
+                        aggregate.consume_batch(&array, context, batch_rows, self.count_partial)
+                    },
+                )
+            },
+        )
+    }
+
+    fn finish(
+        self,
+        aggregate: &mut Aggregate<'_>,
+        context: &NativeExecutionContext<'_>,
+        batch_rows: usize,
+    ) -> Result<()> {
+        // Only the terminal join can preserve unmatched build rows. Finish
+        // even without a probe batch or after a representation decline.
+        if let (Some(last), Some(join)) = (self.stages.values.last(), self.joins.values.last()) {
+            join.finish(context, batch_rows, &mut |array| {
+                Plan::ordinary(
+                    &self.stages.values,
+                    self.input,
+                    &mut [],
+                    (last.node, array),
+                    context,
+                    batch_rows,
+                    &mut |array| {
+                        aggregate.consume_batch(&array, context, batch_rows, self.count_partial)
+                    },
+                )
+            })?;
+        }
+        for join in &self.joins.values {
+            context.record_native_join_work(&join.join_work()?)?;
+        }
+        record_work(context, self.work)
+    }
+}
+
 fn position_dtype(dtype: &DType) -> bool {
     matches!(
         dtype,
@@ -275,8 +366,26 @@ impl<'a> Plan<'a> {
         })
     }
 
-    fn can_distribute_probe(&self, spec: &Program, context: &NativeExecutionContext<'_>) -> bool {
-        self.stages.values.len() == 1 && context.cpu_lanes() > 1 && spec.merges_exact_ranges()
+    fn probe_input<'p>(
+        &self,
+        prepared: &PreparedVortexRelational,
+        (direct, filters): (bool, &'p [ProbeRuntimeFilter]),
+        spec: &Program,
+        context: &NativeExecutionContext<'_>,
+        batch_rows: usize,
+    ) -> (source_path::Input<'a, 'p>, bool) {
+        let single = direct && self.stages.values.len() == 1;
+        let try_workers = single && context.cpu_lanes() > 1 && spec.merges_exact_ranges();
+        let lend = single && self.stages.values[0].probe.values.iter().all(|origin| {
+            origin.source == 0
+                && matches!(&self.fact.fields[origin.column].1, DType::Primitive(ptype, _) if ptype.is_int())
+        });
+        let mut input =
+            source_path::Input::resolve(prepared, self.fact, filters, try_workers || lend);
+        if lend && let Some(chain) = &mut input.scan {
+            chain.lend_file_batch(batch_rows, context);
+        }
+        (input, try_workers)
     }
 
     pub(super) fn run(
@@ -289,15 +398,15 @@ impl<'a> Plan<'a> {
         count_partial: bool,
     ) -> Result<Aggregate<'static>> {
         let Sealed {
-            mut joins,
+            joins,
             dimensions,
             filters,
-            mut work,
+            work,
             direct,
         } = self.seal(prepared, spec, context, metrics, batch_rows)?;
         context.check_cancelled()?;
-        let try_workers = direct && self.can_distribute_probe(spec, context);
-        let input = source_path::Input::resolve(prepared, self.fact, &filters, try_workers);
+        let (input, try_workers) =
+            self.probe_input(prepared, (direct, &filters), spec, context, batch_rows);
         let reduction = Reduction {
             dimensions,
             groups: self.groups,
@@ -332,59 +441,23 @@ impl<'a> Plan<'a> {
             return Ok(aggregate);
         }
         let mut aggregate = spec.start(context.memory())?;
-        prepared.run_input(&input, context, metrics, batch_rows, None, &mut |array| {
-            let array = if direct {
-                let Some(array) = reduction.consume(
-                    (&self.fact.fields, array),
-                    Probe::local(&self.stages.values, &mut joins.values)?,
-                    &mut aggregate,
-                    context,
-                    batch_rows,
-                    &mut work,
-                )?
-                else {
-                    return Ok(());
-                };
-                array
-            } else {
-                array
-            };
-            work.merge(NativeJoinAggregateWork {
-                source_batches_declined: 1,
-                ..Default::default()
-            })?;
-            Self::ordinary(
-                &self.stages.values,
-                self.input,
-                &mut joins.values,
-                (self.fact, array),
-                context,
-                batch_rows,
-                &mut |array| aggregate.consume_batch(&array, context, batch_rows, count_partial),
-            )
+        let input_rows = input
+            .scan
+            .as_ref()
+            .map_or(batch_rows, |chain| chain.delivery_rows(batch_rows));
+        let mut local = Local {
+            stages: self.stages,
+            joins,
+            fact: self.fact,
+            input: self.input,
+            reduction: direct.then_some(reduction),
+            work,
+            count_partial,
+        };
+        prepared.run_input(&input, context, metrics, input_rows, None, &mut |array| {
+            local.consume(array, &mut aggregate, context, batch_rows)
         })?;
-        // Only the terminal join can preserve unmatched build rows. Finish
-        // even without a probe batch and on a uniqueness or storage decline.
-        // Its array has crossed the join barrier. Replay only the projections.
-        if let (Some(last), Some(join)) = (self.stages.values.last(), joins.values.last()) {
-            join.finish(context, batch_rows, &mut |array| {
-                Self::ordinary(
-                    &self.stages.values,
-                    self.input,
-                    &mut [],
-                    (last.node, array),
-                    context,
-                    batch_rows,
-                    &mut |array| {
-                        aggregate.consume_batch(&array, context, batch_rows, count_partial)
-                    },
-                )
-            })?;
-        }
-        for join in &joins.values {
-            context.record_native_join_work(&join.join_work()?)?;
-        }
-        record_work(context, work)?;
+        local.finish(&mut aggregate, context, batch_rows)?;
         Ok(aggregate)
     }
 

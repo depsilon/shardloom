@@ -212,22 +212,27 @@ impl PositionProbe<'_, '_> {
             Self::Shared(join) => join,
         };
         let integer = join.integer.probe(left)?;
-        join.consume_equijoin(
-            left,
-            context,
-            integer.as_ref(),
-            probe_only,
-            &mut |position, ordinal| {
-                join.mark_accepted(ordinal);
-                right.push(ordinal, join.right.rows())?;
-                parents.values.push(position);
-                if parents.values.len() == batch_rows {
-                    right.flush(&mut parents.values, join.right.rows(), context, consume)?;
-                }
-                Ok(())
-            },
-        )?;
-        right.flush(&mut parents.values, join.right.rows(), context, consume)?;
+        // The sealed join emits at most one match per input row. Flush
+        // at the original input boundaries, even for sparse matches, so
+        // no later column or page can report an error out of order.
+        for start in (0..left.len()).step_by(batch_rows) {
+            context.check_cancelled()?;
+            let end = start.saturating_add(batch_rows).min(left.len());
+            join.consume_equijoin(
+                left,
+                start..end,
+                context,
+                integer.as_ref(),
+                probe_only,
+                &mut |position, ordinal| {
+                    join.mark_accepted(ordinal);
+                    right.push(ordinal, join.right.rows())?;
+                    parents.values.push(position);
+                    Ok(())
+                },
+            )?;
+            right.flush(&mut parents.values, join.right.rows(), context, consume)?;
+        }
         context.check_cancelled()
     }
 }

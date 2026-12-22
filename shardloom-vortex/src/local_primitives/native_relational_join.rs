@@ -422,7 +422,14 @@ impl<'a> Join<'a> {
         if self.spec.condition.is_some() {
             self.consume_condition(left, context, batch_rows, &mut emit)?;
         } else {
-            self.consume_equijoin(left, context, integer.as_ref(), probe_only, &mut emit)?;
+            self.consume_equijoin(
+                left,
+                0..left.array.len(),
+                context,
+                integer.as_ref(),
+                probe_only,
+                &mut emit,
+            )?;
         }
         self.spec.flush(
             &self.right,
@@ -439,6 +446,7 @@ impl<'a> Join<'a> {
     fn consume_equijoin(
         &self,
         left: &impl ProbeRows,
+        rows: std::ops::Range<usize>,
         context: &NativeExecutionContext<'_>,
         integer: Option<&integer::Probe<'_>>,
         probe_only: bool,
@@ -447,7 +455,7 @@ impl<'a> Join<'a> {
         // The build cannot change during a probe. Only duplicates need
         // the ordered chain or a hot range, including in a match frame.
         let unique = !self.index.has_duplicates();
-        for row in 0..left.len() {
+        for row in rows {
             if row.is_multiple_of(1024) {
                 context.check_cancelled()?;
             }

@@ -157,18 +157,19 @@ fn membership_order_preserves_position_output_and_rechecks_each_physical_batch()
             let probe = Batch::new(signed,&binding.left_keys,context)?;
             let observation = cost::Session::start();
             let node = cost::node("membership_order",1,false,false);
-            let mut positions = Vec::new();
+            let mut frames = Vec::new();
             {
                 let _scope = node.scope(Phase::ProbeMatch);
                 PositionProbe::Local(&mut join).match_positions(&probe, context, 2, &mut |rows,build|{
                     assert!(matches!(build, BuildRows::Borrowed(None)));
-                    positions.extend_from_slice(rows);
+                    frames.push(rows.to_vec());
                     Ok(())
                 })?;
             }
             let work = observation.finish().integer_lookup_work[0];
             assert_eq!((work.probe_rows, work.null_rows, work.matched_rows), (5,1,3));
-            assert_eq!(positions, if kind == Kind::LeftSemi {vec![0,3,4]} else {vec![1,2]});
+            // A missing match cannot bring a later page into this one.
+            assert_eq!(frames, if kind == Kind::LeftSemi {vec![vec![0],vec![3],vec![4]]} else {vec![vec![1],vec![2]]});
         }
         Ok(())
     }).unwrap();

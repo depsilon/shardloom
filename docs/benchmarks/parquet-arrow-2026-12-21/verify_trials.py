@@ -30,6 +30,7 @@ STUDIES = {
     "ordered-page-cutoff": ("ranked-key-sweep", False),
     "dictionary-consumption": ("ranked-key-sweep", False),
     "scale-intervals-and-ordering": ("dictionary-consumption", False),
+    "held-probe-pages": ("scale-intervals-and-ordering", False),
 }
 
 

@@ -446,10 +446,12 @@ records completed decisions. Preserve the per-request regressions.
         dictionary build. All [three workloads](../benchmarks/parquet-arrow-2026-12-21/workloads.md)
         improved. The 5M filter and Top 100 used 83.73% and 33.51%
         less engine time respectively. Both still owe key inspection.
-      - [ ] **Joins.** [Ten saved requests](../benchmarks/parquet-arrow-2026-12-21/scale-review/join-fields.md)
-        show nine extra probe fields and one build field on both Vortex
-        inputs. Address repeated probe work with the same selected-value
-        checks, source identity, memory grants and match order.
+      - [x] **Join input reuse.** Keep [held probe batches](../benchmarks/parquet-arrow-2026-12-21/held-probe-pages/README.md).
+        Each Vortex input used 1,707 batches instead of 6,770 across 25
+        requests. Preserve ordered match frames, memory grants and all
+        [selected fields](../benchmarks/parquet-arrow-2026-12-21/scale-review/join-fields.md).
+        Fewer batches did not guarantee fewer reads. Field omission
+        still requires an exact proof for that source and logical type.
       - [ ] **Grouping.** Check dictionary reuse on mixed keys. Compare
         partial reduction with the state bytes
         and final merge it creates for each worker.

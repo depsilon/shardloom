@@ -364,6 +364,7 @@ pub(super) struct ScanPath<'n, 'p> {
     pub(super) probes: Probes<'p>,
     pub(super) file_probe: scan::FileProbe,
     pub(super) file_expressions: Option<&'n Arc<BoundScanExpressions>>,
+    lend_batch: bool,
 }
 
 impl<'n, 'p> ScanPath<'n, 'p> {
@@ -428,7 +429,40 @@ impl<'n, 'p> ScanPath<'n, 'p> {
             steps,
             probes,
             file_probe,
+            lend_batch: false,
         })
+    }
+
+    /// A blocking reduction consumes the held batch before any output sink
+    /// can see it. Preserve smaller explicit pages and the reader's grant.
+    /// Direct projections only borrow or rename fields. Filters and
+    /// computed expressions still need the original evaluation pages.
+    pub(super) fn lend_file_batch(
+        &mut self,
+        batch_rows: usize,
+        context: &NativeExecutionContext<'_>,
+    ) {
+        self.lend_batch = batch_rows == super::BATCH_ROWS
+            && matches!(self.source, ScanSource::File(_))
+            && self.steps.iter().all(|step| match step {
+                Step::ProjectionKernel(_) => true,
+                Step::Project(_, expressions) => transform::column_projection(expressions),
+                Step::Filter(..) => false,
+            })
+            && self.residual.is_none()
+            && self.plan.filter.is_none()
+            && self.plan.pushdown_predicate.is_none()
+            && self.plan.residual_predicate.is_none()
+            && self.probes.iter().all(|probe| probe.membership.is_none())
+            && scan::has_batch_headroom(self.fields, context);
+    }
+
+    pub(super) fn delivery_rows(&self, batch_rows: usize) -> usize {
+        if self.lend_batch {
+            scan::SCAN_ROWS
+        } else {
+            batch_rows
+        }
     }
 
     pub(super) fn finish(&self, metrics: &Metrics<'_>) -> Result<()> {
@@ -466,10 +500,10 @@ impl<'n, 'p> Input<'n, 'p> {
         prepared: &PreparedVortexRelational,
         node: &'n Node,
         filters: &'p [ProbeRuntimeFilter],
-        try_workers: bool,
+        need_scan: bool,
     ) -> Self {
         let scan =
-            if try_workers || !filters.is_empty() || matches!(&node.kind, NodeKind::Scan { .. }) {
+            if need_scan || !filters.is_empty() || matches!(&node.kind, NodeKind::Scan { .. }) {
                 ScanPath::build(prepared, node, filters)
             } else {
                 None

@@ -3310,6 +3310,13 @@ before publishing any result. A future attempt to avoid reading a
 losing payload needs separate evidence that validation can be
 discharged without inspecting the value.
 
+The [held join comparison](../benchmarks/parquet-arrow-2026-12-21/held-probe-pages/README.md)
+keeps the source batch alive across ordinary match frames. All 50
+eligible Vortex joins consumed fewer batches. File reads moved in
+both directions. The same projected fields reached the same selection
+checks, including the late failure fixtures. Treat input reuse and
+read avoidance as separate opportunities.
+
 ## What an ordinary request can use
 
 The [component inventory](native-shared-capability-owner-map-2026-11-17.md)
