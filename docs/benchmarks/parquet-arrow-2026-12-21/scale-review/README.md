@@ -251,6 +251,12 @@ the 26-query engine total by 14.3% but increased the original 489
 workflow total by 0.44%. Preserve the original decision. A prefix-only
 test needs a separate decision on representation in the workload.
 
+The [first Top-K trial](../ordered-page-cutoff/README.md) reduced
+the 5M prefix batches from 2,460 to 620, still validating all 5M rows.
+The original 489 workflows rose 0.31%. Leave it out. The remaining
+ordering question is whether the reader can delay fetching payload
+for proven losers without hiding invalid values.
+
 [Measurements across both workloads](exposure.md) rank these tests.
 Each row needs a counter at the executing operator, an untimed control
 and the same public answers. A useful change can reduce a local work
@@ -258,7 +264,7 @@ count while increasing total cost.
 
 | Priority | Change in shared execution | Evidence of less work | Controls |
 | --- | --- | --- | --- |
-| 1. Top-K | Compare new pages against the worst stable winner. Compact at the held input boundary. | Count prefix batches, heap selections, comparisons, detached values and bytes. | Final tie breaker, nullable keys, offsets, projected streams, wide invalid losers and scarce credit. |
+| 1. Top-K | Tested page rejection and compaction. Next, use the winner bound before payload handoff when validation permits. | Count payload rows fetched, prefix batches, heap selections, comparisons, detached values and bytes. | Final tie breaker, nullable keys, offsets, projected streams, wide invalid losers and scarce credit. |
 | 2. String DISTINCT | Check whether the existing dictionary map actually receives codes under first-use coverage. Reduce codes at the consuming operator. | Measure dictionary batches, domain checks, exact lookups and bytes copied. | Rotated and duplicate labels, partially used dictionaries, plain pages, nulls and revoked memory. Identical codes across domains do not prove equality. |
 | 3. Joins | Locate the first extra field, buffer or gather on the two Vortex paths. Carry exact, unique matches in probe order when legal. | Compare the same join across five formats. Count fields read, probes, retained buffers, matches and gathers. | Duplicate build keys, residuals, unmatched outer rows, hidden field failures, source identity and match fan-out. |
 | 4. Grouping | Choose local reduction based on saved rows and state bytes at the existing worker boundary. | Measure lane skew, inflight state and final merge cost at fixed cardinality, then vary cardinality. | Overflow, ordered statistics, one hot key, disjoint and shared worker domains. |

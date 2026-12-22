@@ -3268,9 +3268,12 @@ discharge multiplicity, output order, source identity or late errors.
 
 The [combined text experiment](../benchmarks/parquet-arrow-2026-12-21/borrowed-text-predicate/README.md),
 [partition experiment](../benchmarks/parquet-arrow-2026-12-21/window-partition-histogram/README.md)
-and [exact source intervals](../benchmarks/parquet-arrow-2026-12-21/exact-source-intervals/README.md)
+[exact source intervals](../benchmarks/parquet-arrow-2026-12-21/exact-source-intervals/README.md)
+and [Top-K page comparison](../benchmarks/parquet-arrow-2026-12-21/ordered-page-cutoff/README.md)
 are excluded from the retained build. The improvements on individual
-requests motivate new experiments.
+requests motivate new experiments. Comparing pages to a stable winner
+reduced repeated ordering work. The next test must address payload
+intake before that boundary and retain validation of losing rows.
 
 The [cross-format comparison](../benchmarks/parquet-arrow-2026-12-21/scale-review/exposure.md)
 separates opportunities on the scale probes from those across all

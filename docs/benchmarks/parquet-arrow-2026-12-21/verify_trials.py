@@ -27,6 +27,7 @@ STUDIES = {
     "window-partition-histogram": ("ranked-key-sweep", False),
     "borrowed-text-predicate": ("ranked-key-sweep", False),
     "exact-source-intervals": ("ranked-key-sweep", False),
+    "ordered-page-cutoff": ("ranked-key-sweep", False),
 }
 
 

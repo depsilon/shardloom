@@ -10,9 +10,10 @@ Follow the [ordered group change](bounded-key-sums/README.md),
 [indexed set inputs](indexed-set-input/README.md),
 [ranked group counts](ranked-key-sweep/README.md),
 [window partition trial](window-partition-histogram/README.md),
-[borrowed text trial](borrowed-text-predicate/README.md) and
-[exact source intervals](exact-source-intervals/README.md) for subsequent decisions.
-The last three trials share the ranked count parent and missed the
+[borrowed text trial](borrowed-text-predicate/README.md),
+[exact source intervals](exact-source-intervals/README.md) and
+[Top-K page trial](ordered-page-cutoff/README.md) for subsequent decisions.
+The last four trials share the ranked count parent and missed the
 original 489-workflow decision.
 
 The [scale analysis](scale-review/README.md) separates the costs of adding
