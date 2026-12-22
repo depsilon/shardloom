@@ -14,18 +14,25 @@ impl PreparedColumnarSource {
         self.prefer_dictionary_on_miss
     }
 
-    /// A single immediately reduced field can use its physical codes directly.
-    /// Preserve the normal reader and cache policy for other projections.
+    /// The grouping consumer can use one physical dictionary alongside
+    /// integer fields. Only the projected columns participate in the proof.
     pub(crate) fn prefer_dictionary_on_miss(self: &mut Arc<Self>) {
         if let Some(prepared) = Arc::get_mut(self)
             && prepared.source.can_realize_columns()
             && prepared.max_rows.is_none()
-            && let [column] = prepared.projection.as_slice()
             && let Some(metadata) = prepared.source.parquet_file(0).encoded_metadata
-            && matches!(
-                metadata.schema().field(*column).data_type(),
-                arrow_schema::DataType::Dictionary(..)
-            )
+            && {
+                let schema = metadata.schema();
+                let mut other = prepared
+                    .projection
+                    .iter()
+                    .map(|&column| schema.field(column).data_type())
+                    .filter(|ty| !ty.is_integer());
+                matches!(
+                    (other.next(), other.next()),
+                    (Some(arrow_schema::DataType::Dictionary(..)), None)
+                )
+            }
         {
             prepared.prefer_dictionary_on_miss = true;
         }
@@ -105,9 +112,10 @@ impl ReaderCoverage {
             rows: group.rows,
         };
         let acquired = store.acquire(identity, region, &prepared.projection, operation)?;
-        // Completed values are cheaper than opening a decoder. On a miss,
-        // don't flatten this dictionary solely for speculative publication.
-        if prepared.prefer_dictionary_on_miss && !acquired.missing.is_empty() {
+        // Keep complete and partial hits. When every field is missing,
+        // avoid expanding a dictionary solely for speculative publication.
+        if prepared.prefer_dictionary_on_miss && acquired.missing.len() == prepared.projection.len()
+        {
             return None;
         }
         let expected_rows = group.rows.min(remaining);

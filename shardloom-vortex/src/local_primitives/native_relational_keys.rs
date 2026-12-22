@@ -46,7 +46,11 @@ mod borrowed;
 mod variable_domain;
 pub(super) use variable_domain::VariableDomain;
 
-use super::{AggregateDistinctValue, NativeNumericOwner, compound_count_partial, vortex_error};
+use super::{
+    AggregateDistinctValue, NativeNumericOwner, compound_count_partial,
+    native_numeric_owner::{BoundNumericCell, BoundNumericColumn},
+    vortex_error,
+};
 use shardloom_core::{FloatPolicy, Result, ShardLoomError, float_policy::float_key_bits};
 use shardloom_exec::{
     compute_pool::CancellationToken,
@@ -108,6 +112,36 @@ pub(super) enum Preparation {
     Values,
     Hash,
     HashOnDemand,
+}
+
+/// Use one original-width binding for a complete directory probe batch.
+#[inline]
+pub(super) fn ordinal(column: BoundNumericColumn<'_>, row: usize) -> Result<Option<i128>> {
+    match column.exact_at(row)? {
+        Some(BoundNumericCell::Integer(n)) => Ok(Some(n)),
+        None => Ok(None),
+        Some(BoundNumericCell::Float(_)) => Err(super::native_relational_batch::failed(
+            "integer membership changed key type",
+        )),
+    }
+}
+
+/// A NULL code and a code pointing at a NULL label share a slot. Check
+/// only the current row so a preceding key can still short-circuit it.
+#[inline]
+pub(super) fn dictionary_position(
+    value: Option<i128>,
+    domain: usize,
+    valid: &Mask,
+) -> Result<Option<usize>> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let code = usize::try_from(value).map_err(vortex_error)?;
+    if code >= domain || code >= valid.len() {
+        return Err(failed("dictionary code exceeds its value domain"));
+    }
+    Ok(valid.value(code).then_some(code))
 }
 
 pub(super) struct VariableColumn {
@@ -1204,23 +1238,17 @@ impl VariableColumn {
     pub(super) fn index(&self, row: usize) -> Result<Option<usize>> {
         #[cfg(all(test, debug_assertions))]
         super::native_relational_observation::record(|counts| counts.variable_key_indices += 1);
-        let index = match &self.codes {
-            None => row,
-            Some(codes) => match codes.distinct_value(row)? {
-                AggregateDistinctValue::Null => return Ok(None),
-                AggregateDistinctValue::UInt64(value) => {
-                    usize::try_from(value).map_err(vortex_error)?
-                }
-                AggregateDistinctValue::Int64(value) => {
-                    usize::try_from(value).map_err(vortex_error)?
-                }
-                _ => return Err(failed("dictionary code is not an integer")),
-            },
-        };
-        if index >= self.values.len() {
+        if let Some(codes) = &self.codes {
+            return dictionary_position(
+                codes.integer_ordinal(row)?,
+                self.values.len(),
+                &self.valid,
+            );
+        }
+        if row >= self.values.len() {
             return Err(failed("dictionary code exceeds its value domain"));
         }
-        Ok(self.valid.value(index).then_some(index))
+        Ok(self.valid.value(row).then_some(row))
     }
 }
 

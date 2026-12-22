@@ -48,15 +48,24 @@ parent. The 25 eligible joins per input improved 1.58% on prepared
 Vortex and 2.52% on direct Vortex. The large Parquet queries are
 controls for this change.
 
+Keep [mixed text and integer grouping](mixed-group-intake/README.md)
+as a targeted exception after reviewing the eight mixed cases. Their
+combined engine time fell 44.56%. All three workflow totals rose and
+the exact product failed the decision test. The separate large suites
+have integer pairs and single text keys. Use the retained build as
+the next parent, with the same test and no new tolerance.
+
 | Workflow change | Parent | 489 | 1M | 5M | Equal weight |
 | --- | --- | ---: | ---: | ---: | ---: |
 | [scale-intervals-and-ordering](scale-intervals-and-ordering/README.md) | dictionary-consumption | -0.05% | -15.98% | -27.69% | -15.32% |
 | [held-probe-pages](held-probe-pages/README.md) | scale-intervals-and-ordering | -1.31% | -1.67% | -1.68% | -1.55% |
+| [mixed-group-intake](mixed-group-intake/README.md) | held-probe-pages | +0.14% | +0.45% | +0.60% | +0.40% |
 
 | Engine change | Parent | 489 | 1M | 5M | Equal weight |
 | --- | --- | ---: | ---: | ---: | ---: |
 | [scale-intervals-and-ordering](scale-intervals-and-ordering/README.md) | dictionary-consumption | -0.23% | -18.02% | -28.47% | -16.36% |
 | [held-probe-pages](held-probe-pages/README.md) | scale-intervals-and-ordering | -0.93% | -1.81% | -1.67% | -1.47% |
+| [mixed-group-intake](mixed-group-intake/README.md) | held-probe-pages | -1.27% | +0.17% | +0.58% | -0.18% |
 
 ## Reassessment of the five trials from the ranked count parent
 

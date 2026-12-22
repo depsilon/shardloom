@@ -4,8 +4,8 @@ use super::{Batch, NativeExecutionContext, ReservedVec, Result, RowIndex, Rows, 
 use crate::local_primitives::{
     NativeNumericOwner,
     native_capacity::{bytes, has_headroom},
-    native_numeric_owner::{BoundNumericCell, BoundNumericColumn},
-    native_relational_keys::KeyColumn,
+    native_numeric_owner::BoundNumericColumn,
+    native_relational_keys::{KeyColumn, ordinal},
 };
 use shardloom_exec::live_memory::LiveMemoryPool;
 
@@ -91,15 +91,6 @@ impl<'a> Columns<'a> {
             first: self.first.bind_column(),
             second: self.second.map(NativeNumericOwner::bind_column),
         }
-    }
-}
-
-#[inline]
-fn ordinal(column: BoundNumericColumn<'_>, row: usize) -> Result<Option<i128>> {
-    match column.exact_at(row)? {
-        Some(BoundNumericCell::Integer(n)) => Ok(Some(n)),
-        None => Ok(None),
-        Some(BoundNumericCell::Float(_)) => Err(failed("integer membership changed key type")),
     }
 }
 

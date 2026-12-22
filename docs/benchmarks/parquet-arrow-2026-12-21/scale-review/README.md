@@ -262,7 +262,9 @@ kept dictionary codes through the shared reducer. On the 5M Parquet
 probe the same 20 groups took 15.121 ms instead of 75.228 ms. The
 original 489 workflows rose 0.67%. The maintainer retained this build
 after considering the two larger workloads. The original DISTINCT
-groups two fields. Generalize the handoff to mixed keys separately.
+groups two fields. The [mixed grouping trial](../mixed-group-intake/README.md)
+extended the handoff to integer and text pairs. Retain it by exception.
+The three-workload score rose 0.40% while all eight mixed cases improved.
 
 The [combined trial](../scale-intervals-and-ordering/README.md)
 improved [all three workloads](../workloads.md) on the retained
@@ -279,9 +281,9 @@ count while increasing total cost.
 | Priority | Change in shared execution | Evidence of less work | Controls |
 | --- | --- | --- | --- |
 | 1. Top-K | Tested page rejection and compaction. Next, use the winner bound before payload handoff when validation permits. | Count payload rows fetched, prefix batches, heap selections, comparisons, detached values and bytes. | Final tie breaker, nullable keys, offsets, projected streams, wide invalid losers and scarce credit. |
-| 2. String DISTINCT | First misses lost the codes at two boundaries. Test shared key preparation on mixed groups with the same dictionary controls. | Measure dictionary batches, domain checks, exact lookups and bytes copied. | Rotated and duplicate labels, partially used dictionaries, plain pages, nulls and revoked memory. Identical codes across domains do not prove equality. |
-| 3. Joins | Both Vortex inputs [retain ten extra fields](join-fields.md). Address repeated work on the fact side. Carry exact, unique matches in probe order when legal. | Compare the same join across five formats. Count fields read, probes, retained buffers, matches and gathers. | Duplicate build keys, residuals, unmatched outer rows, hidden field failures, source identity and match fan-out. |
-| 4. Grouping | Choose local reduction based on saved rows and state bytes at the existing worker boundary. | Measure lane skew, inflight state and final merge cost at fixed cardinality, then vary cardinality. | Overflow, ordered statistics, one hot key, disjoint and shared worker domains. |
+| 2. Grouping | Compare the cost of worker reduction with state bytes and final merge work on high-cardinality counts and integer pairs. | Measure lane skew, inflight state and final merge cost at fixed cardinality, then vary cardinality. | Overflow, nullable measures, one hot key, disjoint or shared worker domains, changed dictionary identities and revoked memory. |
+| 3. Joins | [Held probe pages](../held-probe-pages/README.md) now feed several match frames. Both Vortex inputs still [retain ten extra fields](join-fields.md). Test exact matches in probe order and require a proof before omitting a field. | Compare the same join across five formats. Count fields read, probes, retained buffers, matches and gathers. | Duplicate build keys, residuals, unmatched outer rows, hidden field failures, source identity and match fan-out. |
+| 4. Scan and sum | Reuse selection and validity information for broad and nullable reductions. | Count payload reads, validity visits, and state updates. | Missing values, all-null input, overflow, partial reads and previous coverage. |
 | 5. Filters | Let the next consumer take a physical mask, run or row selection without a second assembly. | Count decoded keys, transitions, payload rows, partial sums and gathered bytes. | Equal selectivity with clustered, alternating and scattered positions, nullable payloads, no matches, duplicate coordinates and late errors. |
 | 6. Locality and workers | Keep the grant fixed. Vary probe table size and order separately from work assignment. | Compare comparisons, held bytes, work per lane and last finish. Require an applied assignment for a scheduling claim. | Cancellation, uneven input, blocked consumers, bounded queues and no hidden warming. |
 | 7. Windows | Share partition and peer order across compatible frames. Test growing partitions outside the fixed 10K comparison. | Count partition builds, sorting, peer visits and frame updates. | Stable ties, shifts, null placement, changed frame ends and incompatible order. |

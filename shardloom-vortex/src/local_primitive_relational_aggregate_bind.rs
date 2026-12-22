@@ -76,6 +76,27 @@ fn complete_aggregate(mut node: &mut Node) -> Option<&mut Node> {
     }
 }
 
+/// Match the existing one-key dictionary index or two-key directory. Keep
+/// mixed keys to simple reductions with exact integer accumulation. The
+/// physical source separately verifies the projection after any renaming.
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+fn dictionary_consumer(spec: &kernel::Program) -> bool {
+    match spec.groups.as_ref() {
+        [(_, DType::Utf8(_))] => spec.measures.is_empty(),
+        [(_, DType::Utf8(_)), (_, DType::Primitive(p, _))]
+        | [(_, DType::Primitive(p, _)), (_, DType::Utf8(_))] => {
+            p.is_int()
+                && spec.merges_exact_ranges()
+                && spec.measures.iter().all(|m| {
+                    matches!(m.function, Function::Count | Function::Sum | Function::Avg)
+                        && m.filter_column.is_none()
+                        && m.decimal_source.is_none()
+                })
+        }
+        _ => false,
+    }
+}
+
 impl Binder<'_> {
     pub(super) fn apply_aggregate_demand(&mut self, root: &mut Node) -> Result<()> {
         if !self.retained.values.is_empty() || !self.deferred.values.is_empty() {
@@ -86,16 +107,15 @@ impl Binder<'_> {
         };
         #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
         if let NodeKind::Aggregate { input, spec, .. } = &consumer.kind
-            && spec.measures.is_empty()
-            && matches!(spec.groups.as_ref(), [(_, DType::Utf8(_))])
+            && dictionary_consumer(spec)
         {
             self.prefer_group_dictionary(input);
         }
         self.share_filtered_set(consumer)
     }
 
-    /// The single grouping key consumes an entire dictionary before the next
-    /// source batch. No shared or caller-owned declaration acquires this hint.
+    /// Grouping owns its keys before the next source batch. No shared or
+    /// caller-owned declaration acquires this hint.
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
     fn prefer_group_dictionary(&mut self, input: &Node) {
         let NodeKind::Scan {

@@ -1,0 +1,178 @@
+[
+  [
+    {
+      "copied": 20643,
+      "final": 0,
+      "packet": "9680024a908c9c0eb74058da8f58673226819ca1e82b312b50a663d7b90cd25f",
+      "partial": 0,
+      "read": 3530,
+      "retained": 98943,
+      "reused": 0,
+      "rows": 4097
+    },
+    {
+      "copied": 58,
+      "final": 0,
+      "packet": "bd801aa42056844f898fcb121a51ecb924af6f270d9b4c19850845e9ee956628",
+      "partial": 0,
+      "read": 3530,
+      "retained": 0,
+      "reused": 0,
+      "rows": 4097
+    }
+  ],
+  [
+    {
+      "copied": 40970,
+      "final": 0,
+      "packet": "211168f6b024f2222f65ce73a07df5441d7b01be79d752b7e027dc7c00c81340",
+      "partial": 0,
+      "read": 13966,
+      "retained": 157214,
+      "reused": 0,
+      "rows": 4097
+    },
+    {
+      "copied": 144,
+      "final": 0,
+      "packet": "8ea83ff360ebfdd2990bdd30beff809130d620a6a19a09f0266948bedf8f2cf1",
+      "partial": 0,
+      "read": 13966,
+      "retained": 0,
+      "reused": 0,
+      "rows": 4097
+    }
+  ],
+  [
+    {
+      "copied": 458096,
+      "final": 60,
+      "packet": "d40d100db74b8f784d3e515f5eeff8b65f28078d004736a6768d3bf80392ebcb",
+      "partial": 120,
+      "read": 82096,
+      "retained": 1853118,
+      "reused": 0,
+      "rows": 100003
+    },
+    {
+      "copied": 754,
+      "final": 60,
+      "packet": "ea43726e1c8500984102db3c894b0fa8a5c32747d50549fda8f88c323a230374",
+      "partial": 120,
+      "read": 82096,
+      "retained": 0,
+      "reused": 0,
+      "rows": 100003
+    }
+  ],
+  [
+    {
+      "copied": 17134,
+      "final": 100,
+      "packet": "55622826e9a129a6c74261326543ae526d79fbcca4d9f1493e8c7d6860e9fcbf",
+      "partial": 200,
+      "read": 288985,
+      "retained": 3106878,
+      "reused": 0,
+      "rows": 100003
+    },
+    {
+      "copied": 1872,
+      "final": 100,
+      "packet": "e4b00077b0ef3f1fe0ce49967e082fe3effed187a31b79730f0a21fe9bcff955",
+      "partial": 200,
+      "read": 288985,
+      "retained": 0,
+      "reused": 0,
+      "rows": 100003
+    }
+  ],
+  [
+    {
+      "copied": 5002649,
+      "final": 60,
+      "packet": "8dd6954e12904700998600da0476d59375cc1c558363af72a2a6cfff17a54e04",
+      "partial": 120,
+      "read": 818544,
+      "retained": 19801966,
+      "reused": 0,
+      "rows": 1000000
+    },
+    {
+      "copied": 7134,
+      "final": 60,
+      "packet": "f844457340ddc362e1eff6c5fbd1256ab3780d4a4d48b41f68c572cede3427a9",
+      "partial": 120,
+      "read": 818544,
+      "retained": 0,
+      "reused": 0,
+      "rows": 1000000
+    }
+  ],
+  [
+    {
+      "copied": 5760,
+      "final": 100,
+      "packet": "8815e0dc061c93cbf633eb8358474c09436dc1c41dbdebb9329aa8fe1ec451f1",
+      "partial": 200,
+      "read": 2870012,
+      "retained": 33289076,
+      "reused": 0,
+      "rows": 1000000
+    },
+    {
+      "copied": 17712,
+      "final": 100,
+      "packet": "9f01fdb6102ad0ff23b554cd93bc3171c75c70c327f36cea07f701ecf2536be5",
+      "partial": 200,
+      "read": 2870012,
+      "retained": 0,
+      "reused": 0,
+      "rows": 1000000
+    }
+  ],
+  [
+    {
+      "copied": 24994374,
+      "final": 60,
+      "packet": "2dc47487dc8d42627be2062fa23e02ce6008689d23e0e3080325840abe8d3adb",
+      "partial": 120,
+      "read": 4091546,
+      "retained": 20911443,
+      "reused": 0,
+      "rows": 5000000
+    },
+    {
+      "copied": 35438,
+      "final": 60,
+      "packet": "3be38e0195a3a20cc15f59be00ebf225b48bdfaf4354d0d3eb657c7491c49a98",
+      "partial": 120,
+      "read": 4091546,
+      "retained": 0,
+      "reused": 0,
+      "rows": 5000000
+    }
+  ],
+  [
+    {
+      "copied": 28800,
+      "final": 100,
+      "packet": "42ca17d93250c91aeb24ac7b69a794ba1a5c757de5bf04cac4e5515f42838b97",
+      "partial": 200,
+      "read": 14348007,
+      "retained": 33535760,
+      "reused": 0,
+      "rows": 5000000
+    },
+    {
+      "copied": 87984,
+      "final": 100,
+      "packet": "b243305a8e6afb746fec7da7fa398a75226b5af17075192750fa53189a56adf3",
+      "partial": 200,
+      "read": 14348007,
+      "retained": 0,
+      "reused": 0,
+      "rows": 5000000
+    }
+  ]
+]
