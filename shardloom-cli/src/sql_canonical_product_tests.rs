@@ -163,6 +163,44 @@ fn product_exists_correlates_per_key_and_applies_null_sensitive_residual_before_
 }
 
 #[test]
+fn product_keeps_ordered_float_reductions_even_under_a_total_group_sort() {
+    let dir = TestDir::new("product-float-order");
+    let a = dir.join("a.parquet");
+    let b = dir.join("b.parquet");
+    write_parquet_rows(
+        &a,
+        &batch_i64(&[
+            ("id", vec![Some(3), Some(1), Some(2)]),
+            ("group_id", vec![Some(1); 3]),
+        ]),
+        2,
+    );
+    let right = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![
+            Field::new("id", DataType::Int64, false),
+            Field::new("v", DataType::Float64, false),
+        ])),
+        vec![
+            Arc::new(Int64Array::from(vec![3, 2, 1, 4])),
+            Arc::new(arrow_array::Float64Array::from(vec![1e20, 1., -1e20, 5.])),
+        ],
+    )
+    .unwrap();
+    write_parquet_rows(&b, &right, 2);
+    let product = format!("'{}' a, '{}' b WHERE a.id=b.id", a.display(), b.display());
+    for suffix in ["", " GROUP BY a.group_id ORDER BY a.group_id"] {
+        let sql = format!(
+            "SELECT sum(b.v) AS total, avg(b.v) AS mean, sum(b.v + 0.0) AS computed FROM {product}{suffix}"
+        );
+        assert_eq!(
+            query(&sql),
+            vec![json!({"total":1.0,"mean":1.0/3.0,"computed":1.0})],
+            "{sql}"
+        );
+    }
+}
+
+#[test]
 fn product_keeps_encounter_order_for_direct_output_and_prefix_consumers() {
     let dir = TestDir::new("product-prefix");
     let a = dir.join("a.parquet");

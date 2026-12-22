@@ -47,33 +47,98 @@ fn orders_all_groups(sort: &crate::relational_query::VortexRelationalSort) -> bo
     }
 }
 
-// Limits, windows, callbacks and direct output observe encounter order.
-pub(super) fn allows_reordering(plan: &Plan, parent: bool) -> bool {
-    match plan {
-        Plan::Sort(s) => orders_all_groups(s),
-        Plan::Aggregate(a) => {
-            (a.group_by.is_empty() || parent)
-                && a.grouping_sets.is_none()
-                && a.measures.iter().all(|m| {
-                    m.order_by.is_empty()
-                        && matches!(
-                            m.function.as_str(),
-                            "count" | "count_distinct" | "sum" | "avg" | "min" | "max"
-                        )
-                })
+// Separate the order of output groups from the order of values within each
+// reduction. Even a scalar FLOAT sum observes every addition in input order.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Order {
+    Written,
+    SortedGroups,
+    Commutative,
+    ExactInputs,
+}
+
+impl Order {
+    fn project(self, expressions: &[(String, shardloom_core::Expression)]) -> Self {
+        if self == Self::ExactInputs
+            && expressions
+                .iter()
+                .any(|(_, expr)| !preserves_exact_inputs(expr, 0))
+        {
+            Self::Written
+        } else {
+            self
         }
-        Plan::Filter(_) | Plan::Project(_) | Plan::Subquery(_) => parent,
-        // A downstream sort or reduction also consumes rows from each
-        // side of a keyed join (including a scalar aggregate joined back
-        // to its group). This never moves a key across that join.
-        Plan::Join(j) => parent && j.condition.is_none(),
-        Plan::Pipeline(p) => {
-            parent
-                && p.stages
-                    .iter()
-                    .all(|s| matches!(s, Stage::Filter(_) | Stage::Project(_)))
-        }
+    }
+
+    fn permits(self, fields: &[(String, DType)]) -> bool {
+        self == Self::Commutative
+            || (self == Self::ExactInputs
+                && fields.iter().all(|(_, dtype)| match dtype {
+                    DType::Primitive(p, _) => !p.is_float(),
+                    DType::Decimal(..) | DType::Bool(_) | DType::Utf8(_) | DType::Null => true,
+                    DType::Extension(_) => crate::native_temporal::temporal_dtype(dtype).is_some(),
+                    _ => false,
+                }))
+    }
+}
+
+// Only walk an expression while proving that a projection of non-floating
+// sources cannot introduce a floating accumulator. Unknown functions and
+// casts need the ordinary ordered plan. Binding still checks the actual types.
+fn preserves_exact_inputs(expr: &shardloom_core::Expression, depth: usize) -> bool {
+    use shardloom_core::{ExpressionKind as E, ScalarValue};
+    if depth > crate::relational_query::NATIVE_RECURSION_LIMIT {
+        return false;
+    }
+    let next = |e| preserves_exact_inputs(e, depth + 1);
+    match &expr.kind {
+        E::Column(_) | E::Compare { .. } => true,
+        E::Literal(value) => !matches!(value, ScalarValue::Float64(_)),
+        E::Alias { expr, .. } | E::Unary { expr, .. } => next(expr),
+        E::Binary { left, right, .. } => next(left) && next(right),
+        E::FunctionCall { name, args } => match name.as_str() {
+            "case_when" | "coalesce" | "nullif" => args.iter().all(next),
+            "date_year" | "date_month" | "date_day" => true,
+            _ => false,
+        },
         _ => false,
+    }
+}
+
+// Limits, windows, callbacks and direct output observe encounter order.
+pub(super) fn input_order(plan: &Plan, parent: Order) -> Order {
+    use Order::{Commutative, ExactInputs, SortedGroups, Written};
+    match plan {
+        Plan::Sort(s) if orders_all_groups(s) => SortedGroups,
+        Plan::Aggregate(a)
+            if (a.group_by.is_empty() || parent == SortedGroups) && a.grouping_sets.is_none() =>
+        {
+            let mut order = Commutative;
+            for m in &a.measures {
+                if !m.order_by.is_empty() {
+                    return Written;
+                }
+                match m.function.as_str() {
+                    "count" | "count_distinct" => {}
+                    "sum" | "avg" | "min" | "max" => order = ExactInputs,
+                    _ => return Written,
+                }
+            }
+            order
+        }
+        Plan::Filter(_) => parent,
+        Plan::Project(p) => parent.project(&p.expressions),
+        Plan::Join(j) if parent == Commutative && j.condition.is_none() => parent,
+        Plan::Pipeline(p) => p
+            .stages
+            .iter()
+            .rev()
+            .fold(parent, |order, stage| match stage {
+                Stage::Filter(_) => order,
+                Stage::Project(expressions) => order.project(expressions),
+                _ => Written,
+            }),
+        _ => Written,
     }
 }
 
@@ -272,7 +337,7 @@ impl Binder<'_> {
                 filtered[i] = true;
             }
         }
-        let order = if self.reorder_products
+        let order = if self.product_order.permits(&input.fields)
             && let Some(rows) = &rows
         {
             let Some(order) = connected_order(&origins, &edges, rows, &filtered) else {

@@ -75,7 +75,7 @@ pub(super) struct Binder<'a> {
     bound_limits: bool,
     // Scoped to the current branch. Direct output and prefix consumers
     // observe the written product's left-to-right enumeration order.
-    reorder_products: bool,
+    product_order: cross::Order,
     demanded_retained: usize,
     observation_names: std::collections::BTreeSet<String>,
     execution: Option<dynamic::ExecutionBinding<'a>>,
@@ -187,7 +187,7 @@ impl<'a> Binder<'a> {
             outer_fields: None,
             parameterized_binding: false,
             bound_limits: false,
-            reorder_products: false,
+            product_order: cross::Order::Written,
             demanded_retained: 0,
             observation_names: std::collections::BTreeSet::new(),
             execution: None,
@@ -479,10 +479,10 @@ impl<'a> Binder<'a> {
     }
 
     pub(super) fn bind(&mut self, input: &VortexRelationalPlan, depth: usize) -> Result<Node> {
-        let saved = self.reorder_products;
-        self.reorder_products = cross::allows_reordering(input, saved);
+        let saved = self.product_order;
+        self.product_order = cross::input_order(input, saved);
         let node = self.bind_relation(input, depth);
-        self.reorder_products = saved;
+        self.product_order = saved;
         node
     }
 
