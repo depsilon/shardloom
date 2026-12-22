@@ -72,11 +72,11 @@ fn native_decimal_pivot_weighted_margins_fills_order_and_limits_match_independen
             (
                 "mean",
                 38,
-                6,
+                12,
                 [
-                    [3_000_000, 7_000_000, 4_000_000],
-                    [10_000_000, 0, 10_000_000],
-                    [5_800_000, 7_000_000, 6_000_000],
+                    [3_000_000_000_000i128, 7_000_000_000_000, 4_000_000_000_000],
+                    [10_000_000_000_000, 0, 10_000_000_000_000],
+                    [5_800_000_000_000, 7_000_000_000_000, 6_000_000_000_000],
                 ],
             ),
             (
@@ -184,7 +184,7 @@ fn native_decimal_pivot_wide_cells_and_margins_delay_precision_check_until_final
 }
 
 #[test]
-fn native_decimal_pivot_empty_null_and_inexact_or_overflow_failures_are_explicit() {
+fn native_decimal_pivot_empty_null_rounded_mean_and_explicit_overflow() {
     let maximum = 10i128.pow(38) - 1;
     for (groups, values, aggregate, message) in [
         (
@@ -199,18 +199,6 @@ fn native_decimal_pivot_empty_null_and_inexact_or_overflow_failures_are_explicit
             "sum",
             "precision overflow",
         ),
-        (
-            vec!["a", "a", "a"],
-            vec![Some(1), Some(0), Some(0)],
-            "mean",
-            "nonzero fractional digits",
-        ),
-        (
-            vec!["a", "b", "b"],
-            vec![Some(1), Some(0), Some(0)],
-            "mean",
-            "nonzero fractional digits",
-        ),
     ] {
         let fixture = fixture(&groups, &vec!["x"; values.len()], &values, 38, 6, 1);
         let req = pivot(aggregate, true);
@@ -218,6 +206,16 @@ fn native_decimal_pivot_empty_null_and_inexact_or_overflow_failures_are_explicit
             assert!(
                 denied(&fixture, &req, direct).contains(message),
                 "{aggregate}/{message}"
+            );
+        }
+    }
+    for groups in [["a", "a", "a"], ["a", "b", "b"]] {
+        let input = fixture(&groups, &["x"; 3], &[Some(1), Some(0), Some(0)], 38, 6, 1);
+        for direct in [false, true] {
+            let result = rows(&input, &pivot("mean", true), direct);
+            assert_eq!(
+                result.last().unwrap()["pivot_total"],
+                json!("decimal128(38,6):0")
             );
         }
     }

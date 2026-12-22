@@ -137,6 +137,38 @@ Rows with `parity_status=equivalent_admitted_scope` are the current front-door p
 
 These rows allow scoped local parity, not broad production claims.
 
+### Binding a product to native joins
+
+SQL comma lists, explicit products and typed relational products expose the
+same inputs to the native binder. A column equality is a usable key only if
+it must be true for every surviving pair and the original key domains admit
+the same equality. For a disjunction, the binder intersects the equalities
+required by every branch. Common, infallible predicates can move to their
+own input. Remaining predicates still run on the matching pairs. A cast,
+a possible arithmetic error or an incompatible hash domain cannot establish
+an implicit key. A disconnected product retains its original semantics.
+
+For a connected product with known scan sizes, the binder can use the largest
+input as the probe and prefer filtered builds connected to that probe.
+It reads the source descriptors already held by the session. It never opens
+a file to estimate this order. The search is bounded to 24 inputs and 128
+key pairs. A direct row consumer or a prefix below a sort or reduction keeps
+the written order. Explicit outer joins, callbacks and retained definitions
+are separate boundaries. Reassociation preserves the output schema, aliases,
+duplicate multiplicity and SQL null semantics.
+
+An independent grouped `IN` predicate in a filter can reduce the probe of an
+inner join when one input supplies its entire key. Substitution through a
+join equality requires identical domains. The build uses the final grouped
+projection after `HAVING`. For correlated `EXISTS` and `NOT EXISTS`, each
+candidate for an equality key must also satisfy the remaining comparisons
+before it counts as a witness. A null comparison cannot supply a witness.
+These reductions use the normal native join and aggregation state.
+
+Derived-table and CTE column lists name the expanded projection by position.
+Names must be unique and the count must match the output width. SQL
+`EXTRACT` for year, month, day and minute uses the shared calendar functions.
+
 ## Vortex Normalization Contract
 
 Every user input route should answer four questions:
@@ -255,7 +287,7 @@ runtime/user-surface expansion items that must be worked through in `GAR-RUNTIME
   `source_qualified_subquery_source_columns`. Scoped local-source `INTERSECT` and `EXCEPT` reuse the
   same branch-bound set-operation runtime and Python/DataFrame aliases as scoped `UNION`, with
   `sql_set_operation_*` evidence over already-admitted branch `SELECT` plans. Scoped decimal casts
-  plus mixed-scale add/subtract/multiply, comparison, and exact fixed-scale division lower through
+  plus mixed-scale add/subtract/multiply, comparison, and checked fixed-scale division lower through
   the same ShardLoom generic-expression route from SQL and Python/DataFrame helpers. Public
   local-source compatibility sinks must derive from a certified native Vortex result/export
   contract: scoped structured Vortex/Parquet/Arrow IPC/Avro/ORC expression-project exports are admitted

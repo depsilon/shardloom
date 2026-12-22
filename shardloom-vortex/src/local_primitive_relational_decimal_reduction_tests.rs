@@ -53,7 +53,7 @@ fn native_decimal_reduction_grouped_values_nulls_types_and_primitive_order() {
     let fields = fields.as_struct_fields_opt().unwrap();
     for (name, precision, scale) in [
         ("sum", 38, 2),
-        ("avg", 38, 6),
+        ("avg", 38, 12),
         ("min", 12, 2),
         ("max", 12, 2),
     ] {
@@ -63,8 +63,8 @@ fn native_decimal_reduction_grouped_values_nulls_types_and_primitive_order() {
         );
     }
     let expected = vec![
-        serde_json::json!({"group":"A", "sum":"decimal128(38,2):301", "avg":"decimal128(38,6):1505000", "min":"decimal128(12,2):100", "max":"decimal128(12,2):201", "count":2, "count_distinct":2, "ordered_sum":1.0}),
-        serde_json::json!({"group":"B", "sum":"decimal128(38,2):-100", "avg":"decimal128(38,6):-1000000", "min":"decimal128(12,2):-100", "max":"decimal128(12,2):-100", "count":1, "count_distinct":1, "ordered_sum":5.0}),
+        serde_json::json!({"group":"A", "sum":"decimal128(38,2):301", "avg":"decimal128(38,12):1505000000000", "min":"decimal128(12,2):100", "max":"decimal128(12,2):201", "count":2, "count_distinct":2, "ordered_sum":1.0}),
+        serde_json::json!({"group":"B", "sum":"decimal128(38,2):-100", "avg":"decimal128(38,12):-1000000000000", "min":"decimal128(12,2):-100", "max":"decimal128(12,2):-100", "count":1, "count_distinct":1, "ordered_sum":5.0}),
         serde_json::json!({"group":"N", "sum":null, "avg":null, "min":null, "max":null, "count":0, "count_distinct":0, "ordered_sum":6.0}),
     ];
     for _ in 0..2 {
@@ -96,7 +96,7 @@ fn native_decimal_reduction_empty_groups_and_all_null_scalar_keep_schema() {
         let dtype = scalar.output_dtype().unwrap();
         assert_eq!(
             dtype.as_struct_fields_opt().unwrap().field("avg").unwrap(),
-            DType::Decimal(DecimalDType::new(38, 6), Nullability::Nullable)
+            DType::Decimal(DecimalDType::new(38, 12), Nullability::Nullable)
         );
         let grouped = prepare_relational(
             &aggregate(
@@ -132,6 +132,9 @@ fn native_decimal_reduction_wide_intermediate_and_scale_boundaries() {
             maximum,
         ),
         (vec![Some(maximum), Some(maximum)], 6, "avg", maximum),
+        (vec![Some(1), Some(0), Some(0)], 6, "avg", 0),
+        (vec![Some(1), Some(2)], 6, "avg", 2),
+        (vec![Some(-2), Some(-3)], 6, "avg", -2),
         (vec![Some(1), Some(2)], 0, "avg", 1_500_000),
         (vec![Some(10), Some(20)], 38, "avg", 15),
     ] {
@@ -162,7 +165,7 @@ fn native_decimal_reduction_wide_intermediate_and_scale_boundaries() {
 }
 
 #[test]
-fn native_decimal_reduction_overflow_inexact_average_and_cancel_release_state() {
+fn native_decimal_reduction_overflow_and_cancel_release_state() {
     let maximum = 10i128.pow(38) - 1;
     for (values, function, reason) in [
         (
@@ -171,9 +174,9 @@ fn native_decimal_reduction_overflow_inexact_average_and_cancel_release_state() 
             "precision overflow",
         ),
         (
-            vec![Some(1), Some(0), Some(0)],
-            "avg",
-            "nonzero fractional digits",
+            vec![Some(-maximum), Some(-maximum)],
+            "sum",
+            "precision overflow",
         ),
     ] {
         let fixture = decimal_fixture(&values, 38, 6);

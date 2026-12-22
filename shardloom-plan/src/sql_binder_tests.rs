@@ -852,6 +852,19 @@ fn rejects_mixed_wildcard_modifiers_and_expr_qualified_wildcards() {
 }
 
 #[test]
+fn derived_table_column_names_survive_until_schema_binding() {
+    let plan = bind_sql("SELECT d.y FROM (SELECT * FROM 'in.parquet') AS d(y,x)").unwrap();
+    let LogicalRelation::Project { input, .. } = plan.root else {
+        panic!("missing projection")
+    };
+    let LogicalRelation::Subquery { alias, columns, .. } = *input else {
+        panic!("missing derived table")
+    };
+    assert_eq!(alias.as_deref(), Some("d"));
+    assert_eq!(columns, ["y", "x"]);
+}
+
+#[test]
 fn rejects_by_name_sets_ignore_nulls_windows_and_silent_ast_modifiers() {
     for sql in [
         "SELECT a, b FROM 'left.parquet' UNION ALL BY NAME SELECT b, a FROM 'right.parquet'",
@@ -861,7 +874,8 @@ fn rejects_by_name_sets_ignore_nulls_windows_and_silent_ast_modifiers() {
         "SELECT FIRST_VALUE(v IGNORE NULLS) OVER (ORDER BY id) FROM 'in.parquet'",
         "SELECT COUNT(v RESPECT NULLS) FROM 'in.parquet'",
         "SELECT * FROM 'in.parquet' TABLESAMPLE BERNOULLI (10)",
-        "SELECT * FROM (SELECT id FROM 'in.parquet') AS t(renamed_id)",
+        "SELECT * FROM 'in.parquet' AS t(renamed_id)",
+        "SELECT * FROM (SELECT id FROM 'in.parquet') AS t(renamed_id BIGINT)",
         "SELECT SUBSTR(str => name, pos => 1) FROM 'in.parquet'",
     ] {
         assert!(bind_sql(sql).is_err(), "{sql}");

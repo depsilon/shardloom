@@ -26,8 +26,8 @@ column kernels. Pinned Vortex 0.85 supplies native constants, decimal and binary
 arrays, extension metadata, selections and canonical views. Its decimal cast
 kernel supports exact rescaling and some buffer reuse, but materializing kernels
 allocate through default buffers rather than this operation's fallible grant.
-Its decimal numeric provider truncates division, whereas ShardLoom's existing
-decimal contract requires an exact quotient. Extension casts operate on storage;
+Its decimal numeric provider truncates division. ShardLoom rounds from the
+full remainder using the declared policy. Extension casts operate on storage and
 they do not implement the admitted date/timestamp calendar and unit conversions.
 Use the existing native views and result allocator with shared checked semantics.
 No dependency, query-engine integration or generic provider permission is added.
@@ -62,13 +62,14 @@ scalar conversion. Regression tests include both timestamp extremes.
   cast finite floats retain the existing decimal text/exponent policy and reject
   fractional digits beyond the target scale. Decimal-to-integer requires an
   exact integral value; explicit Decimal-to-F64 permits finite rounding.
-- Decimal arithmetic: preserve exact add/subtract/multiply/divide and unary
-  negation. Decimal operands require matching scales; integer operands use a
-  precision derived from their declared signedness/width, never the current row.
-  Addition/subtraction aligns integer scale and uses `max(p1,p2)+1`; multiplication
-  uses `p1+p2` and `s1+s2`; division uses precision 38 and scale `max(s1,s2,6)`.
-  Reject unrepresentable metadata at binding and overflow, zero divisors or
-  inexact quotients during selected evaluation. No implicit float/decimal mix.
+- Decimal arithmetic uses the declared width and signedness for integers.
+  Addition and subtraction align to `s = max(s1,s2)` and use
+  `max(p1-s1,p2-s2)+s+1` digits. Multiplication uses `p1+p2` and `s1+s2`.
+  Cap precision at 38, reject scale above 38 and check the selected result.
+  Division uses precision 38 and scale `max(s1,s2,12)`, rounding once with
+  ties to even. Division by zero and coefficient overflow fail explicitly.
+  Untyped SQL fractions bind from their exact digits in decimal expressions.
+  Typed floating operands still need an explicit conversion.
   Reference Int64/UInt64 operands likewise use declared precision 19/20 so result
   metadata does not vary with row values.
 - Decimal ABS preserves precision/scale. FLOOR, CEIL and one-argument ROUND

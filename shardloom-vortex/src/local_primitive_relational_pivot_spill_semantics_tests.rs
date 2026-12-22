@@ -38,6 +38,8 @@ fn native_pivot_spill_decimal_wide_state_cancels_and_averages_before_final_preci
         ("sum", vec![maximum, maximum, -maximum], maximum),
         ("sum", vec![-maximum, -maximum, maximum], -maximum),
         ("mean", vec![maximum, maximum], maximum),
+        ("mean", vec![1, 0, 0], 0),
+        ("mean", vec![-2, 0, 0], -1),
         ("min", vec![maximum, maximum, -maximum], -maximum),
         ("max", vec![-maximum, -maximum, maximum], maximum),
     ] {
@@ -93,11 +95,11 @@ fn native_pivot_spill_decimal_wide_state_cancels_and_averages_before_final_preci
 }
 
 #[test]
-fn native_pivot_spill_decimal_final_overflow_and_inexactness_release_all_state() {
+fn native_pivot_spill_decimal_final_overflow_releases_all_state() {
     let maximum = 10i128.pow(38) - 1;
     for (aggregate, values, message) in [
         ("sum", vec![maximum, maximum], "precision overflow"),
-        ("mean", vec![1, 0, 0], "nonzero fractional digits"),
+        ("sum", vec![-maximum, -maximum], "precision overflow"),
     ] {
         let fixture = decimal_fixture(&values, 71);
         let plan = plan(&fixture, aggregate);

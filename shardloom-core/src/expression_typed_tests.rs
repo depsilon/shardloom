@@ -1,6 +1,95 @@
 use super::*;
 
 #[test]
+fn sql_fraction_uses_exact_context_in_reference_rows_and_batches() {
+    let id = || ExprId::new("fraction").unwrap();
+    let token = "9007199254740993.0100";
+    let float = ScalarValue::Float64(token.parse().unwrap());
+    let fraction = Expression::sql_literal(id(), float.clone(), token);
+    let raw = 900_719_925_474_099_301i128;
+    let value = ScalarValue::Decimal128 {
+        value: raw,
+        precision: 20,
+        scale: 2,
+    };
+    let amount = Expression::column(id(), ColumnRef::new("amount").unwrap());
+    let row = ExpressionInputRow::from([("amount".into(), value)]);
+    let batch = ColumnarBatch::from_rows(std::slice::from_ref(&row)).unwrap();
+    let check = |kind, expected: ScalarValue| {
+        let e = Expression::new(id(), kind);
+        assert_eq!(evaluate_expression(&e, &row).value, Some(expected.clone()));
+        assert_eq!(
+            evaluate_expression_batch(&e, &batch).unwrap().get(0),
+            expected
+        );
+    };
+    check(
+        ExpressionKind::Compare {
+            left: Box::new(fraction.clone()),
+            op: ComparisonOp::Eq,
+            right: Box::new(amount.clone()),
+        },
+        ScalarValue::Boolean(true),
+    );
+    check(
+        ExpressionKind::Binary {
+            left: Box::new(amount),
+            op: BinaryOp::Subtract,
+            right: Box::new(fraction.clone()),
+        },
+        ScalarValue::Decimal128 {
+            value: 0,
+            precision: 21,
+            scale: 2,
+        },
+    );
+    assert_eq!(
+        evaluate_expression(&fraction, &row).value,
+        Some(float.clone())
+    );
+    assert_eq!(
+        Expression::literal(id(), float).decimal_literal().unwrap(),
+        None
+    );
+    let mut edited = fraction;
+    edited.kind = ExpressionKind::Literal(ScalarValue::Float64(1.0));
+    assert_eq!(edited.decimal_literal().unwrap(), None);
+    let tiny = format!("0.{}1", "0".repeat(38));
+    assert!(
+        Expression::sql_literal(id(), ScalarValue::Float64(tiny.parse().unwrap()), &tiny)
+            .decimal_literal()
+            .is_err()
+    );
+}
+
+#[test]
+fn decimal_alignment_checks_final_values_and_ratio_ties_round_once() {
+    use std::cmp::Ordering;
+    let d = |v, s| Decimal128Operand::decimal(v, 38, s).unwrap();
+    let limit = 10_i128.pow(38);
+    let large = d(18 * 10_i128.pow(36), 0);
+    let small = d(9 * 10_i128.pow(37), 1);
+    for (op, rhs) in [
+        (BinaryOp::Subtract, small),
+        (BinaryOp::Add, d(-small.value(), 1)),
+    ] {
+        let a = large.checked_binary(op, rhs).unwrap();
+        assert_eq!((a.value(), a.precision_scale()), (small.value(), (38, 1)));
+    }
+    assert!(large.checked_binary(BinaryOp::Add, small).is_err());
+    assert_eq!(decimal_order(-limit + 1, 0, -limit + 1, 38), Ordering::Less);
+    assert_eq!(decimal_order(limit - 1, 38, limit - 1, 0), Ordering::Less);
+    assert_eq!(decimal_order(0, 0, 0, 38), Ordering::Equal);
+    for (v, expected) in [(-5, -2), (-3, -2), (-1, 0), (1, 0), (3, 2), (5, 2)] {
+        let ratio = d(v, 12).checked_binary(BinaryOp::Divide, d(2, 0)).unwrap();
+        assert_eq!(
+            (ratio.value(), ratio.precision_scale()),
+            (expected, (38, 12))
+        );
+    }
+}
+
+#[test]
 fn exact_decimal_text_preserves_scaling_and_lexical_errors() {
     for scale in 0..=38_u8 {
         let factor = 10_i128.pow(u32::from(scale));
@@ -179,7 +268,7 @@ fn typed_decimal_arithmetic_binds_before_values_and_checks_exact_results() {
         (BinaryOp::Add, (22, 2), 1434),
         (BinaryOp::Subtract, (22, 2), 1034),
         (BinaryOp::Multiply, (29, 2), 2468),
-        (BinaryOp::Divide, (38, 6), 6_170_000),
+        (BinaryOp::Divide, (38, 12), 6_170_000_000_000),
     ] {
         assert_eq!(
             dec(0).arithmetic_type(op, integer(0)).unwrap(),
@@ -189,27 +278,36 @@ fn typed_decimal_arithmetic_binds_before_values_and_checks_exact_results() {
         assert_eq!(result.precision_scale(), expected_type);
         assert_eq!(result.value(), value);
     }
-    assert!(
+    assert_eq!(
         dec(100)
             .checked_binary(BinaryOp::Divide, integer(3))
-            .is_err()
+            .unwrap()
+            .value(),
+        333_333_333_333
     );
     assert!(
         dec(100)
             .checked_binary(BinaryOp::Divide, integer(0))
             .is_err()
     );
-    assert!(
+    assert_eq!(
         dec(0)
             .arithmetic_type(BinaryOp::Add, Decimal128Operand::decimal(0, 10, 3).unwrap())
-            .is_err()
+            .unwrap(),
+        (12, 3)
     );
-    assert!(
-        Decimal128Operand::decimal(0, 38, 2)
-            .unwrap()
-            .arithmetic_type(BinaryOp::Add, dec(0))
-            .is_err()
+    let edge = Decimal128Operand::decimal(10i128.pow(38) - 1, 38, 2).unwrap();
+    assert_eq!(
+        edge.arithmetic_type(BinaryOp::Add, dec(0)).unwrap(),
+        (38, 2)
     );
+    assert!(edge.checked_binary(BinaryOp::Add, dec(1)).is_err());
+    assert_eq!(
+        edge.checked_binary(BinaryOp::Add, dec(-1)).unwrap().value(),
+        edge.value() - 1
+    );
+    let tiny = Decimal128Operand::decimal(1, 38, 38).unwrap();
+    assert!(tiny.arithmetic_type(BinaryOp::Multiply, dec(0)).is_err());
     for (value, precision, scale) in [
         (i128::MIN, 38, 0),
         (100, 2, 0),

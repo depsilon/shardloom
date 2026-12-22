@@ -345,6 +345,7 @@ pub enum LogicalRelation {
     Subquery {
         input: Box<LogicalRelation>,
         alias: Option<String>,
+        columns: Vec<String>,
     },
     Filter {
         input: Box<LogicalRelation>,
@@ -3009,6 +3010,25 @@ fn bind_table_source(name: &ast::ObjectName, alias: Option<String>) -> LogicalRe
     }
 }
 
+fn derived_column_aliases(
+    alias: Option<&ast::TableAlias>,
+    context: &mut BindContext,
+) -> Result<Vec<String>> {
+    let Some(a) = alias else {
+        return Ok(Vec::new());
+    };
+    if a.at.is_some() || a.columns.iter().any(|column| column.data_type.is_some()) {
+        return Err(unsupported_sql_error(
+            "derived table aliases require plain column names without types or AT",
+        ));
+    }
+    context.projections.positional_names |= !a.explicit;
+    Ok(a.columns
+        .iter()
+        .map(|column| column.name.value.clone())
+        .collect())
+}
+
 fn bind_table_factor(
     factor: &TableFactor,
     diagnostics: &mut Vec<Diagnostic>,
@@ -3081,10 +3101,11 @@ fn bind_table_factor(
                     msg,
                 ));
             }
-            let alias_name = bind_simple_table_alias(alias.as_ref(), diagnostics, context)?;
+            let columns = derived_column_aliases(alias.as_ref(), context)?;
             Ok(LogicalRelation::Subquery {
                 input: Box::new(bind_ast_query(subquery, diagnostics, context)?),
-                alias: alias_name,
+                alias: alias.as_ref().map(|a| a.name.value.clone()),
+                columns,
             })
         }
         TableFactor::NestedJoin {
@@ -3097,6 +3118,7 @@ fn bind_table_factor(
                 Ok(LogicalRelation::Subquery {
                     input: Box::new(inner),
                     alias: Some(a),
+                    columns: Vec::new(),
                 })
             } else {
                 Ok(inner)

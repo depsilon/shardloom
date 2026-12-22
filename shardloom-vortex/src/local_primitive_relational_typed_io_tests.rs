@@ -109,7 +109,7 @@ fn native_decimal_reduction_writers_preserve_declared_results_and_retained_buffe
         let expected = if empty {
             json!({"sum":null, "avg":null, "min":null, "max":null, "count":0, "count_distinct":0})
         } else {
-            json!({"sum":"decimal128(38,2):400", "avg":"decimal128(38,6):2000000", "min":"decimal128(12,2):100", "max":"decimal128(12,2):300", "count":2, "count_distinct":2})
+            json!({"sum":"decimal128(38,2):400", "avg":"decimal128(38,12):2000000000000", "min":"decimal128(12,2):100", "max":"decimal128(12,2):300", "count":2, "count_distinct":2})
         };
         let dtype = prepared.output_dtype().unwrap();
         for format in [

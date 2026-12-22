@@ -1,7 +1,10 @@
 //! Column visibility inside the canonical SQL binder. The formatted label
 //! on a result is separate from the name still visible to an enclosing query.
 //! A dotted file column or an explicit alias never implies a shorter name.
-use super::{BTreeMap, Lowered, NativeResult, Plan, ShardLoomError, unsupported_sql_error};
+use super::{
+    BTreeMap, BTreeSet, Lowered, NativeResult, Plan, Project, ShardLoomError, column,
+    unsupported_sql_error,
+};
 
 #[derive(Clone)]
 pub(super) struct ScopeColumn {
@@ -80,6 +83,40 @@ pub(super) struct ScopedRelation {
 }
 
 impl ScopedRelation {
+    /// Alias lists name the final relation by position, after wildcard expansion
+    /// and any inner ordering or grouping. Do not rewrite references inside it.
+    pub(super) fn rename_columns(self, name: &str, columns: &[String]) -> NativeResult<Self> {
+        if columns.is_empty() {
+            return Ok(self);
+        }
+        if columns.len() != self.entries.len() {
+            return Err(unsupported_sql_error(&format!(
+                "{name:?} column list has {} names for {} output columns",
+                columns.len(),
+                self.entries.len()
+            )));
+        }
+        let mut seen = BTreeSet::new();
+        let mut expressions = Vec::with_capacity(columns.len());
+        let mut entries = Vec::with_capacity(columns.len());
+        for (entry, alias) in self.entries.iter().zip(columns) {
+            if !seen.insert(alias) {
+                return Err(unsupported_sql_error(&format!(
+                    "duplicate column alias {alias:?} in {name:?}"
+                )));
+            }
+            expressions.push((alias.clone(), column(&entry.internal)?));
+            entries.push(ScopeColumn::named(alias));
+        }
+        Ok(Self {
+            plan: Plan::Project(Box::new(Project {
+                input: self.plan,
+                expressions,
+            })),
+            entries,
+        })
+    }
+
     pub(super) fn from_lowered(input: Lowered, qualifier: Option<&str>) -> Self {
         let Lowered {
             plan,

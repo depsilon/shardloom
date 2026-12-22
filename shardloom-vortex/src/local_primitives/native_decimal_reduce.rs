@@ -2,7 +2,7 @@
 //! Promote checked narrow state before overflow; only final results must fit
 //! Decimal128 precision. The logical output type never depends on state width.
 
-use shardloom_core::decimal_output::DecimalOutput;
+use shardloom_core::decimal_output::{DecimalOutput, DecimalRounding};
 use shardloom_core::{Result, ShardLoomError, expression::Decimal128Operand};
 use vortex::array::{dtype::DecimalDType, scalar::DecimalValue};
 
@@ -33,11 +33,19 @@ pub(super) fn output_dtype(source: DecimalDType, average: bool) -> Result<Decima
     Ok(DecimalDType::new(
         38,
         if average {
-            source.scale().max(6)
+            // At least six fractional places. Use up to twelve where the
+            // input still fits, and never discard finer source precision.
+            let spare = i8::try_from(38 - source.precision()).expect("decimal precision");
+            source.scale().max((source.scale() + spare).clamp(6, 12))
         } else {
             source.scale()
         },
     ))
+}
+
+pub(super) fn interpolation_dtype(source: DecimalDType) -> Result<DecimalDType> {
+    validate(0, source)?;
+    Ok(DecimalDType::new(38, source.scale().max(6)))
 }
 
 impl Total {
@@ -104,13 +112,26 @@ impl Total {
         average: bool,
         output: Option<DecimalOutput>,
     ) -> Result<Option<i128>> {
-        let Some(output) = output else {
-            return self.finish(source, average);
-        };
-        validate(0, source)?;
+        let dtype = output_dtype(source, average)?;
         if self.count == 0 {
             return Ok(None);
         }
+        let output = match output {
+            Some(output) => output,
+            None if average => DecimalOutput::new(
+                dtype.precision(),
+                u8::try_from(dtype.scale()).map_err(|_| failed("negative average scale"))?,
+                DecimalRounding::HalfEven,
+            )?,
+            None => {
+                let value = self
+                    .sum
+                    .cast::<i128>()
+                    .ok_or_else(|| failed("final precision overflow"))?;
+                validate(value, dtype).map_err(|_| failed("final precision overflow"))?;
+                return Ok(Some(value));
+            }
+        };
         output
             .total(
                 self.sum.as_i256().to_le_bytes(),
@@ -121,34 +142,7 @@ impl Total {
     }
 
     pub(super) fn finish(&self, source: DecimalDType, average: bool) -> Result<Option<i128>> {
-        let output = output_dtype(source, average)?;
-        if self.count == 0 {
-            return Ok(None);
-        }
-        let value = if average {
-            let scale = u32::try_from(output.scale() - source.scale())
-                .map_err(|_| failed("invalid average scale"))?;
-            // A narrow sum can still need a wide scaled numerator even when
-            // the final quotient fits Decimal128. Preserve the original domain.
-            let numerator = DecimalValue::I256(self.sum.as_i256())
-                .checked_mul(&DecimalValue::I128(10i128.pow(scale)))
-                .ok_or_else(|| failed("wide average numerator overflow"))?;
-            let divisor = DecimalValue::I128(i128::from(self.count));
-            let quotient = numerator
-                .checked_div(&divisor)
-                .ok_or_else(|| failed("average division failed"))?;
-            if quotient.checked_mul(&divisor) != Some(numerator) {
-                return Err(failed("average would discard nonzero fractional digits"));
-            }
-            quotient
-        } else {
-            self.sum
-        };
-        let value = value
-            .cast::<i128>()
-            .ok_or_else(|| failed("final precision overflow"))?;
-        validate(value, output).map_err(|_| failed("final precision overflow"))?;
-        Ok(Some(value))
+        self.finish_with(source, average, None)
     }
 }
 
@@ -225,8 +219,11 @@ mod tests {
             right.add(value, dtype).unwrap();
         }
         left.merge(&right).unwrap();
-        assert_eq!(left.finish(dtype, true).unwrap(), Some(2_500_000));
-        assert_eq!(output_dtype(dtype, true).unwrap(), DecimalDType::new(38, 6));
+        assert_eq!(left.finish(dtype, true).unwrap(), Some(2_500_000_000_000));
+        assert_eq!(
+            output_dtype(dtype, true).unwrap(),
+            DecimalDType::new(38, 12)
+        );
         assert_eq!(
             output_dtype(DecimalDType::new(38, 38), true).unwrap(),
             DecimalDType::new(38, 38)
@@ -235,9 +232,11 @@ mod tests {
         for value in [1, 0, 0] {
             repeating.add(value, dtype).unwrap();
         }
+        assert_eq!(repeating.finish(dtype, true).unwrap(), Some(3_333_333_333));
+        let exact = DecimalOutput::new(38, 12, DecimalRounding::Exact).unwrap();
         assert!(
             repeating
-                .finish(dtype, true)
+                .finish_with(dtype, true, Some(exact))
                 .unwrap_err()
                 .to_string()
                 .contains("nonzero fractional digits")
@@ -246,7 +245,10 @@ mod tests {
         for value in [-100, -201] {
             negative.add(value, dtype).unwrap();
         }
-        assert_eq!(negative.finish(dtype, true).unwrap(), Some(-1_505_000));
+        assert_eq!(
+            negative.finish(dtype, true).unwrap(),
+            Some(-1_505_000_000_000)
+        );
     }
 
     #[test]

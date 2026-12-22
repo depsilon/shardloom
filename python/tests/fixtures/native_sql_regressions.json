@@ -28,13 +28,14 @@
     "inputs": [{"format": "csv", "data": "id,amount\n1,12.34\n2,15.50\n3,21.25\n"}],
     "sql": "SELECT id,CAST(amount AS decimal128(10,2)) + CAST('1.25' AS decimal128(10,2)) AS adjusted,CAST(amount AS decimal128(10,2)) / 2 AS half,CAST(amount AS decimal128(10,2)) * CAST('1.50' AS decimal128(3,2)) AS scaled FROM '{}' WHERE CAST(amount AS decimal128(10,2)) + 0 >= CAST('12.34' AS decimal128(10,2)) LIMIT 10",
     "types": {"adjusted": "decimal128", "half": "decimal128", "scaled": "decimal128"},
-    "rows": [{"id": 1, "adjusted": "13.59", "half": "6.170000", "scaled": "18.5100"}, {"id": 2, "adjusted": "16.75", "half": "7.750000", "scaled": "23.2500"}, {"id": 3, "adjusted": "22.50", "half": "10.625000", "scaled": "31.8750"}]
+    "rows": [{"id": 1, "adjusted": "13.59", "half": "6.170000000000", "scaled": "18.5100"}, {"id": 2, "adjusted": "16.75", "half": "7.750000000000", "scaled": "23.2500"}, {"id": 3, "adjusted": "22.50", "half": "10.625000000000", "scaled": "31.8750"}]
   },
   {
     "line": 3237,
     "inputs": [{"format": "csv", "data": "id,amount\n1,12.34\n2,15.50\n3,21.25\n"}],
     "sql": "SELECT id,CAST(amount AS decimal128(10,2)) / 3 AS broken FROM '{}' LIMIT 10",
-    "error": "decimal128 division requires an exact quotient"
+    "types": {"broken": "decimal128"},
+    "rows": [{"id": 1, "broken": "4.113333333333"}, {"id": 2, "broken": "5.166666666667"}, {"id": 3, "broken": "7.083333333333"}]
   },
   {
     "line": 3271,

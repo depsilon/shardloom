@@ -127,7 +127,7 @@ def run(context, output, guard, accepted, complete, sources, identity, *,
         "SUM(value) OVER (ORDER BY value ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS total",
         "AVG(value) OVER () AS mean", "FIRST_VALUE(value) OVER () AS first").select("total", "mean", "first")
     add("decimal-values", decimal, [
-        {"total": f"decimal128(38,2):{value}", "mean": "decimal128(38,6):2000000",
+        {"total": f"decimal128(38,2):{value}", "mean": "decimal128(38,12):2000000000000",
          "first": "decimal128(6,2):100"} for value in [100, 300, 500]
     ], ["total", "mean", "first"], typed_columns=("total", "mean", "first"))
 

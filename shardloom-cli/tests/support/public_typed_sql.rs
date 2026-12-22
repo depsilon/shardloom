@@ -350,6 +350,7 @@ fn public_sql_route_inspects_typed_queries_without_touching_missing_sources() {
 fn public_sql_admitted_decimal_operations_preserve_empty_result_schema() {
     let fixture = Fixture::new();
     for (projection, column, dtype) in [
+        ("SELECT amount + 1 AS adjusted", "adjusted", "Decimal"),
         (
             "SELECT CAST(amount AS VARCHAR) AS converted",
             "converted",
@@ -391,7 +392,10 @@ fn public_sql_invalid_typed_operations_are_rejected_even_on_empty_sources() {
             "SELECT CAST(amount AS BOOLEAN) AS converted",
         ),
         sql(&fixture.empty_vortex, "SELECT payload + 1 AS adjusted"),
-        sql(&fixture.empty_vortex, "SELECT amount + 1 AS adjusted"),
+        sql(
+            &fixture.empty_vortex,
+            "SELECT amount + CAST(1 AS DOUBLE) AS adjusted",
+        ),
     ] {
         let (success, stdout) = collect(&fixture.empty_vortex, &statement);
         assert!(!success, "{statement} unexpectedly succeeded: {stdout}");

@@ -6,6 +6,47 @@ use vortex::{
 };
 
 #[test]
+fn owned_typed_columns_retain_the_schema_credit_with_the_last_slice() {
+    use vortex::array::{
+        arrays::{DecimalArray, ExtensionArray},
+        dtype::DecimalDType,
+        extension::datetime::{Date, TimeUnit, Timestamp},
+    };
+    let session = ResidentVortexSession::new(1024 * 1024, 1).unwrap();
+    for source in [
+        DecimalArray::from_option_iter(
+            [Some(-123_i128), None, Some(456)],
+            DecimalDType::new(12, 2),
+        )
+        .into_array(),
+        ExtensionArray::new(
+            Date::new(TimeUnit::Days, Nullability::Nullable).erased(),
+            PrimitiveArray::from_option_iter([Some(-1_i32), None, Some(19_782)]).into_array(),
+        )
+        .into_array(),
+        ExtensionArray::new(
+            Timestamp::new(TimeUnit::Microseconds, Nullability::Nullable).erased(),
+            PrimitiveArray::from_option_iter([Some(-1_i64), None, Some(1_000_000)]).into_array(),
+        )
+        .into_array(),
+    ] {
+        let credit = Arc::new(
+            crate::native_payload_schema::reserve_names(session.memory(), 1, |_| "typed").unwrap(),
+        );
+        let retained = owned_intake::retain_metadata(&source, &credit).unwrap();
+        assert_eq!(retained.dtype(), source.dtype());
+        let slice = retained.slice(1..3).unwrap();
+        let reserved = session.memory().snapshot().reserved_bytes;
+        assert!(reserved > 0);
+        drop((credit, retained));
+        assert_eq!(session.memory().snapshot().reserved_bytes, reserved);
+        assert_eq!(slice.len(), 2);
+        drop(slice);
+        assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+    }
+}
+
+#[test]
 fn owned_numeric_slices_keep_full_capacity_credit_and_native_pointer() {
     use vortex::array::arrays::Primitive;
     let session = ResidentVortexSession::new(1024 * 1024, 1).unwrap();

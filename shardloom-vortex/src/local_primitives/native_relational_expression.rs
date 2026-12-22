@@ -119,6 +119,38 @@ impl Expression {
             && value.cast(&input.dtype).is_ok()
     }
 
+    /// Fold only a successful, same-domain integer operation. On failure
+    /// retain the original kernel so unselected rows never raise an error.
+    pub(super) fn integer_literal(&self, op: BinaryOp, right: &Self) -> Option<Scalar> {
+        let (Kind::Literal(a), Kind::Literal(b)) = (&self.kind, &right.kind) else {
+            return None;
+        };
+        if self.dtype != right.dtype
+            || !matches!(op, BinaryOp::Add | BinaryOp::Subtract | BinaryOp::Multiply)
+        {
+            return None;
+        }
+        match self.dtype {
+            DType::Primitive(PType::I64, Nullability::NonNullable) => {
+                let (a, b) = (
+                    a.as_primitive().as_::<i64>()?,
+                    b.as_primitive().as_::<i64>()?,
+                );
+                let result = integer_binary(a.into(), op, b.into()).ok()?;
+                signed_result(result).ok().map(Scalar::from)
+            }
+            DType::Primitive(PType::U64, Nullability::NonNullable) => {
+                let (a, b) = (
+                    a.as_primitive().as_::<u64>()?,
+                    b.as_primitive().as_::<u64>()?,
+                );
+                let result = integer_binary(a.into(), op, b.into()).ok()?;
+                unsigned_result(result).ok().map(Scalar::from)
+            }
+            _ => None,
+        }
+    }
+
     /// Bind one expression for the scan provider, the block evaluator and
     /// ordinary typed execution. Both operands have passed compatibility checks.
     pub(super) fn comparison(left: Box<Self>, op: ComparisonOp, right: Box<Self>) -> Kind {
@@ -226,7 +258,10 @@ impl Expression {
                     && right.is_infallible_for_join_pushdown(strict_floats)
             }
             Kind::Function {
-                function: scalar::Function::Contains,
+                function:
+                    scalar::Function::Contains
+                    | scalar::Function::StartsWith
+                    | scalar::Function::EndsWith,
                 args,
             } => args
                 .iter()
@@ -456,11 +491,21 @@ impl Expression {
             &right.evaluate_in_scope(input, context, completed)?,
             context,
         )?;
+        let decimal =
+            matches!(left, KeyColumn::Decimal(_)) || matches!(right, KeyColumn::Decimal(_));
         self.build(input.len(), context, |row| {
             if left.is_null(row)? || right.is_null(row)? {
                 return Ok(Value::Null);
             }
-            Ok(Value::Bool(compare(left.compare_at(row, &right, row)?, op)))
+            let order = if decimal {
+                super::native_relational_keys::compare_numeric_cells(
+                    &left.cell(row)?,
+                    &right.cell(row)?,
+                )?
+            } else {
+                left.compare_at(row, &right, row)?
+            };
+            Ok(Value::Bool(compare(order, op)))
         })
     }
 
@@ -873,8 +918,8 @@ fn cast(array: &ArrayRef, dtype: &DType, context: &NativeExecutionContext<'_>) -
             context.float_policy(),
             context,
         )
-    } else if matches!((array.dtype(), dtype),
-        (DType::Decimal(from, _), DType::Decimal(to, _)) if from != to)
+    } else if matches!(dtype, DType::Decimal(..))
+        && array.dtype().as_nonnullable() != dtype.as_nonnullable()
     {
         // Precision/scale promotion can allocate. Keep it in the same fallible
         // result allocator as explicit casts, after selecting the live branch.

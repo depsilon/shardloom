@@ -17,6 +17,8 @@ use vortex::array::dtype::PType;
 
 #[path = "local_primitive_relational_aggregate_bind.rs"]
 mod aggregate;
+#[path = "local_primitive_relational_cross_bind.rs"]
+mod cross;
 #[path = "local_primitive_relational_dynamic_bind.rs"]
 mod dynamic;
 #[path = "local_primitive_relational_expression_bind.rs"]
@@ -29,6 +31,8 @@ mod grouping;
 mod held_demand;
 #[path = "local_primitive_relational_join_demand.rs"]
 mod join_demand;
+#[path = "local_primitive_relational_membership_pushdown.rs"]
+mod membership_pushdown;
 pub(in crate::local_primitives) use expression::{arithmetic_dtype, literal_dtype};
 #[path = "local_primitive_relational_scan_bind.rs"]
 mod scan;
@@ -67,6 +71,9 @@ pub(super) struct Binder<'a> {
     outer_fields: Option<Vec<(String, DType)>>,
     parameterized_binding: bool,
     bound_limits: bool,
+    // Scoped to the current branch. Direct output and prefix consumers
+    // observe the written product's left-to-right enumeration order.
+    product_order: cross::Order,
     demanded_retained: usize,
     observation_names: std::collections::BTreeSet<String>,
     execution: Option<dynamic::ExecutionBinding<'a>>,
@@ -178,6 +185,7 @@ impl<'a> Binder<'a> {
             outer_fields: None,
             parameterized_binding: false,
             bound_limits: false,
+            product_order: cross::Order::Written,
             demanded_retained: 0,
             observation_names: std::collections::BTreeSet::new(),
             execution: None,
@@ -469,6 +477,14 @@ impl<'a> Binder<'a> {
     }
 
     pub(super) fn bind(&mut self, input: &VortexRelationalPlan, depth: usize) -> Result<Node> {
+        let saved = self.product_order;
+        self.product_order = cross::input_order(input, saved);
+        let node = self.bind_relation(input, depth);
+        self.product_order = saved;
+        node
+    }
+
+    fn bind_relation(&mut self, input: &VortexRelationalPlan, depth: usize) -> Result<Node> {
         self.cancellation.check()?;
         if depth == 0 && self.execution.is_some() {
             self.validate_subquery_source_scope(input, 0)?;
@@ -956,10 +972,12 @@ impl<'a> Binder<'a> {
             condition: condition.map(std::sync::Arc::new),
         };
         self.narrow_join_inputs(&mut left, &mut right, &spec)?;
-        Ok(Node {
+        let mut node = Node {
             fields,
             kind: NodeKind::Join { left, right, spec },
-        })
+        };
+        self.push_membership(&mut node)?;
+        Ok(node)
     }
 
     fn set(&mut self, set: &VortexRelationalSet, depth: usize) -> Result<Node> {

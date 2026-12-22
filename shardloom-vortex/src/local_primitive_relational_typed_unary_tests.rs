@@ -438,13 +438,13 @@ fn typed_unary_decimal_arithmetic_uses_checked_native_precision_and_null_rules()
         (
             "/",
             38,
-            6,
+            12,
             [
-                Some(1_025_000),
-                Some(-3_800_000),
-                Some(1_025_000),
+                Some(1_025_000_000_000i128),
+                Some(-3_800_000_000_000i128),
+                Some(1_025_000_000_000i128),
                 None,
-                Some(-3_800_000),
+                Some(-3_800_000_000_000i128),
                 Some(0),
             ],
         ),
@@ -605,7 +605,7 @@ fn typed_unary_empty_and_populated_plans_reject_incompatible_domains() {
         rewritten(vec![Rewrite::NumericScalarArithmetic {
             target_column: ColumnRef::new("decimal").unwrap(),
             operator: "*".into(),
-            operand: decimal(1, 38, 0),
+            operand: decimal(1, 38, 38),
         }]),
         pivot("bytes", "id", "day", "sum"),
     ];

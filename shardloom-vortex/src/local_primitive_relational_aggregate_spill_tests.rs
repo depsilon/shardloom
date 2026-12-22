@@ -436,7 +436,7 @@ fn ordered_aggregate_typed_nested_grouping_distinct_and_extrema_preserve_metadat
                 measure("avg", Some("kind"), "avg"),
             ]);
             expected["sum"] = json!("decimal128(38,2):202");
-            expected["avg"] = json!("decimal128(38,6):404000");
+            expected["avg"] = json!("decimal128(38,12):404000000000");
         }
         let plan = aggregate(fixture.scan(), &[], measures);
         let prepared = ordered(&fixture, &plan, "scalar");

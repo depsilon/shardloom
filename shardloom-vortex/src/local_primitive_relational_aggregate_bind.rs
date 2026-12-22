@@ -563,10 +563,7 @@ pub(super) fn reduction_dtype(
                 }
                 DType::Primitive(_, _) => DType::Primitive(PType::F64, Nullability::Nullable),
                 DType::Decimal(decimal, _) => {
-                    let output = native_decimal_reduce::output_dtype(
-                        *decimal,
-                        function != Function::QuantileDisc,
-                    )?;
+                    let output = native_decimal_reduce::interpolation_dtype(*decimal)?;
                     if function == Function::QuantileDisc {
                         source.as_nullable()
                     } else {

@@ -41,6 +41,19 @@ fn number(mut expr: &SqlExpr) -> Option<Cow<'_, str>> {
     }
 }
 
+pub(super) fn preserve_fraction(raw: &SqlExpr, operand: &mut LogicalExpr) {
+    if let LogicalExpr::Literal(ScalarValue::Float64(value)) = operand
+        && let Some(token) = number(raw)
+        && token.contains('.')
+        && !token.contains(['e', 'E'])
+    {
+        *operand = LogicalExpr::Number {
+            token: token.into_owned(),
+            value: *value,
+        };
+    }
+}
+
 // Only redundant zeros in an unquoted numeric token can be discarded.
 // A string still follows the strict text cast and exponent rules in core.
 fn at_scale(raw: &str, scale: u8) -> &str {

@@ -81,7 +81,7 @@ schema, never the observed values:
 | Reduction over decimal(p,s) | Output type and behavior |
 | --- | --- |
 | SUM / rolling sum / pivot sum | decimal(38,s), with checked final precision. |
-| AVG / rolling mean / pivot mean | decimal(38,max(s,6)); division must be exact at that scale. |
+| AVG / rolling mean / pivot mean | Precision 38 and scale `max(s,clamp(s+38-p,6,12))`, rounding once with ties to even. |
 | MIN / MAX / rolling min/max / pivot min/max | Preserve decimal(p,s) and exact coefficient ordering. |
 | COUNT / COUNT DISTINCT | Preserve their existing UInt64 result and NULL policies. |
 
@@ -97,12 +97,12 @@ pinned ORC writer still rejects nested output before publication. Existing
 batch, resource, cancellation and atomic-commit boundaries remain in force.
 
 Maintain a wide, checked integer total and count. A valid 38-digit coefficient
-summed over at most UInt64::MAX observations and scaled by at most 10^6 fits
-within signed 256-bit storage. Final Decimal128 output still requires precision
-38. Intermediate totals therefore need not fit Decimal128: cancellation may
-produce a valid SUM, and AVG may be representable when the intermediate SUM is
-not. Reject an inexact average or final overflow deterministically; do not round,
-convert through floating point or replace arithmetic failure with NULL.
+summed over at most UInt64::MAX observations fits within signed 256-bit storage.
+Apply rescaling and division only at finalization, using the shared checked
+decimal output arithmetic. Cancellation can produce a valid SUM. AVG can
+also fit when the total exceeds Decimal128. Reject final overflow and any
+inexact result under the explicit `exact` policy. Keep arithmetic failures
+distinct from NULL and keep the calculation in the integer domain.
 
 Scalar/grouped SUM and AVG skip NULL observations and return NULL for an
 empty/all-NULL group. Grouped input with no rows creates no groups; an ungrouped

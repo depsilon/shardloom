@@ -265,9 +265,9 @@ and temporal output before publishing a file. The matrix's constructor syntax
 denials do not describe the broader static nested source-key capability; that
 capability has its own linked contract and acceptance suite.
 
-Decimal casts, arithmetic and comparisons retain exact coefficients and declared
-precision/scale. Division must be exact at
-`decimal128(38,max(input_scales,6))`; inexact results fail explicitly. The same
+Decimal casts and comparisons retain exact coefficients and declared
+precision and scale. Division rounds once to `decimal128(38,max(input_scales,12))`
+with ties to even. Division by zero and precision overflow fail explicitly. The same
 native columns supply typed sinks and the tagged decimal JSON/CSV representation
 described above. Binary fixtures cover literals, casts, `UNHEX`, `FROM_BASE64`,
 NULLs, bytewise comparisons and binary source columns, with lowercase hex at the

@@ -34,7 +34,7 @@ def run(context, output, guard, exercise, exercise_workflow, remember, denied,
                             "CASE WHEN id<4 THEN 'a' ELSE 'b' END AS cohort",
                             "CASE WHEN id<3 THEN 'x' ELSE 'y' END AS domain")
         add(prefix + "-scalar", money.agg(**measures), [{
-            "total": decimal(1000), "mean": decimal(2_500_000, scale=6),
+            "total": decimal(1000), "mean": decimal(2_500_000_000_000, scale=12),
             "smallest": decimal(100, 12), "largest": decimal(400, 12),
             "present": 4, "unique": 4,
         }], list(measures), cells=numeric)
@@ -55,7 +55,7 @@ def run(context, output, guard, exercise, exercise_workflow, remember, denied,
             [{"missing": None}] * 4, ["missing"], cells=(), typed=False)
         nullable = money.select("cohort", "CASE WHEN id=4 THEN NULL ELSE money END AS money")
         grouped_expected = [
-            {"cohort": "a", "total": decimal(600), "mean": decimal(2_000_000, scale=6), "present": 3},
+            {"cohort": "a", "total": decimal(600), "mean": decimal(2_000_000_000_000, scale=12), "present": 3},
             {"cohort": "b", "total": None, "mean": None, "present": 0},
         ]
         grouped = nullable.group_by("cohort").agg(total="sum(money)", mean="avg(money)", present="count(money)")
@@ -88,9 +88,9 @@ def run(context, output, guard, exercise, exercise_workflow, remember, denied,
                     start, end = (max(0, row-1), min(4, row+2)) if center else (max(0, row-2), row+1)
                     values = observations[start:end]
                     if aggregate == "mean":
-                        numerator = sum(values) * 10_000
+                        numerator = sum(values) * 10**10
                         assert numerator % len(values) == 0
-                        value, precision, scale = numerator // len(values), 38, 6
+                        value, precision, scale = numerator // len(values), 38, 12
                     else:
                         value = {"sum": sum, "min": min, "max": max}[aggregate](values)
                         precision, scale = (38 if aggregate == "sum" else 12), 2
@@ -103,13 +103,16 @@ def run(context, output, guard, exercise, exercise_workflow, remember, denied,
         shrinking = base.select(
             "CAST((CASE WHEN id=3 THEN 3 ELSE 0 END) + (CASE WHEN id=4 THEN 1 ELSE 0 END) AS decimal128(8,0)) AS money"
         ).rolling(5, min_periods=1, center=True).mean("money", alias="value")
-        add(prefix + "-rolling-eof-limited", shrinking.limit(3),
-            [{"value": decimal(1_000_000, scale=6)}] * 3, ["value"])
-        failures.append((prefix + "-rolling-eof-inexact", shrinking, "nonzero fractional digits"))
+        rounded = [{"value": decimal(v, scale=12)}
+                   for v in (10**12, 10**12, 10**12, 1_333_333_333_333)]
+        add(prefix + "-rolling-eof-limited", shrinking.limit(3), rounded[:3], ["value"])
+        add(prefix + "-rolling-eof-rounded", shrinking, rounded, ["value"])
 
         for aggregate, precision, scale, values in [
             ("sum", 38, 2, [[300, 300, 600], [0, 400, 400], [300, 700, 1000]]),
-            ("mean", 38, 6, [[1_500_000, 3_000_000, 2_000_000], [0, 4_000_000, 4_000_000], [1_500_000, 3_500_000, 2_500_000]]),
+            ("mean", 38, 12, [[1_500_000_000_000, 3_000_000_000_000, 2_000_000_000_000],
+                              [0, 4_000_000_000_000, 4_000_000_000_000],
+                              [1_500_000_000_000, 3_500_000_000_000, 2_500_000_000_000]]),
             ("min", 12, 2, [[100, 300, 100], [0, 400, 400], [100, 300, 100]]),
             ("max", 12, 2, [[200, 300, 300], [0, 400, 400], [200, 400, 400]]),
         ]:
@@ -138,8 +141,12 @@ def run(context, output, guard, exercise, exercise_workflow, remember, denied,
         failures.append((prefix + "-rolling-overflow", rolling_wide.rolling(2, min_periods=2).sum("money"), "precision overflow"))
         repeating = base.limit(3).select(
             "CASE WHEN id=1 THEN CAST('0.01' AS decimal128(3,2)) ELSE CAST('0.00' AS decimal128(3,2)) END AS money")
-        failures.append((prefix + "-inexact-average", repeating.agg(value="avg(money)"), "nonzero fractional digits"))
-        failures.append((prefix + "-inexact-rolling", repeating.rolling(3, min_periods=3, center=True).mean("money"), "nonzero fractional digits"))
+        third = decimal(3_333_333_333, scale=12)
+        add(prefix + "-rounded-average", repeating.agg(value="avg(money)"),
+            [{"value": third}], ["value"])
+        add(prefix + "-rounded-rolling",
+            repeating.rolling(3, min_periods=3, center=True).mean("money", alias="value"),
+            [{"value": third}], ["value"])
         failures.append((prefix + "-null-pivot", base.pivot_table(index="id", columns="payload", values="amount", aggfunc="sum"), "non-null"))
 
         if not composed:
@@ -181,10 +188,12 @@ def run(context, output, guard, exercise, exercise_workflow, remember, denied,
             f"SELECT SUM({expression}) AS total,AVG({expression}) AS mean FROM '{native}'"),
             [{"total": decimal(total, scale=scale), "mean": decimal(mean, scale=max(scale, 6))}],
             ["total", "mean"], {"json_cells": ("total", "mean")}))
+    sql_cases.append(("typed-reductions-sum-distinct", context.sql(
+        f"SELECT SUM(DISTINCT id) AS total FROM '{native}'"),
+        [{"total": 10.0}], ["total"], {"json_cells": (), "typed_orc": False}))
     for name, statement, reason in [
         ("missing-empty", f"SELECT SUM(absent+1) FROM '{native}' LIMIT 0", "absent"),
         ("nested-empty", f"SELECT SUM(AVG(id)) FROM '{native}' LIMIT 0", None),
-        ("sum-distinct", f"SELECT SUM(DISTINCT id) FROM '{native}'", "COUNT"),
     ]:
         failures.append(("typed-reductions-" + name, context.sql(statement), reason))
 

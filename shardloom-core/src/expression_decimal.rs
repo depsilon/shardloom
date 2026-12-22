@@ -1,9 +1,9 @@
 //! Checked decimal value operations shared by reference and native kernels.
 
 use super::{
-    BinaryOp, Decimal128Operand, Decimal128OperandSource, EvalFailure, EvalResult, Result,
-    ShardLoomError, decimal128_binary, decimal128_checked_operand, decimal128_power10,
-    decimal128_precision_scale_is_valid, validate_decimal128_arithmetic_scale_boundary,
+    BinaryOp, Decimal128Operand, EvalFailure, EvalResult, Result, ShardLoomError,
+    decimal128_binary, decimal128_checked_operand, decimal128_power10,
+    decimal128_precision_scale_is_valid,
 };
 
 impl Decimal128Operand {
@@ -20,9 +20,7 @@ impl Decimal128Operand {
     /// # Errors
     /// Rejects invalid precision and values outside that precision.
     pub fn integer(value: i128, precision: u8) -> Result<Self> {
-        let mut operand = Self::decimal(value, precision, 0)?;
-        operand.source = Decimal128OperandSource::Integer;
-        Ok(operand)
+        Self::decimal(value, precision, 0)
     }
 
     #[must_use]
@@ -38,7 +36,7 @@ impl Decimal128Operand {
     /// Derives output metadata solely from operand metadata, including at zero rows.
     ///
     /// # Errors
-    /// Rejects incompatible scales, non-arithmetic operators and precision overflow.
+    /// Rejects non-arithmetic operators and fractional scales above 38.
     pub fn arithmetic_type(self, op: BinaryOp, right: Self) -> Result<(u8, u8)> {
         decimal128_binary_metadata(self, op, right).map_err(|error| value_error(*error))
     }
@@ -61,7 +59,8 @@ impl Decimal128Operand {
     /// Evaluates checked exact arithmetic without a reference evaluator or row map.
     ///
     /// # Errors
-    /// Rejects invalid metadata, overflow, division by zero and inexact division.
+    /// Rejects invalid metadata, overflow and division by zero. Ratios round
+    /// once, ties to even, at the declared result scale.
     pub fn checked_binary(self, op: BinaryOp, right: Self) -> Result<Self> {
         decimal128_binary(self, op, right).map_err(|error| value_error(*error))
     }
@@ -146,7 +145,6 @@ impl Decimal128Operand {
             ),
             precision: self.precision - self.scale + 1,
             scale: 0,
-            source: Decimal128OperandSource::Decimal,
         }
     }
 }
@@ -165,7 +163,6 @@ pub(super) fn decimal128_binary_metadata(
     op: BinaryOp,
     right: Decimal128Operand,
 ) -> EvalResult<(u8, u8)> {
-    validate_decimal128_arithmetic_scale_boundary(left, right)?;
     let (precision, scale) = match op {
         BinaryOp::Add | BinaryOp::Subtract => {
             let scale = left.scale.max(right.scale);
@@ -181,7 +178,7 @@ pub(super) fn decimal128_binary_metadata(
             left.precision.saturating_add(right.precision),
             left.scale.saturating_add(right.scale),
         ),
-        BinaryOp::Divide => (38, left.scale.max(right.scale).max(6)),
+        BinaryOp::Divide => (38, left.scale.max(right.scale).max(12)),
         BinaryOp::Remainder | BinaryOp::And | BinaryOp::Or => {
             return Err(EvalFailure::unsupported(
                 "decimal128_arithmetic",
@@ -189,6 +186,9 @@ pub(super) fn decimal128_binary_metadata(
             ));
         }
     };
+    // Declared operands include their full integer domains. Keep every
+    // fractional digit, then check the actual coefficient at execution.
+    let precision = precision.min(38);
     if !decimal128_precision_scale_is_valid(precision, scale) {
         return Err(EvalFailure::unsupported(
             "decimal128_arithmetic",

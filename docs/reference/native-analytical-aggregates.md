@@ -13,7 +13,7 @@ configurations fail explicitly without external-engine fallback.
 
 | Family | Declaration | Contract |
 | --- | --- | --- |
-| Distinct addition | `SUM(DISTINCT x)`, `AVG(DISTINCT x)` | Exact membership on original non-NULL values, then the existing additive reduction. Empty/all-NULL input yields NULL. Primitive results are Float64; admitted decimals retain their exact scale and overflow rules. |
+| Distinct addition | `SUM(DISTINCT x)`, `AVG(DISTINCT x)` | Exact membership on original non-NULL values, then the ordinary additive reduction. Empty or all-NULL input yields NULL. Primitive results are Float64. Decimal results follow the default or explicitly selected output rules below. |
 | Variance | `VAR_POP(x)`, `VAR_SAMP(x)` | Ignore NULLs. Population variance is zero for one value; sample variance is NULL below two values. Both are NULL for no values and return nullable Float64. `VARIANCE`/`VAR` mean sample variance. |
 | Standard deviation | `STDDEV_POP(x)`, `STDDEV_SAMP(x)` | The same sample and NULL rules as variance. `STDDEV`/`STD` mean sample standard deviation. A representable deviation may succeed even when its squared variance would overflow. |
 | Covariance | `COVAR_POP(x,y)`, `COVAR_SAMP(x,y)` | Drop a pair if either input is NULL. Population covariance is zero for one pair; sample covariance is NULL below two pairs. Results are nullable Float64. |
@@ -66,6 +66,21 @@ an explicit UTF8 cast chooses `NaN`, `inf` or `-inf` text. Exact integer/decimal
 conversion rejects nonfinite inputs; `TRY_CAST` returns NULL on failure.
 See the [full floating contract](../architecture/native-float-policy-2026-10-29.md)
 for strict intake, continuous quantiles, arithmetic and ownership boundaries.
+
+## Default decimal output
+
+For `decimal(p,s)`, SUM uses `decimal(38,s)`. AVG, rolling mean and pivot
+mean retain an exact integer total and count. They divide once at the end,
+rounding to the nearest coefficient with ties to even. The output precision
+is 38 and the scale is `max(s, clamp(s + 38 - p, 6, 12))`. For example,
+`AVG(decimal(15,2))` returns `decimal(38,12)`, and `AVG(decimal(38,8))`
+returns `decimal(38,8)`. The same rules apply to DISTINCT after removing
+duplicates. A rounded coefficient that exceeds its declared precision fails.
+
+Ordinary decimal division uses precision 38 and scale
+`max(12, left_scale, right_scale)` with the same rounding rule. An integer
+operand has scale zero. Division by zero remains an error. Continuous
+quantile interpolation keeps the separate rule above.
 
 ## Explicit decimal output
 

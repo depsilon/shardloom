@@ -32,6 +32,11 @@ pub use cast_literal::decimal_comparison_literal;
 #[derive(Debug, Clone, PartialEq)]
 pub enum LogicalExpr {
     Literal(ScalarValue),
+    /// A fractional operand whose domain depends on a bound peer.
+    Number {
+        token: String,
+        value: f64,
+    },
     Column {
         qualifier: Option<String>,
         name: String,
@@ -160,6 +165,7 @@ impl LogicalExpr {
     ) -> std::result::Result<(), E> {
         match self {
             Self::Literal(_)
+            | Self::Number { .. }
             | Self::Column { .. }
             | Self::Parameter(_)
             | Self::Interval { .. }
@@ -244,6 +250,11 @@ impl LogicalExpr {
         let id = ExprId::new(id_prefix)?;
         match self {
             Self::Literal(value) => Ok(Expression::literal(id, value.clone())),
+            Self::Number { token, value } => Ok(Expression::sql_literal(
+                id,
+                ScalarValue::Float64(*value),
+                token,
+            )),
             Self::Column { qualifier, name } => {
                 let raw = match qualifier {
                     Some(q) => format!("{q}.{name}"),
@@ -672,6 +683,18 @@ fn bind_extended_expr(
     }
 }
 
+/// Resolve SQL EXTRACT fields to the same typed declarations as scalar calls.
+#[must_use]
+pub fn extract_kernel(field: &str) -> Option<&'static str> {
+    match field.to_ascii_lowercase().as_str() {
+        "year" => Some("date_year"),
+        "month" => Some("date_month"),
+        "day" => Some("date_day"),
+        "minute" => Some("extract_minute"),
+        _ => None,
+    }
+}
+
 fn bind_text_special_expr(
     expr: &SqlExpr,
     diagnostics: &mut Vec<Diagnostic>,
@@ -679,11 +702,12 @@ fn bind_text_special_expr(
 ) -> Result<LogicalExpr> {
     match expr {
         SqlExpr::Extract { field, expr, .. } => Ok(LogicalExpr::Function {
-            name: "extract".to_string(),
-            args: vec![
-                LogicalExpr::Literal(ScalarValue::Utf8(field.to_string().to_ascii_lowercase())),
-                bind_ast_expr(expr, diagnostics, context)?,
-            ],
+            name: extract_kernel(&field.to_string())
+                .ok_or_else(|| {
+                    unsupported_sql_error("EXTRACT requires year, month, day or minute")
+                })?
+                .to_owned(),
+            args: vec![bind_ast_expr(expr, diagnostics, context)?],
             distinct: false,
             filter: None,
             order_by: Vec::new(),
@@ -869,6 +893,7 @@ fn bind_operand(
 ) -> Result<LogicalExpr> {
     let mut operand = bind_ast_expr(raw, diagnostics, context)?;
     cast_literal::comparison(peer, raw, &mut operand, diagnostics)?;
+    cast_literal::preserve_fraction(raw, &mut operand);
     Ok(operand)
 }
 
@@ -881,6 +906,7 @@ fn bind_comparison(
     let mut lhs = Box::new(bind_ast_expr(left, diagnostics, context)?);
     let rhs = Box::new(bind_operand(&lhs, right, diagnostics, context)?);
     cast_literal::comparison(&rhs, left, &mut lhs, diagnostics)?;
+    cast_literal::preserve_fraction(left, &mut lhs);
     Ok((lhs, rhs))
 }
 
@@ -904,8 +930,10 @@ fn bind_binary(
         let (left, right) = bind_comparison(left, right, diagnostics, context)?;
         return Ok(LogicalExpr::Compare { left, op, right });
     }
-    let lhs = Box::new(bind_ast_expr(left, diagnostics, context)?);
-    let rhs = Box::new(bind_ast_expr(right, diagnostics, context)?);
+    let mut lhs = Box::new(bind_ast_expr(left, diagnostics, context)?);
+    let mut rhs = Box::new(bind_ast_expr(right, diagnostics, context)?);
+    cast_literal::preserve_fraction(left, &mut lhs);
+    cast_literal::preserve_fraction(right, &mut rhs);
     match op {
         SqlBinaryOp::Plus => Ok(LogicalExpr::Binary {
             left: lhs,

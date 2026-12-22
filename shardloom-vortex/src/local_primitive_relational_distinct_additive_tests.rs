@@ -115,7 +115,7 @@ fn native_distinct_additive_decimal_slots_mix_with_ordinary_decimal_reducers() {
         &plan,
         &[
             json!({"distinct_sum":"decimal128(38,2):5", "sum":"decimal128(38,2):6",
-        "distinct_mean":"decimal128(38,6):25000", "mean":"decimal128(38,6):20000"}),
+        "distinct_mean":"decimal128(38,12):25000000000", "mean":"decimal128(38,12):20000000000"}),
         ],
     );
 }
@@ -149,9 +149,9 @@ fn window_reference(unit: Unit, exclusion: Exclusion, decimal: bool) -> Vec<serd
         if values.is_empty() { return json!({"id":row,"sum":null,"mean":null,"distinct":0}); }
         let count = i64::try_from(values.len()).unwrap();
         if decimal {
-            assert_eq!((total * 10000) % count, 0);
+            assert_eq!((total * 10_000_000_000) % count, 0);
             json!({"id":row,"sum":format!("decimal128(38,2):{total}"),
-                "mean":format!("decimal128(38,6):{}", total * 10000 / count),"distinct":count})
+                "mean":format!("decimal128(38,12):{}", total * 10_000_000_000 / count),"distinct":count})
         } else {
             json!({"id":row,"sum":f64::from(i32::try_from(total).unwrap()),
                 "mean":f64::from(i32::try_from(total).unwrap()) / f64::from(u32::try_from(count).unwrap()),"distinct":count})

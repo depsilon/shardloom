@@ -47,8 +47,15 @@ impl Binder<'_> {
             {
                 self.projection_scope(input)
             }
-            NodeKind::Join { left, right, .. } => {
+            NodeKind::Join { left, right, spec } => {
                 let scope = self.projection_scope(left)?;
+                if scope == Local
+                    && spec.kind == super::JoinKind::LeftSemi
+                    && spec.condition.is_none()
+                    && self.local_membership_input(right)
+                {
+                    return Some(Local);
+                }
                 (self.projection_scope(right)? == scope).then_some(scope)
             }
             NodeKind::Sort { input, .. } | NodeKind::Window { input, .. } => {

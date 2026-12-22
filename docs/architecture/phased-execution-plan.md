@@ -380,13 +380,18 @@ records completed decisions. Preserve the per-request regressions.
     and reuse the saved local competitors. Keep other formats on hold.
     - [x] Freeze all 111 cases, verify the 17 file hashes and independent
       answers, and separate registration, SQL, collection and Arrow export.
-    - [ ] Resolve the TPC-H errors through shared type binding, decimal
+    - [x] Resolve the TPC-H errors through shared type binding, decimal
       arithmetic, date functions, derived aliases and encoded intake.
-    - [ ] Bring the six local deadline failures and Q21 memory failure
+    - [x] Bring the six local deadline failures and Q21 memory failure
       within the existing limits. Preserve exact SQL, multiplicity, nulls
       and error behavior. Include join ordering and early reduction.
-    - [ ] Validate both cast semantics at half boundaries. Preserve the
+    - [x] Validate both cast semantics at half boundaries. Preserve the
       user-visible contract and exclude non-equivalent results from ratios.
+    - [ ] Use the [restored coverage](../benchmarks/overall-workload-2026-12-22/relational/README.md)
+      to reduce the cost of correlated joins, build-side predicates and
+      repeated decimal work. Require every restored answer and keep the
+      original 89-case performance gate. The repaired build missed that
+      gate by 0.78% and has no speed credit.
     - [ ] Reduce common work in fanout and star joins, grouped keys and
       wide Top-K. Compare only the inherited, verified parent population.
   - The [same-file Parquet comparison](../benchmarks/parquet-arrow-2026-12-21/README.md)

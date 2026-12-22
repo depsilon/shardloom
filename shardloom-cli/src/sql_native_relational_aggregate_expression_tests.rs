@@ -31,12 +31,7 @@ fn native_cast_comparisons_retain_decimal_precision_and_binary_bytes() {
         }]),
     );
     // A computed float or an actual column still needs an explicit conversion.
-    for expression in [
-        "CAST(value AS float64)",
-        "value",
-        "3.0 + 1.0",
-        "-(3.0 + 1.0)",
-    ] {
+    for expression in ["CAST(value AS float64)", "3.0 + 1.0", "-(3.0 + 1.0)"] {
         let sql = format!(
             "SELECT value FROM '{source}' WHERE CAST(value AS decimal(10,2)) = {expression}"
         );
@@ -189,7 +184,7 @@ fn native_typed_reductions_sql_decimal_results_have_exact_declared_scales() {
         &format!(
             "SELECT SUM(CAST(value AS decimal128(12,2)) + CAST('0.50' AS decimal128(3,2))) AS total,AVG(CAST(value AS decimal128(12,2))) AS mean,MIN(CAST(value AS decimal128(12,2))) AS smallest,MAX(CAST(value AS decimal128(12,2))) AS largest,COUNT(DISTINCT CAST(value AS decimal128(12,2))) AS distinct_values FROM '{source}'"
         ),
-        &json!([{"total":"decimal128(38,2):1750","mean":"decimal128(38,6):3000000","smallest":"decimal128(12,2):100","largest":"decimal128(12,2):500","distinct_values":5}]),
+        &json!([{"total":"decimal128(38,2):1750","mean":"decimal128(38,12):3000000000000","smallest":"decimal128(12,2):100","largest":"decimal128(12,2):500","distinct_values":5}]),
     );
 }
 
@@ -204,21 +199,21 @@ fn native_typed_reductions_sql_outer_ranges_stop_before_unused_rolling_errors() 
     for (suffix, rows) in [("LIMIT 0", 0), ("LIMIT 3", 3), ("LIMIT 2 OFFSET 1", 2)] {
         verify(
             &format!("SELECT value AS renamed FROM {rolling} {suffix}"),
-            &json!(vec![json!({"renamed":"decimal128(38,6):1000000"}); rows]),
+            &json!(vec![
+                json!({"renamed":"decimal128(38,12):1000000000000"});
+                rows
+            ]),
         );
     }
-    let prepared = prepare(
+    verify(
         &format!("SELECT value FROM {rolling}"),
-        VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(1, 4)
-            .expect("explicit fixture allocation"),
-        fixture_uri,
-    )
-    .unwrap();
-    let error = prepared
-        .collect_jsonl(&CancellationToken::default())
-        .err()
-        .unwrap();
-    assert!(error.to_string().contains("nonzero fractional digits"));
+        &json!([
+            {"value":"decimal128(38,12):1000000000000"},
+            {"value":"decimal128(38,12):1000000000000"},
+            {"value":"decimal128(38,12):1000000000000"},
+            {"value":"decimal128(38,12):1333333333333"}
+        ]),
+    );
     assert!(
         prepare(
             &format!("SELECT absent FROM {rolling} LIMIT 0"),

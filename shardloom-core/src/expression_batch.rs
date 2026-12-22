@@ -389,22 +389,30 @@ fn eval_batch_inner(
             let child = eval_batch_inner(expr, batch, float_policy)?;
             eval_unary_batch(*op, &child, float_policy)
         }
-        ExpressionKind::Binary { left, op, right } => {
-            let left_col = eval_batch_inner(left, batch, float_policy)?;
-            let right_col = eval_batch_inner(right, batch, float_policy)?;
-            eval_binary_batch(&left_col, *op, &right_col, float_policy)
-        }
-        ExpressionKind::Compare { left, op, right } => {
+        ExpressionKind::Binary { left, right, .. }
+        | ExpressionKind::Compare { left, right, .. } => {
             let operand = |input: &Expression, peer: &Expression| {
-                if let Some(value) = input.eval_comparison_literal(peer)? {
+                if matches!(expression.kind, ExpressionKind::Compare { .. })
+                    && let Some(value) = input.eval_comparison_literal(peer)?
+                {
                     Ok(eval_literal_batch(&value, rows))
                 } else {
                     eval_batch_inner(input, batch, float_policy)
                 }
             };
-            let left_col = operand(left, right)?;
-            let right_col = operand(right, left)?;
-            eval_compare_batch(&left_col, *op, &right_col, float_policy)
+            let (lhs, rhs) =
+                Expression::eval_pair(left, right, operand, ColumnarColumn::dtype, |v| {
+                    eval_literal_batch(v, rows)
+                })?;
+            match &expression.kind {
+                ExpressionKind::Compare { op, .. } => {
+                    eval_compare_batch(&lhs, *op, &rhs, float_policy)
+                }
+                ExpressionKind::Binary { op, .. } => {
+                    eval_binary_batch(&lhs, *op, &rhs, float_policy)
+                }
+                _ => unreachable!(),
+            }
         }
         ExpressionKind::Cast { expr, target_dtype } => {
             let child = eval_batch_inner(expr, batch, float_policy)?;

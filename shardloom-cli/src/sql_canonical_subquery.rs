@@ -184,6 +184,23 @@ pub(super) fn lower_filter_with_subqueries(
     split_and_conjuncts(predicate, &mut conjuncts);
     let mut pending_scalar = Vec::new();
 
+    // Expose the whole product's join graph before building any semi/anti
+    // or scalar subquery above it. A later equality can connect an otherwise
+    // disconnected input. Keep computed and subquery terms in written order.
+    if matches!(&scope.plan, Plan::Join(join) if join.kind == JoinKind::Cross) {
+        conjuncts.retain(|conj| {
+            if matches!(conj, LogicalExpr::Compare { left, op: ComparisonOp::Eq, right }
+                if matches!(left.as_ref(), LogicalExpr::Column { .. })
+                && matches!(right.as_ref(), LogicalExpr::Column { .. }))
+            {
+                pending_scalar.push((*conj).clone());
+                false
+            } else {
+                true
+            }
+        });
+    }
+
     for conj in conjuncts {
         if !expr_has_subquery(conj) {
             pending_scalar.push(conj.clone());
@@ -270,6 +287,15 @@ fn split_correlation_conjuncts(
     outer: &ScopedRelation,
     inner: &ScopedRelation,
 ) -> Option<CorrelationSplit> {
+    split_correlation(pred, outer, inner, None)
+}
+
+fn split_correlation(
+    pred: &LogicalExpr,
+    outer: &ScopedRelation,
+    inner: &ScopedRelation,
+    mut residual: Option<&mut Vec<LogicalExpr>>,
+) -> Option<CorrelationSplit> {
     let mut raw = Vec::new();
     split_and_conjuncts(pred, &mut raw);
     let mut corr_pairs = Vec::new();
@@ -278,6 +304,15 @@ fn split_correlation_conjuncts(
         match classify_expr_scope(part, inner, outer) {
             Ok(ExprScope::InnerOnly | ExprScope::Constant) => pure_inner.push(part.clone()),
             Ok(ExprScope::Mixed) => {
+                if let Some(terms) = residual.as_mut()
+                    && let LogicalExpr::Compare { left, op, right } = part
+                    && *op != ComparisonOp::Eq
+                    && matches!(left.as_ref(), LogicalExpr::Column { .. })
+                    && matches!(right.as_ref(), LogicalExpr::Column { .. })
+                {
+                    terms.push(part.clone());
+                    continue;
+                }
                 let LogicalExpr::Compare {
                     left,
                     op: ComparisonOp::Eq,
@@ -370,8 +405,9 @@ fn try_decorrelate_exists(
     let Ok(mut inner_scope) = ctx.lower_relation(inner_base) else {
         return Ok(None);
     };
+    let mut residual = Vec::new();
     let Some((corr_pairs, pure_inner)) =
-        split_correlation_conjuncts(inner_pred, outer, &inner_scope)
+        split_correlation(inner_pred, outer, &inner_scope, Some(&mut residual))
     else {
         return Ok(None);
     };
@@ -394,6 +430,21 @@ fn try_decorrelate_exists(
     }
     let columns = semi_anti_columns(&saved_left_entries)?;
     let needs_trim = left_scope.entries.len() != saved_left_entries.len();
+    // EXISTS accepts a witness only when the residual is TRUE. In particular,
+    // test it before anti-join rejection, never on the surviving outer rows.
+    let condition = conjoin_logical(&residual)
+        .map(|expr| {
+            ctx.lower_expr_with_resolver(&expr, &|qualifier, name| {
+                if scope_matches_column(&inner_scope.entries, qualifier, name) {
+                    inner_scope
+                        .resolve(qualifier, name)
+                        .map(|n| format!("right.{n}"))
+                } else {
+                    outer.resolve(qualifier, name).map(|n| format!("left.{n}"))
+                }
+            })
+        })
+        .transpose()?;
     let join = Plan::Join(Box::new(Join {
         left: left_scope.plan,
         right: inner_scope.plan,
@@ -403,7 +454,7 @@ fn try_decorrelate_exists(
             JoinKind::LeftSemi
         },
         keys,
-        condition: None,
+        condition,
         columns,
     }));
     let joined = ScopedRelation {
@@ -431,6 +482,14 @@ fn try_decorrelate_in(
         rel = input;
     }
     let (proj_expr, after_proj) = match rel {
+        // An aggregate binds its output names and HAVING as one relation.
+        // Taking the projection apart invents group_N aliases and can lose
+        // the scoped key. Use its single final output for membership.
+        LogicalRelation::Project { input, .. }
+            if matches!(input.as_ref(), LogicalRelation::Aggregate { .. }) =>
+        {
+            (None, rel)
+        }
         LogicalRelation::Project { items, input, .. } if items.len() == 1 => {
             let LogicalProjectionItem::Expr { expr, .. } = &items[0] else {
                 return Ok(None);
@@ -1499,12 +1558,14 @@ fn lower_correlated_relation(
         return Ok(standalone);
     }
     match rel {
-        LogicalRelation::Subquery { input, alias } => {
-            let mut inner = lower_correlated_relation(ctx, outer, input, attached_outer)?;
-            for entry in &mut inner.entries {
-                entry.qualifier.clone_from(alias);
-            }
-            Ok(inner)
+        LogicalRelation::Subquery {
+            input,
+            alias,
+            columns,
+        } => {
+            let inner = lower_correlated_relation(ctx, outer, input, attached_outer)?
+                .rename_columns(alias.as_deref().unwrap_or("derived table"), columns)?;
+            Ok(inner.with_qualifier(alias.as_deref()))
         }
         LogicalRelation::Filter { input, predicate } => {
             lower_correlated_filter(ctx, outer, input, predicate, attached_outer)
@@ -1786,12 +1847,17 @@ fn extract_inner_correlation_for_subquery(
     rel: &LogicalRelation,
 ) -> NativeResult<ExtractedSubqueryCorrelation> {
     match rel {
-        LogicalRelation::Subquery { input, alias } => {
+        LogicalRelation::Subquery {
+            input,
+            alias,
+            columns,
+        } => {
             let (inner, corr, hidden) = extract_inner_correlation_for_subquery(ctx, outer, input)?;
             Ok((
                 LogicalRelation::Subquery {
                     input: Box::new(inner),
                     alias: alias.clone(),
+                    columns: columns.clone(),
                 },
                 corr,
                 hidden,

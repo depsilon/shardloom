@@ -98,6 +98,13 @@ impl Cast {
         self.target.is_none()
     }
 
+    pub(in crate::local_primitives) fn parse_text(&self, text: &str) -> Result<i64> {
+        self.target_text
+            .as_ref()
+            .ok_or_else(|| failed("temporal text conversion is not bound"))?
+            .parse(text)
+    }
+
     /// Semantic failures alone may become NULL under `TRY_CAST`. The caller owns
     /// memory admission and cancellation outside this method.
     pub(in crate::local_primitives) fn evaluate(&self, value: &Cell) -> Result<Value<'static>> {
@@ -112,10 +119,7 @@ impl Cast {
                 };
                 let text = std::str::from_utf8(bytes)
                     .map_err(|_| failed("temporal text is not valid UTF8"))?;
-                self.target_text
-                    .as_ref()
-                    .ok_or_else(|| failed("temporal text conversion is not bound"))?
-                    .parse(text)?
+                self.parse_text(text)?
             };
             target.validate_value(value)?;
             return Ok(Value::Int(value));
