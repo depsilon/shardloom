@@ -261,7 +261,9 @@ impl Expression {
                 function:
                     scalar::Function::Contains
                     | scalar::Function::StartsWith
-                    | scalar::Function::EndsWith,
+                    | scalar::Function::EndsWith
+                    // Its literal pattern was compiled when the expression was bound.
+                    | scalar::Function::Regex(_),
                 args,
             } => args
                 .iter()
