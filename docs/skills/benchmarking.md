@@ -280,11 +280,18 @@ for prospective trials. Preserve earlier decisions and record the
 [exact intervals exception](../benchmarks/parquet-arrow-2026-12-21/exact-source-intervals/README.md)
 on its original revision. Pause timings on all other input formats.
 
+The December 22 clarification retains the [ordered build](../benchmarks/overall-workload-2026-12-22/ordered-ranges/README.md)
+on the sum of all 111 correct ShardLoom calls. This supersedes the
+original 89-case performance gate going forward. Preserve the original
+89, restored 110 and four-engine 109 as diagnostic cohorts. Keep earlier
+observations and decisions under their original rules.
+
 Run each request once, without a warmup, retry or duplicate. Reuse the
 three saved local comparison engines. Compare ShardLoom against its
 immediate retained parent on Parquet. Sum the complete public workflow
-from SQL declaration through Arrow return for every verified parent
-case exactly once. Engine time is inside collection. Import, context
+from SQL declaration through Arrow return for all 111. Verify the exact
+truncating result for `monthly_like` on both ShardLoom builds and include
+its clock only in the local comparison. Engine time is inside collection. Import, context
 creation and registration are separately measured once per session.
 Report the total including those costs as a diagnostic. Keep the
 supplied multi-sample results separate from the local single calls.
@@ -293,10 +300,8 @@ Lower workflow time on the identical cohort passes. A tie or increase
 drops a performance change. A missing or failed required result, wrong
 answer, changed input, invalid clock, fallback, or failed resource or
 ownership check invalidates the decision. Preserve every observation.
-Report restored coverage separately and add it to the next retained
-parent. A correctness fix does not earn a speed claim by changing the
-cohort. Keep the known cast difference separate and verify each defined
-result. Limit constrained-memory ratios to engines with a configured
+Keep the known cast difference out of cross-engine ratios and verify
+each defined result. Limit constrained-memory ratios to engines with a configured
 budget. Preserve existing authorization requirements.
 
 ## Local end-to-end observations

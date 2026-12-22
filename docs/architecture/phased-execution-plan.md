@@ -362,6 +362,23 @@ records completed decisions. Preserve the per-request regressions.
 ### Remaining work within item 20
 
 - [ ] **Remove repeated work between declaration and consumption (item 20, RFC 0044)**
+  - [ ] **First priority on December 22 — first use and repeated calls.**
+    Separate public imports, context and native session construction,
+    registration, SQL declaration and binding, collection and first Arrow
+    export from repeats in the same session. On the [retained 111](../benchmarks/overall-workload-2026-12-22/ordered-ranges/README.md)
+    the six first calls account for 96.3% of export time and 64.8% of
+    declaration time on the 110 comparable answers. Check which modules,
+    owners and schemas are initialized and reused. Keep one shared Rust
+    execution path, verify entry points and fresh-process errors, and
+    check setup-inclusive totals for shifted costs. Keep row delivery closed.
+  - [ ] **Second — ClickBench reuse review.** Trace the old runtime,
+    source and layout changes to their current callers. Classify general
+    code, missing connections, rejected techniques and benchmark-only
+    preparation. Require ordinary inputs and shared entry-point tests.
+  - [ ] **Third — internal engine costs.** Use the operator spans from
+    the same unscored trace to target shared work. Distinguish nested and
+    concurrent spans from the elapsed query clock. Prioritize the six
+    largest TPC-H engine observations and one case from each other family.
   - Source and current state: the [request traces and research decisions](request-costs-2026-12-17.md)
     identify the owners. Every traced action ran a single plan.
     Keep the observed delivery clock and full result checks. The maintainer
@@ -387,13 +404,12 @@ records completed decisions. Preserve the per-request regressions.
       and error behavior. Include join ordering and early reduction.
     - [x] Validate both cast semantics at half boundaries. Preserve the
       user-visible contract and exclude non-equivalent results from ratios.
-    - [ ] Use the [restored coverage](../benchmarks/overall-workload-2026-12-22/relational/README.md)
-      to reduce the cost of correlated joins, build-side predicates and
-      repeated decimal work. Require every restored answer and keep the
-      original 89-case performance gate. The repaired build missed that
-      gate by 0.78% and has no speed credit.
+    - [x] Retain the [ordered join and decimal changes](../benchmarks/overall-workload-2026-12-22/ordered-ranges/README.md)
+      by the December 22 maintainer decision. Compare all 111 verified
+      ShardLoom calls from SQL declaration through Arrow return. Preserve
+      the 89 and 110 as diagnostics and the 109 as the four-engine comparison.
     - [ ] Reduce common work in fanout and star joins, grouped keys and
-      wide Top-K. Compare only the inherited, verified parent population.
+      wide Top-K. Explain movement in the original 89 and score all 111.
   - The [same-file Parquet comparison](../benchmarks/parquet-arrow-2026-12-21/README.md)
     adds a registered SQL-to-Arrow clock and two larger populations.
     Keep this evidence separate from first-use and public collection.

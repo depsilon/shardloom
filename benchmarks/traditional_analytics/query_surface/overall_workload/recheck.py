@@ -26,6 +26,18 @@ def verified_answers(root):
     return strict_json(path.read_bytes())
 
 
+def verified_cast(records, answers):
+    """Check the exact local ShardLoom convention before counting its duration."""
+    monthly, = [r for r in records if r["case"]["case"] == "monthly_like"]
+    case, row = monthly["case"], monthly["observation"]
+    if (case["profile"] != "uniform" or row["status"] != "returned"
+            or row["answer"] != answers["uniform"]["monthly_like"]):
+        raise ValueError("unverified ShardLoom truncating cast")
+    # replay() has validated all clock fields, resource evidence and the answer.
+    return {k: row[k] for k in ("declaration_ns", "collect_ns", "arrow_export_ns", "sql_to_arrow_ns")} | {
+        "engine_ns": int(row["fields"]["native_query_execution_nanos"])}
+
+
 def load_run(folder, packet, answers):
     finish = strict_json((folder / "finished.json").read_bytes())
     for name in ("admission.json", "records.jsonl"):
@@ -54,4 +66,6 @@ def load_run(folder, packet, answers):
         programs[manifest] = "b36e428387f050e9892fbc7f0c6b64ff8216e1207d934bc6282df81f8a226637"
     result = replay(packet, answers, dict(**seal, **finish, records=records))
     result["receipt_sha256"] = receipt
+    if seal["engine"] == "ShardLoom":
+        result["verified_cast"] = verified_cast(records, answers)
     return result

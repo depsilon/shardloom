@@ -150,6 +150,32 @@ def details(packet, runs):
         yield item
 
 
+def full_decision(parent, candidate):
+    """Use all 111 verified calls locally. The cast is absent from cross-engine ratios."""
+    matching = decision(parent, candidate)
+    if matching["decision"] == "invalid":
+        return matching
+    if matching["cases"] != 110 or matching["gained"]:
+        raise ValueError("overall trials require a complete verified ShardLoom parent")
+    totals = []
+    for run, role in ((parent, "parent_ns"), (candidate, "candidate_ns")):
+        special = [(k, r) for k, r in run["rows"].items() if r["status"] != "pass"]
+        if (len(special) != 1 or special[0][0][-1] != "monthly_like"
+                or special[0][1]["status"] != "semantics"
+                or special[0][1].get("detail") != "verified truncating cast"):
+            raise ValueError("expected one independently verified ShardLoom cast")
+        cast = run["verified_cast"]
+        if (any(type(cast[k]) is not int or cast[k] < 0 for k in (*CLOCKS, "engine_ns"))
+                or cast["engine_ns"] > cast["collect_ns"] or cast["sql_to_arrow_ns"] <= 0
+                or sum(cast[k] for k in CLOCKS[:3]) != cast["sql_to_arrow_ns"]):
+            raise ValueError("invalid verified cast clocks")
+        totals.append(matching[role] + cast["sql_to_arrow_ns"])
+    old, new = totals
+    return dict(decision="retain" if new < old else "drop", cases=111, parent_ns=old,
+                candidate_ns=new, delta_ns=new - old, parent_cast=parent["verified_cast"],
+                candidate_cast=candidate["verified_cast"])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path)
@@ -170,9 +196,22 @@ def main():
                 "engines": {e: {k: r[k] for k in ("build", "receipt_sha256", "sessions")} for e, r in runs.items()}}
     if args.parent:
         parent = load_run(workers / args.parent, packet, answers)
-        metadata["decision"] = decision(parent, runs["ShardLoom"])
+        metadata["decision"] = full_decision(parent, runs["ShardLoom"])
+        metadata["comparable_110"] = decision(parent, runs["ShardLoom"])
         metadata["parent_sha256"] = parent["receipt_sha256"]
         print(json.dumps(metadata["decision"], allow_nan=False))
+        outcome = metadata["decision"]
+        if outcome["decision"] != "invalid":
+            report += ("\n## ShardLoom decision on all 111 verified calls\n\n"
+                       "SQL through Arrow includes the independently checked truncating cast. "
+                       "The cross-engine table above excludes different answers.\n\n"
+                       "| Clock in seconds | Parent | Candidate | Change |\n| --- | ---: | ---: | ---: |\n")
+            before, after = outcome["parent_ns"], outcome["candidate_ns"]
+            report += line("SQL through Arrow", (before, after, after - before)) + "\n"
+            before += sum(s["setup_ns"] for s in parent["sessions"])
+            after += sum(s["setup_ns"] for s in runs["ShardLoom"]["sessions"])
+            report += line("Including session setup", (before, after, after - before)) + "\n"
+            report += f"\n**{outcome['decision'].capitalize()}** on the SQL-through-Arrow total.\n"
     args.output.mkdir(parents=True, exist_ok=True)
     with (args.output / "timings.md").open("x", encoding="utf8") as stream:
         stream.write(report)
