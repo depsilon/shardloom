@@ -130,7 +130,7 @@ impl Binder<'_> {
     // Only a local, independently grouped membership relation qualifies.
     // Hidden fields, correlated sources, callbacks and retained definitions
     // stay under their original completion and validation contracts.
-    pub(super) fn local_membership_input(&self, mut node: &Node) -> bool {
+    fn local_membership_input(&self, mut node: &Node) -> bool {
         loop {
             match &node.kind {
                 NodeKind::Filter { input, .. } | NodeKind::Project { input, .. } => node = input,
@@ -144,15 +144,8 @@ impl Binder<'_> {
                 {
                     node = input;
                 }
-                NodeKind::Aggregate {
-                    input,
-                    spec,
-                    expansion: None,
-                    ..
-                } => {
-                    return !spec.groups.is_empty()
-                        && matches!(input.kind, NodeKind::Scan { .. })
-                        && self.projection_scope(input) == Some(ProjectionScope::Local);
+                NodeKind::Aggregate { .. } => {
+                    return self.projection_scope(node) == Some(ProjectionScope::Local);
                 }
                 _ => return false,
             }

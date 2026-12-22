@@ -47,15 +47,20 @@ impl Binder<'_> {
             {
                 self.projection_scope(input)
             }
-            NodeKind::Join { left, right, spec } => {
+            // An independently grouped local scan owns its result. Parent
+            // demand can discard unused join payload on either side of it.
+            // The aggregate itself remains a barrier in narrow_source_demand:
+            // it still computes and validates every key and measure.
+            NodeKind::Aggregate {
+                input,
+                spec,
+                expansion: None,
+                ..
+            } if !spec.groups.is_empty() && matches!(input.kind, NodeKind::Scan { .. }) => {
+                self.projection_scope(input).filter(|scope| *scope == Local)
+            }
+            NodeKind::Join { left, right, .. } => {
                 let scope = self.projection_scope(left)?;
-                if scope == Local
-                    && spec.kind == super::JoinKind::LeftSemi
-                    && spec.condition.is_none()
-                    && self.local_membership_input(right)
-                {
-                    return Some(Local);
-                }
                 (self.projection_scope(right)? == scope).then_some(scope)
             }
             NodeKind::Sort { input, .. } | NodeKind::Window { input, .. } => {
