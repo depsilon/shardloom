@@ -256,7 +256,8 @@ The [exact interval trial](../exact-source-intervals/README.md)
 tested the prefix and dense membership proposals together. It lowered
 the 26-query engine total by 14.3% but increased the original 489
 workflow total by 0.44%. Preserve this observation separately from
-the later combined test on the retained dictionary build.
+the later combined test on the retained dictionary build. The maintainer
+subsequently retained `e0eab4b06` by explicit exception.
 
 The [first Top-K trial](../ordered-page-cutoff/README.md) reduced
 the 5M prefix batches from 2,460 to 620, still validating all 5M rows.

@@ -61,7 +61,7 @@ def register(engine, root, stack):
     raise ValueError("unknown benchmark engine")
 
 
-def observe(engine, declare, name, sql):
+def observe(engine, declare, name, sql, *, encode_answer=answer):
     start = time.perf_counter_ns()
     plan = declare(name, sql)
     bound = time.perf_counter_ns()
@@ -80,7 +80,7 @@ def observe(engine, declare, name, sql):
         arrow_export_ns=None if collected is None else done - collected,
         sql_to_arrow_ns=done - start,
         schema=str(table.schema),
-        answer=answer(table.column_names, (col.to_pylist() for col in table.columns)),
+        answer=encode_answer(table.column_names, (col.to_pylist() for col in table.columns)),
     )
     if engine == "ShardLoom":
         envelope = result.envelope

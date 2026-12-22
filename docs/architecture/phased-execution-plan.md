@@ -375,6 +375,20 @@ records completed decisions. Preserve the per-request regressions.
     and Vortex encodings before conversion. Keep Capillary credit until
     consumption. PulseWeave advice needs an applied grant and evidence of
     imbalance. Preserve separate diagnostic, engine and public clocks.
+  - The [overall Parquet workload](../benchmarks/overall-workload-2026-12-22/README.md)
+    now sets the performance decision for this work. Use one call per case
+    and reuse the saved local competitors. Keep other formats on hold.
+    - [x] Freeze all 111 cases, verify the 17 file hashes and independent
+      answers, and separate registration, SQL, collection and Arrow export.
+    - [ ] Resolve the TPC-H errors through shared type binding, decimal
+      arithmetic, date functions, derived aliases and encoded intake.
+    - [ ] Bring the six local deadline failures and Q21 memory failure
+      within the existing limits. Preserve exact SQL, multiplicity, nulls
+      and error behavior. Include join ordering and early reduction.
+    - [ ] Validate both cast semantics at half boundaries. Preserve the
+      user-visible contract and exclude non-equivalent results from ratios.
+    - [ ] Reduce common work in fanout and star joins, grouped keys and
+      wide Top-K. Compare only the inherited, verified parent population.
   - The [same-file Parquet comparison](../benchmarks/parquet-arrow-2026-12-21/README.md)
     adds a registered SQL-to-Arrow clock and two larger populations.
     Keep this evidence separate from first-use and public collection.
@@ -434,7 +448,8 @@ records completed decisions. Preserve the per-request regressions.
     - [x] [Exact intervals](../benchmarks/parquet-arrow-2026-12-21/exact-source-intervals/README.md)
       tested literal prefixes and dense integer membership together.
       The 26 scale probes improved. The 489 workflows regressed.
-      Keep this observation separate from the later combined test below.
+      The maintainer retained `e0eab4b06` by explicit exception. Keep this
+      observation separate from the later combined test below.
     - [ ] [Shared execution priorities](../benchmarks/parquet-arrow-2026-12-21/scale-review/exposure.md).
       Use the [acceptance checks](../benchmarks/parquet-arrow-2026-12-21/scale-review/README.md#execution-queue-and-acceptance-tests)
       in order. Check both first use and prior coverage above the resident cap.
@@ -459,7 +474,8 @@ records completed decisions. Preserve the per-request regressions.
       - [x] **Ordered text payload.** Drop [the trial](../benchmarks/parquet-arrow-2026-12-21/ordered-dictionary-payload/README.md).
         Top 100 improved at both sizes. The combined workflow score
         rose 1.09%. Keep the mixed grouping parent.
-      - [ ] **Prepared and direct Vortex first.** Use [the same twelve
+      - [ ] **Shared field demand.** Continue through the shared engine.
+        When format timing resumes, use [the same twelve
         requests and two file layouts](../benchmarks/parquet-arrow-2026-12-21/scale-review/vortex-demand.md)
         to separate field demand, physical access and operator costs.
         1. Follow join and subquery demand through the shared binder.

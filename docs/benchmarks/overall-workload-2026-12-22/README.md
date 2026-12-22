@@ -1,0 +1,74 @@
+# Overall Parquet workload, December 22
+
+[Timing and coverage tables](timings.md) · [All 111 requests](cases.csv) ·
+[Environment and receipts](environment.json) ·
+[Replay procedure](../../../benchmarks/traditional_analytics/query_surface/overall_workload/README.md)
+
+The first local comparison completed 444 calls. Each of the four engines
+received the same statements, one execution each, on identical Parquet bytes.
+The **89 common answers** include 80 standard synthetic cases, eight constrained
+cases and TPC-H Q04. Only these rows enter the initial comparison. The 21
+unsuccessful ShardLoom queries are separate coverage obligations. Missing
+times carry no score. The initial retained workflow reference is **9.008863 s**
+for the 89 verified ShardLoom answers. Adding six measured session setups gives
+9.209074 s. Both totals exclude unsuccessful or semantically different cases.
+
+## Local controls
+
+- Apple M5, arm64, macOS 27.2.1, CPython 3.13.13, PyArrow 26.0.1 and NumPy 2.5.5.
+  Four workers or target partitions were requested. macOS CPU affinity was
+  unrestricted. One session ran at a time, with separate processes per profile
+  and budget. Session creation, registration and import occur once per context.
+- The local wheel came from `56f775ef92202495094935c3c3d66914a17779ad`,
+  with the same runtime sources as the #1879 merge. The harness revision is
+  `9024325d5bf00c37f3ca428b4fdbfc5083b32776`. The environment file records
+  the local binary, package and worker identities. No external engine supplied
+  a ShardLoom result.
+- Polars 2.2.0, DuckDB 2.0.1 and DataFusion 55.0.0 used their public Python
+  SQL entry points. DuckDB and DataFusion combine execution and Arrow export.
+  ShardLoom and Polars expose a separate collection call. Only ShardLoom
+  supplies the engine-only clock. ShardLoom collection disables result reuse
+  and checks errors. Independent comparison follows Arrow return.
+- The standard request was 2 GiB and the constrained request was 256 MiB.
+  Memory policies differ. Polars ran uncapped and is excluded from constrained
+  winner selection. Its column is descriptive. The ShardLoom deadline was
+  five seconds. The external worker reply limit was nine seconds.
+- The 89 synthetic requests use 5M rows per fact profile. The additional
+  22 queries use eight TPC-H tables at scale 0.83 with 4,981,134 lineitems.
+  This workload is unaudited. It carries no official TPC-H score. Repeated
+  SQL shapes on different distributions and budgets remain separate cases.
+
+## Failures and differences
+
+| Local evidence | Requests | Next check |
+| --- | --- | --- |
+| Numeric domains and exact arithmetic | Q01, Q06, Q11, Q14, Q17, Q18, Q19, Q20, Q22 | Decimal domains, comparisons, branch types and reductions |
+| SQL binding | Q07, Q08, Q09, Q13 | Year extraction, aggregate composition and scoped aliases |
+| Owned input | Q12 | Preserve encoding and memory ownership |
+| Deadline | Q02, Q03, Q05, Q10, Q15, Q16 | Reduce work before joins and state construction |
+| Native reservation denied | Q21 | Bound retained join and correlated state under the same budget |
+| Cast semantics | monthly_like | ShardLoom, Polars and DataFusion truncate. DuckDB rounds to nearest even. |
+| DataFusion fractional aggregate | Q01 | Keep the strict fractional tolerance and record the differing value |
+
+The initial Q19 reference used `LG BAG` instead of `LG CASE`. The input SQL
+and all engine calls were correct. Correcting that one reference changed
+2,596,516.4289 to 2,666,803.5307. The three rivals' stored answers match the
+corrected value. ShardLoom returned an error. The [recheck](../../../benchmarks/traditional_analytics/query_surface/overall_workload/recheck.py)
+pins the original four receipts and proves that reversing that one expected
+cell reproduces the prior answer hash. The original receipts remain unchanged.
+
+## Historical comparison
+
+The supplied ZIP and independent CSV match on every exported byte. The
+archived 444 observations support the separate Linux table. That run used a
+warmup and three timed calls on four pinned logical CPUs. Its CSV omits
+derived TPC-H ratios, including Q04. The report computes eligible ratios
+from verified medians. The archive's wheel hash in package requirements
+differs from its metadata. The archive identifies the CI revision and its
+tree matches #1879. Binary identity on that Linux machine is unverified.
+The supplied timings omit the component clocks. Do not infer local speedups
+from differences between hosts or protocols.
+
+The [decision policy](../../skills/benchmarking.md#overall-parquet-workload-from-december-22)
+keeps the immediate retained Parquet parent, same-host controls and complete
+answers. Earlier trials and their failures retain their original observations.

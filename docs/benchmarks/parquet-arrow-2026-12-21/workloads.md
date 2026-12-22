@@ -96,7 +96,8 @@ They leave the original observations and flags intact.
 | [ordered-page-cutoff](ordered-page-cutoff/README.md) | ranked-key-sweep | -0.25% | -5.04% | -5.15% | -3.51% |
 | [dictionary-consumption](dictionary-consumption/README.md) | ranked-key-sweep | +0.40% | -7.29% | -10.05% | -5.75% |
 
-The maintainer retained dictionary consumption. The new trial above
+The maintainer retained dictionary consumption and subsequently
+retained exact intervals at `e0eab4b06` by explicit exception. The new trial above
 combined exact intervals and page rejection on that parent.
 The borrowed text work overlaps the interval change and regressed the
 489 workflows more. Leave it out. The window histogram lost at both

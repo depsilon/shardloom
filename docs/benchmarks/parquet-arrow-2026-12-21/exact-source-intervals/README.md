@@ -1,5 +1,12 @@
 # Exact source intervals
 
+**Retained by explicit maintainer exception on December 22.**
+The exception applies to `e0eab4b0656121d45cd5bf5f7bd0bcb8a3c3b92a`.
+The original decision and recorded values below remain unchanged.
+The [later combined change](../scale-intervals-and-ordering/README.md)
+already includes these changes and additional ordering work. Count
+the original observation once.
+
 **Exclude this revision under the original decision.** All 833 answers
 matched on `e0eab4b06`. The 489 workflows rose from 23.322528 to
 23.425143 s (+0.44%). Their engine time rose from 11.726969 to

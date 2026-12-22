@@ -1,0 +1,157 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Produce the same-host comparison from saved receipts, without execution."""
+
+from __future__ import annotations
+
+import argparse
+from collections import Counter
+import csv
+import hashlib
+import json
+from pathlib import Path
+import sys
+
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE.parents[3] / "scripts"), str(HERE.parents[1])]
+
+from query_surface.overall_workload.packet import ENGINES, IDENTITY, eligible, family, key, read, suite
+from query_surface.overall_workload.recheck import load_run, verified_answers
+from query_surface.overall_workload.score import CLOCKS, SETUP, decision
+
+HEAD = "| {} | ShardLoom | Polars | DuckDB | DataFusion |"
+RULE = "| --- | ---: | ---: | ---: | ---: |"
+ALL = (*CLOCKS, "engine_ns", "other_ns")
+METRICS = (("Imports", "import_ns"), ("Context creation", "context_ns"),
+           ("Parquet registration", "registration_ns"), ("Session setup", "setup_ns"),
+           ("SQL declaration", "declaration_ns"), ("Engine execution", "engine_ns"),
+           ("Other work inside `collect()`", "other_ns"), ("Public `collect()`", "collect_ns"),
+           ("Arrow export", "arrow_export_ns"), ("Execution through Arrow", "execution_to_arrow_ns"),
+           ("**SQL through Arrow**", "sql_to_arrow_ns"), ("**With session setup**", "complete_ns"))
+
+
+def clocks(run, cohort):
+    rows = [run["rows"][k] for k in cohort]
+    if not rows or any(row["status"] != "pass" for row in rows):
+        raise ValueError("missing verified result")
+    profiles = {(k[1], k[2]) for k in cohort}
+    sessions = [s for s in run["sessions"] if (s["profile"], s["budget_mib"]) in profiles]
+    times = {k: sum(s[k] for s in sessions) for k in (*SETUP, "setup_ns")}
+    for name in ALL:
+        values = [row[name] for row in rows]
+        if any(v is None for v in values) and not all(v is None for v in values):
+            raise ValueError("partial timing column")
+        times[name] = None if values[0] is None else sum(values)
+    times["execution_to_arrow_ns"] = times["sql_to_arrow_ns"] - times["declaration_ns"]
+    times["complete_ns"] = times["setup_ns"] + times["sql_to_arrow_ns"]
+    return times
+
+
+def line(name, values):
+    return "| " + " | ".join([name, *("—" if v is None else f"{v / 1e9:.6f}" for v in values)]) + " |"
+
+
+def comparison(packet, runs):
+    if tuple(runs) != ENGINES or any(r["engine"] != e or r["comparison"] != runs["ShardLoom"]["comparison"]
+                                     for e, r in runs.items()):
+        raise ValueError("comparison requires identical local inputs, protocol, host and timing code")
+    if any(list(r["rows"]) != [key(c) for c in packet["cases"]] for r in runs.values()):
+        raise ValueError("different request population")
+    common = [c for c in packet["cases"] if all(r["rows"][key(c)]["status"] == "pass" for r in runs.values())]
+    if not common:
+        raise ValueError("no matching answers")
+    return common
+
+
+def table(packet, runs):
+    common = comparison(packet, runs)
+    columns = [clocks(run, [key(c) for c in common]) for run in runs.values()]
+    lines = [f"## Local Parquet timing on {len(common)} common answers", "",
+             HEAD.format("Clock in seconds"), RULE]
+    lines += [line(label, (t[name] for t in columns)) for label, name in METRICS]
+    lines += ["", "The SQL-through-Arrow row governs trials. It includes declaration, collection and export.",
+              "The last row adds each represented session’s setup once. A dash means the API does",
+              "not expose a comparable split. These are sums of measured calls. Warmups, retries",
+              "and query construction outside the clock are absent.", "",
+              "## Coverage on all 111 cases", "", HEAD.format("Status"), RULE]
+    counters = [Counter(row["status"] for row in run["rows"].values()) for run in runs.values()]
+    for name in ("pass", "semantics", "mismatch", "error", "timeout"):
+        lines.append("| " + name + " | " + " | ".join(str(k[name]) for k in counters) + " |")
+    for title, group in (("Workloads", suite), ("Operators", family), ("Original categories", lambda c: c["workload"])):
+        lines += ["", f"## {title} on the same common answers", "", HEAD.format("SQL through Arrow in seconds"), RULE]
+        groups = []
+        for label in dict.fromkeys(map(group, common)):
+            members = [key(c) for c in common if group(c) == label]
+            values = [sum(r["rows"][k]["sql_to_arrow_ns"] for k in members) for r in runs.values()]
+            groups.append((values[0], line(f"{label} ({len(members)})", values)))
+        lines.extend(row for _, row in sorted(groups, reverse=True))
+    lines += ["", "## Supplied Linux run", "", HEAD.format("Sum of SQL-through-Arrow medians in seconds"), RULE]
+    for label in ("Standard", "Constrained", "TPC-H", "All"):
+        selected = [c for c in packet["cases"] if (label == "All" or suite(c) == label)
+                    and all(r["status"] == "pass" for r in packet["rows"][key(c)].values())]
+        lines.append(line(f"{label} ({len(selected)})", (
+            sum(round(packet["rows"][key(c)][e]["median_ms"] * 1e6) for c in selected) for e in ENGINES)))
+    return "\n".join(lines) + "\n"
+
+
+def details(packet, runs):
+    comparison(packet, runs)
+    for c in packet["cases"]:
+        k = key(c)
+        current = {e: runs[e]["rows"][k] for e in ENGINES}
+        local = [(current[e]["sql_to_arrow_ns"], e) for e in eligible(c) if current[e]["status"] == "pass"]
+        source = packet["rows"][k]
+        original = [(source[e]["median_ms"], e) for e in eligible(c) if source[e]["status"] == "pass"]
+        item = {**{field: c[field] for field in IDENTITY}, "family": family(c), "suite": suite(c),
+                "sql_sha256": hashlib.sha256(c["sql"].encode()).hexdigest(),
+                "common": all(v["status"] == "pass" for v in current.values())}
+        for label, best, sl in (("local", local, current["ShardLoom"].get("sql_to_arrow_ns")),
+                                ("supplied", original, source["ShardLoom"].get("median_ms"))):
+            item[label + "_fastest_eligible"] = min(best)[1] if best and sl else None
+            item[label + "_ratio"] = sl / min(best)[0] if best and sl else None
+        for e, row in current.items():
+            item[e + "_status"] = row["status"]
+            item[e + "_detail"] = row.get("detail", "").split("\n", 1)[0]
+            for metric in ALL:
+                item[e + "_" + metric] = row.get(metric)
+            item[e + "_supplied_status"] = source[e]["status"]
+            item[e + "_supplied_median_ms"] = source[e].get("median_ms")
+        yield item
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("archive", type=Path)
+    parser.add_argument("results", type=Path)
+    parser.add_argument("root", type=Path)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--shardloom", default="shardloom-base")
+    parser.add_argument("--parent")
+    args = parser.parse_args()
+    packet = read(args.archive, args.results)
+    answers = verified_answers(args.root)
+    workers = args.root / "workers"
+    runs = {e: load_run(workers / (args.shardloom if e == "ShardLoom" else e.lower() + "-base"),
+                        packet, answers) for e in ENGINES}
+    report = table(packet, runs)
+    rows = list(details(packet, runs))
+    metadata = {"comparison": runs["ShardLoom"]["comparison"],
+                "engines": {e: {k: r[k] for k in ("build", "receipt_sha256", "sessions")} for e, r in runs.items()}}
+    if args.parent:
+        parent = load_run(workers / args.parent, packet, answers)
+        metadata["decision"] = decision(parent, runs["ShardLoom"])
+        metadata["parent_sha256"] = parent["receipt_sha256"]
+        print(json.dumps(metadata["decision"], allow_nan=False))
+    args.output.mkdir(parents=True, exist_ok=True)
+    with (args.output / "timings.md").open("x", encoding="utf8") as stream:
+        stream.write(report)
+    with (args.output / "cases.csv").open("x", newline="", encoding="utf8") as stream:
+        writer = csv.DictWriter(stream, fieldnames=list(rows[0]), lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(rows)
+    with (args.output / "environment.json").open("x", encoding="utf8") as stream:
+        json.dump(metadata, stream, allow_nan=False, indent=2)
+        stream.write("\n")
+
+
+if __name__ == "__main__":
+    main()
