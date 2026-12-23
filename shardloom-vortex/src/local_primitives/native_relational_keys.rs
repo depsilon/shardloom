@@ -39,10 +39,6 @@ mod selected_dictionary;
 #[path = "native_relational_chunked_dictionary.rs"]
 mod chunked_dictionary;
 
-#[path = "native_relational_decimal_column.rs"]
-mod decimal_column;
-use decimal_column::DecimalColumn;
-
 #[path = "native_relational_borrowed_keys.rs"]
 mod borrowed;
 
@@ -65,10 +61,12 @@ use vortex::{
     array::{
         ArrayRef, ExecutionCtx,
         arrays::{
-            BoolArray, Chunked, Dict, PrimitiveArray, VarBinViewArray, bool::BoolArrayExt as _,
-            dict::DictArraySlotsExt as _, varbinview::VarBinViewArrayExt as _,
+            BoolArray, Chunked, DecimalArray, Dict, PrimitiveArray, VarBinViewArray,
+            bool::BoolArrayExt as _, decimal::DecimalArrayExt as _, dict::DictArraySlotsExt as _,
+            varbinview::VarBinViewArrayExt as _,
         },
         dtype::{DType, DecimalDType, PType},
+        scalar::DecimalValue,
     },
     buffer::ByteBuffer,
     mask::Mask,
@@ -187,6 +185,12 @@ impl VariableHashes {
             _ownership: ownership,
         })
     }
+}
+
+pub(super) struct DecimalColumn {
+    values: DecimalArray,
+    valid: Mask,
+    dtype: DecimalDType,
 }
 
 impl KeyColumn {
@@ -433,7 +437,7 @@ impl KeyColumn {
             | Self::Temporal { values, .. } => values.len(),
             Self::Boolean { values, .. } => values.len(),
             Self::Variable(values) => values.rows,
-            Self::Decimal(values) => values.len(),
+            Self::Decimal(values) => values.values.len(),
             Self::Uuid(values) => values.len(),
             Self::Nested(values) => values.len(),
         }
@@ -497,7 +501,7 @@ impl KeyColumn {
                 left.ptype() == right.ptype() && left.float_policy() == right.float_policy()
             }
             (Self::Variable(left), Self::Variable(right)) => left.binary == right.binary,
-            (Self::Decimal(left), Self::Decimal(right)) => left.domain == right.domain,
+            (Self::Decimal(left), Self::Decimal(right)) => left.dtype == right.dtype,
             (
                 Self::Temporal {
                     values: left,
@@ -1045,6 +1049,45 @@ fn temporal_value(values: &NativeNumericOwner, row: usize) -> Result<Option<i64>
         AggregateDistinctValue::Null => Ok(None),
         AggregateDistinctValue::Int64(value) => Ok(Some(value)),
         _ => Err(failed("temporal storage returned a non-signed integer key")),
+    }
+}
+
+impl DecimalColumn {
+    fn new(
+        array: &ArrayRef,
+        dtype: DecimalDType,
+        context: &mut ExecutionCtx,
+        memory: &LiveMemoryPool,
+        cancellation: &CancellationToken,
+    ) -> Result<Self> {
+        let values = super::native_payload::decimal_key(array, context, memory, cancellation)?;
+        if values.dtype() != array.dtype() || values.len() != array.len() {
+            return Err(failed("decimal execution changed dtype or row count"));
+        }
+        let valid = values
+            .validity()
+            .map_err(vortex_error)?
+            .execute_mask(values.len(), context)
+            .map_err(vortex_error)?;
+        Ok(Self {
+            values,
+            valid,
+            dtype,
+        })
+    }
+
+    fn cell(&self, row: usize) -> Result<Cell> {
+        if !self.valid.value(row) {
+            return Ok(Cell::Null);
+        }
+        let value = vortex::array::match_each_decimal_value_type!(self.values.values_type(), |D| {
+            DecimalValue::from(self.values.buffer::<D>()[row]).cast::<i128>()
+        })
+        .ok_or_else(|| failed("decimal key exceeds signed 128-bit storage"))?;
+        if value.unsigned_abs() >= 10_u128.pow(u32::from(self.dtype.precision())) {
+            return Err(failed("decimal key exceeds its declared precision"));
+        }
+        Ok(Cell::Decimal(value, self.dtype))
     }
 }
 
