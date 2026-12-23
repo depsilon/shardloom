@@ -396,7 +396,11 @@ records completed decisions. Preserve the per-request regressions.
     also recovered TPC-H 6. Keep `44939d55d` by the December 23 decision
     for coverage. The workflow rose to 19.796647 s on the 111 Parquet
     calls. Preserve its timing verdict. Direct Vortex verified 106 calls.
-    Recover TPC-H 1, 5, 13, 18 and 21 without relaxing the deadline.
+    [Shared join and value handling](../benchmarks/overall-workload-2026-12-22/encoded-demand/README.md)
+    recovered TPC-H 1, 5, 13 and 18, reaching 110 verified Vortex
+    answers. Retain `e20bb0158` as the next parent. The complete
+    Parquet workflow decreased to 19.392202 s. Recover TPC-H 21
+    without changing the deadline or skipping hidden value checks.
   - **Shared trials in order.** The first three targets come from the
     internal trace. The other twelve carry forward or extend earlier work.
     The numbers below give the order within this checklist only. Recheck
