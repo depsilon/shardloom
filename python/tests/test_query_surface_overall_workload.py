@@ -422,6 +422,18 @@ if loaded:
         candidate["rows"][special] = dict(status="error")
         self.assertEqual(report.full_decision(parent, candidate)["decision"], "invalid")
 
+    def test_predicate_domains_only_reports_completed_inputs(self):
+        root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
+        folder = root / "predicate-domains"
+        self.check_transition(root / "held-owners", folder, 110, 0)
+        self.check_four_inputs(folder, "drop", {
+            "ShardLoom": (20_673_146_838, 21_093_722_378),
+            "Vortex": (29_304_736_416, 29_868_752_919),
+            "ORC": (28_426_483_585, 28_864_105_418),
+        })
+        self.assertNotIn("ipc", json.loads((folder / "environment.json").read_text()))
+        self.assertNotIn("IPC_engine_ns", (folder / "cases.csv").read_text().splitlines()[0])
+
     def test_packed_bindings_full_coverage_preserves_the_workflow_drop(self):
         root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
         folder = root / "packed-bindings"
