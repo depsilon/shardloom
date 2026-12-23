@@ -265,27 +265,27 @@ fn key_fixture(keys: &[Option<i64>]) -> ParquetFixture {
 }
 
 fn grouped_key_fixture(keys: &[Option<i64>], group_rows: usize) -> ParquetFixture {
-    ParquetFixture::with_batch_rows(
-        RecordBatch::try_new(
-            Arc::new(Schema::new(vec![
-                Field::new("n", DataType::Int64, true),
-                Field::new("other", DataType::Int64, false),
-                Field::new("text", DataType::Utf8, true),
-            ])),
-            vec![
-                Arc::new(Int64Array::from(keys.to_vec())),
-                Arc::new(Int64Array::from_iter_values(
-                    0..i64::try_from(keys.len()).unwrap(),
-                )),
-                Arc::new(StringArray::from_iter(
-                    (0..keys.len()).map(|n| Some(format!("λ-{n}"))),
-                )),
-            ],
-        )
-        .unwrap(),
-        EnabledStatistics::Chunk,
-        group_rows,
+    ParquetFixture::with_batch_rows(key_batch(keys), EnabledStatistics::Chunk, group_rows)
+}
+
+fn key_batch(keys: &[Option<i64>]) -> RecordBatch {
+    RecordBatch::try_new(
+        Arc::new(Schema::new(vec![
+            Field::new("n", DataType::Int64, true),
+            Field::new("other", DataType::Int64, false),
+            Field::new("text", DataType::Utf8, true),
+        ])),
+        vec![
+            Arc::new(Int64Array::from(keys.to_vec())),
+            Arc::new(Int64Array::from_iter_values(
+                0..i64::try_from(keys.len()).unwrap(),
+            )),
+            Arc::new(StringArray::from_iter(
+                (0..keys.len()).map(|n| Some(format!("λ-{n}"))),
+            )),
+        ],
     )
+    .unwrap()
 }
 
 fn expected_pairs(

@@ -95,12 +95,12 @@ fn parquet_join_product_binds_only_required_equalities_and_keeps_original_residu
     }
 }
 
-#[test]
-fn nonadjacent_keys_preserve_product_order_without_building_a_cartesian_prefix() {
+fn nonadjacent_keys(
+    a: VortexRelationalPlan,
+    b: VortexRelationalPlan,
+    c: VortexRelationalPlan,
+) -> VortexRelationalPlan {
     use crate::relational_query::VortexRelationalFilter;
-    let a = key_fixture(&[Some(9), Some(1)]);
-    let b = key_fixture(&[Some(2), Some(1), Some(0), Some(2)]);
-    let c = key_fixture(&[Some(9), Some(1), Some(9), None]);
     let columns = [
         (Side::Left, "left_n", "ak"),
         (Side::Left, "left_other", "ai"),
@@ -116,18 +116,20 @@ fn nonadjacent_keys_preserve_product_order_without_building_a_cartesian_prefix()
         output_column: alias.into(),
     })
     .collect();
-    let plan = VortexRelationalPlan::Filter(Box::new(VortexRelationalFilter {
+    VortexRelationalPlan::Filter(Box::new(VortexRelationalFilter {
         input: VortexRelationalPlan::Join(Box::new(VortexRelationalJoin {
-            left: joined(&a, &b, JoinKind::Cross),
-            right: c.scan(&[], None),
+            left: join_scans(a, b, JoinKind::Cross),
+            right: c,
             kind: JoinKind::Cross,
             keys: vec![],
             condition: None,
             columns,
         })),
         predicate: and_expr(eq("ak", "ck"), eq("ci", "bk")),
-    }));
-    let prepared = prepare(&[&a, &b, &c], &plan);
+    }))
+}
+
+fn assert_ordered_product(prepared: &PreparedVortexRelational) {
     let PreparedRoot::Bound(root) = &prepared.root else {
         panic!("expected a bound product")
     };
@@ -151,6 +153,61 @@ fn nonadjacent_keys_preserve_product_order_without_building_a_cartesian_prefix()
         .map(|row| ["ai", "bi", "ci"].map(|key| row[key].as_i64().unwrap()))
         .collect::<Vec<_>>();
     assert_eq!(positions, [[0, 0, 2], [0, 2, 0], [0, 3, 2], [1, 1, 1]]);
+}
+
+#[test]
+fn nonadjacent_keys_preserve_product_order_without_building_a_cartesian_prefix() {
+    let a = key_fixture(&[Some(9), Some(1)]);
+    let b = key_fixture(&[Some(2), Some(1), Some(0), Some(2)]);
+    let c = key_fixture(&[Some(9), Some(1), Some(9), None]);
+    let plan = nonadjacent_keys(a.scan(&[], None), b.scan(&[], None), c.scan(&[], None));
+    assert_ordered_product(&prepare(&[&a, &b, &c], &plan));
+}
+
+#[test]
+fn held_files_without_row_counts_bind_connected_products_in_written_and_aggregate_order() {
+    use super::super::indexed::Indexed;
+    let source = |keys: &[Option<i64>]| {
+        let file = Indexed::new();
+        let batch = key_batch(keys);
+        file.write(
+            "keys.arrow",
+            &[batch.slice(0, 1), batch.slice(1, keys.len() - 1)],
+            None,
+        );
+        file
+    };
+    let a = source(&[Some(9), Some(1)]);
+    let b = source(&[Some(2), Some(1), Some(0), Some(2)]);
+    let c = source(&[Some(9), Some(1), Some(9), None]);
+    let bind = |count| {
+        prepare_relational_with_schema(policy(), |preparation| {
+            let plan = nonadjacent_keys(
+                a.scan(preparation)?,
+                b.scan(preparation)?,
+                c.scan(preparation)?,
+            );
+            Ok(if count { aggregate(plan, false) } else { plan })
+        })
+        .unwrap()
+    };
+    assert_ordered_product(&bind(false));
+    let grouped = bind(true);
+    let PreparedRoot::Bound(root) = &grouped.root else {
+        panic!("expected a bound product")
+    };
+    let NodeKind::Aggregate { input, .. } = &root.kind else {
+        panic!("expected grouped product")
+    };
+    let NodeKind::Join { spec, left, .. } = &input.kind else {
+        panic!("expected an equijoin")
+    };
+    assert_eq!(spec.kind, JoinKind::Inner);
+    assert!(matches!(&left.kind, NodeKind::Join { spec, .. } if spec.kind == JoinKind::Inner));
+    let output = grouped
+        .collect_jsonl(&CancellationToken::default())
+        .unwrap();
+    assert_eq!(json_rows(&output), [json!({"rows": 4})]);
 }
 
 #[test]
