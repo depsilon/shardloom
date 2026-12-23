@@ -52,10 +52,11 @@ pub enum RleVersion {
 pub(crate) fn decoder_buffer_bytes<N: NInt>(version: RleVersion) -> usize {
     match version {
         RleVersion::V1 => rle_v1::MAX_RUN_LENGTH * std::mem::size_of::<N>(),
-        // Both retained run vectors coexist with the temporary patch list.
+        // The retained run vectors, patch list and packed input can overlap.
         RleVersion::V2 => {
             rle_v2::MAX_RUN_LENGTH * (std::mem::size_of::<N>() + std::mem::size_of::<i64>())
                 + 31 * std::mem::size_of::<i64>()
+                + util::PACKED_SCRATCH
         }
     }
 }

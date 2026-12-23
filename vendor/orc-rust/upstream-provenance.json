@@ -1,7 +1,7 @@
 {
   "added_files_sha256": {
     "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
-    "README.shardloom.md": "6060eab2b1d43ae5399b64242c5b8142f7c99035c130b4ec7add8252afd8cb74",
+    "README.shardloom.md": "daa67ad1f9104eebee18fa1bb5bb344a2b48cdf052bd14a8c150cf9bb9dba4bf",
     "src/array_decoder/decoder_memory.rs": "95602d817b0f36217b58a2027e74d5a614dc566658b6bb1420275842fa0ac416",
     "src/array_decoder/list_ownership_tests.rs": "3030bd5dc940ca13540bff0c2cc62e7675172d18ff7a29bf38bb77ce4404a8c5",
     "src/array_decoder/map_ownership_tests.rs": "174345840a65d5df50620a92e736b6cea55f93f9462946bf8dac9bae11ff8b40",
@@ -28,7 +28,7 @@
   "license_url": "https://raw.githubusercontent.com/datafusion-contrib/orc-rust/d21a6e4d2f8b5f4465fa5c0cad046c7ec2284307/LICENSE",
   "local_changes_documentation": {
     "path": "README.shardloom.md",
-    "sha256": "6060eab2b1d43ae5399b64242c5b8142f7c99035c130b4ec7add8252afd8cb74"
+    "sha256": "daa67ad1f9104eebee18fa1bb5bb344a2b48cdf052bd14a8c150cf9bb9dba4bf"
   },
   "migration_status": "reviewed_ownership_checkpoint; public_depth_guards_unchanged; full_deep_workflow_deferred",
   "modified_files_sha256": {
@@ -47,9 +47,10 @@
     "src/column.rs": "011e5856c64f1deaae9650f4b34d6f9bc8a874b60b05c68695f76a7bd83be303",
     "src/compression.rs": "d17a865ed09db30664bb70b4d31ae8a65aea4e0614407dd96ad2de3323b2cfc4",
     "src/encoding/byte.rs": "31dec9b4e1b9ac18807dcc4111f8a5b1b9fcf39316531145009fd4e74d52060a",
-    "src/encoding/integer/mod.rs": "e1de78bac2a71948616927911f4ac15912e1b73a8023cf401a9497de692c3261",
+    "src/encoding/integer/mod.rs": "e6614d6c82b7506d3e3a0f57b40064c67c970c9ad5aad03c69d24887c01366bc",
     "src/encoding/integer/rle_v1.rs": "6701698610f81b755ef66261db6e136a994764aa2057999520669aca11d30c4d",
     "src/encoding/integer/rle_v2/mod.rs": "1f378ade23cbfd75865c692fa14ff60e50bed2ec7e040de38f47768b55319825",
+    "src/encoding/integer/util.rs": "a6ca7db54555b69cd504bf0b57dc2acb2fe6ea6640a7bb512d2d7dbfc3276024",
     "src/encoding/timestamp.rs": "918196e26822145057bfd56338d190f82898454015acbdfaf068a51ec768cc68",
     "src/reader/metadata.rs": "6c2b12a70aca7adc4cd133471613e7d2058630e1d0b9de3483a9fdc092cc7aa4",
     "src/reader/mod.rs": "85b06e52054c2cb565bc66960080d418d6d353c5203ef7405487aeb755290774",
