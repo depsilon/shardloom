@@ -382,6 +382,9 @@ fn parquet_join_demand_preserves_prepared_vortex_payload_validation_barrier() {
     );
 }
 
+#[path = "local_primitive_relational_held_text_tests.rs"]
+mod held_text;
+
 #[path = "local_primitive_relational_source_demand_join_temporal_tests.rs"]
 mod temporal_tests;
 

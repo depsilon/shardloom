@@ -252,6 +252,18 @@ positions on translated inputs.
 | **J4 · Reduce repeated pairs before expansion** (Next) | Many probes to one build key | 16.21% | After pair acceptance, coalesce repeated group and build IDs into checked COUNT weights. Extend to sums only with proof of the same intermediate overflow and input order. | Count state updates per accepted pair. Test duplicate build keys, fanout, late residual rejection, zero contributions and intermediate overflow that would cancel in the final sum. |
 | **J5 · Prove only selected OnPair values** (Prototype) | Prepared Vortex join 791 | Vortex only | Use the immutable encoded owner and the sorted unique present positions of one request to prove dictionary codes, token lengths and UTF-8. Reuse those covered positions in the existing hidden-value validator. | Count selected values actually converted, proof bytes and unproved cells. Keep repeated positions, masks, a damaged token, split UTF-8, mixed encodings and the first error. Never credit a whole chunk. |
 
+### Selected text after exact scan predicates
+
+Vortex evaluates an installed comparison before returning its selected
+rows. A direct equality or positive membership comparison with bounded
+UTF-8 literals limits each surviving string to validated bytes. Use the
+physical scan predicate and the same held source, field, type and ordinal
+that own the join value. Nulls carry no text bytes. The ordinary binder
+continues to follow direct aliases. A range, negative comparison, unrelated
+column, residual, derived-field rewrite or computed alias supplies no
+such proof. Keep the scan filter and all observable values. A narrower
+output may remove the duplicate hidden-field validation and projection.
+
 ### Selecting compressed values across retained batches
 
 Vortex 0.93 already offers `Chunked` take, FSST and OnPair take, integer
