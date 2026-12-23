@@ -196,6 +196,43 @@ if loaded:
             with self.assertRaisesRegex(ValueError, "same host"):
                 report.supplemental(spec, runs, {"vortex": dict(vortex, build={**vortex["build"], name: "changed"})}, rows)
 
+    def test_incomplete_cast_receipt_keeps_failure_without_claiming_clocks(self):
+        import hashlib
+        import tempfile
+
+        spec, expected, run = fixture()
+        spec["cases"][0]["case"] = "monthly_like"
+        expected["uniform"]["monthly_like"] = sample()["answer"]
+        sha = "a" * 64
+        source = dict(rows=2, columns=1, bytes=90, sha256=sha)
+        spec["inputs"] = {"t.parquet": source}
+        item = dict(source=source, checked_rows=2, checked_columns=1, bytes=45, sha256=sha,
+                    file="t.vortex", write_receipt=sha, read_receipt=sha, proof_sha256=sha)
+        manifest = dict(archive=packet.ARCHIVE, format="direct-vortex", writer_sha256=sha,
+                        tables={"t.parquet": item})
+        raw = (json.dumps(manifest, indent=2, allow_nan=False) + "\n").encode()
+        seal = dict(engine="ShardLoom", build={}, comparison=dict(protocol=score.protocol_for("vortex")),
+                    inputs={"t.vortex": dict(sha256=sha, generation=dict(bytes=45))},
+                    vortex=manifest, manifest_sha256=hashlib.sha256(raw).hexdigest())
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            (folder / "admission.json").write_text(json.dumps(seal))
+            for status in ("error", "timeout", "returned"):
+                run["records"][0]["observation"] = (sample() if status == "returned" else
+                                                    dict(status=status, error="interrupted"))
+                (folder / "records.jsonl").write_text("".join(
+                    json.dumps(record) + "\n" for record in run["records"]))
+                files = {f: packet.digest(folder / f) for f in ("admission.json", "records.jsonl")}
+                finish = dict(files=files, sessions=run["sessions"], samples=[{}], guard_failures=[])
+                (folder / "finished.json").write_text(json.dumps(finish))
+                loaded = recheck.load_run(folder, spec, expected)
+                self.assertEqual("verified_cast" in loaded, status == "returned")
+                row = report.checked_native(loaded)["rows"][packet.key(spec["cases"][0])]
+                if status == "returned":
+                    self.assertEqual(row["status"], "pass")
+                else:
+                    self.assertEqual(row, dict(status=status, detail="interrupted"))
+
     def test_engine_breakdown_charges_whole_queries_once_and_excludes_other_rows(self):
         common = [dict(case(), case="inner_10"), dict(case(), case="inner_10", budget_mib=256),
                   dict(case(), case="q10", profile="tpch")]
