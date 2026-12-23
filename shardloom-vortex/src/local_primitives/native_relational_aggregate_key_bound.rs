@@ -132,7 +132,6 @@ impl Bound {
         context.check_cancelled()?;
         if array.is_empty()
             || !self.prefix.bounded(table.rows())
-            || !resident_measures(spec, array)
             || !has_headroom(context.memory(), bytes::<usize>(array.len())?)
         {
             return Ok(None);
@@ -170,12 +169,50 @@ impl Bound {
             Ok(())
         })?;
         let selected = positions.finish();
-        Ok((selected.len() != array.len()).then_some(selected))
+        if selected.len() == array.len() {
+            return Ok(None);
+        }
+        drop(input);
+        // A key cutoff can avoid interning a group, but cannot make its
+        // measures unobservable. Discharge exactly the ordinary consumer's
+        // preparation before dropping even a completely losing batch.
+        if !resident_measures(spec, array) && !validate_measures(spec, array, context)? {
+            return Ok(None);
+        }
+        Ok(Some(selected))
     }
 }
 
-// A deferred measure must still be evaluated by the ordinary consumer. Only
-// fixed-width resident integers have no hidden conversion or value errors.
+fn validate_measures(
+    spec: &Spec,
+    array: &ArrayRef,
+    context: &NativeExecutionContext<'_>,
+) -> Result<bool> {
+    for measure in &spec.measures {
+        let Some(name) = &measure.column else {
+            continue;
+        };
+        context.check_cancelled()?;
+        let column = super::logical_field_from_native_array(array, name)?;
+        if column.len() != array.len()
+            || !matches!(column.dtype(), DType::Primitive(p, _) if Some(*p) == measure.input_ptype)
+        {
+            return Ok(false);
+        }
+        // COUNT reads validity only. SUM and AVG require the full checked
+        // integer buffer, including its validity. The program has already
+        // proved the accumulator cannot overflow for any subset of rows.
+        if measure.function == Function::Count {
+            super::parent_validity(&column, context)?;
+        } else {
+            super::keys(&column, context)?;
+        }
+    }
+    context.check_cancelled()?;
+    Ok(true)
+}
+
+// Plain, resident integer columns have no deferred conversion to discharge.
 fn resident_measures(spec: &Spec, array: &ArrayRef) -> bool {
     let Some(fields) = array.as_opt::<Struct>() else {
         return false;

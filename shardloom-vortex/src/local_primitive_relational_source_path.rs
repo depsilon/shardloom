@@ -307,6 +307,34 @@ pub(super) fn is_file_transform(input: &Node) -> bool {
     )
 }
 
+/// Follow an unchanged value through aliases and row removal. A computed
+/// value with the same name must never inherit a physical column's facts.
+pub(super) fn proves_no_nulls<'a>(
+    prepared: &PreparedVortexRelational,
+    input: &'a Node,
+    mut name: &'a str,
+    dtype: &DType,
+) -> bool {
+    let source = walk(&input.kind, &input.fields, |step| {
+        name = step.source_column(name)?;
+        Some(())
+    });
+    let Some(Source {
+        kind: NodeKind::Scan {
+            source: ScanSource::File(index),
+            ..
+        },
+        fields,
+    }) = source
+    else {
+        return false;
+    };
+    fields
+        .iter()
+        .any(|(column, field)| column == name && field == dtype)
+        && super::super::file_pruning::proves_no_nulls(prepared.sources[*index].file(), name, dtype)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum FactProbeFilterTarget {
     ColumnarBatch(usize),
