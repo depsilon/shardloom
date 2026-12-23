@@ -576,6 +576,30 @@ fn decimal_value(
         if row >= source.len() {
             return Err(failed("private decimal index exceeds its native owner"));
         }
+        // With one signed part the coefficient is already complete. Probe
+        // just that integer, preserving the physical width until after the
+        // probe. Precision checks still belong to the caller's copy policy.
+        if let Some(parts) = source.as_opt::<DecimalByteParts>()
+            && parts.lower_parts().is_empty()
+            && parts.msp().len() == source.len()
+            && matches!(parts.msp().dtype(), DType::Primitive(p, _) if p.is_signed_int())
+            && !parts.msp().dtype().is_nullable()
+            && !source.dtype().is_nullable()
+            && parts.msp().is_host()
+        {
+            let scalar = parts
+                .msp()
+                .execute_scalar(row, execution)
+                .map_err(vortex_error)?;
+            if scalar.dtype() != parts.msp().dtype() || scalar.is_null() {
+                return Err(failed("decimal coefficient changed storage type"));
+            }
+            return scalar
+                .as_primitive()
+                .as_::<i64>()
+                .map(|value| Some(DecimalValue::I64(value)))
+                .ok_or_else(|| failed("invalid signed decimal coefficient"));
+        }
         // Masked or segmented coordinates can reach a byte-parts leaf only
         // after resolving their wrappers. Slice its parts before assembly;
         // an unobserved sibling must not be narrowed or validated.

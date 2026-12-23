@@ -14,17 +14,19 @@ use crate::local_primitives::{
 use crate::resident_session::NativeExecutionContext;
 use shardloom_core::Result;
 use vortex::array::{
-    ArrayRef, ExecutionCtx, VortexSessionExecute as _,
+    ArrayRef, ExecutionCtx, IntoArray as _, VortexSessionExecute as _,
     arrays::{
-        Chunked, Dict, Primitive, PrimitiveArray, Struct, chunked::ChunkedArrayExt,
-        dict::DictArraySlotsExt as _,
+        Chunked, Dict, Extension, ExtensionArray, Primitive, PrimitiveArray, Struct,
+        chunked::ChunkedArrayExt, dict::DictArraySlotsExt as _, extension::ExtensionArrayExt as _,
     },
     dtype::{DType, NativePType, PType, half::f16},
     memory::{HostBufferElement, HostMemorySessionExt as _},
     validity::Validity,
 };
 
-use vortex::encodings::fastlanes::{BitPacked, BitPackedArrayExt as _};
+use vortex::encodings::fastlanes::{
+    BitPacked, BitPackedArrayExt as _, FoR, FoRArrayExt as _, FoRArraySlotsExt as _, FoRReferences,
+};
 
 #[cfg(test)]
 #[path = "native_relational_numeric_gather_tests.rs"]
@@ -94,7 +96,22 @@ impl Packed {
             (None, source)
         };
         let (values, range) = resident_leaf(child)?;
-        let packed = values.as_opt::<BitPacked>()?;
+        // Bind the encoded owner without losing the base value. The provider
+        // reconstructs each selected integer, including wrapping additions.
+        let frame = values.as_opt::<FoR>();
+        let storage = if let Some(frame) = &frame {
+            if frame.encoded().len() != values.len()
+                || frame.encoded().dtype() != values.dtype()
+                || !matches!(frame.references(), FoRReferences::Global(base)
+                    if !base.is_null() && base.dtype().as_nonnullable() == values.dtype().as_nonnullable())
+            {
+                return None;
+            }
+            frame.encoded()
+        } else {
+            &values
+        };
+        let packed = storage.as_opt::<BitPacked>()?;
         if child.dtype() != source.dtype()
             || values.dtype() != source.dtype()
             || range.len() != child.len()
@@ -155,6 +172,13 @@ pub(super) fn try_segments<'a>(
     dtype: &DType,
     context: &NativeExecutionContext<'_>,
 ) -> Result<Option<ArrayRef>> {
+    let storage_dtype = match dtype {
+        DType::Primitive(..) => dtype,
+        DType::Extension(ext) if crate::native_temporal::accepts_all_storage_values(dtype) => {
+            ext.storage_dtype()
+        }
+        _ => return Ok(None),
+    };
     let chunks = records.len();
     if chunks < 2 || (!dtype.is_nullable() && indices.array().dtype().is_nullable()) {
         return Ok(None);
@@ -181,6 +205,19 @@ pub(super) fn try_segments<'a>(
         {
             return Ok(None);
         }
+        let source = if let DType::Extension(ext) = source.dtype() {
+            let Some(array) = source.as_opt::<Extension>() else {
+                return Ok(None);
+            };
+            if array.storage_array().dtype() != ext.storage_dtype()
+                || array.storage_array().len() != record.len()
+            {
+                return Ok(None);
+            }
+            array.storage_array().clone()
+        } else {
+            source
+        };
         let chunk = if dtype.is_int()
             && let Some(KeyColumn::Numeric(owner)) = key.and_then(|index| batch.key_column(index))
             && owner.primitive().dtype() == source.dtype()
@@ -209,7 +246,14 @@ pub(super) fn try_segments<'a>(
             .ok_or_else(|| failed("gather offset overflow"))?;
     }
     let positions = Positions::gather(indices.into(), start, context)?;
-    let output = copy_bound(&owners.values, positions.rows(), dtype, context)?;
+    let output = copy_bound(&owners.values, positions.rows(), storage_dtype, context)?;
+    let output = if let DType::Extension(ext) = dtype {
+        ExtensionArray::try_new(ext.clone(), output)
+            .map_err(vortex_error)?
+            .into_array()
+    } else {
+        output
+    };
     #[cfg(all(test, debug_assertions))]
     crate::local_primitives::native_relational_observation::record(|counts| {
         counts.numeric_gather_segment_batches += 1;

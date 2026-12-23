@@ -347,6 +347,51 @@ fn filtered_decimal_codes_resolve_only_visible_runs_across_slices() {
 }
 
 #[test]
+fn sparse_required_coefficients_skip_sibling_validation_and_singleton_assembly() {
+    use vortex::array::arrays::{ChunkedArray, Decimal};
+    use vortex::encodings::fastlanes::{FoR, bitpack_compress::bitpack_encode};
+    let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let mut execution = context.native_session().create_execution_ctx();
+            let decimal = DecimalDType::new(3, 1);
+            let mut chunk = |base: i32| {
+                let values = PrimitiveArray::from_iter(
+                    (0..1024).map(|row| if row == 11 { 9999_i32 } else { row % 8 }),
+                );
+                let packed = bitpack_encode(&values, 3, None, &mut execution)
+                    .unwrap()
+                    .into_array();
+                DecimalByteParts::try_new(
+                    FoR::try_new(packed, base.into()).unwrap().into_array(),
+                    decimal,
+                )
+                .unwrap()
+                .into_array()
+            };
+            let chunks = vec![chunk(-300), chunk(501)];
+            let dtype = chunks[0].dtype().clone();
+            let source = ChunkedArray::try_new(chunks, dtype.clone())
+                .unwrap()
+                .into_array();
+            let indices = index_array(4, false, context, |i| Ok(Some([1027, 6, 1027, 2][i])))?;
+            #[cfg(debug_assertions)]
+            let work = crate::local_primitives::native_relational_observation::Session::start();
+            let output = take(&source, &indices, &dtype, context)?;
+            #[cfg(debug_assertions)]
+            assert_eq!(work.finish().decimal_provider_calls, 0);
+            assert_eq!(
+                output.as_::<Decimal>().buffer::<i128>().as_slice(),
+                &[504, -294, 504, -298]
+            );
+            let invalid = index_array(2, false, context, |i| Ok(Some([1027, 11][i])))?;
+            assert!(take(&source, &invalid, &dtype, context).is_err());
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
 fn decimal_selected_runs_keep_missing_coordinates_and_propagate_cancellation() {
     use vortex::array::arrays::{Decimal, DictArray, SliceArray};
     let source = DecimalByteParts::try_new(

@@ -5,7 +5,6 @@ use crate::{
 };
 use shardloom_exec::compute_pool::CancellationToken;
 use vortex::array::{
-    IntoArray as _,
     arrays::{ChunkedArray, ConstantArray, PrimitiveArray},
     dtype::Nullability,
     scalar::Scalar,

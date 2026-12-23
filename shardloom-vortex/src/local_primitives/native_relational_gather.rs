@@ -220,6 +220,7 @@ impl Gather<'_> {
         }
         if let Some(indices) = self.take.indices()
             && (dtype.is_int()
+                || crate::native_temporal::accepts_all_storage_values(dtype)
                 || (dtype.is_float() && policy == native_payload::CopyPolicy::ValidateValues))
             && self.sources.len() > 1
             && let Some(column) = super::numeric_gather::try_segments(

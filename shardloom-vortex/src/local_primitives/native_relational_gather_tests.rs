@@ -420,6 +420,13 @@ fn sparse_gather_reads_selected_patches_or_reuses_the_matching_key() {
                 let packed = bitpack_encode(&values, 5, None, &mut execution)
                     .unwrap()
                     .into_array();
+                let packed = if index == 1 {
+                    vortex::encodings::fastlanes::FoR::try_new(packed, 1_000_i64.into())
+                        .unwrap()
+                        .into_array()
+                } else {
+                    packed
+                };
                 let sliced = SliceArray::try_new(packed, 1023..1026)
                     .unwrap()
                     .into_array();
@@ -471,7 +478,7 @@ fn sparse_gather_reads_selected_patches_or_reuses_the_matching_key() {
                         .unwrap();
                     let data = column.as_::<Primitive>();
                     let values = data.as_slice::<i64>();
-                    let expected = [1_i64, 3, 100_000, 100_010, 23, 100_020, 21, 23];
+                    let expected = [1_i64, 3, 100_000, 101_010, 23, 100_020, 21, 23];
                     for (row, position) in positions.iter().enumerate() {
                         assert_eq!(
                             mask.value(row).then(|| values[row]),
@@ -485,6 +492,70 @@ fn sparse_gather_reads_selected_patches_or_reuses_the_matching_key() {
         })
         .unwrap();
     assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn date_gather_rewraps_the_selected_storage_with_its_original_unit() {
+    use vortex::array::{
+        arrays::{Extension, ExtensionArray, extension::ExtensionArrayExt as _},
+        extension::datetime::{Date, TimeUnit},
+    };
+    use vortex::encodings::fastlanes::{FoR, bitpack_compress::bitpack_encode};
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let mut execution = context.native_session().create_execution_ctx();
+            let mut table = Table::new(context.memory())?;
+            let date = Date::new(TimeUnit::Days, Nullability::NonNullable).erased();
+            for base in [-20_000_i32, 10_000] {
+                let input = PrimitiveArray::from_iter(0..2048_i32);
+                let packed = bitpack_encode(&input, 11, None, &mut execution)
+                    .unwrap()
+                    .into_array();
+                let storage = FoR::try_new(packed, base.into()).unwrap().into_array();
+                push(
+                    &mut table,
+                    ExtensionArray::try_new(date.clone(), storage)
+                        .unwrap()
+                        .into_array(),
+                    context,
+                )?;
+            }
+            let dtype = DType::Extension(Date::new(TimeUnit::Days, Nullability::Nullable).erased());
+            let gather = table.gather(
+                &[Some(4095), None, Some(1024), Some(2048), Some(4095)],
+                true,
+                context,
+            )?;
+            #[cfg(debug_assertions)]
+            let work = crate::local_primitives::native_relational_observation::Session::start();
+            let output = gather.column("value", &dtype, context)?;
+            #[cfg(debug_assertions)]
+            assert_eq!(work.finish().numeric_gather_encoded_rows, 4);
+            assert_eq!(output.dtype(), &dtype);
+            let storage = output.as_::<Extension>().storage_array().clone();
+            for (row, expected) in [
+                Some(12_047),
+                None,
+                Some(-18_976),
+                Some(10_000),
+                Some(12_047),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                assert_eq!(
+                    storage
+                        .execute_scalar(row, &mut execution)
+                        .unwrap()
+                        .as_primitive()
+                        .as_::<i32>(),
+                    expected
+                );
+            }
+            Ok(())
+        })
+        .unwrap();
 }
 
 #[test]
