@@ -423,8 +423,16 @@ records completed decisions. Preserve the per-request regressions.
   - [x] [Exact text filters](../benchmarks/overall-workload-2026-12-22/predicate-domains/README.md)
     can discharge a hidden check for the same column on selected rows.
     Record the Parquet loss and the interrupted IPC pass separately.
-  - [ ] Investigate residual text predicates, join order and decimal
-    gathers across held sources before specializing any reader.
+  - [x] [Bound existence joins](../benchmarks/overall-workload-2026-12-22/oriented-witnesses/README.md)
+    use the smaller eligible build below order-independent counts and
+    consume signed witnesses without retaining a copy. All four inputs
+    verified 111 calls. Retain the combined build `6aea8a9a6` at 17.942030 s
+    for Parquet SQL through Arrow. The integer cache stays out.
+  - [ ] Reuse complete typed validation by grouped builds before expanding
+    join matches. Preserve errors on restricted scans and unrelated fields.
+  - [ ] Reduce ORC integer read calls beneath the shared projection and
+    selection contracts. Verify partial reads, truncation and run boundaries.
+  - [ ] Revisit the remaining join, lookup and grouping differences by input.
   - **Shared trials in order.** The first three targets come from the
     internal trace. The other twelve carry forward or extend earlier work.
     The numbers below give the order within this checklist only. Recheck

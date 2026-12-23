@@ -422,6 +422,17 @@ if loaded:
         candidate["rows"][special] = dict(status="error")
         self.assertEqual(report.full_decision(parent, candidate)["decision"], "invalid")
 
+    def test_oriented_witnesses_retain_all_four_inputs(self):
+        root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
+        folder = root / "oriented-witnesses"
+        self.check_transition(root / "held-owners", folder, 110, 0)
+        self.check_four_inputs(folder, "retain", {
+            "ShardLoom": (17_552_100_709, 17_942_029_584),
+            "Vortex": (23_089_546_126, 23_597_784_749),
+            "ORC": (23_841_660_461, 24_226_392_913),
+            "IPC": (16_533_214_122, 16_911_218_449),
+        })
+
     def test_predicate_domains_only_reports_completed_inputs(self):
         root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
         folder = root / "predicate-domains"

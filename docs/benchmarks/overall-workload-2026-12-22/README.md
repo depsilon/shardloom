@@ -1,5 +1,11 @@
 # Overall workload, December 22
 
+The [bound existence join build](oriented-witnesses/README.md) is the
+current four-input reference. All 444 answers verified. On the complete
+Parquet 111 the SQL-through-Arrow clock fell from 18.993151 s to 17.942030 s.
+[Timings by input, family and competitor](oriented-witnesses/timings.md)
+separate all 111 calls from the 109 matching competitor answers.
+
 The [four-input comparison](columnar-inputs/README.md) adds ORC and
 Arrow IPC. [Connected products](connected-products/README.md) recovered
 the three IPC timeouts. [Selected compressed text](selected-text/README.md)
@@ -8,7 +14,7 @@ lowered direct Vortex Q13 time, but Q21 timed out. The
 answers. The [exact scan predicate trial](predicate-domains/README.md)
 completed on Parquet, direct Vortex and ORC before an app restart
 interrupted IPC. None of these trials lowered the full Parquet workflow
-against the retained build.
+against the prior reference.
 
 [Timing and coverage tables](timings.md) · [All 111 requests](cases.csv) ·
 [Environment and receipts](environment.json) ·
