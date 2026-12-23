@@ -2,7 +2,9 @@
 //! entire key is supplied by one input. Reduce the probe before expanding
 //! matches, keeping the existing native hash set and the original output.
 use super::super::PipelineKind;
-use super::{Binder, JoinKind, Node, NodeKind, Result, Side, source_demand::ProjectionScope};
+use super::{
+    Binder, JoinKind, Node, NodeKind, Result, ScanSource, Side, source_demand::ProjectionScope,
+};
 use crate::local_primitives::native_relational_join::Spec;
 
 fn membership(spec: &Spec, left: &Node) -> bool {
@@ -47,10 +49,10 @@ impl Binder<'_> {
         else {
             return Ok(());
         };
-        if !membership(filter, probe)
-            || !self.local_membership_input(build)
-            || self.projection_scope(probe) != Some(ProjectionScope::Local)
-        {
+        let Some(scope) = self.membership_input_scope(build) else {
+            return Ok(());
+        };
+        if !membership(filter, probe) || self.projection_scope(probe) != Some(scope) {
             return Ok(());
         }
         // Walk the connected inner join spine first. There is no movement
@@ -68,6 +70,8 @@ impl Binder<'_> {
                 || spec.condition.is_some()
                 || spec.retained.is_some()
                 || spec.left_keys.is_empty()
+                || (scope == ProjectionScope::Held
+                    && (!self.held_membership_owner(left) || !self.held_membership_owner(right)))
             {
                 break;
             }
@@ -86,7 +90,16 @@ impl Binder<'_> {
             keys = mapped.into_iter().map(|(_, name)| name).collect();
             target = if side == Side::Left { left } else { right };
         }
-        if path.is_empty() || !matches!(target.kind, NodeKind::Scan { .. }) {
+        // Stop immediately above an already validated join if another
+        // move would bypass its checks. Every scan moved below the
+        // membership must also be safe to retain in its entirety.
+        let terminal = match scope {
+            ProjectionScope::Local => matches!(target.kind, NodeKind::Scan { .. }),
+            ProjectionScope::Held => {
+                matches!(target.kind, NodeKind::Scan { .. } | NodeKind::Join { .. })
+            }
+        };
+        if path.is_empty() || !terminal {
             return Ok(());
         }
         self.charge_names(keys.iter().copied())?;
@@ -127,10 +140,26 @@ impl Binder<'_> {
         Ok(())
     }
 
-    // Only a local, independently grouped membership relation qualifies.
-    // Hidden fields, correlated sources, callbacks and retained definitions
-    // stay under their original completion and validation contracts.
-    fn local_membership_input(&self, mut node: &Node) -> bool {
+    // A semi-join can suppress whole match populations. Both keys and
+    // payloads of every crossed join must already be validated or proven
+    // safe. Unknown text bytes and unproved decimal domains are barriers.
+    fn held_membership_owner(&self, node: &Node) -> bool {
+        match &node.kind {
+            NodeKind::Join { .. } => true,
+            NodeKind::Scan {
+                source: ScanSource::File(_),
+                ..
+            } => node
+                .fields
+                .iter()
+                .all(|(name, _)| self.infallible_held_field(node, name)),
+            _ => false,
+        }
+    }
+
+    // Only an independently grouped scan qualifies. Keep the aggregate
+    // itself intact, including all measures and their validation.
+    fn membership_input_scope(&self, mut node: &Node) -> Option<ProjectionScope> {
         loop {
             match &node.kind {
                 NodeKind::Filter { input, .. } | NodeKind::Project { input, .. } => node = input,
@@ -144,10 +173,15 @@ impl Binder<'_> {
                 {
                     node = input;
                 }
-                NodeKind::Aggregate { .. } => {
-                    return self.projection_scope(node) == Some(ProjectionScope::Local);
+                NodeKind::Aggregate {
+                    input,
+                    spec,
+                    expansion: None,
+                    ..
+                } if !spec.groups.is_empty() && matches!(input.kind, NodeKind::Scan { .. }) => {
+                    return self.projection_scope(input);
                 }
-                _ => return false,
+                _ => return None,
             }
         }
     }

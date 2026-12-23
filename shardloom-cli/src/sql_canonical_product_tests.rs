@@ -7,6 +7,61 @@ fn query(sql: &str) -> Vec<Value> {
 }
 
 #[test]
+fn generated_aggregate_inputs_keep_direct_and_computed_dependencies_only() {
+    let source = fixture();
+    for from in [
+        format!("'{source}' AS a, '{source}' AS b WHERE a.value=b.value"),
+        format!("'{source}' AS a INNER JOIN '{source}' AS b ON a.value=b.value"),
+    ] {
+        let sql = format!(
+            "SELECT a.value AS k, SUM(b.value + 1) AS n, COUNT(a.value) AS c \
+             FROM {from} GROUP BY a.value ORDER BY k"
+        );
+        let (_session, prepared) = prepare_file_sql(&sql);
+        let answer = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        let certificate = &answer.execution.native_io_certificate;
+        assert!(certificate.is_certified());
+        let contracts = &certificate.file_scans.contracts;
+        assert_eq!(contracts.len(), 2);
+        for scan in contracts {
+            assert_eq!(scan.projected_columns.as_deref().unwrap(), ["value"]);
+        }
+        let rows = answer
+            .result_jsonl
+            .value()
+            .lines()
+            .map(|row| serde_json::from_str::<Value>(row).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            rows,
+            (1..=5)
+                .map(|k| json!({"k":k,"n":f64::from(k+1),"c":1}))
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
+fn computed_group_and_correlated_measure_keep_filter_and_input_columns() {
+    let source = fixture();
+    let rows = query(&format!(
+        "SELECT a.value + 1 AS k, SUM(a.metric + 1) FILTER (WHERE a.value <= 3) AS n, MAX(a.metric) AS m FROM '{source}' AS a GROUP BY a.value + 1 ORDER BY k"
+    ));
+    assert_eq!(
+        rows,
+        (1..=5)
+            .map(|k| json!({"k":k+1,"n":(k<=3).then_some(f64::from(k*10+1)),"m":k*10}))
+            .collect::<Vec<_>>()
+    );
+    let rows = query(&format!(
+        "SELECT a.value AS k FROM '{source}' AS a WHERE a.metric < (SELECT SUM(b.metric + 1) FROM '{source}' AS b WHERE b.value = a.value) ORDER BY k"
+    ));
+    assert_eq!(rows, (1..=5).map(|k| json!({"k":k})).collect::<Vec<_>>());
+}
+
+#[test]
 fn product_keys_connect_nonadjacent_sources_and_keep_duplicate_rows_and_aliases() {
     let dir = TestDir::new("nonadjacent-product");
     let input = |name: &str, cols: &[(&str, Vec<Option<i64>>)]| {
