@@ -1,7 +1,7 @@
 use super::*;
 use vortex::array::{
     ArrayParts, IntoArray as _, VortexSessionExecute as _,
-    arrays::{DictArray, ListViewArray, StructArray, VarBin, VarBinArray},
+    arrays::{DecimalArray, DictArray, ListViewArray, StructArray, VarBin, VarBinArray},
     dtype::{FieldNames, Nullability},
     validity::Validity,
 };

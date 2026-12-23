@@ -151,6 +151,7 @@ pub(crate) struct Counts {
     pub(crate) payload_validation_gathered_codes: u64,
     pub(crate) payload_validation_referenced_codes: u64,
     pub(crate) payload_validation_utf8_checks: u64,
+    pub(crate) decimal_buffer_bindings: u64,
     pub(crate) decimal_provider_calls: u64,
     pub(crate) decimal_provider_rows: u64,
     pub(crate) decimal_width_proved_rows: u64,

@@ -1,7 +1,7 @@
 use super::*;
 use vortex::array::{
     IntoArray as _, VortexSessionExecute as _,
-    arrays::{DictArray, ExtensionArray, VarBinArray},
+    arrays::{DecimalArray, DictArray, ExtensionArray, VarBinArray},
     dtype::Nullability,
     extension::datetime::{Date, TimeUnit, Timestamp},
     validity::Validity,
@@ -248,6 +248,86 @@ fn native_typed_keys_decimal_equality_is_exact_across_physical_widths() {
         extremes.cell(1).unwrap(),
         Cell::Decimal(edge, DecimalDType::new(38, 6))
     );
+}
+
+#[test]
+fn native_typed_keys_bind_decimal_storage_once_and_keep_the_source_owner() {
+    use std::sync::Arc;
+    use vortex::array::dtype::i256;
+
+    let memory = LiveMemoryPool::new(1 << 16).unwrap();
+    let producer = LiveMemoryPool::new(8192).unwrap();
+    let dtype = DecimalDType::new(2, 1);
+    let wide = [
+        Some(i256::from_i128(-99)),
+        Some(i256::ZERO),
+        None,
+        Some(i256::from_i128(99)),
+    ];
+    let reference = key(
+        &DecimalArray::from_option_iter([Some(-99i128), Some(0), None, Some(99)], dtype)
+            .into_array(),
+        &memory,
+    );
+    for input in [
+        DecimalArray::from_option_iter([Some(-99i8), Some(0), None, Some(99)], dtype),
+        DecimalArray::from_option_iter([Some(-99i16), Some(0), None, Some(99)], dtype),
+        DecimalArray::from_option_iter([Some(-99i32), Some(0), None, Some(99)], dtype),
+        DecimalArray::from_option_iter([Some(-99i64), Some(0), None, Some(99)], dtype),
+        DecimalArray::from_option_iter([Some(-99i128), Some(0), None, Some(99)], dtype),
+        DecimalArray::from_option_iter(wide, dtype),
+    ] {
+        let input = input
+            .into_array()
+            .with_retained_owner(Arc::new(producer.reserve(8192).unwrap()))
+            .unwrap();
+        #[cfg(debug_assertions)]
+        let work = crate::local_primitives::native_relational_observation::Session::start();
+        let column = key(&input, &memory);
+        drop(input);
+        assert_eq!(producer.snapshot().reserved_bytes, 8192);
+        for row in [3, 1, 0, 2, 3, 0] {
+            assert_eq!(column.cell(row).unwrap(), reference.cell(row).unwrap());
+            assert_eq!(hash(&column, row), hash(&reference, row));
+        }
+        #[cfg(debug_assertions)]
+        assert_eq!(work.finish().decimal_buffer_bindings, 1);
+        drop(column);
+        assert_eq!(producer.snapshot().reserved_bytes, 0);
+    }
+}
+
+#[test]
+fn native_typed_keys_only_narrow_live_wide_decimal_values() {
+    use vortex::array::dtype::i256;
+
+    let memory = LiveMemoryPool::new(4096).unwrap();
+    let dtype = DecimalDType::new(38, 4);
+    let edge = 10i128.pow(38) - 1;
+    let values = DecimalArray::new(
+        vec![
+            i256::MAX,
+            i256::from_i128(-edge),
+            i256::from_i128(edge + 1),
+            i256::MIN,
+            i256::from_i128(edge),
+        ]
+        .into(),
+        dtype,
+        Validity::from_iter([false, true, true, true, true]),
+    )
+    .into_array();
+    let column = key(&values, &memory);
+    assert_eq!(column.cell(0).unwrap(), Cell::Null);
+    assert!(!hash(&column, 0).0);
+    assert_eq!(column.cell(4).unwrap(), Cell::Decimal(edge, dtype));
+    assert_eq!(column.cell(1).unwrap(), Cell::Decimal(-edge, dtype));
+    for (row, expected) in [(2, "declared precision"), (3, "signed 128-bit storage")] {
+        assert!(column.cell(row).unwrap_err().to_string().contains(expected));
+    }
+    assert!(column.cell(5).is_err());
+    drop(column);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
 }
 
 #[test]
