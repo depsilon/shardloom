@@ -415,7 +415,12 @@ records completed decisions. Preserve the per-request regressions.
     recovered IPC TPC-H 2, 8 and 9. All four inputs verified 111 answers.
     The Parquet workflow rose to 19.250940 s. Keep the drop verdict and
     compare the next integrated trial to `305e42082`.
-  - [ ] Investigate residual text predicates, packed probes and decimal
+  - [x] [Selected compressed text](../benchmarks/overall-workload-2026-12-22/selected-text/README.md)
+    reduced the Q13 engine clock on direct Vortex but lost Q21 to the
+    five-second limit. The [sparse integer trial](../benchmarks/overall-workload-2026-12-22/packed-bindings/README.md)
+    passed all 444 checks with the same limit. Drop the integer cache.
+    Both full Parquet workflows increased against `305e42082`.
+  - [ ] Investigate residual text predicates, join order and decimal
     gathers across held sources before specializing any reader.
   - **Shared trials in order.** The first three targets come from the
     internal trace. The other twelve carry forward or extend earlier work.

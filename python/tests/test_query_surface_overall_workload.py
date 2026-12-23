@@ -422,6 +422,17 @@ if loaded:
         candidate["rows"][special] = dict(status="error")
         self.assertEqual(report.full_decision(parent, candidate)["decision"], "invalid")
 
+    def test_packed_bindings_full_coverage_preserves_the_workflow_drop(self):
+        root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
+        folder = root / "packed-bindings"
+        self.check_transition(root / "held-owners", folder, 110, 0)
+        self.check_four_inputs(folder, "drop", {
+            "ShardLoom": (19_504_208_754, 19_909_952_043),
+            "Vortex": (27_906_909_953, 28_425_619_580),
+            "ORC": (26_342_836_502, 26_746_966_755),
+            "IPC": (18_788_872_290, 19_187_716_501),
+        })
+
     def test_selected_text_keeps_the_direct_timeout_and_the_full_parquet_decision(self):
         root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
         folder = root / "selected-text"

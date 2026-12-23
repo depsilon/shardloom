@@ -3,8 +3,10 @@
 The [four-input comparison](columnar-inputs/README.md) adds ORC and
 Arrow IPC. [Connected products](connected-products/README.md) recovered
 the three IPC timeouts. [Selected compressed text](selected-text/README.md)
-lowered direct Vortex Q13 time, but Q21 timed out. Neither trial lowered the
-full Parquet workflow against the retained build.
+lowered direct Vortex Q13 time, but Q21 timed out. The
+[sparse integer trial](packed-bindings/README.md) completed all 444
+answers. None of these trials lowered the full Parquet workflow against
+the retained build.
 
 [Timing and coverage tables](timings.md) · [All 111 requests](cases.csv) ·
 [Environment and receipts](environment.json) ·

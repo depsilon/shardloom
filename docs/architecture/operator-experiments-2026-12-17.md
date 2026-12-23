@@ -252,24 +252,6 @@ positions on translated inputs.
 | **J4 · Reduce repeated pairs before expansion** (Next) | Many probes to one build key | 16.21% | After pair acceptance, coalesce repeated group and build IDs into checked COUNT weights. Extend to sums only with proof of the same intermediate overflow and input order. | Count state updates per accepted pair. Test duplicate build keys, fanout, late residual rejection, zero contributions and intermediate overflow that would cancel in the final sum. |
 | **J5 · Prove only selected OnPair values** (Prototype) | Prepared Vortex join 791 | Vortex only | Use the immutable encoded owner and the sorted unique present positions of one request to prove dictionary codes, token lengths and UTF-8. Reuse those covered positions in the existing hidden-value validator. | Count selected values actually converted, proof bytes and unproved cells. Keep repeated positions, masks, a damaged token, split UTF-8, mixed encodings and the first error. Never credit a whole chunk. |
 
-### Repeated sparse integer selection
-
-A sparse join can revisit thousands of the same retained batches while
-choosing only one or two rows from each. Vortex 0.93 has a scalar packed
-probe, a batched patch search and a checked single-value unpacker. Its scalar
-probe recreates the patch directory lookup per position. Its batch API
-creates new arrays even when a batch only contributes one position.
-
-Use the immutable batch to retain at most two fully checked integer bindings
-under an optional memory lease. Authorize direct patch lookup only after
-checking physical bounds, offsets, order, resident buffers and slice extent.
-Leave frame arithmetic and unproved layouts to the existing Vortex probe.
-Look up dictionary codes only at selected coordinates and use the provider's
-single-value unpacker for ordinary positions. Do not expand the dictionary
-or cache results across requests. Test error order, sparse and repeated row
-addresses, release, cancellation and pressure before the full four-input
-comparison.
-
 ### Selecting compressed values across retained batches
 
 Vortex 0.93 already offers `Chunked` take, FSST and OnPair take, integer
