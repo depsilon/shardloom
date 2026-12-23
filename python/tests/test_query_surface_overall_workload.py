@@ -422,6 +422,43 @@ if loaded:
         candidate["rows"][special] = dict(status="error")
         self.assertEqual(report.full_decision(parent, candidate)["decision"], "invalid")
 
+    def test_connected_products_cover_all_four_inputs_and_preserve_the_parquet_drop(self):
+        root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
+        folder = root / "connected-products"
+        self.check_transition(root / "held-owners", folder, 110, 0)
+        self.check_four_inputs(folder, "drop", {
+            "ShardLoom": (18_854_190_999, 19_250_940_253),
+            "Vortex": (28_466_313_087, 28_972_835_619),
+            "ORC": (24_979_952_413, 25_364_458_918),
+            "IPC": (17_552_848_331, 17_932_076_870),
+        })
+
+    def check_four_inputs(self, folder, verdict, expected):
+        env = json.loads((folder / "environment.json").read_text())
+        self.assertEqual(env["decision"]["decision"], verdict)
+        with (folder / "cases.csv").open(newline="") as stream:
+            rows = list(csv.DictReader(stream))
+        self.assertEqual(len(rows), 111)
+        for prefix, totals in expected.items():
+            if prefix == "ShardLoom":
+                cast = env["decision"]["candidate_cast"]
+            else:
+                run = env[prefix.lower()]
+                self.assertEqual(run["comparison"]["protocol"], score.protocol_for(prefix.lower()))
+                for k in ("source", "tree", "package", "library_sha256", "cli_sha256"):
+                    self.assertEqual(run["build"][k], env["engines"]["ShardLoom"]["build"][k])
+                cast = run["verified_cast"]
+            passed = [r for r in rows if r[prefix + "_status"] == "pass"]
+            self.assertEqual(len(passed), 110)
+            special, = [r for r in rows if r[prefix + "_status"] == "semantics"]
+            self.assertEqual((special["case"], special[prefix + "_detail"]),
+                             ("monthly_like", "verified truncating cast"))
+            for k, total in zip(("engine_ns", "sql_to_arrow_ns"), totals, strict=True):
+                self.assertEqual(sum(int(r[prefix + "_" + k]) for r in passed) + cast[k], total)
+        table = (folder / "timings.md").read_text()
+        self.assertIn("111 calls | Parquet | Direct Vortex | ORC | Arrow IPC |", table)
+        self.assertNotIn("**Incomplete", table)
+
     def check_transition(self, root, repaired, required, gained, *, immediate=True):
         parent = json.loads((root / "environment.json").read_text())
         evidence = json.loads((repaired / "environment.json").read_text())

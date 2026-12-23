@@ -411,10 +411,12 @@ records completed decisions. Preserve the per-request regressions.
   - [x] [ORC and Arrow IPC](../benchmarks/overall-workload-2026-12-22/columnar-inputs/README.md)
     passed full readback on the identical 17 sources. The retained build
     verified 111 ORC and 108 IPC answers. Keep both as coverage controls.
-  - [ ] Recover the IPC timeouts on TPC-H 2, 8 and 9. Check mandatory keys
-    between nonadjacent sources when the planner lacks cardinalities.
-    Investigate residual text predicates, packed probes and decimal gathers
-    across held sources before specializing any reader.
+  - [x] [Keyed joins without row counts](../benchmarks/overall-workload-2026-12-22/connected-products/README.md)
+    recovered IPC TPC-H 2, 8 and 9. All four inputs verified 111 answers.
+    The Parquet workflow rose to 19.250940 s. Keep the drop verdict and
+    compare the next integrated trial to `305e42082`.
+  - [ ] Investigate residual text predicates, packed probes and decimal
+    gathers across held sources before specializing any reader.
   - **Shared trials in order.** The first three targets come from the
     internal trace. The other twelve carry forward or extend earlier work.
     The numbers below give the order within this checklist only. Recheck
