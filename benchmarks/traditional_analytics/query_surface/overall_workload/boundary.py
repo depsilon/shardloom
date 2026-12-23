@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Compare sealed runner revisions without rewriting any raw program identities."""
 
+from posixpath import normpath
+
 PREFIX = "benchmarks/traditional_analytics/query_surface/overall_workload/"
 # Only input admission, registration, post-clock proof capture and replay changed.
 # The clock in arrow_comparison/worker.py and all other hashes must still match.
@@ -15,6 +17,18 @@ MULTI_INPUT = {
     "score.py": "1c6f3662eb4912802f13671f95dc9abb95fb61eae352cf1c526b3b658764a775",
     "vortex_inputs.py": "e7726d5923377b4b10152f144d3b639436a4942ef36e59fa951e4bc5bea88d31",
 }
+COLUMNAR = {
+    "worker.py": "3b3ab4d6379111f64bc4e72b66228cb1ebc98d8538b6f7594be7d23e1af0b549",
+    "run.py": "f39c924dc052ca76911e9ca5850453181edbe6c0c03285f3d6b4c669519c4464",
+    "score.py": "351f938fd48269eea2bddec30ecf3d5162194a252212bf0433291b484a2f62d7",
+    "inputs.py": "86cc2a053ab87af4e376b0ce82c943c0ddb6006f6945b1bda94a510690745ced",
+    "../format_inputs.py": "58d0d304e54e52151b373d8fbecf9a9a996142b89359a1375ca98e2338bd67f1"
+}
+
+
+def reviewed_versions():
+    return [{normpath(PREFIX + k): v for k, v in version.items()}
+            for version in (ORIGINAL, MULTI_INPUT, COLUMNAR)]
 
 
 def same_measurement(left, right):
@@ -25,10 +39,10 @@ def same_measurement(left, right):
     if any(left[k] != right[k] for k in left if k != "programs"):
         return False
     a, b = left["programs"], right["programs"]
-    changed = {PREFIX + key for key in MULTI_INPUT}
-    before, after = ({PREFIX + k: v for k, v in version.items()} for version in (ORIGINAL, MULTI_INPUT))
+    reviewed = reviewed_versions()
+    changed = set().union(*reviewed)
     if ({k: v for k, v in a.items() if k not in changed}
             != {k: v for k, v in b.items() if k not in changed}):
         return False
-    versions = [{k: v for k, v in programs.items() if k in changed} for programs in (a, b)]
-    return versions == [before, after] or versions == [after, before]
+    # Never admit a mixture of individually recognized files.
+    return all({k: v for k, v in programs.items() if k in changed} in reviewed for programs in (a, b))

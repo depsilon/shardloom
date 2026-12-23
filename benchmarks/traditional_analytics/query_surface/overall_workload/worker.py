@@ -15,6 +15,10 @@ sys.path[:0] = [str(HERE.parents[3] / "scripts"), str(HERE.parents[1])]
 
 from query_surface.arrow_comparison.worker import observe
 from query_surface.overall_workload.answers import encode
+# Keep the isolated worker free of preparation and evidence imports.
+# Those modules load the source client and would invalidate the import clock.
+READERS = {None: (".parquet", "read_parquet"), "vortex": (".vortex", "read_vortex"),
+           "orc": (".orc", "read_orc"), "ipc": (".ipc", "read_arrow_ipc")}
 
 
 def files(profile):
@@ -23,15 +27,15 @@ def files(profile):
     return {**{k: k for k in ("dim100", "dim10000", "dim100000", "dim1000000", "fan")}, "fact": profile}
 
 
-def register(engine, module, paths, budget, stack, *, vortex=False):
+def register(engine, module, paths, budget, stack, *, control=None):
     # Keep engine-specific registration outside the per-query clock.
-    if vortex and engine != "ShardLoom":
-        raise ValueError("the direct Vortex control requires ShardLoom")
+    if control and engine != "ShardLoom":
+        raise ValueError("a supplemental input requires ShardLoom")
     if engine == "ShardLoom":
         ctx = stack.enter_context(module.context(engine="auto", memory_bytes=budget * 1024**2,
                                                  max_parallelism=4, timeout=5))
         created = time.perf_counter_ns()
-        read = ctx.read_vortex if vortex else ctx.read_parquet
+        read = getattr(ctx, READERS[control][1])
         sources = {key: read(path) for key, path in paths.items()}
         return created, lambda _, sql: ctx.sql(sql, relations=sources)
     if engine == "Polars":
@@ -67,15 +71,15 @@ def run(job):
     engine = job["engine"]
     if engine not in ENGINES:
         raise ValueError("unknown benchmark engine")
-    vortex = job["vortex"]
-    suffix = ".vortex" if vortex else ".parquet"
-    paths = {name: str(Path(job["folder"]) / (table + suffix))
+    control = job["control"]
+    extension = READERS[control][0]
+    paths = {name: str(Path(job["folder"]) / (table + extension))
              for name, table in files(job["profile"]).items()}
     with ExitStack() as stack:
         start = time.perf_counter_ns()
         module = import_module(engine.lower())
         loaded = time.perf_counter_ns()
-        created, declare = register(engine, module, paths, job["budget_mib"], stack, vortex=vortex)
+        created, declare = register(engine, module, paths, job["budget_mib"], stack, control=control)
         ready = time.perf_counter_ns()
         print(json.dumps(dict(import_ns=loaded - start, context_ns=created - loaded,
                               registration_ns=ready - created, setup_ns=ready - start,

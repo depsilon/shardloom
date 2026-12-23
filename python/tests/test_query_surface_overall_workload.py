@@ -6,6 +6,7 @@ from copy import deepcopy
 import json
 from decimal import Decimal
 from pathlib import Path
+import subprocess
 import sys
 import unittest
 
@@ -14,7 +15,7 @@ sys.path[:0] = [str(ROOT / "python" / "src"), str(ROOT / "benchmarks" / "traditi
                 str(ROOT / "scripts")]
 
 from query_timing_report import TIMING_BOUNDARY, TIMING_CLOCK
-from query_surface.overall_workload import answers, boundary, packet, recheck, report, score, vortex_inputs, worker
+from query_surface.overall_workload import answers, boundary, packet, recheck, report, score, inputs as generations, worker
 
 
 def case(index=0):
@@ -42,12 +43,22 @@ def fixture():
 
 
 class OverallWorkloadTests(unittest.TestCase):
+    def test_isolated_worker_leaves_imports_inside_the_setup_clock(self):
+        check = """import runpy, sys
+runpy.run_path(sys.argv[1])
+engines = {'shardloom', 'polars', 'duckdb', 'datafusion', 'pyarrow'}
+loaded = engines.intersection(sys.modules)
+if loaded:
+    raise RuntimeError(sorted(loaded))
+"""
+        subprocess.run([sys.executable, "-IB", "-c", check, worker.__file__], check=True, timeout=20)
+
     def test_same_clock_across_reviewed_registration_only_change(self):
         root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
         old = json.loads((root / "selected-decimals" / "environment.json").read_text())["comparison"]
         current = deepcopy(old)
-        for name, expected in boundary.MULTI_INPUT.items():
-            path = boundary.PREFIX + name
+        for name, expected in boundary.COLUMNAR.items():
+            path = boundary.normpath(boundary.PREFIX + name)
             current["programs"][path] = packet.digest(ROOT / path)
             self.assertEqual(current["programs"][path], expected)
         self.assertTrue(boundary.same_measurement(old, current))
@@ -57,17 +68,17 @@ class OverallWorkloadTests(unittest.TestCase):
             broken = deepcopy(current)
             broken["programs"][name] = "0" * 64
             self.assertFalse(boundary.same_measurement(broken, old), name)
-        current["protocol"] = score.VORTEX_PROTOCOL
+        current["protocol"] = score.protocol_for("vortex")
         self.assertFalse(boundary.same_measurement(old, current))
 
     def test_vortex_requires_verified_inputs_and_cannot_enter_decision(self):
         replay, expected, run = fixture()
         with self.assertRaisesRegex(ValueError, "requires ShardLoom"):
-            worker.register("Polars", None, {}, 256, None, vortex=True)
+            worker.register("Polars", None, {}, 256, None, control="vortex")
         run.update(vortex={})
         with self.assertRaises(ValueError):
             score.replay(replay, expected, run)
-        run["comparison"]["protocol"] = score.VORTEX_PROTOCOL
+        run["comparison"]["protocol"] = score.protocol_for("vortex")
         checked = score.replay(replay, expected, run)
         with self.assertRaises(ValueError):
             score.decision(checked, checked)
@@ -88,20 +99,81 @@ class OverallWorkloadTests(unittest.TestCase):
                     file="t.vortex", write_receipt=sha, read_receipt=sha, proof_sha256=sha)
         manifest = dict(archive=packet.ARCHIVE, format="direct-vortex", writer_sha256=sha,
                         tables={"t.parquet": item})
-        vortex_inputs.check_manifest(pack, manifest)
+        generations.check_manifest(pack, manifest, "vortex")
         inputs = {"t.vortex": dict(sha256=sha, generation=dict(bytes=45))}
-        vortex_inputs.check_files(manifest, inputs)
+        generations.check_files(manifest, inputs)
         inputs["t.vortex"]["sha256"] = "c" * 64
-        with self.assertRaisesRegex(ValueError, "changed Vortex"):
-            vortex_inputs.check_files(manifest, inputs)
+        with self.assertRaisesRegex(ValueError, "changed input"):
+            generations.check_files(manifest, inputs)
         for field, value in (("file", "../t.vortex"), ("checked_rows", 1), ("checked_columns", 0),
                              ("source", dict(source, rows=3)), ("read_receipt", "")):
             invalid = deepcopy(manifest)
             invalid["tables"]["t.parquet"][field] = value
             with self.assertRaises(ValueError):
-                vortex_inputs.check_manifest(pack, invalid)
+                generations.check_manifest(pack, invalid, "vortex")
         with self.assertRaises(ValueError):
-            vortex_inputs.check_manifest(pack, dict(manifest, tables={}))
+            generations.check_manifest(pack, dict(manifest, tables={}), "vortex")
+
+    def test_compatibility_inputs_require_their_own_generation_and_direct_scan(self):
+        import hashlib
+
+        sha = "a" * 64
+        package = dict(version="26.0.1", sha256=sha)
+        source = dict(rows=2, columns=1, bytes=90, sha256=sha)
+        for name, extension in (("orc", ".orc"), ("ipc", ".ipc")):
+            spec, expected, run = fixture()
+            spec["inputs"] = {"t.parquet": source}
+            item = dict(source=source, checked_rows=2, checked_columns=1, bytes=45, sha256=sha,
+                        file="t" + extension, write_receipt=sha, read_receipt=sha, proof_sha256=sha)
+            kind = generations.KINDS[name]
+            manifest = dict(archive=packet.ARCHIVE, format=kind, reader_sha256=sha,
+                            writer_package=package, tables={"t.parquet": item})
+            run.update({name: manifest}, inputs={item["file"]: dict(sha256=sha, generation=dict(bytes=45))},
+                       manifest_sha256=hashlib.sha256((json.dumps(manifest, indent=2)+"\n").encode()).hexdigest())
+            run["comparison"].update(packages=dict(pyarrow=package), protocol=score.protocol_for(name))
+            generations.check_seal(spec, run)
+            for row in run["records"]:
+                row["observation"]["fields"].update(native_source_demand_formats=kind,
+                                                      native_source_demand_prepared_input_bytes_written="0")
+            checked = score.replay(spec, expected, run)
+            with self.assertRaises(ValueError):
+                score.decision(checked, checked)
+            with self.assertRaises(ValueError):
+                score.replay(spec, expected, dict(run, engine="Polars"))
+            with self.assertRaises(ValueError):
+                generations.check_seal(spec, dict(run, vortex=manifest))
+            with self.assertRaises(ValueError):
+                generations.check_seal(spec, dict(run, manifest_sha256="0" * 64))
+            with self.assertRaises(ValueError):
+                generations.check_manifest(spec, manifest, "ipc" if name == "orc" else "orc")
+            fields = run["records"][-1]["observation"]["fields"]
+            fields["native_source_demand_prepared_input_bytes_written"] = "1"
+            with self.assertRaisesRegex(ValueError, "unexpected input preparation"):
+                score.replay(spec, expected, run)
+            fields.update(native_source_demand_prepared_input_bytes_written="0", native_source_demand_formats="parquet")
+            with self.assertRaisesRegex(ValueError, "reader differs"):
+                score.replay(spec, expected, run)
+
+    def test_incomplete_input_cannot_hide_or_change_other_cohorts(self):
+        spec, expected, run = fixture()
+        run["build"] = {k: k for k in ("source", "tree", "library_sha256", "cli_sha256", "package")}
+        parquet = score.replay(spec, expected, run)
+        runs = {e: dict(parquet, engine=e) for e in packet.ENGINES}
+        controls = {name: deepcopy(parquet) for name in generations.KINDS}
+        for name, result in controls.items():
+            result["comparison"]["protocol"] = score.protocol_for(name)
+        controls["orc"]["rows"][packet.key(spec["cases"][0])] = dict(status="timeout")
+        rows = [{} for _ in spec["cases"]]
+        text = report.supplemental(spec, runs, controls, rows)
+        self.assertIn("111 calls | Parquet | Direct Vortex | Arrow IPC |", text)
+        self.assertIn("Incomplete ORC", text)
+        self.assertIn("Polars Parquet | DuckDB Parquet | DataFusion Parquet", text)
+        self.assertEqual(rows[0]["ORC_status"], "timeout")
+        self.assertIsNone(rows[0]["ORC_engine_ns"])
+        self.assertEqual(rows[0]["IPC_status"], "pass")
+        self.assertEqual(len(report.comparison(spec, runs)), 111)
+        with self.assertRaisesRegex(ValueError, "same host"):
+            report.supplemental(spec, runs, {"ipc": controls["orc"]}, rows)
 
     def test_same_build_is_required_for_supplemental_results(self):
         spec, expected, run = fixture()
@@ -109,19 +181,20 @@ class OverallWorkloadTests(unittest.TestCase):
         parquet = score.replay(spec, expected, run)
         runs = {e: dict(parquet, engine=e) for e in packet.ENGINES}
         vortex = deepcopy(parquet)
-        vortex["comparison"]["protocol"] = score.VORTEX_PROTOCOL
+        vortex["comparison"]["protocol"] = score.protocol_for("vortex")
         rows = [{} for _ in spec["cases"]]
-        text = report.supplemental(spec, runs, vortex, rows)
+        text = report.supplemental(spec, runs, {"vortex": vortex}, rows)
         self.assertIn("Clock in seconds, 111 calls", text)
         self.assertTrue(all(r["Vortex_status"] == "pass" for r in rows))
         self.assertNotIn("Vortex_status", next(iter(parquet["rows"].values())))
         vortex["rows"][packet.key(spec["cases"][0])] = dict(status="timeout")
-        text = report.supplemental(spec, runs, vortex, rows)
-        self.assertIn("Incomplete direct Vortex", text)
-        self.assertNotIn("Clock in seconds, 111 calls", text)
+        text = report.supplemental(spec, runs, {"vortex": vortex}, rows)
+        self.assertIn("Incomplete Direct Vortex", text)
+        self.assertIn("Clock in seconds, 111 calls | Parquet |", text)
+        self.assertNotIn("111 calls | Parquet | Direct Vortex", text)
         for name in vortex["build"]:
             with self.assertRaisesRegex(ValueError, "same host"):
-                report.supplemental(spec, runs, dict(vortex, build={**vortex["build"], name: "changed"}), rows)
+                report.supplemental(spec, runs, {"vortex": dict(vortex, build={**vortex["build"], name: "changed"})}, rows)
 
     def test_engine_breakdown_charges_whole_queries_once_and_excludes_other_rows(self):
         common = [dict(case(), case="inner_10"), dict(case(), case="inner_10", budget_mib=256),

@@ -47,10 +47,12 @@ def reference_batches(path, kind):
     """Decode the original independently of the native writer and reader."""
     import pyarrow as pa
 
-    if kind == "direct-vortex" and Path(path).suffix.lower() == ".parquet":
+    if kind in {"direct-vortex", "orc", "arrow-ipc"} and Path(path).suffix.lower() == ".parquet":
         import pyarrow.parquet as pq
+        from query_surface.format_inputs import representation
         with pq.ParquetFile(path) as reader:
-            yield reader.schema_arrow, reader.schema_arrow, reader.iter_batches(use_threads=False)
+            schema = reader.schema_arrow
+            yield schema, representation(schema, kind), reader.iter_batches(use_threads=False)
         return
 
     with pa.OSFile(path, "rb") as file:
@@ -144,7 +146,7 @@ def readback(job, native):
                 "native_report": dict(result.report),
                 "method": ("all source Arrow values versus independently streamed native Vortex readback"
                            if kind is None else
-                           "all original Parquet values versus streamed direct-vortex readback"
+                           f"all original Parquet values versus streamed {kind} readback"
                            if Path(path).suffix.lower() == ".parquet" else
                            f"all original IPC values versus streamed {kind} readback"),
                 "comparison_engine_invoked": False}

@@ -4,13 +4,17 @@
 from __future__ import annotations
 
 from .answers import compare
+from .inputs import KINDS, LABELS, control
 from .packet import ARCHIVE, ANSWERS, ENGINES, key, suite
 
 CLOCKS = ("declaration_ns", "collect_ns", "arrow_export_ns", "sql_to_arrow_ns")
 SETUP = ("import_ns", "context_ns", "registration_ns")
 PROTOCOL = dict(archive=ARCHIVE, answers=ANSWERS, format="Parquet", threads=4, warmups=0,
                 samples=1, timeout_s=5, rpc_timeout_s=9, clock="SQL construction through Arrow return")
-VORTEX_PROTOCOL = dict(PROTOCOL, format="Direct Vortex")
+
+
+def protocol_for(name):
+    return dict(PROTOCOL, format=LABELS[name]) if name is not None else PROTOCOL
 
 
 def check_clocks(row, engine, budget_mib):
@@ -102,9 +106,9 @@ def decision(parent, candidate):
 
 def replay(packet, answers, run):
     cases = packet["cases"]
-    vortex = "vortex" in run
-    protocol = VORTEX_PROTOCOL if vortex else PROTOCOL
-    if (run["engine"] not in ENGINES or (vortex and run["engine"] != "ShardLoom")
+    name = control(run)
+    protocol = protocol_for(name)
+    if (run["engine"] not in ENGINES or (name and run["engine"] != "ShardLoom")
             or run["comparison"]["protocol"] != protocol or run["guard_failures"] or not run["samples"]
             or len(run["records"]) != len(cases) or len(cases) != 111):
         raise ValueError("invalid supervision or incomplete replay")
@@ -114,9 +118,9 @@ def replay(packet, answers, run):
         if item["case"] != c or key(c) in rows:
             raise ValueError("missing, duplicate or reordered query")
         row = item["observation"]
-        if vortex and row["status"] == "returned":
+        if name and row["status"] == "returned":
             from query_surface.format_inputs import check_source
-            check_source(row["fields"], "direct-vortex")
+            check_source(row["fields"], KINDS[name])
         rows[key(c)] = summarize(c, answers, row, run["engine"])
     return dict(engine=run["engine"], comparison=run["comparison"], build=run["build"],
                 sessions=run["sessions"], rows=rows)
