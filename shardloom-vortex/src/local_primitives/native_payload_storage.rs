@@ -312,14 +312,14 @@ fn decimal_span(
     if selection::dictionary(source, range.clone(), work, &mut visit)? {
         return Ok(());
     }
-    visit_leaf(source, range, work, &mut visit)
+    visit_leaf(source, range, work, visit)
 }
 
 fn visit_leaf(
     source: &ArrayRef,
     range: std::ops::Range<usize>,
     work: &mut DecimalWork<'_>,
-    visit: &mut dyn FnMut(Option<DecimalValue>) -> Result<()>,
+    mut visit: impl FnMut(Option<DecimalValue>) -> Result<()>,
 ) -> Result<()> {
     if let Some(array) = source.as_opt::<Decimal>()
         && let Some(bytes) = array.buffer_handle().as_host_opt()

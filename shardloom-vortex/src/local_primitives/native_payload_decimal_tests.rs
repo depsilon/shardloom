@@ -230,9 +230,8 @@ fn decimal_keys_and_copies_share_only_selected_chunk_ranges() {
     assert_eq!(session.memory().snapshot().reserved_bytes, 0);
 }
 
-#[test]
-fn filtered_decimal_codes_resolve_only_visible_runs_across_slices() {
-    use vortex::array::arrays::{Decimal, DictArray, SliceArray};
+fn sliced_decimal_parts() -> ArrayRef {
+    use vortex::array::arrays::SliceArray;
     let part = |values: &[Option<i32>]| {
         DecimalByteParts::try_new(
             PrimitiveArray::from_option_iter(values.iter().copied()).into_array(),
@@ -253,7 +252,14 @@ fn filtered_decimal_codes_resolve_only_visible_runs_across_slices() {
     )
     .unwrap()
     .into_array();
-    let wrapped = SliceArray::try_new(chunks, 1..8).unwrap().into_array();
+    SliceArray::try_new(chunks, 1..8).unwrap().into_array()
+}
+
+#[test]
+fn filtered_decimal_codes_resolve_only_visible_runs_across_slices() {
+    use vortex::array::arrays::{Decimal, DictArray, SliceArray};
+    let wrapped = sliced_decimal_parts();
+    let dtype = wrapped.dtype().clone();
     let positions = [2_u16, 0, 1, 2, 6, 4, 4, 6, 2, 0];
     // The invalid values at 3 and 5 are not in this selection. The two
     // end codes aren't even part of the visible outer dictionary slice.

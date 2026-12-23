@@ -139,6 +139,25 @@ pub(super) fn try_copy(
     .map(Some)
 }
 
+/// Both narrow and wide dictionaries may borrow only complete, resident
+/// integer codes. Validity and value-domain checks stay with the owner.
+pub(super) fn resident_codes(
+    codes: &ArrayRef,
+    rows: usize,
+) -> Option<vortex::array::ArrayView<'_, Primitive>> {
+    let plain = codes.as_opt::<Primitive>()?;
+    if codes.len() != rows
+        || !plain.ptype().is_int()
+        || plain.ptype() != codes.dtype().as_ptype()
+        || !matches!(PrimitiveArrayExt::validity(&plain), Validity::NonNullable)
+        || codes.len().checked_mul(plain.ptype().byte_width())?
+            != plain.buffer_handle().as_host_opt()?.len()
+    {
+        return None;
+    }
+    Some(plain)
+}
+
 fn out_of_bounds() -> shardloom_core::ShardLoomError {
     failed("private decimal index exceeds its native owner")
 }
@@ -196,19 +215,10 @@ impl DecimalCopy<'_> {
             return Ok(Some(array));
         }
         if let Some(dict) = leaf.as_opt::<Dict>() {
-            let codes = dict.codes();
-            let Some(plain) = codes.as_opt::<Primitive>() else {
+            let Some(plain) = resident_codes(dict.codes(), leaf.len()) else {
                 return Ok(None);
             };
-            if codes.len() != leaf.len()
-                || !plain.ptype().is_int()
-                || plain.ptype() != codes.dtype().as_ptype()
-                || !matches!(PrimitiveArrayExt::validity(&plain), Validity::NonNullable)
-                || plain.buffer_handle().as_host_opt().is_none_or(|buffer| {
-                    codes.len().checked_mul(plain.ptype().byte_width()) != Some(buffer.len())
-                })
-                || dict.values().dtype() != dtype
-            {
+            if dict.values().dtype() != dtype {
                 return Ok(None);
             }
             let Some(values) = span(dict.values()) else {

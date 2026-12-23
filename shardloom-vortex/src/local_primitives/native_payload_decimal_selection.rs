@@ -4,7 +4,7 @@
 
 use super::{
     ArrayRef, Chunked, Decimal, DecimalByteParts, DecimalStorage, DecimalValue, DecimalWork, Dict,
-    Primitive, Result, Rows, Slice, Validity, decimal_value, failed, visit_leaf, vortex_error,
+    Result, Rows, Slice, decimal_value, failed, visit_leaf, vortex_error,
 };
 use crate::local_primitives::native_relational_batch::take_indices_in;
 use std::ops::Range;
@@ -86,26 +86,24 @@ pub(super) fn dictionary(
     let Some(dict) = source.as_opt::<Dict>() else {
         return Ok(false);
     };
-    let codes = dict.codes();
-    let Some(plain) = codes.as_opt::<Primitive>() else {
+    let Some(plain) = super::super::decimal::resident_codes(dict.codes(), source.len()) else {
         return Ok(false);
     };
     let values = dict.values();
-    if codes.len() != source.len()
-        || !plain.ptype().is_int()
-        || plain.ptype() != codes.dtype().as_ptype()
-        || !matches!(PrimitiveArrayExt::validity(&plain), Validity::NonNullable)
-        || plain.buffer_handle().as_host_opt().is_none_or(|buffer| {
-            codes.len().checked_mul(plain.ptype().byte_width()) != Some(buffer.len())
-        })
-        || values.dtype() != source.dtype()
-    {
+    if values.dtype() != source.dtype() {
         return Ok(false);
     }
     match_each_integer_ptype!(plain.ptype(), |T| {
         let indices = &plain.as_slice::<T>()[range];
         let at = |i: usize| usize::try_from(i128::from(indices[i])).ok();
-        selected(values, indices.len(), &at, work, visit)?;
+        selected(
+            values,
+            indices.len(),
+            &at,
+            Missing::InvalidCode,
+            work,
+            visit,
+        )?;
     });
     Ok(true)
 }
@@ -116,30 +114,27 @@ pub(super) fn positions(
     work: &mut DecimalWork<'_>,
     visit: &mut dyn FnMut(Option<DecimalValue>) -> Result<()>,
 ) -> Result<()> {
-    let mut next = 0;
-    while next < rows.len() {
-        work.cancellation.check()?;
-        if rows.at(next).is_none() {
-            visit((!source.dtype().is_nullable()).then_some(DecimalValue::I128(0)))?;
-            next += 1;
-            continue;
-        }
-        let start = next;
-        while next < rows.len() && rows.at(next).is_some() {
-            if next.is_multiple_of(super::super::CHECK_INTERVAL) {
-                work.cancellation.check()?;
-            }
-            next += 1;
-        }
-        selected(source, next - start, &|i| rows.at(start + i), work, visit)?;
-    }
-    Ok(())
+    selected(
+        source,
+        rows.len(),
+        &|i| rows.at(i),
+        Missing::Masked,
+        work,
+        visit,
+    )
+}
+
+#[derive(Clone, Copy)]
+enum Missing {
+    Masked,
+    InvalidCode,
 }
 
 fn selected(
     source: &ArrayRef,
     len: usize,
     at: &dyn Fn(usize) -> Option<usize>,
+    missing: Missing,
     work: &mut DecimalWork<'_>,
     visit: &mut dyn FnMut(Option<DecimalValue>) -> Result<()>,
 ) -> Result<()> {
@@ -150,8 +145,14 @@ fn selected(
     let mut next = 0;
     while next < len {
         work.cancellation.check()?;
-        let first =
-            at(next).ok_or_else(|| failed("private decimal dictionary index is invalid"))?;
+        let Some(first) = at(next) else {
+            if matches!(missing, Missing::InvalidCode) {
+                return Err(failed("private decimal dictionary index is invalid"));
+            }
+            visit((!source.dtype().is_nullable()).then_some(DecimalValue::I128(0)))?;
+            next += 1;
+            continue;
+        };
         if first >= source.len() {
             return Err(failed("private decimal index exceeds its native owner"));
         }
@@ -183,7 +184,7 @@ fn selected(
             if array.len() != count || array.dtype() != source.dtype() || !array.is::<Decimal>() {
                 return Err(failed("decimal selection changed dtype or row count"));
             }
-            visit_leaf(&array, 0..count, work, visit)?;
+            visit_leaf(&array, 0..count, work, &mut *visit)?;
         }
         next = end;
     }
