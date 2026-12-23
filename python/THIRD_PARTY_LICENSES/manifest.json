@@ -288,15 +288,13 @@
           "text": "texts/03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72.txt",
           "sha256": "03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72",
           "bytes": 11577,
-          "crate_path": "LICENSE.txt",
-          "upstream_url": "https://static.crates.io/crates/arrow/arrow-59.3.2.crate#LICENSE.txt"
+          "crate_path": "LICENSE.txt"
         },
         {
           "text": "texts/e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6.txt",
           "sha256": "e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6",
           "bytes": 470,
-          "crate_path": "NOTICE.txt",
-          "upstream_url": "https://static.crates.io/crates/arrow/arrow-59.3.2.crate#NOTICE.txt"
+          "crate_path": "NOTICE.txt"
         }
       ]
     },
@@ -312,15 +310,13 @@
           "text": "texts/03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72.txt",
           "sha256": "03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72",
           "bytes": 11577,
-          "crate_path": "LICENSE.txt",
-          "upstream_url": "https://static.crates.io/crates/arrow-arith/arrow-arith-59.3.2.crate#LICENSE.txt"
+          "crate_path": "LICENSE.txt"
         },
         {
           "text": "texts/e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6.txt",
           "sha256": "e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6",
           "bytes": 470,
-          "crate_path": "NOTICE.txt",
-          "upstream_url": "https://static.crates.io/crates/arrow-arith/arrow-arith-59.3.2.crate#NOTICE.txt"
+          "crate_path": "NOTICE.txt"
         }
       ]
     },
@@ -358,15 +354,13 @@
           "text": "texts/03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72.txt",
           "sha256": "03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72",
           "bytes": 11577,
-          "crate_path": "LICENSE.txt",
-          "upstream_url": "https://static.crates.io/crates/arrow-cast/arrow-cast-59.3.2.crate#LICENSE.txt"
+          "crate_path": "LICENSE.txt"
         },
         {
           "text": "texts/e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6.txt",
           "sha256": "e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6",
           "bytes": 470,
-          "crate_path": "NOTICE.txt",
-          "upstream_url": "https://static.crates.io/crates/arrow-cast/arrow-cast-59.3.2.crate#NOTICE.txt"
+          "crate_path": "NOTICE.txt"
         }
       ]
     },
@@ -382,15 +376,13 @@
           "text": "texts/03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72.txt",
           "sha256": "03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72",
           "bytes": 11577,
-          "crate_path": "LICENSE.txt",
-          "upstream_url": "https://static.crates.io/crates/arrow-csv/arrow-csv-59.3.2.crate#LICENSE.txt"
+          "crate_path": "LICENSE.txt"
         },
         {
           "text": "texts/e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6.txt",
           "sha256": "e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6",
           "bytes": 470,
-          "crate_path": "NOTICE.txt",
-          "upstream_url": "https://static.crates.io/crates/arrow-csv/arrow-csv-59.3.2.crate#NOTICE.txt"
+          "crate_path": "NOTICE.txt"
         }
       ]
     },
@@ -406,15 +398,13 @@
           "text": "texts/03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72.txt",
           "sha256": "03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72",
           "bytes": 11577,
-          "crate_path": "LICENSE.txt",
-          "upstream_url": "https://static.crates.io/crates/arrow-flight/arrow-flight-59.3.2.crate#LICENSE.txt"
+          "crate_path": "LICENSE.txt"
         },
         {
           "text": "texts/e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6.txt",
           "sha256": "e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6",
           "bytes": 470,
-          "crate_path": "NOTICE.txt",
-          "upstream_url": "https://static.crates.io/crates/arrow-flight/arrow-flight-59.3.2.crate#NOTICE.txt"
+          "crate_path": "NOTICE.txt"
         }
       ]
     },
@@ -430,15 +420,13 @@
           "text": "texts/03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72.txt",
           "sha256": "03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72",
           "bytes": 11577,
-          "crate_path": "LICENSE.txt",
-          "upstream_url": "https://static.crates.io/crates/arrow-ord/arrow-ord-59.3.2.crate#LICENSE.txt"
+          "crate_path": "LICENSE.txt"
         },
         {
           "text": "texts/e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6.txt",
           "sha256": "e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6",
           "bytes": 470,
-          "crate_path": "NOTICE.txt",
-          "upstream_url": "https://static.crates.io/crates/arrow-ord/arrow-ord-59.3.2.crate#NOTICE.txt"
+          "crate_path": "NOTICE.txt"
         }
       ]
     },
@@ -454,15 +442,13 @@
           "text": "texts/03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72.txt",
           "sha256": "03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72",
           "bytes": 11577,
-          "crate_path": "LICENSE.txt",
-          "upstream_url": "https://static.crates.io/crates/arrow-pyarrow/arrow-pyarrow-59.3.2.crate#LICENSE.txt"
+          "crate_path": "LICENSE.txt"
         },
         {
           "text": "texts/e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6.txt",
           "sha256": "e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6",
           "bytes": 470,
-          "crate_path": "NOTICE.txt",
-          "upstream_url": "https://static.crates.io/crates/arrow-pyarrow/arrow-pyarrow-59.3.2.crate#NOTICE.txt"
+          "crate_path": "NOTICE.txt"
         }
       ]
     },
@@ -478,15 +464,13 @@
           "text": "texts/03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72.txt",
           "sha256": "03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72",
           "bytes": 11577,
-          "crate_path": "LICENSE.txt",
-          "upstream_url": "https://static.crates.io/crates/arrow-select/arrow-select-59.3.2.crate#LICENSE.txt"
+          "crate_path": "LICENSE.txt"
         },
         {
           "text": "texts/e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6.txt",
           "sha256": "e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6",
           "bytes": 470,
-          "crate_path": "NOTICE.txt",
-          "upstream_url": "https://static.crates.io/crates/arrow-select/arrow-select-59.3.2.crate#NOTICE.txt"
+          "crate_path": "NOTICE.txt"
         }
       ]
     },
@@ -502,15 +486,13 @@
           "text": "texts/03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72.txt",
           "sha256": "03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72",
           "bytes": 11577,
-          "crate_path": "LICENSE.txt",
-          "upstream_url": "https://static.crates.io/crates/arrow-string/arrow-string-59.3.2.crate#LICENSE.txt"
+          "crate_path": "LICENSE.txt"
         },
         {
           "text": "texts/e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6.txt",
           "sha256": "e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6",
           "bytes": 470,
-          "crate_path": "NOTICE.txt",
-          "upstream_url": "https://static.crates.io/crates/arrow-string/arrow-string-59.3.2.crate#NOTICE.txt"
+          "crate_path": "NOTICE.txt"
         }
       ]
     },
@@ -2416,8 +2398,7 @@
           "text": "texts/c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4.txt",
           "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
           "bytes": 11357,
-          "crate_path": "LICENSE",
-          "upstream_url": "https://static.crates.io/crates/fsst-rs/fsst-rs-0.7.0.crate#LICENSE"
+          "crate_path": "LICENSE"
         }
       ]
     },
@@ -2835,11 +2816,11 @@
     },
     {
       "name": "hashbrown",
-      "version": "0.17.1",
+      "version": "0.17.2",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
       "license": "MIT OR Apache-2.0",
       "repository": "https://github.com/rust-lang/hashbrown",
-      "crate_checksum_sha256": "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a",
+      "crate_checksum_sha256": "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc",
       "files": [
         {
           "text": "texts/a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2.txt",
@@ -3478,12 +3459,68 @@
       ]
     },
     {
+      "name": "jiff",
+      "version": "1.1.1",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "Unlicense OR MIT",
+      "repository": "https://github.com/BurntSushi/jiff",
+      "crate_checksum_sha256": "9d5393684dfd5427b4d4082e58d89fcbf1d7ed781ccb099fa4abd2274a77c2ec",
+      "files": [
+        {
+          "text": "texts/01c266bced4a434da0051174d6bee16a4c82cf634e2679b6155d40d75012390f.txt",
+          "sha256": "01c266bced4a434da0051174d6bee16a4c82cf634e2679b6155d40d75012390f",
+          "bytes": 126,
+          "crate_path": "COPYING"
+        },
+        {
+          "text": "texts/0f96a83840e146e43c0ec96a22ec1f392e0680e6c1226e6f3ba87e0740af850f.txt",
+          "sha256": "0f96a83840e146e43c0ec96a22ec1f392e0680e6c1226e6f3ba87e0740af850f",
+          "bytes": 1081,
+          "crate_path": "LICENSE-MIT"
+        },
+        {
+          "text": "texts/7e12e5df4bae12cb21581ba157ced20e1986a0508dd10d0e8a4ab9a4cf94e85c.txt",
+          "sha256": "7e12e5df4bae12cb21581ba157ced20e1986a0508dd10d0e8a4ab9a4cf94e85c",
+          "bytes": 1211,
+          "crate_path": "UNLICENSE"
+        }
+      ]
+    },
+    {
       "name": "jiff-core",
       "version": "0.1.3",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
       "license": "Unlicense OR MIT",
       "repository": "https://github.com/BurntSushi/jiff",
       "crate_checksum_sha256": "ecfc96f3a325d3a9b0ee6db9a81a83b40b94e781021c044a0a7f4c4630a1e482",
+      "files": [
+        {
+          "text": "texts/01c266bced4a434da0051174d6bee16a4c82cf634e2679b6155d40d75012390f.txt",
+          "sha256": "01c266bced4a434da0051174d6bee16a4c82cf634e2679b6155d40d75012390f",
+          "bytes": 126,
+          "crate_path": "COPYING"
+        },
+        {
+          "text": "texts/0f96a83840e146e43c0ec96a22ec1f392e0680e6c1226e6f3ba87e0740af850f.txt",
+          "sha256": "0f96a83840e146e43c0ec96a22ec1f392e0680e6c1226e6f3ba87e0740af850f",
+          "bytes": 1081,
+          "crate_path": "LICENSE-MIT"
+        },
+        {
+          "text": "texts/7e12e5df4bae12cb21581ba157ced20e1986a0508dd10d0e8a4ab9a4cf94e85c.txt",
+          "sha256": "7e12e5df4bae12cb21581ba157ced20e1986a0508dd10d0e8a4ab9a4cf94e85c",
+          "bytes": 1211,
+          "crate_path": "UNLICENSE"
+        }
+      ]
+    },
+    {
+      "name": "jiff-core",
+      "version": "1.1.1",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "Unlicense OR MIT",
+      "repository": "https://github.com/BurntSushi/jiff",
+      "crate_checksum_sha256": "b1f918f02a7e79250969f68b51dd20caaf737427f9d48d66067690338cbce62c",
       "files": [
         {
           "text": "texts/01c266bced4a434da0051174d6bee16a4c82cf634e2679b6155d40d75012390f.txt",
@@ -3534,12 +3571,68 @@
       ]
     },
     {
+      "name": "jiff-static",
+      "version": "1.1.1",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "Unlicense OR MIT",
+      "repository": "https://github.com/BurntSushi/jiff",
+      "crate_checksum_sha256": "b59343d353d716f83000dd6cb7aad197cdb44001e4ada78d71f93d4e57bb851b",
+      "files": [
+        {
+          "text": "texts/01c266bced4a434da0051174d6bee16a4c82cf634e2679b6155d40d75012390f.txt",
+          "sha256": "01c266bced4a434da0051174d6bee16a4c82cf634e2679b6155d40d75012390f",
+          "bytes": 126,
+          "crate_path": "COPYING"
+        },
+        {
+          "text": "texts/0f96a83840e146e43c0ec96a22ec1f392e0680e6c1226e6f3ba87e0740af850f.txt",
+          "sha256": "0f96a83840e146e43c0ec96a22ec1f392e0680e6c1226e6f3ba87e0740af850f",
+          "bytes": 1081,
+          "crate_path": "LICENSE-MIT"
+        },
+        {
+          "text": "texts/7e12e5df4bae12cb21581ba157ced20e1986a0508dd10d0e8a4ab9a4cf94e85c.txt",
+          "sha256": "7e12e5df4bae12cb21581ba157ced20e1986a0508dd10d0e8a4ab9a4cf94e85c",
+          "bytes": 1211,
+          "crate_path": "UNLICENSE"
+        }
+      ]
+    },
+    {
       "name": "jiff-tzdb",
       "version": "0.1.6",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
       "license": "Unlicense OR MIT",
       "repository": "https://github.com/BurntSushi/jiff",
       "crate_checksum_sha256": "c900ef84826f1338a557697dc8fc601df9ca9af4ac137c7fb61d4c6f2dfd3076",
+      "files": [
+        {
+          "text": "texts/01c266bced4a434da0051174d6bee16a4c82cf634e2679b6155d40d75012390f.txt",
+          "sha256": "01c266bced4a434da0051174d6bee16a4c82cf634e2679b6155d40d75012390f",
+          "bytes": 126,
+          "crate_path": "COPYING"
+        },
+        {
+          "text": "texts/0f96a83840e146e43c0ec96a22ec1f392e0680e6c1226e6f3ba87e0740af850f.txt",
+          "sha256": "0f96a83840e146e43c0ec96a22ec1f392e0680e6c1226e6f3ba87e0740af850f",
+          "bytes": 1081,
+          "crate_path": "LICENSE-MIT"
+        },
+        {
+          "text": "texts/7e12e5df4bae12cb21581ba157ced20e1986a0508dd10d0e8a4ab9a4cf94e85c.txt",
+          "sha256": "7e12e5df4bae12cb21581ba157ced20e1986a0508dd10d0e8a4ab9a4cf94e85c",
+          "bytes": 1211,
+          "crate_path": "UNLICENSE"
+        }
+      ]
+    },
+    {
+      "name": "jiff-tzdb",
+      "version": "1.0.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "Unlicense OR MIT",
+      "repository": "https://github.com/BurntSushi/jiff",
+      "crate_checksum_sha256": "12e71a1b68a875a44a33bb7a1dd84392cb77145a3367a552a3cfe6a4f5cf3afc",
       "files": [
         {
           "text": "texts/01c266bced4a434da0051174d6bee16a4c82cf634e2679b6155d40d75012390f.txt",
@@ -3897,11 +3990,11 @@
     },
     {
       "name": "libc",
-      "version": "0.2.186",
+      "version": "0.2.191",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
       "license": "MIT OR Apache-2.0",
       "repository": "https://github.com/rust-lang/libc",
-      "crate_checksum_sha256": "68ab91017fe16c622486840e4c83c9a37afeff978bd239b5293d61ece587de66",
+      "crate_checksum_sha256": "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a",
       "files": [
         {
           "text": "texts/123a331b5dbf04c30097fa43b8f858bc85df671fe776de498d01f3d6b7c1f69e.txt",
@@ -3979,11 +4072,11 @@
     },
     {
       "name": "libsqlite3-sys",
-      "version": "0.40.0",
+      "version": "0.41.0",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
       "license": "MIT",
       "repository": "https://github.com/rusqlite/rusqlite",
-      "crate_checksum_sha256": "b06e69070b7e12262b0cd90832f0a7396f142a2b330181255562decf9f0c6215",
+      "crate_checksum_sha256": "7afda52a0fe64b054cb7027592478e1121f85e3a81cb767e9920eeb4578572aa",
       "files": [
         {
           "text": "texts/c10c1f27337546471e5f7e4e97fdd398b35b9d4e126115dcd22de8d8e65abf6f.txt",
@@ -4215,11 +4308,11 @@
     },
     {
       "name": "memchr",
-      "version": "2.8.3",
+      "version": "2.8.4",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
       "license": "Unlicense OR MIT",
       "repository": "https://github.com/BurntSushi/memchr",
-      "crate_checksum_sha256": "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98",
+      "crate_checksum_sha256": "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36",
       "files": [
         {
           "text": "texts/01c266bced4a434da0051174d6bee16a4c82cf634e2679b6155d40d75012390f.txt",
@@ -4839,8 +4932,7 @@
           "text": "texts/c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4.txt",
           "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
           "bytes": 11357,
-          "crate_path": "LICENSE",
-          "upstream_url": "https://static.crates.io/crates/onpair/onpair-0.3.0.crate#LICENSE"
+          "crate_path": "LICENSE"
         }
       ]
     },
@@ -5669,18 +5761,16 @@
       "crate_checksum_sha256": "65c9fb96cbc91e3478eaae79a69fcd3f1ae4ad052e471fe6732fff548984b4af",
       "files": [
         {
-          "text": "texts/35242e7a83f69875e6edeff02291e688c97caafe2f8902e4e19b49d3e78b4cab.txt",
-          "sha256": "35242e7a83f69875e6edeff02291e688c97caafe2f8902e4e19b49d3e78b4cab",
-          "bytes": 9724,
-          "crate_path": "LICENSE-APACHE",
-          "upstream_url": "https://static.crates.io/crates/rand/rand-0.10.3.crate#LICENSE-APACHE"
-        },
-        {
           "text": "texts/209fbbe0ad52d9235e37badf9cadfe4dbdc87203179c0899e738b39ade42177b.txt",
           "sha256": "209fbbe0ad52d9235e37badf9cadfe4dbdc87203179c0899e738b39ade42177b",
           "bytes": 1117,
-          "crate_path": "LICENSE-MIT",
-          "upstream_url": "https://static.crates.io/crates/rand/rand-0.10.3.crate#LICENSE-MIT"
+          "crate_path": "LICENSE-MIT"
+        },
+        {
+          "text": "texts/35242e7a83f69875e6edeff02291e688c97caafe2f8902e4e19b49d3e78b4cab.txt",
+          "sha256": "35242e7a83f69875e6edeff02291e688c97caafe2f8902e4e19b49d3e78b4cab",
+          "bytes": 9724,
+          "crate_path": "LICENSE-APACHE"
         }
       ]
     },
@@ -6010,11 +6100,11 @@
     },
     {
       "name": "rusqlite",
-      "version": "0.43.0",
+      "version": "0.44.0",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
       "license": "MIT",
       "repository": "https://github.com/rusqlite/rusqlite",
-      "crate_checksum_sha256": "f172c4812a19b26d1c23cdb0070e69db335503dfa378b910eb857386e5b8beba",
+      "crate_checksum_sha256": "18c59678a9392184cbb205d0b162dd5a96950101ed44679c7afbe676dd6e2cb9",
       "files": [
         {
           "text": "texts/c10c1f27337546471e5f7e4e97fdd398b35b9d4e126115dcd22de8d8e65abf6f.txt",
@@ -6026,11 +6116,11 @@
     },
     {
       "name": "rustc-hash",
-      "version": "2.1.3",
+      "version": "2.1.5",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
       "license": "Apache-2.0 OR MIT",
       "repository": "https://github.com/rust-lang/rustc-hash",
-      "crate_checksum_sha256": "6b1e7f9a428571be2dc5bc0505c13fb6bf936822b894ec87abf8a08a4e51742d",
+      "crate_checksum_sha256": "2af34bff64b5830c0d8e220b4e63492bc310b6abc7a97cd7dd4e28899b98ffbf",
       "files": [
         {
           "text": "texts/30fefc3a7d6a0041541858293bcbea2dde4caa4c0a5802f996a7f7e8c0085652.txt",
@@ -6104,11 +6194,11 @@
     },
     {
       "name": "rustls",
-      "version": "0.23.46",
+      "version": "0.23.49",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
       "license": "Apache-2.0 OR ISC OR MIT",
       "repository": "https://github.com/rustls/rustls",
-      "crate_checksum_sha256": "48e13bd8c0e9365c43cfa5c9e8f9ad49d3c8444926c9aac819e0e4dc503c8fdf",
+      "crate_checksum_sha256": "4f50569e424c72a5b49c9f321ca3ecde65f8eb362d4e4c97d651575eb6bec11f",
       "files": [
         {
           "text": "texts/709e3175b4212f7b13aa93971c9f62ff8c69ec45ad8c6532a7e0c41d7a7d6f8c.txt",
@@ -6368,11 +6458,11 @@
     },
     {
       "name": "sha2",
-      "version": "0.11.1",
+      "version": "0.11.3",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
       "license": "MIT OR Apache-2.0",
       "repository": "https://github.com/RustCrypto/hashes",
-      "crate_checksum_sha256": "47d7069beb7d6ac7b9acd1039986e73443f24234f41074da099d6f994ac9ad19",
+      "crate_checksum_sha256": "820083d430c52864bf834423fc988cbcf61685d6f9d22a765a64e3f6cfe3521c",
       "files": [
         {
           "text": "texts/831e0f43ad0bf014c1c4fec5767aae470434c1d66d6e671be2d823e729063e25.txt",
@@ -6842,11 +6932,11 @@
     },
     {
       "name": "sysinfo",
-      "version": "0.39.6",
+      "version": "0.40.5",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
       "license": "MIT",
       "repository": "https://github.com/GuillaumeGomez/sysinfo",
-      "crate_checksum_sha256": "d2071df9448915b71c4fe6d25deaf1c22f12bd234f01540b77312bb8e41361e6",
+      "crate_checksum_sha256": "0ebe31c61260d7bc4bfc204a2d096c428a4c9ef59ca48bfa693d17fec4f129ad",
       "files": [
         {
           "text": "texts/1f14f9ce70a5fdedab449bb32cd7d3f20e6e9d18c2a2b74221fc203db8684d43.txt",
@@ -7048,11 +7138,11 @@
     },
     {
       "name": "tokio",
-      "version": "1.54.1",
+      "version": "1.54.2",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
       "license": "MIT",
       "repository": "https://github.com/tokio-rs/tokio",
-      "crate_checksum_sha256": "b52fd3255258d26fac7264ab5a76b53c13367136dc011d3d6ad4f8ed070396a3",
+      "crate_checksum_sha256": "f7702d3d4e86c25d85d951165f46c3ca888d603a63ed730268bec62f60d67312",
       "files": [
         {
           "text": "texts/253cd04c6714889df2d32f3f64d669179a1c95c76ac43c40882c52eb06bc3552.txt",
