@@ -215,6 +215,7 @@ fn retained_coordinates_resolve_each_adjacent_batch_once_with_missing_rows() {
                 assert_eq!(work.take_index_bytes, 0);
                 assert_eq!(work.raw_index_rows_validated, 0);
                 assert_eq!(work.bound_index_rows_reused, 2 * rows.len() as u64);
+                assert_eq!(work.numeric_gather_segment_batches, 1);
             }
             let mut execution = context.native_session().create_execution_ctx();
             for (index, expected) in rows.into_iter().enumerate() {
@@ -390,6 +391,67 @@ fn retained_coordinates_keep_missing_distinct_and_poll_during_an_all_missing_sca
     assert!(result.is_err());
     assert_eq!(visited.get(), 2048);
     drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn indexed_segment_copy_keeps_float_policy_extent_and_sparse_order() {
+    let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let mut table = Table::new(context.memory())?;
+            for values in [
+                vec![Some(1.0_f64), Some(f64::NAN)],
+                vec![Some(f64::INFINITY)],
+                vec![None, Some(-0.0), Some(2.0)],
+            ] {
+                push(
+                    &mut table,
+                    PrimitiveArray::from_option_iter(values).into_array(),
+                    context,
+                )?;
+            }
+            let dtype = DType::Primitive(PType::F64, Nullability::Nullable);
+            let rows = [Some(5), Some(0), None, Some(3), Some(4), Some(5)];
+            let gather = table.gather(&rows, true, context)?;
+            let before = memory.snapshot().reserved_bytes;
+            #[cfg(debug_assertions)]
+            let work = crate::local_primitives::native_relational_observation::Session::start();
+            let column = gather.column("value", &dtype, context)?;
+            #[cfg(debug_assertions)]
+            assert_eq!(work.finish().numeric_gather_segment_batches, 1);
+            let mut execution = context.native_session().create_execution_ctx();
+            let mask = column
+                .validity()
+                .unwrap()
+                .execute_mask(rows.len(), &mut execution)
+                .unwrap();
+            let data = column.as_::<Primitive>();
+            for (i, value) in [Some(2.0_f64), Some(1.0), None, None, Some(-0.0), Some(2.0)]
+                .into_iter()
+                .enumerate()
+            {
+                assert_eq!(mask.value(i), value.is_some());
+                if let Some(value) = value {
+                    assert_eq!(data.as_slice::<f64>()[i].to_bits(), value.to_bits());
+                }
+            }
+            drop((mask, column));
+            assert_eq!(memory.snapshot().reserved_bytes, before);
+            let invalid = table.gather(&[Some(5), Some(1)], false, context)?;
+            let error = invalid.column("value", &dtype, context).unwrap_err();
+            assert!(error.to_string().contains("finite declared dtype"));
+            let raw = invalid.column_with_policy(
+                "value",
+                &dtype,
+                native_payload::CopyPolicy::PreserveUnobserved,
+                context,
+            )?;
+            assert!(raw.as_::<Primitive>().as_slice::<f64>()[1].is_nan());
+            Ok(())
+        })
+        .unwrap();
     assert_eq!(memory.snapshot().reserved_bytes, 0);
 }
 

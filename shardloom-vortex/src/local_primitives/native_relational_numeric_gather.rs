@@ -4,14 +4,16 @@ use crate::local_primitives::{
     native_capacity::ReservedVec,
     native_numeric_owner::NativeNumericOwner,
     native_payload::{Positions, Rows, primitive_leaf},
-    native_relational_batch::IndexInput,
+    native_relational_batch::{
+        IndexInput, SegmentPositions, TakeIndices, failed, logical_field_from_native_array,
+    },
     result_batch,
 };
 use crate::resident_session::NativeExecutionContext;
 use shardloom_core::Result;
 use vortex::array::{
-    ArrayRef, VortexSessionExecute as _,
-    arrays::{Chunked, Primitive, chunked::ChunkedArrayExt},
+    ArrayRef, ExecutionCtx, VortexSessionExecute as _,
+    arrays::{Chunked, Primitive, Struct, chunked::ChunkedArrayExt},
     dtype::{DType, NativePType, PType, half::f16},
     memory::{HostBufferElement, HostMemorySessionExt as _},
 };
@@ -25,13 +27,85 @@ struct Chunk {
     values: NativeNumericOwner,
 }
 
+/// Bind an indexed projection directly to the retained records. The take
+/// already uses the packed source extent, including for a sparse set of
+/// batches. Keep the ordinary logical projection for nullable parents,
+/// encoded children, casts and slices.
+pub(super) fn try_segments<'a>(
+    records: impl ExactSizeIterator<Item = &'a ArrayRef>,
+    name: &str,
+    indices: &TakeIndices,
+    dtype: &DType,
+    context: &NativeExecutionContext<'_>,
+) -> Result<Option<ArrayRef>> {
+    let chunks = records.len();
+    if chunks < 2 || (!dtype.is_nullable() && indices.array().dtype().is_nullable()) {
+        return Ok(None);
+    }
+    let Some(mut owners) = ReservedVec::try_with_capacity(context.memory(), chunks)? else {
+        return Ok(None);
+    };
+    let mut execution = context.native_session().create_execution_ctx();
+    let mut start = 0usize;
+    for record in records {
+        context.check_cancelled()?;
+        if record.dtype().is_nullable() || !record.is::<Struct>() {
+            return Ok(None);
+        }
+        let source = logical_field_from_native_array(record, name)?;
+        let Some(leaf) = primitive_leaf(&source) else {
+            return Ok(None);
+        };
+        if source.len() != record.len()
+            || leaf.len() != record.len()
+            || leaf.dtype() != source.dtype()
+            || leaf.is_empty()
+            || source.dtype().as_nonnullable() != dtype.as_nonnullable()
+            || (source.dtype().is_nullable() && !dtype.is_nullable())
+            || owners
+                .values
+                .first()
+                .is_some_and(|first: &Chunk| first.values.primitive().dtype() != source.dtype())
+        {
+            return Ok(None);
+        }
+        owners
+            .values
+            .push(Chunk::bind(start, leaf, &mut execution)?);
+        start = start
+            .checked_add(record.len())
+            .ok_or_else(|| failed("gather offset overflow"))?;
+    }
+    let positions = Positions::gather(indices.into(), start, context)?;
+    let output = copy_bound(&owners.values, positions.rows(), dtype, context)?;
+    #[cfg(all(test, debug_assertions))]
+    crate::local_primitives::native_relational_observation::record(|counts| {
+        counts.numeric_gather_segment_batches += 1;
+    });
+    Ok(Some(output))
+}
+
+impl Chunk {
+    fn bind(start: usize, leaf: &ArrayRef, execution: &mut ExecutionCtx) -> Result<Self> {
+        Ok(Self {
+            start,
+            values: NativeNumericOwner::new(
+                leaf.as_opt::<Primitive>()
+                    .expect("admitted primitive")
+                    .into_owned(),
+                execution,
+            )?,
+        })
+    }
+}
+
 pub(super) fn try_copy<'a>(
     array: &ArrayRef,
     indices: impl Into<IndexInput<'a>>,
     dtype: &DType,
     context: &NativeExecutionContext<'_>,
 ) -> Result<Option<ArrayRef>> {
-    let DType::Primitive(ptype, _) = dtype else {
+    let DType::Primitive(..) = dtype else {
         return Ok(None);
     };
     let Some(indices) = indices.into().host_leaf() else {
@@ -62,24 +136,31 @@ pub(super) fn try_copy<'a>(
         let source = source(index);
         let leaf = primitive_leaf(source).expect("admitted source");
         if !leaf.is_empty() {
-            owners.values.push(Chunk {
-                start,
-                values: NativeNumericOwner::new(
-                    leaf.as_opt::<Primitive>()
-                        .expect("admitted primitive")
-                        .into_owned(),
-                    &mut execution,
-                )?,
-            });
+            owners
+                .values
+                .push(Chunk::bind(start, leaf, &mut execution)?);
         }
         start += source.len();
     }
+    copy_bound(&owners.values, selection, dtype, context).map(Some)
+}
+
+fn copy_bound(
+    owners: &[Chunk],
+    selection: Rows<'_>,
+    dtype: &DType,
+    context: &NativeExecutionContext<'_>,
+) -> Result<ArrayRef> {
+    let mut layout = SegmentPositions::default();
+    for (index, source) in owners.iter().enumerate() {
+        layout.observe(index, source.start, source.values.len());
+    }
     macro_rules! copy {
         ($type:ty, $validate:expr) => {
-            copy::<$type>(dtype, &owners.values, selection, context, $validate)
+            copy::<$type>(dtype, owners, &layout, selection, context, $validate)
         };
     }
-    let output = match ptype {
+    let output = match dtype.as_ptype() {
         PType::U8 => copy!(u8, |_| Ok(())),
         PType::U16 => copy!(u16, |_| Ok(())),
         PType::U32 => copy!(u32, |_| Ok(())),
@@ -104,7 +185,7 @@ pub(super) fn try_copy<'a>(
     #[cfg(test)]
     crate::local_primitives::native_relational_join_cost::direct_numeric_gather(
         selection.len(),
-        chunks,
+        owners.len(),
     );
     #[cfg(all(test, debug_assertions))]
     crate::local_primitives::native_relational_observation::record(|counts| {
@@ -114,12 +195,13 @@ pub(super) fn try_copy<'a>(
         counts.numeric_gather_direct_rows += selection.len() as u64;
     });
     context.check_cancelled()?;
-    Ok(Some(output))
+    Ok(output)
 }
 
 fn copy<T: NativePType + HostBufferElement + Copy>(
     dtype: &DType,
     sources: &[Chunk],
+    layout: &SegmentPositions,
     selection: Rows<'_>,
     context: &NativeExecutionContext<'_>,
     validate: impl Fn(T) -> Result<()>,
@@ -135,9 +217,11 @@ fn copy<T: NativePType + HostBufferElement + Copy>(
             let Some(position) = selection.at(row) else {
                 return Ok(None);
             };
-            let index = sources.partition_point(|source| source.start <= position) - 1;
+            let (index, local) = layout.locate(position).unwrap_or_else(|| {
+                let index = layout.partition(sources, position, |source| source.start) - 1;
+                (index, position - sources[index].start)
+            });
             let source = &sources[index];
-            let local = position - source.start;
             if !source.values.validity().value(local) {
                 return Ok(None);
             }

@@ -188,6 +188,20 @@ impl Gather<'_> {
                 |_| Ok(result_batch::Value::Null),
             );
         }
+        if let Some(indices) = self.take.indices()
+            && (dtype.is_int()
+                || (dtype.is_float() && policy == native_payload::CopyPolicy::ValidateValues))
+            && self.sources.len() > 1
+            && let Some(column) = super::numeric_gather::try_segments(
+                self.sources.segments().map(|s| &s.batch.array),
+                name,
+                indices,
+                dtype,
+                context,
+            )?
+        {
+            return Ok(column);
+        }
         let (array, indices) = self.source_column(name, context)?;
         if self.take.indices().is_none()
             && let Some((column, _)) = native_payload::whole_integer(&array, dtype, context, None)
@@ -290,12 +304,7 @@ impl Gather<'_> {
             Sources::Span([segment]) => {
                 logical_field_from_native_array(&segment.batch.array, name)?
             }
-            Sources::Span(segments) => chunked_column(segments.iter(), name, context)?,
-            Sources::Sparse { table, ids } => chunked_column(
-                ids.values.iter().map(|&i| &table.segments.values[i]),
-                name,
-                context,
-            )?,
+            sources => chunked_column(sources.segments(), name, context)?,
         };
         self.take.parts(&source, context)
     }
