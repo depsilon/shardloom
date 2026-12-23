@@ -423,7 +423,7 @@ impl Binder<'_> {
         Ok(conjoin_bound_expressions(remaining))
     }
 
-    fn push_into_join_child(
+    pub(super) fn push_into_join_child(
         &mut self,
         child: &mut Node,
         predicate: BoundExpression,
@@ -681,7 +681,7 @@ fn restore_join_output_columns(
     expr.remap_columns(&reverse).then_some(expr)
 }
 
-fn conjoin_bound_expressions(exprs: Vec<BoundExpression>) -> Option<BoundExpression> {
+pub(super) fn conjoin_bound_expressions(exprs: Vec<BoundExpression>) -> Option<BoundExpression> {
     combine(exprs, BinaryOp::And)
 }
 

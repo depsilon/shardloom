@@ -42,6 +42,27 @@ def fixture():
 
 
 class OverallWorkloadTests(unittest.TestCase):
+    def test_engine_breakdown_charges_whole_queries_once_and_excludes_other_rows(self):
+        common = [dict(case(), case="inner_10"), dict(case(), case="inner_10", budget_mib=256),
+                  dict(case(), case="q10", profile="tpch")]
+
+        def timed(engine):
+            return dict(status="pass", declaration_ns=1_000, engine_ns=engine, other_ns=2_000,
+                        collect_ns=engine + 2_000, arrow_export_ns=3_000, sql_to_arrow_ns=engine + 6_000)
+
+        rows = {packet.key(c): timed(t) for c, t in zip(common, [5_000, 15_000, 60_000], strict=True)}
+        rows[packet.key(case(99))] = timed(9_000_000_000)
+        run = dict(sessions=[], rows=rows)
+        lines = report.query_breakdown(common, run)
+        self.assertEqual(lines[-3:], [
+            "| TPC-H | 1 | 75.00% | 0.000001 | 0.000060 | 0.000002 | 0.000003 | 0.000066 |",
+            "| Joins | 2 | 25.00% | 0.000002 | 0.000020 | 0.000004 | 0.000006 | 0.000032 |",
+            "| **All common answers** | 3 | 100.00% | 0.000003 | 0.000080 | 0.000006 | 0.000009 | 0.000098 |",
+        ])
+        rows[packet.key(common[0])]["other_ns"] += 1
+        with self.assertRaisesRegex(ValueError, "incomplete ShardLoom"):
+            report.query_breakdown(common, run)
+
     def test_portable_evidence_preserves_populations_and_all_clocks(self):
         base = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
         evidence = json.loads((base / "environment.json").read_text())
@@ -53,11 +74,57 @@ class OverallWorkloadTests(unittest.TestCase):
 
     def test_repaired_workload_keeps_the_same_queries_clocks_and_competitor_receipts(self):
         root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
-        repaired = root / "relational"
+        self.check_transition(root, root / "relational", 89, 21)
+
+    def test_join_demand_keeps_both_comparisons_and_reuses_the_local_rivals(self):
+        root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
+        newest = root / "join-demand"
+        self.check_transition(root / "relational", newest, 110, 0)
+        inherited = self.check_transition(root, newest, 89, 21, immediate=False)
+        self.assertEqual(inherited["candidate_ns"], 8_855_064_002)
+
+    def test_ordered_ranges_uses_the_verified_111_and_preserves_the_original_89(self):
+        root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
+        newest = root / "ordered-ranges"
+        self.check_transition(root / "relational", newest, 110, 0)
+        inherited = self.check_transition(root, newest, 89, 21, immediate=False)
+        self.assertEqual(inherited["candidate_ns"], 9_739_659_746)
+        verdict = json.loads((newest / "environment.json").read_text())["decision"]
+        self.assertEqual((verdict["cases"], verdict["parent_ns"], verdict["candidate_ns"], verdict["decision"]),
+                         (111, 30_417_444_166, 29_631_835_369, "retain"))
+
+    def test_full_decision_requires_the_same_exact_cast_and_can_reverse_the_110(self):
+        data, expected, run = fixture()
+        parent = score.replay(data, expected, run)
+        last = next(reversed(parent["rows"]))
+        del parent["rows"][last]
+        special = (*last[:-1], "monthly_like")
+        parent["rows"][special] = dict(status="semantics", detail="verified truncating cast")
+        monthly = dict(case=dict(profile="uniform", case="monthly_like"), observation=sample())
+        oracle = dict(uniform=dict(monthly_like=deepcopy(monthly["observation"]["answer"])))
+        parent["verified_cast"] = recheck.verified_cast([monthly], oracle)
+        monthly["observation"]["answer"]["columns"][0][0] += 1
+        with self.assertRaisesRegex(ValueError, "unverified"):
+            recheck.verified_cast([monthly], oracle)
+        candidate = deepcopy(parent)
+        candidate["rows"][next(iter(parent["rows"]))]["sql_to_arrow_ns"] -= 1
+        self.assertEqual(report.full_decision(parent, candidate)["decision"], "retain")
+        candidate["verified_cast"].update(arrow_export_ns=16, sql_to_arrow_ns=61)
+        self.assertEqual(report.full_decision(parent, candidate)["decision"], "drop")
+        candidate["verified_cast"].update(arrow_export_ns=17, sql_to_arrow_ns=62)
+        self.assertEqual(report.full_decision(parent, candidate)["delta_ns"], 1)
+        candidate["verified_cast"]["engine_ns"] = 41
+        with self.assertRaisesRegex(ValueError, "invalid verified cast"):
+            report.full_decision(parent, candidate)
+        candidate["rows"][special] = dict(status="error")
+        self.assertEqual(report.full_decision(parent, candidate)["decision"], "invalid")
+
+    def check_transition(self, root, repaired, required, gained, *, immediate=True):
         parent = json.loads((root / "environment.json").read_text())
         evidence = json.loads((repaired / "environment.json").read_text())
         self.assertEqual(evidence["comparison"], parent["comparison"])
-        self.assertEqual(evidence["parent_sha256"], recheck.FIRST["ShardLoom"])
+        if immediate:
+            self.assertEqual(evidence["parent_sha256"], parent["engines"]["ShardLoom"]["receipt_sha256"])
         for engine in packet.ENGINES[1:]:
             self.assertEqual(evidence["engines"][engine], parent["engines"][engine])
         with (root / "cases.csv").open(newline="") as stream:
@@ -68,15 +135,24 @@ class OverallWorkloadTests(unittest.TestCase):
         def native_run(rows):
             return dict(engine="ShardLoom", comparison=evidence["comparison"], rows={
                 packet.key(dict(c, budget_mib=int(c["budget_mib"]))):
-                dict(status=c["ShardLoom_status"], sql_to_arrow_ns=int(c["ShardLoom_sql_to_arrow_ns"] or 0))
+                dict(status=c["ShardLoom_status"], detail=c["ShardLoom_detail"],
+                     sql_to_arrow_ns=int(c["ShardLoom_sql_to_arrow_ns"] or 0))
                 for c in rows
             })
 
         # Compare the exact parent population before crediting restored coverage.
         verdict = score.decision(native_run(original), native_run(current))
-        self.assertEqual(json.loads(json.dumps(verdict)), evidence["decision"])
-        self.assertEqual(verdict["cases"], 89)
-        self.assertEqual(len(verdict["gained"]), 21)
+        if immediate:
+            self.assertEqual(json.loads(json.dumps(verdict)), evidence.get("comparable_110", evidence["decision"]))
+            if "comparable_110" in evidence:
+                full = evidence["decision"]
+                actual = report.full_decision(dict(native_run(original), verified_cast=full["parent_cast"]),
+                                              dict(native_run(current), verified_cast=full["candidate_cast"]))
+                self.assertEqual(actual, full)
+                self.assertIn(report.line("SQL through Arrow", (full["parent_ns"], full["candidate_ns"],
+                                                              full["delta_ns"])), (repaired / "timings.md").read_text())
+        self.assertEqual(verdict["cases"], required)
+        self.assertEqual(len(verdict["gained"]), gained)
         self.assertEqual(len(current), 111)
         for old, new in zip(original, current, strict=True):
             self.assertEqual(packet.key(old), packet.key(new))
@@ -91,6 +167,7 @@ class OverallWorkloadTests(unittest.TestCase):
                 self.assertEqual(new["DuckDB_detail"], "verified nearest-even cast")
             self.assertEqual(new["common"] == "True", all(new[e + "_status"] == "pass" for e in packet.ENGINES))
         self.check_portable_clocks(repaired, evidence, current, 109)
+        return verdict
 
     def check_portable_clocks(self, base, evidence, cases, common_size):
         self.assertEqual(len(cases), 111)
@@ -118,6 +195,9 @@ class OverallWorkloadTests(unittest.TestCase):
                 local[(*packet.key(c)[:2], int(c["budget_mib"]), c["case"])] = dict(data, status="pass")
             run = dict(sessions=evidence["engines"][e]["sessions"], rows=local)
             columns.append(report.clocks(run, list(local)))
+            if e == "ShardLoom" and "comparable_110" in evidence:
+                cohort = [dict(c, budget_mib=int(c["budget_mib"])) for c in common]
+                self.assertIn("\n".join(report.query_breakdown(cohort, run)), displayed)
         for label, name in report.METRICS:
             self.assertIn(report.line(label, [c[name] for c in columns]), displayed)
 

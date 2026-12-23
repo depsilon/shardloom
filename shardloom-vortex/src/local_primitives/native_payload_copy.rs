@@ -290,6 +290,19 @@ fn enter<'a, const RETAIN: bool>(
         ));
     }
     if matches!(visit.dtype, DType::Decimal(..)) {
+        if RETAIN
+            && let Some(source) = &visit.source
+            && let Some(array) = super::decimal::try_copy(
+                source,
+                rows,
+                &visit.dtype,
+                visit.copy.policy,
+                context,
+                &visit.allocator,
+            )?
+        {
+            return Ok(Start::Complete(array));
+        }
         let array = storage::decimal::<RETAIN>(
             visit.source.as_ref(),
             rows,

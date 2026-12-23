@@ -67,10 +67,19 @@ incomplete run cannot produce a decision.
 ```
 
 Reports revalidate the saved results without executing queries. The local
-clock starts at SQL construction and ends at Arrow return. The previous
-parent's full set of verified results is mandatory. A lower sum on those
-cases passes. Newly correct cases appear separately and enter the next
-retained cohort. The four-engine table uses only common correct answers.
-A case can therefore contribute to the ShardLoom decision before all four
-engines support it. Reusing the old Linux timings for a local decision is
-prohibited. Keep historical format trials under their original rules.
+clock starts at SQL construction and ends at Arrow return. After coverage
+was restored, the maintainer selected the sum of all 111 ShardLoom calls.
+Both runs must return all verified results, including the exact truncating
+cast. A lower total passes. Ties and increases drop. The original 89 and
+the 110 without the cast remain diagnostics. The four-engine table uses
+only the 109 common correct answers. A case can contribute to the ShardLoom
+decision before all four engines agree.
+
+A second table breaks those same ShardLoom calls down by query family.
+Engine time is elapsed time inside the prepared query, including I/O,
+generation, validation and certification. Other collection time is the
+remainder of the public call after subtracting that clock. Use `cases.csv`
+for individual statements and budgets. A family total covers complete
+queries, so it cannot isolate the cost of an individual operator.
+Keep historical trials under their original rules and the supplied Linux
+observations separate from same-host decisions.

@@ -1,0 +1,87 @@
+//! A grouped build keeps its full computation. A projection and a hidden
+//! filter above the join can still discard an unused probe payload.
+use super::*;
+
+fn filtered_group(probe: &ParquetFixture, build: &ParquetFixture) -> VortexRelationalPlan {
+    let grouped = VortexRelationalPlan::Aggregate(Box::new(VortexRelationalAggregate {
+        input: build.scan(&[], None),
+        group_by: vec![ColumnRef::new("n").unwrap()],
+        grouping_sets: None,
+        measures: vec![VortexSimpleAggregateMeasure::new(
+            "sum",
+            Some(ColumnRef::new("other").unwrap()),
+            "other".into(),
+        )],
+    }));
+    let VortexRelationalPlan::Join(mut join) =
+        join_scans(probe.scan(&[], None), grouped, JoinKind::Left)
+    else {
+        unreachable!()
+    };
+    join.columns
+        .retain(|field| field.side == Side::Left || field.column.as_str() != "text");
+    project(
+        VortexRelationalPlan::Filter(Box::new(VortexRelationalFilter {
+            input: VortexRelationalPlan::Join(join),
+            predicate: cmp_i64("right_other", ComparisonOp::Gt, 5),
+        })),
+        &[("left_other", "position")],
+    )
+}
+
+#[test]
+fn grouped_join_demand_prunes_probe_but_retains_filter_keys_measures_and_replay() {
+    let keys = [Some(5), Some(5), None, Some(8), Some(8), Some(4)];
+    let probe = key_fixture(&keys);
+    let build = key_fixture(&keys);
+    for repeated in [true, false] {
+        let (source, fixtures) = if repeated {
+            (&probe, vec![&probe])
+        } else {
+            (&build, vec![&probe, &build])
+        };
+        let prepared = prepare(&fixtures, &filtered_group(&probe, source));
+        let initial = prepared.snapshot().memory.reserved_bytes;
+        for _ in 0..2 {
+            let result = prepared
+                .collect_jsonl(&CancellationToken::default())
+                .unwrap();
+            assert_eq!(
+                json_rows(&result),
+                vec![json!({"position":3}), json!({"position":4})]
+            );
+            let input = result.execution.input.as_ref().unwrap();
+            assert_eq!(
+                input.columnar_projected_columns,
+                if repeated { 2 } else { 4 }
+            );
+            assert_eq!(input.replay_rows_detached, if repeated { 6 } else { 0 });
+            assert!(input.end_of_input_observed && input.output_ownership_detached);
+            assert!(result.execution.native_io_certificate.is_certified());
+        }
+        prepared
+            .session
+            .shared_memory_pool()
+            .reclaim_optional_memory();
+        assert_eq!(prepared.snapshot().memory.reserved_bytes, initial);
+    }
+}
+
+#[test]
+fn grouped_join_demand_keeps_required_build_validation() {
+    let probe = ParquetFixture::new();
+    let build = ParquetFixture::new();
+    probe.corrupt_chunk(3, 2);
+    let plan = filtered_group(&probe, &build);
+    let result = prepare(&[&probe, &build], &plan)
+        .collect_jsonl(&CancellationToken::default())
+        .unwrap();
+    assert_eq!(json_rows(&result).len(), 16);
+    drop(result);
+    build.corrupt_chunk(3, 1);
+    assert!(
+        prepare(&[&probe, &build], &plan)
+            .collect_jsonl(&CancellationToken::default())
+            .is_err()
+    );
+}

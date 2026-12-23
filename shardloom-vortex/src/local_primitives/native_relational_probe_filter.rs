@@ -70,7 +70,7 @@ impl ProbeRuntimeFilter {
                         field(name).is_some_and(|column| is_infallible_key_dtype(&column))
                     })
             }
-            ProbeMembership::Ordinals(_) => {
+            ProbeMembership::Ordinals(_) | ProbeMembership::Runs(_) => {
                 matches!(self.probe_columns.as_slice(), [name] if matches!(field(name), Some(DType::Primitive(PType::I64, _))))
             }
         };
@@ -139,12 +139,31 @@ pub(crate) fn exact_probe_interval<'a>(
     .then_some((key, lo, hi))
 }
 
+/// Provide one validated representative per entry in the sealed index.
+/// Nested keys cannot supply scalar source bounds.
+pub(super) trait BuildKeys {
+    fn representative(&self, row: usize) -> Result<Option<(Cell, bool)>>;
+}
+
+impl BuildKeys for Table {
+    fn representative(&self, row: usize) -> Result<Option<(Cell, bool)>> {
+        let (column, local) = self.key(row, 0)?;
+        if column.is_nested() {
+            return Ok(None);
+        }
+        Ok(Some((
+            column.raw_cell(local)?,
+            column.prefers_unsigned_predicate(),
+        )))
+    }
+}
+
 pub(super) fn build_probe_filters<'a>(
     kind: Kind,
     has_asof: bool,
     keys: impl ExactSizeIterator<Item = &'a String>,
     need_membership: bool,
-    table: &Table,
+    table: &dyn BuildKeys,
     index: &RowIndex,
     context: &NativeExecutionContext<'_>,
 ) -> Result<Vec<ProbeRuntimeFilter>> {
@@ -200,15 +219,15 @@ pub(crate) struct SourceFilterSatisfaction {
 /// representation leaves the filter pending for exact join evaluation.
 enum ProbeTest<'a> {
     Hash(&'a Batch, &'a ProbeBloomFilter),
-    Signed(IntegerKey<'a>, Ordinals),
+    Signed(IntegerKey<'a>, &'a ProbeMembership),
 }
 
 impl<'a> ProbeTest<'a> {
     fn bind(batch: &'a Batch, membership: &'a ProbeMembership) -> Result<Option<Self>> {
         Ok(match membership {
             ProbeMembership::Bloom(bloom) => Some(Self::Hash(batch, bloom)),
-            ProbeMembership::Ordinals(order) => {
-                IntegerKey::bind(batch)?.map(|key| Self::Signed(key, *order))
+            ProbeMembership::Ordinals(_) | ProbeMembership::Runs(_) => {
+                IntegerKey::bind(batch)?.map(|key| Self::Signed(key, membership))
             }
         })
     }
@@ -218,10 +237,15 @@ impl<'a> ProbeTest<'a> {
             Self::Hash(batch, bloom) => Ok(batch
                 .hash(row, false)?
                 .is_some_and(|hash| bloom.contains(hash))),
-            Self::Signed(key, order) => Ok(key
-                .value(row)
-                .and_then(|value| order.entry(value))
-                .is_some()),
+            Self::Signed(key, membership) => {
+                Ok(key.value(row).is_some_and(|value| match membership {
+                    ProbeMembership::Ordinals(order) => order.entry(value).is_some(),
+                    ProbeMembership::Runs(runs) => runs.entry(value).is_some(),
+                    ProbeMembership::Bloom(_) => {
+                        unreachable!("signed membership requires ordered keys")
+                    }
+                }))
+            }
         }
     }
 }
@@ -438,11 +462,14 @@ enum SingleKeySummary {
 impl SingleKeySummary {
     fn for_index(
         index: &RowIndex,
-        table: &Table,
+        table: &dyn BuildKeys,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Self> {
-        if let Some(order) = index.ordinals() {
-            let (min, max) = order.bounds();
+        if let Some((min, max)) = index
+            .ordinals()
+            .map(Ordinals::bounds)
+            .or_else(|| index.runs().map(|runs| runs.bounds()))
+        {
             return Ok(Self::Signed {
                 min,
                 max,
@@ -454,14 +481,10 @@ impl SingleKeySummary {
             if entry.is_multiple_of(1024) {
                 context.check_cancelled()?;
             }
-            let (column, local_row) = table.key(first_row, 0)?;
-            if column.is_nested() {
+            let Some((value, unsigned)) = table.representative(first_row)? else {
                 return Ok(Self::Incompatible);
-            }
-            summary.observe(
-                column.raw_cell(local_row)?,
-                column.prefers_unsigned_predicate(),
-            )?;
+            };
+            summary.observe(value, unsigned)?;
             if matches!(summary, Self::Incompatible) {
                 break;
             }

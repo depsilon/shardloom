@@ -11,13 +11,21 @@
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct NativeRuntimeFilterWork {
     pub considered: u64,
-    /// Builds sharing a Bloom filter or an exact consecutive-key interval.
+    /// Builds sharing a Bloom filter, exact consecutive keys or ordered key ranges.
     pub admitted: u64,
+    /// Admitted builds whose complete signed key sequence maps directly to rows.
+    pub consecutive_builds: u64,
+    /// Admitted builds that map sorted keys to physical row ranges.
+    pub ordered_range_builds: u64,
+    /// Physical build rows covered by those ranges, including duplicates.
+    pub ordered_range_rows: u64,
+    /// Retained bytes for ordered key and first-position pairs.
+    pub ordered_range_bytes: u64,
     pub declined_small: u64,
     pub declined_memory: u64,
     /// Distinct exact keys in completed build indices, including declined builds.
     pub build_keys: u64,
-    /// Bytes retained for Bloom bits. Exact intervals use the index endpoints.
+    /// Bytes retained for Bloom bits. Exact lookups reuse the completed index.
     pub retained_bytes: u64,
     /// Validated non-NULL key hashes tested by the filter after the scan.
     /// Direct lookups by key position do not test a hash.
@@ -113,6 +121,10 @@ impl NativeRuntimeFilterWork {
             other,
             considered,
             admitted,
+            consecutive_builds,
+            ordered_range_builds,
+            ordered_range_rows,
+            ordered_range_bytes,
             declined_small,
             declined_memory,
             build_keys,

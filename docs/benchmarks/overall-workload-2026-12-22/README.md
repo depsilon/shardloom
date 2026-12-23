@@ -4,10 +4,18 @@
 [Environment and receipts](environment.json) ·
 [Replay procedure](../../../benchmarks/traditional_analytics/query_surface/overall_workload/README.md)
 
+The [ordered range build](ordered-ranges/README.md) is the current retained
+Parquet reference. The [timing table](ordered-ranges/timings.md) separates
+engine time by query family. All 111 ShardLoom calls took 29.631835 s from
+SQL through Arrow. The December 22 maintainer decision uses the full 111
+going forward and keeps the earlier cohorts for diagnosis.
+
 The [shared relational fixes](relational/README.md) restored all 21 missing
 answers. The [updated comparison](relational/timings.md) covers 109 answers
 common to all four engines. The original 89-case comparison below remains
-the performance reference.
+the historical reference for those cases. The [ordered join run](join-demand/README.md)
+also completed all 111. It improved the original 89 but missed the 110-case
+workflow control by 0.48%. The interrupted attempt has no score.
 
 The first local comparison completed 444 calls. Each of the four engines
 received the same statements, one execution each, on identical Parquet bytes.

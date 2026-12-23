@@ -261,7 +261,9 @@ impl Expression {
                 function:
                     scalar::Function::Contains
                     | scalar::Function::StartsWith
-                    | scalar::Function::EndsWith,
+                    | scalar::Function::EndsWith
+                    // Its literal pattern was compiled when the expression was bound.
+                    | scalar::Function::Regex(_),
                 args,
             } => args
                 .iter()
@@ -950,7 +952,7 @@ fn cast(array: &ArrayRef, dtype: &DType, context: &NativeExecutionContext<'_>) -
     }
 }
 
-fn compare(order: std::cmp::Ordering, op: ComparisonOp) -> bool {
+pub(super) fn compare(order: std::cmp::Ordering, op: ComparisonOp) -> bool {
     match op {
         ComparisonOp::Eq => order.is_eq(),
         ComparisonOp::NotEq => !order.is_eq(),

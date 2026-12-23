@@ -52,6 +52,63 @@ fn product_keys_connect_nonadjacent_sources_and_keep_duplicate_rows_and_aliases(
 }
 
 #[test]
+fn filtered_left_join_preserves_unmatched_and_duplicate_rows_with_nullable_like() {
+    let dir = TestDir::new("build-join");
+    let a = dir.join("a.parquet");
+    let b = dir.join("b.parquet");
+    write_parquet_rows(
+        &a,
+        &batch_i64(&[("k", vec![Some(8), Some(2), Some(3), None])]),
+        2,
+    );
+    write_parquet_rows(
+        &b,
+        &batch_i64_str(
+            &[
+                ("k", vec![Some(2), Some(8), Some(8), Some(8), Some(3), None]),
+                (
+                    "v",
+                    vec![Some(1), Some(2), Some(3), Some(4), Some(5), Some(6)],
+                ),
+            ],
+            &[(
+                "label",
+                vec![
+                    None,
+                    Some("red ball"),
+                    Some("red-blue"),
+                    Some("blue red"),
+                    Some("red-blue"),
+                    Some("other"),
+                ],
+            )],
+        ),
+        2,
+    );
+    for on in [
+        "b.k = a.k AND b.label NOT LIKE '%red%blue%'",
+        "b.label NOT LIKE '%red%blue%' AND a.k = b.k",
+    ] {
+        let sql = format!(
+            "SELECT a.k AS k, b.v AS v FROM '{}' a LEFT JOIN '{}' b ON {on}",
+            a.display(),
+            b.display()
+        );
+        assert_eq!(
+            query(&sql),
+            vec![
+                json!({"k":8,"v":2}),
+                json!({"k":8,"v":4}),
+                json!({"k":2,"v":null}),
+                json!({"k":3,"v":null}),
+                json!({"k":null,"v":null}),
+            ],
+            "{sql}"
+        );
+    }
+}
+
+#[test]
 fn product_exists_correlates_per_key_and_applies_null_sensitive_residual_before_anti_join() {
     let dir = TestDir::new("product-exists");
     let a = dir.join("outer.parquet");

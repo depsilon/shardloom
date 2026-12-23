@@ -19,6 +19,12 @@ mod lifecycle_tests;
 #[path = "local_primitive_relational_product_tests.rs"]
 mod product_tests;
 
+#[path = "local_primitive_relational_join_predicate_tests.rs"]
+mod join_predicate_tests;
+
+#[path = "local_primitive_relational_grouped_join_demand_tests.rs"]
+mod grouped_join_demand_tests;
+
 #[cfg(debug_assertions)]
 #[path = "local_primitive_relational_source_demand_dictionary_tail_tests.rs"]
 mod dictionary_tail;

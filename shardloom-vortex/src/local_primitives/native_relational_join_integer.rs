@@ -5,11 +5,11 @@ use super::super::native_capacity::bytes;
 use super::super::{
     native_relational_index::{
         Ordinals,
-        integer::{Admission, Directory, MIN_KEYS, representative},
+        integer::{Admission, Directory, representative},
     },
     native_relational_matches::{IntegerKey, ProbeRows},
 };
-use super::{DType, Kind, NativeExecutionContext, Result, RowIndex, Spec, Table, failed};
+use super::{DType, Kind, NativeExecutionContext, Result, RowIndex, Spec, Table};
 
 #[derive(Default)]
 pub(super) struct State {
@@ -56,66 +56,8 @@ pub(super) fn checked_ordinals(
     index.prove_ordinals(|row| representative(right, row), context.cancellation())
 }
 
-/// A contiguous sequence of physical rows can lend the sealed index its
-/// row number directly. Nothing is published until the join seals the build.
-#[derive(Default)]
-pub(super) struct Sequence(Option<Ordinals>);
-
-impl Sequence {
-    pub(super) fn bind(spec: &Spec, fields: &[(String, DType)]) -> Option<Self> {
-        (eligible(spec) && signed_probe(spec, fields)).then(Self::default)
-    }
-
-    pub(super) fn completed(
-        &self,
-        spec: &Spec,
-        fields: Option<&[(String, DType)]>,
-        rows: usize,
-    ) -> Option<Ordinals> {
-        self.0
-            .filter(|_| rows >= MIN_KEYS && fields.is_some_and(|f| signed_probe(spec, f)))
-    }
-
-    /// Check every key once. The last verified key anchors the direction
-    /// across boundaries. A one-row prefix still permits either direction.
-    pub(super) fn extend(
-        &mut self,
-        batch: &super::Batch,
-        start: usize,
-        end: usize,
-        context: &NativeExecutionContext<'_>,
-    ) -> Result<bool> {
-        if end <= start || batch.array.len() != end - start || (start == 0) != self.0.is_none() {
-            return Err(failed(
-                "consecutive join keys lost their retained row boundary",
-            ));
-        }
-        let Some(key) = IntegerKey::bind(batch)? else {
-            return Ok(false);
-        };
-        let first = self.0.map(Ordinals::first).or_else(|| key.value(0));
-        let Some((first, last)) = first.zip(key.value(end - start - 1)) else {
-            return Ok(false);
-        };
-        let Some(next) = Ordinals::spanning(first, last, end) else {
-            return Ok(false);
-        };
-        if let Some(previous) = self.0
-            && next.entry(previous.last()) != start.checked_sub(1)
-        {
-            return Ok(false);
-        }
-        for local in 0..end - start {
-            if local.is_multiple_of(1024) {
-                context.check_cancelled()?;
-            }
-            if key.value(local).and_then(|v| next.entry(v)) != Some(start + local) {
-                return Ok(false);
-            }
-        }
-        self.0 = Some(next);
-        Ok(true)
-    }
+pub(super) fn admits_sequence(spec: &Spec, fields: &[(String, DType)]) -> bool {
+    eligible(spec) && signed_probe(spec, fields)
 }
 
 impl State {

@@ -20,6 +20,10 @@ pub(super) use adaptive::{JoinKeys, Ordinals, ProbeBloomFilter, ProbeMembership}
 #[path = "native_relational_index_integer.rs"]
 pub(super) mod integer;
 
+#[path = "native_relational_index_runs.rs"]
+mod runs;
+pub(super) use runs::Sequence;
+
 #[path = "native_relational_index_storage.rs"]
 mod storage;
 use storage::{Buckets, Entries};
@@ -172,7 +176,7 @@ impl RowIndex {
         cancellation.check()?;
         // Only an exact integer coordinate can address a consecutive build.
         // A mismatched probe must never read an empty hash table as no match.
-        if self.adaptive.consecutive_rows != 0 {
+        if self.adaptive.consecutive_rows != 0 || self.runs().is_some() {
             return Err(failed());
         }
         if !self.adaptive.might_contain(hash)? {
@@ -372,6 +376,9 @@ impl RowIndex {
     }
 
     fn first_and_tail(&self, entry: usize) -> Result<(usize, usize)> {
+        if let Some(runs) = self.runs() {
+            return Ok((runs.range(entry).ok_or_else(failed)?.start, EMPTY));
+        }
         if entry < self.adaptive.consecutive_rows {
             return Ok((entry, EMPTY));
         }
@@ -391,6 +398,11 @@ impl RowIndex {
         super::native_relational_observation::record(|counts| {
             counts.join_match_iterators += 1;
         });
+        if let Some(runs) = self.runs() {
+            let rows = runs.range(entry).ok_or_else(failed)?;
+            let hot = self.adaptive.visit_run(rows.len())?.then_some(self);
+            return Ok(Rows::Ordered { rows, hot });
+        }
         if let Some(rows) = self.adaptive.hot_rows(entry)? {
             return Ok(Rows::Hot {
                 index: self,
@@ -411,7 +423,10 @@ impl RowIndex {
     }
 
     pub(super) fn unique_rows(&self) -> usize {
-        self.entries.len() + self.adaptive.consecutive_rows
+        self.runs().map_or_else(
+            || self.entries.len() + self.adaptive.consecutive_rows,
+            |runs| runs.len(),
+        )
     }
 
     pub(super) fn entry_hash(&self, entry: usize) -> Option<u64> {
@@ -421,14 +436,16 @@ impl RowIndex {
     /// NULL keys were never inserted. A completed unique lookup may therefore
     /// have fewer indexed rows than its retained table without any duplicates.
     pub(super) fn has_duplicates(&self) -> bool {
-        !self.links.values.is_empty()
+        !self.links.values.is_empty() || self.runs().is_some_and(|runs| runs.has_duplicates())
     }
 
     /// Borrow the stable entry identity and its first retained row. A sealed
     /// join may derive an optional lookup without replacing duplicate storage.
     pub(super) fn representative_rows(&self) -> impl ExactSizeIterator<Item = (usize, usize)> {
         (0..self.unique_rows()).map(|entry| {
-            let row = if entry < self.adaptive.consecutive_rows {
+            let row = if let Some(runs) = self.runs() {
+                runs.first(entry)
+            } else if entry < self.adaptive.consecutive_rows {
                 entry
             } else {
                 self.entries.at(entry).first
@@ -505,6 +522,10 @@ fn probe_group(controls: &[u8], bucket: usize, fingerprint: u8) -> (u64, usize) 
 }
 
 pub(super) enum Rows<'a> {
+    Ordered {
+        rows: std::ops::Range<usize>,
+        hot: Option<&'a RowIndex>,
+    },
     Linked {
         index: &'a RowIndex,
         first: Option<usize>,
@@ -521,6 +542,13 @@ impl Iterator for Rows<'_> {
     type Item = usize;
 
     fn next(&mut self) -> Option<usize> {
+        if let Self::Ordered { rows, hot } = self {
+            let row = rows.next()?;
+            if let Some(index) = hot {
+                index.adaptive.record_hot_row();
+            }
+            return Some(row);
+        }
         let Self::Linked {
             index,
             first,
