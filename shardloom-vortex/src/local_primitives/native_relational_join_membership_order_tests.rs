@@ -160,7 +160,7 @@ fn membership_order_preserves_position_output_and_rechecks_each_physical_batch()
             let mut frames = Vec::new();
             {
                 let _scope = node.scope(Phase::ProbeMatch);
-                PositionProbe::Local(&mut join).match_positions(&probe, context, 2, &mut |rows,build|{
+                join.match_positions(&probe, context, 2, &mut |rows,build|{
                     assert!(matches!(build, BuildRows::Borrowed(None)));
                     frames.push(rows.to_vec());
                     Ok(())

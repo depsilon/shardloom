@@ -32,25 +32,20 @@ fn a_hot_inner_key_lends_ordered_pages_even_without_build_output() {
                 let initial = memory.snapshot().reserved_bytes;
                 for page in [1, 7, 64] {
                     let mut actual = Vec::new();
-                    PositionProbe::Shared(&shared).match_positions(
-                        &probe,
-                        context,
-                        page,
-                        &mut |parents, rows| {
-                            assert!(!parents.is_empty() && parents.len() <= page);
-                            let BuildRows::Borrowed(build) = rows else {
-                                panic!("inner joins cannot extend a build row")
-                            };
-                            assert_eq!(build.map(<[_]>::len), payload.then_some(parents.len()));
-                            actual.extend(
-                                parents
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(i, &parent)| (parent, build.map(|indices| indices[i]))),
-                            );
-                            Ok(())
-                        },
-                    )?;
+                    shared.match_positions(&probe, context, page, &mut |parents, rows| {
+                        assert!(!parents.is_empty() && parents.len() <= page);
+                        let BuildRows::Borrowed(build) = rows else {
+                            panic!("inner joins cannot extend a build row")
+                        };
+                        assert_eq!(build.map(<[_]>::len), payload.then_some(parents.len()));
+                        actual.extend(
+                            parents
+                                .iter()
+                                .enumerate()
+                                .map(|(i, &parent)| (parent, build.map(|indices| indices[i]))),
+                        );
+                        Ok(())
+                    })?;
                     let mut expected = Vec::new();
                     for (i, left) in probes.iter().enumerate() {
                         for (j, right) in keys.iter().enumerate() {

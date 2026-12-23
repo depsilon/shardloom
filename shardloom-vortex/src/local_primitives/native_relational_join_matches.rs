@@ -174,78 +174,48 @@ impl Join<'_> {
     pub(in crate::local_primitives) fn right_table(&self) -> &Table {
         &self.right
     }
-}
 
-/// The single-owner probe can still admit integer addressing from its
-/// first physical batch. Range probes share the index prepared at seal.
-pub(in crate::local_primitives) enum PositionProbe<'a, 'p> {
-    Local(&'a mut Join<'p>),
-    Shared(&'a Join<'p>),
-}
-
-impl PositionProbe<'_, '_> {
     pub(in crate::local_primitives) fn match_positions(
-        self,
+        &self,
         left: &impl ProbeRows,
         context: &NativeExecutionContext<'_>,
         batch_rows: usize,
         consume: &mut MatchConsumer<'_>,
     ) -> Result<()> {
-        let join = match &self {
-            Self::Local(join) => &**join,
-            Self::Shared(join) => *join,
-        };
-        if !join.supplies_positions() || batch_rows == 0 {
+        if !self.supplies_positions() || batch_rows == 0 {
             return Err(failed("exact join position contract is absent"));
         }
         let mut parents = ReservedVec::new(context.memory())?;
         parents.reserve(batch_rows)?;
-        let mut right = BuildBuffer::new(&join.spec, batch_rows, context)?;
+        let mut right = BuildBuffer::new(&self.spec, batch_rows, context)?;
         // Even if no payload is requested, an outer join must preserve
         // absent probes or mark matched rows before finishing the build.
         let probe_only =
-            !join.spec.outer() && !join.spec.needs_build_columns() && join.at_most_one_position();
-        // As for ordinary output, admit required positions before optional
-        // integer addressing. A membership set already owns its lookup.
-        let join = match self {
-            Self::Local(join) => {
-                if join.membership.is_none() {
-                    join.integer.prepare_once(
-                        &join.spec,
-                        &join.right,
-                        &join.index,
-                        left,
-                        context,
-                    )?;
-                }
-                &*join
-            }
-            Self::Shared(join) => join,
-        };
-        let integer = join.integer.probe(left)?;
+            !self.spec.outer() && !self.spec.needs_build_columns() && self.at_most_one_position();
+        let integer = self.integer.probe(left)?;
         // Respect both the output capacity and the original input page.
         // A hot key can fill many pages for a single probe. Keep visiting
         // its original ordered chain after each synchronous flush.
         for start in (0..left.len()).step_by(batch_rows) {
             context.check_cancelled()?;
             let end = start.saturating_add(batch_rows).min(left.len());
-            join.consume_equijoin(
+            self.consume_equijoin(
                 left,
                 start..end,
                 context,
                 integer.as_ref(),
                 probe_only,
                 &mut |position, ordinal| {
-                    join.mark_accepted(ordinal);
-                    right.push(ordinal, join.right.rows())?;
+                    self.mark_accepted(ordinal);
+                    right.push(ordinal, self.right.rows())?;
                     parents.values.push(position);
                     if parents.values.len() == batch_rows {
-                        right.flush(&mut parents.values, join.right.rows(), context, consume)?;
+                        right.flush(&mut parents.values, self.right.rows(), context, consume)?;
                     }
                     Ok(())
                 },
             )?;
-            right.flush(&mut parents.values, join.right.rows(), context, consume)?;
+            right.flush(&mut parents.values, self.right.rows(), context, consume)?;
         }
         context.check_cancelled()
     }

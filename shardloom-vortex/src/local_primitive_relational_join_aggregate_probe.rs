@@ -3,42 +3,14 @@
 
 use super::{
     Aggregate, ArrayRef, DType, Join, Measures, NativeExecutionContext, NativeJoinAggregateWork,
-    Origin, ReservedVec, Result, Source, Stage, failed, record_work,
+    Origin, ReservedVec, Result, Source, Stage, failed,
 };
 use super::{Node, NodeKind, source_path::WorkerSteps};
 use crate::local_primitives::{
     native_relational_batch::Batch,
-    native_relational_join::{BuildRows, PositionProbe},
+    native_relational_join::BuildRows,
     native_relational_matches::{Frame, Input, ProbeRows},
 };
-
-/// A serial chain lends each join in order. A range can borrow a single
-/// sealed terminal join. Coordinates, validation and updates are identical.
-pub(super) struct Probe<'a, 'p> {
-    join: PositionProbe<'a, 'p>,
-    keys: &'a [Origin],
-    validation: &'a [Origin],
-    stages: &'a [Stage<'p>],
-    joins: &'a mut [Join<'p>],
-}
-
-impl<'a, 'p> Probe<'a, 'p> {
-    pub(super) fn local(stages: &'a [Stage<'p>], joins: &'a mut [Join<'p>]) -> Result<Self> {
-        let (stage, stages) = stages
-            .split_first()
-            .ok_or_else(|| failed("direct join stage is absent"))?;
-        let (join, joins) = joins
-            .split_first_mut()
-            .ok_or_else(|| failed("direct join index is absent"))?;
-        Ok(Self {
-            join: PositionProbe::Local(join),
-            keys: &stage.probe.values,
-            validation: &stage.validation.values,
-            stages,
-            joins,
-        })
-    }
-}
 
 pub(super) struct Reduction {
     pub(super) dimensions: ReservedVec<Source>,
@@ -47,44 +19,73 @@ pub(super) struct Reduction {
     pub(super) dtype: DType,
 }
 
-pub(super) struct Shared {
+struct BoundStage {
     join: Join<'static>,
     before: WorkerSteps,
-    after: WorkerSteps,
-    fields: Vec<(String, DType)>,
     keys: ReservedVec<Origin>,
     validation: ReservedVec<Origin>,
-    reduction: Reduction,
+}
+
+pub(super) struct Execution {
+    stages: ReservedVec<BoundStage>,
+    after: WorkerSteps,
+    fields: Vec<(String, DType)>,
+    reduction: Option<Reduction>,
     count_partial: bool,
 }
 
-impl Shared {
-    pub(super) fn new(
-        mut stages: ReservedVec<Stage<'_>>,
-        mut joins: ReservedVec<Join<'_>>,
+impl Execution {
+    pub(super) fn new<'p>(
+        stages: ReservedVec<Stage<'p>>,
+        joins: ReservedVec<Join<'p>>,
         (fact, input): (&Node, &Node),
-        reduction: Reduction,
+        reduction: Option<Reduction>,
         count_partial: bool,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Self> {
-        if stages.values.len() != 1 || joins.values.len() != 1 {
-            return Err(failed("shared position reduction requires one sealed join"));
+        if stages.values.is_empty() || joins.values.len() != stages.values.len() {
+            return Err(failed(
+                "join reduction requires a sealed index for every stage",
+            ));
         }
-        let stage = stages.values.pop().expect("one stage");
-        let join = joins.values.pop().expect("one join");
-        let NodeKind::Join { left, .. } = &stage.node.kind else {
-            return Err(failed("join stage requires its bound probe input"));
-        };
+        let mut shared = ReservedVec::with_capacity(context.memory(), stages.values.len())?;
+        let mut producer = fact;
+        for (stage, join) in stages.values.into_iter().zip(joins.values) {
+            let NodeKind::Join { left, .. } = &stage.node.kind else {
+                return Err(failed("join stage requires its bound probe input"));
+            };
+            shared.values.push(BoundStage {
+                join: join.into_shared(&left.fields, context)?,
+                before: WorkerSteps::projections(left, producer)?,
+                keys: stage.probe,
+                validation: stage.validation,
+            });
+            producer = stage.node;
+        }
         Ok(Self {
-            join: join.into_shared(&left.fields, context)?,
-            before: WorkerSteps::projections(left, fact)?,
-            after: WorkerSteps::projections(input, stage.node)?,
+            stages: shared,
+            after: WorkerSteps::projections(input, producer)?,
             fields: fact.fields.clone(),
-            keys: stage.probe,
-            validation: stage.validation,
             reduction,
             count_partial,
         })
+    }
+
+    // Integer partial sums are safe if the total expansion is bounded by
+    // u64::MAX. An inner probe cannot match more rows than the entire build.
+    // Only the coordinator adds any unmatched build rows after the merge.
+    pub(super) fn bounded_matches(&self, rows: u64) -> bool {
+        self.stages
+            .values
+            .iter()
+            .try_fold(rows, |bound, stage| {
+                if stage.join.at_most_one_position() {
+                    Some(bound)
+                } else {
+                    bound.checked_mul(u64::try_from(stage.join.right_table().rows()).ok()?)
+                }
+            })
+            .is_some()
     }
 
     pub(super) fn consume(
@@ -93,35 +94,59 @@ impl Shared {
         array: ArrayRef,
         context: &NativeExecutionContext<'_>,
         batch_rows: usize,
+        work: &mut NativeJoinAggregateWork,
     ) -> Result<()> {
-        let mut work = NativeJoinAggregateWork::default();
-        let probe = Probe {
-            join: PositionProbe::Shared(&self.join),
-            keys: &self.keys.values,
-            validation: &self.validation.values,
-            stages: &[],
-            joins: &mut [],
+        let array = if let Some(reduction) = &self.reduction {
+            let Some(array) = reduction.consume(
+                (&self.fields, array),
+                &self.stages.values,
+                aggregate,
+                context,
+                batch_rows,
+                work,
+            )?
+            else {
+                return Ok(());
+            };
+            array
+        } else {
+            array
         };
-        if let Some(array) = self.reduction.consume(
-            (&self.fields, array),
-            probe,
-            aggregate,
-            context,
-            batch_rows,
-            &mut work,
-        )? {
-            work.source_batches_declined = 1;
-            ordinary_pages(array, &self.fields, batch_rows, context, &mut |array| {
-                self.before.apply(array, context, &mut |array| {
-                    self.join
-                        .consume_shared(array, context, batch_rows, &mut |array| {
-                            self.output(aggregate, array, context, batch_rows)
-                        })
-                        .map(|_| ())
+        work.merge(NativeJoinAggregateWork {
+            source_batches_declined: 1,
+            ..Default::default()
+        })?;
+        ordinary_pages(array, &self.fields, batch_rows, context, &mut |array| {
+            Self::ordinary(
+                &self.stages.values,
+                array,
+                context,
+                batch_rows,
+                &mut |array| self.output(aggregate, array, context, batch_rows),
+            )
+        })
+    }
+
+    /// On a representation decline replay the bound projections at their
+    /// original boundaries using the same immutable indexes as the workers.
+    fn ordinary(
+        stages: &[BoundStage],
+        array: ArrayRef,
+        context: &NativeExecutionContext<'_>,
+        batch_rows: usize,
+        consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
+    ) -> Result<()> {
+        let Some((stage, rest)) = stages.split_first() else {
+            return consume(array);
+        };
+        stage.before.apply(array, context, &mut |array| {
+            stage
+                .join
+                .consume_shared(array, context, batch_rows, &mut |array| {
+                    Self::ordinary(rest, array, context, batch_rows, consume)
                 })
-            })?;
-        }
-        record_work(context, work)
+                .map(|_| ())
+        })
     }
 
     fn output(
@@ -142,16 +167,23 @@ impl Shared {
         context: &NativeExecutionContext<'_>,
         batch_rows: usize,
     ) -> Result<()> {
-        self.join.finish(context, batch_rows, &mut |array| {
-            self.output(aggregate, array, context, batch_rows)
-        })?;
-        context.record_native_join_work(&self.join.join_work()?)
+        // Only the terminal stage may preserve unmatched build rows. All
+        // ranges publish their matched bits before this single traversal.
+        if let Some(last) = self.stages.values.last() {
+            last.join.finish(context, batch_rows, &mut |array| {
+                self.output(aggregate, array, context, batch_rows)
+            })?;
+        }
+        for stage in &self.stages.values {
+            context.record_native_join_work(&stage.join.join_work()?)?;
+        }
+        Ok(())
     }
 }
 
 /// A declined position owner gives the ordinary operator its original
 /// bounded input pages, without another file scan or another build.
-pub(super) fn ordinary_pages(
+fn ordinary_pages(
     array: ArrayRef,
     fields: &[(String, DType)],
     batch_rows: usize,
@@ -168,10 +200,10 @@ pub(super) fn ordinary_pages(
 impl Reduction {
     /// A representation decline returns the original probe to its completed
     /// join without starting another scan or preparing any key twice.
-    pub(super) fn consume(
+    fn consume(
         &self,
         (fields, array): (&[(String, DType)], ArrayRef),
-        probe: Probe<'_, '_>,
+        stages: &[BoundStage],
         aggregate: &mut Aggregate<'_>,
         context: &NativeExecutionContext<'_>,
         batch_rows: usize,
@@ -187,13 +219,14 @@ impl Reduction {
         })?;
         // Only the first probe owes complete key preparation. Later keys
         // are bound by the preceding match barrier.
-        let names = probe
+        let names = stages[0]
             .keys
+            .values
             .iter()
             .map(|origin| fields[origin.column].0.as_str());
         let keys = Batch::from_key_names(array, names, context)?;
         self.matches(
-            0, probe, &keys, None, &fact, aggregate, context, batch_rows, work,
+            0, stages, &keys, None, &fact, aggregate, context, batch_rows, work,
         )?;
         Ok(None)
     }
@@ -202,7 +235,7 @@ impl Reduction {
     fn matches(
         &self,
         index: usize,
-        probe: Probe<'_, '_>,
+        stages: &[BoundStage],
         keys: &impl ProbeRows,
         parent: Option<&Frame<'_>>,
         fact: &Source,
@@ -211,68 +244,72 @@ impl Reduction {
         batch_rows: usize,
         work: &mut NativeJoinAggregateWork,
     ) -> Result<()> {
-        let Probe {
-            join,
-            validation,
-            stages,
-            joins,
-            ..
-        } = probe;
-        let terminal = stages.is_empty();
-        join.match_positions(keys, context, batch_rows, &mut |parents, right| {
-            let (right, nullable) = match right {
-                BuildRows::Borrowed(rows) => (rows, None),
-                BuildRows::Nullable(rows) => (None, Some((index + 1, rows))),
-            };
-            let frame = Frame::extend(parent, parents, right, context)?;
-            let mut input = Input::new(
-                fact,
-                &self.dimensions.values,
-                &frame,
-                stages
-                    .first()
-                    .map_or(&self.groups.values[..], |next| &next.probe.values),
-                context,
-            )?;
-            input.validate(
-                validation,
-                if terminal {
-                    &self.measures.required.values
-                } else {
-                    &[]
-                },
-                nullable,
-                context,
-            )?;
-            let rows =
-                u64::try_from(frame.len()).map_err(|_| failed("direct join row count overflow"))?;
-            let columns = u64::try_from(validation.len())
-                .map_err(|_| failed("direct join column count overflow"))?;
-            work.merge(NativeJoinAggregateWork {
-                match_batches: 1,
-                match_rows: rows,
-                validated_cells: rows
-                    .checked_mul(columns)
-                    .ok_or_else(|| failed("direct join validation count overflow"))?,
-                aggregate_rows: if terminal { rows } else { 0 },
-                ..Default::default()
-            })?;
-            let input = input.bind_keys()?;
-            if terminal {
-                aggregate.consume_matches(&input, &self.measures, &self.dtype, context, batch_rows)
-            } else {
-                self.matches(
-                    index + 1,
-                    Probe::local(stages, joins)?,
-                    &input,
-                    Some(&frame),
+        let (stage, rest) = stages
+            .split_first()
+            .ok_or_else(|| failed("direct join stage is absent"))?;
+        let terminal = rest.is_empty();
+        let validation = &stage.validation.values;
+        stage
+            .join
+            .match_positions(keys, context, batch_rows, &mut |parents, right| {
+                let (right, nullable) = match right {
+                    BuildRows::Borrowed(rows) => (rows, None),
+                    BuildRows::Nullable(rows) => (None, Some((index + 1, rows))),
+                };
+                let frame = Frame::extend(parent, parents, right, context)?;
+                let mut input = Input::new(
                     fact,
-                    aggregate,
+                    &self.dimensions.values,
+                    &frame,
+                    rest.first()
+                        .map_or(&self.groups.values[..], |next| &next.keys.values),
                     context,
-                    batch_rows,
-                    work,
-                )
-            }
-        })
+                )?;
+                input.validate(
+                    validation,
+                    if terminal {
+                        &self.measures.required.values
+                    } else {
+                        &[]
+                    },
+                    nullable,
+                    context,
+                )?;
+                let rows = u64::try_from(frame.len())
+                    .map_err(|_| failed("direct join row count overflow"))?;
+                let columns = u64::try_from(validation.len())
+                    .map_err(|_| failed("direct join column count overflow"))?;
+                work.merge(NativeJoinAggregateWork {
+                    match_batches: 1,
+                    match_rows: rows,
+                    validated_cells: rows
+                        .checked_mul(columns)
+                        .ok_or_else(|| failed("direct join validation count overflow"))?,
+                    aggregate_rows: if terminal { rows } else { 0 },
+                    ..Default::default()
+                })?;
+                let input = input.bind_keys()?;
+                if terminal {
+                    aggregate.consume_matches(
+                        &input,
+                        &self.measures,
+                        &self.dtype,
+                        context,
+                        batch_rows,
+                    )
+                } else {
+                    self.matches(
+                        index + 1,
+                        rest,
+                        &input,
+                        Some(&frame),
+                        fact,
+                        aggregate,
+                        context,
+                        batch_rows,
+                        work,
+                    )
+                }
+            })
     }
 }

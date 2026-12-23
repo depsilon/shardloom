@@ -7,6 +7,9 @@ const HALF: usize = 8192;
 const ROWS: usize = 2 * HALF;
 const LARGE: i64 = 1 << 60;
 
+#[path = "local_primitive_relational_join_chain_range_tests.rs"]
+mod chain_tests;
+
 fn sources(amount: ArrayRef) -> [Fixture; 2] {
     // The second range introduces a new key and cancels the first range's
     // large integer. An f64 conversion during the merge would lose one.

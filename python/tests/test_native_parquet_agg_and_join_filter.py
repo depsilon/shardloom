@@ -488,6 +488,57 @@ class NativeParquetAggAndJoinFilterTests(NativeSourceCase):
                                         self.assertGreater(result.parquet_key_filter_rows_decoded, 0)
                                         self.assertLess(result.parquet_payload_rows_decoded, count)
 
+    def test_range_workers_share_dimension_keys_and_duplicate_products(self) -> None:
+        import pyarrow.orc as orc
+        import shardloom as sl
+
+        n = 32768
+        fact = self.pa.table({"ref_id": [i % 4 for i in range(n)],
+                              "amount": [None if i % 17 == 0 else i % 31 - 15 for i in range(n)]})
+        dims = self.pa.table({"id": [2, 0, 2, 1], "link": [1, 2, 2, 2], "factor": [2, 3, 7, -1]})
+        tags = self.pa.table({"code": [1, 2, 3], "label": ["north", "south", "unused"]})
+        query = ("SELECT d.factor, t.label, COUNT(*) AS n, SUM(f.amount*d.factor) AS total "
+                 "FROM sales f JOIN dims d ON f.ref_id=d.id JOIN tags t ON d.link=t.code "
+                 "GROUP BY d.factor, t.label ORDER BY d.factor")
+        expected = []
+        for row in sorted(dims.to_pylist(), key=lambda d: d["factor"]):
+            values = [None if i % 17 == 0 else i % 31 - 15 for i in range(row["id"], n, 4)]
+            expected.append(dict(factor=row["factor"], label=("north" if row["link"] == 1 else "south"),
+                                 n=len(values), total=float(sum(v for v in values if v is not None) * row["factor"])))
+        with tempfile.TemporaryDirectory(prefix="shardloom-chained-ranges-") as tmpdir:
+            root = Path(tmpdir)
+            self.pq.write_table(fact, root / "sales.parquet", row_group_size=4096)
+            with self.ipc.new_file(root / "sales.arrow", fact.schema) as out:
+                out.write_table(fact, max_chunksize=4096)
+            orc.write_table(fact, root / "sales.orc", stripe_size=8192, batch_size=2048)
+            self.pq.write_table(dims, root / "dims.parquet", row_group_size=2)
+            self.pq.write_table(tags, root / "tags.parquet", row_group_size=1)
+            with sl.context(transport="native", memory_bytes=128 << 20, max_parallelism=2) as writer:
+                writer.read_parquet(root / "sales.parquet").write_vortex(root / "sales.vortex", check=True)
+            for suffix in ("parquet", "vortex", "arrow", "orc"):
+                with self.subTest(suffix=suffix), sl.context(
+                        transport="native", memory_bytes=128 << 20, max_parallelism=4) as ctx:
+                    rel = {"sales": ctx.read(root / f"sales.{suffix}"), "dims": ctx.read(root / "dims.parquet"),
+                           "tags": ctx.read(root / "tags.parquet")}
+                    frame = (rel["sales"].join(rel["dims"], condition="f.ref_id=d.id", how="inner")
+                             .select("f.amount AS amount", "d.link AS link", "d.factor AS factor")
+                             .join(rel["tags"], condition="f.link=d.code", how="inner")
+                             .select("f.factor AS factor", "d.label AS label", "f.amount*f.factor AS product")
+                             .group_by("factor", "label").agg("COUNT(*) AS n", "SUM(product) AS total")
+                             .sort("factor"))
+                    for request in (ctx.sql(query, relations=rel), frame):
+                        result = request.collect(reuse=False, check=True)
+                        self.assertEqual(result.to_arrow().to_pylist(), expected)
+                        self.assertFalse(result.external_engine_invoked)
+                        self.assertFalse(result.fallback_attempted)
+                        field = result.envelope.field("local_primitive_native_io_join_work_json")
+                        work = json.loads(field)["direct_aggregate"]
+                        self.assertEqual(work["chains_considered"], 1, work)
+                        self.assertEqual(work["aggregate_rows"], n, work)
+                        self.assertEqual(work["match_rows"], 2 * n, work)
+                        self.assertEqual(work["source_batches_declined"], 0, work)
+                        self.assertGreaterEqual(result.operator_workers, 2)
+
     def test_joined_measures_share_match_positions_across_readers_and_surfaces(self) -> None:
         import pyarrow.orc as orc
         import shardloom as sl
