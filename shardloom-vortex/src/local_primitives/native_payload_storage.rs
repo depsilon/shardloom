@@ -9,8 +9,9 @@ use vortex::{
     array::{
         ExecutionCtx, IntoArray as _, VortexSessionExecute as _,
         arrays::{
-            BoolArray, Chunked, Constant, Decimal, DecimalArray, Dict, Masked, Primitive,
+            Bool, BoolArray, Chunked, Constant, Decimal, DecimalArray, Dict, Masked, Primitive,
             PrimitiveArray, Slice,
+            bool::BoolArrayExt,
             chunked::ChunkedArrayExt as _,
             decimal::DecimalArrayExt as _,
             dict::DictArraySlotsExt as _,
@@ -171,13 +172,26 @@ pub(super) fn decimal<const RETAIN: bool>(
             && column.dtype() == dtype
             && (column.is::<Chunked>() || column.is::<Slice>())
         {
-            validate_decimal_ranges(column, *decimal, context, &mut execution)?;
+            let mut work = DecimalWork {
+                memory: context.memory(),
+                cancellation: context.cancellation(),
+                execution: &mut execution,
+            };
+            decimal_ranges(column, &mut work, |source, range, work| {
+                if super::validation::prove_decimal(source, Rows::All(range.len()), dtype, context)?
+                {
+                    return Ok(());
+                }
+                decimal_span(source, range, work, |value| {
+                    check_decimal(value, dtype, *decimal)
+                })
+            })?;
             return super::validated_leaf(dtype, allocator);
         }
     }
     decimal_with::<RETAIN>(
         source,
-        rows.iter(),
+        rows,
         dtype,
         policy,
         &mut DecimalWork {
@@ -223,7 +237,7 @@ pub(in crate::local_primitives) fn decimal_key(
     }
     let array = decimal_with::<true>(
         Some(&array),
-        (0..array.len()).map(Some),
+        Rows::All(array.len()),
         array.dtype(),
         CopyPolicy::PreserveUnobserved,
         &mut DecimalWork {
@@ -242,36 +256,29 @@ struct DecimalWork<'a> {
     execution: &'a mut ExecutionCtx,
 }
 
-/// A scan can return a slice spanning many columnar writer chunks. Visit
-/// contiguous ranges in order, without taking through a narrowing builder or
-/// validating a neighbour outside the requested range. A dictionary or mask
-/// ends the range proof and retains its ordinary per-coordinate semantics.
-fn validate_decimal_ranges(
+/// Visit one visible leaf interval at a time. Stop at dictionaries and masks:
+/// their child ordinals need not cover the whole interval. Neither key creation
+/// nor validation may materialize a hidden neighbour through a narrowing builder.
+fn decimal_ranges(
     column: &ArrayRef,
-    decimal: DecimalDType,
-    context: &NativeExecutionContext<'_>,
-    execution: &mut ExecutionCtx,
+    work: &mut DecimalWork<'_>,
+    mut visit: impl FnMut(&ArrayRef, std::ops::Range<usize>, &mut DecimalWork<'_>) -> Result<()>,
 ) -> Result<()> {
     let dtype = column.dtype();
-    let mut work = DecimalWork {
-        memory: context.memory(),
-        cancellation: context.cancellation(),
-        execution,
-    };
     // A narrow coefficient occupies at most one i64. Keep most of the
     // remaining grant for the enclosing record and the provider's scratch.
     // Actual allocations still pass through the session's host allocator.
-    let memory = context.memory().snapshot();
+    let memory = work.memory.snapshot();
     let available = memory.limit_bytes.saturating_sub(memory.reserved_bytes);
     let window = (available / 16 / size_of::<i64>() as u64).clamp(1, 8192) as usize;
     let mut next = 0;
     while next < column.len() {
         let mut source = column.clone();
         let mut start = next;
-        // Only one validation window can own decoded buffers at a time.
+        // Only one window can own decoded buffers at a time.
         let mut count = (column.len() - next).min(window);
         loop {
-            context.check_cancelled()?;
+            work.cancellation.check()?;
             if start >= source.len() || source.dtype() != dtype {
                 return Err(failed("decimal range changed dtype or extent"));
             }
@@ -306,13 +313,50 @@ fn validate_decimal_ranges(
             }
             start = 0;
         }
-        if !super::validation::prove_decimal(&source, Rows::All(count), dtype, context)? {
-            for row in start..start + count {
-                check(row - start, context)?;
-                check_decimal(decimal_value(&source, row, &mut work)?, dtype, decimal)?;
-            }
-        }
+        visit(&source, start..start + count, work)?;
         next += count;
+    }
+    Ok(())
+}
+
+// A host decimal leaf and its resident validity can be bound once per span.
+// Keep deferred and non-host validity on the checked value path.
+fn decimal_span(
+    source: &ArrayRef,
+    range: std::ops::Range<usize>,
+    work: &mut DecimalWork<'_>,
+    mut visit: impl FnMut(Option<DecimalValue>) -> Result<()>,
+) -> Result<()> {
+    if let Some(array) = source.as_opt::<Decimal>()
+        && let Some(bytes) = array.buffer_handle().as_host_opt()
+        && source.len().checked_mul(array.values_type().byte_width()) == Some(bytes.len())
+        && let Ok(validity) = array.validity()
+        && super::resident_validity(&validity)
+        && !matches!(&validity, Validity::Array(mask)
+            if mask.len() != source.len() || mask.dtype().is_nullable())
+    {
+        let mask = match &validity {
+            Validity::Array(mask) => Some(mask.as_::<Bool>()),
+            _ => None,
+        };
+        let bits = mask.as_ref().map(BoolArrayExt::bit_buffer_view);
+        let present = !matches!(validity, Validity::AllInvalid);
+        vortex::array::match_each_decimal_value_type!(array.values_type(), |D| {
+            let buffer = array.buffer::<D>();
+            for row in range {
+                if row.is_multiple_of(super::CHECK_INTERVAL) {
+                    work.cancellation.check()?;
+                }
+                visit(
+                    (present && bits.as_ref().is_none_or(|bits| bits.value(row)))
+                        .then(|| DecimalValue::from(buffer[row])),
+                )?;
+            }
+        });
+    } else {
+        for row in range {
+            visit(decimal_value(source, row, work)?)?;
+        }
     }
     Ok(())
 }
@@ -345,7 +389,7 @@ pub(super) fn check_decimal(
 
 fn decimal_with<const RETAIN: bool>(
     source: Option<&ArrayRef>,
-    rows: impl ExactSizeIterator<Item = Option<usize>>,
+    rows: Rows<'_>,
     dtype: &DType,
     policy: CopyPolicy,
     work: &mut DecimalWork<'_>,
@@ -359,18 +403,7 @@ fn decimal_with<const RETAIN: bool>(
     values.reserve(length)?;
     let mut valid = super::OutputValidity::new::<RETAIN>(dtype, rows.len(), work.memory)?;
     let mut wide = false;
-    for (row, original) in rows.enumerate() {
-        if row.is_multiple_of(1024) {
-            work.cancellation.check()?;
-        }
-        let value = if let Some(original) = original {
-            let source = source.ok_or_else(|| failed("private decimal source is absent"))?;
-            decimal_value(source, original, work)?
-        } else if dtype.is_nullable() {
-            None
-        } else {
-            Some(DecimalValue::I128(0))
-        };
+    let mut push = |value: Option<DecimalValue>| {
         if policy == CopyPolicy::ValidateValues {
             check_decimal(value, dtype, *decimal)?;
         }
@@ -379,6 +412,29 @@ fn decimal_with<const RETAIN: bool>(
             let value = value.unwrap_or(DecimalValue::I128(0));
             wide |= value.cast::<i128>().is_none();
             values.values.push(value);
+        }
+        Ok(())
+    };
+    if let (Some(column), Rows::All(len)) = (source, rows)
+        && column.len() == len
+    {
+        decimal_ranges(column, work, |source, range, work| {
+            decimal_span(source, range, work, &mut push)
+        })?;
+    } else {
+        for (row, original) in rows.iter().enumerate() {
+            if row.is_multiple_of(super::CHECK_INTERVAL) {
+                work.cancellation.check()?;
+            }
+            let value = if let Some(original) = original {
+                let source = source.ok_or_else(|| failed("private decimal source is absent"))?;
+                decimal_value(source, original, work)?
+            } else if dtype.is_nullable() {
+                None
+            } else {
+                Some(DecimalValue::I128(0))
+            };
+            push(value)?;
         }
     }
     let validity = valid.finish(allocator)?;
