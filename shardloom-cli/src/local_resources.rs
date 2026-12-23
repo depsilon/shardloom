@@ -21,7 +21,15 @@ pub fn resolve_local_resources(
 }
 
 fn available_budget() -> Result<u64> {
-    let mut system = System::new();
+    memory_budget(System::new())
+}
+
+fn memory_budget(probe: std::result::Result<System, sysinfo::Error>) -> Result<u64> {
+    let mut system = probe.map_err(|_| {
+        ShardLoomError::new(
+            "automatic local memory sizing is unavailable; supply memory_gb or memory_bytes explicitly".to_owned(),
+        )
+    })?;
     system.refresh_memory_specifics(MemoryRefreshKind::nothing().with_ram());
     let group = process_group(&mut system).map(|group| (group.total_memory, group.free_memory));
     budget(system.total_memory(), system.available_memory(), group)
@@ -68,7 +76,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn sizing_reads_the_current_process_even_in_a_nested_group() {
-        let mut system = System::new();
+        let mut system = System::new().expect("Linux resource probe");
         system.refresh_memory_specifics(MemoryRefreshKind::nothing().with_ram());
         let group = process_group(&mut system);
         let pid = sysinfo::Pid::from_u32(std::process::id());
@@ -76,6 +84,16 @@ mod tests {
         if let Some(actual) = process.cgroup_limits() {
             assert_eq!(group.unwrap().total_memory, actual.total_memory);
         }
+    }
+
+    #[test]
+    fn failed_memory_probe_requests_an_explicit_budget() {
+        let error = memory_budget(Err(sysinfo::Error::Unsupported)).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("supply memory_gb or memory_bytes explicitly")
+        );
     }
 
     #[test]
