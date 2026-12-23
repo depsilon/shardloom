@@ -57,7 +57,7 @@ class DataFrameWindowBindingTests(unittest.TestCase):
         return frame
 
     def test_rank_offset_and_framed_calls_use_one_declaration_and_keep_output_order(self):
-        from shardloom import _native_backend, _relational_sql
+        from shardloom import _relational_sql
 
         f = self.f
         spec = self.sl.Window.partition_by(f.col("grp")).order_by("key", "id", descending=True, nulls="last")
@@ -72,18 +72,11 @@ class DataFrameWindowBindingTests(unittest.TestCase):
         self.assertEqual(len(frame.operations[0]._declaration.windows), 4)
         self.assertIn("ROWS BETWEEN 2 PRECEDING AND CURRENT ROW", frame.statement)
         backend = self.ctx.client._native_backend_for()
-        backend.declaration(self.source)
-        calls = []
-        checked = _native_backend._checked_native_call
-
-        def record(function, *args, **kwargs):
-            if getattr(function, "__name__", "") in {"plan", "sql"}:
-                calls.append((function.__name__, len(kwargs.get("inputs", []))))
-            return checked(function, *args, **kwargs)
-
+        owner = backend.declaration(self.source)
         with (
             patch.object(_relational_sql, "_render_group", side_effect=AssertionError("typed SQL")),
-            patch.object(_native_backend, "_checked_native_call", record),
+            # Observe the actual session even when the stage module was imported earlier.
+            patch.object(backend, "session", wraps=backend.session) as calls,
         ):
             first = backend.declaration(frame)
             self.assertIs(backend.declaration(frame), first)
@@ -91,7 +84,9 @@ class DataFrameWindowBindingTests(unittest.TestCase):
                 result = frame.collect()
                 self.assertEqual(result.to_rows(), expected.to_rows())
                 self.assertEqual(result.schema, expected.schema)
-        self.assertEqual(calls, [("plan", 1)])
+        calls.plan.assert_called_once()
+        calls.sql.assert_not_called()
+        self.assertEqual(calls.plan.call_args.kwargs["inputs"], [owner])
 
     def test_null_keys_ties_replaced_clauses_and_both_row_endpoints_match_sql(self):
         f = self.f
