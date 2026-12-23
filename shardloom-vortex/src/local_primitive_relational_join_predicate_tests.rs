@@ -84,6 +84,85 @@ fn build_predicate_filters_only_non_preserved_builds_and_preserves_duplicate_pos
 }
 
 #[test]
+fn build_predicate_on_held_text_reads_only_matches_after_key_equality() {
+    use super::super::super::{Fixture, join};
+    use vortex::array::{
+        IntoArray as _,
+        arrays::{PrimitiveArray, VarBinViewArray},
+    };
+
+    let fixture = |keys: &[i64], labels: &[&str]| {
+        let array = StructArray::new(
+            FieldNames::from(["entity", "amount", "label"]),
+            vec![
+                PrimitiveArray::from_iter(keys.iter().copied()).into_array(),
+                PrimitiveArray::from_iter(0..u32::try_from(keys.len()).unwrap()).into_array(),
+                VarBinViewArray::from_iter_str(labels.iter().copied()).into_array(),
+            ],
+            keys.len(),
+            Validity::NonNullable,
+        )
+        .into_array();
+        Fixture::new(array, keys.len())
+    };
+    let left = fixture(&[2, 1, 4, 2], &["a", "b", "c", "d"]);
+    let right = fixture(&[2, 1, 3, 2, 2], &["yes", "no", "yes", "no", "yes"]);
+    let VortexRelationalPlan::Join(mut plan) = join(&left, &right, JoinKind::Left) else {
+        unreachable!()
+    };
+    let guard = Expression::new(
+        ExprId::new("guard").unwrap(),
+        ExpressionKind::Compare {
+            left: Box::new(column("right.label")),
+            op: ComparisonOp::Eq,
+            right: Box::new(Expression::literal(
+                ExprId::new("want").unwrap(),
+                ScalarValue::Utf8("yes".into()),
+            )),
+        },
+    );
+    plan.condition = Some(and_expr(same("right.entity", "left.entity"), guard));
+    let execution = VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(1, 1).unwrap();
+    let prepared = prepare_relational(&VortexRelationalPlan::Join(plan), execution).unwrap();
+    let PreparedRoot::Bound(root) = &prepared.root else {
+        panic!("bound join")
+    };
+    let NodeKind::Join { spec, .. } = &root.kind else {
+        panic!("join")
+    };
+    let condition = spec
+        .condition
+        .as_ref()
+        .expect("still checked on matched candidates");
+    assert_eq!(condition.columns, [(Side::Right, "label".into())]);
+    assert_eq!(condition.fields[0].0, "right.label");
+    #[cfg(debug_assertions)]
+    let observed = Observation::start();
+    let result = prepared
+        .collect_jsonl(&CancellationToken::default())
+        .unwrap();
+    assert_eq!(
+        json_rows(&result),
+        [
+            json!({"debit":0, "credit":0}),
+            json!({"debit":0, "credit":4}),
+            json!({"debit":1, "credit":null}),
+            json!({"debit":2, "credit":null}),
+            json!({"debit":3, "credit":0}),
+            json!({"debit":3, "credit":4}),
+        ]
+    );
+    #[cfg(debug_assertions)]
+    {
+        let work = observed.finish();
+        assert_eq!(work.join_condition_rows, 7);
+        assert!(work.join_condition_batches < 3);
+    }
+    let certificate = &result.execution.native_io_certificate;
+    assert!(certificate.is_certified() && !certificate.fallback_attempted);
+}
+
+#[test]
 fn build_predicate_keeps_non_key_pairs_and_fallible_expressions_at_match_time() {
     use shardloom_core::BinaryOp;
     let left = key_fixture(&[Some(2)]);
