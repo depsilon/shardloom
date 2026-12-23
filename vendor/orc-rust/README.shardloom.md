@@ -89,6 +89,10 @@ This preserves the `orc-rust` 0.9.0 registry source with the following reviewed 
   before constructing their decoders, including overlapping patch/skip scratch.
   Structural admission remains separate from these payload credits; neither
   establishes an allocator or process RSS bound.
+- RLEv2 integer reads consume only the bytes of the current packed run in
+  blocks of at most 1 KiB. The decoder credit includes that scratch alongside
+  both retained run vectors and the patch list. The ORC provider returns
+  the same typed values to the existing shared selection and operator code.
 - The controlled synchronous `try_build` path admits projected schema, metadata
   maps and selection/control structure before construction. Immutable root type
   clones share their child/index inventories. Stripe preparation admits checked
