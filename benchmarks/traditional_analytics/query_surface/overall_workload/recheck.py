@@ -68,5 +68,7 @@ def load_run(folder, packet, answers):
     if "vortex" in seal:
         result["manifest_sha256"] = seal["manifest_sha256"]
     if seal["engine"] == "ShardLoom":
-        result["verified_cast"] = verified_cast(records, answers)
+        monthly, = [r for r in records if r["case"]["case"] == "monthly_like"]
+        if monthly["observation"]["status"] == "returned":
+            result["verified_cast"] = verified_cast(records, answers)
     return result

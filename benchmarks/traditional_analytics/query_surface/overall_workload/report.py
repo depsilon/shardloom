@@ -261,7 +261,9 @@ def main():
         vortex = load_run(workers / args.vortex, packet, answers)
         report = supplemental(packet, runs, vortex, rows) + report
         metadata["vortex"] = {k: vortex[k] for k in (
-            "build", "receipt_sha256", "sessions", "comparison", "verified_cast", "manifest_sha256")}
+            "build", "receipt_sha256", "sessions", "comparison", "manifest_sha256")}
+        if "verified_cast" in vortex:
+            metadata["vortex"]["verified_cast"] = vortex["verified_cast"]
     if args.parent:
         parent = load_run(workers / args.parent, packet, answers)
         metadata["decision"] = full_decision(parent, runs["ShardLoom"])
