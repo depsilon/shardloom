@@ -1,8 +1,10 @@
 # Overall workload, December 22
 
 The [four-input comparison](columnar-inputs/README.md) adds ORC and
-Arrow IPC on the same retained build. ORC verified all 111 answers.
-Three IPC requests reached the unchanged five-second deadline.
+Arrow IPC. [Connected products](connected-products/README.md) recovered
+the three IPC timeouts. [Selected compressed text](selected-text/README.md)
+lowered direct Vortex Q13 time, but Q21 timed out. Neither trial lowered the
+full Parquet workflow against the retained build.
 
 [Timing and coverage tables](timings.md) · [All 111 requests](cases.csv) ·
 [Environment and receipts](environment.json) ·

@@ -422,6 +422,24 @@ if loaded:
         candidate["rows"][special] = dict(status="error")
         self.assertEqual(report.full_decision(parent, candidate)["decision"], "invalid")
 
+    def test_selected_text_keeps_the_direct_timeout_and_the_full_parquet_decision(self):
+        root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
+        folder = root / "selected-text"
+        self.check_transition(root / "held-owners", folder, 110, 0)
+        self.check_four_inputs(folder, "drop", {
+            "ShardLoom": (19_764_907_912, 20_175_788_292),
+            "ORC": (26_144_925_251, 26_537_600_703),
+            "IPC": (18_537_869_539, 18_933_247_168),
+        })
+        with (folder / "cases.csv").open(newline="") as stream:
+            rows = list(csv.DictReader(stream))
+        failed, = [r for r in rows if r["Vortex_status"] not in ("pass", "semantics")]
+        self.assertEqual((failed["case"], failed["Vortex_status"]), ("q21", "timeout"))
+        self.assertFalse(failed["Vortex_engine_ns"] or failed["Vortex_sql_to_arrow_ns"])
+        table = (folder / "timings.md").read_text()
+        self.assertIn("111 calls | Parquet | ORC | Arrow IPC |", table)
+        self.assertIn("**Incomplete Direct Vortex.**", table)
+
     def test_connected_products_cover_all_four_inputs_and_preserve_the_parquet_drop(self):
         root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
         folder = root / "connected-products"
@@ -456,8 +474,9 @@ if loaded:
             for k, total in zip(("engine_ns", "sql_to_arrow_ns"), totals, strict=True):
                 self.assertEqual(sum(int(r[prefix + "_" + k]) for r in passed) + cast[k], total)
         table = (folder / "timings.md").read_text()
-        self.assertIn("111 calls | Parquet | Direct Vortex | ORC | Arrow IPC |", table)
-        self.assertNotIn("**Incomplete", table)
+        if len(expected) == 4:
+            self.assertIn("111 calls | Parquet | Direct Vortex | ORC | Arrow IPC |", table)
+            self.assertNotIn("**Incomplete", table)
 
     def check_transition(self, root, repaired, required, gained, *, immediate=True):
         parent = json.loads((root / "environment.json").read_text())
