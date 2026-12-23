@@ -383,13 +383,14 @@ records completed decisions. Preserve the per-request regressions.
     retained the filtered Vortex positions and resident dictionary codes.
     The verified 111 fell from 28.382157 to 19.501098 s. Advance the
     parent to `0bdc7f040`. Preserve the nine slower observations.
-  - **Remaining trials in order.** The first three targets come from the
+  - **Shared trials in order.** The first three targets come from the
     internal trace. The other twelve carry forward or extend earlier work.
     The numbers below give the order within this checklist only. Recheck
     exposure after each retained change. A missing precondition is a reason
     to record a stop, never to restore a historical route.
-    - [ ] 1. Bind the native decimal buffer and precision once per typed
-      input. Keep masks, exact width and errors on observed values.
+    - [x] 1. [Binding the decimal buffer once per typed input](../benchmarks/overall-workload-2026-12-22/bound-decimals-isolated/README.md)
+      passed correctness. The isolated 111 took 21.071174 s against
+      19.501098 s. Drop this change and preserve both observations.
     - [ ] 2. Reduce repeated column assembly in join output. The
       [gatherer](../../shardloom-vortex/src/local_primitives/native_relational_gather.rs)
       already resolves source positions once per frame. Check chunk visits

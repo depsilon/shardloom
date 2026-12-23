@@ -10,6 +10,8 @@ declaration through Arrow return, down from 28.382157 s on the
 [first-use parent](first-use/README.md). The [four-engine table](selected-decimals/timings.md)
 uses the 109 common answers. Keep the other populations for diagnosis.
 The [shared execution trace](shared-execution/README.md) is unscored.
+The [typed decimal trial](bound-decimals-isolated/README.md) missed the
+parent on the isolated pass. The earlier disturbed run is kept separately.
 
 The [shared relational fixes](relational/README.md) restored all 21 missing
 answers. The [updated comparison](relational/timings.md) covers 109 answers

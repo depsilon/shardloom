@@ -16,6 +16,20 @@ cost of producing another set of joined values. Start by investigating the
 projection and validation boundaries around those joins. Use the operator
 trace to price that work before choosing the implementation order.
 
+## Last verified ClickBench run
+
+The [November 2 prepared Vortex record](../benchmarks/evidence/native-adaptive-prepared-full43-2026-11-02.json)
+covers 43 statements in 40.592222712 s of engine execution. The
+[per-query strategy extract](../benchmarks/overall-workload-2026-12-22/shared-execution/last-full43-strategies.csv)
+matches the archived summary hash, query order and all 43 clocks. The
+reports mark 26 filter pushdowns, exact footer completion on Q7,
+different DISTINCT reductions on Q9–12 and Q14, deferred measures on
+Q22–23 and Q31–33, and final-winner materialization on Q24–27.
+Q1 has a separate metadata proof. A blank strategy field supplies no
+evidence that a physical kernel ran. Use these facts to guide controls
+for the current operators. The 111 statements have different inputs
+and semantics, so this run cannot serve as their timing baseline.
+
 ## How to use a prior implementation
 
 Start from the latest retained shared engine. Keep current correctness
