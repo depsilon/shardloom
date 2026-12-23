@@ -392,8 +392,11 @@ records completed decisions. Preserve the per-request regressions.
     constraint and five-second query limit.
     The [bounded input trial](../benchmarks/overall-workload-2026-12-22/bounded-inputs/README.md)
     recovered five ordered prefixes and the memory-limited group on Vortex.
-    The Parquet 111 rose to 19.587965 s. Keep the previous parent. Six
-    Vortex timeouts remain in TPC-H 1, 5, 6, 13, 18 and 21.
+    Its Parquet 111 took 19.587965 s. The [combined build](../benchmarks/overall-workload-2026-12-22/shared-ranges/README.md)
+    also recovered TPC-H 6. Keep `44939d55d` by the December 23 decision
+    for coverage. The workflow rose to 19.796647 s on the 111 Parquet
+    calls. Preserve its timing verdict. Direct Vortex verified 106 calls.
+    Recover TPC-H 1, 5, 13, 18 and 21 without relaxing the deadline.
   - **Shared trials in order.** The first three targets come from the
     internal trace. The other twelve carry forward or extend earlier work.
     The numbers below give the order within this checklist only. Recheck
@@ -402,10 +405,11 @@ records completed decisions. Preserve the per-request regressions.
     - [x] 1. [Binding the decimal buffer once per typed input](../benchmarks/overall-workload-2026-12-22/bound-decimals-isolated/README.md)
       passed correctness. The isolated 111 took 21.071174 s against
       19.501098 s. Drop this change and preserve both observations.
-    - [ ] 2. Reduce repeated column assembly in join output. The
-      [gatherer](../../shardloom-vortex/src/local_primitives/native_relational_gather.rs)
-      already resolves source positions once per frame. Check chunk visits
-      per column and validation work before adding another mapping.
+    - [x] 2. The [gatherer](../../shardloom-vortex/src/local_primitives/native_relational_gather.rs)
+      reuses checked positions across compatible numeric segments.
+      Decimal copies and keys now bind intersecting spans once. Keep the
+      combined build for coverage. The trial did not isolate a speedup
+      from either change.
     - [ ] 3. Separate build detachment, extrema and index sealing. Retire
       unnecessary state only after checking residuals, outer tails and ties.
     - [ ] 4. Evaluate computed measures directly on eligible matches.

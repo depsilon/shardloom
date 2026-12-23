@@ -4,7 +4,8 @@
 [Execution identities](environment.json) · [Same native files](../direct-vortex/manifest.json) ·
 [Replay procedure](../../../../benchmarks/traditional_analytics/query_surface/overall_workload/README.md)
 
-**Drop as a standalone trial.** On build `5a80908d5` all 111 Parquet
+**Original standalone decision, drop.** The maintainer later retained the
+coverage fixes in the [combined build](../shared-ranges/README.md). On build `5a80908d5` all 111 Parquet
 answers verified, including the separately checked truncating cast. SQL
 declaration through Arrow return rose from 19.501098 s to 19.587965 s
 (+86.868 ms). Engine time rose from 19.112911 s to 19.201148 s. Keep
