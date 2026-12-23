@@ -89,15 +89,14 @@ impl Binder<'_> {
         }
         // Never turn a caller-owned producer into a private filtered build,
         // or hide value checks owed by held inputs and floating keys.
-        match self.projection_scope(right) {
-            Some(ProjectionScope::Local) => {}
-            Some(ProjectionScope::Held)
-                if right
-                    .fields
-                    .iter()
-                    .all(|(name, _)| self.infallible_held_field(right, name)) => {}
-            _ => return Ok(Some(condition)),
-        }
+        let can_push = match self.projection_scope(right) {
+            Some(ProjectionScope::Local) => true,
+            Some(ProjectionScope::Held) => right
+                .fields
+                .iter()
+                .all(|(name, _)| self.infallible_held_field(right, name)),
+            None => return Ok(Some(condition)),
+        };
         for key in join.keys {
             if !safe_domain(field(&right.fields, key.right.as_str())?) {
                 return Ok(Some(condition));
@@ -112,6 +111,22 @@ impl Binder<'_> {
         parts.retain(|expr| !key_test(expr, join));
         let mut predicate =
             conjoin_bound_expressions(parts).ok_or_else(|| failed("empty build predicate"))?;
+        if !can_push {
+            // Hash lookup already proved the mandatory equalities. Keep the
+            // remaining predicate at the join, in its original scope, so no
+            // payload is read or rejected on a key that never matched.
+            let (fields, columns) = condition
+                .fields
+                .into_iter()
+                .zip(condition.columns)
+                .filter(|((name, _), _)| map.contains_key(name))
+                .unzip();
+            return Ok(Some(Condition {
+                expression: predicate,
+                fields,
+                columns,
+            }));
+        }
         if !predicate.remap_columns(&map) {
             return Err(failed("unmapped build predicate column"));
         }
