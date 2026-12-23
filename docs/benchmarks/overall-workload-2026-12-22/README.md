@@ -4,12 +4,12 @@
 [Environment and receipts](environment.json) ·
 [Replay procedure](../../../benchmarks/traditional_analytics/query_surface/overall_workload/README.md)
 
-The [first-use build](first-use/README.md) is the retained Parquet reference.
-Its [timing table](first-use/timings.md) separates engine time by query family.
-The 111 verified ShardLoom calls took 28.382157 s from SQL through Arrow,
-down from 29.631835 s on the [ordered range build](ordered-ranges/README.md).
-The native binaries were identical and most of the difference was inside
-the engine. Keep earlier populations for diagnosis.
+The [selected decimal build](selected-decimals/README.md) is the retained
+Parquet reference. All 111 verified calls took 19.501098 s from SQL
+declaration through Arrow return, down from 28.382157 s on the
+[first-use parent](first-use/README.md). The [four-engine table](selected-decimals/timings.md)
+uses the 109 common answers. Keep the other populations for diagnosis.
+The [shared execution trace](shared-execution/README.md) is unscored.
 
 The [shared relational fixes](relational/README.md) restored all 21 missing
 answers. The [updated comparison](relational/timings.md) covers 109 answers
