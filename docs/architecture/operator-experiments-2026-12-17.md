@@ -252,6 +252,25 @@ positions on translated inputs.
 | **J4 · Reduce repeated pairs before expansion** (Next) | Many probes to one build key | 16.21% | After pair acceptance, coalesce repeated group and build IDs into checked COUNT weights. Extend to sums only with proof of the same intermediate overflow and input order. | Count state updates per accepted pair. Test duplicate build keys, fanout, late residual rejection, zero contributions and intermediate overflow that would cancel in the final sum. |
 | **J5 · Prove only selected OnPair values** (Prototype) | Prepared Vortex join 791 | Vortex only | Use the immutable encoded owner and the sorted unique present positions of one request to prove dictionary codes, token lengths and UTF-8. Reuse those covered positions in the existing hidden-value validator. | Count selected values actually converted, proof bytes and unproved cells. Keep repeated positions, masks, a damaged token, split UTF-8, mixed encodings and the first error. Never credit a whole chunk. |
 
+### Bound existence joins
+
+A join condition can prevent the product binder from seeing that an
+enclosing count is independent of input order. After key types and hidden
+validation fields are bound, the count can recover that proof through an
+existence test backed by exact minimum and maximum signed values. Require
+a single ownership class across the tree. Reorient only a plain inner
+equijoin on signed columns between independent, engine-owned scans with
+known relative costs. Reverse the key lists and column origins together.
+Keep every occurrence, output alias, validation slot, filter and semi or
+anti join in place. Limits, observable first occurrences, ordered reductions,
+unproved comparisons, mixed owners and external providers keep their order.
+
+Each witness stores owned integers. Use the same normalized hash as an
+ordinary key batch, computed from the integer already read. Internal batch
+sources with only signed build fields need no detached copy when the
+witness consumes every input before the next callback. The ordinary build
+and its certificate accounting remain in force for retained payloads.
+
 ### Selected text after exact scan predicates
 
 Vortex evaluates an installed comparison before returning its selected

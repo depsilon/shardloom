@@ -7,7 +7,6 @@ use crate::local_primitives::{
     native_relational_expression::{Expression, Kind},
     prepared_relational::provider,
 };
-
 use shardloom_core::{ComparisonOp, PredicateExpr, StatValue};
 
 /// Only inspect a predicate installed on the actual held scan. Each child

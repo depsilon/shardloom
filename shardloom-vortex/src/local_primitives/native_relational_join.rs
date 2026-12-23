@@ -117,6 +117,16 @@ impl<'a> Join<'a> {
         Ok(join)
     }
 
+    /// Ordered witnesses copy two signed values into execution-local state.
+    /// No array, child buffer, key view or selection escapes this callback.
+    /// An additional field can still owe validation at the stream boundary.
+    pub(super) fn consumes_signed_build(&self, fields: &[(String, DType)]) -> bool {
+        self.extrema.is_some()
+            && fields
+                .iter()
+                .all(|(_, dtype)| matches!(dtype, DType::Primitive(p, _) if p.is_signed_int()))
+    }
+
     pub(super) fn build(
         &mut self,
         array: ArrayRef,

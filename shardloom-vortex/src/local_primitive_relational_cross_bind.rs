@@ -267,7 +267,7 @@ impl Binder<'_> {
         }
     }
 
-    fn product_costs(&self, inputs: &[&Node]) -> Option<Vec<u64>> {
+    pub(super) fn product_costs(&self, inputs: &[&Node]) -> Option<Vec<u64>> {
         let rows = inputs
             .iter()
             .map(|node| self.product_rows(node))

@@ -2592,6 +2592,11 @@ impl PreparedVortexRelational {
         #[cfg(test)]
         let setup_cost = cost.scope(JoinPhase::Setup);
         let mut join = native_relational_join::Join::bound(spec, &left.fields, context.memory())?;
+        let consumes_signed = join.consumes_signed_build(&right.fields)
+            && (!metrics.detaches_join_build()
+                || matches!(source_path::fact_probe_filter_target(right),
+                    source_path::FactProbeFilterTarget::ColumnarBatch(index)
+                        if self.batch_sources.get(index).is_some_and(|source| !source.external())));
         #[cfg(test)]
         drop(setup_cost);
         #[cfg(test)]
@@ -2611,7 +2616,11 @@ impl PreparedVortexRelational {
                     {
                         #[cfg(test)]
                         let _detach_cost = cost.scope(JoinPhase::BuildDetach);
-                        metrics.detach_join_build(array, context)?
+                        if consumes_signed {
+                            array
+                        } else {
+                            metrics.detach_join_build(array, context)?
+                        }
                     },
                     context,
                     batch_rows,

@@ -312,6 +312,121 @@ fn product_order_demand_flows_through_a_keyed_left_join_and_stops_at_a_limit() {
     }
 }
 
+fn assert_membership_build_side(left: &Node, op: ComparisonOp) {
+    let NodeKind::Join { spec, .. } = &left.kind else {
+        panic!("expected equijoin")
+    };
+    assert_eq!(spec.kind, JoinKind::Inner);
+    assert_eq!(
+        spec.visible_columns()
+            .find(|(name, _, _)| *name == "left_other")
+            .unwrap()
+            .1,
+        if op == ComparisonOp::Eq {
+            Side::Left
+        } else {
+            Side::Right
+        }
+    );
+}
+
+#[test]
+fn existence_membership_preserves_aliases_multiplicity_and_prefix_order() {
+    use crate::relational_query::{VortexRelationalFilter, VortexRelationalLimit};
+    use JoinKind::{LeftAnti, LeftSemi};
+    let a = key_fixture(&[Some(2), Some(1), None]);
+    let b = key_fixture(&[Some(1), Some(2), Some(1), Some(1), None]);
+    let c = key_fixture(&[Some(2), Some(1), Some(1), None]);
+    let make = |kind, op, prefix| {
+        let mut product = VortexRelationalPlan::Filter(Box::new(VortexRelationalFilter {
+            input: joined(&a, &b, JoinKind::Cross),
+            predicate: eq("left_n", "right_n"),
+        }));
+        if prefix {
+            product = VortexRelationalPlan::Limit(Box::new(VortexRelationalLimit {
+                input: product,
+                offset: 0,
+                count: 1,
+            }));
+        }
+        let mut condition = eq("left.left_other", "right.other");
+        let ExpressionKind::Compare { op: predicate, .. } = &mut condition.kind else {
+            unreachable!()
+        };
+        *predicate = op;
+        VortexRelationalPlan::Join(Box::new(VortexRelationalJoin {
+            kind,
+            left: product,
+            right: c.scan(&[], None),
+            condition: Some(condition),
+            keys: vec![VortexRelationalJoinKey {
+                left: ColumnRef::new("left_n").unwrap(),
+                right: ColumnRef::new("n").unwrap(),
+            }],
+            columns: [("left_other", "probe"), ("right_other", "ordinal")]
+                .map(|(name, alias)| VortexRelationalJoinColumn {
+                    side: Side::Left,
+                    column: ColumnRef::new(name).unwrap(),
+                    output_column: alias.to_owned(),
+                })
+                .into(),
+        }))
+    };
+    // The first key has only an equal witness. The second has both an
+    // equal and an unequal witness across chunks and three matching rows.
+    for (kind, op, prefix, expected) in [
+        (LeftSemi, ComparisonOp::NotEq, false, 3),
+        (LeftAnti, ComparisonOp::NotEq, false, 1),
+        (LeftSemi, ComparisonOp::NotEq, true, 0),
+        (LeftAnti, ComparisonOp::NotEq, true, 1),
+        (LeftSemi, ComparisonOp::Eq, false, 4),
+    ] {
+        let plan = aggregate(make(kind, op, prefix), false);
+        let prepared = prepare(&[&a, &b, &c], &plan);
+        let PreparedRoot::Bound(root) = &prepared.root else {
+            panic!("expected bound plan")
+        };
+        let NodeKind::Aggregate { input, .. } = &root.kind else {
+            panic!("expected count")
+        };
+        let NodeKind::Join { left, .. } = &input.kind else {
+            panic!("expected existence join")
+        };
+        if !prefix {
+            assert_membership_build_side(left, op);
+        }
+        let output = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        assert_eq!(json_rows(&output), [json!({"rows":expected})]);
+        if !prefix && op != ComparisonOp::Eq {
+            assert_eq!(
+                output
+                    .execution
+                    .input
+                    .as_ref()
+                    .unwrap()
+                    .join_build_rows_detached,
+                3
+            );
+        }
+    }
+    // An ordinary consumer observes both the order and the column origins.
+    let prepared = prepare(&[&a, &b, &c], &make(LeftSemi, ComparisonOp::LtEq, false));
+    let output = prepared
+        .collect_jsonl(&CancellationToken::default())
+        .unwrap();
+    assert_eq!(
+        json_rows(&output),
+        [
+            json!({"probe":0,"ordinal":1}),
+            json!({"probe":1,"ordinal":0}),
+            json!({"probe":1,"ordinal":2}),
+            json!({"probe":1,"ordinal":3})
+        ]
+    );
+}
+
 fn grouped_membership(
     input: VortexRelationalPlan,
     c: &super::super::super::Fixture,

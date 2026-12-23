@@ -983,6 +983,14 @@ pub(super) fn compare_cells(left: &Cell, right: &Cell) -> Result<Ordering> {
     })
 }
 
+/// Reuse the exact value when a probe also needs its integer payload.
+/// Keep the same tagged hash as the ordinary one-column key.
+pub(super) fn signed_key_hash(key: i64) -> u64 {
+    let mut hash = rustc_hash::FxHasher::default();
+    hash_integer(i128::from(key), &mut hash);
+    hash.finish()
+}
+
 // Both native integer widths and exactly integral floats share this
 // encoding. In particular, -1 and u64::MAX must retain different tags.
 fn hash_integer(integer: i128, hash: &mut rustc_hash::FxHasher) {
