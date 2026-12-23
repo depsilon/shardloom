@@ -23,13 +23,16 @@ def files(profile):
     return {**{k: k for k in ("dim100", "dim10000", "dim100000", "dim1000000", "fan")}, "fact": profile}
 
 
-def register(engine, module, paths, budget, stack):
+def register(engine, module, paths, budget, stack, *, vortex=False):
     # Keep engine-specific registration outside the per-query clock.
+    if vortex and engine != "ShardLoom":
+        raise ValueError("the direct Vortex control requires ShardLoom")
     if engine == "ShardLoom":
         ctx = stack.enter_context(module.context(engine="auto", memory_bytes=budget * 1024**2,
                                                  max_parallelism=4, timeout=5))
         created = time.perf_counter_ns()
-        sources = {key: ctx.read_parquet(path) for key, path in paths.items()}
+        read = ctx.read_vortex if vortex else ctx.read_parquet
+        sources = {key: read(path) for key, path in paths.items()}
         return created, lambda _, sql: ctx.sql(sql, relations=sources)
     if engine == "Polars":
         if module.thread_pool_size() != 4:
@@ -64,13 +67,15 @@ def run(job):
     engine = job["engine"]
     if engine not in ENGINES:
         raise ValueError("unknown benchmark engine")
-    paths = {name: str(Path(job["folder"]) / (table + ".parquet"))
+    vortex = job["vortex"]
+    suffix = ".vortex" if vortex else ".parquet"
+    paths = {name: str(Path(job["folder"]) / (table + suffix))
              for name, table in files(job["profile"]).items()}
     with ExitStack() as stack:
         start = time.perf_counter_ns()
         module = import_module(engine.lower())
         loaded = time.perf_counter_ns()
-        created, declare = register(engine, module, paths, job["budget_mib"], stack)
+        created, declare = register(engine, module, paths, job["budget_mib"], stack, vortex=vortex)
         ready = time.perf_counter_ns()
         print(json.dumps(dict(import_ns=loaded - start, context_ns=created - loaded,
                               registration_ns=ready - created, setup_ns=ready - start,
@@ -92,7 +97,8 @@ def run(job):
             else:
                 if engine == "ShardLoom":
                     row["fields"] = {k: v for k, v in row["fields"].items()
-                                     if k.startswith(("native_query_", "native_result_serialization_nanos",
+                                     if k in ("native_source_demand_formats", "native_source_demand_prepared_input_bytes_written")
+                                     or k.startswith(("native_query_", "native_result_serialization_nanos",
                                                       "execution_resource_observed_native_peak_reserved_bytes"))
                                      or k.endswith(("fallback_attempted", "external_engine_invoked"))}
                 reply = dict(status="returned", **row)

@@ -9,6 +9,7 @@ import json
 from native_workflow_protocol import strict_json
 from .packet import ANSWERS, digest
 from .score import replay
+from .vortex_inputs import check_seal
 
 FIRST = {
     "ShardLoom": "61642ebd750e711529bb739d4e866b8de80b9254f1a96266b3dfee82936cd814",
@@ -44,9 +45,7 @@ def load_run(folder, packet, answers):
         if digest(folder / name) != finish["files"][name]:
             raise ValueError("modified replay receipt")
     seal = strict_json((folder / "admission.json").read_bytes())
-    if {k: v["sha256"] for k, v in seal["inputs"].items()} != {
-            k: v["sha256"] for k, v in packet["inputs"].items()}:
-        raise ValueError("input seal mismatch")
+    check_seal(packet, seal)
     records = [strict_json(line) for line in (folder / "records.jsonl").read_bytes().splitlines()]
     receipt = digest(folder / "finished.json")
     if receipt == FIRST.get(seal["engine"]):
@@ -66,6 +65,8 @@ def load_run(folder, packet, answers):
         programs[manifest] = "b36e428387f050e9892fbc7f0c6b64ff8216e1207d934bc6282df81f8a226637"
     result = replay(packet, answers, dict(**seal, **finish, records=records))
     result["receipt_sha256"] = receipt
+    if "vortex" in seal:
+        result["manifest_sha256"] = seal["manifest_sha256"]
     if seal["engine"] == "ShardLoom":
         result["verified_cast"] = verified_cast(records, answers)
     return result

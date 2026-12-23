@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Physical inputs derived from frozen IPC batches, outside any timed worker.
+"""Physical inputs derived from frozen source files, outside any timed worker.
 
 One file per table, all fields in source order. Check persisted values against
-the IPC original, never against a second read by the writer. No reader here
+the original, never against a second read by the writer. No reader here
 executes queries or computes expectations.
 """
 from __future__ import annotations
@@ -189,11 +189,15 @@ def write_input(src: Path, dst: Path, kind: str, native, memory_bytes: int, para
     if kind != "direct-vortex":
         write_compatibility(src, dst, kind)
         return {}
+    from .adapters import source_format
     from .evidence import no_fallback
 
+    source = source_format(src)
+    if source not in {"parquet", "arrow-ipc"}:
+        raise ValueError("direct Vortex generation requires Parquet or Arrow IPC")
     session = native.Session(native.ExecutionResources(memory_bytes, parallelism))
     try:
-        plan = session.plan(native.Relation.scan(str(src)), files=[(str(src), "arrow-ipc", None)])
+        plan = session.plan(native.Relation.scan(str(src)), files=[(str(src), source, None)])
         report = dict(plan.write(dst, "write_vortex", timeout=600))
         no_fallback(report)
         return report
@@ -233,7 +237,7 @@ def prepare_input(job, native):
             or require_local_path(dst, Path.home(), sys.platform) != dst):
         raise ValueError("invalid comparison input destination")
     if file_hash(src) != job["original_sha256"]:
-        raise ValueError("original IPC file changed")
+        raise ValueError("original source file changed")
     isolated = kind == "avro" and job.get("writer_packages")
     if isolated:
         sys.path.insert(0, job["writer_packages"])
