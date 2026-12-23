@@ -55,6 +55,10 @@ mod chunked;
 #[cfg(unix)]
 pub(crate) use chunked::concatenate_views;
 
+#[cfg(unix)]
+#[path = "native_provider_selected_text.rs"]
+pub(crate) mod selected_text;
+
 #[path = "native_provider_decimal.rs"]
 mod decimal;
 
@@ -699,14 +703,30 @@ fn checked_code_lengths(
 }
 
 fn checked_code_row(codes: &[u8], symbols: &[u8], expected: u64, row: usize) -> VortexResult<()> {
+    visit_code_row(codes, symbols, expected, row, |_, _, _| Ok(()))
+}
+
+/// Check the original symbol/escape stream before each bounded write.
+/// The validation-only decoder uses the same walker with no output.
+fn visit_code_row(
+    codes: &[u8],
+    symbols: &[u8],
+    expected: u64,
+    row: usize,
+    mut visit: impl FnMut(u8, Option<u8>, u64) -> VortexResult<()>,
+) -> VortexResult<()> {
     let mut codes = codes.iter();
     let mut actual = 0u64;
     while let Some(&code) = codes.next() {
-        let bytes = if code == u8::MAX {
-            vortex_ensure!(
-                codes.next().is_some(),
-                "native FSST row {row} ends with a truncated escape"
-            );
+        let escaped =
+            if code == u8::MAX {
+                Some(*codes.next().ok_or_else(|| {
+                    vortex_err!("native FSST row {row} ends with a truncated escape")
+                })?)
+            } else {
+                None
+            };
+        let bytes = if escaped.is_some() {
             1
         } else {
             u64::from(*symbols.get(usize::from(code)).ok_or_else(|| {
@@ -718,6 +738,7 @@ fn checked_code_row(codes: &[u8], symbols: &[u8], expected: u64, row: usize) -> 
             actual <= expected,
             "native FSST row length disagrees with encoded payload at row {row}"
         );
+        visit(code, escaped, bytes)?;
     }
     vortex_ensure!(
         actual == expected,

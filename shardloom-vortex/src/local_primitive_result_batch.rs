@@ -37,7 +37,7 @@ mod numeric;
 #[path = "local_primitive_result_variable.rs"]
 mod variable;
 #[cfg(unix)]
-pub(super) use variable::VariableValues;
+pub(super) use variable::{VariableValues, build_selected_utf8};
 
 #[cfg(unix)]
 #[path = "local_primitive_result_expression_variable.rs"]

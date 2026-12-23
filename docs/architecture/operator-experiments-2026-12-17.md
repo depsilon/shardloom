@@ -252,6 +252,26 @@ positions on translated inputs.
 | **J4 · Reduce repeated pairs before expansion** (Next) | Many probes to one build key | 16.21% | After pair acceptance, coalesce repeated group and build IDs into checked COUNT weights. Extend to sums only with proof of the same intermediate overflow and input order. | Count state updates per accepted pair. Test duplicate build keys, fanout, late residual rejection, zero contributions and intermediate overflow that would cancel in the final sum. |
 | **J5 · Prove only selected OnPair values** (Prototype) | Prepared Vortex join 791 | Vortex only | Use the immutable encoded owner and the sorted unique present positions of one request to prove dictionary codes, token lengths and UTF-8. Reuse those covered positions in the existing hidden-value validator. | Count selected values actually converted, proof bytes and unproved cells. Keep repeated positions, masks, a damaged token, split UTF-8, mixed encodings and the first error. Never credit a whole chunk. |
 
+### Selecting compressed values across retained batches
+
+Vortex 0.93 already offers `Chunked` take, FSST and OnPair take, integer
+child execution, validated OnPair dictionaries and symbol tables. A native
+take binds each participating chunk again on every scattered batch. Its
+dense decode option can expand a whole source, while the join owes checks
+only for coordinates that matched. For repeated, sparse reads, reuse the
+immutable physical metadata from those providers and ShardLoom's admitted
+integer decoder under the retained owner's memory limit. No query engine
+integration or reader-specific execution is involved.
+
+The existing gather owns ordinal validation and result order. Reuse needs an
+exact immutable source, valid slice boundaries, host storage, a supported
+non-null representation and sufficient memory. Other inputs keep the native
+selected take. A decoder must prove the selected byte range and symbol or
+token lengths before writing a row. UTF-8 is checked across the entire row,
+including split code points. Results must own their bytes after release of
+the build side. Verify masks, errors, duplicates, cancellation and memory
+release with independent fixtures before assessing the four input controls.
+
 ## Grouped aggregation
 
 Group ordinals, merge policy and statistical state in the shared operator. See the existing

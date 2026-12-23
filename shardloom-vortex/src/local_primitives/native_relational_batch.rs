@@ -39,6 +39,9 @@ mod numeric_gather;
 #[path = "native_relational_dictionary_gather.rs"]
 mod dictionary_gather;
 
+#[path = "native_relational_gather_text.rs"]
+mod text_gather;
+
 #[path = "native_relational_gather.rs"]
 mod gather;
 pub(super) use gather::{Gather, SourceRow};
@@ -379,6 +382,7 @@ impl<'a> RowPair<'a> {
 struct Segment {
     start: usize,
     batch: Batch,
+    text: text_gather::Slot,
 }
 
 #[path = "native_relational_segment_positions.rs"]
@@ -458,7 +462,11 @@ impl Table {
             .ok_or_else(|| failed("row count overflow"))?;
         if end != start {
             let length = end - start;
-            self.segments.push(Segment { start, batch })?;
+            self.segments.push(Segment {
+                start,
+                batch,
+                text: text_gather::Slot::default(),
+            })?;
             // Only a successfully retained batch changes coordinate admission.
             self.positions
                 .observe(self.segments.values.len() - 1, start, length);
