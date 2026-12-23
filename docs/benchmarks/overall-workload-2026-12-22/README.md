@@ -6,6 +6,11 @@ Parquet 111 the SQL-through-Arrow clock fell from 18.993151 s to 17.942030 s.
 [Timings by input, family and competitor](oriented-witnesses/timings.md)
 separate all 111 calls from the 109 matching competitor answers.
 
+The [bounded ORC decoder](packed-orc/README.md) is the newer ORC reference.
+It verified the same 111 answers and lowered SQL through Arrow from
+24.226393 s to 21.602023 s. This comparison changed only the ORC reader.
+The four-input reference above keeps one common build.
+
 The [grouped decimal check](grouped-validation/README.md) increased the
 complete direct Vortex time. Its planner change was dropped.
 

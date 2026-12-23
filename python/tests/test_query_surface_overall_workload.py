@@ -493,6 +493,10 @@ if loaded:
                     self.assertEqual({k: values[k] for k in (*score.CLOCKS, "engine_ns")},
                                      metadata[label]["verified_cast"])
 
+    def test_packed_orc_preserves_all_rows_against_the_same_reader_parent(self):
+        self.check_reader_pair("packed-orc", "orc", (
+            (23_841_660_461, 24_226_392_913), (21_211_813_411, 21_602_022_919)))
+
     def test_grouped_validation_preserves_the_direct_input_regression(self):
         self.check_reader_pair("grouped-validation", "vortex", (
             (23_089_546_126, 23_597_784_749), (23_739_791_210, 24_258_268_591)))
