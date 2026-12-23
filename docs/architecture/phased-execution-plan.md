@@ -399,8 +399,13 @@ records completed decisions. Preserve the per-request regressions.
     [Shared join and value handling](../benchmarks/overall-workload-2026-12-22/encoded-demand/README.md)
     recovered TPC-H 1, 5, 13 and 18, reaching 110 verified Vortex
     answers. Retain `e20bb0158` as the next parent. The complete
-    Parquet workflow decreased to 19.392202 s. Recover TPC-H 21
-    without changing the deadline or skipping hidden value checks.
+    Parquet workflow decreased to 19.392202 s.
+    [Sliced frame storage](../benchmarks/overall-workload-2026-12-22/sliced-frames/README.md)
+    recovered TPC-H 21 under the same five-second limit. All 111 answers
+    passed on both inputs. The Parquet workflow increased to 19.655882 s.
+    Preserve the drop verdict and compare subsequent integrations to
+    `e20bb0158`. Investigate join expansion and mixed text grouping before
+    adding any new input-specific work.
   - **Shared trials in order.** The first three targets come from the
     internal trace. The other twelve carry forward or extend earlier work.
     The numbers below give the order within this checklist only. Recheck
