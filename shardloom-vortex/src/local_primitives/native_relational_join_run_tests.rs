@@ -2,6 +2,75 @@
 use super::*;
 
 #[test]
+fn a_hot_inner_key_lends_ordered_pages_even_without_build_output() {
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let keys = (0..167)
+                .map(|i| match i % 7 {
+                    0 => None,
+                    1 => Some(-1),
+                    _ => Some(9),
+                })
+                .collect::<Vec<_>>();
+            let probes = [Some(9), None, Some(9), Some(0), Some(-1)];
+            for payload in [true, false] {
+                let mut binding = signed_spec(Kind::Inner);
+                if !payload {
+                    binding.columns.truncate(1);
+                    binding.fields.truncate(1);
+                }
+                let mut join = Join::new(&binding, context.memory())?;
+                for (i, rows) in keys.chunks(39).enumerate() {
+                    join.build(signed_input(rows, 39 * i, i % 3), context, 11)?;
+                }
+                let shared = join.into_shared(&probe_schema(), context)?;
+                assert!(shared.supplies_positions());
+                assert!(!shared.at_most_one_position());
+                let probe = Batch::new(signed_input(&probes, 0, 1), &binding.left_keys, context)?;
+                let initial = memory.snapshot().reserved_bytes;
+                for page in [1, 7, 64] {
+                    let mut actual = Vec::new();
+                    PositionProbe::Shared(&shared).match_positions(
+                        &probe,
+                        context,
+                        page,
+                        &mut |parents, rows| {
+                            assert!(!parents.is_empty() && parents.len() <= page);
+                            let BuildRows::Borrowed(build) = rows else {
+                                panic!("inner joins cannot extend a build row")
+                            };
+                            assert_eq!(build.map(<[_]>::len), payload.then_some(parents.len()));
+                            actual.extend(
+                                parents
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(i, &parent)| (parent, build.map(|indices| indices[i]))),
+                            );
+                            Ok(())
+                        },
+                    )?;
+                    let mut expected = Vec::new();
+                    for (i, left) in probes.iter().enumerate() {
+                        for (j, right) in keys.iter().enumerate() {
+                            if left.is_some() && left == right {
+                                expected.push((i, payload.then_some(j)));
+                            }
+                        }
+                    }
+                    assert_eq!(actual, expected);
+                    assert_eq!(memory.snapshot().reserved_bytes, initial);
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn ordered_ranges_preserve_duplicate_order_masks_and_outer_completion() {
     for (start, step) in [(i64::MIN, 3_i64), (i64::MAX, -3)] {
         let at = |i| Some(start + i * step);
@@ -31,7 +100,8 @@ fn ordered_ranges_preserve_duplicate_order_masks_and_outer_completion() {
                     }
                     let shared = join.into_shared(&probe_schema(), context)?;
                     assert!(shared.index.runs().is_some());
-                    assert!(!shared.supplies_positions());
+                    assert!(!shared.at_most_one_position());
+                    assert_eq!(shared.supplies_positions(), kind == Kind::Inner);
                     assert_eq!(shared.index.unique_rows(), 260);
                     assert_eq!(shared.index.representative_rows().nth(25), Some((25, 128)));
                     #[cfg(debug_assertions)]
@@ -93,7 +163,8 @@ fn ordered_ranges_keep_sparse_extremes_and_recheck_a_changed_probe() {
                 let len = keys.len() - usize::from(unique);
                 join.build(signed_input(&keys[..len], 0, 0), context, 16)?;
                 let shared = join.into_shared(&probe_schema(), context)?;
-                assert_eq!(shared.supplies_positions(), unique);
+                assert_eq!(shared.at_most_one_position(), unique);
+                assert!(shared.supplies_positions());
                 assert!(shared.index.runs().is_some());
                 let mut actual = Vec::new();
                 shared.consume_shared(

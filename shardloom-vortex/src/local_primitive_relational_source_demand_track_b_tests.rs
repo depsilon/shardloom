@@ -961,7 +961,7 @@ fn track_b2_join_aggregate_pushes_filters_across_selective_empty_duplicate_and_v
     assert_eq!(empty_scalar_in.columnar_row_groups_read, 1);
     assert_eq!(empty_scalar_in.columnar_rows_decoded, 256);
 
-    // 3. Duplicate-key dimension -> chains_declined_duplicates == 1, yet probe_filters_pushed >= 1 still pushes early filter!
+    // 3. A duplicated key contributes twice after the same early membership filter.
     let mut dup_keys: Vec<i64> = (0..80).map(|i| i * 5).collect();
     dup_keys.push(0); // duplicate key 0 in north region
     let dup_tier = vec![1_i64; dup_keys.len()];
@@ -996,7 +996,8 @@ fn track_b2_join_aggregate_pushes_filters_across_selective_empty_duplicate_and_v
         .native_io_certificate
         .join_work
         .direct_aggregate;
-    assert_eq!(jw_dup.chains_declined_duplicates, 1);
+    assert_eq!(jw_dup.chains_declined_duplicates, 0);
+    assert_eq!(jw_dup.aggregate_rows, 4 * 81);
     assert_eq!(jw_dup.probe_filters_pushed, 1);
     let in_dup = res_dup.execution.input.as_ref().unwrap();
     assert_eq!(in_dup.columnar_key_filter_rows_decoded, rows as u64);

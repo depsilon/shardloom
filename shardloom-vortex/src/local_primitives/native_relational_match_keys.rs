@@ -3,8 +3,8 @@
 //! already selected value. They never escape to a later frame or range.
 
 use super::{
-    ArrayRef, Batch, DType, Input, IntoArray, KeyColumn, KeyView, NativeExecutionContext, Origin,
-    Positions, ProbeRows, ReservedVec, Result, Rows, failed, result_batch, vortex_error,
+    ArrayRef, Batch, DType, Input, IntoArray, KeyView, NativeExecutionContext, Origin, Positions,
+    ProbeRows, ReservedVec, Result, Rows, failed, result_batch, vortex_error,
 };
 use crate::local_primitives::native_relational_keys::KeyLookupCache;
 use std::hash::Hasher as _;
@@ -47,11 +47,8 @@ impl<'a> BoundKeys<'a> {
 }
 
 impl ProbeRows for BoundKeys<'_> {
-    fn first_key(&self) -> Result<(&KeyColumn, Option<&[usize]>)> {
-        self.first
-            .ok_or_else(|| failed("probe key is absent"))?
-            .flat()
-            .ok_or_else(|| failed("matched column requires one native owner"))
+    fn first_key(&self) -> Result<KeyView<'_>> {
+        self.first.ok_or_else(|| failed("probe key is absent"))
     }
 }
 

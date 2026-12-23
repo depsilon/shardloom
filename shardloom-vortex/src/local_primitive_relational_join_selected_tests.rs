@@ -286,18 +286,13 @@ fn encoded_join_consumes_only_matched_values_before_grouping_and_numeric_updates
                 ]
             );
             let work = &result.native_io_certificate.join_work.direct_aggregate;
-            assert_eq!(work.chains_declined_duplicates, u64::from(duplicate));
+            assert_eq!(work.chains_declined_duplicates, 0);
             assert_eq!(work.chains_declined_representation, 0);
-            assert_eq!(work.aggregate_rows, if duplicate { 0 } else { 4 });
-            if !duplicate {
-                assert_eq!(work.source_batches_declined, 0);
-                assert_eq!(work.validated_cells, 16);
-            }
+            assert_eq!(work.aggregate_rows, if duplicate { 6 } else { 4 });
+            assert_eq!(work.source_batches_declined, 0);
+            assert_eq!(work.validated_cells, 4 * work.aggregate_rows);
             #[cfg(debug_assertions)]
-            assert_eq!(
-                observation.finish().join_output_rows,
-                if duplicate { 6 } else { 0 }
-            );
+            assert_eq!(observation.finish().join_output_rows, 0);
             drop(result);
             assert_eq!(
                 operation.snapshot().reserved_without_source_segment_cache(),

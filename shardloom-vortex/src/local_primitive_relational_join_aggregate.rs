@@ -1,5 +1,5 @@
-//! A chain of exact matches can feed its existing aggregate. A unique
-//! build lends both sides, including nullable positions at the last stage.
+//! A chain of exact matches can feed its existing aggregate. Inner joins
+//! preserve multiplicity. A unique outer build lends nullable positions.
 //! A semi or anti join lends only probe rows.
 //! Physical or uniqueness declines reuse every completed build.
 
@@ -13,7 +13,7 @@ use crate::{
         native_relational_batch::failed,
         native_relational_expression::Kind as ExpressionKind,
         native_relational_join::{Join, Spec},
-        native_relational_matches::{Origin, Source},
+        native_relational_matches::{MeasureInput, Measures, Origin, Source},
         native_relational_probe_filter::ProbeRuntimeFilter,
     },
     relational_query::VortexRelationalSide as Side,
@@ -28,6 +28,9 @@ use vortex::array::{
     ArrayRef,
     dtype::{DType, Nullability, PType},
 };
+
+#[path = "local_primitive_relational_join_measure_bind.rs"]
+mod measure_bind;
 
 #[path = "local_primitive_relational_join_aggregate_probe.rs"]
 mod probe;
@@ -46,7 +49,7 @@ pub(super) struct Plan<'a> {
     fact: &'a Node,
     stages: ReservedVec<Stage<'a>>,
     groups: ReservedVec<Origin>,
-    measures: ReservedVec<Option<Origin>>,
+    measures: Measures,
 }
 
 struct Sealed<'a> {
@@ -169,55 +172,24 @@ impl<'a> Plan<'a> {
             return Ok(None);
         }
         let mut stages = ReservedVec::new(context.memory())?;
-        let Some((fact, origins)) = bind(input, &mut stages, true, context)? else {
+        let (source, projection) = measure_bind::terminal(input);
+        let Some((fact, origins)) = bind(source, &mut stages, true, context)? else {
             return Ok(None);
         };
         if stages.values.is_empty() {
             return Ok(None);
         }
-        let mut groups = ReservedVec::new(context.memory())?;
-        groups.reserve(aggregate.group_names.len())?;
-        for name in aggregate.group_names.iter() {
-            let Some(index) = position(input, name) else {
-                return Ok(None);
-            };
-            // Group publication borrows flat values. Rich fields may still
-            // cross their validation barrier without becoming group keys.
-            if !position_dtype(&input.fields[index].1) {
-                return Ok(None);
-            }
-            groups.values.push(origins.values[index]);
-        }
-        let mut measures = ReservedVec::new(context.memory())?;
-        measures.reserve(aggregate.measures.len())?;
-        for measure in &aggregate.measures {
-            let origin = if let Some(name) = &measure.column {
-                let Some(index) = position(input, name) else {
-                    return Ok(None);
-                };
-                let origin = origins.values[index];
-                let dtype = if origin.source == 0 {
-                    fact.fields.get(origin.column).map(|(_, dtype)| dtype)
-                } else {
-                    stages
-                        .values
-                        .get(origin.source - 1)
-                        .and_then(|stage| stage.right.fields.get(origin.column))
-                        .map(|(_, dtype)| dtype)
-                };
-                if !dtype.is_some_and(|dtype| {
-                    position_dtype(dtype)
-                        && (measure.function == Function::Count
-                            || matches!(dtype, DType::Primitive(..)))
-                }) {
-                    return Ok(None);
-                }
-                Some(origin)
-            } else {
-                None
-            };
-            measures.values.push(origin);
-        }
+        let Some(measure_bind::Inputs { groups, measures }) = measure_bind::bind(
+            input,
+            source,
+            projection,
+            &origins.values,
+            aggregate,
+            context,
+        )?
+        else {
+            return Ok(None);
+        };
         Ok(Some(Self {
             input,
             fact,
@@ -292,28 +264,27 @@ impl<'a> Plan<'a> {
                     &[]
                 };
                 let batches = join.right_table().batches().map(|(_, batch)| &batch.array);
-                if let Some(source) =
-                    Source::try_new(fields, &batches, context, |column| {
-                        let origin = Origin {
-                            source: index + 1,
-                            column,
-                        };
-                        let needs_flat = self.measures.values.iter().zip(&spec.measures).any(
-                            |(input, measure)| {
-                                *input == Some(origin) && measure.function != Function::Count
-                            },
-                        );
-                        if stage.spec.null_extends_build() {
-                            // Keys and counts borrow nullable positions. Keep
-                            // validation-only columns on their selected barrier.
-                            needs_flat
-                                || (!self.groups.values.contains(&origin)
-                                    && !self.measures.values.contains(&Some(origin)))
-                        } else {
-                            batches.len() > 1 && needs_flat
-                        }
-                    })?
-                {
+                if let Some(source) = Source::try_new(fields, &batches, context, |column| {
+                    let origin = Origin {
+                        source: index + 1,
+                        column,
+                    };
+                    let needs_flat = self.measures.slots.values.iter().zip(&spec.measures).any(
+                        |(input, measure)| {
+                            matches!(input, MeasureInput::Column(column) if *column == origin)
+                                && measure.function != Function::Count
+                        },
+                    );
+                    if stage.spec.null_extends_build() {
+                        // Keys and counts borrow nullable positions. Keep
+                        // validation-only columns on their selected barrier.
+                        needs_flat
+                            || (!self.groups.values.contains(&origin)
+                                && !self.measures.required.values.contains(&origin))
+                    } else {
+                        batches.len() > 1 && needs_flat
+                    }
+                })? {
                     dimensions.values.push(source);
                 } else {
                     direct = false;
@@ -332,6 +303,11 @@ impl<'a> Plan<'a> {
             for (stage_idx, (join, stage)) in
                 joins.values.iter().zip(&self.stages.values).enumerate()
             {
+                // A key supplied by a previous build is in that build's
+                // row space. Its filter cannot be attached to the fact scan.
+                if stage.probe.values.iter().any(|key| key.source != 0) {
+                    break;
+                }
                 // Earlier stages were already verified on previous iterations.
                 if stage_idx > 0
                     && !self.stage_validation_infallible(
@@ -405,8 +381,16 @@ impl<'a> Plan<'a> {
             direct,
         } = self.seal(prepared, spec, context, metrics, batch_rows)?;
         context.check_cancelled()?;
-        let (input, try_workers) =
-            self.probe_input(prepared, (direct, &filters), spec, context, batch_rows);
+        let (input, try_workers) = self.probe_input(
+            prepared,
+            (
+                direct && joins.values.iter().all(Join::at_most_one_position),
+                &filters,
+            ),
+            spec,
+            context,
+            batch_rows,
+        );
         let reduction = Reduction {
             dimensions,
             groups: self.groups,
@@ -658,7 +642,14 @@ fn bind_join<'a>(
         let origin = origins.values[index];
         // The key belongs to the left input. A joined output with the same
         // name may be an unrelated column on the right.
-        if origin.source != 0 || left.fields[index].1 != fact.fields[origin.column].1 {
+        let source = if origin.source == 0 {
+            fact
+        } else {
+            stages.values[origin.source - 1].right
+        };
+        if left.fields[index].1 != source.fields[origin.column].1
+            || (origin.source != 0 && !position_dtype(&left.fields[index].1))
+        {
             return Ok(None);
         }
         probe.values.push(origin);

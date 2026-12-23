@@ -1,6 +1,6 @@
 //! The ordinary join supplies exact, ordered probe positions to a consumer.
-//! Only a unique build may lend a payload row. Semi and anti joins lend
-//! just the selected probe positions, irrespective of build multiplicity.
+//! Inner joins can lend each ordered match, including repeats. Outer
+//! joins require a unique build. Semi and anti joins lend only the probe.
 
 use super::super::{native_local_selection::Take, native_relational_matches::ProbeRows};
 use super::{
@@ -128,7 +128,7 @@ impl BuildBuffer {
 }
 
 impl Spec {
-    /// These joins emit at most one row per probe after the build check.
+    /// The build check determines whether one or many positions are possible.
     /// A membership result has no build values, including validation-only fields.
     pub(in crate::local_primitives) fn admits_positions(&self) -> bool {
         self.asof.is_none()
@@ -152,6 +152,16 @@ impl Spec {
 
 impl Join<'_> {
     pub(in crate::local_primitives) fn supplies_positions(&self) -> bool {
+        self.at_most_one_position()
+            || (self.build_finished
+                && self.spec.kind == Kind::Inner
+                && self.spec.admits_positions()
+                && self.membership.is_none())
+    }
+
+    /// A duplicate-preserving inner join must keep its complete match
+    /// enumeration even when no build field is requested.
+    pub(in crate::local_primitives) fn at_most_one_position(&self) -> bool {
         self.build_finished
             && self.spec.admits_positions()
             && if self.spec.short_circuit() {
@@ -193,7 +203,8 @@ impl PositionProbe<'_, '_> {
         let mut right = BuildBuffer::new(&join.spec, batch_rows, context)?;
         // Even if no payload is requested, an outer join must preserve
         // absent probes or mark matched rows before finishing the build.
-        let probe_only = !join.spec.outer() && !join.spec.needs_build_columns();
+        let probe_only =
+            !join.spec.outer() && !join.spec.needs_build_columns() && join.at_most_one_position();
         // As for ordinary output, admit required positions before optional
         // integer addressing. A membership set already owns its lookup.
         let join = match self {
@@ -212,9 +223,9 @@ impl PositionProbe<'_, '_> {
             Self::Shared(join) => join,
         };
         let integer = join.integer.probe(left)?;
-        // The sealed join emits at most one match per input row. Flush
-        // at the original input boundaries, even for sparse matches, so
-        // no later column or page can report an error out of order.
+        // Respect both the output capacity and the original input page.
+        // A hot key can fill many pages for a single probe. Keep visiting
+        // its original ordered chain after each synchronous flush.
         for start in (0..left.len()).step_by(batch_rows) {
             context.check_cancelled()?;
             let end = start.saturating_add(batch_rows).min(left.len());
@@ -228,6 +239,9 @@ impl PositionProbe<'_, '_> {
                     join.mark_accepted(ordinal);
                     right.push(ordinal, join.right.rows())?;
                     parents.values.push(position);
+                    if parents.values.len() == batch_rows {
+                        right.flush(&mut parents.values, join.right.rows(), context, consume)?;
+                    }
                     Ok(())
                 },
             )?;

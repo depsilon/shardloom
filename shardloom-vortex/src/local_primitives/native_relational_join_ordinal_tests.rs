@@ -241,7 +241,7 @@ fn check_sequence_build(
                     counts.join_build_hash_rows,
                     if implicit { 0 } else { keys.len() as u64 }
                 );
-                if shared.supplies_positions() {
+                if shared.at_most_one_position() {
                     assert_eq!(counts.join_match_iterators, 0);
                     assert_eq!(counts.join_group_length_checks, 0);
                 } else if work.skew.admitted_groups > 0 {

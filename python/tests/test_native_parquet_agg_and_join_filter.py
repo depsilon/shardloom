@@ -488,6 +488,63 @@ class NativeParquetAggAndJoinFilterTests(NativeSourceCase):
                                         self.assertGreater(result.parquet_key_filter_rows_decoded, 0)
                                         self.assertLess(result.parquet_payload_rows_decoded, count)
 
+    def test_joined_measures_share_match_positions_across_readers_and_surfaces(self) -> None:
+        import pyarrow.orc as orc
+        import shardloom as sl
+
+        tables = {
+            "sales": self.pa.table({"ref_id": [None, 2, 1, 9, 1, 2, 3], "cost": [8, -1, 16, 7, None, 8, 4]}),
+            "items": self.pa.table({"item_no": [1, 3, 2, 4], "kind": [10, 10, 20, 5],
+                                    "desk": [0, 1, 1, 3], "factor": [3, 2, 4, 22]}),
+            "market": self.pa.table({"id": [0, 1, 3], "dept": [5, 7, 6]}),
+        }
+        sql = ("SELECT b.kind, c.dept, COUNT(*) AS n, SUM(a.cost*b.factor) AS total "
+               "FROM sales a JOIN items b ON a.ref_id=b.item_no JOIN market c ON b.desk=c.id "
+               "GROUP BY b.kind,c.dept ORDER BY b.kind,c.dept")
+        expected = [dict(kind=10, dept=5, n=2, total=48.0), dict(kind=10, dept=7, n=1, total=8.0),
+                    dict(kind=20, dept=7, n=2, total=28.0)]
+        with tempfile.TemporaryDirectory(prefix="shardloom-join-measures-") as tmpdir:
+            root = Path(tmpdir)
+            with sl.context(transport="native", memory_bytes=128 << 20, max_parallelism=2) as writer:
+                for name, table in tables.items():
+                    self.pq.write_table(table, root / f"{name}.parquet", row_group_size=2, use_dictionary=False)
+                    with self.ipc.new_file(root / f"{name}.arrow", table.schema) as out:
+                        out.write_table(table, max_chunksize=2)
+                    orc.write_table(table, root / f"{name}.orc")
+                    writer.read_parquet(root / f"{name}.parquet").write_vortex(root / f"{name}.vortex", check=True)
+            for suffix in ("parquet", "vortex", "orc", "arrow"):
+                with self.subTest(suffix=suffix), sl.context(
+                        transport="native", memory_bytes=128 << 20, max_parallelism=2) as ctx:
+                    rel = {name: ctx.read(root / f"{name}.{suffix}") for name in tables}
+                    frame = (rel["sales"].join(rel["items"], condition="f.ref_id=d.item_no", how="inner")
+                             .select("f.cost AS cost", "d.factor AS factor", "d.kind AS kind", "d.desk AS desk")
+                             .join(rel["market"], condition="f.desk=d.id", how="inner")
+                             .select("f.kind AS kind", "d.dept AS dept", "f.cost*f.factor AS amount")
+                             .group_by("kind", "dept").agg("COUNT(*) AS n", "SUM(amount) AS total")
+                             .sort("kind", "dept"))
+                    for query in (ctx.sql(sql, relations=rel), frame):
+                        result = query.collect(reuse=False, check=True)
+                        self.assertEqual(result.to_arrow().to_pylist(), expected)
+                        self.assertFalse(result.fallback_attempted)
+                        self.assertFalse(result.external_engine_invoked)
+                        field = result.envelope.field("local_primitive_native_io_join_work_json")
+                        work = json.loads(field)["direct_aggregate"]
+                        self.assertEqual(work["aggregate_rows"], 5, work)
+                        self.assertEqual(work["match_rows"], 10, work)
+                        # The second key belongs to items. Treating its slot as a sales
+                        # column would incorrectly drop valid sales at the source.
+                        self.assertLessEqual(work["probe_filters_pushed"], 1)
+                    for kind, count in (("LEFT", 7), ("FULL", 8)):
+                        outer = ("SELECT COUNT(*) AS n, COUNT(b.factor) AS valid, SUM(a.cost*b.factor) AS total "
+                                 f"FROM sales a {kind} JOIN items b ON a.ref_id=b.item_no")
+                        result = ctx.sql(outer, relations=rel).collect(reuse=False, check=True)
+                        self.assertEqual(result.to_arrow().to_pylist(), [dict(n=count, valid=count - 2, total=84.0)])
+                        field = result.envelope.field("local_primitive_native_io_join_work_json")
+                        work = json.loads(field)["direct_aggregate"]
+                        self.assertEqual(work["aggregate_rows"], 7, work)
+                        self.assertFalse(result.fallback_attempted)
+                        self.assertFalse(result.external_engine_invoked)
+
     def test_star_join_orders_keep_validation_and_propagate_proven_filters(self) -> None:
         import shardloom as sl
 
@@ -527,7 +584,8 @@ class NativeParquetAggAndJoinFilterTests(NativeSourceCase):
                         field = result.envelope.field
                         work = json.loads(field("local_primitive_native_io_join_work_json"))["direct_aggregate"]
                         self.assertEqual(work["probe_filters_pushed"], 2)
-                        self.assertEqual(work["chains_declined_duplicates"], int(duplicates))
+                        self.assertEqual(work["chains_declined_duplicates"], 0)
+                        self.assertEqual(work["aggregate_rows"], sum(ids.count(row["product"]) for row in kept))
                         self.assertIn("source_footer_join_validation=held_generation",
                                       field("local_primitive_native_io_pushdown_proof_basis"))
                         self.assertEqual(int(field("relational_scan_rows_delivered")),

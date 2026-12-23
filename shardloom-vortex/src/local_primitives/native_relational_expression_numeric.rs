@@ -92,7 +92,7 @@ pub(super) fn binary(
     let output = match ptype {
         PType::I64 => build!(
             i64,
-            |left, right| signed_result(integer_binary(i128::from(left), op, i128::from(right))?),
+            |left, right| super::signed_binary(left, op, right),
             |_| Ok::<(), shardloom_core::ShardLoomError>(())
         ),
         PType::U64 => build!(

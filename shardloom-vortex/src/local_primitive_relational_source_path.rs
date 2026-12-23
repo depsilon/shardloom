@@ -217,16 +217,16 @@ impl WorkerSteps {
         });
     }
 
-    pub(super) fn columns(node: &Node, producer: &Node) -> Result<Self> {
+    /// The join plan has already checked which projections it can execute
+    /// on positions. A representation decline replays the original bound
+    /// programs, including terminal arithmetic, in producer order.
+    pub(super) fn projections(node: &Node, producer: &Node) -> Result<Self> {
         let mut steps = Self::default();
         let target = &producer.kind;
         let source = walk_until(&node.kind, &node.fields, Some(target), |step| {
-            let Step::Project(_, expressions) = step else {
+            let Step::Project(..) = step else {
                 return None;
             };
-            if !transform::column_projection(expressions) {
-                return None;
-            }
             steps.push(step);
             Some(())
         });
