@@ -111,7 +111,14 @@ impl Packed {
         } else {
             &values
         };
-        let packed = storage.as_opt::<BitPacked>()?;
+        // Slices can occur on either side of the frame. Only inspect
+        // the innermost storage here. Probe the original outer owner so
+        // each range and the frame reference apply exactly once.
+        let (physical, visible) = resident_leaf(storage)?;
+        if physical.dtype() != values.dtype() || visible.len() != storage.len() {
+            return None;
+        }
+        let packed = physical.as_opt::<BitPacked>()?;
         if child.dtype() != source.dtype()
             || values.dtype() != source.dtype()
             || range.len() != child.len()

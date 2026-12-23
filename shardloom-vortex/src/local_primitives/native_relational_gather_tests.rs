@@ -420,16 +420,18 @@ fn sparse_gather_reads_selected_patches_or_reuses_the_matching_key() {
                 let packed = bitpack_encode(&values, 5, None, &mut execution)
                     .unwrap()
                     .into_array();
-                let packed = if index == 1 {
-                    vortex::encodings::fastlanes::FoR::try_new(packed, 1_000_i64.into())
+                let frame = |owner, base: i64| {
+                    vortex::encodings::fastlanes::FoR::try_new(owner, base.into())
                         .unwrap()
                         .into_array()
-                } else {
-                    packed
                 };
-                let sliced = SliceArray::try_new(packed, 1023..1026)
-                    .unwrap()
-                    .into_array();
+                let slice = |owner| SliceArray::try_new(owner, 1023..1026).unwrap().into_array();
+                // Patch at 1024 becomes position 1 on both sides of a frame.
+                let sliced = match index {
+                    1 => slice(frame(packed, 1_000)),
+                    2 => frame(slice(packed), -500),
+                    _ => slice(packed),
+                };
                 let len = codes.len();
                 let column =
                     DictArray::try_new(PrimitiveArray::from_iter(codes).into_array(), sliced)
@@ -478,7 +480,7 @@ fn sparse_gather_reads_selected_patches_or_reuses_the_matching_key() {
                         .unwrap();
                     let data = column.as_::<Primitive>();
                     let values = data.as_slice::<i64>();
-                    let expected = [1_i64, 3, 100_000, 101_010, 23, 100_020, 21, 23];
+                    let expected = [1_i64, 3, 100_000, 101_010, -477, 99_520, -479, -477];
                     for (row, position) in positions.iter().enumerate() {
                         assert_eq!(
                             mask.value(row).then(|| values[row]),
