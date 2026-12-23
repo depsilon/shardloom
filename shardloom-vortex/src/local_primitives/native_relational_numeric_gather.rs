@@ -5,19 +5,18 @@ use crate::local_primitives::{
     native_capacity::ReservedVec,
     native_numeric_owner::NativeNumericOwner,
     native_payload::{Positions, Rows, primitive_leaf, resident_codes, resident_leaf},
-    native_relational_batch::{
-        Batch, IndexInput, SegmentPositions, TakeIndices, failed, logical_field_from_native_array,
-    },
+    native_relational_batch::{IndexInput, Segment, SegmentPositions, TakeIndices, failed},
     native_relational_keys::KeyColumn,
     result_batch, vortex_error,
 };
 use crate::resident_session::NativeExecutionContext;
 use shardloom_core::Result;
 use vortex::array::{
-    ArrayRef, ExecutionCtx, IntoArray as _, VortexSessionExecute as _,
+    ArrayRef, ExecutionCtx, IntoArray, VortexSessionExecute as _,
     arrays::{
         Chunked, Dict, Extension, ExtensionArray, Primitive, PrimitiveArray, Struct,
         chunked::ChunkedArrayExt, dict::DictArraySlotsExt as _, extension::ExtensionArrayExt as _,
+        struct_::StructArrayExt as _,
     },
     dtype::{DType, NativePType, PType, half::f16},
     memory::{HostBufferElement, HostMemorySessionExt as _},
@@ -32,6 +31,10 @@ use vortex::encodings::fastlanes::{
 #[path = "native_relational_numeric_gather_tests.rs"]
 mod tests;
 
+#[path = "native_relational_packed_lookup.rs"]
+mod lookup;
+pub(super) use lookup::Bindings;
+
 struct Chunk<'a> {
     start: usize,
     values: Values<'a>,
@@ -41,6 +44,7 @@ enum Values<'a> {
     Resident(NativeNumericOwner),
     Key(&'a NativeNumericOwner),
     Packed(Packed),
+    Bound(&'a lookup::Binding),
 }
 
 impl Values<'_> {
@@ -48,6 +52,7 @@ impl Values<'_> {
         match self {
             Self::Resident(owner) => owner.len(),
             Self::Key(owner) => owner.len(),
+            Self::Bound(binding) => binding.len(),
             Self::Packed(packed) => packed
                 .codes
                 .as_ref()
@@ -66,6 +71,7 @@ impl Values<'_> {
                 *owner
             }
             Self::Packed(packed) => return packed.read(row, execution),
+            Self::Bound(binding) => return binding.read(row, execution),
         };
         Ok(owner
             .validity()
@@ -142,7 +148,7 @@ impl Packed {
         })
     }
 
-    fn read<T: NativePType>(&self, row: usize, execution: &mut ExecutionCtx) -> Result<Option<T>> {
+    fn address(&self, row: usize) -> Result<usize> {
         let index = if let Some(codes) = &self.codes {
             vortex::array::match_each_integer_ptype!(codes.ptype(), |C| {
                 usize::try_from(i128::from(codes.as_slice::<C>()[row])).ok()
@@ -152,9 +158,13 @@ impl Packed {
         } else {
             row
         };
+        Ok(self.range.start + index)
+    }
+
+    fn read<T: NativePType>(&self, row: usize, execution: &mut ExecutionCtx) -> Result<Option<T>> {
         let value = self
             .values
-            .execute_scalar(self.range.start + index, execution)
+            .execute_scalar(self.address(row)?, execution)
             .map_err(vortex_error)?;
         if value.dtype() != self.values.dtype() || value.is_null() {
             return Err(failed("invalid packed integer result"));
@@ -172,7 +182,7 @@ impl Packed {
 /// batches. Keep the ordinary logical projection for nullable parents,
 /// casts and unsupported encodings.
 pub(super) fn try_segments<'a>(
-    records: impl ExactSizeIterator<Item = &'a Batch>,
+    records: impl ExactSizeIterator<Item = &'a Segment>,
     name: &str,
     key: Option<usize>,
     indices: &TakeIndices,
@@ -197,13 +207,18 @@ pub(super) fn try_segments<'a>(
     let mut start = 0usize;
     let mut first_dtype = None;
     let sparse = indices.array().len() <= chunks.saturating_mul(8);
-    for batch in records {
+    let remember = sparse && dtype.is_int() && Bindings::admit(chunks, context);
+    for segment in records {
+        let batch = &segment.batch;
         let record = &batch.array;
         context.check_cancelled()?;
-        if record.dtype().is_nullable() || !record.is::<Struct>() {
+        let Some(fields) = record
+            .as_opt::<Struct>()
+            .filter(|_| !record.dtype().is_nullable())
+        else {
             return Ok(None);
-        }
-        let source = logical_field_from_native_array(record, name)?;
+        };
+        let source = fields.unmasked_field_by_name(name).map_err(vortex_error)?;
         if source.len() != record.len()
             || source.is_empty()
             || source.dtype().as_nonnullable() != dtype.as_nonnullable()
@@ -212,6 +227,7 @@ pub(super) fn try_segments<'a>(
         {
             return Ok(None);
         }
+        let extension;
         let source = if let DType::Extension(ext) = source.dtype() {
             let Some(array) = source.as_opt::<Extension>() else {
                 return Ok(None);
@@ -221,7 +237,8 @@ pub(super) fn try_segments<'a>(
             {
                 return Ok(None);
             }
-            array.storage_array().clone()
+            extension = array;
+            extension.storage_array()
         } else {
             source
         };
@@ -234,15 +251,24 @@ pub(super) fn try_segments<'a>(
                 start,
                 values: Values::Key(owner),
             }
-        } else if let Some(leaf) = primitive_leaf(&source)
+        } else if remember && let Some(binding) = segment.integers.get(source) {
+            Chunk {
+                start,
+                values: Values::Bound(binding),
+            }
+        } else if let Some(leaf) = primitive_leaf(source)
             && leaf.len() == record.len()
             && leaf.dtype() == source.dtype()
         {
             Chunk::bind(start, leaf, &mut execution)?
-        } else if sparse && let Some(packed) = Packed::bind(&source) {
+        } else if sparse && let Some(packed) = Packed::bind(source) {
             Chunk {
                 start,
-                values: Values::Packed(packed),
+                values: if remember {
+                    segment.integers.retain(source, packed, context)?
+                } else {
+                    Values::Packed(packed)
+                },
             }
         } else {
             return Ok(None);
@@ -254,18 +280,21 @@ pub(super) fn try_segments<'a>(
     }
     let positions = Positions::gather(indices.into(), start, context)?;
     let output = copy_bound(&owners.values, positions.rows(), storage_dtype, context)?;
-    let output = if let DType::Extension(ext) = dtype {
-        ExtensionArray::try_new(ext.clone(), output)
-            .map_err(vortex_error)?
-            .into_array()
-    } else {
-        output
-    };
+    let output = restore_storage(dtype, output)?;
     #[cfg(all(test, debug_assertions))]
     crate::local_primitives::native_relational_observation::record(|counts| {
         counts.numeric_gather_segment_batches += 1;
     });
     Ok(Some(output))
+}
+
+fn restore_storage(dtype: &DType, output: ArrayRef) -> Result<ArrayRef> {
+    if let DType::Extension(ext) = dtype {
+        return ExtensionArray::try_new(ext.clone(), output)
+            .map(IntoArray::into_array)
+            .map_err(vortex_error);
+    }
+    Ok(output)
 }
 
 impl Chunk<'_> {

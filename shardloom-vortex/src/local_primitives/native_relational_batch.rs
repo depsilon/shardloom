@@ -383,6 +383,7 @@ struct Segment {
     start: usize,
     batch: Batch,
     text: text_gather::Slot,
+    integers: numeric_gather::Bindings,
 }
 
 #[path = "native_relational_segment_positions.rs"]
@@ -466,6 +467,7 @@ impl Table {
                 start,
                 batch,
                 text: text_gather::Slot::default(),
+                integers: numeric_gather::Bindings::default(),
             })?;
             // Only a successfully retained batch changes coordinate admission.
             self.positions

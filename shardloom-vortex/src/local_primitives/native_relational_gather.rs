@@ -237,7 +237,7 @@ impl Gather<'_> {
                 || (dtype.is_float() && policy == native_payload::CopyPolicy::ValidateValues))
             && self.sources.len() > 1
             && let Some(column) = super::numeric_gather::try_segments(
-                self.sources.segments().map(|s| &s.batch),
+                self.sources.segments(),
                 name,
                 key,
                 indices,
