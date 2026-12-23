@@ -390,6 +390,10 @@ records completed decisions. Preserve the per-request regressions.
   - [ ] Recover the missing Vortex answers through shared ordering,
     aggregate and value handling. Preserve error order, the 256 MiB
     constraint and five-second query limit.
+    The [bounded input trial](../benchmarks/overall-workload-2026-12-22/bounded-inputs/README.md)
+    recovered five ordered prefixes and the memory-limited group on Vortex.
+    The Parquet 111 rose to 19.587965 s. Keep the previous parent. Six
+    Vortex timeouts remain in TPC-H 1, 5, 6, 13, 18 and 21.
   - **Shared trials in order.** The first three targets come from the
     internal trace. The other twelve carry forward or extend earlier work.
     The numbers below give the order within this checklist only. Recheck

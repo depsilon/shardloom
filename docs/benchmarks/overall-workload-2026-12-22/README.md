@@ -11,6 +11,8 @@ declaration through Arrow return, down from 28.382157 s on the
 uses the 109 common answers. Keep the other populations for diagnosis.
 The [direct Vortex control](direct-vortex/README.md) verified 99 of the
 same 111 calls on that build. Its incomplete run has no full score.
+The [bounded input trial](bounded-inputs/README.md) recovered six of
+those twelve calls. Its complete Parquet time missed the parent.
 The [shared execution trace](shared-execution/README.md) is unscored.
 The [typed decimal trial](bound-decimals-isolated/README.md) missed the
 parent on the isolated pass. The earlier disturbed run is kept separately.
