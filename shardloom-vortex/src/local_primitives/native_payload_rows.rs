@@ -367,7 +367,7 @@ impl Rows<'_> {
             source.len(),
             self.len(),
             !self.all_present(),
-            context,
+            context.cancellation(),
             allocator,
             |row| Ok(self.at(row)),
         )?;

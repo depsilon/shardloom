@@ -250,6 +250,9 @@ pub(in crate::local_primitives) fn decimal_key(
     Ok(array.as_::<Decimal>().into_owned())
 }
 
+#[path = "native_payload_decimal_selection.rs"]
+mod selection;
+
 struct DecimalWork<'a> {
     memory: &'a LiveMemoryPool,
     cancellation: &'a CancellationToken,
@@ -273,35 +276,14 @@ fn decimal_ranges(
     let window = (available / 16 / size_of::<i64>() as u64).clamp(1, 8192) as usize;
     let mut next = 0;
     while next < column.len() {
-        let mut source = column.clone();
-        let mut start = next;
-        // Only one window can own decoded buffers at a time.
-        let mut count = (column.len() - next).min(window);
-        loop {
-            work.cancellation.check()?;
-            if start >= source.len() || source.dtype() != dtype {
-                return Err(failed("decimal range changed dtype or extent"));
-            }
-            count = count.min(source.len() - start);
-            if let Some(slice) = source.as_opt::<Slice>() {
-                start = start
-                    .checked_add(slice.slice_range().start)
-                    .ok_or_else(|| failed("private decimal slice offset overflow"))?;
-                source = slice.child().clone();
-            } else if let Some(chunks) = source.as_opt::<Chunked>() {
-                let (index, offset) = chunks.find_chunk_idx(start).map_err(vortex_error)?;
-                start = offset;
-                source = chunks.chunk(index).clone();
-            } else {
-                break;
-            }
-        }
+        let region = selection::Region::locate(column, next, work)?;
+        let (mut start, count) = region.span(next);
+        let count = count.min(window);
         // With lower limbs the provider needs a separate wide assembly.
         // Keep its single-value credit bound under wrapped selections.
-        if source
-            .as_opt::<DecimalByteParts>()
-            .is_some_and(|a| a.lower_parts().is_empty())
-        {
+        let narrow = region.narrow();
+        let mut source = region.source;
+        if narrow {
             let parts = if start == 0 && count == source.len() {
                 source
             } else {
@@ -326,6 +308,18 @@ fn decimal_span(
     range: std::ops::Range<usize>,
     work: &mut DecimalWork<'_>,
     mut visit: impl FnMut(Option<DecimalValue>) -> Result<()>,
+) -> Result<()> {
+    if selection::dictionary(source, range.clone(), work, &mut visit)? {
+        return Ok(());
+    }
+    visit_leaf(source, range, work, &mut visit)
+}
+
+fn visit_leaf(
+    source: &ArrayRef,
+    range: std::ops::Range<usize>,
+    work: &mut DecimalWork<'_>,
+    visit: &mut dyn FnMut(Option<DecimalValue>) -> Result<()>,
 ) -> Result<()> {
     if let Some(array) = source.as_opt::<Decimal>()
         && let Some(bytes) = array.buffer_handle().as_host_opt()
@@ -421,6 +415,11 @@ fn decimal_with<const RETAIN: bool>(
         decimal_ranges(column, work, |source, range, work| {
             decimal_span(source, range, work, &mut push)
         })?;
+    } else if let Some(column) = source
+        && column.dtype() == dtype
+        && (column.is::<Chunked>() || column.is::<Slice>())
+    {
+        selection::positions(column, rows, work, &mut push)?;
     } else {
         for (row, original) in rows.iter().enumerate() {
             if row.is_multiple_of(super::CHECK_INTERVAL) {

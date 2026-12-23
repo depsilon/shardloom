@@ -231,6 +231,168 @@ fn decimal_keys_and_copies_share_only_selected_chunk_ranges() {
 }
 
 #[test]
+fn filtered_decimal_codes_resolve_only_visible_runs_across_slices() {
+    use vortex::array::arrays::{Decimal, DictArray, SliceArray};
+    let part = |values: &[Option<i32>]| {
+        DecimalByteParts::try_new(
+            PrimitiveArray::from_option_iter(values.iter().copied()).into_array(),
+            DecimalDType::new(2, 0),
+        )
+        .unwrap()
+        .into_array()
+    };
+    let first = part(&[Some(104), Some(71), None, Some(-2), Some(-123)]);
+    let dtype = first.dtype().clone();
+    let chunks = ChunkedArray::try_new(
+        vec![
+            first,
+            part(&[]),
+            part(&[Some(19), Some(127), Some(-23), Some(197)]),
+        ],
+        dtype.clone(),
+    )
+    .unwrap()
+    .into_array();
+    let wrapped = SliceArray::try_new(chunks, 1..8).unwrap().into_array();
+    let positions = [2_u16, 0, 1, 2, 6, 4, 4, 6, 2, 0];
+    // The invalid values at 3 and 5 are not in this selection. The two
+    // end codes aren't even part of the visible outer dictionary slice.
+    let codes =
+        PrimitiveArray::from_iter([3_u16].into_iter().chain(positions).chain([5])).into_array();
+    let selected = SliceArray::try_new(
+        DictArray::try_new(codes, wrapped.clone())
+            .unwrap()
+            .into_array(),
+        1..11,
+    )
+    .unwrap()
+    .into_array();
+    let expected = [-2, 71, 0, -2, -23, 19, 19, -23, -2, 71];
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let memory = context.memory();
+            let before = memory.snapshot().reserved_bytes;
+            let mut exec = context.native_session().create_execution_ctx();
+            for operation in 0..4 {
+                let indices = index_array(positions.len(), false, context, |i| {
+                    Ok(Some(usize::from(positions[i])))
+                })?;
+                #[cfg(debug_assertions)]
+                let work = crate::local_primitives::native_relational_observation::Session::start();
+                let copy = match operation {
+                    0 => Some(
+                        decimal_key(&selected, &mut exec, memory, context.cancellation())?
+                            .into_array(),
+                    ),
+                    1 => Some(take(&selected, None, &dtype, context)?),
+                    2 => Some(take(&wrapped, &indices, &dtype, context)?),
+                    _ => {
+                        validate_selection(&wrapped, &indices, &dtype, context)?;
+                        None
+                    }
+                };
+                #[cfg(debug_assertions)]
+                {
+                    let counts = work.finish();
+                    assert_eq!(
+                        (counts.decimal_provider_calls, counts.decimal_provider_rows),
+                        (3, 10),
+                        "operation {operation}"
+                    );
+                }
+                if let Some(copy) = copy {
+                    let actual = copy.as_::<Decimal>();
+                    assert_eq!(actual.buffer::<i128>().as_slice(), &expected);
+                    let mask = actual
+                        .validity()
+                        .map_err(vortex_error)?
+                        .execute_mask(10, &mut exec)
+                        .map_err(vortex_error)?;
+                    assert_eq!(mask.true_count(), 9);
+                    assert!(!mask.value(2));
+                }
+            }
+            assert_eq!(memory.snapshot().reserved_bytes, before);
+            let bad = index_array(3, false, context, |i| Ok(Some([3, 5, 0][i])))?;
+            let failure = validate_selection(&wrapped, &bad, &dtype, context).unwrap_err();
+            let expected = Scalar::try_new(
+                dtype.clone(),
+                Some(ScalarValue::Decimal(DecimalValue::I32(-123))),
+            )
+            .map_err(vortex_error)
+            .unwrap_err();
+            assert_eq!(failure.to_string(), expected.to_string());
+            let raw = take_with_policy(
+                &wrapped,
+                &bad,
+                &dtype,
+                CopyPolicy::PreserveUnobserved,
+                context,
+            )?;
+            assert_eq!(
+                raw.as_::<Decimal>().buffer::<i128>().as_slice(),
+                &[-123, 127, 71]
+            );
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn decimal_selected_runs_keep_missing_coordinates_and_propagate_cancellation() {
+    use vortex::array::arrays::{Decimal, DictArray, SliceArray};
+    let source = DecimalByteParts::try_new(
+        PrimitiveArray::from_iter([7_i32, 9999, 8, 11, -1, -1111]).into_array(),
+        DecimalDType::new(2, 0),
+    )
+    .unwrap()
+    .into_array();
+    let sliced = SliceArray::try_new(source, 0..5).unwrap().into_array();
+    let required = DictArray::try_new(
+        PrimitiveArray::from_iter([4_i16, 3, 2, 0, 3, 4]).into_array(),
+        sliced.clone(),
+    )
+    .unwrap()
+    .into_array();
+    let nullable = DictArray::try_new(
+        PrimitiveArray::from_option_iter([Some(0_u16), None, Some(4), Some(3)]).into_array(),
+        sliced,
+    )
+    .unwrap()
+    .into_array();
+    let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let mut exec = context.native_session().create_execution_ctx();
+            let memory = context.memory();
+            let before = memory.snapshot().reserved_bytes;
+            let cancelled = CancellationToken::default();
+            cancelled.cancel();
+            assert!(decimal_key(&required, &mut exec, memory, &cancelled).is_err());
+            assert_eq!(memory.snapshot().reserved_bytes, before);
+            let copy = take(&nullable, None, nullable.dtype(), context)?;
+            assert_eq!(
+                copy.as_::<Decimal>().buffer::<i128>().as_slice(),
+                &[7, 0, -1, 11]
+            );
+            assert!(!copy.is_valid(1, &mut exec).map_err(vortex_error)?);
+            drop(copy);
+            let copy = take(&required, None, required.dtype(), context)?;
+            assert_eq!(
+                copy.as_::<Decimal>().buffer::<i128>().as_slice(),
+                &[-1, 11, 8, 7, 11, -1]
+            );
+            drop(copy);
+            assert_eq!(memory.snapshot().reserved_bytes, before);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn wrapped_decimal_validation_observes_only_the_selected_span() {
     use super::validation_tests::{check_copy_agreement, record};
     use vortex::array::arrays::SliceArray;
