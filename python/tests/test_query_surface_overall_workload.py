@@ -362,6 +362,40 @@ if loaded:
                 self.assertEqual(total, engine_ns)
                 self.assertIn(f"{total / 1e9:.6f}", (folder / "timings.md").read_text())
 
+    def test_columnar_controls_preserve_every_earlier_answer_and_all_three_ipc_timeouts(self):
+        root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
+        before = root / "held-owners"
+        folder = root / "columnar-inputs"
+        env = json.loads((folder / "environment.json").read_text())
+        original = json.loads((before / "environment.json").read_text())
+        self.assertEqual({k: env[k] for k in original}, original)
+        with (before / "cases.csv").open(newline="") as stream:
+            prior = list(csv.DictReader(stream))
+        with (folder / "cases.csv").open(newline="") as stream:
+            rows = list(csv.DictReader(stream))
+        self.assertEqual(len(rows), 111)
+        for a, b in zip(prior, rows, strict=True):
+            self.assertEqual({k: b[k] for k in a}, a)
+        for name, prefix, missing in (("orc", "ORC", []), ("ipc", "IPC", ["q02", "q08", "q09"])):
+            run = env[name]
+            self.assertEqual(run["comparison"]["protocol"], score.protocol_for(name))
+            for k in ("source", "tree", "package", "library_sha256", "cli_sha256"):
+                self.assertEqual(run["build"][k], env["engines"]["ShardLoom"]["build"][k])
+            timed_out = [r for r in rows if r[prefix + "_status"] == "timeout"]
+            self.assertEqual([r["case"] for r in timed_out], missing)
+            self.assertTrue(all(not r[prefix + "_engine_ns"] for r in timed_out))
+            passed = [r for r in rows if r[prefix + "_status"] == "pass"]
+            self.assertEqual(len(passed) + len(timed_out), 110)
+            special, = [r for r in rows if r[prefix + "_status"] == "semantics"]
+            self.assertEqual(special["case"], "monthly_like")
+            if not missing:
+                for k, expected in (("engine_ns", 24_807_759_212), ("sql_to_arrow_ns", 25_190_817_497)):
+                    self.assertEqual(sum(int(r[prefix + "_" + k]) for r in passed) + run["verified_cast"][k],
+                                     expected)
+        table = (folder / "timings.md").read_text()
+        self.assertIn("Incomplete Arrow IPC", table)
+        self.assertIn("111 calls | Parquet | Direct Vortex | ORC |", table)
+
     def test_full_decision_requires_the_same_exact_cast_and_can_reverse_the_110(self):
         data, expected, run = fixture()
         parent = score.replay(data, expected, run)

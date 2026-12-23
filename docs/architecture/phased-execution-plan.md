@@ -408,8 +408,11 @@ records completed decisions. Preserve the per-request regressions.
     retained the complete coverage and lowered the Parquet workflow to
     18.993151 s. Use `305e42082` as the new decision reference. The paired
     engine gap fell from 24.970317 s to 9.487442 s.
-  - [ ] Check the identical statements on ORC and Arrow IPC with verified
-    readback and the same installed build. Treat these as coverage controls.
+  - [x] [ORC and Arrow IPC](../benchmarks/overall-workload-2026-12-22/columnar-inputs/README.md)
+    passed full readback on the identical 17 sources. The retained build
+    verified 111 ORC and 108 IPC answers. Keep both as coverage controls.
+  - [ ] Recover the IPC timeouts on TPC-H 2, 8 and 9. Check mandatory keys
+    between nonadjacent sources when the planner lacks cardinalities.
     Investigate residual text predicates, packed probes and decimal gathers
     across held sources before specializing any reader.
   - **Shared trials in order.** The first three targets come from the
