@@ -383,6 +383,13 @@ records completed decisions. Preserve the per-request regressions.
     retained the filtered Vortex positions and resident dictionary codes.
     The verified 111 fell from 28.382157 to 19.501098 s. Advance the
     parent to `0bdc7f040`. Preserve the nine slower observations.
+  - [x] [Direct Vortex control](../benchmarks/overall-workload-2026-12-22/direct-vortex/README.md)
+    on the retained build. Reuse the same 17 independently checked native
+    files alongside Parquet. Keep the complete 111 Parquet workflow as
+    the decision. The first Vortex run verified 99 answers.
+  - [ ] Recover the missing Vortex answers through shared ordering,
+    aggregate and value handling. Preserve error order, the 256 MiB
+    constraint and five-second query limit.
   - **Shared trials in order.** The first three targets come from the
     internal trace. The other twelve carry forward or extend earlier work.
     The numbers below give the order within this checklist only. Recheck
