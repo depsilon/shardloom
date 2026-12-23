@@ -176,6 +176,36 @@ impl Gather<'_> {
         policy: native_payload::CopyPolicy,
         context: &NativeExecutionContext<'_>,
     ) -> Result<ArrayRef> {
+        self.selected_column(name, dtype, policy, None, context)
+    }
+
+    /// The join built each batch with exactly this key order. Spill
+    /// candidates need not retain any key, so absence still declines reuse.
+    pub(in crate::local_primitives) fn build_column(
+        &self,
+        name: &str,
+        dtype: &DType,
+        keys: &[String],
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<ArrayRef> {
+        let key = keys.iter().position(|key| key == name);
+        self.selected_column(
+            name,
+            dtype,
+            native_payload::CopyPolicy::ValidateValues,
+            key,
+            context,
+        )
+    }
+
+    fn selected_column(
+        &self,
+        name: &str,
+        dtype: &DType,
+        policy: native_payload::CopyPolicy,
+        key: Option<usize>,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<ArrayRef> {
         if self.no_source() {
             if native_payload::is_nested(dtype) {
                 return native_payload::defaults(dtype, self.len(), context);
@@ -193,8 +223,9 @@ impl Gather<'_> {
                 || (dtype.is_float() && policy == native_payload::CopyPolicy::ValidateValues))
             && self.sources.len() > 1
             && let Some(column) = super::numeric_gather::try_segments(
-                self.sources.segments().map(|s| &s.batch.array),
+                self.sources.segments().map(|s| &s.batch),
                 name,
+                key,
                 indices,
                 dtype,
                 context,

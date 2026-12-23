@@ -51,7 +51,8 @@ pub(super) use leaf::{copy_selected, selected_numeric};
 #[path = "native_payload_rows.rs"]
 mod rows;
 pub(super) use rows::{
-    Positions, Rows, primitive_leaf, resident_leaf, resident_validity, scalar_position,
+    Positions, Rows, primitive_leaf, resident_codes, resident_leaf, resident_validity,
+    scalar_position,
 };
 
 #[path = "native_payload_decimal.rs"]

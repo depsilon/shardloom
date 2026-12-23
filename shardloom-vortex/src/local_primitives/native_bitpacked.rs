@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Bounded access to Vortex's unpatched, single-width integer blocks.
+//! Bounds for single-width Vortex integer blocks and visitors for unpatched data.
 
 use super::{Result, vortex_error};
 use vortex::{
@@ -22,7 +22,13 @@ pub(super) fn global_width(array: &ArrayView<'_, BitPacked>) -> Option<u8> {
 /// A direct chunk visitor needs physical extent and alignment in addition
 /// to a uniform width. Keep malformed arrays on the provider's checked path.
 pub(super) fn resident_blocks(array: &ArrayView<'_, BitPacked>) -> bool {
-    let Some(width) = global_width(array) else {
+    global_width(array).is_some() && resident_storage(array)
+}
+
+/// The provider's point probe applies patches and validity itself. Prove
+/// only the packed buffer's shape here, independently of either overlay.
+pub(super) fn resident_storage(array: &ArrayView<'_, BitPacked>) -> bool {
+    let BitWidthsView::Global(width) = array.bit_widths() else {
         return false;
     };
     let offset = usize::from(array.offset());

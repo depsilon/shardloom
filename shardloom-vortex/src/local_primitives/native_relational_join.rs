@@ -647,7 +647,9 @@ impl Spec {
                     .as_ref()
                     .ok_or_else(|| failed("right gather is absent"))?;
                 if retained {
-                    gather.column(name, dtype, context).map(Some)
+                    gather
+                        .build_column(name, dtype, &self.right_keys, context)
+                        .map(Some)
                 } else {
                     gather.validate_column(name, dtype, context)?;
                     Ok(None)

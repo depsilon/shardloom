@@ -13,9 +13,9 @@ use crate::{
 use vortex::{
     array::{
         arrays::{
-            Chunked, Decimal, DecimalArray, Dict, Filter, Primitive, chunked::ChunkedArrayExt as _,
+            Chunked, Decimal, DecimalArray, Dict, Filter, chunked::ChunkedArrayExt as _,
             decimal::DecimalArrayExt as _, dict::DictArraySlotsExt as _,
-            filter::FilterArraySlotsExt as _, primitive::PrimitiveArrayExt,
+            filter::FilterArraySlotsExt as _,
         },
         dtype::{DecimalType, PrecisionScale},
         match_each_integer_ptype,
@@ -139,25 +139,6 @@ pub(super) fn try_copy(
     .map(Some)
 }
 
-/// Both narrow and wide dictionaries may borrow only complete, resident
-/// integer codes. Validity and value-domain checks stay with the owner.
-pub(super) fn resident_codes(
-    codes: &ArrayRef,
-    rows: usize,
-) -> Option<vortex::array::ArrayView<'_, Primitive>> {
-    let plain = codes.as_opt::<Primitive>()?;
-    if codes.len() != rows
-        || !plain.ptype().is_int()
-        || plain.ptype() != codes.dtype().as_ptype()
-        || !matches!(PrimitiveArrayExt::validity(&plain), Validity::NonNullable)
-        || codes.len().checked_mul(plain.ptype().byte_width())?
-            != plain.buffer_handle().as_host_opt()?.len()
-    {
-        return None;
-    }
-    Some(plain)
-}
-
 fn out_of_bounds() -> shardloom_core::ShardLoomError {
     failed("private decimal index exceeds its native owner")
 }
@@ -215,7 +196,7 @@ impl DecimalCopy<'_> {
             return Ok(Some(array));
         }
         if let Some(dict) = leaf.as_opt::<Dict>() {
-            let Some(plain) = resident_codes(dict.codes(), leaf.len()) else {
+            let Some(plain) = super::resident_codes(dict.codes(), leaf.len()) else {
                 return Ok(None);
             };
             if dict.values().dtype() != dtype {

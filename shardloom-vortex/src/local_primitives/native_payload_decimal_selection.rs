@@ -86,7 +86,7 @@ pub(super) fn dictionary(
     let Some(dict) = source.as_opt::<Dict>() else {
         return Ok(false);
     };
-    let Some(plain) = super::super::decimal::resident_codes(dict.codes(), source.len()) else {
+    let Some(plain) = super::super::resident_codes(dict.codes(), source.len()) else {
         return Ok(false);
     };
     let values = dict.values();
