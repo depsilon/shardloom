@@ -122,6 +122,21 @@ queries, so it cannot isolate the cost of an individual operator.
 Keep historical trials under their original rules and the supplied Linux
 observations separate from same-host decisions.
 
+### Comparing a change to one reader
+
+When a candidate only affects a supplemental reader, replay the two saved
+receipts on the same input generation. This command reads the raw receipts,
+checks the full 111 answers and reports the local change separately.
+It leaves the Parquet decision and the saved competitor table unchanged.
+
+```sh
+"$REFERENCE_PYTHON" -IB "$tools/reader_report.py" "$ARCHIVE" "$RESULTS" "$PROFILE" \
+  "$NEW_OUTPUT" orc "$PARENT_ORC_WORKER" "$CANDIDATE_ORC_WORKER"
+```
+
+Use `orc`, `vortex` or `ipc` and the matching worker directory names. The
+program refuses mixed inputs, different conditions, or partial results.
+
 For the independent 15-case operator study, see the
 [trace analysis and replay](../../../../docs/benchmarks/overall-workload-2026-12-22/shared-execution/README.md).
 The offline reader validates archived answers and reconciles concurrent

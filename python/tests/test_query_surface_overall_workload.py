@@ -15,7 +15,9 @@ sys.path[:0] = [str(ROOT / "python" / "src"), str(ROOT / "benchmarks" / "traditi
                 str(ROOT / "scripts")]
 
 from query_timing_report import TIMING_BOUNDARY, TIMING_CLOCK
-from query_surface.overall_workload import answers, boundary, packet, recheck, report, score, inputs as generations, worker
+from query_surface.overall_workload import (
+    answers, boundary, packet, reader_report, recheck, report, score, inputs as generations, worker,
+)
 
 
 def case(index=0):
@@ -421,6 +423,79 @@ if loaded:
             report.full_decision(parent, candidate)
         candidate["rows"][special] = dict(status="error")
         self.assertEqual(report.full_decision(parent, candidate)["decision"], "invalid")
+
+    def test_reader_pair_requires_the_same_input_and_all_answers(self):
+        data, expected, run = fixture()
+        parent = score.replay(data, expected, run)
+        last = next(reversed(parent["rows"]))
+        del parent["rows"][last]
+        data["cases"][-1]["case"] = "monthly_like"
+        special = packet.key(data["cases"][-1])
+        parent["rows"][special] = dict(status="semantics", detail="verified truncating cast")
+        parent.update(manifest_sha256="a" * 64, receipt_sha256="b" * 64,
+                      verified_cast={**{k: sample()[k] for k in score.CLOCKS}, "engine_ns": 12})
+        parent["comparison"]["protocol"] = score.protocol_for("orc")
+        candidate = deepcopy(parent)
+        candidate["receipt_sha256"] = "c" * 64
+        candidate["verified_cast"].update(arrow_export_ns=14, sql_to_arrow_ns=59)
+        text, rows, evidence = reader_report.compare(data, "orc", parent, candidate)
+        self.assertIn("ORC on the same 111", text)
+        self.assertEqual(len(rows), 111)
+        self.assertEqual(rows[-1]["Candidate_status"], "verified truncating cast")
+        self.assertEqual(evidence["Candidate"]["clocks"]["sql_to_arrow_ns"], 111 * 60 - 1)
+        self.assertEqual(evidence["Parent"]["clocks"]["engine_ns"], 111 * 12)
+        with self.assertRaisesRegex(ValueError, "unexpected engine"):
+            reader_report.compare(data, "vortex", parent, candidate)
+        with self.assertRaisesRegex(ValueError, "different source"):
+            reader_report.compare(data, "orc", parent, dict(candidate, manifest_sha256="d" * 64))
+        with self.assertRaisesRegex(ValueError, "different source"):
+            reader_report.compare(data, "orc", parent, dict(candidate, comparison={}))
+        with self.assertRaisesRegex(ValueError, "invalid verified cast"):
+            reader_report.compare(data, "orc", parent, dict(candidate, verified_cast=dict(
+                candidate["verified_cast"], engine_ns=41)))
+        candidate["rows"][special] = dict(status="timeout")
+        with self.assertRaisesRegex(ValueError, "independently verified"):
+            reader_report.compare(data, "orc", parent, candidate)
+        del candidate["rows"][special]
+        with self.assertRaisesRegex(ValueError, "case population"):
+            reader_report.compare(data, "orc", parent, candidate)
+
+    def check_reader_pair(self, folder, name, expected):
+        root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
+        base = root / folder
+        metadata = json.loads((base / "environment.json").read_text())
+        parent = json.loads((root / "oriented-witnesses" / "environment.json").read_text())[name]
+        self.assertEqual(metadata["input"], name)
+        self.assertEqual(metadata["Parent"]["receipt_sha256"], parent["receipt_sha256"])
+        self.assertEqual(metadata["Parent"]["manifest_sha256"], metadata["Candidate"]["manifest_sha256"])
+        self.assertTrue(boundary.same_measurement(metadata["Parent"]["comparison"],
+                                                  metadata["Candidate"]["comparison"]))
+        with (base / "cases.csv").open(newline="") as source:
+            rows = list(csv.DictReader(source))
+        with (root / "oriented-witnesses" / "cases.csv").open(newline="") as source:
+            original = list(csv.DictReader(source))
+        for label, (engine, total) in zip(("Parent", "Candidate"), expected, strict=True):
+            self.assertEqual(len(rows), 111)
+            self.assertEqual(metadata[label]["comparison"]["protocol"], score.protocol_for(name))
+            clocks = metadata[label]["clocks"]
+            self.assertEqual((clocks["engine_ns"], clocks["sql_to_arrow_ns"]), (engine, total))
+            for metric in report.ALL:
+                self.assertEqual(sum(int(r[label + "_" + metric]) for r in rows), clocks[metric])
+            for row, ref in zip(rows, original, strict=True):
+                self.assertEqual(packet.key(row), packet.key(ref))
+                self.assertEqual(row["sql_sha256"], ref["sql_sha256"])
+                status = "verified truncating cast" if row["case"] == "monthly_like" else "pass"
+                self.assertEqual(row[label + "_status"], status)
+                values = {k: int(row[label + "_" + k]) for k in report.ALL}
+                self.assertEqual(values["engine_ns"] + values["other_ns"], values["collect_ns"])
+                self.assertEqual(sum(values[k] for k in score.CLOCKS[:3]), values["sql_to_arrow_ns"])
+                if status != "pass":
+                    self.assertEqual({k: values[k] for k in (*score.CLOCKS, "engine_ns")},
+                                     metadata[label]["verified_cast"])
+
+    def test_grouped_validation_preserves_the_direct_input_regression(self):
+        self.check_reader_pair("grouped-validation", "vortex", (
+            (23_089_546_126, 23_597_784_749), (23_739_791_210, 24_258_268_591)))
 
     def test_oriented_witnesses_retain_all_four_inputs(self):
         root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"

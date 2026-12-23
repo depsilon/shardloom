@@ -153,6 +153,23 @@ def details(packet, runs):
         yield item
 
 
+def verified_cast_clocks(run):
+    """Require 110 standard answers and one completely verified local cast."""
+    if len(run["rows"]) != 111:
+        raise ValueError("expected all 111 results")
+    special = [(k, r) for k, r in run["rows"].items() if r["status"] != "pass"]
+    if (len(special) != 1 or special[0][0][-1] != "monthly_like"
+            or special[0][1]["status"] != "semantics"
+            or special[0][1].get("detail") != "verified truncating cast"):
+        raise ValueError("expected one independently verified ShardLoom cast")
+    cast = run["verified_cast"]
+    if (any(type(cast[k]) is not int or cast[k] < 0 for k in (*CLOCKS, "engine_ns"))
+            or cast["engine_ns"] > cast["collect_ns"] or cast["sql_to_arrow_ns"] <= 0
+            or sum(cast[k] for k in CLOCKS[:3]) != cast["sql_to_arrow_ns"]):
+        raise ValueError("invalid verified cast clocks")
+    return cast
+
+
 def full_decision(parent, candidate):
     """Use all 111 verified calls locally. The cast is absent from cross-engine ratios."""
     matching = decision(parent, candidate)
@@ -162,16 +179,7 @@ def full_decision(parent, candidate):
         raise ValueError("overall trials require a complete verified ShardLoom parent")
     totals = []
     for run, role in ((parent, "parent_ns"), (candidate, "candidate_ns")):
-        special = [(k, r) for k, r in run["rows"].items() if r["status"] != "pass"]
-        if (len(special) != 1 or special[0][0][-1] != "monthly_like"
-                or special[0][1]["status"] != "semantics"
-                or special[0][1].get("detail") != "verified truncating cast"):
-            raise ValueError("expected one independently verified ShardLoom cast")
-        cast = run["verified_cast"]
-        if (any(type(cast[k]) is not int or cast[k] < 0 for k in (*CLOCKS, "engine_ns"))
-                or cast["engine_ns"] > cast["collect_ns"] or cast["sql_to_arrow_ns"] <= 0
-                or sum(cast[k] for k in CLOCKS[:3]) != cast["sql_to_arrow_ns"]):
-            raise ValueError("invalid verified cast clocks")
+        cast = verified_cast_clocks(run)
         totals.append(matching[role] + cast["sql_to_arrow_ns"])
     old, new = totals
     return dict(decision="retain" if new < old else "drop", cases=111, parent_ns=old,
@@ -300,14 +308,18 @@ def main():
             after += sum(s["setup_ns"] for s in runs["ShardLoom"]["sessions"])
             report += line("Including session setup", (before, after, after - before)) + "\n"
             report += f"\n**{outcome['decision'].capitalize()}** on the SQL-through-Arrow total.\n"
-    args.output.mkdir(parents=True, exist_ok=True)
-    with (args.output / "timings.md").open("x", encoding="utf8") as stream:
+    write_report(args.output, report, rows, metadata)
+
+
+def write_report(output, report, rows, metadata):
+    output.mkdir(parents=True, exist_ok=True)
+    with (output / "timings.md").open("x", encoding="utf8") as stream:
         stream.write(report)
-    with (args.output / "cases.csv").open("x", newline="", encoding="utf8") as stream:
+    with (output / "cases.csv").open("x", newline="", encoding="utf8") as stream:
         writer = csv.DictWriter(stream, fieldnames=list(rows[0]), lineterminator="\n")
         writer.writeheader()
         writer.writerows(rows)
-    with (args.output / "environment.json").open("x", encoding="utf8") as stream:
+    with (output / "environment.json").open("x", encoding="utf8") as stream:
         json.dump(metadata, stream, allow_nan=False, indent=2)
         stream.write("\n")
 
