@@ -501,6 +501,17 @@ if loaded:
         self.check_reader_pair("grouped-validation", "vortex", (
             (23_089_546_126, 23_597_784_749), (23_739_791_210, 24_258_268_591)))
 
+    def test_repeated_file_demand_replay_all_four_inputs(self):
+        root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
+        folder = root / "repeated-file-demand"
+        self.check_transition(root / "conditional-match-positions", folder, 110, 0)
+        self.check_four_inputs(folder, "retain", {
+            "ShardLoom": (10_604_979_419, 11_000_272_540),
+            "Vortex": (18_808_321_213, 19_313_597_090),
+            "ORC": (15_052_924_292, 15_434_998_706),
+            "IPC": (9_966_457_167, 10_353_383_585),
+        })
+
     def test_conditional_match_positions_replay_all_four_inputs(self):
         root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
         folder = root / "conditional-match-positions"

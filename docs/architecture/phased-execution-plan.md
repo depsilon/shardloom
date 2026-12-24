@@ -573,6 +573,11 @@ records completed decisions. Preserve the per-request regressions.
         same aggregate as Parquet. All 444 answers verified. Retain
         `eff43014c` at 11.032639 s for the 111 Parquet workflows.
         Investigate demand for repeated native segments before worker changes.
+      - [x] [Reuse native segments across overlapping demands](../benchmarks/overall-workload-2026-12-22/repeated-file-demand/README.md).
+        The direct Vortex Q18 fixture reduced source reads from 4,168 to
+        1,202. The frozen Q18 still used 2.183 s in the engine. Retain
+        `77a2aeab3` at 11.000273 s for all 111 Parquet workflows.
+        Check how replay affects worker admission and retained memory.
     - [ ] 10. Carry masks, runs and validity into broad, nullable and wide
       scan reductions. Count decoded, validated and consumed rows separately.
       - [x] [Compare exact decimal bounds in packed predicates](../benchmarks/overall-workload-2026-12-22/decimal-predicates/README.md).
