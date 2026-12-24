@@ -2592,6 +2592,13 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
             from native_join_selection_cases import check_surfaces
         check_surfaces(self)
 
+    def test_ordered_witnesses_reuse_signed_ranges_on_all_five_surfaces(self):
+        if __package__:
+            from .native_join_selection_cases import check_ordered_witnesses
+        else:
+            from native_join_selection_cases import check_ordered_witnesses
+        check_ordered_witnesses(self)
+
     def test_residual_join_keeps_exact_candidates_across_all_surfaces_and_formats(self):
         if __package__:
             from .native_join_selection_cases import check_residual_join

@@ -32,6 +32,82 @@ fn same(a: &str, b: &str) -> Expression {
 }
 
 #[test]
+fn bound_keys_leave_only_unproved_on_tests_in_their_original_scope() {
+    let left = key_fixture(&[Some(2), Some(7), Some(7), None]);
+    let right = key_fixture(&[Some(7), Some(7), Some(2), None]);
+    let key = || same("right.n", "left.n");
+    let earlier = || {
+        Expression::new(
+            ExprId::new("earlier").unwrap(),
+            ExpressionKind::Compare {
+                left: Box::new(column("left.other")),
+                op: ComparisonOp::Lt,
+                right: Box::new(column("right.other")),
+            },
+        )
+    };
+    for kind in [JoinKind::LeftSemi, JoinKind::LeftAnti] {
+        for on in [
+            earlier(),
+            and_expr(key(), earlier()),
+            and_expr(earlier(), and_expr(key(), key())),
+        ] {
+            let plan = conditioned(&left, &right, kind, on);
+            let prepared = prepare(&[&left, &right], &plan);
+            let PreparedRoot::Bound(root) = &prepared.root else {
+                panic!("bound join")
+            };
+            let NodeKind::Join { spec, left, .. } = &root.kind else {
+                panic!("join")
+            };
+            assert!(spec.ordered_witnesses(&left.fields).is_some());
+            let condition = spec.condition.as_ref().unwrap();
+            assert_eq!(
+                condition.columns,
+                [(Side::Left, "other".into()), (Side::Right, "other".into())]
+            );
+            let expected = if kind == JoinKind::LeftSemi {
+                vec![json!({"l":0})]
+            } else {
+                vec![json!({"l":1}), json!({"l":2}), json!({"l":3})]
+            };
+            let result = prepared
+                .collect_jsonl(&CancellationToken::default())
+                .unwrap();
+            assert_eq!(json_rows(&result), expected);
+        }
+    }
+    // Equality under OR is not a conjunct. Dropping just that branch
+    // would lose matches for which the comparison is false.
+    let either = Expression::new(
+        ExprId::new("either").unwrap(),
+        ExpressionKind::Binary {
+            left: Box::new(key()),
+            op: shardloom_core::BinaryOp::Or,
+            right: Box::new(earlier()),
+        },
+    );
+    for (on, has_condition) in [(key(), false), (either, true)] {
+        let plan = conditioned(&left, &right, JoinKind::LeftSemi, on);
+        let prepared = prepare(&[&left, &right], &plan);
+        let PreparedRoot::Bound(root) = &prepared.root else {
+            panic!("bound join")
+        };
+        let NodeKind::Join { spec, .. } = &root.kind else {
+            panic!("join")
+        };
+        assert_eq!(spec.condition.is_some(), has_condition);
+        let result = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        assert_eq!(
+            json_rows(&result),
+            vec![json!({"l":0}), json!({"l":1}), json!({"l":2})]
+        );
+    }
+}
+
+#[test]
 fn build_predicate_filters_only_non_preserved_builds_and_preserves_duplicate_positions() {
     let a = [Some(7), Some(2), Some(7), None, Some(9)];
     let b = [Some(2), Some(7), Some(7), None, Some(7), Some(3)];

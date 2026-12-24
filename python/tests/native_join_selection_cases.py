@@ -283,6 +283,53 @@ def check_wrapped_probe(test):
                     test.assertEqual(work["aggregate_rows"], sum(row["hits"] for row in expected))
 
 
+def check_ordered_witnesses(test):
+    """A later witness may match even when earlier ones for the key did not."""
+    import pyarrow.orc as orc
+    import shardloom as sl
+
+    pa, relation, column = test.pa, test.native.Relation, test.native.Expression.column
+    builds = [(3 * i, None if i == 41 or j == 1 else i + j) for i in range(320) for j in range(7)]
+    builds.append((None, 999))
+    probes = [(i, i, i // 3 + i % 7) for i in range(970)] + [(970, 3, None), (971, None, 0)]
+    left_data = pa.table(dict(id=[p[0] for p in probes], k=[p[1] for p in probes],
+                              amount=[p[2] for p in probes]))
+    right_data = pa.table(dict(k=[b[0] for b in builds], threshold=[b[1] for b in builds]))
+    matches = {i for i, key, value in probes if key is not None and value is not None
+               and any(k == key and n is not None and value < n for k, n in builds)}
+    condition = "f.k=d.k AND f.amount<d.threshold"
+    residual = column("left.amount") < column("right.threshold")
+
+    def check(get):
+        work = json.loads(get("local_primitive_native_io_join_work_json"))["runtime_filter"]
+        test.assertEqual(work["ordered_range_builds"], 1, work)
+        test.assertEqual(work["build_keys"], 319, work)
+
+    with tempfile.TemporaryDirectory() as root, \
+            sl.context(transport="native", memory_bytes=128 << 20, max_parallelism=2) as ctx:
+        for suffix in ("parquet", "arrow", "orc", "vortex"):
+            left, right = (Path(root) / f"{name}.{suffix}" for name in ("facts", "limits"))
+            for path, table in ((left, left_data), (right, right_data)):
+                if suffix == "orc":
+                    orc.write_table(table, path, batch_size=512, stripe_size=8192)
+                else:
+                    _write(test, path, table)
+            for kind in ("semi", "anti"):
+                with test.subTest(suffix=suffix, kind=kind):
+                    expected = [dict(left_id=i) for i, *_ in probes if (i in matches) == (kind == "semi")]
+                    frame = (ctx.read(left).join(ctx.read(right), condition=condition, how=kind)
+                             .select("f.id AS left_id").sort("left_id", nulls="last"))
+                    typed = (relation.scan(str(left)).join(
+                        relation.scan(str(right)), [("k", "k")], [("left", "id", "left_id")],
+                        kind=f"left_{kind}", condition=residual,
+                    ).sort([("left_id", False, "last")]))
+                    sql = (f"SELECT f.id AS left_id FROM '{left}' AS f LEFT {kind.upper()} JOIN '{right}' AS d "
+                           f"ON {condition} ORDER BY left_id NULLS LAST")
+                    for result in test.all_surfaces(frame, typed, sql, report_check=check):
+                        test.assertEqual(result.schema, pa.schema([("left_id", pa.int64())]))
+                        test.assertEqual(result.to_pylist(), expected)
+
+
 def check_residual_join(test):
     """An ON filter sees candidate rows before an outer join adds missing rows."""
     import shardloom as sl

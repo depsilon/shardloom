@@ -53,12 +53,12 @@ mod vector_tests;
 impl Binder<'_> {
     pub(super) fn join_condition(
         &mut self,
-        condition: Option<&Input>,
+        join: &super::JoinInput<'_>,
         left: &[(String, DType)],
         right: &[(String, DType)],
     ) -> Result<Option<crate::local_primitives::native_relational_join::Condition>> {
         use crate::relational_query::VortexRelationalSide as Side;
-        let Some(condition) = condition else {
+        let Some(condition) = join.condition else {
             return Ok(None);
         };
         self.charge((left.len() + right.len()) * 8192)?;
@@ -70,6 +70,9 @@ impl Binder<'_> {
         }
         let expression = self.expression(condition, &fields, 0)?;
         boolean(&expression.dtype)?;
+        let Some(expression) = super::join_predicate::residual(expression, join) else {
+            return Ok(None);
+        };
         let mut used = Vec::new();
         expression.visit_columns(&mut |name| {
             if !used.iter().any(|prior: &String| prior == name) {

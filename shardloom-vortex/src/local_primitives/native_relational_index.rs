@@ -20,6 +20,9 @@ pub(super) use adaptive::{JoinKeys, Ordinals, ProbeBloomFilter, ProbeMembership}
 #[path = "native_relational_index_integer.rs"]
 pub(super) mod integer;
 
+#[path = "native_relational_index_rank.rs"]
+mod rank;
+
 #[path = "native_relational_index_runs.rs"]
 mod runs;
 pub(super) use runs::Sequence;

@@ -190,7 +190,9 @@ fn extrema_use_one_witness_range_per_non_null_key_and_release_it_after_cancellat
         for _ in 0..128 {
             join.build(data.clone(), context, 1)?;
         }
-        assert_eq!(join.index.unique_rows(), 1);
+        // A single repeated witness needs one state and no hash buckets.
+        assert_eq!(join.index.unique_rows(), 0);
+        assert_eq!(join.extrema.as_ref().unwrap().len(), 1);
         assert_eq!(join.right.rows(), 0);
         token.cancel();
         join.build(data, context, 1)
@@ -201,6 +203,108 @@ fn extrema_use_one_witness_range_per_non_null_key_and_release_it_after_cancellat
     ));
     drop(session);
     assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+/// The ordinary residual evaluator is independent of witness compaction.
+/// Include absent keys between hits, a cross-batch tie and an incomplete
+/// final word in both directions, at both signed limits.
+#[test]
+fn ordered_witnesses_share_exact_source_membership_and_survive_late_inversion() {
+    use crate::local_primitives::native_relational_probe_filter::apply_membership_mask;
+    let session = ResidentVortexSession::new(32 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    for step in [1_i64, 5, -1, -5, 97, -97] {
+        let origin = if step < 0 { i64::MAX } else { i64::MIN };
+        let at = |i: i64| Some(origin + step * i);
+        for kind in [Kind::LeftSemi, Kind::LeftAnti] {
+            for reversed in [false, true] {
+                let spec = binding(kind, ComparisonOp::NotEq, reversed);
+                let mut build: Vec<_> = (0..259)
+                    .flat_map(|i| {
+                        [
+                            (at(i), Some(i)),
+                            (at(i), None),
+                            (None, Some(i)),
+                            (at(i), Some(i + i64::from(i % 2 == 0))),
+                        ]
+                    })
+                    .collect();
+                if reversed {
+                    // This revisits an otherwise unique odd witness in the first
+                    // word. The ordinary index must see the updated maximum.
+                    build.push((at(3), Some(10_000)));
+                }
+                let mut probes: Vec<_> = (0..261).map(|i| (at(i), Some(i))).collect();
+                probes.extend([(None, Some(1)), (at(3), None), (at(0), Some(i64::MAX))]);
+                if step.abs() > 1 {
+                    probes.push((Some(origin + step.signum()), Some(1)));
+                }
+                let rows = records(&probes, false);
+                session
+                    .with_native_execution_context(&CancellationToken::default(), |context| {
+                        let mut ordinary = Join::new(&spec, context.memory())?;
+                        let mut ordered = Join::bound(&spec, &columns(), context.memory())?;
+                        for (i, part) in build.chunks(65).enumerate() {
+                            let batch = records(part, i % 2 == 1);
+                            ordinary.build(batch.clone(), context, 13)?;
+                            ordered.build(batch, context, 13)?;
+                        }
+                        let mut expected = Vec::new();
+                        ordinary.consume(rows.clone(), context, 13, &mut |array| {
+                            expected.extend(pairs(&array));
+                            Ok(())
+                        })?;
+                        let shared = ordered.into_shared(&columns(), context)?;
+                        assert_eq!(shared.right.rows(), 0);
+                        assert_eq!(shared.index.unique_rows(), 259);
+                        let work = shared.join_work()?.runtime_filter;
+                        assert_eq!(work.build_keys, 259);
+                        assert_eq!(
+                            work.consecutive_builds,
+                            u64::from(!reversed && step.abs() == 1)
+                        );
+                        assert_eq!(
+                            work.ordered_range_builds,
+                            u64::from(!reversed && step.abs() != 1)
+                        );
+                        if !reversed && step.abs() == 5 {
+                            assert_eq!(
+                                work.ordered_range_bytes,
+                                21 * (8 + size_of::<usize>() as u64)
+                            );
+                        }
+                        let filter = shared.probe_runtime_filters(context)?;
+                        if kind == Kind::LeftAnti {
+                            assert!(filter.is_empty());
+                        } else if !reversed {
+                            let mask =
+                                apply_membership_mask(&rows, &filter, None, context)?.into_mask();
+                            for (i, (k, _)) in probes.iter().enumerate() {
+                                assert_eq!(
+                                    mask.value(i),
+                                    k.is_some() && build.iter().any(|(key, _)| key == k),
+                                    "key={k:?} step={step}"
+                                );
+                            }
+                        }
+                        let mut actual = Vec::new();
+                        shared.consume_shared(rows.clone(), context, 17, &mut |array| {
+                            actual.extend(pairs(&array));
+                            Ok(())
+                        })?;
+                        assert_eq!(
+                            actual, expected,
+                            "step {step} reversed {reversed} kind {kind:?}"
+                        );
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+        }
+    }
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+    assert_eq!(memory.snapshot().denied_reservations, 0);
 }
 
 #[test]
