@@ -15,6 +15,31 @@ pub(super) enum ProjectionScope {
     Held,
 }
 
+fn empty_demand() -> SourceDemand {
+    SourceDemand {
+        projection: ProjectionRequest::Columns(Vec::new()),
+        predicates: Vec::new(),
+        max_rows: Some(0),
+    }
+}
+
+// Scan binding has already rejected duplicate names within each projection.
+// Intersect against earlier consumers before extending their physical union.
+fn include_columns(demand: &mut SourceDemand, columns: &[String]) -> Result<bool> {
+    let ProjectionRequest::Columns(wanted) = &mut demand.projection else {
+        unreachable!()
+    };
+    let mut overlap = false;
+    for name in columns {
+        if wanted.iter().any(|column| column.as_str() == name) {
+            overlap = true;
+        } else {
+            wanted.push(ColumnRef::new(name)?);
+        }
+    }
+    Ok(overlap)
+}
+
 impl Binder<'_> {
     pub(super) fn projection_scope(&self, node: &Node) -> Option<ProjectionScope> {
         use ProjectionScope::{Held, Local};
@@ -99,7 +124,12 @@ impl Binder<'_> {
         // A pivot may have consumed and compiled earlier definitions.
         let retained = &self.retained.values[self.demanded_retained..];
         self.demanded_retained = self.retained.values.len();
+        // Skip the demand walk on a single file or a set of distinct inputs.
+        let repeated = self.execution.is_none()
+            && self.bound_file_scans > self.sources.values.len()
+            && !self.sources.values.is_empty();
         if !local
+            && !repeated
             && !self.bound_limits
             && !self
                 .memory_sources
@@ -109,20 +139,23 @@ impl Binder<'_> {
         {
             return Ok(());
         }
-        // Only local columnar descriptors combine references. A direct scan
-        // borrows the bound tree and needs no temporary demand allocations.
         let _scratch = local
             .then(|| self.session.reserve_input_scratch(self.metadata.bytes()))
             .transpose()?;
         let mut demands = if local {
-            vec![
-                SourceDemand {
-                    projection: ProjectionRequest::Columns(Vec::new()),
-                    predicates: Vec::new(),
-                    max_rows: Some(0),
-                };
-                self.batch_sources.values.len()
-            ]
+            vec![empty_demand(); self.batch_sources.values.len()]
+        } else {
+            Vec::new()
+        };
+        // Extra projection metadata is optional. Decline under pressure
+        // without reclaiming mandatory state or changing either projection.
+        let file_scratch = if repeated {
+            self.session.memory().try_reserve(self.metadata.bytes())?
+        } else {
+            None
+        };
+        let mut files = if file_scratch.is_some() {
+            vec![(empty_demand(), false); self.sources.values.len()]
         } else {
             Vec::new()
         };
@@ -136,20 +169,25 @@ impl Binder<'_> {
                         return Ok(false);
                     }
                     let demand = &mut demands[*index];
-                    let ProjectionRequest::Columns(wanted) = &mut demand.projection else {
-                        unreachable!()
-                    };
-                    for name in columns {
-                        if !wanted.iter().any(|column| column.as_str() == name) {
-                            wanted.push(ColumnRef::new(name)?);
-                        }
-                    }
+                    include_columns(demand, columns)?;
                     demand.predicates.push(predicate.clone());
                     demand.max_rows = demand
                         .max_rows
                         .zip(rows)
                         .map(|(old, new)| old.max(new.end as u64));
                     return Ok(false);
+                }
+                if let ScanSource::File(index) = source
+                    && let Some((demand, overlap)) = files.get_mut(*index)
+                    && rows.is_none()
+                    && plan.source_order_limit.is_none()
+                {
+                    // Empty physical names cannot become a ColumnRef.
+                    // Optional byte reuse must never reject an otherwise
+                    // legal held schema, including whitespace-only fields.
+                    if !*overlap && columns.iter().all(|name| !name.trim().is_empty()) {
+                        *overlap = include_columns(demand, columns)?;
+                    }
                 }
                 // File, retained array and resident memory readers all address
                 // physical rows. A range belongs to this scan, never its siblings.
@@ -163,8 +201,21 @@ impl Binder<'_> {
                 Ok(false)
             },
         )?;
-        // Deferred/correlated discovery may introduce additional requirements.
-        // Keep complete local schemas until every reference is known.
+        // Deferred discovery may introduce additional requirements.
+        // Store the hint on the binding so pipeline compilation and worker
+        // selection cannot discard it when they specialize a scan.
+        if complete && let Some(mut scratch) = file_scratch {
+            let mut indices = Vec::new();
+            for (index, (_, overlap)) in files.iter().enumerate() {
+                if *overlap {
+                    indices.push(index);
+                }
+            }
+            drop(files);
+            scratch.resize((indices.capacity() * size_of::<usize>()) as u64)?;
+            self.metadata.absorb(&mut scratch)?;
+            self.repeated_files = indices;
+        }
         if !complete || !local {
             return Ok(());
         }

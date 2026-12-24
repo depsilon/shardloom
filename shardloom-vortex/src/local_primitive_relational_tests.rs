@@ -80,6 +80,8 @@ mod prepared_sample_tests;
 mod probe_attribution_tests;
 #[path = "local_primitive_relational_provider_tests.rs"]
 mod provider_tests;
+#[path = "local_primitive_relational_repeated_input_tests.rs"]
+mod repeated_input_tests;
 #[path = "local_primitive_relational_retained_tests.rs"]
 mod retained_tests;
 #[path = "local_primitive_relational_scalar_tests.rs"]

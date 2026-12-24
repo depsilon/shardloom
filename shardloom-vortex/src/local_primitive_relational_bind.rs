@@ -75,6 +75,8 @@ pub(super) struct Binder<'a> {
     outer_fields: Option<Vec<(String, DType)>>,
     parameterized_binding: bool,
     bound_limits: bool,
+    bound_file_scans: usize,
+    repeated_files: Vec<usize>,
     // Scoped to the current branch. Direct output and prefix consumers
     // observe the written product's left-to-right enumeration order.
     product_order: cross::Order,
@@ -116,6 +118,7 @@ fn invalid_memory_source(streaming: bool) -> shardloom_core::ShardLoomError {
 
 pub(super) struct BoundSources {
     pub(super) sources: Vec<PreparedVortexSource>,
+    pub(super) repeated_files: Vec<usize>,
     pub(super) source_paths: Vec<PathBuf>,
     pub(super) memory_sources: Vec<(shardloom_core::DatasetUri, ResidentMemorySource)>,
     #[cfg(feature = "vortex-write")]
@@ -189,6 +192,8 @@ impl<'a> Binder<'a> {
             outer_fields: None,
             parameterized_binding: false,
             bound_limits: false,
+            bound_file_scans: 0,
+            repeated_files: Vec::new(),
             product_order: cross::Order::Written,
             demanded_retained: 0,
             observation_names: std::collections::BTreeSet::new(),
@@ -265,6 +270,7 @@ impl<'a> Binder<'a> {
         Ok(BoundSources {
             sources,
             source_paths: paths,
+            repeated_files: self.repeated_files,
             memory_sources,
             #[cfg(feature = "vortex-write")]
             owned_array_sources,
@@ -789,7 +795,10 @@ impl<'a> Binder<'a> {
             .map(|predicate| MaterializedPredicateEvaluator::compile(predicate, &columns))
             .transpose()?;
         let source = match source {
-            SourceIndex::File(index) => ScanSource::File(index),
+            SourceIndex::File(index) => {
+                self.bound_file_scans = self.bound_file_scans.saturating_add(1);
+                ScanSource::File(index)
+            }
             SourceIndex::Memory(index) => ScanSource::Memory(Box::new(scan::input_projection(
                 &self.memory_sources.values[index].1,
                 &columns,
