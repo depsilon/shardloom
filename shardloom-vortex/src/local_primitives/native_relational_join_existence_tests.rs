@@ -43,7 +43,7 @@ fn check_case(left: &ArrayRef, right: &[ArrayRef], expected_semi: &[u64], unique
                 .with_native_execution_context(&CancellationToken::default(), |context| {
                     let mut join = Join::new(&binding, context.memory())?;
                     if ordinary {
-                        join.membership = None; // Preserve the original consumer as a test oracle.
+                        join.existence = None; // Preserve the original consumer as a test oracle.
                     }
                     for batch in right {
                         join.build(batch.clone(), context, 2)?;
@@ -51,7 +51,9 @@ fn check_case(left: &ArrayRef, right: &[ArrayRef], expected_semi: &[u64], unique
                     if !ordinary {
                         assert_eq!(join.right.rows(), 0);
                         assert_eq!(join.index.unique_rows(), 0);
-                        let membership = join.membership.as_ref().unwrap();
+                        let Some(Existence::Keys(membership)) = &join.existence else {
+                            panic!("expected general membership keys")
+                        };
                         assert_eq!(membership.rows(), unique);
                         if unique == 0 {
                             assert!(membership.source_range(0..0).is_err());
@@ -194,7 +196,7 @@ fn existence_membership_keeps_compound_null_short_circuit_and_late_nonfinite_fai
                 session.with_native_execution_context(&CancellationToken::default(), |context| {
                     let mut join = Join::new(&binding, context.memory())?;
                     if ordinary {
-                        join.membership = None;
+                        join.existence = None;
                     }
                     join.build(array.clone(), context, 1)?;
                     let mut actual = Vec::new();
@@ -274,7 +276,7 @@ fn existence_membership_rejects_malformed_domains_and_observed_dictionary_codes(
                 .with_native_execution_context(&CancellationToken::default(), |context| {
                     let mut join = Join::new(&binding, context.memory())?;
                     if ordinary {
-                        join.membership = None;
+                        join.existence = None;
                     }
                     join.build(keyed(keys.clone(), 20..22), context, 1)
                 })

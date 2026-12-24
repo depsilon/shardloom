@@ -295,15 +295,19 @@ def check_ordered_witnesses(test):
     left_data = pa.table(dict(id=[p[0] for p in probes], k=[p[1] for p in probes],
                               amount=[p[2] for p in probes]))
     right_data = pa.table(dict(k=[b[0] for b in builds], threshold=[b[1] for b in builds]))
-    matches = {i for i, key, value in probes if key is not None and value is not None
+    ordered = {i for i, key, value in probes if key is not None and value is not None
                and any(k == key and n is not None and value < n for k, n in builds)}
-    condition = "f.k=d.k AND f.amount<d.threshold"
-    residual = column("left.amount") < column("right.threshold")
+    keys = {key for key, _ in builds if key is not None}
+    present = {i for i, key, _ in probes if key in keys}
+    conditions = (
+        ("f.k=d.k", None, present, 320),
+        ("f.k=d.k AND f.amount<d.threshold", column("left.amount") < column("right.threshold"), ordered, 319),
+    )
 
-    def check(get):
+    def check(get, expected_keys):
         work = json.loads(get("local_primitive_native_io_join_work_json"))["runtime_filter"]
         test.assertEqual(work["ordered_range_builds"], 1, work)
-        test.assertEqual(work["build_keys"], 319, work)
+        test.assertEqual(work["build_keys"], expected_keys, work)
 
     with tempfile.TemporaryDirectory() as root, \
             sl.context(transport="native", memory_bytes=128 << 20, max_parallelism=2) as ctx:
@@ -314,20 +318,24 @@ def check_ordered_witnesses(test):
                     orc.write_table(table, path, batch_size=512, stripe_size=8192)
                 else:
                     _write(test, path, table)
-            for kind in ("semi", "anti"):
-                with test.subTest(suffix=suffix, kind=kind):
-                    expected = [dict(left_id=i) for i, *_ in probes if (i in matches) == (kind == "semi")]
-                    frame = (ctx.read(left).join(ctx.read(right), condition=condition, how=kind)
-                             .select("f.id AS left_id").sort("left_id", nulls="last"))
-                    typed = (relation.scan(str(left)).join(
-                        relation.scan(str(right)), [("k", "k")], [("left", "id", "left_id")],
-                        kind=f"left_{kind}", condition=residual,
-                    ).sort([("left_id", False, "last")]))
-                    sql = (f"SELECT f.id AS left_id FROM '{left}' AS f LEFT {kind.upper()} JOIN '{right}' AS d "
-                           f"ON {condition} ORDER BY left_id NULLS LAST")
-                    for result in test.all_surfaces(frame, typed, sql, report_check=check):
-                        test.assertEqual(result.schema, pa.schema([("left_id", pa.int64())]))
-                        test.assertEqual(result.to_pylist(), expected)
+            for condition, residual, matches, count in conditions:
+                def verify(get, expected_keys=count):
+                    check(get, expected_keys)
+
+                for kind in ("semi", "anti"):
+                    with test.subTest(suffix=suffix, kind=kind, condition=condition):
+                        expected = [dict(left_id=i) for i, *_ in probes if (i in matches) == (kind == "semi")]
+                        frame = (ctx.read(left).join(ctx.read(right), condition=condition, how=kind)
+                                 .select("f.id AS left_id").sort("left_id", nulls="last"))
+                        typed = (relation.scan(str(left)).join(
+                            relation.scan(str(right)), [("k", "k")], [("left", "id", "left_id")],
+                            kind=f"left_{kind}", condition=residual,
+                        ).sort([("left_id", False, "last")]))
+                        sql = (f"SELECT f.id AS left_id FROM '{left}' AS f LEFT {kind.upper()} JOIN '{right}' AS d "
+                               f"ON {condition} ORDER BY left_id NULLS LAST")
+                        for result in test.all_surfaces(frame, typed, sql, report_check=verify):
+                            test.assertEqual(result.schema, pa.schema([("left_id", pa.int64())]))
+                            test.assertEqual(result.to_pylist(), expected)
 
 
 def check_residual_join(test):

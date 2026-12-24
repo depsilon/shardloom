@@ -360,6 +360,7 @@ impl<'a> Plan<'a> {
                 return Err(failed("join stage requires its bound probe input"));
             };
             let mut join = Join::bound(stage.spec, &left.fields, context.memory())?;
+            let consumes_signed = prepared.consumes_join_input(&join, stage.right, metrics);
             prepared.run(
                 stage.right,
                 context,
@@ -368,7 +369,11 @@ impl<'a> Plan<'a> {
                 None,
                 &mut |array| {
                     join.build(
-                        metrics.detach_join_build(array, context)?,
+                        if consumes_signed {
+                            array
+                        } else {
+                            metrics.detach_join_build(array, context)?
+                        },
                         context,
                         batch_rows,
                     )

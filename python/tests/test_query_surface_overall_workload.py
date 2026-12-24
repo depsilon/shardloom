@@ -538,6 +538,17 @@ if loaded:
         self.check_reader_pair("grouped-validation", "vortex", (
             (23_089_546_126, 23_597_784_749), (23_739_791_210, 24_258_268_591)))
 
+    def test_signed_membership_preserves_the_scored_drop_before_its_exception(self):
+        root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
+        folder = root / "signed-membership"
+        self.check_transition(root / "ordered-witness-index", folder, 110, 0)
+        self.check_four_inputs(folder, "drop", {
+            "ShardLoom": (15_051_591_786, 15_451_635_539),
+            "Vortex": (21_299_601_993, 21_814_639_580),
+            "ORC": (19_137_143_499, 19_521_655_216),
+            "IPC": (13_723_303_507, 14_107_851_245),
+        })
+
     def test_ordered_witness_index_replays_all_four_inputs(self):
         root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
         folder = root / "ordered-witness-index"

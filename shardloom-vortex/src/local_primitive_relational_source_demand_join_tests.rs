@@ -324,6 +324,69 @@ fn expected_pairs(
 }
 
 #[test]
+fn private_signed_membership_consumes_keys_once_with_or_without_direct_aggregation() {
+    let left_keys = [
+        Some(0),
+        None,
+        Some(3),
+        Some(7),
+        Some(384),
+        Some(385),
+        Some(3),
+    ];
+    let right_keys: Vec<_> = (0..129)
+        .flat_map(|n| [Some(n * 3), None, Some(n * 3)])
+        .collect();
+    let left = key_fixture(&left_keys);
+    let right = grouped_key_fixture(&right_keys, 31);
+    for kind in [JoinKind::LeftSemi, JoinKind::LeftAnti] {
+        let expected = expected_pairs(&left_keys, &right_keys, kind);
+        for reduce in [false, true] {
+            let input = joined(&left, &right, kind);
+            let plan = if reduce {
+                aggregate(input, false)
+            } else {
+                project(input, &[("left_other", "l")])
+            };
+            let prepared = prepare(&[&left, &right], &plan);
+            let before = prepared.snapshot().memory.reserved_bytes;
+            let result = prepared
+                .collect_jsonl(&CancellationToken::default())
+                .unwrap();
+            let input = result.execution.input.as_ref().unwrap();
+            assert!(input.end_of_input_observed && input.output_ownership_detached);
+            assert_eq!(
+                (
+                    input.join_build_rows_detached,
+                    input.join_build_batches_detached
+                ),
+                (0, 0)
+            );
+            let work = result.execution.native_io_certificate.join_work;
+            assert_eq!(
+                (
+                    work.runtime_filter.ordered_range_builds,
+                    work.runtime_filter.build_keys
+                ),
+                (1, 129)
+            );
+            assert_eq!(work.direct_aggregate.source_batches_direct > 0, reduce);
+            if reduce {
+                assert_eq!(json_rows(&result), [json!({"rows": expected.len()})]);
+            } else {
+                assert_eq!(json_rows(&result), expected);
+            }
+            drop(result);
+            prepared
+                .session
+                .shared_memory_pool()
+                .reclaim_optional_memory();
+            assert_eq!(prepared.snapshot().memory.reserved_bytes, before);
+        }
+    }
+}
+
+#[test]
 fn parquet_dense_probe_interval_applies_membership_once_and_keeps_duplicate_matches() {
     // One physical group so the debug observer sees the complete input.
     let probe = (0..8209)

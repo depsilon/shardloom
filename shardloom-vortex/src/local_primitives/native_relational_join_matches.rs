@@ -156,7 +156,7 @@ impl Join<'_> {
             || (self.build_finished
                 && self.spec.kind == Kind::Inner
                 && self.spec.admits_positions()
-                && self.membership.is_none())
+                && self.existence.is_none())
     }
 
     /// A duplicate-preserving inner join must keep its complete match
@@ -165,9 +165,9 @@ impl Join<'_> {
         self.build_finished
             && self.spec.admits_positions()
             && if self.spec.short_circuit() {
-                self.membership.is_some()
+                self.existence.is_some()
             } else {
-                self.membership.is_none() && !self.index.has_duplicates()
+                self.existence.is_none() && !self.index.has_duplicates()
             }
     }
 

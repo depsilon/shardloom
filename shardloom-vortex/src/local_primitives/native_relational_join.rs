@@ -60,45 +60,71 @@ mod extrema;
 mod integer;
 #[path = "native_relational_join_matches.rs"]
 mod matches;
+#[path = "native_relational_join_witnesses.rs"]
+mod witnesses;
 pub(super) use matches::{BuildRows, NullableBuild};
 #[cfg(feature = "vortex-write")]
 #[path = "native_relational_join_spill.rs"]
 pub(super) mod spill;
+
+// Each existence join owns exactly one representation. All three use
+// ordinary native key semantics and the same sealed source filter.
+// Keep the largest variant inside the already charged join stage. A
+// separate allocation would outlive the stage's size reservation.
+#[allow(clippy::large_enum_variant)]
+enum Existence<'a> {
+    Keys(RowSet<'a>),
+    Signed(witnesses::Witnesses<()>),
+    Ordered(extrema::Extrema),
+}
+
+impl<'a> Existence<'a> {
+    fn bind(
+        spec: &'a Spec,
+        left: &[(String, DType)],
+        memory: &LiveMemoryPool,
+    ) -> Result<Option<Self>> {
+        if !spec.short_circuit() || spec.right_keys.is_empty() {
+            return Ok(None);
+        }
+        if spec.condition.is_some() {
+            return Ok(extrema::Extrema::bind(spec, left, memory)?.map(Self::Ordered));
+        }
+        if spec.signed_existence(left) {
+            return Ok(Some(Self::Signed(witnesses::Witnesses::new(memory)?)));
+        }
+        Ok(Some(Self::Keys(RowSet::with_nulls_equal(
+            &spec.right_key_fields,
+            &spec.right_keys,
+            false,
+            memory,
+        )?)))
+    }
+
+    fn into_shared(self) -> Existence<'static> {
+        match self {
+            Self::Keys(keys) => Existence::Keys(keys.into_shared()),
+            Self::Signed(keys) => Existence::Signed(keys),
+            Self::Ordered(bounds) => Existence::Ordered(bounds),
+        }
+    }
+}
 
 pub(super) struct Join<'a> {
     spec: SharedRef<'a, Spec>,
     right: Table,
     index: RowIndex,
     matched: Option<RowCoverage>,
-    membership: Option<RowSet<'a>>,
-    extrema: Option<extrema::Extrema>,
+    existence: Option<Existence<'a>>,
     build_finished: bool,
     integer: integer::State,
     sequence: Option<Sequence>,
 }
 
 impl<'a> Join<'a> {
+    #[cfg(test)]
     pub(super) fn new(spec: &'a Spec, memory: &LiveMemoryPool) -> Result<Self> {
-        Ok(Self {
-            spec: SharedRef::Borrowed(spec),
-            right: Table::new(memory)?,
-            index: RowIndex::new(memory)?,
-            matched: spec
-                .tracks_build_matches()
-                .then(|| RowCoverage::new(memory))
-                .transpose()?,
-            build_finished: false,
-            extrema: None,
-            integer: integer::State::default(),
-            sequence: None,
-            membership: (spec.short_circuit()
-                && spec.condition.is_none()
-                && !spec.right_keys.is_empty())
-            .then(|| {
-                RowSet::with_nulls_equal(&spec.right_key_fields, &spec.right_keys, false, memory)
-            })
-            .transpose()?,
-        })
+        Self::bound(spec, &[], memory)
     }
 
     /// Binding the probe type lets the same build keep a checked integer
@@ -108,23 +134,37 @@ impl<'a> Join<'a> {
         left: &[(String, DType)],
         memory: &LiveMemoryPool,
     ) -> Result<Self> {
-        let mut join = Self::new(spec, memory)?;
-        join.sequence = integer::admits_sequence(spec, left).then(Sequence::default);
-        if let Some(extrema) = extrema::Extrema::bind(spec, left, memory)? {
-            join.index = RowIndex::for_set(memory)?;
-            join.extrema = Some(extrema);
-        }
-        Ok(join)
+        let existence = Existence::bind(spec, left, memory)?;
+        Ok(Self {
+            spec: SharedRef::Borrowed(spec),
+            right: Table::new(memory)?,
+            index: if matches!(
+                existence,
+                Some(Existence::Signed(_) | Existence::Ordered(_))
+            ) {
+                RowIndex::for_set(memory)?
+            } else {
+                RowIndex::new(memory)?
+            },
+            matched: spec
+                .tracks_build_matches()
+                .then(|| RowCoverage::new(memory))
+                .transpose()?,
+            build_finished: false,
+            existence,
+            integer: integer::State::default(),
+            sequence: integer::admits_sequence(spec, left).then(Sequence::default),
+        })
     }
 
-    /// Ordered witnesses copy two signed values into execution-local state.
-    /// No array, child buffer, key view or selection escapes this callback.
-    /// An additional field can still owe validation at the stream boundary.
+    /// Each signed witness owns its key and optional bounds. No array,
+    /// child buffer, key view or selection escapes this callback. Extra
+    /// fields can still owe validation at the stream boundary.
     pub(super) fn consumes_signed_build(&self, fields: &[(String, DType)]) -> bool {
-        self.extrema.is_some()
-            && fields
-                .iter()
-                .all(|(_, dtype)| matches!(dtype, DType::Primitive(p, _) if p.is_signed_int()))
+        matches!(
+            self.existence,
+            Some(Existence::Ordered(_) | Existence::Signed(_))
+        ) && fields.iter().all(|(_, dtype)| witnesses::signed(dtype))
     }
 
     pub(super) fn build(
@@ -139,11 +179,23 @@ impl<'a> Join<'a> {
                 "native join build is sealed; no further rows may be inserted",
             ));
         }
-        if let Some(extrema) = &mut self.extrema {
-            return extrema.build(&self.spec, &mut self.index, array, context);
-        }
-        if let Some(membership) = &mut self.membership {
-            let retained = membership.insert_batch(array, None, context, batch_rows, None)?;
+        if let Some(existence) = &mut self.existence {
+            if batch_rows == 0 {
+                return Err(failed("set output batch rows must be positive"));
+            }
+            let retained = match existence {
+                Existence::Ordered(bounds) => {
+                    return bounds.build(&self.spec, &mut self.index, array, context);
+                }
+                Existence::Signed(keys) => {
+                    let old = keys.len();
+                    keys.build(&self.spec, &mut self.index, array, context)?;
+                    (keys.len() - old) as u64
+                }
+                Existence::Keys(keys) => {
+                    keys.insert_batch(array, None, context, batch_rows, None)?
+                }
+            };
             #[cfg(all(test, debug_assertions))]
             super::native_relational_observation::record(|counts| {
                 counts.join_retained_right_rows += retained;
@@ -240,8 +292,7 @@ impl<'a> Join<'a> {
             right: self.right,
             index: self.index,
             matched: self.matched,
-            membership: self.membership.map(RowSet::into_shared),
-            extrema: self.extrema,
+            existence: self.existence.map(Existence::into_shared),
             integer: self.integer,
             sequence: None,
             build_finished: true,
@@ -257,21 +308,30 @@ impl<'a> Join<'a> {
         if self.build_finished {
             return Ok(());
         }
-        if let Some(extrema) = &mut self.extrema {
-            let keys = extrema.finish(&mut self.index, context)?;
-            self.index.seal_join(keys, context.cancellation())?;
-        } else if let Some(membership) = &mut self.membership {
-            // Existence joins retain just one representative per distinct key.
-            // Prove the order on that compact index, never on the original input.
-            let order = integer::checked_ordinals(
-                &self.spec,
-                membership.table(),
-                membership.index()?,
-                left_fields,
-                context,
-            )?;
-            membership.seal_join(order, context)?;
-            self.integer.reuse_membership(membership.index()?);
+        if let Some(existence) = &mut self.existence {
+            match existence {
+                Existence::Ordered(bounds) => {
+                    let keys = bounds.witnesses.finish(&mut self.index, context)?;
+                    self.index.seal_join(keys, context.cancellation())?;
+                }
+                Existence::Signed(keys) => {
+                    keys.seal(&mut self.index, context)?;
+                    self.integer.reuse_membership(&self.index);
+                }
+                Existence::Keys(membership) => {
+                    // Existence joins retain just one representative per distinct key.
+                    // Prove the order on that compact index, never on the original input.
+                    let order = integer::checked_ordinals(
+                        &self.spec,
+                        membership.table(),
+                        membership.index()?,
+                        left_fields,
+                        context,
+                    )?;
+                    membership.seal_join(order, context)?;
+                    self.integer.reuse_membership(membership.index()?);
+                }
+            }
         } else if !self.spec.right_keys.is_empty() {
             let ordered = match (&self.sequence, left_fields) {
                 (Some(sequence), Some(fields)) if integer::admits_sequence(&self.spec, fields) => {
@@ -321,10 +381,11 @@ impl<'a> Join<'a> {
         if keys.len() != self.spec.left_keys.len() {
             return Err(failed("probe filter key count differs from the bound join"));
         }
-        let (table, index): (&dyn BuildKeys, _) = match (&self.membership, &self.extrema) {
-            (Some(membership), _) => (membership.table(), membership.index()?),
-            (_, Some(extrema)) => (extrema, &self.index),
-            _ => (&self.right, &self.index),
+        let (table, index): (&dyn BuildKeys, _) = match &self.existence {
+            Some(Existence::Keys(keys)) => (keys.table(), keys.index()?),
+            Some(Existence::Ordered(bounds)) => (&bounds.witnesses, &self.index),
+            Some(Existence::Signed(keys)) => (keys, &self.index),
+            None => (&self.right, &self.index),
         };
         super::native_relational_probe_filter::build_probe_filters(
             self.spec.kind,
@@ -338,9 +399,9 @@ impl<'a> Join<'a> {
     }
 
     pub(super) fn join_work(&self) -> Result<shardloom_core::native_join_work::NativeJoinWork> {
-        match &self.membership {
-            Some(membership) => membership.join_work(),
-            None => self.index.join_work(),
+        match &self.existence {
+            Some(Existence::Keys(keys)) => keys.join_work(),
+            _ => self.index.join_work(),
         }
     }
 
@@ -456,7 +517,7 @@ impl<'a> Join<'a> {
             }
             Ok(())
         };
-        if let Some(extrema) = &self.extrema {
+        if let Some(Existence::Ordered(extrema)) = &self.existence {
             extrema.probe(&self.spec, &self.index, left, context, &mut emit)?;
         } else if self.spec.condition.is_some() {
             self.consume_condition(left, context, batch_rows, &mut emit)?;
@@ -491,6 +552,17 @@ impl<'a> Join<'a> {
         probe_only: bool,
         emit: &mut impl FnMut(usize, Option<usize>) -> Result<()>,
     ) -> Result<()> {
+        let signed = match (&self.existence, integer) {
+            (Some(Existence::Signed(keys)), None) => {
+                let view = left.first_key()?;
+                Some((
+                    keys,
+                    view,
+                    super::native_relational_matches::IntegerKey::from_view(view, left.len())?,
+                ))
+            }
+            _ => None,
+        };
         // The build cannot change during a probe. Only duplicates need
         // the ordered chain or a hot range, including in a match frame.
         let unique = !self.index.has_duplicates();
@@ -498,7 +570,7 @@ impl<'a> Join<'a> {
             if row.is_multiple_of(1024) {
                 context.check_cancelled()?;
             }
-            if let Some(membership) = &self.membership {
+            if let Some(Existence::Keys(membership)) = &self.existence {
                 let found = match integer {
                     Some(probe) => probe.entry(row).is_some(),
                     None => membership.contains(left, row, context)?,
@@ -522,6 +594,18 @@ impl<'a> Join<'a> {
                     });
                 }
                 probe.entry(row)
+            } else if let Some((keys, view, direct)) = &signed {
+                let key = if let Some(direct) = direct {
+                    direct.value(row)
+                } else {
+                    let (key, local) = view.at(row)?;
+                    key.exact_i64(local)?
+                };
+                if let Some(key) = key {
+                    keys.lookup(&self.index, key, context)?
+                } else {
+                    None
+                }
             } else {
                 self.lookup(left, row, context)?
             };

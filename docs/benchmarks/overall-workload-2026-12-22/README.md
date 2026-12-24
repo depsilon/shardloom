@@ -1,10 +1,13 @@
 # Overall workload, December 22
 
-The [ordered witness index](ordered-witness-index/README.md) is the
-current four-input reference. All 444 answers verified. Parquet SQL
-through Arrow fell from 16.236823 s to 15.167200 s. The
-[tables](ordered-witness-index/timings.md) separate all 111 calls
-from the 109 matching competitor answers.
+The [signed membership build](signed-membership/README.md) is the
+current four-input reference by maintainer exception. All 444 answers
+verified. Parquet SQL through Arrow rose from 15.167200 s to 15.451636 s.
+The [tables](signed-membership/timings.md) preserve the scored drop and
+separate all 111 calls from the 109 matching competitor answers.
+
+The [ordered witness index](ordered-witness-index/README.md) lowered
+Parquet SQL through Arrow from 16.236823 s to 15.167200 s.
 
 The [parallel join build](shared-match-ranges/README.md) reduced the
 same workflow from 16.676712 s on the

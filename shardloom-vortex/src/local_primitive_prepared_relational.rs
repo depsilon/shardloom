@@ -2485,6 +2485,22 @@ impl PreparedVortexRelational {
         window.finish(context, batch_rows, consume)
     }
 
+    // Only our own typed readers can attest to a streamed signed payload.
+    // Keep external producers and unverified fields on the complete
+    // validation boundary, including in an aggregate over a join chain.
+    fn consumes_join_input(
+        &self,
+        join: &native_relational_join::Join<'_>,
+        right: &Node,
+        metrics: &Metrics<'_>,
+    ) -> bool {
+        join.consumes_signed_build(&right.fields)
+            && (!metrics.detaches_join_build()
+                || matches!(source_path::fact_probe_filter_target(right),
+                    source_path::FactProbeFilterTarget::ColumnarBatch(index)
+                        if self.batch_sources.get(index).is_some_and(|source| !source.external())))
+    }
+
     #[inline(never)]
     #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
     fn run_join_node(
@@ -2592,11 +2608,7 @@ impl PreparedVortexRelational {
         #[cfg(test)]
         let setup_cost = cost.scope(JoinPhase::Setup);
         let mut join = native_relational_join::Join::bound(spec, &left.fields, context.memory())?;
-        let consumes_signed = join.consumes_signed_build(&right.fields)
-            && (!metrics.detaches_join_build()
-                || matches!(source_path::fact_probe_filter_target(right),
-                    source_path::FactProbeFilterTarget::ColumnarBatch(index)
-                        if self.batch_sources.get(index).is_some_and(|source| !source.external())));
+        let consumes_signed = self.consumes_join_input(&join, right, metrics);
         #[cfg(test)]
         drop(setup_cost);
         #[cfg(test)]

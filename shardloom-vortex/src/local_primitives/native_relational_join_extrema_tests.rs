@@ -192,7 +192,13 @@ fn extrema_use_one_witness_range_per_non_null_key_and_release_it_after_cancellat
         }
         // A single repeated witness needs one state and no hash buckets.
         assert_eq!(join.index.unique_rows(), 0);
-        assert_eq!(join.extrema.as_ref().unwrap().len(), 1);
+        assert_eq!(
+            match &join.existence {
+                Some(Existence::Ordered(state)) => state.witnesses.len(),
+                _ => panic!("missing ordered witnesses"),
+            },
+            1
+        );
         assert_eq!(join.right.rows(), 0);
         token.cancel();
         join.build(data, context, 1)
@@ -318,7 +324,7 @@ fn extrema_empty_invalid_and_different_key_domains_do_not_invent_matches() {
                 let mut incompatible = columns();
                 incompatible[0].1 = DType::Primitive(PType::U64, Nullability::Nullable);
                 let other = Join::bound(&spec, &incompatible, context.memory())?;
-                assert!(other.extrema.is_none());
+                assert!(other.existence.is_none());
                 for build in [vec![], vec![(Some(1), None), (None, Some(0))]] {
                     let mut join = Join::bound(&spec, &columns(), context.memory())?;
                     if !build.is_empty() {
