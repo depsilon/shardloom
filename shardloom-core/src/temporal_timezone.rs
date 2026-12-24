@@ -13,7 +13,7 @@ pub use super::Ambiguity;
 
 #[must_use]
 pub fn database_version() -> &'static str {
-    jiff_tzdb::VERSION.unwrap_or("unknown")
+    jiff_tzdb::VERSION
 }
 
 /// Validate a metadata name against the pinned database without parsing its
@@ -236,7 +236,7 @@ mod tests {
 
     #[test]
     fn pinned_new_york_gap_fold_and_daily_duration() {
-        assert_eq!(database_version(), "2026a");
+        assert_eq!(database_version(), "2026f");
         let zone = BoundTimeZone::new("America/New_York").unwrap();
         let gap = civil("2024-03-10T02:30:00");
         let fold = civil("2024-11-03T01:30:00");
