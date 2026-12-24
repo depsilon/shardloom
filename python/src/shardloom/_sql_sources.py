@@ -66,9 +66,9 @@ def declare_sql(
     )
     if getattr(client, "transport", "subprocess") == "native":
         plan = client._native_backend_for().declaration(frame)
-        if bound:
+        if any(value.resource_limits is not None for _, value in bound):
             # Native binding accounts for lexical CTE scopes and source-free
-            # relations. Physical source paths cannot identify these policies.
+            # relations. Only additional ceilings need this index list.
             used = frozenset(plan.bound_input_indices)
             limits = merge_resource_limits(
                 frame.resource_limits,

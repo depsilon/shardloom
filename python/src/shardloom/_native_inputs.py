@@ -99,7 +99,7 @@ def graph_arguments(sources, binding_for, *, relations=()):
             continue
         seen.add(ref)
         if source._bound_frame is not None:
-            relations.append((ref, binding_for(source._bound_frame).plan))
+            relations.append((ref, binding_for(source._bound_frame)))
         elif source.native_input is not None:
             if source.memory_input:
                 raise ValueError("a native source cannot also declare memory_input")

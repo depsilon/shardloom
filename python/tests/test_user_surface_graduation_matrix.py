@@ -100,6 +100,8 @@ class UserSurfaceGraduationMatrixTests(unittest.TestCase):
             source.replace('"foundry_generated_output",', '"unknown_output",'),
             source.replace('"foundry_generated_output",', '"foundry_generated_output", "foundry_generated_output",'),
             source.replace('"_context_outputs", "GeneratedOutputs"', '"_context_outputs", "OtherOutputs"'),
+            source.replace('"_context_services", "ContextServices"', '"_context_services", "OtherServices"'),
+            source.replace('"smoke_check", "capabilities"', '"smoke_check", "smoke_check"'),
         ):
             self.assertNotEqual(source, stale)
             with tempfile.TemporaryDirectory() as directory:
@@ -107,7 +109,7 @@ class UserSurfaceGraduationMatrixTests(unittest.TestCase):
                 target = root / relative
                 target.parent.mkdir(parents=True)
                 target.write_text(stale, encoding="utf-8")
-                for name in ("_scope.py", "_context_outputs.py"):
+                for name in ("_scope.py", "_context_outputs.py", "_context_services.py"):
                     (target.parent / name).write_bytes((package / name).read_bytes())
                 with self.assertRaisesRegex(ValueError, "shared public methods|declarations differ"):
                     module.public_methods(root, relative, "ShardLoomContext")

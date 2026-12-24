@@ -742,6 +742,48 @@ with TemporaryDirectory() as work:
                 self.assertEqual(frame.collect(check=True).to_arrow().to_pylist(), expected)
         self.assertEqual(opened, ["ProducerWithAttribute", "ProducerWithProperty"])
 
+    def test_scalar_arrow_exports_use_the_native_stream_schema_after_close(self):
+        import shardloom as sl
+
+        self.arrow()
+        with sl.context(transport="native", memory_bytes=64 << 20, max_parallelism=2) as ctx:
+            frame = ctx.range(0, 3, column="id")
+            result = frame.collect()
+            empty = frame.filter("id > 3").collect()
+            with frame.iter_batches(batch_rows=2) as stream:
+                batches = list(stream)
+        expected = [{"id": n} for n in range(3)]
+
+        def reject_schema(_):
+            raise AssertionError("flat native Arrow export constructed a Python schema")
+
+        with patch.object(type(result), "result_schema", property(reject_schema)), \
+             patch.object(type(batches[0]), "result_schema", property(reject_schema)):
+            table = result.to_arrow()
+            self.assertEqual(table.to_pylist(), expected)
+            self.assertEqual(result.to_arrow().to_pylist(), expected)
+            self.assertEqual([row for b in batches for row in b.to_arrow().to_pylist()], expected)
+            self.assertEqual(empty.to_arrow().num_rows, 0)
+            self.assertTrue(table.schema.equals(empty.to_arrow().schema, check_metadata=True))
+        self.assertEqual(result.schema, empty.schema)
+        self.assertEqual(result.schema, batches[0].result_schema)
+
+    def test_external_arrow_producer_cannot_bypass_result_schema_validation(self):
+        from shardloom._result_exports import _result_to_arrow_table
+        from shardloom.errors import ShardLoomProtocolError
+
+        pa = self.arrow()
+
+        class External:
+            native_result = pa.table({"id": [1]})
+
+            @property
+            def result_schema(self):
+                raise ShardLoomProtocolError("invalid result schema")
+
+        with self.assertRaisesRegex(ShardLoomProtocolError, "invalid result schema"):
+            _result_to_arrow_table(External(), pa)
+
     def test_public_native_incremental_results_keep_owners_after_close(self):
         import shardloom as sl
 

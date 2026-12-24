@@ -362,15 +362,13 @@ records completed decisions. Preserve the per-request regressions.
 ### Remaining work within item 20
 
 - [ ] **Remove repeated work between declaration and consumption (item 20, RFC 0044)**
-  - [ ] **First priority on December 22 — first use and repeated calls.**
-    Separate public imports, context and native session construction,
-    registration, SQL declaration and binding, collection and first Arrow
-    export from repeats in the same session. On the [retained 111](../benchmarks/overall-workload-2026-12-22/ordered-ranges/README.md)
-    the six first calls account for 96.3% of export time and 64.8% of
-    declaration time on the 110 comparable answers. Check which modules,
-    owners and schemas are initialized and reused. Keep one shared Rust
-    execution path, verify entry points and fresh-process errors, and
-    check setup-inclusive totals for shifted costs. Keep row delivery closed.
+  - [x] **First use and repeated calls, December 22.** [Verified the
+    declaration and Arrow changes](../benchmarks/overall-workload-2026-12-22/first-use/README.md)
+    across the public entry points. The same 111 fell from 29.631835 to
+    28.382157 s. The native binaries were identical. The 1.228036 s
+    engine difference cannot be attributed to an engine change. Six
+    setups stayed near 206 ms. First Arrow export is dominated by dependency
+    imports. Keep that work visible and keep row delivery closed.
   - [ ] **Second — ClickBench reuse review.** Trace the old runtime,
     source and layout changes to their current callers. Classify general
     code, missing connections, rejected techniques and benchmark-only

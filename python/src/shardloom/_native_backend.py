@@ -156,7 +156,6 @@ class NativePlanState:
         self.lock = threading.Lock()
         self.key = None
         self.plan = None
-        self.references = frozenset()
 
 
 def execution_envelope(fields, *, result=None, operation="collect"):

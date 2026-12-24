@@ -3,7 +3,8 @@
 
 from __future__ import annotations
 
-from ._result_schema import arrow_table
+import sys
+
 from .query import Result
 
 
@@ -13,11 +14,23 @@ def _result_to_pandas(report: Result, pandas: object) -> object:
 
 
 def _result_to_arrow_table(report: Result, pyarrow: object) -> object:
-    if getattr(report, "native_result", None) is not None:
-        from ._tensor import restore_arrow_schema
-        table = pyarrow.RecordBatchReader.from_stream(report.native_result).read_all()
-        return restore_arrow_schema(table, report.result_schema, pyarrow)
-    return arrow_table(report.result_rows, report.result_schema, pyarrow)
+    native = getattr(report, "native_result", None)
+    if native is None:
+        from ._result_values import arrow_table
+        return arrow_table(report.result_rows, report.result_schema, pyarrow)
+
+    table = pyarrow.RecordBatchReader.from_stream(native).read_all()
+    # Only the native producer validates its Vortex schema before export.
+    # Both tensor layouts require children (or an Arrow extension wrapper).
+    # For plain leaves the stream already has the final types, even if empty.
+    module = sys.modules.get("shardloom._native")
+    if module is not None and (type(native) is getattr(module, "Result", None)
+                               or type(native) is getattr(module, "ColumnarBatch", None)):
+        if all(field.type.num_fields == 0 and not isinstance(field.type, pyarrow.BaseExtensionType)
+               and not field.metadata for field in table.schema):
+            return table
+    from ._tensor import restore_arrow_schema
+    return restore_arrow_schema(table, report.result_schema, pyarrow)
 
 
 def _result_to_arrow_ipc(report: Result, pyarrow: object) -> bytes:

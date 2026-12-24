@@ -4,11 +4,12 @@
 [Environment and receipts](environment.json) ·
 [Replay procedure](../../../benchmarks/traditional_analytics/query_surface/overall_workload/README.md)
 
-The [ordered range build](ordered-ranges/README.md) is the current retained
-Parquet reference. The [timing table](ordered-ranges/timings.md) separates
-engine time by query family. All 111 ShardLoom calls took 29.631835 s from
-SQL through Arrow. The December 22 maintainer decision uses the full 111
-going forward and keeps the earlier cohorts for diagnosis.
+The [first-use build](first-use/README.md) is the retained Parquet reference.
+Its [timing table](first-use/timings.md) separates engine time by query family.
+The 111 verified ShardLoom calls took 28.382157 s from SQL through Arrow,
+down from 29.631835 s on the [ordered range build](ordered-ranges/README.md).
+The native binaries were identical and most of the difference was inside
+the engine. Keep earlier populations for diagnosis.
 
 The [shared relational fixes](relational/README.md) restored all 21 missing
 answers. The [updated comparison](relational/timings.md) covers 109 answers
