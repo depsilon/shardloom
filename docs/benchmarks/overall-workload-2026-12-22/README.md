@@ -17,6 +17,10 @@ The [checked decimal batches trial](decimal-operand-batches/README.md)
 improved Q01 and Q17 but slowed Q06 across inputs. The 111 Parquet calls
 rose to 13.894573 s. The change was dropped.
 
+The [decimal reduction trial](decimal-reduction-only/README.md) left
+scalar access unchanged. Q06 and Q07 still rose across all inputs.
+Drop the change at 13.970958 s for the 111 Parquet workflows.
+
 The [shared declaration build](declaration-owners/README.md) reduced Parquet
 SQL through Arrow from 14.446875 s to 14.125529 s with identical native
 binaries. Its engine clock varied between observations.

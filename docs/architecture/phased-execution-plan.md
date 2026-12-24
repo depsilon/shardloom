@@ -501,6 +501,10 @@ records completed decisions. Preserve the per-request regressions.
         improved Q01 and Q17 on every input. Q06 rose by 9.34–9.74%.
         Drop `6889cbfec` at 13.894573 s for Parquet SQL through Arrow.
         Isolate reduction from scalar key and expression access next.
+      - [x] [Isolated decimal reductions](../benchmarks/overall-workload-2026-12-22/decimal-reduction-only/README.md)
+        preserved scalar reads. Q17 improved but Q06 and Q07 rose
+        on each input. All 444 answers verified. Drop `f440e5e91`
+        at 13.970958 s for the 111 Parquet workflows.
     - [ ] 8. Delay wide Top-K payload reads behind a proven winner bound
       where legal. Test offsets, ties, late winners and malformed losers.
     - [ ] 9. Follow [FileKernel demand and Chrysalis coverage](source-aware-execution-review-2026-12-13.md#what-an-ordinary-request-can-use)
