@@ -1,6 +1,12 @@
 # Overall workload, December 22
 
-The [outer join position build](outer-match-positions/README.md) is the current
+The [source replay build](resident-replay-transfer/README.md) is the current
+four-input reference. All 444 answers verified. Parquet SQL through Arrow
+fell from 11.548547 to 11.075259 s. Q21 used 32.9% less engine time on
+Parquet. The [timing tables](resident-replay-transfer/timings.md) separate
+the 111 workflows from the 109 common competitor answers.
+
+The [outer join position build](outer-match-positions/README.md) was the prior
 four-input reference. All 444 answers verified. Parquet SQL through Arrow
 fell from 11.695604 to 11.548547 s. The shared aggregate can consume
 repeating outer matches directly. Direct Vortex rose to 19.867429 s.

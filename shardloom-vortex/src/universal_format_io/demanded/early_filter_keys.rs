@@ -188,7 +188,7 @@ impl StagedKeyStream {
                     &names,
                     metadata_bytes,
                 )?)?,
-            Some(payload_source),
+            crate::resident_memory_source::ColumnarIntake::Fragments(Some(payload_source)),
             |metadata| {
                 let payload = payload_source
                     .batch_array(context)?

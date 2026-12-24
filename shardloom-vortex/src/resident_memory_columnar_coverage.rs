@@ -12,6 +12,15 @@ use vortex::array::{
     ArrayRef, IntoArray as _, arrays::StructArray, dtype::FieldNames, validity::Validity,
 };
 
+/// Only a full delivery of the new intake has proof for every field.
+/// Other compositions still report current decoding without reusing its
+/// capacity as a bound on independently held key or coverage fragments.
+#[derive(Clone, Copy)]
+pub(crate) enum ColumnarIntake<'a> {
+    Complete(&'a ResidentMemorySource),
+    Fragments(Option<&'a ResidentMemorySource>),
+}
+
 pub(crate) struct DetachedColumnarBatch {
     array: ArrayRef,
     bytes: u64,
@@ -100,7 +109,7 @@ impl ResidentMemorySource {
         names: &[&str],
         rows: usize,
         credit: MemoryLease,
-        newly_read: Option<&Self>,
+        intake: ColumnarIntake<'_>,
         build: impl FnOnce(&Arc<MemoryLease>) -> Result<Vec<ArrayRef>>,
     ) -> Result<Self> {
         session.validate_execution_context(context)?;
@@ -117,7 +126,16 @@ impl ResidentMemorySource {
         .into_array();
         let input_logical_bytes = usize::try_from(array.nbytes()).map_err(native_error)?;
         context.check_cancelled()?;
-        let read = newly_read.map(|source| &source.0);
+        let (read, local_batch_capacity) = match intake {
+            ColumnarIntake::Complete(source) => (
+                Some(&source.0),
+                source
+                    .0
+                    .local_batch_capacity
+                    .and_then(|bytes| bytes.checked_add(metadata.bytes())),
+            ),
+            ColumnarIntake::Fragments(source) => (source.map(|s| &s.0), None),
+        };
         Ok(Self(Arc::new(MemorySourceOwner {
             bounds: MemorySourceBounds {
                 max_input_rows: rows.max(1),
@@ -125,7 +143,6 @@ impl ResidentMemorySource {
                 max_output_rows: rows.max(1),
                 ..MemorySourceBounds::default()
             },
-            array,
             session: session.clone(),
             input_logical_bytes,
             intake_payload_bytes_copied: 0,
@@ -143,6 +160,8 @@ impl ResidentMemorySource {
                 source.intake_columnar_allocation_bytes_transferred
             }),
             transfer_report: NativeTransferReport::default(),
+            local_batch_capacity,
+            array,
             metadata: Some(metadata),
             is_batch: true,
             generated_range: None,
