@@ -1,5 +1,9 @@
 # Overall workload, December 22
 
+The [shared build scan](shared-witness-build/README.md) removed one
+of three reads of the same input. Q21 improved on all four inputs,
+but the Parquet total rose to 12.155151 s. Drop the change.
+
 The [signed witness trial](signed-witness-runs/README.md) improved Q04
 and Q21 on all inputs. The 111 Parquet workflows rose from 12.109383 to
 12.121214 s. Drop the extra run folding and keep decimal predicates

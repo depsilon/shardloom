@@ -555,6 +555,11 @@ records completed decisions. Preserve the per-request regressions.
         rose from 12.109383 to 12.121214 s. Drop the change and preserve
         the previous membership semantics. Check repeated source reads
         before another change to the witness index.
+      - [x] [Share an ordered witness build scan](../benchmarks/overall-workload-2026-12-22/shared-witness-build/README.md).
+        The independent fixture avoided 4,881,060 row deliveries and
+        Q21 improved on all inputs. The two indexes still held the same
+        number of entries. Drop the trial at 12.155151 s against
+        12.109383 s for all 111 Parquet workflows.
     - [ ] 11. Check lookup, range, membership and text predicates against
       clustered and scattered selections. Distinguish reads from probes.
       - [x] [Shared join filters](../benchmarks/overall-workload-2026-12-22/join-domains/README.md)
