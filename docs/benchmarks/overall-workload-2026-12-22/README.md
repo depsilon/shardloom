@@ -1,10 +1,13 @@
 # Overall workload, December 22
 
-The [mixed group build](mixed-group-ordinals/README.md) is the current
+The [shared label build](shared-label-positions/README.md) is the current
 four-input reference. All 444 answers verified. Parquet SQL through Arrow
-fell from 15.451636 s to 14.542350 s. The
-[tables](mixed-group-ordinals/timings.md) separate all 111 calls from
+fell from 14.542350 s to 14.446875 s. The
+[tables](shared-label-positions/timings.md) separate all 111 calls from
 the 109 matching competitor answers.
+
+The [mixed group build](mixed-group-ordinals/README.md) reduced Parquet
+SQL through Arrow from 15.451636 s to 14.542350 s.
 
 The [signed membership build](signed-membership/README.md) became the
 parent by maintainer exception. Its [tables](signed-membership/timings.md)
