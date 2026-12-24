@@ -2,8 +2,8 @@
 //! batches. The probe borrows a source only until the flush returns.
 
 use super::{
-    Aggregate, ArrayRef, DType, Join, NativeExecutionContext, NativeJoinAggregateWork, Origin,
-    ReservedVec, Result, Source, Stage, failed, record_work,
+    Aggregate, ArrayRef, DType, Join, Measures, NativeExecutionContext, NativeJoinAggregateWork,
+    Origin, ReservedVec, Result, Source, Stage, failed, record_work,
 };
 use super::{Node, NodeKind, source_path::WorkerSteps};
 use crate::local_primitives::{
@@ -43,7 +43,7 @@ impl<'a, 'p> Probe<'a, 'p> {
 pub(super) struct Reduction {
     pub(super) dimensions: ReservedVec<Source>,
     pub(super) groups: ReservedVec<Origin>,
-    pub(super) measures: ReservedVec<Option<Origin>>,
+    pub(super) measures: Measures,
     pub(super) dtype: DType,
 }
 
@@ -77,8 +77,8 @@ impl Shared {
         };
         Ok(Self {
             join: join.into_shared(&left.fields, context)?,
-            before: WorkerSteps::columns(left, fact)?,
-            after: WorkerSteps::columns(input, stage.node)?,
+            before: WorkerSteps::projections(left, fact)?,
+            after: WorkerSteps::projections(input, stage.node)?,
             fields: fact.fields.clone(),
             keys: stage.probe,
             validation: stage.validation,
@@ -236,7 +236,11 @@ impl Reduction {
             )?;
             input.validate(
                 validation,
-                if terminal { &self.measures.values } else { &[] },
+                if terminal {
+                    &self.measures.required.values
+                } else {
+                    &[]
+                },
                 nullable,
                 context,
             )?;
@@ -255,13 +259,7 @@ impl Reduction {
             })?;
             let input = input.bind_keys()?;
             if terminal {
-                aggregate.consume_matches(
-                    &input,
-                    &self.measures.values,
-                    &self.dtype,
-                    context,
-                    batch_rows,
-                )
+                aggregate.consume_matches(&input, &self.measures, &self.dtype, context, batch_rows)
             } else {
                 self.matches(
                     index + 1,

@@ -67,7 +67,7 @@ fn validate_observed(
     outcome?;
     if keep {
         let input = input.bind_keys()?;
-        assert_eq!(input.first_key()?.0.len(), positions.len());
+        assert_eq!(input.first_key()?.len(), positions.len());
         for i in 0..positions.len() {
             assert!(input.hash(i, true)?.is_some());
         }

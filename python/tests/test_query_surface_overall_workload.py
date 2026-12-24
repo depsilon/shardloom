@@ -538,6 +538,17 @@ if loaded:
         self.check_reader_pair("grouped-validation", "vortex", (
             (23_089_546_126, 23_597_784_749), (23_739_791_210, 24_258_268_591)))
 
+    def test_matched_arithmetic_replays_the_retained_four_inputs(self):
+        root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
+        folder = root / "matched-arithmetic"
+        self.check_transition(root / "oriented-witnesses", folder, 110, 0)
+        self.check_four_inputs(folder, "retain", {
+            "ShardLoom": (16_286_721_748, 16_676_711_666),
+            "Vortex": (23_002_066_337, 23_505_403_624),
+            "ORC": (20_218_957_577, 20_597_236_701),
+            "IPC": (15_278_281_579, 15_656_182_705),
+        })
+
     def test_oriented_witnesses_retain_all_four_inputs(self):
         root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
         folder = root / "oriented-witnesses"

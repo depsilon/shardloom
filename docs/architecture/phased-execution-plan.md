@@ -428,10 +428,12 @@ records completed decisions. Preserve the per-request regressions.
     consume signed witnesses without retaining a copy. All four inputs
     verified 111 calls. Retain the combined build `6aea8a9a6` at 17.942030 s
     for Parquet SQL through Arrow. The integer cache stays out.
-  - [ ] Reuse complete typed validation by grouped builds before expanding
-    join matches. Preserve errors on restricted scans and unrelated fields.
-  - [ ] Reduce ORC integer read calls beneath the shared projection and
-    selection contracts. Verify partial reads, truncation and run boundaries.
+  - [x] The [grouped validation trial](../benchmarks/overall-workload-2026-12-22/grouped-validation/README.md)
+    preserved correctness but increased the direct Vortex workflow to
+    24.258269 s. Drop the change. Keep selected-field checks in place.
+  - [x] [Bounded ORC integer reads](../benchmarks/overall-workload-2026-12-22/packed-orc/README.md)
+    passed truncation and partial-read checks and reduced the ORC workflow
+    from 24.226393 s to 21.602023 s. Retain the reader in `c9ddc8c57`.
   - [ ] Revisit the remaining join, lookup and grouping differences by input.
   - **Shared trials in order.** The first three targets come from the
     internal trace. The other twelve carry forward or extend earlier work.
@@ -448,8 +450,11 @@ records completed decisions. Preserve the per-request regressions.
       from either change.
     - [ ] 3. Separate build detachment, extrema and index sealing. Retire
       unnecessary state only after checking residuals, outer tails and ties.
-    - [ ] 4. Evaluate computed measures directly on eligible matches.
-      Preserve duplicate fanout, nullable misses, overflow and encounter order.
+    - [x] 4. [Signed measures on matched rows](../benchmarks/overall-workload-2026-12-22/matched-arithmetic/README.md)
+      preserve duplicate fanout, nullable misses, overflow and encounter
+      order. Retain `c9fe8810a` at 16.676712 s for the full Parquet workflow.
+      All four inputs verified 111 answers. Check the increased cost of
+      both star joins in the next field-demand trial.
     - [ ] 5. Carry exact field demand through star, fanout, outer and
       subquery joins. Keep explicit selections, wildcard semantics, keys,
       hidden validation obligations and deterministic failure order.

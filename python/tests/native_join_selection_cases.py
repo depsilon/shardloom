@@ -73,17 +73,13 @@ def _direct_work(test, get):
 
 def _check_work(test, get, probe, build, shape, frame, hits):
     work = _direct_work(test, get)
-    duplicate = shape == "duplicates"
     test.assertEqual(work["chains_considered"], 1)
-    test.assertEqual(work["chains_declined_duplicates"], int(duplicate))
+    test.assertEqual(work["chains_declined_duplicates"], 0)
     test.assertEqual(work["chains_declined_representation"], 0)
-    test.assertEqual(work["aggregate_rows"], 0 if duplicate else hits)
-    if duplicate:
-        test.assertEqual(work["source_batches_direct"], 0)
-    else:
-        test.assertGreater(work["source_batches_direct"], 0)
-        test.assertEqual(work["source_batches_declined"], 0)
-        test.assertEqual(work["match_rows"], hits)
+    test.assertEqual(work["aggregate_rows"], hits)
+    test.assertGreater(work["source_batches_direct"], 0)
+    test.assertEqual(work["source_batches_declined"], 0)
+    test.assertEqual(work["match_rows"], hits)
     if probe != "vortex":
         test.assertEqual(int(get("native_source_demand_projected_columns")), 4)
         return
@@ -109,8 +105,7 @@ def _check_work(test, get, probe, build, shape, frame, hits):
         test.assertEqual(int(get("native_source_demand_projected_columns")), 1)
     scans = json.loads(get("local_primitive_native_io_file_scans_json"))["contracts"]
     test.assertCountEqual([set(scan["output_columns"]) for scan in scans], requested)
-    if not duplicate:
-        test.assertEqual(work["validated_cells"], hits * (len(fact) + len(dimension) - 2))
+    test.assertEqual(work["validated_cells"], hits * (len(fact) + len(dimension) - 2))
 
 
 def _star_frame(ctx, path, order, mode):

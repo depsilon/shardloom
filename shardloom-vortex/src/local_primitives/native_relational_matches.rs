@@ -41,6 +41,10 @@ pub(super) struct Origin {
     pub(super) column: usize,
 }
 
+#[path = "native_relational_match_measures.rs"]
+mod measures;
+pub(super) use measures::{Calculation, MeasureInput, Measures};
+
 #[path = "native_relational_match_frame.rs"]
 mod frame;
 pub(super) use frame::Frame;
@@ -83,7 +87,7 @@ impl Selections {
 /// validated matches. Integer addressing and exact hash/equality lookup
 /// share this row contract, including the original source coordinates.
 pub(super) trait ProbeRows: Rows {
-    fn first_key(&self) -> Result<(&KeyColumn, Option<&[usize]>)>;
+    fn first_key(&self) -> Result<KeyView<'_>>;
 }
 
 /// Validated signed values share the same logical coordinates through the
@@ -96,15 +100,17 @@ pub(super) struct IntegerKey<'a> {
 
 impl<'a> IntegerKey<'a> {
     pub(super) fn bind(batch: &'a impl ProbeRows) -> Result<Option<Self>> {
-        let (KeyColumn::Numeric(owner), selection) = batch.first_key()? else {
+        Self::from_view(batch.first_key()?, batch.len())
+    }
+
+    fn from_view(view: KeyView<'a>, rows: usize) -> Result<Option<Self>> {
+        let Some((KeyColumn::Numeric(owner), selection)) = view.flat() else {
             return Ok(None);
         };
         let Some((values, valid)) = owner.i64_values_with_validity() else {
             return Ok(None);
         };
-        if selection.map_or(values.len(), <[usize]>::len) != batch.len()
-            || valid.len() != values.len()
-        {
+        if selection.map_or(values.len(), <[usize]>::len) != rows || valid.len() != values.len() {
             return Err(failed("integer join key owner changed row count"));
         }
         Ok(Some(Self {
@@ -121,8 +127,8 @@ impl<'a> IntegerKey<'a> {
 }
 
 impl ProbeRows for Batch {
-    fn first_key(&self) -> Result<(&KeyColumn, Option<&[usize]>)> {
-        Ok((self.key(0)?, None))
+    fn first_key(&self) -> Result<KeyView<'_>> {
+        Ok(KeyView::Direct(self.key(0)?))
     }
 }
 
@@ -201,7 +207,7 @@ impl<'a> Input<'a> {
     pub(super) fn validate(
         &mut self,
         columns: &[Origin],
-        measures: &[Option<Origin>],
+        measures: &[Origin],
         nullable: Option<(usize, NullableBuild<'a>)>,
         context: &NativeExecutionContext<'_>,
     ) -> Result<()> {
@@ -251,7 +257,7 @@ impl<'a> Input<'a> {
                     context,
                 )?;
                 checked = Some((origin.source, array.len()));
-                if !self.keys.contains(&origin) && !measures.contains(&Some(origin)) {
+                if !self.keys.contains(&origin) && !measures.contains(&origin) {
                     column.validate_hidden(batch, origin.source != 0, context)?;
                     continue;
                 }
@@ -296,7 +302,7 @@ impl<'a> Input<'a> {
     fn validate_values(
         &self,
         origin: Origin,
-        measures: &[Option<Origin>],
+        measures: &[Origin],
         context: &NativeExecutionContext<'_>,
     ) -> Result<()> {
         let view = self.view(origin)?;
@@ -313,7 +319,7 @@ impl<'a> Input<'a> {
         let reusable = if let KeyView::Matched { positions, .. } = view
             && origin.source != 0
             && !self.keys.contains(&origin)
-            && !measures.contains(&Some(origin))
+            && !measures.contains(&origin)
         {
             let column = self.column(origin)?;
             column.can_remember_text().then_some((column, positions))

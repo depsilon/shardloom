@@ -399,8 +399,7 @@ impl<'a> Join<'a> {
         let runs = self.index.runs();
         if interval.is_some() || runs.is_some() {
             context.check_cancelled()?;
-            let (key, selection) = left.first_key()?;
-            let local = selection.map_or(row, |rows| rows[row]);
+            let (key, local) = left.first_key()?.at(row)?;
             let Some(value) = key.exact_i64(local)? else {
                 return Ok(None);
             };

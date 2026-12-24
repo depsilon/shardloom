@@ -1056,6 +1056,10 @@ fn unsigned_result(value: i128) -> Result<u64> {
     u64::try_from(value).map_err(|_| failed("unsigned integer arithmetic overflow"))
 }
 
+pub(super) fn signed_binary(left: i64, op: BinaryOp, right: i64) -> Result<i64> {
+    signed_result(integer_binary(i128::from(left), op, i128::from(right))?)
+}
+
 fn signed_result(value: i128) -> Result<i64> {
     i64::try_from(value).map_err(|_| failed("signed integer arithmetic overflow"))
 }

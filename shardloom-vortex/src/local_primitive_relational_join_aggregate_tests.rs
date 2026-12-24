@@ -12,6 +12,9 @@ use shardloom_core::{ExprId, Expression, ExpressionKind};
 #[path = "local_primitive_relational_join_selected_tests.rs"]
 mod selected_tests;
 
+#[path = "local_primitive_relational_join_measure_tests.rs"]
+mod measure_tests;
+
 #[path = "local_primitive_relational_join_membership_aggregate_tests.rs"]
 mod membership_tests;
 
@@ -367,7 +370,7 @@ fn direct_join_aggregate_both_orders_aliases_and_batches_keep_exact_groups() {
 }
 
 #[test]
-fn direct_join_aggregate_duplicate_dimension_reuses_ordinary_multiplicity() {
+fn direct_join_aggregate_duplicate_dimension_preserves_every_match() {
     for reverse in [false, true] {
         let prepared = prepare(star(reverse, false, "sum"), true);
         let result = prepared
@@ -386,10 +389,11 @@ fn direct_join_aggregate_duplicate_dimension_reuses_ordinary_multiplicity() {
             .native_io_certificate
             .join_work
             .direct_aggregate;
-        assert_eq!(work.chains_declined_duplicates, 1);
-        assert_eq!(work.source_batches_direct, 0);
-        assert_eq!(work.match_rows, 0);
-        assert!(work.source_batches_declined > 0);
+        assert_eq!(work.chains_declined_duplicates, 0);
+        assert!(work.source_batches_direct > 0);
+        assert_eq!(work.aggregate_rows, 6);
+        assert!(work.match_rows > work.aggregate_rows);
+        assert_eq!(work.source_batches_declined, 0);
         assert_eq!(result.execution.prepared_sources, 3);
     }
 }
@@ -660,17 +664,15 @@ fn direct_join_aggregate_keeps_earlier_payload_errors_before_later_rejection() {
                     json_rows(&result),
                     vec![json!({"ga":10,"gb":20,"total":if duplicate {4.0} else {2.0}})]
                 );
-                if !duplicate {
-                    assert_eq!(
-                        result
-                            .execution
-                            .native_io_certificate
-                            .join_work
-                            .direct_aggregate
-                            .aggregate_rows,
-                        1
-                    );
-                }
+                assert_eq!(
+                    result
+                        .execution
+                        .native_io_certificate
+                        .join_work
+                        .direct_aggregate
+                        .aggregate_rows,
+                    if duplicate { 2 } else { 1 }
+                );
             } else {
                 assert_eq!(
                     result.err().unwrap().to_string(),
