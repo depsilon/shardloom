@@ -157,6 +157,19 @@ impl<'a> Join<'a> {
         })
     }
 
+    pub(super) fn exclude_ordered(
+        &mut self,
+        predicate: std::sync::Arc<Expression>,
+        op: shardloom_core::ComparisonOp,
+        reversed: bool,
+        memory: &LiveMemoryPool,
+    ) -> Result<()> {
+        let Some(Existence::Ordered(bounds)) = &mut self.existence else {
+            return Err(failed("ordered exclusion requires ordered witnesses"));
+        };
+        bounds.exclude(predicate, op, reversed, memory)
+    }
+
     /// Each signed witness owns its key and optional bounds. No array,
     /// child buffer, key view or selection escapes this callback. Extra
     /// fields can still owe validation at the stream boundary.
@@ -311,7 +324,7 @@ impl<'a> Join<'a> {
         if let Some(existence) = &mut self.existence {
             match existence {
                 Existence::Ordered(bounds) => {
-                    let keys = bounds.witnesses.finish(&mut self.index, context)?;
+                    let keys = bounds.finish(&mut self.index, context)?;
                     self.index.seal_join(keys, context.cancellation())?;
                 }
                 Existence::Signed(keys) => {
@@ -383,7 +396,7 @@ impl<'a> Join<'a> {
         }
         let (table, index): (&dyn BuildKeys, _) = match &self.existence {
             Some(Existence::Keys(keys)) => (keys.table(), keys.index()?),
-            Some(Existence::Ordered(bounds)) => (&bounds.witnesses, &self.index),
+            Some(Existence::Ordered(bounds)) => (bounds.keys(), &self.index),
             Some(Existence::Signed(keys)) => (keys, &self.index),
             None => (&self.right, &self.index),
         };

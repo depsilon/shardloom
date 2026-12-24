@@ -179,6 +179,96 @@ fn extrema_preserve_exact_candidate_semantics_for_both_operand_orders_and_owners
 }
 
 #[test]
+fn paired_extrema_match_independent_conditions_for_nulls_extremes_and_inversions() {
+    use crate::local_primitives::native_relational_expression::compare;
+    use ComparisonOp::{Gt, GtEq, Lt, LtEq, NotEq};
+
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    let rows = [
+        (Some(-3), Some(i64::MIN)),
+        (Some(-3), None),
+        (Some(0), Some(i64::MAX)),
+        (None, Some(2)),
+        (Some(2), Some(2)),
+        (Some(9), None),
+        (Some(-3), Some(i64::MAX)),
+        (Some(0), Some(-1)),
+        (Some(2), Some(i64::MIN)),
+    ];
+    let probe = [
+        (None, Some(3)),
+        (Some(-3), None),
+        (Some(-3), Some(i64::MIN)),
+        (Some(-3), Some(i64::MAX)),
+        (Some(0), Some(0)),
+        (Some(0), Some(i64::MAX)),
+        (Some(2), Some(9)),
+        (Some(2), Some(i64::MIN)),
+        (Some(9), Some(2)),
+        (Some(11), Some(-1)),
+    ];
+    let col = |name: &str| Box::new(Expression::new(dtype(), Expr::Column(name.to_owned())));
+    let predicate = std::sync::Arc::new(Expression::new(
+        DType::Bool(Nullability::Nullable),
+        Expr::Compare(col("value"), Gt, col("key")),
+    ));
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            for op in [Lt, LtEq, Gt, GtEq, NotEq] {
+                for reversed in [true, false] {
+                    let spec = binding(Kind::LeftSemi, NotEq, false);
+                    let mut bound = Join::bound(&spec, &columns(), context.memory())?;
+                    bound.exclude_ordered(predicate.clone(), op, reversed, context.memory())?;
+                    for (part, chunk) in rows.chunks(3).enumerate() {
+                        bound.build(records(chunk, part % 2 == 1), context, 2)?;
+                    }
+                    bound.finish_build(Some(&columns()), context)?;
+                    assert_eq!(bound.index.unique_rows(), 3);
+                    assert_eq!(bound.right.rows(), 0);
+                    assert!(!bound.probe_runtime_filters(context)?.is_empty());
+                    assert_eq!(bound.join_work()?.runtime_filter.build_keys, 3);
+                    let shared = bound.into_shared(&columns(), context)?;
+                    let mut actual = Vec::new();
+                    shared.consume_shared(records(&probe, reversed), context, 2, &mut |batch| {
+                        actual.extend(pairs(&batch));
+                        Ok(())
+                    })?;
+                    let expected: Vec<Pair> = probe
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, &(key, value))| {
+                            let (key, value) = (key?, value?);
+                            let matches = || {
+                                rows.iter()
+                                    .filter_map(|&(k, v)| (k == Some(key)).then_some(v).flatten())
+                            };
+                            let any = matches().any(|v| v != value);
+                            let excluded = matches().any(|v| {
+                                v > key
+                                    && compare(
+                                        if reversed {
+                                            v.cmp(&value)
+                                        } else {
+                                            value.cmp(&v)
+                                        },
+                                        op,
+                                    )
+                            });
+                            (any && !excluded).then_some((Some(i as u64), None))
+                        })
+                        .collect();
+                    assert_eq!(actual, expected, "{op:?} {reversed}");
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn extrema_use_one_witness_range_per_non_null_key_and_release_it_after_cancellation() {
     let session = ResidentVortexSession::new(2 << 20, 1).unwrap();
     let memory = session.memory().clone();
@@ -194,7 +284,7 @@ fn extrema_use_one_witness_range_per_non_null_key_and_release_it_after_cancellat
         assert_eq!(join.index.unique_rows(), 0);
         assert_eq!(
             match &join.existence {
-                Some(Existence::Ordered(state)) => state.witnesses.len(),
+                Some(Existence::Ordered(state)) => state.len(),
                 _ => panic!("missing ordered witnesses"),
             },
             1

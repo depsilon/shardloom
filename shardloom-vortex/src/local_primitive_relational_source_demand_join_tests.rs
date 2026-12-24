@@ -19,6 +19,9 @@ mod lifecycle_tests;
 #[path = "local_primitive_relational_product_tests.rs"]
 mod product_tests;
 
+#[path = "local_primitive_relational_join_witnesses_tests.rs"]
+mod join_witnesses_tests;
+
 #[path = "local_primitive_relational_join_predicate_tests.rs"]
 mod join_predicate_tests;
 
