@@ -1,5 +1,46 @@
 # Vortex Upstream Dependency Review
 
+## December 24, 2026 native provider integration
+
+```text
+Vortex manifest requirement: `=0.95.0`
+```
+
+`Cargo.lock` records the upstream Vortex crate family at `0.95.0`
+across 37 packages and pins 22 Arrow and Parquet packages to 60.2.0. This step
+ports the local execution and ownership changes before the remaining
+[0.97 review](https://github.com/depsilon/shardloom/pull/1726).
+It covers the [structured format updates](https://github.com/depsilon/shardloom/pull/1714).
+The dated entries below retain the identities for their original work.
+
+The 21 patched Vortex crates each record an Apache-2.0 archive, original
+member hashes, local changes, omissions and additions in
+`vendor/<crate>/upstream-provenance.json`. The published Vortex archives
+identify revision `7c61ab62bd0e286e9165b042062a1eabe220fc71` with a dirty
+flag. The archives and their checksums define the imported content.
+The [provider locks](../../.github/provider-locks/README.md) cover the
+standalone tests and keep local path ownership explicit. The
+[notice inventory](../../python/THIRD_PARTY_LICENSES/manifest.json)
+records 415 registry packages and 33 local patches with 820 legal file
+records and 245 distinct texts.
+
+### Native boundaries
+
+- Keep provider optimization inside the admitted Vortex session. Physical
+  selections can remain lazy until an owner needs the selected values.
+  Expose dictionary code ranges before value mapping. Keep the source
+  credit on the resulting codes and check each requested code in order.
+- Use the existing segment offsets to reach sliced FSST and OnPair text.
+  Validate lengths, offsets and UTF-8 only in the same live positions
+  required by the native consumer.
+- Distinguish stored decimal widths from canonical values. Preserve raw
+  coefficients through selection, including masked and unobserved slots.
+  Test invalid data through the storage fixture so construction cannot
+  reject it before the consumer under test.
+- Native Vortex remains the persistence and read boundary. Arrow is used
+  for compatibility and exchange. No external query engine or new
+  execution surface was added.
+
 ## November 17, 2026 Arrow ownership checkpoint
 
 The existing Apache-2.0 Arrow Schema, JSON and Row 59.3.2 packages become local
