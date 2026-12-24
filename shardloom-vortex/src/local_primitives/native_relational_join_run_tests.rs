@@ -96,7 +96,7 @@ fn ordered_ranges_preserve_duplicate_order_masks_and_outer_completion() {
                     let shared = join.into_shared(&probe_schema(), context)?;
                     assert!(shared.index.runs().is_some());
                     assert!(!shared.at_most_one_position());
-                    assert_eq!(shared.supplies_positions(), kind == Kind::Inner);
+                    assert!(shared.supplies_positions());
                     assert_eq!(shared.index.unique_rows(), 260);
                     assert_eq!(shared.index.representative_rows().nth(25), Some((25, 128)));
                     #[cfg(debug_assertions)]
@@ -137,6 +137,29 @@ fn ordered_ranges_preserve_duplicate_order_masks_and_outer_completion() {
                         (1, 80)
                     );
                     assert_eq!((work.skew.range_visits, work.skew.rows_visited), (2, 160));
+                    // A repeated build can fill many pages for one probe.
+                    // Compare the borrowed coordinates and the finish tail
+                    // separately from the materialized output checked above.
+                    let probe =
+                        Batch::new(signed_input(&probes, 0, 1), &binding.left_keys, context)?;
+                    let mut borrowed = Vec::new();
+                    shared.match_positions(&probe, context, 7, &mut |parents, build| {
+                        assert!(!parents.is_empty() && parents.len() <= 7);
+                        for (i, &parent) in parents.iter().enumerate() {
+                            let ordinal = match build {
+                                BuildRows::Borrowed(Some(rows)) => Some(rows[i]),
+                                BuildRows::Nullable(present) => present.rows()[i].get(),
+                                BuildRows::Borrowed(None) => panic!("expected build rows"),
+                            };
+                            borrowed.push((Some(parent as u64), ordinal.map(|r| r as u64)));
+                        }
+                        Ok(())
+                    })?;
+                    shared.finish(context, 9, &mut |array| {
+                        borrowed.extend(pairs(&array));
+                        Ok(())
+                    })?;
+                    assert_eq!(borrowed, actual);
                     Ok(())
                 })
                 .unwrap();

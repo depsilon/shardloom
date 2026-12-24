@@ -3,7 +3,10 @@
 //! The operator, worker admission and scheduling are shared with native scans.
 
 use super::super::{PreparedMemoryProjection, ranges, scan};
-use super::{Consumption, Execution, Source, SourceState, checked_add, failed, verify_released};
+use super::{
+    Consumption, Execution, ResidentMemorySource, SourceState, checked_add, failed, replay,
+    verify_released,
+};
 use crate::local_primitives::native_relational_probe_filter::ProbeRuntimeFilter;
 use crate::native_work_sizing::{Owner, Rows};
 use crate::resident_session::{NativeExecutionContext, ResidentVortexSession};
@@ -153,23 +156,45 @@ impl Execution<'_, '_> {
     }
 }
 
+/// Worker-local operators may consume only a sole, independent read.
+/// An ordered consumer can also record one complete, unfiltered stream.
+#[derive(Clone, Copy)]
+pub(super) enum Consumer<'a> {
+    Operator,
+    Ordered(Option<&'a replay::Schema>),
+}
+
 pub(super) fn admit_ranges(
     execution: &Execution<'_, '_>,
     state: &SourceState,
     prepared: &Arc<PreparedColumnarSource>,
-    consumption: Consumption,
-    ranges_per_worker: usize,
+    consumer: Consumer<'_>,
     context: &NativeExecutionContext<'_>,
 ) -> Result<Option<(ranges::Admission, Arc<PreparedColumnarSource>)>> {
-    if consumption != Consumption::Query
-        || !state.usage.get().admits_independent_read()
-        || state.directory_read.get()
-        || context.cpu_lanes() <= 1
-    {
+    if state.directory_read.get() || context.cpu_lanes() <= 1 {
         return Ok(None);
     }
+    let usage = state.usage.get();
+    let replay = if usage.admits_independent_read() {
+        None
+    } else if let Consumer::Ordered(Some(schema)) = consumer
+        && usage.records_complete_read()
+        && prepared.supports_ordered_replay()
+    {
+        Some(schema)
+    } else {
+        return Ok(None);
+    };
+    let ranges_per_worker = match consumer {
+        Consumer::Operator => 1,
+        Consumer::Ordered(_) => 2,
+    };
     let mut directory_bytes = 0;
-    let workspace = |bytes: u64| bytes.max(64 * 1024).saturating_mul(4);
+    let workspace = |bytes: u64| {
+        bytes
+            .max(64 * 1024)
+            .saturating_mul(ranges::ORDERED_BATCHES_PER_READER)
+    };
     let read = prepared.independent_read(context, &mut directory_bytes, |units, bytes| {
         ranges::worker_capacity(units, workspace(bytes), context) >= 2
     })?;
@@ -177,9 +202,29 @@ pub(super) fn admit_ranges(
     let Some(read) = read else {
         return Ok(None);
     };
+    let rows = read.source.total_selected_rows();
+    if let Some(schema) = replay
+        && !schema.admits_parallel_capture(
+            rows,
+            workspace(read.workspace),
+            context.cpu_lanes().min(read.source.row_group_count()),
+            context,
+        )
+    {
+        if directory_bytes != 0 {
+            checked_add(
+                &mut execution
+                    .report
+                    .borrow_mut()
+                    .parallel_range_declined_sources,
+                1,
+            )?;
+        }
+        return Ok(None);
+    }
     let admission = ranges::admit(
         &execution.prepared.session,
-        read.source.total_selected_rows(),
+        rows,
         read.source.row_group_count(),
         workspace(read.workspace),
         ranges_per_worker,
@@ -242,9 +287,8 @@ fn merge_read(merged: &mut Option<ColumnarReadReport>, report: ColumnarReadRepor
 }
 
 #[allow(clippy::too_many_arguments)]
-fn finish(
+fn record_ranges(
     execution: &Execution<'_, '_>,
-    state: &SourceState,
     prepared: &PreparedColumnarSource,
     workers: u64,
     tasks: u64,
@@ -261,15 +305,12 @@ fn finish(
         summary.operator_workers = summary.operator_workers.max(operator_workers);
         checked_add(&mut summary.parallel_range_tasks, tasks)?;
     }
-    execution.record_columnar_input(report)?;
-    execution.finish_producer(state, None, Consumption::Query)
+    execution.record_columnar_input(report)
 }
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn run_streaming_ranges(
     execution: &Execution<'_, '_>,
-    declaration: &Source,
-    state: &SourceState,
     prepared: &Arc<PreparedColumnarSource>,
     admission: ranges::Admission,
     mandatory: Option<(PredicateExpr, bool)>,
@@ -277,7 +318,7 @@ pub(super) fn run_streaming_ranges(
     probes: &[ProbeRuntimeFilter],
     residual_present: bool,
     context: &NativeExecutionContext<'_>,
-    consume: &mut dyn FnMut(super::SourceFilterSatisfaction, &ArrayRef) -> Result<()>,
+    consume: &mut dyn FnMut(ResidentMemorySource, super::SourceFilterSatisfaction) -> Result<()>,
 ) -> Result<()> {
     let workers = admission.workers as u64;
     let tasks = admission.task_count() as u64;
@@ -296,9 +337,6 @@ pub(super) fn run_streaming_ranges(
         context,
         move |range, ctx, emit| ranges.read(range, ctx, emit),
         Some(&mut |batch| {
-            let owner = execution.original_owner.try_borrow_mut().map_err(|_| {
-                failed("nested input demand requires releasing the original source batch first")
-            })?;
             let OwnedSourceBatch {
                 source,
                 selection,
@@ -306,28 +344,12 @@ pub(super) fn run_streaming_ranges(
             } = batch;
             selection.advance(source.row_count(), &mut min_first_row)?;
             drop(selection);
-            execution.validate_input(declaration, &source, false)?;
-            let released = source.batch_release_witness()?;
-            execution.record_input(&source, context)?;
-            let result = consume(filter_status, source.batch_array(context)?);
-            drop(source);
-            result?;
-            verify_released(&released)?;
-            drop(owner);
-            state.next_batch.set(
-                state
-                    .next_batch
-                    .get()
-                    .checked_add(1)
-                    .ok_or_else(|| failed("input batch ordinal overflow"))?,
-            );
-            Ok(())
+            context.check_cancelled()?;
+            consume(source, filter_status)
         }),
         |report| merge_read(&mut reads, report),
     )?;
-    finish(
-        execution, state, prepared, workers, tasks, 1, reads, context,
-    )
+    record_ranges(execution, prepared, workers, tasks, 1, reads, context)
 }
 
 pub(in crate::local_primitives::prepared_relational) struct OperatorInput {
@@ -367,7 +389,7 @@ pub(in crate::local_primitives::prepared_relational) fn admit_operator(
             return Ok(());
         }
         let Some((admission, source)) =
-            admit_ranges(execution, state, prepared, Consumption::Query, 1, context)?
+            admit_ranges(execution, state, prepared, Consumer::Operator, context)?
         else {
             return Ok(());
         };
@@ -552,16 +574,16 @@ impl OperatorInput {
                     checked_add(&mut report.aggregate_final_groups, total)?;
                 }
             }
-            finish(
+            record_ranges(
                 execution,
-                state,
                 prepared,
                 workers,
                 tasks,
                 workers,
                 completed.read,
                 context,
-            )
+            )?;
+            execution.finish_producer(state, None, Consumption::Query)
         })?;
         if run.is_some() {
             return Err(failed("admitted parallel source was not executed"));

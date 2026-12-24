@@ -416,6 +416,7 @@ pub struct PreparedVortexRelational {
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
     metadata_count_required: bool,
     sources: Vec<PreparedVortexSource>,
+    repeated_files: Vec<usize>,
     memory_sources: Vec<(shardloom_core::DatasetUri, ResidentMemorySource)>,
     #[cfg(feature = "vortex-write")]
     owned_array_sources: Vec<(
@@ -1030,6 +1031,7 @@ pub fn prepare_relational_with_owner(
         .bind_root_with_spill(&plan, spill_request)?;
     let bind::BoundSources {
         sources,
+        repeated_files,
         source_paths,
         memory_sources,
         #[cfg(feature = "vortex-write")]
@@ -1068,6 +1070,7 @@ pub fn prepare_relational_with_owner(
         primitive_delivery,
         session,
         sources,
+        repeated_files,
         memory_sources,
         #[cfg(feature = "vortex-write")]
         owned_array_sources,
@@ -1098,6 +1101,7 @@ pub fn prepare_relational_in_session(
     let mut root = binding.bind_root(plan)?;
     let bind::BoundSources {
         sources,
+        repeated_files,
         source_paths,
         memory_sources,
         #[cfg(feature = "vortex-write")]
@@ -1127,6 +1131,7 @@ pub fn prepare_relational_in_session(
         primitive_delivery: None,
         session: session.clone(),
         sources,
+        repeated_files,
         memory_sources,
         #[cfg(feature = "vortex-write")]
         owned_array_sources,
@@ -1726,6 +1731,9 @@ impl PreparedVortexRelational {
             )
             .ok_or_else(|| failed("spill report metadata capacity overflow"))?;
         let metadata = context.memory().reserve(metadata_bytes)?;
+        for &index in &self.repeated_files {
+            context.admit_repeated_scan(&self.sources[index])?;
+        }
         metrics.pipeline.begin_root(root);
         #[cfg(feature = "native-plan-observation")]
         let observed_shape = plan_observation::observe(root);
@@ -1769,6 +1777,9 @@ impl PreparedVortexRelational {
             context.check_cancelled()
         };
         self.run(root, context, metrics, batch_rows, None, &mut emit)?;
+        if !self.repeated_files.is_empty() {
+            context.finish_repeated_scans()?;
+        }
         let provider = metrics.pipeline.take_root_execution(root);
         let mut input = metrics
             .input

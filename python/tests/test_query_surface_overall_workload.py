@@ -538,6 +538,105 @@ if loaded:
         self.check_reader_pair("grouped-validation", "vortex", (
             (23_089_546_126, 23_597_784_749), (23_739_791_210, 24_258_268_591)))
 
+    def test_ordered_replay_workers_replay_all_four_inputs(self):
+        root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
+        folder = root / "ordered-replay-workers"
+        self.check_transition(root / "repeated-file-demand", folder, 110, 0)
+        self.check_four_inputs(folder, "retain", {
+            "ShardLoom": (10_484_002_381, 10_884_282_506),
+            "Vortex": (19_044_942_751, 19_552_272_465),
+            "ORC": (14_831_528_543, 15_214_012_170),
+            "IPC": (9_874_744_914, 10_263_850_705),
+        })
+
+    def test_repeated_file_demand_replay_all_four_inputs(self):
+        root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
+        folder = root / "repeated-file-demand"
+        self.check_transition(root / "conditional-match-positions", folder, 110, 0)
+        self.check_four_inputs(folder, "retain", {
+            "ShardLoom": (10_604_979_419, 11_000_272_540),
+            "Vortex": (18_808_321_213, 19_313_597_090),
+            "ORC": (15_052_924_292, 15_434_998_706),
+            "IPC": (9_966_457_167, 10_353_383_585),
+        })
+
+    def test_conditional_match_positions_replay_all_four_inputs(self):
+        root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
+        folder = root / "conditional-match-positions"
+        self.check_transition(root / "resident-replay-transfer", folder, 110, 0)
+        self.check_four_inputs(folder, "retain", {
+            "ShardLoom": (10_635_468_374, 11_032_638_827),
+            "Vortex": (18_872_580_211, 19_378_180_410),
+            "ORC": (15_122_477_913, 15_505_095_872),
+            "IPC": (9_949_579_545, 10_332_676_081),
+        })
+
+    def test_resident_replay_transfer_replay_all_four_inputs(self):
+        root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
+        folder = root / "resident-replay-transfer"
+        self.check_transition(root / "outer-match-positions", folder, 110, 0)
+        self.check_four_inputs(folder, "retain", {
+            "ShardLoom": (10_673_315_045, 11_075_259_333),
+            "Vortex": (19_229_230_834, 19_737_702_253),
+            "ORC": (15_118_872_832, 15_500_032_704),
+            "IPC": (9_969_840_333, 10_356_900_039),
+        })
+
+    def test_outer_match_positions_replay_all_four_inputs(self):
+        root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
+        folder = root / "outer-match-positions"
+        self.check_transition(root / "sparse-join-filters", folder, 110, 0)
+        self.check_four_inputs(folder, "retain", {
+            "ShardLoom": (11_152_019_501, 11_548_547_289),
+            "Vortex": (19_357_425_409, 19_867_429_128),
+            "ORC": (15_682_912_917, 16_063_279_329),
+            "IPC": (10_468_476_838, 10_848_361_711),
+        })
+
+    def test_grouped_join_filters_replay_all_four_inputs(self):
+        root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
+        folder = root / "grouped-join-filters"
+        self.check_transition(root / "sparse-join-filters", folder, 110, 0)
+        self.check_four_inputs(folder, "drop", {
+            "ShardLoom": (11_309_822_125, 11_713_278_460),
+            "Vortex": (19_355_542_786, 19_868_296_207),
+            "ORC": (15_820_224_582, 16_205_901_084),
+            "IPC": (10_755_205_203, 11_147_907_668),
+        })
+
+    def test_validated_build_domains_replay_all_four_inputs(self):
+        root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
+        folder = root / "validated-build-domains"
+        self.check_transition(root / "sparse-join-filters", folder, 110, 0)
+        self.check_four_inputs(folder, "drop", {
+            "ShardLoom": (11_449_511_335, 11_855_791_837),
+            "Vortex": (19_082_285_077, 19_592_553_291),
+            "ORC": (15_777_543_505, 16_158_276_460),
+            "IPC": (10_640_432_953, 11_022_413_044),
+        })
+
+    def test_sparse_join_filters_replay_all_four_inputs(self):
+        root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
+        folder = root / "sparse-join-filters"
+        self.check_transition(root / "decimal-predicates", folder, 110, 0)
+        self.check_four_inputs(folder, "retain", {
+            "ShardLoom": (11_298_728_670, 11_695_604_118),
+            "Vortex": (19_264_376_044, 19_774_384_999),
+            "ORC": (15_787_342_333, 16_167_759_915),
+            "IPC": (10_589_804_628, 10_971_119_799),
+        })
+
+    def test_shared_witness_build_replays_all_four_inputs(self):
+        root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
+        folder = root / "shared-witness-build"
+        self.check_transition(root / "decimal-predicates", folder, 110, 0)
+        self.check_four_inputs(folder, "drop", {
+            "ShardLoom": (11_757_541_205, 12_155_151_214),
+            "Vortex": (19_169_428_120, 19_679_507_956),
+            "ORC": (16_342_263_749, 16_727_332_749),
+            "IPC": (11_071_731_589, 11_453_056_253),
+        })
+
     def test_signed_witness_runs_replay_all_four_inputs(self):
         root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
         folder = root / "signed-witness-runs"

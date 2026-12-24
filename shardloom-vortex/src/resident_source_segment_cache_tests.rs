@@ -131,6 +131,101 @@ fn retain(store: &Store, source: &Arc<SourceIdentity>, segment: u32, operation: 
     assert_eq!(outcome.copied_bytes, 1024);
 }
 
+#[cfg(feature = "vortex-local-primitives")]
+#[test]
+fn source_segment_cache_private_overflow_never_publishes_or_outlives_the_call() {
+    let memory = LiveMemoryPool::new(32 << 20).unwrap();
+    let store = Store::new(&memory).unwrap();
+    let owner = source();
+    let other = source();
+    let overflow = u32::try_from(MAX_ENTRIES).unwrap();
+    let count = MAX_ENTRIES + 1;
+    store.admit_repeated(&owner, 0, count).unwrap();
+    let directory = memory.snapshot().reserved_bytes;
+    assert!(directory > 0);
+    store.admit_repeated(&owner, 0, count).unwrap();
+    assert_eq!(memory.snapshot().reserved_bytes, directory);
+    for id in 0..=overflow {
+        retain(&store, &owner, id, 0);
+    }
+    let borrow = |id: u32| {
+        let Lookup::Hit { buffer, cross_call } = store.lookup(&owner, id.into(), 0).unwrap() else {
+            panic!("missing privately staged segment {id}");
+        };
+        assert!(!cross_call);
+        assert_eq!(buffer.as_slice(), &[37; 1024]);
+        buffer
+    };
+    drop(borrow(0));
+    let held = borrow(overflow);
+    // Neither path equivalence nor a second call may cross the publication barrier.
+    store.admit_repeated(&other, 0, count).unwrap();
+    store.admit_repeated(&owner, 1, count).unwrap();
+    for id in [0, overflow] {
+        miss(&store, &owner, id, 1);
+        miss(&store, &other, id, 0);
+    }
+    store.discard_uncompleted_operation(1);
+    drop(borrow(overflow));
+    assert_eq!(store.snapshot().retained_entries, MAX_ENTRIES as u64);
+    store.complete_operation(0).unwrap();
+    assert!(matches!(
+        store.lookup(&owner, 0.into(), 2).unwrap(),
+        Lookup::Hit {
+            cross_call: true,
+            ..
+        }
+    ));
+    miss(&store, &owner, overflow, 2);
+    store.invalidate_source(&owner, true);
+    assert_eq!(store.snapshot().table_reserved_bytes, 0);
+    assert_eq!(
+        memory.snapshot().reserved_bytes,
+        store.snapshot().retained_capacity_bytes
+    );
+    assert!(memory.snapshot().reserved_bytes >= 1024);
+    assert_eq!(held.as_slice(), &[37; 1024]);
+    drop(held);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[cfg(feature = "vortex-local-primitives")]
+#[test]
+fn source_segment_cache_denies_unfunded_staging_and_reclaims_private_capacity() {
+    let memory = LiveMemoryPool::new(8 << 20).unwrap();
+    let store = Store::new(&memory).unwrap();
+    let owner = source();
+    for invalid in [0, usize::MAX, 131_072] {
+        store.admit_repeated(&owner, 1, invalid).unwrap();
+        assert_eq!(memory.snapshot().reserved_bytes, 0);
+    }
+    let mandatory = memory.reserve((8 << 20) - 4096).unwrap();
+    store.admit_repeated(&owner, 1, 256).unwrap();
+    assert_eq!(memory.snapshot().reserved_bytes, mandatory.bytes());
+    drop(mandatory);
+    for operation in 1..=3 {
+        store.admit_repeated(&owner, operation, 256).unwrap();
+        for id in 0..200 {
+            retain(&store, &owner, id, operation);
+        }
+        let before = store.snapshot();
+        assert_eq!(before.retained_entries, MAX_ENTRIES as u64);
+        assert!(before.retained_capacity_bytes <= before.retention_limit_bytes);
+        let old = miss(&store, &owner, 225, operation);
+        match operation {
+            1 => drop(memory.reserve(8 << 20).unwrap()),
+            2 => store.invalidate_source(&owner, true),
+            _ => store.discard_uncompleted_operation(operation),
+        }
+        let stale = store
+            .retain(&owner, 225.into(), operation, old, &input(1024))
+            .unwrap();
+        assert!(!stale.stored && stale.copied_bytes == 0);
+        miss(&store, &owner, 199, operation);
+        assert_eq!(memory.snapshot().reserved_bytes, 0);
+    }
+}
+
 #[test]
 fn source_segment_cache_requires_completed_call_and_exact_prepared_owner() {
     let memory = LiveMemoryPool::new(8 << 20).unwrap();

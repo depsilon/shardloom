@@ -15,6 +15,9 @@ use vortex::{
     layout::segments::SegmentId,
 };
 
+#[path = "resident_repeated_segments.rs"]
+mod repeated;
+
 const MAX_ENTRIES: usize = 128;
 const MAX_BYTES: u64 = 32 << 20;
 const MAX_SEGMENT_BYTES: usize = 8 << 20;
@@ -33,6 +36,7 @@ struct Entry {
 #[derive(Default)]
 struct State {
     entries: Vec<Entry>,
+    staged: repeated::Staged,
     metadata: Option<MemoryLease>,
     clock: u64,
     epoch: u64,
@@ -58,6 +62,7 @@ impl State {
             .is_none();
         self.evictions = self.evictions.saturating_add(self.entries.len() as u64);
         self.entries = Vec::new();
+        self.staged = repeated::Staged::default();
         self.metadata = None;
         self.overflow |= self.epoch.checked_add(1).is_none();
         self.epoch = self.epoch.saturating_add(1);
@@ -257,6 +262,22 @@ impl Store {
         Ok(state)
     }
 
+    #[cfg(feature = "vortex-local-primitives")]
+    pub(super) fn admit_repeated(
+        &self,
+        owner: &Arc<SourceIdentity>,
+        operation: u64,
+        segments: usize,
+    ) -> Result<()> {
+        if self.is_enabled() {
+            self.lock()
+                .map_err(|error| resident_error(&error.to_string()))?
+                .staged
+                .admit(&self.memory, owner, operation, segments)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn lookup(
         &self,
         source: &Arc<SourceIdentity>,
@@ -269,13 +290,24 @@ impl Store {
         let mut state = self.lock()?;
         let accessed = state.advance()?;
         let owner = Arc::downgrade(source);
-        // Same-call requests preserve provider live-future sharing and the
-        // action-local reuse policy. Only earlier calls serve cache hits.
+        // A declaration may reuse its own complete immutable segments.
+        // Another operation still requires successful publication.
+        let slot = state.staged.slot(&owner, operation, segment);
+        let repeated = slot.is_some();
+        if let Some(Some(buffer)) = slot {
+            return Ok(Lookup::Hit {
+                buffer: buffer.clone(),
+                cross_call: false,
+            });
+        }
         if let Some(entry) = state.entries.iter_mut().find(|entry| {
-            entry.completed
-                && entry.source.ptr_eq(&owner)
+            entry.source.ptr_eq(&owner)
                 && entry.segment == segment
-                && entry.operation != operation
+                && if entry.operation == operation {
+                    repeated && !entry.completed
+                } else {
+                    entry.completed
+                }
         }) {
             entry.accessed = accessed;
             entry.accessed_operation = operation;
@@ -333,6 +365,17 @@ impl Store {
             .iter()
             .any(|entry| entry.source.ptr_eq(&owner) && entry.segment == segment)
         {
+            return Ok(outcome);
+        }
+        // Overflow slots are operation-private. They never displace an
+        // earlier consumer or become candidates for cross-call publication.
+        if state.entries.len() >= MAX_ENTRIES
+            && let Some(slot) = state.staged.slot(&owner, operation, segment)
+        {
+            if slot.is_none() {
+                *slot = Some(buffer);
+                outcome.stored = true;
+            }
             return Ok(outcome);
         }
         // Another completion may have filled the table during the copy.
@@ -407,7 +450,12 @@ impl Store {
             }
             state.metadata = Some(credit);
         }
-        while state.entries.len() >= MAX_ENTRIES
+        let staged = state.staged.slot(&owner, operation, segment);
+        if matches!(staged, Some(Some(_))) {
+            return Ok(None);
+        }
+        let private = staged.is_some();
+        while (!private && state.entries.len() >= MAX_ENTRIES)
             || self
                 .retention
                 .snapshot()
@@ -441,12 +489,22 @@ impl Store {
         live
     }
 
+    #[cfg(feature = "vortex-local-primitives")]
+    pub(super) fn finish_reads(&self, operation: u64) -> Result<()> {
+        self.lock()
+            .map_err(|error| resident_error(&error.to_string()))?
+            .staged
+            .finish(operation);
+        Ok(())
+    }
+
     /// Publish only after the call's final consumer, generation and cancellation
     /// checks. Concurrent and failed operations cannot warm another call.
     pub(super) fn complete_operation(&self, operation: u64) -> Result<()> {
         let mut state = self
             .lock()
             .map_err(|error| resident_error(&error.to_string()))?;
+        state.staged.finish(operation);
         for entry in &mut state.entries {
             if entry.operation == operation {
                 entry.completed = true;
@@ -468,6 +526,7 @@ impl Store {
             pool.discard_uncompleted_operation(operation);
         }
         if let Ok(mut state) = self.state.lock() {
+            state.staged.finish(operation);
             let before = state.entries.len();
             state
                 .entries
@@ -515,6 +574,7 @@ impl Store {
         if let Ok(mut state) = self.state.lock() {
             let owner = Arc::downgrade(source);
             let before = state.entries.len();
+            state.staged.invalidate(&owner);
             state.entries.retain(|entry| !entry.source.ptr_eq(&owner));
             let evicted = (before - state.entries.len()) as u64;
             state.overflow |= state.evictions.checked_add(evicted).is_none()
@@ -539,7 +599,8 @@ impl Store {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let state_bytes = state.metadata.as_ref().map_or(0, MemoryLease::bytes);
+        let state_bytes =
+            state.metadata.as_ref().map_or(0, MemoryLease::bytes) + state.staged.bytes();
         let (table_reserved_bytes, sum_overflow) = match state_bytes.checked_add(layout_bytes) {
             Some(total) => (total, false),
             None => (u64::MAX, true),

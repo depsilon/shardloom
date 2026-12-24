@@ -123,6 +123,7 @@ pub fn prepare_relational_with_dynamic_inputs_in_session_controlled(
     }
     let bind::BoundSources {
         sources,
+        repeated_files,
         source_paths,
         memory_sources,
         #[cfg(feature = "vortex-write")]
@@ -136,6 +137,7 @@ pub fn prepare_relational_with_dynamic_inputs_in_session_controlled(
         metadata_count_required: false,
         session: session.clone(),
         sources,
+        repeated_files,
         memory_sources,
         #[cfg(feature = "vortex-write")]
         owned_array_sources,

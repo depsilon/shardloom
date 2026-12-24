@@ -419,7 +419,7 @@ fn a1_parquet_cancellation_consumer_error_and_tight_headroom_behave_cleanly() {
 }
 
 #[test]
-fn a1_parquet_declines_single_row_group_small_input_limit_and_shared_self_join() {
+fn a1_parquet_declines_small_or_limited_reads_and_records_shared_self_join() {
     // 1. Single row group (32,768 rows in 1 RG) -> declines A1.
     let single_rg =
         ParquetFixture::with_batch_rows(rich_batch(32_768), EnabledStatistics::Chunk, 32_768);
@@ -481,7 +481,8 @@ fn a1_parquet_declines_single_row_group_small_input_limit_and_shared_self_join()
         0
     );
 
-    // 4. Shared self-join (requires replay) -> declines A1.
+    // 4. A downstream result limit leaves both self-join inputs complete.
+    // Read the source ranges once, then replay in order for the other side.
     let self_join = VortexRelationalPlan::Join(Box::new(VortexRelationalJoin {
         left: multi.scan(&["g_int", "n"], None),
         right: multi.scan(&["g_int", "n"], None),
@@ -513,14 +514,17 @@ fn a1_parquet_declines_single_row_group_small_input_limit_and_shared_self_join()
         prepare_with_policy(&multi, with_parallelism(4, 128 << 20), &self_join_limited)
             .collect_jsonl(&CancellationToken::default())
             .unwrap();
+    let serial = prepare_with_policy(&multi, with_parallelism(1, 128 << 20), &self_join_limited)
+        .collect_jsonl(&CancellationToken::default())
+        .unwrap();
+    assert_eq!(json_rows(&self_join_res), json_rows(&serial));
+    assert_eq!(json_rows(&self_join_res).len(), 32);
+    let input = self_join_res.execution.input.as_ref().unwrap();
+    assert_eq!(input.parallel_range_tasks, 4);
+    assert_eq!(input.columnar_rows_decoded, 32_768);
     assert_eq!(
-        self_join_res
-            .execution
-            .input
-            .as_ref()
-            .unwrap()
-            .parallel_range_tasks,
-        0
+        (input.replay_sources, input.replay_passes, input.replay_rows),
+        (1, 1, 32_768)
     );
 }
 

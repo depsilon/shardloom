@@ -46,7 +46,13 @@ The workspace-only `VORTEX_HEGEL_SCALE` multiplier has no effect here.
 - Distinguish stored decimal widths from canonical values. Preserve raw
   coefficients through selection, including masked and unobserved slots.
   Test invalid data through the storage fixture so construction cannot
-  reject it before the consumer under test.
+  reject it before the consumer under test. The writer must advertise the same
+  standard decimal ID as the serialized buffers.
+- Scope statistics that reference a field to the reader. A session cache
+  entry can retain the bound root and its allocator-backed schema even
+  after the predicate expires. Use the provider's cacheability rule on
+  field access so both positive and negative pruning proofs still work
+  and the last reader releases the schema credits.
 - Use the session layout plugin for the native binary object directory.
   Validate the serialized identity, header and table child before accepting
   the directory. The regional aggregate requires a single zone map whose

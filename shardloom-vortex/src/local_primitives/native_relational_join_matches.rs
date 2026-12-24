@@ -1,6 +1,6 @@
 //! The ordinary join supplies exact, ordered probe positions to a consumer.
-//! Inner joins can lend each ordered match, including repeats. Outer
-//! joins require a unique build. Semi and anti joins lend only the probe.
+//! Inner and outer joins lend each matching pair, including repeats. Outer
+//! joins also preserve missing positions. Semi and anti joins lend only the probe.
 
 use super::super::{native_local_selection::Take, native_relational_matches::ProbeRows};
 use super::{
@@ -132,7 +132,10 @@ impl Spec {
     /// A membership result has no build values, including validation-only fields.
     pub(in crate::local_primitives) fn admits_positions(&self) -> bool {
         self.asof.is_none()
-            && self.condition.is_none()
+            && self
+                .condition
+                .as_ref()
+                .is_none_or(|condition| !self.short_circuit() && condition.can_batch_build())
             && !self.left_keys.is_empty()
             && self.left_keys.len() == self.right_keys.len()
             && (self.kind == Kind::Inner
@@ -146,21 +149,25 @@ impl Spec {
 
     /// Called only after sealing the ordinary build index.
     pub(super) fn unique_inner(&self, index: &RowIndex) -> bool {
-        self.kind == Kind::Inner && self.admits_positions() && !index.has_duplicates()
+        self.kind == Kind::Inner
+            && self.condition.is_none()
+            && self.admits_positions()
+            && !index.has_duplicates()
     }
 }
 
 impl Join<'_> {
+    /// Each row of an accepted join contributes one position per match.
+    /// Outer joins can repeat either side. Their missing positions and
+    /// unmatched build rows retain the ordinary outer join contract.
     pub(in crate::local_primitives) fn supplies_positions(&self) -> bool {
-        self.at_most_one_position()
-            || (self.build_finished
-                && self.spec.kind == Kind::Inner
-                && self.spec.admits_positions()
-                && self.existence.is_none())
+        self.build_finished
+            && self.spec.admits_positions()
+            && (self.spec.short_circuit() == self.existence.is_some())
     }
 
-    /// A duplicate-preserving inner join must keep its complete match
-    /// enumeration even when no build field is requested.
+    /// Only a unique index allows eliding the duplicate iterator or
+    /// assuming a one-to-one upper bound on a probe range.
     pub(in crate::local_primitives) fn at_most_one_position(&self) -> bool {
         self.build_finished
             && self.spec.admits_positions()
@@ -188,6 +195,31 @@ impl Join<'_> {
         let mut parents = ReservedVec::new(context.memory())?;
         parents.reserve(batch_rows)?;
         let mut right = BuildBuffer::new(&self.spec, batch_rows, context)?;
+        let emit = |parents: &mut Vec<usize>,
+                    right: &mut BuildBuffer,
+                    position,
+                    ordinal,
+                    consume: &mut MatchConsumer<'_>| {
+            self.mark_accepted(ordinal);
+            right.push(ordinal, self.right.rows())?;
+            parents.push(position);
+            if parents.len() == batch_rows {
+                right.flush(parents, self.right.rows(), context, consume)?;
+            }
+            Ok(())
+        };
+        if self.spec.condition.is_some() {
+            // Use the ordinary ON evaluator and its candidate order. Only
+            // the first join is guaranteed to own a physical probe batch.
+            let batch = left.key_batch().ok_or_else(|| {
+                failed("conditional join positions require a physical probe batch")
+            })?;
+            self.consume_condition(batch, context, batch_rows, &mut |position, ordinal| {
+                emit(&mut parents.values, &mut right, position, ordinal, consume)
+            })?;
+            right.flush(&mut parents.values, self.right.rows(), context, consume)?;
+            return context.check_cancelled();
+        }
         // Even if no payload is requested, an outer join must preserve
         // absent probes or mark matched rows before finishing the build.
         let probe_only =
@@ -206,13 +238,7 @@ impl Join<'_> {
                 integer.as_ref(),
                 probe_only,
                 &mut |position, ordinal| {
-                    self.mark_accepted(ordinal);
-                    right.push(ordinal, self.right.rows())?;
-                    parents.values.push(position);
-                    if parents.values.len() == batch_rows {
-                        right.flush(&mut parents.values, self.right.rows(), context, consume)?;
-                    }
-                    Ok(())
+                    emit(&mut parents.values, &mut right, position, ordinal, consume)
                 },
             )?;
             right.flush(&mut parents.values, self.right.rows(), context, consume)?;

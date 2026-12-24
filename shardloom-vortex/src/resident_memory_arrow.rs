@@ -290,6 +290,17 @@ impl ResidentMemorySource {
         })
         .flatten();
         context.check_cancelled()?;
+        // A view can retain variadic backing beyond a compact replay copy.
+        let local_batch_capacity = retained_capacity.filter(|_| {
+            schema.fields().iter().all(|field| {
+                !matches!(
+                    field.data_type(),
+                    arrow_schema::DataType::Utf8
+                        | arrow_schema::DataType::LargeUtf8
+                        | arrow_schema::DataType::Utf8View
+                )
+            })
+        });
         let schema = crate::native_temporal::arrow::schema(schema.as_ref())?;
         let array = context
             .native_session()
@@ -320,6 +331,7 @@ impl ResidentMemorySource {
                 intake_columnar_allocation_bytes_transferred: counts.transferred_allocation_bytes,
                 transfer_report: super::NativeTransferReport::default(),
                 metadata: Some(metadata),
+                local_batch_capacity,
                 is_batch,
                 generated_range: None,
             })),
@@ -351,7 +363,18 @@ fn direct_coverage_buffers(batch: &RecordBatch) -> bool {
                 | DataType::Float16
                 | DataType::Float32
                 | DataType::Float64
-                | DataType::Utf8View => true,
+                | DataType::Utf8View
+                // The local importer preserves the decimal physical width
+                // and wraps the original temporal integer buffer.
+                | DataType::Decimal32(..)
+                | DataType::Decimal64(..)
+                | DataType::Decimal128(..)
+                | DataType::Decimal256(..)
+                | DataType::Date32
+                | DataType::Date64
+                | DataType::Time32(_)
+                | DataType::Time64(_)
+                | DataType::Timestamp(..) => true,
                 DataType::Utf8 => column
                     .as_string_opt::<i32>()
                     .is_some_and(|values| values.offsets()[0] == 0),

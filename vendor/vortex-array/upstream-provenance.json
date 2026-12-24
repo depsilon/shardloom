@@ -947,7 +947,7 @@
   },
   "added_files_sha256": {
     "LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
-    "README.shardloom.md": "fd2deea4777d860a0f848f015e9689a015d372a458b44d237809661b5a026d12",
+    "README.shardloom.md": "0dcc8d8991f95f1fb57a09a0bb0fa453090055076ce70563ab5743dbb501d5c0",
     "clippy.toml": "6b50f4fda7cae6f6c4d7e17d13a237462c5ccfc7aa24a262819c6cb833604613",
     "goldenfiles/dict.metadata": "93901363fb3105004026aea24615b753477a5443a0ba982f2a6d7be61cdcf8a9",
     "goldenfiles/fixed_size_binary.metadata": "fb8da7eb5b1b399e7321179dac9e9f65773d7331e1e30554e3911e4325e1ef19",
@@ -956,7 +956,7 @@
     "src/array/owner_tests.rs": "55f5bde176452523511edc2ced2d77f37b4527c928d4193dc2cc4de748bf2361",
     "src/array/release.rs": "6e952d66e3985eb1afbaf82331e50da3ba8b462ab7d9adcf3ac2ad29feea7dc1",
     "src/array/release_tests.rs": "a5162fd77cf4f08e9bafe710b08a7ea29428fedd381831b574f3fe6282830746",
-    "src/arrays/decimal/stored.rs": "df5d558b043c05a8c9f1f13f92271e89c7d58b549970c240815edb13a38db2cc",
+    "src/arrays/decimal/stored.rs": "817ed2db2c528c39981b567da9d7dfd7b330190768a62e55f0fe9b9bdb92bde3",
     "src/arrays/varbinview/length_prefixed.rs": "7852cd717cdfe1026791dcca32cd42c742d6044395359c1830b2012e25600d48",
     "src/arrays/varbinview/metadata.rs": "873d88f24ecf25da26ddc11870a16e514d1167c929f214b93d31fc76b52a7025",
     "src/dtype/children.rs": "db7b3aa4350e9c9d9ead087d3d9faeed7638a9311b7bb9ad5edb741db007642c",
@@ -1037,7 +1037,7 @@
   },
   "local_changes_documentation": {
     "path": "README.shardloom.md",
-    "sha256": "fd2deea4777d860a0f848f015e9689a015d372a458b44d237809661b5a026d12"
+    "sha256": "0dcc8d8991f95f1fb57a09a0bb0fa453090055076ce70563ab5743dbb501d5c0"
   },
   "omitted_files": {
     "Cargo.lock": "Workspace and standalone checked lockfiles own resolution"

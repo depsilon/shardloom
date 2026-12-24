@@ -21,6 +21,8 @@ fn recorder(
     Ok(Recorder {
         resident: ReservedVec::new(context.memory())?,
         copy_rows,
+        #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+        copy_schema_bytes: 0,
         capture: None,
         #[cfg(feature = "vortex-write")]
         ordering: None,

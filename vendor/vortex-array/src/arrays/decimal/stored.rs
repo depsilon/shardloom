@@ -170,6 +170,16 @@ impl ArrayPlugin for StoredDecimal {
 
     fn write_ids(&self) -> Vec<ArrayId> { vec![VTable::id(&Decimal)] }
 
+    fn serialized_id(
+        &self, array: &ArrayRef, _session: &VortexSession,
+    ) -> VortexResult<Option<ArrayId>> {
+        vortex_ensure!(
+            array.is::<StoredDecimal>(),
+            "stored decimal writer received {}", array.encoding_id(),
+        );
+        Ok(Some(VTable::id(&Decimal)))
+    }
+
     fn serialize(
         &self, array: &ArrayRef, _session: &VortexSession,
     ) -> VortexResult<Option<ArraySerialization>> {

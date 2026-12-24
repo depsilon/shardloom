@@ -223,7 +223,12 @@ impl ReaderCoverage {
             &names,
             rows,
             credit,
-            newly_read,
+            match newly_read {
+                Some(source) if self.hit_fields() == 0 => {
+                    crate::resident_memory_source::ColumnarIntake::Complete(source)
+                }
+                _ => crate::resident_memory_source::ColumnarIntake::Fragments(newly_read),
+            },
             |metadata| {
                 let mut columns = Vec::with_capacity(names.len());
                 let mut missing_position = 0;

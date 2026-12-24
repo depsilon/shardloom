@@ -159,6 +159,63 @@ pub(super) fn plain(start: i64, rows: usize) -> RecordBatch {
 }
 
 #[test]
+fn ordered_replay_uses_a_single_indexed_directory_in_source_order() {
+    let files = Indexed::new();
+    let headers = files.write(
+        "values.arrow",
+        &[
+            plain(0, 5_000),
+            plain(5_000, 0),
+            plain(5_000, 9_000),
+            plain(14_000, 7_000),
+        ],
+        None,
+    );
+    let make_plan = |scan: VortexRelationalPlan| {
+        VortexRelationalPlan::Set(Box::new(VortexRelationalSet {
+            left: scan.clone(),
+            right: scan,
+            kind: VortexRelationalSetKind::UnionAll,
+        }))
+    };
+    let token = CancellationToken::default();
+    let serial = files
+        .with_policy(
+            super::track_a_tests::with_parallelism(1, 128 << 20),
+            make_plan,
+        )
+        .collect_jsonl(&token)
+        .unwrap();
+    let serial_work = serial.execution.input.as_ref().unwrap();
+    let prepared = files.with_policy(
+        super::track_a_tests::with_parallelism(4, 128 << 20),
+        make_plan,
+    );
+    let initial = prepared.snapshot().memory.reserved_bytes;
+    let result = prepared.collect_jsonl(&token).unwrap();
+    let input = result.execution.input.as_ref().unwrap();
+    assert_eq!(json_rows(&result).len(), 42_000);
+    assert_eq!(json_rows(&result), json_rows(&serial));
+    assert_eq!(input.parallel_range_tasks, 4);
+    assert_eq!(
+        (input.replay_sources, input.replay_passes, input.replay_rows),
+        (1, 1, 21_000)
+    );
+    assert_eq!(input.columnar_rows_decoded, 21_000);
+    assert_eq!(
+        input.columnar_metadata_read_bytes,
+        serial_work.columnar_metadata_read_bytes + headers
+    );
+    assert_eq!(
+        input.columnar_data_read_bytes,
+        serial_work.columnar_data_read_bytes
+    );
+    assert!(result.execution.native_io_certificate.is_certified());
+    drop(result);
+    assert_eq!(prepared.snapshot().memory.reserved_bytes, initial);
+}
+
+#[test]
 fn independent_ipc_checks_workspace_before_any_header_read() {
     let files = Indexed::new();
     let batches = [plain(0, 8192), plain(8192, 8192)];

@@ -77,6 +77,8 @@ pub(super) fn source(
         intake_columnar_allocation_bytes_transferred: 0,
         transfer_report: super::NativeTransferReport::default(),
         metadata: None,
+        #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+        local_batch_capacity: None,
         is_batch: false,
         generated_range: Some(GeneratedInt64Range {
             start,

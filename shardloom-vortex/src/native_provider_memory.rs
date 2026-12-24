@@ -153,11 +153,30 @@ pub(crate) fn shared_pool(session: &VortexSession) -> Option<LiveMemoryPool> {
         .map(|owner| owner.memory.clone())
 }
 
+/// A proof over a field retains its bound root, including the file's
+/// allocator-backed schema. The lazy schema also references this session.
+/// Use the provider's recursive cache policy to keep such proofs local to
+/// their readers. The built-in rules still compute both kinds of proof.
+#[derive(Debug)]
+struct ReaderScopedField;
+
+impl vortex::expr::stats::rewrite::StatsRewriteRule for ReaderScopedField {
+    fn scalar_fn_id(&self) -> vortex::array::scalar_fn::ScalarFnId {
+        vortex::array::scalar_fn::builtin::get_item::GetItem.id()
+    }
+
+    fn is_cacheable(&self) -> bool {
+        false
+    }
+}
+
 /// Install before constructing execution contexts, which snapshot the registry.
 /// An independent spill session inherits the registered kernels and this marker,
 /// then replaces only its memory owner.
 pub(crate) fn install(session: &VortexSession, memory: LiveMemoryPool) {
     if session.get_opt::<ProviderMemory>().is_none() {
+        use vortex::expr::stats::StatsSessionExt as _;
+        session.stats().register_rewrite(ReaderScopedField);
         decimal::register(session);
         session.kernels().register_execute_parent(
             Dict.id(),

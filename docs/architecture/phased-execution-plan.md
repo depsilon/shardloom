@@ -435,11 +435,31 @@ records completed decisions. Preserve the per-request regressions.
     passed truncation and partial-read checks and reduced the ORC workflow
     from 24.226393 s to 21.602023 s. Retain the reader in `c9ddc8c57`.
   - [ ] Revisit the remaining join, lookup and grouping differences by input.
-  - **Shared trials in order.** The first three targets come from the
-    internal trace. The other twelve carry forward or extend earlier work.
-    The numbers below give the order within this checklist only. Recheck
-    exposure after each retained change. A missing precondition is a reason
-    to record a stop, never to restore a historical route.
+  - **Shared trials, December 24 priority.** Finish the outer join position
+    trial, then work through the four shared concerns below before resuming
+    operator trials. Checklist numbers remain stable references. Recheck
+    actual work avoided on each new baseline. A missing precondition is a
+    reason to record a stop, never to restore a historical route.
+    1. **Source-aware execution (9).** Trace demand from ordinary requests
+       through FileKernel and Chrysalis into the same operators. Verify
+       selection, generation, coverage, dictionary identity and validation
+       before removing a read, conversion or copy. Compare first use with
+       reuse and partial hits with misses.
+    2. **Workers (14).** Measure work left per worker after pruning and
+       actual use of the assignment. Check skew, queue waits, merge order
+       and cancellation with the existing PulseWeave pool and fixed grant.
+    3. **Memory (14).** Follow Capillary credit and buffer lifetimes through
+       handoff, held inputs and the last consumer. Exercise tight budgets,
+       slow consumers, failed reads and abandoned output.
+    4. **Shared request overhead (15).** Separate first use and repeated
+       calls. Check context and session setup, registration, declaration and
+       binding across SQL, DataFrame, CLI and API entry points. Keep common
+       decisions in one owner and keep result delivery out of scope.
+
+    Resume joins and repeated build work (5), grouped state (7), wide Top-K
+    (8), masks and nullable scans (10), lookups and text predicates (11),
+    sets and subqueries (12), then windows (13). The first three historical
+    items came from the internal trace. Preserve their evidence below.
     - [x] 1. [Binding the decimal buffer once per typed input](../benchmarks/overall-workload-2026-12-22/bound-decimals-isolated/README.md)
       passed correctness. The isolated 111 took 21.071174 s against
       19.501098 s. Drop this change and preserve both observations.
@@ -543,6 +563,26 @@ records completed decisions. Preserve the per-request regressions.
     - [ ] 9. Follow [FileKernel demand and Chrysalis coverage](source-aware-execution-review-2026-12-13.md#what-an-ordinary-request-can-use)
       to joins, groups, sets and windows. Verify first use, prior coverage,
       generation changes, partial coverage, eviction and last-owner release.
+      - [x] [Transfer admitted batches into shared replay](../benchmarks/overall-workload-2026-12-22/resident-replay-transfer/README.md).
+        Q18 and Q21 each avoided 117,145,440 bytes of replay copies on
+        separate fixtures. All 444 answers verified. Retain `b38bea585`
+        at 11.075259 s for the 111 Parquet workflows. Held Vortex files
+        still need source evidence for repeated reads and match predicates.
+      - [x] [Pass conditional matches to shared aggregates](../benchmarks/overall-workload-2026-12-22/conditional-match-positions/README.md).
+        The direct Vortex Q13 fixture supplied 1,248,349 positions to the
+        same aggregate as Parquet. All 444 answers verified. Retain
+        `eff43014c` at 11.032639 s for the 111 Parquet workflows.
+        Investigate demand for repeated native segments before worker changes.
+      - [x] [Reuse native segments across overlapping demands](../benchmarks/overall-workload-2026-12-22/repeated-file-demand/README.md).
+        The direct Vortex Q18 fixture reduced source reads from 4,168 to
+        1,202. The frozen Q18 still used 2.183 s in the engine. Retain
+        `77a2aeab3` at 11.000273 s for all 111 Parquet workflows.
+        Check how replay affects worker admission and retained memory.
+      - [x] [Schedule independent readers for ordered replay](../benchmarks/overall-workload-2026-12-22/ordered-replay-workers/README.md).
+        Q18 and Q21 each admitted eight more reader tasks without
+        changing decoded row counts. Retain `dcf3c4204` at 10.884283 s
+        for all 111 Parquet workflows. All 444 answers verified. Check
+        the second copy between replay and retained join builds next.
     - [ ] 10. Carry masks, runs and validity into broad, nullable and wide
       scan reductions. Count decoded, validated and consumed rows separately.
       - [x] [Compare exact decimal bounds in packed predicates](../benchmarks/overall-workload-2026-12-22/decimal-predicates/README.md).
@@ -555,6 +595,29 @@ records completed decisions. Preserve the per-request regressions.
         rose from 12.109383 to 12.121214 s. Drop the change and preserve
         the previous membership semantics. Check repeated source reads
         before another change to the witness index.
+      - [x] [Share an ordered witness build scan](../benchmarks/overall-workload-2026-12-22/shared-witness-build/README.md).
+        The independent fixture avoided 4,881,060 row deliveries and
+        Q21 improved on all inputs. The two indexes still held the same
+        number of entries. Drop the trial at 12.155151 s against
+        12.109383 s for all 111 Parquet workflows.
+      - [x] [Reuse sparse build filters across joins](../benchmarks/overall-workload-2026-12-22/sparse-join-filters/README.md).
+        The shared filter removed 1,122,528 detached build rows on
+        an independent Q07 fixture. Retain at 11.695604 s against
+        12.109383 s for the 111 Parquet workflows. All 444 answers
+        verified. Direct Vortex still needs its own validation proof.
+      - [x] [Validate the held build before restricting keys](../benchmarks/overall-workload-2026-12-22/validated-build-domains/README.md).
+        Direct Vortex Q07 used 91.4% fewer indexed keys on a separate
+        fixture and saved 188.496 engine ms in the full run. Drop
+        at 11.855792 s on all 111 Parquet workflows. All 444 answers
+        verified. Check held scan work before repeating this approach.
+      - [x] [Share grouped membership with the earlier build](../benchmarks/overall-workload-2026-12-22/grouped-join-filters/README.md).
+        The independent Parquet fixture still replayed 4,881,060 rows.
+        Q18 regressed on all four inputs. Drop at 11.713278 s for all
+        111 Parquet workflows. All 444 answers verified.
+      - [x] [Group from repeated outer join positions](../benchmarks/overall-workload-2026-12-22/outer-match-positions/README.md).
+        All 444 answers verified. Retain `8692b4379` at 11.548547 s
+        for all 111 Parquet workflows. The held Vortex fixture still
+        required a match-time predicate. Check the source evidence next.
     - [ ] 11. Check lookup, range, membership and text predicates against
       clustered and scattered selections. Distinguish reads from probes.
       - [x] [Shared join filters](../benchmarks/overall-workload-2026-12-22/join-domains/README.md)

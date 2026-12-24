@@ -199,7 +199,8 @@ fn build_predicate_on_held_text_reads_only_matches_after_key_equality() {
     );
     plan.condition = Some(and_expr(same("right.entity", "left.entity"), guard));
     let execution = VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(1, 1).unwrap();
-    let prepared = prepare_relational(&VortexRelationalPlan::Join(plan), execution).unwrap();
+    let prepared =
+        prepare_relational(&VortexRelationalPlan::Join(plan.clone()), execution).unwrap();
     let PreparedRoot::Bound(root) = &prepared.root else {
         panic!("bound join")
     };
@@ -236,6 +237,82 @@ fn build_predicate_on_held_text_reads_only_matches_after_key_equality() {
     }
     let certificate = &result.execution.native_io_certificate;
     assert!(certificate.is_certified() && !certificate.fallback_attempted);
+    drop((prepared, result));
+    verify_conditional_positions(&plan);
+}
+
+fn verify_conditional_positions(original: &VortexRelationalJoin) {
+    use super::super::super::aggregate_tests::{aggregate, measure};
+    // Each key-2 probe has two accepted matches separated by a rejection.
+    // Key 1 has one rejected match. Key 4 has none. Three builds need a
+    // tail for RIGHT and FULL, including the rejected key-2 candidate.
+    for (kind, rows, probes, builds, positions) in [
+        (JoinKind::Inner, 4, 4, 4, 4),
+        (JoinKind::Left, 6, 6, 4, 6),
+        (JoinKind::Right, 7, 4, 7, 4),
+        (JoinKind::Full, 9, 6, 7, 6),
+    ] {
+        let mut plan = original.clone();
+        plan.kind = kind;
+        let request = aggregate(
+            VortexRelationalPlan::Join(Box::new(plan)),
+            &[],
+            vec![
+                measure("count", None, "rows"),
+                measure("count", Some("debit"), "probes"),
+                measure("count", Some("credit"), "builds"),
+            ],
+        );
+        for request in [request.clone(), request.compact_streaming()] {
+            let prepared = prepare_relational(&request, policy()).unwrap();
+            let before = prepared.snapshot().reserved_without_source_segment_cache();
+            for batch_rows in [1, 2, 3, 16] {
+                let mut output = Vec::new();
+                #[cfg(debug_assertions)]
+                let observed = Observation::start();
+                let result = prepared
+                    .for_each_json_batch(
+                        &CancellationToken::default(),
+                        batch_rows,
+                        1 << 20,
+                        |batch| {
+                            output.extend(
+                                serde_json::from_str::<Vec<serde_json::Value>>(
+                                    batch.values_json.value(),
+                                )
+                                .unwrap(),
+                            );
+                            Ok(())
+                        },
+                    )
+                    .unwrap();
+                assert_eq!(
+                    output,
+                    vec![json!({"rows":rows,"probes":probes,"builds":builds})],
+                    "{kind:?} {batch_rows}"
+                );
+                let certificate = &result.native_io_certificate;
+                assert!(certificate.is_certified() && !certificate.fallback_attempted);
+                let work = &certificate.join_work.direct_aggregate;
+                assert_eq!(
+                    (work.chains_considered, work.aggregate_rows),
+                    (1, positions),
+                    "{kind:?} {batch_rows}"
+                );
+                #[cfg(debug_assertions)]
+                {
+                    let seen = observed.finish();
+                    assert_eq!(seen.join_condition_rows, 7);
+                    assert_eq!(seen.join_output_rows, rows - positions);
+                }
+                drop(result);
+                assert_eq!(
+                    prepared.snapshot().reserved_without_source_segment_cache(),
+                    before
+                );
+            }
+        }
+    }
 }
 
 #[test]

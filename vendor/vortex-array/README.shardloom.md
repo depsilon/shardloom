@@ -4,6 +4,9 @@ The December 24 port keeps iterative schema and array serialization.
 It interns equivalent FlatBuffer tables as the 0.97 encoder does and
 checks the physical fixed-size binary tag. Tests distinguish rejection
 of a malformed full schema from internal lazy child evaluation.
+The stored decimal plugin advertises `vortex.decimal` during writer
+discovery and emits that same codec ID. Only the in-memory storage type
+uses the private ID. Serialization preserves the original value width.
 
 ## December 24 provider test and scalar updates
 

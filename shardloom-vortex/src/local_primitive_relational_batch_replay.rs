@@ -35,10 +35,39 @@ fn checked_add(total: &mut u64, value: u64) -> Result<()> {
 pub(super) struct Schema {
     #[cfg(feature = "vortex-write")]
     spec: Spec,
-    _metadata: MemoryLease,
+    #[cfg_attr(
+        not(all(feature = "vortex-write", feature = "universal-format-io")),
+        allow(dead_code)
+    )]
+    metadata: MemoryLease,
 }
 
 impl Schema {
+    /// The producer drains ranges while holding all earlier replay blocks.
+    /// Leave room for those blocks, the ordered readers and downstream work
+    /// before scheduling. Actual storage still requires a live reservation.
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+    pub(super) fn admits_parallel_capture(
+        &self,
+        rows: u64,
+        reader_workspace: u64,
+        readers: usize,
+        context: &NativeExecutionContext<'_>,
+    ) -> bool {
+        let Ok(cost) = crate::native_work_sizing::fields_cost(&self.spec.fields, 1, context) else {
+            return false;
+        };
+        let replay = cost
+            .fixed_bytes
+            .saturating_mul(rows.div_ceil(COPY_ROWS as u64))
+            .saturating_add(cost.bytes_per_unit.saturating_mul(rows));
+        let required = reader_workspace
+            .saturating_mul(readers as u64)
+            .saturating_add(replay);
+        let memory = context.memory().snapshot();
+        required <= memory.limit_bytes.saturating_sub(memory.reserved_bytes) / 2
+    }
+
     pub(super) fn new(dtype: &DType, context: &NativeExecutionContext<'_>) -> Result<Self> {
         let metadata = crate::native_payload_schema::reserve_schema(dtype, context)?;
         let fields = dtype
@@ -60,7 +89,7 @@ impl Schema {
                 copy_policy: native_payload::CopyPolicy::PreserveUnobserved,
                 unobserved_fields: Vec::new(),
             },
-            _metadata: metadata,
+            metadata,
         })
     }
 }
@@ -68,6 +97,8 @@ impl Schema {
 pub(super) struct Recorder<'p, 's> {
     resident: ReservedVec<ArrayRef>,
     copy_rows: usize,
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+    copy_schema_bytes: u64,
     capture: Option<capture::Capture>,
     #[cfg(feature = "vortex-write")]
     ordering: Option<native_relational_spill::Ordering<'p, 's>>,
@@ -127,6 +158,8 @@ impl<'p, 's> Recorder<'p, 's> {
         Ok(Self {
             resident: ReservedVec::new(context.memory())?,
             copy_rows,
+            #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+            copy_schema_bytes: schema.metadata.bytes(),
             capture: None,
             #[cfg(feature = "vortex-write")]
             ordering: metrics
@@ -138,6 +171,58 @@ impl<'p, 's> Recorder<'p, 's> {
                 .transpose()?,
             _scope: std::marker::PhantomData,
         })
+    }
+
+    /// Accepted local intake has already validated and charged an entire
+    /// immutable batch. Its replay consumer still sizes each scan window.
+    /// Spill, tiny fragments and output replay keep the bounded copy path.
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+    pub(super) fn accepts_local_batch(&self, source: &super::ResidentMemorySource) -> bool {
+        if self.ordering.is_some() || source.row_count() < self.copy_rows {
+            return false;
+        }
+        // Each detached block would reserve a complete native schema. Compare
+        // the incoming capacity (including wrappers) with that cost and the
+        // visible fixed-width payload. Never retain disproportionate backing.
+        let blocks = source.row_count().div_ceil(self.copy_rows) as u64;
+        let copy_bytes = self
+            .copy_schema_bytes
+            .saturating_mul(blocks)
+            .saturating_add(source.input_logical_bytes() as u64);
+        source
+            .replay_capacity()
+            .is_some_and(|bytes| bytes <= copy_bytes)
+    }
+
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+    pub(super) fn record_local_batch(
+        &mut self,
+        source: super::ResidentMemorySource,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<&ArrayRef> {
+        use shardloom_core::native_io_decisions::{
+            NativeIoCapability, NativeIoDecisionOutcome, NativeIoDecisionReason,
+            NativeIoObservedWork,
+        };
+        context.check_cancelled()?;
+        self.flush_capture(context)?;
+        let array = source.into_replay_array()?;
+        let rows = array.len();
+        self.resident.push(array)?;
+        context.record_capability_decision(
+            NativeIoCapability::RepresentationRetention,
+            NativeIoDecisionOutcome::Executed,
+            NativeIoDecisionReason::ResidentRetention,
+            NativeIoObservedWork {
+                input_rows: Some(rows as u64),
+                copied_buffer_bytes: Some(0),
+                ..NativeIoObservedWork::default()
+            },
+        )?;
+        self.resident
+            .values
+            .last()
+            .ok_or_else(|| failed("resident replay lost its input"))
     }
 
     pub(super) fn build(

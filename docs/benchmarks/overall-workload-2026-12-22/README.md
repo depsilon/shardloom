@@ -1,11 +1,61 @@
 # Overall workload, December 22
 
+The [ordered replay build](ordered-replay-workers/README.md) is the current
+four-input reference. All 444 answers verified. Parquet SQL through Arrow
+fell from 11.000273 to 10.884283 s. Direct Vortex rose by 238.675 ms.
+The [timing tables](ordered-replay-workers/timings.md) separate all 111
+calls from the 109 common competitor answers.
+
+The [repeated demand build](repeated-file-demand/README.md) was the prior
+four-input reference. All 444 answers verified. Parquet SQL through Arrow
+fell from 11.032639 to 11.000273 s. Direct Vortex Q21 used 6.6% less
+engine time. The [timing tables](repeated-file-demand/timings.md)
+separate the 111 calls from the 109 common competitor answers.
+
+The [conditional join build](conditional-match-positions/README.md) was the prior
+four-input reference. All 444 answers verified. Parquet SQL through Arrow
+fell from 11.075259 to 11.032639 s. Direct Vortex Q13 used 44.3% less
+engine time. The [timing tables](conditional-match-positions/timings.md)
+keep all 111 calls separate from the 109 common competitor answers.
+
+The [source replay build](resident-replay-transfer/README.md) was the prior
+four-input reference. All 444 answers verified. Parquet SQL through Arrow
+fell from 11.548547 to 11.075259 s. Q21 used 32.9% less engine time on
+Parquet. The [timing tables](resident-replay-transfer/timings.md) separate
+the 111 workflows from the 109 common competitor answers.
+
+The [outer join position build](outer-match-positions/README.md) was the prior
+four-input reference. All 444 answers verified. Parquet SQL through Arrow
+fell from 11.695604 to 11.548547 s. The shared aggregate can consume
+repeating outer matches directly. Direct Vortex rose to 19.867429 s.
+The [timing tables](outer-match-positions/timings.md) keep all 111 calls
+separate from the 109 common competitor answers.
+
+The [sparse key filter build](sparse-join-filters/README.md) was the prior
+four-input reference. All 444 answers verified. The Parquet workflow
+fell from 12.109383 to 11.695604 s. Q07 improved on Parquet, ORC and
+IPC. Direct Vortex rose to 19.774385 s across all 111. The [timing
+tables](sparse-join-filters/timings.md) separate the full workflow and
+the 109 common competitor answers.
+
+The [grouped filter trial](grouped-join-filters/README.md) reduced copied
+rows by 99.6% on a separate Parquet fixture. The measured Q18 execution
+rose on all four inputs. Drop at 11.713278 s for all 111 Parquet workflows.
+
+The [held build trial](validated-build-domains/README.md) reduced
+direct Vortex Q07 engine time from 1,172.124 to 983.628 ms. The
+111 Parquet workflows rose to 11.855792 s. Drop the implementation.
+
+The [shared build scan](shared-witness-build/README.md) removed one
+of three reads of the same input. Q21 improved on all four inputs,
+but the Parquet total rose to 12.155151 s. Drop the change.
+
 The [signed witness trial](signed-witness-runs/README.md) improved Q04
 and Q21 on all inputs. The 111 Parquet workflows rose from 12.109383 to
 12.121214 s. Drop the extra run folding and keep decimal predicates
-as the reference.
+as that trial’s reference.
 
-The [decimal predicate build](decimal-predicates/README.md) is the current
+The [decimal predicate build](decimal-predicates/README.md) was the prior
 four-input reference. All 444 answers verified. The 111 Parquet workflows
 fell from 12.456216 to 12.109383 s. Q06 engine time fell by 64–72% across
 inputs. The [timing tables](decimal-predicates/timings.md) include the
