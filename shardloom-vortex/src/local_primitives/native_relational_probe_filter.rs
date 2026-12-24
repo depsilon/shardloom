@@ -59,11 +59,18 @@ pub(crate) struct ProbeRuntimeFilter {
 }
 
 impl ProbeRuntimeFilter {
-    /// Prefer narrow domains when filtering a second build. Applying a
-    /// broad Bloom filter here can repeat the cost of the final probe.
-    pub(crate) fn small_key_domain(&self) -> bool {
+    /// Limit a second build to narrow predicates or sealed ordered keys
+    /// occupying at most a quarter of their span. Density is a cost hint.
+    /// The shared index decides membership and the join still checks matches.
+    pub(crate) fn selective_for_build(&self) -> bool {
         if self.empty_build {
             return true;
+        }
+        if let Some(ProbeMembership::Runs(runs)) = self.membership.as_deref() {
+            let (lo, hi) = runs.bounds();
+            if (runs.len() as u128) * 4 <= u128::from(lo.abs_diff(hi)) + 1 {
+                return true;
+            }
         }
         match &self.key_predicate {
             Some(
