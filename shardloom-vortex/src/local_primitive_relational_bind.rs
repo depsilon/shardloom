@@ -970,7 +970,6 @@ impl<'a> Binder<'a> {
             asof: None,
             left_keys,
             right_keys,
-            build_domain: None,
             right_key_fields,
             fields: fields.clone(),
             columns,

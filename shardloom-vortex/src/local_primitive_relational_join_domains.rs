@@ -76,55 +76,6 @@ impl Binder<'_> {
         }
     }
 
-    /// A small build can validate its own held text during the existing
-    /// build scan. Keep the predicate off the scan until that proof exists.
-    pub(super) fn defer_build_domain(
-        &self,
-        node: &mut Node,
-        mut predicate: BoundExpression,
-    ) -> Result<()> {
-        let NodeKind::Join { spec, right, .. } = &mut node.kind else {
-            return Ok(());
-        };
-        let NodeKind::Scan {
-            source: ScanSource::File(_),
-            plan,
-            residual: None,
-            ..
-        } = &right.kind
-        else {
-            return Ok(());
-        };
-        if spec.kind != JoinKind::Inner
-            || spec.asof.is_some()
-            || spec.condition.is_some()
-            || spec.build_domain.is_some()
-            || spec.right_keys.is_empty()
-            || spec.retained.is_some()
-            || self.projection_scope(right).is_none()
-            || plan.residual_predicate.is_some()
-            || right.upper_rows(&self.sources.values).is_none_or(|rows| {
-                rows > crate::local_primitives::prepared_relational::BATCH_ROWS as u64
-            })
-            || !right.fields.iter().any(|(_, dtype)| matches!(dtype, DType::Utf8(_)))
-            || !right.fields.iter().all(|(_, dtype)| matches!(dtype, DType::Utf8(_)) ||
-                crate::local_primitives::native_relational_probe_filter::is_infallible_payload_dtype(dtype))
-        {
-            return Ok(());
-        }
-        let mut referenced = std::collections::BTreeSet::new();
-        predicate.visit_columns(&mut |name| {
-            referenced.insert(name.to_owned());
-            Ok(())
-        })?;
-        if super::join_pushdown_side(spec, &referenced) == Some(Side::Right)
-            && predicate.remap_columns(&super::join_side_column_map(spec, Side::Right, &referenced))
-        {
-            spec.build_domain = Some(predicate.into());
-        }
-        Ok(())
-    }
-
     pub(super) fn derive_join_domains(
         &mut self,
         spec: &Spec,

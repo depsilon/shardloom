@@ -2609,7 +2609,7 @@ impl PreparedVortexRelational {
         let setup_cost = cost.scope(JoinPhase::Setup);
         let mut join = native_relational_join::Join::bound(spec, &left.fields, context.memory())?;
         let consumes_signed = self.consumes_join_input(&join, right, metrics);
-        let (mut filters, build_filters) =
+        let (inherited, build_filters) =
             join_probe::input_filters(self, metrics, left, right, spec, probe_filters);
         #[cfg(test)]
         drop(setup_cost);
@@ -2627,19 +2627,19 @@ impl PreparedVortexRelational {
                 cost.input(true, array.len());
                 #[cfg(test)]
                 let _build_cost = cost.scope(JoinPhase::BuildState);
-                let array = {
-                    #[cfg(test)]
-                    let _detach_cost = cost.scope(JoinPhase::BuildDetach);
-                    if consumes_signed {
-                        array
-                    } else {
-                        metrics.detach_join_build(array, context)?
-                    }
-                };
-                if let Some(array) = filters.select(spec, &right.fields, array, context)? {
-                    join.build(array, context, batch_rows)?;
-                }
-                Ok(())
+                join.build(
+                    {
+                        #[cfg(test)]
+                        let _detach_cost = cost.scope(JoinPhase::BuildDetach);
+                        if consumes_signed {
+                            array
+                        } else {
+                            metrics.detach_join_build(array, context)?
+                        }
+                    },
+                    context,
+                    batch_rows,
+                )
             },
         )?;
         #[cfg(test)]
@@ -2650,7 +2650,7 @@ impl PreparedVortexRelational {
         #[cfg(test)]
         drop(seal_cost);
         let mut left_filters = join.probe_runtime_filters(context)?;
-        left_filters.extend(filters.probe);
+        left_filters.extend(inherited);
         #[cfg(test)]
         let join_cost_active = join_cost::is_active();
         #[cfg(not(test))]

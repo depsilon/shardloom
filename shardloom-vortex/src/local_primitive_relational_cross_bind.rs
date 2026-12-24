@@ -470,7 +470,6 @@ impl Binder<'_> {
             asof: None,
             left_keys,
             right_keys,
-            build_domain: None,
             right_key_fields: Vec::new(),
             fields: fields.clone(),
             columns,

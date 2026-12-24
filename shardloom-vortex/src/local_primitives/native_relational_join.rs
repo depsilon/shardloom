@@ -35,9 +35,6 @@ pub(super) struct Spec {
     pub(super) asof: Option<crate::relational_query::VortexRelationalAsOfOptions>,
     pub(super) left_keys: Vec<String>,
     pub(super) right_keys: Vec<String>,
-    /// A necessary condition on the build. Only apply after validating
-    /// the actual values, and always retain the original pair predicate.
-    pub(super) build_domain: Option<std::sync::Arc<Expression>>,
     pub(super) right_key_fields: Vec<(String, DType)>,
     pub(super) fields: Vec<(String, DType)>,
     pub(super) columns: Vec<(Side, String)>,
