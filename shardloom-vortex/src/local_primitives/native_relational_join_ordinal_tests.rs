@@ -283,22 +283,17 @@ fn unique_build_positions_preserve_null_gaps_and_unmatched_rows() {
                     let shared = join.into_shared(&probe_schema(), context)?;
                     let probe = Batch::new(signed_input(&left, 0, 1), &binding.left_keys, context)?;
                     let mut actual = Vec::new();
-                    PositionProbe::Shared(&shared).match_positions(
-                        &probe,
-                        context,
-                        2,
-                        &mut |rows, build| {
-                            for (i, &row) in rows.iter().enumerate() {
-                                let ordinal = match build {
-                                    BuildRows::Borrowed(Some(rows)) => Some(rows[i]),
-                                    BuildRows::Nullable(present) => present.rows()[i].get(),
-                                    BuildRows::Borrowed(None) => panic!("expected build rows"),
-                                };
-                                actual.push((Some(row as u64), ordinal.map(|r| r as u64)));
-                            }
-                            Ok(())
-                        },
-                    )?;
+                    shared.match_positions(&probe, context, 2, &mut |rows, build| {
+                        for (i, &row) in rows.iter().enumerate() {
+                            let ordinal = match build {
+                                BuildRows::Borrowed(Some(rows)) => Some(rows[i]),
+                                BuildRows::Nullable(present) => present.rows()[i].get(),
+                                BuildRows::Borrowed(None) => panic!("expected build rows"),
+                            };
+                            actual.push((Some(row as u64), ordinal.map(|r| r as u64)));
+                        }
+                        Ok(())
+                    })?;
                     shared.finish(context, 17, &mut |array| {
                         actual.extend(pairs(&array));
                         Ok(())

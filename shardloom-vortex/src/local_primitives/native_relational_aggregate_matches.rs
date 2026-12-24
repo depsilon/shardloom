@@ -31,7 +31,7 @@ impl Spec {
 }
 
 impl super::Program {
-    /// A checked scan or a verified one-match-per-probe join supplies at
+    /// A checked scan or a join with a proven fanout bound supplies at
     /// most `u64::MAX` inputs. Every partial sum of signed 64-bit or narrower
     /// unsigned values then fits i128. Never reorder a floating sum.
     pub(in crate::local_primitives) fn merges_exact_ranges(&self) -> bool {

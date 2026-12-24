@@ -317,6 +317,10 @@ impl Operator for Arc<Join<'static>> {
 }
 
 impl Admitted<'_> {
+    pub(super) fn source_rows(&self) -> u64 {
+        self.ranges.rows
+    }
+
     /// One merge protocol for a scan with or without a sealed join.
     /// Only the batch consumer differs. Both return range-owned state.
     #[allow(clippy::too_many_arguments)]

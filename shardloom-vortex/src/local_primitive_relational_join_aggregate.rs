@@ -34,7 +34,7 @@ mod measure_bind;
 
 #[path = "local_primitive_relational_join_aggregate_probe.rs"]
 mod probe;
-use probe::{Probe, Reduction};
+use probe::{Execution, Reduction};
 
 struct Stage<'a> {
     node: &'a Node,
@@ -58,97 +58,6 @@ struct Sealed<'a> {
     filters: Vec<ProbeRuntimeFilter>,
     work: NativeJoinAggregateWork,
     direct: bool,
-}
-
-/// A serial probe retains the completed builds through the unmatched
-/// tail. It uses the same position reduction and page contract as workers.
-struct Local<'a> {
-    stages: ReservedVec<Stage<'a>>,
-    joins: ReservedVec<Join<'a>>,
-    fact: &'a Node,
-    input: &'a Node,
-    reduction: Option<Reduction>,
-    work: NativeJoinAggregateWork,
-    count_partial: bool,
-}
-
-impl Local<'_> {
-    fn consume(
-        &mut self,
-        array: ArrayRef,
-        aggregate: &mut Aggregate<'_>,
-        context: &NativeExecutionContext<'_>,
-        batch_rows: usize,
-    ) -> Result<()> {
-        let array = if let Some(reduction) = &self.reduction {
-            let Some(array) = reduction.consume(
-                (&self.fact.fields, array),
-                Probe::local(&self.stages.values, &mut self.joins.values)?,
-                aggregate,
-                context,
-                batch_rows,
-                &mut self.work,
-            )?
-            else {
-                return Ok(());
-            };
-            array
-        } else {
-            array
-        };
-        self.work.merge(NativeJoinAggregateWork {
-            source_batches_declined: 1,
-            ..Default::default()
-        })?;
-        probe::ordinary_pages(
-            array,
-            &self.fact.fields,
-            batch_rows,
-            context,
-            &mut |array| {
-                Plan::ordinary(
-                    &self.stages.values,
-                    self.input,
-                    &mut self.joins.values,
-                    (self.fact, array),
-                    context,
-                    batch_rows,
-                    &mut |array| {
-                        aggregate.consume_batch(&array, context, batch_rows, self.count_partial)
-                    },
-                )
-            },
-        )
-    }
-
-    fn finish(
-        self,
-        aggregate: &mut Aggregate<'_>,
-        context: &NativeExecutionContext<'_>,
-        batch_rows: usize,
-    ) -> Result<()> {
-        // Only the terminal join can preserve unmatched build rows. Finish
-        // even without a probe batch or after a representation decline.
-        if let (Some(last), Some(join)) = (self.stages.values.last(), self.joins.values.last()) {
-            join.finish(context, batch_rows, &mut |array| {
-                Plan::ordinary(
-                    &self.stages.values,
-                    self.input,
-                    &mut [],
-                    (last.node, array),
-                    context,
-                    batch_rows,
-                    &mut |array| {
-                        aggregate.consume_batch(&array, context, batch_rows, self.count_partial)
-                    },
-                )
-            })?;
-        }
-        for join in &self.joins.values {
-            context.record_native_join_work(&join.join_work()?)?;
-        }
-        record_work(context, self.work)
-    }
 }
 
 fn position_dtype(dtype: &DType) -> bool {
@@ -350,9 +259,8 @@ impl<'a> Plan<'a> {
         context: &NativeExecutionContext<'_>,
         batch_rows: usize,
     ) -> (source_path::Input<'a, 'p>, bool) {
-        let single = direct && self.stages.values.len() == 1;
-        let try_workers = single && context.cpu_lanes() > 1 && spec.merges_exact_ranges();
-        let lend = single && self.stages.values[0].probe.values.iter().all(|origin| {
+        let try_workers = direct && context.cpu_lanes() > 1 && spec.merges_exact_ranges();
+        let lend = direct && self.stages.values[0].probe.values.iter().all(|origin| {
             origin.source == 0
                 && matches!(&self.fact.fields[origin.column].1, DType::Primitive(ptype, _) if ptype.is_int())
         });
@@ -377,38 +285,34 @@ impl<'a> Plan<'a> {
             joins,
             dimensions,
             filters,
-            work,
+            mut work,
             direct,
         } = self.seal(prepared, spec, context, metrics, batch_rows)?;
         context.check_cancelled()?;
-        let (input, try_workers) = self.probe_input(
-            prepared,
-            (
-                direct && joins.values.iter().all(Join::at_most_one_position),
-                &filters,
-            ),
-            spec,
-            context,
-            batch_rows,
-        );
+        let (input, try_workers) =
+            self.probe_input(prepared, (direct, &filters), spec, context, batch_rows);
         let reduction = Reduction {
             dimensions,
             groups: self.groups,
             measures: self.measures,
             dtype: DType::struct_(self.input.fields.clone(), Nullability::NonNullable),
         };
+        // Serial and worker ranges use the same immutable indexes, selection
+        // contracts, projection programs, and terminal build completion.
+        let execution = Execution::new(
+            self.stages,
+            joins,
+            (self.fact, self.input),
+            direct.then_some(reduction),
+            count_partial,
+            context,
+        )?;
         if try_workers
             && let Some(chain) = &input.scan
             && let Some(admitted) = chain.admit(prepared, context, metrics)?
+            && execution.bounded_matches(admitted.source_rows())
         {
-            let shared = Arc::new(probe::Shared::new(
-                self.stages,
-                joins,
-                (self.fact, self.input),
-                reduction,
-                count_partial,
-                context,
-            )?);
+            let shared = Arc::new(execution);
             let worker = Arc::clone(&shared);
             let mut aggregate = admitted.reduce(
                 chain,
@@ -418,7 +322,11 @@ impl<'a> Plan<'a> {
                 batch_rows,
                 spec,
                 false, // The join may still supply unmatched rows after the scan.
-                move |state, array, ctx, rows| worker.consume(state, array, ctx, rows),
+                move |state, array, ctx, rows| {
+                    let mut work = NativeJoinAggregateWork::default();
+                    worker.consume(state, array, ctx, rows, &mut work)?;
+                    record_work(ctx, work)
+                },
             )?;
             shared.finish(&mut aggregate, context, batch_rows)?;
             record_work(context, work)?;
@@ -429,19 +337,11 @@ impl<'a> Plan<'a> {
             .scan
             .as_ref()
             .map_or(batch_rows, |chain| chain.delivery_rows(batch_rows));
-        let mut local = Local {
-            stages: self.stages,
-            joins,
-            fact: self.fact,
-            input: self.input,
-            reduction: direct.then_some(reduction),
-            work,
-            count_partial,
-        };
         prepared.run_input(&input, context, metrics, input_rows, None, &mut |array| {
-            local.consume(array, &mut aggregate, context, batch_rows)
+            execution.consume(&mut aggregate, array, context, batch_rows, &mut work)
         })?;
-        local.finish(&mut aggregate, context, batch_rows)?;
+        execution.finish(&mut aggregate, context, batch_rows)?;
+        record_work(context, work)?;
         Ok(aggregate)
     }
 
@@ -479,77 +379,6 @@ impl<'a> Plan<'a> {
         }
         joins.values.reverse();
         Ok(joins)
-    }
-
-    fn ordinary(
-        bindings: &[Stage<'_>],
-        node: &Node,
-        joins: &mut [Join<'_>],
-        (source, array): (&Node, ArrayRef),
-        context: &NativeExecutionContext<'_>,
-        batch_rows: usize,
-        consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
-    ) -> Result<()> {
-        if std::ptr::eq(node, source) {
-            return consume(array);
-        }
-        match &node.kind {
-            NodeKind::Join { left, .. } => {
-                let index = bindings
-                    .iter()
-                    .position(|stage| std::ptr::eq(stage.node, node))
-                    .ok_or_else(|| failed("prepared join stage is absent"))?;
-                let (before, rest) = joins.split_at_mut(index);
-                Self::ordinary(
-                    bindings,
-                    left,
-                    before,
-                    (source, array),
-                    context,
-                    batch_rows,
-                    &mut |array| {
-                        rest[0]
-                            .consume(array, context, batch_rows, consume)
-                            .map(|_| ())
-                    },
-                )
-            }
-            NodeKind::Project { input, expressions } => Self::ordinary(
-                bindings,
-                input,
-                joins,
-                (source, array),
-                context,
-                batch_rows,
-                &mut |array| {
-                    consume(transform::project_array(
-                        &node.fields,
-                        expressions,
-                        &array,
-                        context,
-                    )?)
-                },
-            ),
-            NodeKind::Pipeline { input, stages } => Self::ordinary(
-                bindings,
-                input,
-                joins,
-                (source, array),
-                context,
-                batch_rows,
-                &mut |mut array| {
-                    for stage in stages {
-                        let PipelineKind::Project(expressions) = &stage.kind else {
-                            return Err(failed("direct join projection contract changed"));
-                        };
-                        array =
-                            transform::project_array(&stage.fields, expressions, &array, context)?;
-                    }
-                    consume(array)
-                },
-            ),
-            _ => Err(failed("direct join source boundary changed")),
-        }
     }
 }
 

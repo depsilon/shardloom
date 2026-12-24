@@ -20,7 +20,12 @@ fn joined() -> VortexRelationalPlan {
     }))
 }
 
-fn arithmetic(alias: &str, left: &str, op: BinaryOp, right: &str) -> (String, Expression) {
+pub(super) fn arithmetic(
+    alias: &str,
+    left: &str,
+    op: BinaryOp,
+    right: &str,
+) -> (String, Expression) {
     let operand = |name: &str| {
         Box::new(Expression::new(
             ExprId::new(name).unwrap(),
