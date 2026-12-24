@@ -179,6 +179,90 @@ fn extrema_preserve_exact_candidate_semantics_for_both_operand_orders_and_owners
 }
 
 #[test]
+fn signed_witness_runs_cross_pages_and_keep_both_extrema_after_inversion() {
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    let mut first = vec![(Some(i64::MIN), Some(0)); 2051];
+    first[1024].1 = Some(i64::MAX);
+    first.extend([(Some(0), Some(0)), (Some(0), Some(1))]);
+    let second = [
+        (Some(0), Some(i64::MIN)),
+        (Some(0), Some(2)),
+        (Some(i64::MAX), Some(1)),
+        (Some(i64::MIN), Some(-1)),
+        (Some(i64::MIN), Some(-2)),
+    ];
+    let probes = [
+        (Some(i64::MIN), Some(-1)),
+        (Some(i64::MIN), Some(1)),
+        (Some(0), Some(-1)),
+        (Some(0), Some(1)),
+        (Some(i64::MAX), Some(1)),
+        (Some(1), Some(0)),
+        (Some(i64::MIN), None),
+        (None, Some(0)),
+    ];
+    for kind in [Kind::LeftSemi, Kind::LeftAnti] {
+        for op in [
+            None,
+            Some(ComparisonOp::Lt),
+            Some(ComparisonOp::Gt),
+            Some(ComparisonOp::NotEq),
+        ] {
+            let mut spec = binding(kind, op.unwrap_or(ComparisonOp::Lt), false);
+            if op.is_none() {
+                spec.condition = None;
+            }
+            session
+                .with_native_execution_context(&CancellationToken::default(), |context| {
+                    let mut join = Join::bound(&spec, &columns(), context.memory())?;
+                    #[cfg(debug_assertions)]
+                    let work =
+                        crate::local_primitives::native_relational_observation::Session::start();
+                    for page in [&first[..], &second[..]] {
+                        join.build(records(page, false), context, 17)?;
+                    }
+                    #[cfg(debug_assertions)]
+                    assert_eq!(work.finish().join_witness_updates, 5);
+                    let shared = join.into_shared(&columns(), context)?;
+                    assert_eq!(shared.index.unique_rows(), 3);
+                    assert_eq!(shared.right.rows(), 0);
+                    let expected: Vec<_> = probes
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, &(key, value))| {
+                            let found = first.iter().chain(&second).any(|&(k, v)| {
+                                key.is_some()
+                                    && key == k
+                                    && op.is_none_or(|op| {
+                                        value.zip(v).is_some_and(|(a, b)| match op {
+                                            ComparisonOp::Lt => a < b,
+                                            ComparisonOp::Gt => a > b,
+                                            ComparisonOp::NotEq => a != b,
+                                            _ => unreachable!(),
+                                        })
+                                    })
+                            });
+                            (found == (kind == Kind::LeftSemi)).then_some((Some(i as u64), None))
+                        })
+                        .collect();
+                    let mut actual = Vec::new();
+                    shared.consume_shared(records(&probes, true), context, 3, &mut |array| {
+                        actual.extend(pairs(&array));
+                        Ok(())
+                    })?;
+                    assert_eq!(actual, expected, "{kind:?} {op:?}");
+                    Ok(())
+                })
+                .unwrap();
+        }
+    }
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+    assert_eq!(memory.snapshot().denied_reservations, 0);
+}
+
+#[test]
 fn extrema_use_one_witness_range_per_non_null_key_and_release_it_after_cancellation() {
     let session = ResidentVortexSession::new(2 << 20, 1).unwrap();
     let memory = session.memory().clone();
