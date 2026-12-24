@@ -570,6 +570,10 @@ records completed decisions. Preserve the per-request regressions.
         fixture and saved 188.496 engine ms in the full run. Drop
         at 11.855792 s on all 111 Parquet workflows. All 444 answers
         verified. Check held scan work before repeating this approach.
+      - [x] [Share grouped membership with the earlier build](../benchmarks/overall-workload-2026-12-22/grouped-join-filters/README.md).
+        The independent Parquet fixture still replayed 4,881,060 rows.
+        Q18 regressed on all four inputs. Drop at 11.713278 s for all
+        111 Parquet workflows. All 444 answers verified.
     - [ ] 11. Check lookup, range, membership and text predicates against
       clustered and scattered selections. Distinguish reads from probes.
       - [x] [Shared join filters](../benchmarks/overall-workload-2026-12-22/join-domains/README.md)
