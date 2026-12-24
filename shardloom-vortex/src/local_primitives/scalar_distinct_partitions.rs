@@ -1,5 +1,5 @@
-//! Exact scalar UTF8 union. Each content hash has one partition; cardinality
-//! is read only after workers drain. Persistent bytes are copied only on misses.
+//! Exact scalar distinct union. Each owned partition retains only new keys.
+//! Range-local reductions can use one numeric partition without a lock.
 
 use super::{aggregate_chunk_jobs::ChunkWorkerContext, aggregate_dense_pages::DensePages};
 use shardloom_core::{Result, ShardLoomError};
@@ -124,7 +124,7 @@ impl Partitions {
     }
 }
 
-struct NumericPartition {
+pub(super) struct NumericPartition {
     slots: Vec<u64>,
     has_zero: bool,
     non_zero_len: usize,
@@ -147,12 +147,7 @@ impl NumericDistinctPartitions {
                 .ok_or_else(|| failed("owner metadata overflow"))?,
         )?;
         for _ in 0..PARTITIONS {
-            parts.push(Mutex::new(NumericPartition {
-                slots: Vec::new(),
-                has_zero: false,
-                non_zero_len: 0,
-                lease: memory.reserve(0)?,
-            }));
+            parts.push(Mutex::new(NumericPartition::new(memory)?));
         }
         Ok(Self {
             parts,
@@ -265,6 +260,41 @@ impl NumericDistinctPartitions {
 }
 
 impl NumericPartition {
+    pub(super) fn new(memory: &LiveMemoryPool) -> Result<Self> {
+        Ok(Self {
+            slots: Vec::new(),
+            has_zero: false,
+            non_zero_len: 0,
+            lease: memory.reserve(0)?,
+        })
+    }
+
+    #[cfg(unix)]
+    pub(super) fn len(&self) -> usize {
+        self.non_zero_len + usize::from(self.has_zero)
+    }
+
+    #[cfg(unix)]
+    pub(super) fn visit(
+        &self,
+        worker: &ChunkWorkerContext,
+        mut visit: impl FnMut(u64) -> Result<()>,
+    ) -> Result<()> {
+        worker.check_cancelled()?;
+        if self.has_zero {
+            visit(0)?;
+        }
+        for (i, &key) in self.slots.iter().enumerate() {
+            if i.is_multiple_of(1024) {
+                worker.check_cancelled()?;
+            }
+            if key != 0 {
+                visit(key)?;
+            }
+        }
+        Ok(())
+    }
+
     fn insert_all(
         &mut self,
         keys: &[u64],
@@ -280,7 +310,7 @@ impl NumericPartition {
         Ok(())
     }
 
-    fn insert(
+    pub(super) fn insert(
         &mut self,
         key: u64,
         memory: &LiveMemoryPool,

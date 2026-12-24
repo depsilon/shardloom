@@ -2,8 +2,9 @@
 //! membership probes; partial cardinalities are never added together.
 
 use super::{
-    Aggregate, Cell, DType, Function, Measure, NativeExecutionContext, Nullability, PType, Result,
-    RowSet, add_count, failed, logical_field_from_native_array, native_payload, vortex_error,
+    Aggregate, Cell, DType, Distinct, Function, Measure, NativeExecutionContext, Nullability,
+    PType, Result, add_count, failed, logical_field_from_native_array, native_payload,
+    vortex_error,
 };
 use crate::local_primitives::native_relational_rows::DistinctMeasureRows;
 
@@ -20,12 +21,19 @@ pub(super) fn admitted(measure: &Measure) -> bool {
 }
 
 pub(super) fn merge_scalar(
-    target: &mut RowSet<'_>,
-    source: &RowSet<'_>,
+    target: &mut Distinct<'_>,
+    source: &mut Distinct<'_>,
     context: &NativeExecutionContext<'_>,
     batch_rows: usize,
 ) -> Result<u64> {
     context.check_cancelled()?;
+    let (target, source) = match (target, source) {
+        (Distinct::Integer(target), Distinct::Integer(source)) => {
+            return target.merge(source, context);
+        }
+        (Distinct::Rows(target), Distinct::Rows(source)) => (target, source),
+        _ => return Err(failed("distinct states have different representations")),
+    };
     target.release_transient_caches();
     let prior_rows = target.rows();
     // The scalar group ordinal remains zero, so the stored native key hash is
@@ -58,6 +66,10 @@ pub(super) fn merge_grouped(
         let target_set = target.distinct.values[measure_index]
             .as_mut()
             .ok_or_else(|| failed("distinct target set absent during merge"))?;
+        let (Distinct::Rows(target_set), Distinct::Rows(source_set)) = (target_set, source_set)
+        else {
+            return Err(failed("grouped DISTINCT requires group ordinals"));
+        };
         target_set.release_transient_caches();
         let states = &mut target.states.values;
         for partial in source_set.indexed_batches()? {

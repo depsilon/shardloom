@@ -42,6 +42,10 @@ mod count_weights;
 #[path = "native_relational_aggregate_count_partial.rs"]
 mod count_partial;
 
+#[path = "native_relational_aggregate_integer_distinct.rs"]
+mod integer_distinct;
+use integer_distinct::Distinct;
+
 #[path = "native_relational_aggregate_distinct_merge.rs"]
 mod distinct_merge;
 
@@ -367,7 +371,7 @@ pub(super) struct Aggregate<'a> {
     states: ReservedVec<State>,
     compact: Option<compact::Table>,
     specialize: bool,
-    distinct: ReservedVec<Option<RowSet<'a>>>,
+    distinct: ReservedVec<Option<Distinct<'a>>>,
     canonical_slots: Option<Arc<[usize]>>,
     mergeable: bool,
     nested_extrema: Option<ReservedVec<Option<NativeExtreme>>>,
@@ -452,11 +456,17 @@ impl<'a> Aggregate<'a> {
                 .is_none_or(|slots| slots[measure_index] == measure_index);
             distinct.values.push(
                 if track_distinct && measure.function.is_distinct() && is_leader {
-                    Some(RowSet::new_shared(
-                        Arc::clone(&measure.distinct_fields),
-                        Arc::clone(&DISTINCT_NAMES),
-                        memory,
-                    )?)
+                    if groups.is_none()
+                        && let Some(set) = Distinct::for_scalar(measure, memory)?
+                    {
+                        Some(set)
+                    } else {
+                        Some(Distinct::Rows(RowSet::new_shared(
+                            Arc::clone(&measure.distinct_fields),
+                            Arc::clone(&DISTINCT_NAMES),
+                            memory,
+                        )?))
+                    }
                 } else {
                     None
                 },
@@ -524,7 +534,7 @@ impl<'a> Aggregate<'a> {
     #[allow(clippy::too_many_lines)]
     pub(super) fn merge_from(
         &mut self,
-        other: Self,
+        mut other: Self,
         context: &NativeExecutionContext<'_>,
         batch_rows: usize,
     ) -> Result<u64> {
@@ -553,7 +563,7 @@ impl<'a> Aggregate<'a> {
                         .as_mut()
                         .ok_or_else(|| failed("distinct target set absent during merge"))?;
                     let source = other.distinct.values[measure_index]
-                        .as_ref()
+                        .as_mut()
                         .ok_or_else(|| failed("distinct source set absent during merge"))?;
                     let added = distinct_merge::merge_scalar(target, source, context, batch_rows)?;
                     add_count(&mut self.states.values[measure_index], added)?;
@@ -1364,6 +1374,21 @@ impl<'a> Aggregate<'a> {
             }
             if let Some(distinct) = self.distinct.values[measure_index].as_mut() {
                 let states = &mut self.states.values;
+                let distinct = match distinct {
+                    Distinct::Integer(set) => {
+                        if batch_rows == 0 || !matches!(ordinals, GroupOrdinals::Scalar(_)) {
+                            return Err(failed("invalid scalar distinct input"));
+                        }
+                        let added = set.consume(
+                            values.ok_or_else(|| failed("distinct input is absent"))?,
+                            ordinals.len(),
+                            context,
+                        )?;
+                        add_count(&mut states[measure_index], added)?;
+                        continue;
+                    }
+                    Distinct::Rows(set) => set,
+                };
                 let decimal_totals = &mut self.decimal_totals;
                 let width = self.spec.measures.len();
                 let decimal_width = self.decimal_width;
