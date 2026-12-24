@@ -538,6 +538,17 @@ if loaded:
         self.check_reader_pair("grouped-validation", "vortex", (
             (23_089_546_126, 23_597_784_749), (23_739_791_210, 24_258_268_591)))
 
+    def test_shared_decimal_totals_replay_all_four_inputs(self):
+        root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
+        folder = root / "shared-decimal-totals"
+        self.check_transition(root / "decimal-precision", folder, 110, 0)
+        self.check_four_inputs(folder, "drop", {
+            "ShardLoom": (13_540_283_619, 13_938_161_713),
+            "Vortex": (19_813_240_044, 20_325_582_174),
+            "ORC": (17_636_116_546, 18_021_768_576),
+            "IPC": (12_407_885_218, 12_793_877_953),
+        })
+
     def test_decimal_precision_replays_all_four_inputs(self):
         root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
         folder = root / "decimal-precision"

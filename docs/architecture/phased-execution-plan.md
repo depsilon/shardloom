@@ -492,6 +492,11 @@ records completed decisions. Preserve the per-request regressions.
         `0292f7ead` with 444 verified answers and 13.865002 s for
         Parquet SQL through Arrow. Q01 improved across all inputs.
         Q06 and Q07 rose. Check repeated decimal totals separately.
+      - [x] [Sharing exact totals](../benchmarks/overall-workload-2026-12-22/shared-decimal-totals/README.md)
+        used one decimal accumulator per compatible SUM and AVG pair.
+        All 444 answers verified and Q01 improved on each input. Drop
+        `3041e23bf` at 13.938162 s on the full Parquet workflow.
+        Check column access and repeated validation separately.
     - [ ] 8. Delay wide Top-K payload reads behind a proven winner bound
       where legal. Test offsets, ties, late winners and malformed losers.
     - [ ] 9. Follow [FileKernel demand and Chrysalis coverage](source-aware-execution-review-2026-12-13.md#what-an-ordinary-request-can-use)
