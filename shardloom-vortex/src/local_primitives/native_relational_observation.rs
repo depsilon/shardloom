@@ -131,6 +131,7 @@ pub(crate) struct Counts {
     pub(crate) numeric_output_copy_rows: u64,
     pub(crate) variable_output_copy_rows: u64,
     pub(crate) numeric_gather_direct_batches: u64,
+    pub(crate) numeric_gather_segment_batches: u64,
     pub(crate) numeric_gather_direct_rows: u64,
     pub(crate) dictionary_mapping_bytes: u64,
     pub(crate) dictionary_selected_values: u64,

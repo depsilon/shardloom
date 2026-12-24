@@ -165,6 +165,72 @@ fn complete_decimal_ranges_resolve_only_the_intersecting_parts_once() {
 }
 
 #[test]
+fn decimal_keys_and_copies_share_only_selected_chunk_ranges() {
+    use vortex::array::arrays::{Decimal, SliceArray};
+    let part = |base: i32| {
+        DecimalByteParts::try_new(
+            PrimitiveArray::from_option_iter((base..base + 4096).map(|i| match i {
+                0 | 12_287 => Some(99_999),
+                i if i % 31 == 0 => None,
+                _ => Some(i - 6_144),
+            }))
+            .into_array(),
+            DecimalDType::new(4, 2),
+        )
+        .unwrap()
+        .into_array()
+    };
+    let chunks = ChunkedArray::try_new(
+        vec![part(0), part(4096), part(8192)],
+        part(0).dtype().clone(),
+    )
+    .unwrap()
+    .into_array();
+    let selected = SliceArray::try_new(chunks, 1..12_287).unwrap().into_array();
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let mut exec = context.native_session().create_execution_ctx();
+            let memory = context.memory();
+            let before = memory.snapshot().reserved_bytes;
+            for keys in [true, false] {
+                #[cfg(debug_assertions)]
+                let work = crate::local_primitives::native_relational_observation::Session::start();
+                let result = if keys {
+                    decimal_key(&selected, &mut exec, memory, context.cancellation())?.into_array()
+                } else {
+                    take(&selected, None, selected.dtype(), context)?
+                };
+                #[cfg(debug_assertions)]
+                {
+                    let counts = work.finish();
+                    assert_eq!(counts.decimal_provider_rows, selected.len() as u64);
+                    assert_eq!(counts.decimal_provider_calls, 3);
+                }
+                let values = result.as_::<Decimal>().buffer::<i128>();
+                let valid = result
+                    .validity()
+                    .unwrap()
+                    .execute_mask(result.len(), &mut exec)
+                    .unwrap();
+                assert_eq!(result.len(), selected.len());
+                for (row, &value) in values.as_slice().iter().enumerate() {
+                    let i = row + 1;
+                    assert_eq!(valid.value(row), i % 31 != 0);
+                    if valid.value(row) {
+                        assert_eq!(value, i as i128 - 6_144);
+                    }
+                }
+                drop((valid, values, result));
+                assert_eq!(memory.snapshot().reserved_bytes, before);
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn wrapped_decimal_validation_observes_only_the_selected_span() {
     use super::validation_tests::{check_copy_agreement, record};
     use vortex::array::arrays::SliceArray;

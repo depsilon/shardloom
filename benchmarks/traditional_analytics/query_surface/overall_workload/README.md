@@ -76,6 +76,10 @@ statements, budgets, deadlines, public API calls and Arrow comparison
 apply. Add `--vortex NAME` to the report command for the same ShardLoom
 build. Keep the Parquet decision and rival columns independent. A Vortex
 failure gets an explicit entry and prevents a complete Vortex total.
+Record coverage decisions separately from the timing result. The
+[December 23 combined build](../../../../docs/benchmarks/overall-workload-2026-12-22/shared-ranges/README.md)
+was retained for restoring seven Vortex answers. Use that receipt as
+the parent for the next trial. Keep the original report intact.
 
 The [measurement check](boundary.py) admits the original Parquet runner
 and the input-aware revision only at their exact reviewed program hashes.

@@ -278,7 +278,11 @@ The new comparison does not authorize repeats or additional baselines.
 The maintainer selected the [111-case replay](../benchmarks/overall-workload-2026-12-22/README.md)
 for prospective trials. Preserve earlier decisions and record the
 [exact intervals exception](../benchmarks/parquet-arrow-2026-12-21/exact-source-intervals/README.md)
-on its original revision. Pause timings on all other input formats.
+on its original revision. The December 23 addition admits direct Vortex
+as a same-build coverage check on the same 111 statements and the 17
+verified native files. Keep the five-second limit and all memory budgets.
+Report incomplete coverage explicitly without a full Vortex time.
+Keep other input formats paused.
 
 The December 22 clarification retains the [ordered build](../benchmarks/overall-workload-2026-12-22/ordered-ranges/README.md)
 on the sum of all 111 correct ShardLoom calls. This supersedes the
@@ -303,6 +307,12 @@ ownership check invalidates the decision. Preserve every observation.
 Keep the known cast difference out of cross-engine ratios and verify
 each defined result. Limit constrained-memory ratios to engines with a configured
 budget. Preserve existing authorization requirements.
+
+Keep the generated timing verdict separate from a decision to restore
+coverage. On December 23 the maintainer retained the [combined build](../benchmarks/overall-workload-2026-12-22/shared-ranges/README.md)
+as the next parent for its seven additional direct Vortex answers. Its
+original Parquet timing decision remains recorded as a loss. The standard
+111-call workflow comparison still applies to performance trials.
 
 ## Local end-to-end observations
 

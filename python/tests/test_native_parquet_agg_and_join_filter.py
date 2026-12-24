@@ -124,11 +124,21 @@ class NativeParquetAggAndJoinFilterTests(NativeSourceCase):
         with tempfile.TemporaryDirectory(prefix="shardloom-ordered-groups-") as tmpdir:
             path = Path(tmpdir) / "fact.parquet"
             self.pq.write_table(table, path, row_group_size=4096)
-            for surface in ("registered", "dataframe"):
-                with self.subTest(surface=surface), sl.context(
+            native_path = path.with_suffix(".vortex")
+            session = self.native.Session(self.native.ExecutionResources(256 << 20, 4))
+            try:
+                session.plan(
+                    self.native.Relation.scan(str(path)), files=[(str(path), "parquet", None)],
+                ).write(native_path, "write_vortex")
+            finally:
+                session.close()
+            for source, surface in (
+                (file, mode) for file in (path, native_path) for mode in ("registered", "dataframe")
+            ):
+                with self.subTest(source=source.suffix, surface=surface), sl.context(
                     transport="native", memory_bytes=256 << 20, max_parallelism=4,
                 ) as ctx:
-                    fact = ctx.read_parquet(path)
+                    fact = ctx.read_parquet(path) if source == path else ctx.read_vortex(native_path)
                     if surface == "registered":
                         query = ctx.sql(
                             "SELECT account, bucket, SUM(cost) AS total FROM fact "
@@ -145,6 +155,10 @@ class NativeParquetAggAndJoinFilterTests(NativeSourceCase):
                     self.assertFalse(result.external_engine_invoked)
                     self.assertEqual(result.to_arrow().to_pylist(), expected)
                     work = result.envelope.field
+                    if source == native_path:
+                        proof = work("local_primitive_native_io_pushdown_proof_basis")
+                        self.assertIn("streaming_ordering_prefix_rows_validated=70", proof.split())
+                        continue
                     self.assertEqual(int(work("native_input_ordering_prefix_rows_validated")), 70)
                     self.assertGreaterEqual(result.operator_workers, 2)
                     retained = int(work("native_input_parquet_aggregate_final_groups"))

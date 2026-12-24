@@ -240,6 +240,21 @@ fn predicate_falsified_by_file_stats(
     }
 }
 
+/// Only the held file's exact statistic can discharge an omitted NULL
+/// placement for a nullable field. Parent validity also applies to the key.
+pub(super) fn proves_no_nulls(file: &VortexFile, name: &str, dtype: &DType) -> bool {
+    let DType::Struct(fields, vortex::array::dtype::Nullability::NonNullable) = file.dtype() else {
+        return false;
+    };
+    let Some((field, stats)) = file
+        .file_stats()
+        .and_then(|stats| lookup_column_stats(name, fields, stats))
+    else {
+        return false;
+    };
+    field == *dtype && exact_null_count(stats, &field, file.row_count()) == Some(0)
+}
+
 fn lookup_column_stats<'a>(
     column: &str,
     fields: &StructFields,

@@ -102,6 +102,67 @@ fn direct_vortex_top_k_preserves_rich_values_across_import_boundaries() {
 }
 
 #[test]
+fn direct_vortex_top_k_uses_exact_null_facts_and_rejects_a_late_missing_key() {
+    use crate::local_primitives::file_pruning::proves_no_nulls;
+    let input = Indexed::new();
+    let output = Indexed::new();
+    let path = output.0.join("nullable-order.vortex");
+    let rows = 8192 + 19_i64;
+    let batch = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![
+            Field::new("rank", DataType::Int64, true),
+            Field::new("tie", DataType::Int64, true),
+        ])),
+        vec![
+            Arc::new(Int64Array::from_iter_values((0..rows).map(|id| id % 3))),
+            Arc::new(Int64Array::from_iter(
+                (0..rows).map(|id| (id != rows - 1).then_some(id)),
+            )),
+        ],
+    )
+    .unwrap();
+    input.write("nullable.arrow", &[batch], None);
+    let policy = VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(2, 1).unwrap();
+    input
+        .with_policy(policy, |scan| scan)
+        .write(&path, Format::Vortex, false)
+        .unwrap();
+    let plan = |nulls| {
+        let mut rank = key("rank", false, NullOrder::Last);
+        rank.nulls = None;
+        let mut tie = key("tie", false, NullOrder::Last);
+        tie.nulls = nulls;
+        limit(sorted(native_scan(&path), vec![rank, tie]), 1, 2)
+    };
+    let prepared = prepare_relational(&plan(Some(NullOrder::First)), policy).unwrap();
+    let dtype = vortex::array::dtype::DType::Primitive(
+        vortex::array::dtype::PType::I64,
+        vortex::array::dtype::Nullability::Nullable,
+    );
+    let file = prepared.sources[0].file();
+    assert!(proves_no_nulls(file, "rank", &dtype));
+    assert!(!proves_no_nulls(file, "tie", &dtype));
+    assert!(!proves_no_nulls(file, "rank", &dtype.as_nonnullable()));
+    assert!(!proves_no_nulls(file, "absent", &dtype));
+    assert_eq!(
+        native_rows(prepared, 2, usize::try_from(rows).unwrap()),
+        vec![json!({"rank": 0, "tie": 3}), json!({"rank": 0, "tie": 6})]
+    );
+    let prepared = prepare_relational(&plan(None), policy).unwrap();
+    let pool = prepared.session.shared_memory_pool();
+    let error = prepared
+        .for_each_batch(&CancellationToken::default(), |_, _| {
+            panic!("missing key policy must fail before delivery")
+        })
+        .err()
+        .expect("late NULL in the losing secondary key")
+        .to_string();
+    assert!(error.contains("NULLS FIRST"), "{error}");
+    drop(prepared);
+    assert_eq!(pool.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn direct_vortex_top_k_rejects_a_non_finite_loser_before_delivering_any_winner() {
     use vortex::array::{
         IntoArray as _,

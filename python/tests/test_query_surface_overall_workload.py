@@ -263,6 +263,40 @@ class OverallWorkloadTests(unittest.TestCase):
         self.assertEqual(evidence["decision"]["candidate_ns"], 21_071_173_547)
         self.assertEqual(evidence["decision"]["decision"], "drop")
 
+    def test_paired_coverage_retains_each_observation_and_timing_verdict(self):
+        root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
+        parent = root / "selected-decimals"
+        remaining = {"q01", "q05", "q13", "q18", "q21"}
+        prefixes = {"filtered_top", "top_1", "top_4", "top_16", "top_32"}
+        manifest = json.loads((root / "direct-vortex" / "environment.json").read_text())["vortex"]["manifest_sha256"]
+        for name, missing, workflow in (
+            ("direct-vortex", remaining | prefixes | {"pair_group", "q06"}, 19_501_097_790),
+            ("bounded-inputs", remaining | {"q06"}, 19_587_965_461),
+            ("shared-ranges", remaining, 19_796_646_704),
+        ):
+            folder = root / name
+            evidence = json.loads((folder / "environment.json").read_text())
+            native, vortex = evidence["engines"]["ShardLoom"], evidence["vortex"]
+            self.assertEqual(evidence["decision"]["candidate_ns"], workflow)
+            if name != "direct-vortex":
+                self.check_transition(parent, folder, 110, 0)
+                self.assertEqual(evidence["decision"]["decision"], "drop")
+            self.assertEqual(vortex["manifest_sha256"], manifest)
+            for field in ("source", "tree", "library_sha256", "cli_sha256", "package"):
+                self.assertEqual(vortex["build"][field], native["build"][field])
+            with (folder / "cases.csv").open(newline="") as stream:
+                rows = list(csv.DictReader(stream))
+            self.assertEqual(len(rows), 111)
+            self.assertEqual([r["case"] for r in rows if r["Vortex_status"] == "semantics"], ["monthly_like"])
+            failed = [r for r in rows if r["Vortex_status"] != "pass"
+                      and r["Vortex_detail"] != "verified truncating cast"]
+            self.assertEqual(len(failed), len(missing))
+            self.assertEqual({r["case"] for r in failed}, missing)
+            for r in failed:
+                self.assertEqual(r["Vortex_status"], "error" if r["case"] == "pair_group" else "timeout")
+                self.assertFalse(r["Vortex_engine_ns"])
+            self.assertIn(f"{len(missing)} of 111 calls lack a verified result", (folder / "timings.md").read_text())
+
     def test_full_decision_requires_the_same_exact_cast_and_can_reverse_the_110(self):
         data, expected, run = fixture()
         parent = score.replay(data, expected, run)
@@ -292,7 +326,7 @@ class OverallWorkloadTests(unittest.TestCase):
     def check_transition(self, root, repaired, required, gained, *, immediate=True):
         parent = json.loads((root / "environment.json").read_text())
         evidence = json.loads((repaired / "environment.json").read_text())
-        self.assertEqual(evidence["comparison"], parent["comparison"])
+        self.assertTrue(boundary.same_measurement(evidence["comparison"], parent["comparison"]))
         if immediate:
             self.assertEqual(evidence["parent_sha256"], parent["engines"]["ShardLoom"]["receipt_sha256"])
         for engine in packet.ENGINES[1:]:

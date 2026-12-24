@@ -365,7 +365,7 @@ impl PreparedVortexRelational {
             return Ok(());
         }
         if output_prefix.is_some()
-            && (metrics.input.is_some() || prepared_prefix_input(input, spec))
+            && (metrics.input.is_some() || prepared_prefix_input(self, input, spec))
             && let Some(mut sort) =
                 native_relational_sort::StreamingPrefix::try_new(spec, *output_prefix, context)?
         {
@@ -479,7 +479,11 @@ impl Metrics<'_> {
     }
 }
 
-fn prepared_prefix_input(input: &Node, spec: &native_relational_sort::Spec) -> bool {
+fn prepared_prefix_input(
+    prepared: &PreparedVortexRelational,
+    input: &Node,
+    spec: &native_relational_sort::Spec,
+) -> bool {
     let origin = input.before_column_projections().semantic_kind();
     // The completed producers have validated every emitted payload.
     if matches!(
@@ -514,7 +518,9 @@ fn prepared_prefix_input(input: &Node, spec: &native_relational_sort::Spec) -> b
             name == key.column.as_str()
                 && (infallible
                     || matches!(dtype, super::DType::Primitive(ptype, _) if ptype.is_int()))
-                && (key.nulls.is_some() || !dtype.is_nullable())
+                && (key.nulls.is_some()
+                    || !dtype.is_nullable()
+                    || source_path::proves_no_nulls(prepared, input, name, dtype))
         })
     })
 }

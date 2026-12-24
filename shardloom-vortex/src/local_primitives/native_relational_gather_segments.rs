@@ -88,6 +88,13 @@ impl<'a> Sources<'a> {
         }
     }
 
+    pub(super) fn segments(&self) -> impl ExactSizeIterator<Item = &Segment> {
+        (0..self.len()).map(|index| match self {
+            Self::Span(segments) => &segments[index],
+            Self::Sparse { table, ids } => &table.segments.values[ids.values[index]],
+        })
+    }
+
     pub(super) fn interval(
         segments: &'a [Segment],
         first: usize,

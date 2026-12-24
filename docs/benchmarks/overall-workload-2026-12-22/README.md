@@ -4,13 +4,18 @@
 [Environment and receipts](environment.json) ·
 [Replay procedure](../../../benchmarks/traditional_analytics/query_surface/overall_workload/README.md)
 
-The [selected decimal build](selected-decimals/README.md) is the retained
-Parquet reference. All 111 verified calls took 19.501098 s from SQL
-declaration through Arrow return, down from 28.382157 s on the
-[first-use parent](first-use/README.md). The [four-engine table](selected-decimals/timings.md)
-uses the 109 common answers. Keep the other populations for diagnosis.
+The [retained build](shared-ranges/README.md) verified all 111 Parquet
+answers in 19.796647 s from SQL declaration through Arrow return. Direct
+Vortex verified 106 of 111, up from 99. The maintainer kept this coverage
+gain despite a 295.549 ms increase on Parquet. The [four-engine table](shared-ranges/timings.md)
+uses the 109 common answers. The generated timing verdict remains unchanged.
+
+The [previous parent](selected-decimals/README.md) took 19.501098 s,
+down from 28.382157 s on the [first-use parent](first-use/README.md).
 The [direct Vortex control](direct-vortex/README.md) verified 99 of the
 same 111 calls on that build. Its incomplete run has no full score.
+The [bounded input trial](bounded-inputs/README.md) recovered six of
+those twelve calls. Its complete Parquet time missed the parent.
 The [shared execution trace](shared-execution/README.md) is unscored.
 The [typed decimal trial](bound-decimals-isolated/README.md) missed the
 parent on the isolated pass. The earlier disturbed run is kept separately.

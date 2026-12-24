@@ -118,12 +118,28 @@ fn ordered_group_bounds_retry_without_mutation_and_release_all_credit_on_cancel(
             assert!(bound.select(&program, table, &batch, context)?.is_none());
             assert!(bound.heap.is_none());
             drop(blocked);
+            assert_eq!(memory.snapshot().reserved_bytes, before.reserved_bytes);
+            let deferred = input(start + 64, true);
+            assert!(!resident_measures(&program, &deferred));
             assert!(
                 bound
-                    .select(&program, table, &input(start + 64, true), context)?
+                    .select(&program, table, &deferred, context)?
+                    .unwrap()
+                    .is_empty()
+            );
+            let after_heap = memory.snapshot();
+            // A different physical measure cannot inherit the integer proof.
+            assert!(
+                bound
+                    .select(&declaration(PType::I32), table, &deferred, context)?
                     .is_none()
             );
-            assert_eq!(memory.snapshot().reserved_bytes, before.reserved_bytes);
+            assert_eq!(memory.snapshot().reserved_bytes, after_heap.reserved_bytes);
+            let mixed = bound
+                .select(&program, table, &input(start + 6, true), context)?
+                .unwrap();
+            assert!(mixed.rows().iter().eq([0]));
+            drop(mixed);
             let retained = bound.select(&program, table, &batch, context)?.unwrap();
             assert!(retained.rows().iter().eq([0]));
             drop(retained);
