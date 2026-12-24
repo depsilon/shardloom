@@ -69,6 +69,13 @@ impl Column {
         }
     }
 
+    pub(super) fn packed_integers(&self) -> Result<&ArrayRef> {
+        let Some(KeyColumn::Numeric(values)) = self.borrowed()?.single() else {
+            return Err(failed("shared integer build must be one numeric domain"));
+        };
+        Ok(values.primitive().as_array())
+    }
+
     pub(super) fn matched<'a>(&'a self, positions: &'a [usize]) -> Result<KeyView<'a>> {
         Ok(KeyView::Matched {
             segments: self.borrowed()?,

@@ -459,7 +459,7 @@ pub(super) fn view_rows(
     Take::bind(array.len(), rows, context)?.apply(array, context)
 }
 
-fn selected_range(
+pub(super) fn selected_range(
     input: &ArrayRef,
     range: Range<usize>,
     context: &NativeExecutionContext<'_>,
@@ -472,14 +472,43 @@ fn selected_range(
         return super::native_payload::empty_record(input.dtype(), context);
     }
     let slice = input.slice(range).map_err(vortex_error)?;
-    if input.is::<vortex::array::arrays::Constant>() {
-        // Reduce a repeated scalar without executing its payload. Owned
-        // transfers keep their slice wrapper under the provider's rules.
-        slice
+    if input.dtype().is_int() || input.is::<vortex::array::arrays::Constant>() {
+        narrow_slices(slice, context)
+    } else {
+        Ok(slice)
+    }
+}
+
+/// A retained record can have a single range over the record or a range on
+/// each projected child. Resolve those views once before repeated gathers.
+/// Limit the ownership proof to small trees and leave larger or transferred
+/// owners intact. Provider reduction is metadata-only.
+pub(super) fn narrow_slices(
+    array: ArrayRef,
+    context: &NativeExecutionContext<'_>,
+) -> Result<ArrayRef> {
+    use vortex::array::arrays::{Slice, Struct};
+
+    fn can_rewrite(node: &ArrayRef, remaining: &mut usize) -> bool {
+        if *remaining == 0 || node.has_retained_owner() {
+            return false;
+        }
+        *remaining -= 1;
+        node.slots()
+            .iter()
+            .flatten()
+            .all(|child| can_rewrite(child, remaining))
+    }
+
+    let sliced = array.is::<Slice>()
+        || (array.is::<Struct>() && array.slots().iter().flatten().any(ArrayRef::is::<Slice>));
+    if sliced && can_rewrite(&array, &mut 32) {
+        context.check_cancelled()?;
+        array
             .optimize_ctx(context.native_session())
             .map_err(vortex_error)
     } else {
-        Ok(slice)
+        Ok(array)
     }
 }
 

@@ -261,22 +261,32 @@ impl<'a> Input<'a> {
                     column.validate_hidden(batch, origin.source != 0, context)?;
                     continue;
                 }
-                // The take already proved the selection extent. Each
-                // current dictionary segment proves all of its code and
-                // label positions before lending them to this frame.
-                if origin.source != 0
-                    && self.keys.contains(&origin)
+                // Take binding proves the full extent, even for repeated
+                // positions and unmatched outer rows. Only a checked source
+                // domain may be shared with later frames.
+                let array = if origin.source != 0
+                    && (array.dtype().is_int() || self.keys.contains(&origin))
                     && column.reusable_key(self.frame.len(), context)?
                 {
-                    #[cfg(all(test, debug_assertions))]
-                    {
-                        record_storage_proof(self.frame.len());
-                        super::native_relational_observation::record(|counts| {
-                            counts.join_dictionary_borrowed_rows += self.frame.len() as u64;
-                        });
+                    if array.dtype().is_int() && self.nullable(origin.source).is_some() {
+                        // A null-extended SUM or AVG still needs a flat
+                        // owner in match order, including synthetic NULLs.
+                        column.packed_integers()?
+                    } else {
+                        #[cfg(all(test, debug_assertions))]
+                        {
+                            record_storage_proof(self.frame.len());
+                            if !array.dtype().is_int() {
+                                super::native_relational_observation::record(|counts| {
+                                    counts.join_dictionary_borrowed_rows += self.frame.len() as u64;
+                                });
+                            }
+                        }
+                        continue;
                     }
-                    continue;
-                }
+                } else {
+                    array
+                };
                 if self.resolved(origin).is_none() {
                     let (array, indices) = batch.parts(array, context)?;
                     let positions = indices.array(array.len())?;

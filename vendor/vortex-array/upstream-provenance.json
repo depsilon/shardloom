@@ -876,7 +876,7 @@
     "src/aggregate_fn/fns/bounded_max/mod.rs": "e851760a4955fced8f0e7ca3a1631410c5a5011ffe6083b4f198c1e1b32fc35c",
     "src/aggregate_fn/fns/bounded_min/mod.rs": "ec37cc06163db7e71f967a572f98461645425ac65863a715c304f1d9c4001d39",
     "src/aggregate_fn/fns/is_constant/primitive.rs": "f14237606fef916fcc742525021244a7e13348e60f5253cf7b564876eb17ba71",
-    "src/array/erased.rs": "fb2ae1f99df0bd30b6598ebc3bd038eccfe813a223f65f8231718ac90ac3ba12",
+    "src/array/erased.rs": "63d4d034c8d2d1cc6c12069e339f16b9a9567c2b3dd67cad20cde21f2386a634",
     "src/array/mod.rs": "3ef90bcb59bb9eb825d24dff13aa1d4f5f2f3a812be11fd67446cfeacc4d8859",
     "src/array/plugin.rs": "11db7fb508b9745bf7e752d013bdb1d0c79162115714bdd53cba3c825ff3daf5",
     "src/array/probe/array.rs": "2f7c32436f37608d645ca1af455c0a040130cc96f266f7a7d7dddbb686a59870",
@@ -994,7 +994,7 @@
   },
   "added_files_sha256": {
     "LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
-    "README.shardloom.md": "ee82694f0dabeedbe22d5b030a4404a853fece5f3d0f9edd10de599a22b9e954",
+    "README.shardloom.md": "b0ee4cdbbc299fe6a7288853fe0b4290db7fe9db0f2478d99f6e19c783334575",
     "clippy.toml": "6b50f4fda7cae6f6c4d7e17d13a237462c5ccfc7aa24a262819c6cb833604613",
     "goldenfiles/dict.metadata": "93901363fb3105004026aea24615b753477a5443a0ba982f2a6d7be61cdcf8a9",
     "goldenfiles/runend.metadata": "29221925e78ff9b104a1778cc5b59ef3a12436147c9977782a7ce257a38ffb2f",
@@ -1082,7 +1082,7 @@
   },
   "local_changes_documentation": {
     "path": "README.shardloom.md",
-    "sha256": "ee82694f0dabeedbe22d5b030a4404a853fece5f3d0f9edd10de599a22b9e954"
+    "sha256": "b0ee4cdbbc299fe6a7288853fe0b4290db7fe9db0f2478d99f6e19c783334575"
   },
   "omitted_files": {
     "Cargo.lock": "Workspace and standalone checked lockfiles own resolution"

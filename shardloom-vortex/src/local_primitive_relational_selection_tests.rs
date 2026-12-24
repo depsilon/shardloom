@@ -317,6 +317,50 @@ fn native_selection_preserves_values_nulls_and_row_order() {
 }
 
 #[test]
+fn native_selection_exposes_integer_ranges_and_holds_explicit_owners() {
+    use std::sync::Arc;
+
+    let input = keyed(&[Some(11), None, Some(29), Some(41)], &[5, 6, 7, 8]);
+    let fields = [(
+        "amount".to_owned(),
+        DType::Primitive(PType::U32, Nullability::NonNullable),
+    )];
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let selected = select_batch(&input, &fields, &[1, 2], context)?;
+            let field =
+                crate::local_primitives::logical_field_from_native_array(&selected, "amount")?;
+            assert!(field.is::<vortex::array::arrays::Primitive>());
+            let mut execution = context.native_session().create_execution_ctx();
+            for (index, expected) in [6u32, 7].into_iter().enumerate() {
+                assert_eq!(
+                    field.execute_scalar(index, &mut execution).unwrap(),
+                    expected.into()
+                );
+            }
+
+            let owner = Arc::new(());
+            let array = PrimitiveArray::from_iter([5u32, 6, 7, 8])
+                .into_array()
+                .with_retained_owner(owner.clone())
+                .unwrap();
+            let slice = crate::local_primitives::native_local_selection::selected_range(
+                &array,
+                1..3,
+                context,
+            )?;
+            drop(array);
+            assert!(Arc::strong_count(&owner) > 1);
+            drop(slice);
+            assert_eq!(Arc::strong_count(&owner), 1);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.snapshot().memory.reserved_bytes, 0);
+}
+
+#[test]
 fn consecutive_native_selection_needs_no_row_index_buffer() {
     let column = vortex::array::arrays::ConstantArray::new(37i64, 4096).into_array();
     let input = StructArray::from_fields(&[("value", column)])

@@ -32,6 +32,74 @@ mod adaptive_tests;
 mod integer_tests;
 
 #[test]
+fn retained_build_narrows_ranges_once_and_keeps_transfer_credits() {
+    use std::sync::Arc;
+    use vortex::array::arrays::{Primitive, Struct};
+
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let binding = spec(Kind::Left);
+            let mut join = Join::new(&binding, context.memory())?;
+            let source = input(
+                &[Some(8), Some(7), None, Some(7), Some(9)],
+                &[30, 31, 32, 33, 34],
+            );
+            join.build(source.slice(1..4).unwrap(), context, 2)?;
+            let (batch, _) = join.right.locate_batch(0)?;
+            assert!(batch.array.is::<Struct>());
+            for name in ["key", "id"] {
+                let field = logical_field_from_native_array(&batch.array, name)?;
+                assert!(field.is::<Primitive>());
+                assert_eq!(field.len(), 3);
+            }
+            let owner = Arc::new(());
+            let id = PrimitiveArray::from_iter([40u32, 41, 42])
+                .into_array()
+                .with_retained_owner(owner.clone())
+                .unwrap();
+            let transferred = StructArray::new(
+                FieldNames::from(["key", "id"]),
+                vec![
+                    PrimitiveArray::from_option_iter([Some(7u64); 3]).into_array(),
+                    id,
+                ],
+                3,
+                Validity::NonNullable,
+            )
+            .into_array();
+            join.build(transferred.slice(1..2).unwrap(), context, 2)?;
+            drop(transferred);
+            assert!(Arc::strong_count(&owner) > 1);
+            let mut observed = Vec::new();
+            join.consume(
+                input(&[Some(7), None, Some(8)], &[1, 2, 3]),
+                context,
+                2,
+                &mut |array| {
+                    observed.extend(pairs(&array));
+                    Ok(())
+                },
+            )?;
+            assert_eq!(
+                observed,
+                [
+                    (Some(1), Some(31)),
+                    (Some(1), Some(33)),
+                    (Some(1), Some(41)),
+                    (Some(2), None),
+                    (Some(3), None)
+                ]
+            );
+            drop(join);
+            assert_eq!(Arc::strong_count(&owner), 1);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.snapshot().memory.reserved_bytes, 0);
+}
+
+#[test]
 fn join_build_uses_current_batch_and_keeps_cross_batch_duplicate_order() {
     let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
     let memory = session.memory().clone();

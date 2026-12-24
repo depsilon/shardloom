@@ -141,6 +141,12 @@ impl ArrayRef {
         Arc::as_ptr(&self.0).addr()
     }
 
+    /// Whether rewriting this node can release an explicit lifetime owner.
+    /// This inspects only the current node, never the owners of its buffers or children.
+    pub fn has_retained_owner(&self) -> bool {
+        self.0.data.retained_owner().is_some()
+    }
+
     /// Retain an opaque owner until this newly constructed array is released.
     ///
     /// Array clones, slices retaining this array, construction-parts round trips,

@@ -83,6 +83,139 @@ fn check(
 }
 
 #[test]
+fn repeated_build_integers_share_one_measured_domain_after_the_first_frame() {
+    let session = ResidentVortexSession::new(32 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            let value =
+                |i: usize| (!i.is_multiple_of(11)).then_some(i64::try_from(i % 29).unwrap());
+            let mut execution = ctx.native_session().create_execution_ctx();
+            let parts = (0..4)
+                .map(|part| {
+                    let values = PrimitiveArray::from_option_iter(
+                        (0..PART).map(|row| value(row + part * PART)),
+                    )
+                    .into_array();
+                    let packed = BitPackedData::encode(&values, 5, &mut execution)
+                        .unwrap()
+                        .into_array();
+                    StructArray::new(["weight"].into(), vec![packed], PART, Validity::NonNullable)
+                        .into_array()
+                })
+                .collect::<Vec<_>>();
+            let fields = [(
+                "weight".into(),
+                DType::Primitive(vortex::array::dtype::PType::I64, Nullability::Nullable),
+            )];
+            let source = Source::try_new(&fields, &parts.iter(), ctx, |_| true)?.unwrap();
+            let origin = Origin {
+                source: 1,
+                column: 0,
+            };
+            let selected = [origin];
+            let rows = (0..PART)
+                .map(|i| (i * 1051) % (4 * PART))
+                .collect::<Vec<_>>();
+            let frame = Frame::extend(None, &rows, Some(&rows), ctx)?;
+            let run = || -> Result<_> {
+                let mut input =
+                    Input::new(&source, std::slice::from_ref(&source), &frame, &[], ctx)?;
+                input.validate(&selected, &selected, None, ctx)?;
+                Ok(input)
+            };
+            let first = run()?;
+            let second = run()?;
+            let third = run()?;
+            for (input, shared) in [(&first, false), (&second, true), (&third, true)] {
+                let view = input.view(origin)?;
+                assert_eq!(matches!(view, KeyView::Matched { .. }), shared);
+                let (key, selection) = view.flat().unwrap();
+                let KeyColumn::Numeric(numbers) = key else {
+                    panic!("integer domain")
+                };
+                let (values, valid) = numbers.i64_values_with_validity().unwrap();
+                for (i, &row) in rows.iter().enumerate() {
+                    let position = selection.map_or(i, |rows| rows[i]);
+                    assert_eq!(valid.value(position).then(|| values[position]), value(row));
+                }
+            }
+            let a = second.view(origin)?.flat().unwrap().0;
+            let b = third.view(origin)?.flat().unwrap().0;
+            assert!(std::ptr::eq(a, b));
+
+            let tight = Source::try_new(&fields, &parts.iter(), ctx, |_| true)?.unwrap();
+            let column = tight.column(0)?;
+            assert!(!column.reusable_key(PART, ctx)?);
+            let before = memory.snapshot();
+            let used = memory.reserve(before.limit_bytes - before.reserved_bytes - (8 << 10))?;
+            assert!(!column.reusable_key(PART, ctx)?);
+            drop(used);
+            assert!(!column.reusable_key(PART, ctx)?);
+            assert_eq!(
+                memory.snapshot().denied_reservations,
+                before.denied_reservations
+            );
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn repeated_build_integers_decline_patches_and_check_every_new_selection() {
+    let session = ResidentVortexSession::new(16 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            let mut execution = ctx.native_session().create_execution_ctx();
+            let mut part = |patched| {
+                let values = PrimitiveArray::from_iter((0..PART).map(|row| {
+                    if patched && row == PART - 1 {
+                        321i32
+                    } else {
+                        3
+                    }
+                }))
+                .into_array();
+                let packed = BitPackedData::encode(&values, 3, &mut execution)
+                    .unwrap()
+                    .into_array();
+                StructArray::new(["amount"].into(), vec![packed], PART, Validity::NonNullable)
+                    .into_array()
+            };
+            let plain = part(false);
+            let patched = part(true);
+            let fields = [(
+                "amount".into(),
+                DType::Primitive(vortex::array::dtype::PType::I32, Nullability::NonNullable),
+            )];
+            let source = |parts: &[ArrayRef]| -> Result<Source> {
+                Ok(Source::try_new(&fields, &parts.iter(), ctx, |_| true)?.unwrap())
+            };
+            let mixed = source(&[plain.clone(), patched])?;
+            let cold = mixed.column(0)?;
+            assert!(!cold.reusable_key(PART, ctx)?);
+            assert!(!cold.reusable_key(PART, ctx)?);
+            let shared = source(&[plain.clone(), plain])?;
+            let column = shared.column(0)?;
+            assert!(!column.reusable_key(1, ctx)?);
+            assert!(!column.reusable_key(PART - 1, ctx)?);
+            assert!(column.reusable_key(1, ctx)?);
+            let rows = [2 * PART - 1, 0, 2 * PART];
+            let frame = Frame::extend(None, &rows, Some(&rows), ctx)?;
+            let mut input = Input::new(&shared, std::slice::from_ref(&shared), &frame, &[], ctx)?;
+            let origin = [Origin {
+                source: 1,
+                column: 0,
+            }];
+            assert!(input.validate(&origin, &origin, None, ctx).is_err());
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.snapshot().memory.reserved_bytes, 0);
+}
+
+#[test]
 fn repeated_build_dictionary_keeps_each_match_bound_to_its_own_domain() {
     let session = ResidentVortexSession::new(32 << 20, 1).unwrap();
     let memory = session.memory().clone();

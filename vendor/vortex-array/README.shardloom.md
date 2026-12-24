@@ -1,5 +1,12 @@
 # Vortex timestamp, statistics and ownership patches
 
+## December 24 retained range inspection
+
+ShardLoom added `ArrayRef::has_retained_owner` to detect an explicit owner on
+one array node without exposing or cloning it. Before reducing a retained range,
+ShardLoom checks the descendants too. A transferred subtree keeps its original
+view and lifetime. This method does not inspect buffer owners or change the wire format.
+
 ## November 17 host allocator owner inspection
 
 The already-static `HostAllocator` trait now has the `Any` supertrait for safe

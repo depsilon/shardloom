@@ -203,6 +203,7 @@ impl<'a> Join<'a> {
             let _ = retained;
             return context.check_cancelled();
         }
+        let array = super::native_local_selection::narrow_slices(array, context)?;
         let batch = Batch::new(array, &self.spec.right_keys, context)?;
         if let Some(matched) = &mut self.matched {
             let rows = self
