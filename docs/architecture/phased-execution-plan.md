@@ -563,6 +563,11 @@ records completed decisions. Preserve the per-request regressions.
     - [ ] 9. Follow [FileKernel demand and Chrysalis coverage](source-aware-execution-review-2026-12-13.md#what-an-ordinary-request-can-use)
       to joins, groups, sets and windows. Verify first use, prior coverage,
       generation changes, partial coverage, eviction and last-owner release.
+      - [x] [Transfer admitted batches into shared replay](../benchmarks/overall-workload-2026-12-22/resident-replay-transfer/README.md).
+        Q18 and Q21 each avoided 117,145,440 bytes of replay copies on
+        separate fixtures. All 444 answers verified. Retain `b38bea585`
+        at 11.075259 s for the 111 Parquet workflows. Held Vortex files
+        still need source evidence for repeated reads and match predicates.
     - [ ] 10. Carry masks, runs and validity into broad, nullable and wide
       scan reductions. Count decoded, validated and consumed rows separately.
       - [x] [Compare exact decimal bounds in packed predicates](../benchmarks/overall-workload-2026-12-22/decimal-predicates/README.md).
