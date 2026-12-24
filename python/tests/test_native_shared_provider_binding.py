@@ -162,6 +162,13 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
             from native_decimal_output_cases import check_scalars
         check_scalars(self)
 
+    def test_filtered_decimal_join_reuses_selected_values_on_all_five_surfaces(self):
+        if __package__:
+            from .native_decimal_output_cases import check_selected_join
+        else:
+            from native_decimal_output_cases import check_selected_join
+        check_selected_join(self)
+
     def test_decimal_output_aggregates_and_owned_formats_match_all_five_surfaces(self):
         if __package__:
             from .native_decimal_output_cases import check_aggregates

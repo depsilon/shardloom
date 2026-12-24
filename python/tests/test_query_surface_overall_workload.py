@@ -129,6 +129,22 @@ class OverallWorkloadTests(unittest.TestCase):
             self.assertEqual(int(row["total_ns"]), sum(int(v) for k, v in row.items()
                                                        if k.endswith("_ns") and k != "total_ns"))
 
+    def test_decimal_trials_preserve_parent_and_disturbed_receipt(self):
+        root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
+        retained = root / "selected-decimals"
+        self.check_transition(root / "first-use", retained, 110, 0)
+        observations = []
+        for folder in ("bound-decimals", "bound-decimals-isolated"):
+            self.check_transition(retained, root / folder, 110, 0)
+            evidence = json.loads((root / folder / "environment.json").read_text())
+            self.assertEqual(evidence["decision"]["parent_ns"], 19_501_097_790)
+            observations.append(evidence["engines"]["ShardLoom"])
+        first, isolated = observations
+        self.assertEqual(first["build"], isolated["build"])
+        self.assertNotEqual(first["receipt_sha256"], isolated["receipt_sha256"])
+        self.assertEqual(evidence["decision"]["candidate_ns"], 21_071_173_547)
+        self.assertEqual(evidence["decision"]["decision"], "drop")
+
     def test_full_decision_requires_the_same_exact_cast_and_can_reverse_the_110(self):
         data, expected, run = fixture()
         parent = score.replay(data, expected, run)

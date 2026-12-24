@@ -211,6 +211,16 @@ pub(in crate::local_primitives) fn decimal_key(
         execution.host_allocator(),
         crate::native_payload_schema::reserve_metadata(source.dtype(), (memory, cancellation))?,
     );
+    if let Some(values) = super::decimal::try_copy(
+        &array,
+        Rows::All(array.len()),
+        array.dtype(),
+        CopyPolicy::PreserveUnobserved,
+        (memory, cancellation).into(),
+        &allocator,
+    )? {
+        return Ok(values);
+    }
     let array = decimal_with::<true>(
         Some(&array),
         (0..array.len()).map(Some),

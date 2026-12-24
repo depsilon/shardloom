@@ -30,6 +30,59 @@ pub(super) fn count(input: VortexRelationalPlan) -> VortexRelationalPlan {
     aggregate(input, vec![measure("count", None, "rows")])
 }
 
+#[test]
+fn sparse_parquet_decimal_sum_consumes_only_matching_positions() {
+    use arrow_array::Decimal128Array;
+    let amounts = Decimal128Array::from_iter_values((0..96).map(|i| i * 100 - 5_000))
+        .with_precision_and_scale(15, 2)
+        .unwrap();
+    let batch = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![
+            Field::new("flag", DataType::Int64, false),
+            Field::new("amount", DataType::Decimal128(15, 2), false),
+        ])),
+        vec![
+            Arc::new(Int64Array::from_iter_values((0..96).map(|i| i % 3))),
+            Arc::new(amounts),
+        ],
+    )
+    .unwrap();
+    let fixture = ParquetFixture::with_batch_rows(batch, EnabledStatistics::None, 96);
+    let filtered = VortexRelationalPlan::Filter(Box::new(VortexRelationalFilter {
+        input: fixture.scan(&[], None),
+        predicate: Expression::new(
+            ExprId::new("predicate").unwrap(),
+            ExpressionKind::Compare {
+                left: Box::new(column("flag")),
+                op: ComparisonOp::Eq,
+                right: Box::new(Expression::literal(
+                    ExprId::new("one").unwrap(),
+                    ScalarValue::Int64(1),
+                )),
+            },
+        ),
+    }));
+    for input in [
+        fixture.scan(&["amount"], Some(equal("flag", 1))),
+        filtered.clone(),
+        filtered.compact_streaming(),
+    ] {
+        let plan = aggregate(input, vec![measure("sum", Some("amount"), "total")]);
+        let prepared = fixture.prepare(&plan);
+        #[cfg(debug_assertions)]
+        let work = crate::local_primitives::native_relational_observation::Session::start();
+        let result = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        assert_eq!(
+            json_rows(&result),
+            vec![json!({"total":"decimal128(38,2):-8000"})]
+        );
+        #[cfg(debug_assertions)]
+        assert_eq!(work.finish().decimal_filter_rows, 32);
+    }
+}
+
 pub(super) fn assert_metadata(result: &CollectedVortexRelational, rows: u64) {
     use shardloom_core::native_io_decisions::{NativeIoCapability, NativeIoDecisionReason};
     let decision = result

@@ -1,0 +1,214 @@
+first_parent_commit,pr,review_topic,named_path,named_message,subject_or_merge_branch
+9b54669e1b68139a751f87fcd03668378c8675bb,1301,Coverage and public entry points,yes,yes,Broaden native runtime surfaces
+eef19e9c78b18358b05c44d1adc37e6354ab3636,1302,Coverage and public entry points,yes,yes,clickbench-olap-runtime-expansion
+cb24cb9bff2fe7a7811a828b54d8de3f3607ce2a,1303,Coverage and public entry points,yes,yes,Polish ClickBench and Python runtime surfaces
+4d1bd2e4d9d16af300566a87de66b9a09da51eee,1304,Coverage and public entry points,yes,no,Close out runtime phase plan queue
+44b125480b0b609d6e47ab8049c7f6bb27a53ee1,1305,Coverage and public entry points,yes,yes,Close out ClickBench and DataFrame runtime polish
+493a7cbe5b7fcabc1d5c822284cb870871490d0f,1316,Coverage and public entry points,no,no,Close native vortex unified plan contract
+a2a2cb04f97f486e04aa2fac8d678e109691f3d5,1331,Coverage and public entry points,no,yes,Route public workflows through Vortex and retire benchmark dashboard
+51d20dd49c36d82677c0801a4b2ea1a16e597103,1333,Ownership and workers,yes,yes,Optimize ClickBench 100M local runtime paths
+30999b46fa9404cd45b021485627c85082d7f626,1334,Source demand and pruning,yes,yes,[codex] Optimize ClickBench native Vortex runtime paths
+5be722bd72aea1a8d8137e73c26bffc0b4a76ab3,1335,Source demand and pruning,no,yes,Optimize native Vortex ClickBench runtime paths
+b8f8253d07f6edeb780a7de851df610837639ef5,1336,Source demand and pruning,no,no,Certify partitioned Vortex count metadata
+90a4d52d26dd0d400cd3a3e4f683ed9c8a96e3d6,1337,Grouping and exact distinct,yes,yes,Optimize ClickBench high-cardinality aggregate routes
+d3b63063e77fc56ba61dbd3591dee0a33815b185,1338,Grouping and exact distinct,no,no,Fix aggregate mixed-state review findings
+4f17ce1caf5ec2853c22a372b69d3e131efe49d7,1340,Coverage and public entry points,yes,no,Fix v0.2.0 release evidence comments
+78fb988f6b13718c720f53aa8d559243bc4d08db,1344,Prepared layout and input translation,no,no,Optimize Vortex ingest and prepared OLAP evidence
+5eafec2e4d60d56e1a213ef1807b7ea577e8e888,1345,Prepared layout and input translation,yes,no,Map prepared OLAP reuse across user surfaces
+0fa92a85f80f3534fcfdc660ad8f041ff22d127c,1346,Prepared layout and input translation,yes,no,Consume single-artifact Vortex layout evidence
+4b0fe30de729416fdbc43cc4fac7d7f369757636,1347,Prepared layout and input translation,yes,no,olap-runtime-acceleration
+d3a4d6cd283b36a5f55780988f9adbc7114e919a,1348,Prepared layout and input translation,yes,no,Promote single-artifact ingest runtime
+41b554d51e1d042d6aae5d4470d11ec49dd95e7f,1349,Prepared layout and input translation,no,no,Accelerate native Vortex OLAP routes
+084e05fb5d9e6015ad159112cd6626a3438f7def,1350,Grouping and exact distinct,no,no,direct-valid-primitive-aggregate-accessors
+a75f13d2fb4bc133e3ab2c20c52574865ef5039c,1351,Grouping and exact distinct,no,no,primitive-accessor-runtime-burndown
+950f79dc90175354bc805c675dab2b7422b1227f,1352,Ordered output and windows,no,no,string-topk-accessor-burndown
+bacd95ab79be2a610c0907a9d7df4f50b30d73bc,,Coverage and public entry points,yes,yes,Tighten runtime evidence and local primitive coverage
+d246149061838bab1971f19edde27e1eb90fa632,1355,Ordered output and windows,no,no,Optimize Vortex runtime row-state and top-K paths
+f007b9e04fd82ec673aa98f3f3892f5bca91c68f,1356,Coverage and public entry points,yes,no,phase-plan-runtime-followup
+8a4227f734bca63cda57fcbeb37a8ee468fa6cfa,1357,Coverage and public entry points,yes,yes,post-merge-clickbench-uat-evidence
+bdeb9ea45aee9446a371cd3a46c0b6b442510153,1358,Prepared layout and input translation,yes,yes,clickbench-runtime-shared-optimizations
+0800ef51e98a4fda94648ee43582dad1ee23c0bb,1359,Prepared layout and input translation,no,yes,Optimize ClickBench Vortex layout lanes
+67ef88ba4cd4741f3182836470bb440d524da0d6,1360,Text and dictionary identity,yes,yes,clickbench-uat-lane-optimization
+741c3d0773cedf7f0d40c302c8b39544d90aa236,1361,Ownership and workers,yes,yes,clickbench-slow-lane-optimization-2
+3ddf3c655fdbecd133887de02a5907e6964c0737,1362,Ownership and workers,yes,yes,resource-envelope-clickbench-uat
+4057b21ca74536e262bb95763698871de93d2d41,1363,Ownership and workers,yes,yes,clickbench-plan-policy-cleanup
+b6a52d311a8ab69af6af3ce9542cf7dc0cb4c047,1364,Coverage and public entry points,yes,no,recent-pr-comment-resolutions
+064dab680a3ffeb661847a46d5f79166daaf1efd,1367,Ownership and workers,yes,yes,[codex] Add native Vortex physical policy evidence
+15f53878925f57197e4bdcccc91f02dc12c89fc4,1368,Prepared layout and input translation,yes,yes,[codex] Optimize ClickBench native Vortex lanes
+c069aff9d353ed686049001fbaf79ad9f825def2,,Source demand and pruning,no,yes,[codex] Restore ClickBench aggregate pushdown lanes
+061060c566068a45fb19022e64a4cdfb0b60d1e0,1371,Coverage and public entry points,no,no,native-vortex-runtime-gap-batch
+da676a3f07326ee96149b397099ad96b19e2fd6a,1372,Coverage and public entry points,yes,no,post-1371-phase-plan-closeout
+29ccd178f4c955c1d83603b398b4a75da617e546,1376,Coverage and public entry points,yes,no,query-lane-optimizations
+1eb6a2322238d4cd34d537bc6cbf6080e5aa2d43,1410,Prepared layout and input translation,no,no,vortex-arrow-provider-alignment
+b93d1ce783cc5f863a16a8eaf7a6feeb5fba446b,1411,Coverage and public entry points,no,no,front-door-control-plane-overhead
+15d14cdac39685f1d1e6128c51edab134fcd76d2,1412,Grouping and exact distinct,no,no,tail-lane-optimization-continuation
+39f7f57d2299cf9f9837d8039541800e25f85da4,1414,Ordered output and windows,yes,no,tail-lane-runtime-next
+d97ff64793a49e7427d02783e7700271b628b811,1416,Prepared layout and input translation,yes,no,optional-source-fingerprint
+5f4f2e008ebaa1d9561679590ce46b68435f40e4,1420,Prepared layout and input translation,yes,yes,Checkpoint ingest resource policy and ClickBench UAT
+1521a5e2d23b965c5ed7aa68f4a55e9550aba55e,1421,Coverage and public entry points,yes,no,global-runtime-performance-queue
+5754fee3609d7f4820317bff6a82d4c0cb8d55d3,1422,Prepared layout and input translation,yes,no,uat-ingest-artifact-size-fix
+22c018e18ac514463c50cdab2979a96bb34cca93,1423,Typed inputs and shared operators,no,yes,clickbench-domain-transfer-runtime-plan
+9bb6ad27e9f45e42c26d83971ad095d862a91481,1424,Source demand and pruning,yes,yes,clickbench-production-implementation-uat
+fc4ea3fade400b4c785b0520946dc6f85d014838,1426,Typed inputs and shared operators,no,yes,clickbench-material-implementation
+af9d96af9cb370e521e22b9b675f1a324da52cb1,1427,Text and dictionary identity,no,no,Optimize string top-k exact histogram path
+e1814324d7f546f57cb54cea7f61a0e0f1f3fc70,1428,Text and dictionary identity,yes,yes,Optimize Q34 Q35 exact histogram top-k path
+79f1ad6d96345d9ef9b36b89159e4d9ee673fb9c,1430,Coverage and public entry points,yes,no,"Prepare v0.2.3 runtime foundation, homepage fidelity, and full UAT"
+f257395bbe5f09215d42e1a57b4e5e473ac9e981,1433,Coverage and public entry points,yes,no,perf-drop-ship-completion
+679aeb26816d6ec4017e8601e8f9e1b46c94f5e7,1435,Grouping and exact distinct,no,no,perf-numeric-aggregation
+e6a7a517af8ff9e5c8f60ffeae91c99ca83e2622,1436,Grouping and exact distinct,no,no,perf-remaining-evidence
+d51429e3702e5201646142a3d7252bbd72485c85,1437,Grouping and exact distinct,no,no,"Retain native distinct aggregation, prepared queries, spill and columnar export"
+700c5c068bff89c9548c5c1871ff9f0370788c5a,1438,Prepared layout and input translation,no,no,Publish retained ingest acceptance and prioritize stage-balance work
+a8775c4fd2aa1bfdcac3d3d3a0ddfa0eaea0b02f,1439,Prepared layout and input translation,no,no,Verify streaming ingest lifecycle and preserve the retained performance baseline
+5e8af695c02459be4fe7c6d3c49d3459d72a103f,1440,Ownership and workers,no,no,Complete native aggregate ownership and pressure handoff boundaries
+2c9b84b76757bf1fd3e1a2e71c76d692ab7b7afb,1443,Coverage and public entry points,no,no,Merge native performance enhancements and full UAT
+400874587547e21dc2d9de80074af9009f433b1a,1446,Coverage and public entry points,yes,no,runtime-hardening-cleanup-20260919
+2be959bf750c944439733e0e3f15f2ca4fa48274,1447,Grouping and exact distinct,yes,yes,q19-complete-key-partitions
+676e1f1006efb23c296f821a4e53f4e57fcbece6,1448,Grouping and exact distinct,yes,yes,q33-exact-partition-reduction
+6c56a4352beef078e7c4a926a7868076dd310a49,1449,Coverage and public entry points,no,yes,remaining-performance-admission
+59c92fcd674fdd8c5c9827cf06a568439fbae718,1451,Grouping and exact distinct,yes,yes,q36-weighted-integer-partitions
+814c16f50452dd8487c18721633b3f252269d704,1452,Text and dictionary identity,yes,yes,q29-utf8-dictionary-validation
+606808b6cf21899cc7dcb467bc80a4858f46245d,1453,Grouping and exact distinct,yes,no,source-order-candidate-filter
+d0c656d360b9072530f94c94cc37d9228148d202,1454,Grouping and exact distinct,no,no,compound-group-storage
+a04366c382bf17a186688b5a17d3e296319d6c87,1455,Coverage and public entry points,no,no,native-runtime-completion
+1e356f3c862ab6844ea81da6b2da9c6bd4a8572d,1456,Coverage and public entry points,no,no,native-result-composition
+c305aad8b8fb3cc3f8499a607f0080779ce781c6,1460,Prepared layout and input translation,yes,no,performance-representation
+497f23f5595509e60aab3676cbc9f3c486e4e13d,1461,Ordered output and windows,no,no,performance-sort-block
+c1f5598e724859b7e420638c864a697514df7b57,1462,Prepared layout and input translation,no,no,performance-source-dictionaries
+2c6291da468f7a4176a309a2576602ab283ca7ee,1463,Prepared layout and input translation,no,no,performance-fsst-consumer
+0d8dd21201aafb31955fb51e9a105087c3f656de,1464,Ownership and workers,yes,no,performance-owned-handoff
+4be6b420547d6fe2ccfce3e1e397a3cd0f5839e5,1465,Prepared layout and input translation,yes,no,Overlap writer input within the existing producer window
+fcc09e0a3456375b04e361d26db4337b60639d7f,1466,Ownership and workers,yes,no,Measure concurrent source reuse and preserve mixed fanout evidence
+addce18c7b564014107fac94ee80278ba67ad395,1467,Grouping and exact distinct,yes,no,Bind numeric measures once per block in exact DISTINCT updates
+ca8e770b3fa0d6dddf139e2f34c021818a9fb8bc,1468,Ownership and workers,no,no,Reuse native spill merge heads for predecessor validation
+4505b221ddced475b17d2d0e2fe0b140ff99b8b7,1469,Ownership and workers,no,no,Attribute native output stages and close bounded overlap screen
+1cd1752898b2ec9d3a738bca80213e36bade6261,1470,Grouping and exact distinct,no,no,Compact source-order count directories and preserve closed-group updates
+cd8a3ad90e9271af1a41fc8b9f6783af9fb232dc,1471,Source demand and pruning,no,no,Verify packed predicate providers and close lookup admission screens
+e29ef0802a7b73479e4d9221487c81532b1a9ec5,1472,Grouping and exact distinct,no,yes,Select the direct native path for bounded small integer counts
+3fe4048d94f3dd6167653d9f0ae2c11aed3034f5,1473,Ownership and workers,no,no,Make portable ThinLTO the default after complete compiler screens
+6495a715a50494230303748a5484d83a375e15d4,1479,Coverage and public entry points,no,no,Repair public format routes and remove redundant native handoff work
+fe2da1df41328a4e8aa370188e9b45865169f08a,1484,Text and dictionary identity,no,yes,Reuse native UTF8 ownership across dictionaries and count workers
+3fd7584dedff339883f0316184f4e83aedaa6057,1485,Grouping and exact distinct,no,no,Reuse complete COUNT selection for winner-only integer DISTINCT
+4ae717a7d67d1d8ffe7aa384c5c96bc48413be44,1486,Grouping and exact distinct,no,no,Reuse bounded mixed DISTINCT partials in ordered workers
+a5561b08d7022b633d3a5ed753e474b31b3867b0,1487,Text and dictionary identity,no,no,Reuse dense pages for exact string-count partitions
+c4b328798ce18dcb9ee7f6220f3f7b360c4b354e,1488,Text and dictionary identity,no,no,Pipeline bounded dictionary preparation with native provider progress
+b4f439d3fe44919deee860aa1dbfe27058ea00b4,1492,Prepared layout and input translation,no,no,post033-ingest
+65c4e7b3935d1db38d3a1defc13642e1ce0aabbb,1493,Grouping and exact distinct,no,no,post033-query-kernels
+6bcec8e61acf6ca269e6f7a2789537797dbb3e6b,1494,Coverage and public entry points,no,no,current-e2e-record
+607a86e366e1cfe0c190c0dfcaedf75df7e230c6,1497,Coverage and public entry points,no,no,one-native-pipeline
+f01ae5dc3b3d0147af85d5e7354e55bbca4869ad,1498,Coverage and public entry points,no,no,native-workflow-completion
+d680c1f7ddef6e2e6702cf3cb2477d2a85383c9d,1499,Coverage and public entry points,no,no,native-unary-workflows
+588bf4c7be6c42262f3e2dd2022422efd994e5c8,1500,Coverage and public entry points,no,no,native-relational-workflows
+1a6b5869725842992c3a8c346c83be0713c3716b,1504,Coverage and public entry points,yes,no,native-aggregate-ordering
+61d318db5cfa2e74f65423cd5b44b529cfb5818c,1505,Coverage and public entry points,no,no,Compose shared native unary operations through relational workflows
+be65f9f8af073cc7d54b7d7f6f86883c9c402897,1506,Typed inputs and shared operators,yes,no,native-nested-composition
+aeeae18115b150e50b8c6cbf77ae646c260bcbca,1507,Typed inputs and shared operators,yes,no,native-dynamic-pivot
+d7bd0930594bc49beb4169bacf98c4c804232f05,1508,Typed inputs and shared operators,yes,no,native-typed-payloads
+f4771c69dfcf0033c8ba99c74d33c88927315491,1509,Typed inputs and shared operators,yes,no,native-typed-keys
+ae6a9155c74eb088282aae041845610bd36406ea,1510,Typed inputs and shared operators,yes,no,native-typed-expressions
+5982b93ddd4c8eb56c438c8eb1ea7235bd8c6a93,1515,Typed inputs and shared operators,yes,no,native-typed-unary
+42eb2a033b9bc07859a58e1f8edb9c3f1a242302,1516,Typed inputs and shared operators,yes,no,native-nested-keys-state
+b6f2069318f16bad9a1846e15ff7a28bd409876b,1518,Grouping and exact distinct,yes,no,native-typed-reductions
+b925541a2122f06a06f55ca141a5afb6908344b7,1519,Ordered output and windows,yes,no,native-analytic-frames
+024b872dc89fec05e4bc7ff7a499725d2d9a831e,1524,Typed inputs and shared operators,yes,no,native-scalar-subqueries
+4ba9053205fa98da2183d42bb15e08543dba70cc,1525,Typed inputs and shared operators,yes,no,native-nested-pivot-state
+281056ca95daa86cc1376d4eb2c4d0b8714ae8ae,1526,Ownership and workers,yes,no,native-provider-resources
+0877ea9c8e6590ff9ecfede0aa155432ae825ef0,1537,Coverage and public entry points,yes,no,release-051-channel-proofs
+88b44c1366d85d216a069def1d8315124e63ff41,1541,Ownership and workers,yes,no,required-execution-resources
+23939226065e50fe6eee654f09a3ca33b18aa5a5,1546,Ownership and workers,yes,no,Separate retained UAT logs from active-run output budgets
+ed253d1ec74b724215f71f0b410123656e596696,1547,Source demand and pruning,no,no,Accelerate native filtered counts and sparse text scans
+b6d9318d42efb84275742fb3ff972d2adb350b41,1551,Ownership and workers,yes,no,native-decoder-scratch
+2b87cf7f911d667b7ef279fdedb1ba4ef2167459,1555,Ownership and workers,yes,no,native-compression-resources
+4ea5851eb664ec68c16184766d63b32c6a2059e4,1566,Text and dictionary identity,no,no,shared-text-aggregation
+d2e6867d466e1871e45aa72a7e5eadc5525ea133,1571,Grouping and exact distinct,no,no,native-shared-execution
+9dd72db9ea932c72de70c5790512082e0cd821ff,1573,Text and dictionary identity,no,no,native-shared-speed
+3d07013fb12cf21e6040adb03f9e97e995996875,1589,Coverage and public entry points,yes,no,native-runtime-prerequisites
+06653efbc0883bb62afd92edae226b255e514570,1593,Coverage and public entry points,yes,no,Unify native provider selection across public query surfaces
+53109c5c66b057b3363d62d9fe92cbe6de46981f,1594,Typed inputs and shared operators,yes,no,native-engine-optimizations
+d593da49e275dec4f554218e96e99e2b2fbbbde1,1596,Coverage and public entry points,yes,no,unified-native-workflows
+4d25a06eaf343362bc91c375054b5fd262068bbb,1611,Coverage and public entry points,yes,no,everyday-analytics
+04e7d92a5566790e55eb7b1e095122e4fde50dc6,1613,Source demand and pruning,no,no,parquet-demand-completion
+5a0b8c0ff42b0fb1ccdf0dfecb1fd73e2c6d83ef,1615,Grouping and exact distinct,no,no,shared-aggregate-performance
+51cf54fdb1af561c18f5ea498d3e5309a38c29d7,1616,Typed inputs and shared operators,no,no,native-temporal-fidelity
+328d3bf0a1e81a6818b3addc2e1c35d32e1777f6,1617,Ordered output and windows,no,no,rich-bounded-retention
+685f16c7362eb07115f37db4992c89a3ac5cdaa5,1618,Grouping and exact distinct,no,no,shared-key-value-execution
+0eaad60c4d2daba240c92a7e798b951a25ddce55,1619,Grouping and exact distinct,yes,no,shared-numeric-values
+67a83dd45ebff17613f8b4ff5dce43e4a460f096,1626,Source demand and pruning,yes,yes,"Reduce shared native query reads, copies and repeated expression work"
+65be06c9d7324de45f0661f8fab9546e2f7d0259,1627,Grouping and exact distinct,no,no,native-shared-performance
+aae7ecf18ac6b04e33369dde4582309deab3e10b,1629,Source demand and pruning,no,no,native-predicate-masks
+e56cc37d13eaadc31421a6e836b6e22bf213b713,1631,Source demand and pruning,no,no,native-adjacent-parquet-reads
+6e413dcc3c9b0b23ca91b269051fc3f6c9fda3ab,1632,Ordered output and windows,no,no,native-ordered-inputs
+b767bc971a6a16fa49fb9b74a3d4c6eb9aa20aaf,1640,Source demand and pruning,no,no,native-direct-source-count
+fe8947ba5de6ce2d295102115032875a76999436,1643,Ownership and workers,yes,no,native-adaptive-runtime
+36e2a3d54057fd6bb16734ba586a5479e417ff9a,1651,Ownership and workers,no,no,native-post-110-optimization
+ac20b82118a4626bc5f47b530842318ed006f0d7,1656,Typed inputs and shared operators,no,no,native-shared-mechanisms
+037b6801320aa0bfe939ba10aed9304198b77a5a,1677,Text and dictionary identity,no,no,native-dictionary-execution-repair
+a640475ae66bc36cefcae42088dc23da6776e8ed,1678,Join state and match positions,no,no,native-shared-index-metadata
+591fdb42f6ffcd5e9003b4a5c130324d7a34a62c,1679,Ordered output and windows,yes,no,native-shared-window-state
+e10fc31e4ada819038711dd3a4658c3ad10a91f0,1680,Ordered output and windows,yes,no,native-rolling-distinct
+3a0608b12e40435fab1adc4afefbaa4173932737,1681,Join state and match positions,yes,no,native-join-payload-mapping
+8b84361fe26afc816a9ad252ed95fffa1a7f99e8,1682,Source demand and pruning,yes,no,native-direct-count-bridge
+03fc880ff76f772a1fbccc74a49e48b613ed9544,1691,Source demand and pruning,no,no,native-optimization-integration
+2b72e448737bc0a75fd175a4e2baba1c2d8972aa,1693,Text and dictionary identity,no,no,native-dictionary-propagation
+90d036d6e3ce465e622f5fb330186a8c5e5db4d2,1695,Join state and match positions,no,no,native-dense-integer-joins
+8969fc817dbbbefd7cf7f5f623899107617a61cd,1696,Join state and match positions,no,no,Consume unique native join matches directly in aggregates
+aa8407d6fd2442f872adcc748bdb3cba788b8a0d,1699,Typed inputs and shared operators,no,no,shared-native-capabilities
+cfe04bdc3583ba6f49d79749a92bbeb37edb7b21,1716,Coverage and public entry points,yes,no,pre-130-phased-plan-completion
+04ad4b6d1ea1f12200b6bbd9bdb82e5ad5827bf3,1722,Source demand and pruning,no,no,direct-parquet-agg-early-join-filter
+9074900d6cff8fd97be43336fbf151f5cfffc25e,1723,Source demand and pruning,no,no,source-aware-engine-foundation
+ae3fe35088f45979dfb867f3d9bfc8a9c4723c27,1724,Grouping and exact distinct,no,no,dictionary-aggregation-follow-through
+c4a3ad108be7c4517a9e2aca8fef865a101c1a52,1733,Coverage and public entry points,no,no,shared-native-execution
+8f6d0625e27e4631e3a78483c970ffd1feeb4215,1737,Source demand and pruning,yes,no,source-aware-core
+8fc77f0c0e5b741538dddc545c4ba3e0da8d051b,1738,Join state and match positions,no,no,prepared-join-encoding
+102d17d4ab01974f6f545721dffcf7311e315ccd,1739,Ordered output and windows,no,no,retained-window-grants
+fa306d9552396e0bedd7e3124b61fe53eb255131,1744,Source demand and pruning,no,no,shared-source-operators
+cb096110f92419bc2e35862932d131e16d3ca2c4,1745,Source demand and pruning,yes,no,source-demand-through-delivery
+a8b031a5eee9c66988d7edb7aa2b2b8c9ecc5387,1746,Join state and match positions,no,no,share-sealed-join-filter
+aab0090e2532877c63008a06a5dae38512bc3f41,1752,Ordered output and windows,no,no,shared-window-demand
+5ed4b5f497bd5ac6075d76cf8169d154aceee0a3,1758,Ordered output and windows,no,no,proven-row-order
+78b75b3639489deeb04e4ef33030b02da645d4b6,1756,Source demand and pruning,no,no,shared-lazy-selection
+7dcef3a7802f198a752478faa47612d301e757ed,1762,Grouping and exact distinct,no,no,shared-physical-selections
+2f747f5ee95ab7804084d2d37648465380a58b67,1765,Ordered output and windows,no,no,window-order-and-retained-positions
+cb442e61844ae63283e4bdad20ded3955b85a96e,1763,Source demand and pruning,no,no,source-aware-request-results
+c07b022dd105bdde6d3622c3d3c6cfb817efd5f7,1767,Join state and match positions,no,no,join-match-groups
+8a321be655abb80fae7ea212332a55375116c0bb,1769,Join state and match positions,no,no,shared-integer-positions
+505b30f4552afc37a7a25fbb7e96df49c4db0797,1770,Grouping and exact distinct,no,no,shared-aggregate-input
+88fbe475b459ce9f7ce9019bfbcf7ef2a3741bed,1771,Ordered output and windows,no,no,shared-vortex-sorts
+adfa292901c1c454587dddaca168db8e928d0a33,1773,Source demand and pruning,no,no,ordered-projected-values
+e9d4e1be3c6c4db8ce276ca6f805b936038330ec,1775,Source demand and pruning,no,no,ordered-partition-scans
+e148ee34b76cd610bab3821f37a378eea82f96ab,1776,Source demand and pruning,no,no,shared-columnar-admission
+5988fc05dc8e45b5f71e7b421e7f574bb05942eb,1780,Ordered output and windows,no,no,shared-rolling-windows
+95e1b599409447d657a4aa219474f35e6861943a,1785,Source demand and pruning,no,no,shared-native-demand
+10756a020bc42be6fa8aea1f5007854af48cb1fa,1790,Grouping and exact distinct,no,no,compact-group-counts
+b92eeb17dd09afcf1dfe99747ec58ec17f3fd000,1792,Ordered output and windows,no,no,ordered-result-selection
+ac3eebef858c12c422fb23ff2b27e545adc0a0d1,1794,Source demand and pruning,no,no,shared-source-ranges
+f2fdcffd6b89d44921bb2491e7aa610f74dfb0cc,1795,Ordered output and windows,no,no,shared-ordinal-storage
+ac971d19dc1e5c5265d5d1dc98314d92b7e4564a,1798,Text and dictionary identity,no,no,retained-native-operators
+c95055c1325b7b05250084bb2454189fa7941b5b,1802,Grouping and exact distinct,no,no,proved-integer-ranges
+a8c3552cc21ae619c92864eac210503ae5d5be04,1803,Join state and match positions,no,no,proved-join-and-window-reuse
+0a2f69a0ecb3b7ad092bd338d1f539823c981a2a,1804,Source demand and pruning,no,no,shared-source-membership
+93a4ded1a2164ceec7258dfab76840651b0041f3,1809,Join state and match positions,no,no,borrowed-join-key-inputs
+22aac77214f2cde270af2ef26b6f230cf21d5250,1810,Grouping and exact distinct,no,no,native-group-keys-and-value-proofs
+283b79b3541ab473c488e05e74823a5aeae6ff85,1812,Grouping and exact distinct,no,no,shared-distinct-contributions
+4d541e4cb02bc2d4f637d907d4f9db653723b35d,1815,Text and dictionary identity,no,no,hidden-vortex-token-runs
+b64d0f1601cc8af81499344f2e6b1a64516ddc7a,1816,Ordered output and windows,no,no,bounded-window-and-group-results
+3bbe636e006bedca33e8bdd9ae629dec49956722,1818,Grouping and exact distinct,no,no,grouped-list-spans
+33240763b04b7a1579e0559f408f77514d31045b,1823,Coverage and public entry points,no,no,native-declarations-workflow
+eb2e516d90100ef420afd5aa535ac158e6d7c77b,1834,Prepared layout and input translation,no,no,native-input-accounting
+3c54fb3ce508b3cfab004601d09d16a3aef19284,1851,Coverage and public entry points,no,no,thin-public-declarations
+0cbeb4d2c52c02c5751805144f5395b37ad77dcc,1852,Coverage and public entry points,no,no,public-declaration-graph
+3e1f34fb26ea7ab944a8a74ba5055ac7edf3d05e,1854,Text and dictionary identity,no,no,source-dictionary-codes
+2fd00a9c3922b1c22aff03eec6aea9270c4c8b65,1856,Ownership and workers,no,no,pool-wait-reasons
+e9fcfac140033d06666519ddd2d6b9ef508b97a1,1860,Join state and match positions,no,no,unique-build-positions
+085469f984292624d7c3e21fc76ac34948342b73,1867,Join state and match positions,no,no,matched-key-coordinates
+351fd0c429e5d151cf2a3f098bb2784c4d4adbdf,1869,Grouping and exact distinct,no,no,bounded-key-sums
+592a648dc43bb59c124d54178677b48101522aeb,1870,Grouping and exact distinct,no,no,range-merge-ownership
+a4f14160d4d18b52e1f980d08a70d2d80e689b8b,1871,Text and dictionary identity,no,no,complete-domain-validation
+5a274a99bb5aefb85ad5f5f7c5e1a6c86a6b11b5,1872,Source demand and pruning,no,no,indexed-set-input
+faa6b48ac60321e7569744a48e186ac2ee1f34b2,1873,Ordered output and windows,no,no,ranked-key-sweep
+95487d62fd1ee57fb976b7267e9a70e6054b342e,1874,Source demand and pruning,no,no,scale-reader-evidence
+6bf735c85828e9defb96b98c8f28c12160a8e553,1876,Text and dictionary identity,no,no,dictionary-consumption
+f870aa9d2367ba0437e5391b7e2d7be9b9418a49,1877,Source demand and pruning,no,no,scale-intervals-and-ordering
+244d972989b1588b55ce89deffeb4cb85cc90820,1878,Join state and match positions,no,no,held-probe-pages
+6adee2cbad0eb7853cc612c1bea10db3933a9dd5,1879,Grouping and exact distinct,no,no,mixed-group-intake
+12cd526902ff1e4474e3821555c24a5efef6df76,1880,Ordered output and windows,no,no,ordered-payload-evidence
+f8fe7e22dfc53b82a454e12429f6f8b768dfbed8,1881,Coverage and public entry points,no,no,overall-workload-baseline

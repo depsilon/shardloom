@@ -177,6 +177,50 @@ def expected_reductions(case, groups, mode, group_field=None):
     return case.pa.Table.from_pylist(rows,schema=case.pa.schema(fields))
 
 
+def check_selected_join(case):
+    """Sparse positions, duplicate matches and missing keys across batch boundaries."""
+    import shardloom as sl
+    from shardloom import functions as f
+    import pyarrow.parquet as pq
+
+    pa, native, owner = case.pa, case.native, client(case)
+    keys = [i % 13 for i in range(61)]
+    keep = [int(i % 3 != 0) for i in range(len(keys))]
+    amounts = [decimal((i * 113 - 3000) * (-1 if i % 5 else 1), 2) for i in range(len(keys))]
+    facts = pa.Table.from_arrays([pa.array(keys), pa.array(keep), pa.array(amounts, type=pa.decimal128(15, 2))],
+        schema=pa.schema([pa.field("product", pa.int64(), False), pa.field("keep", pa.int64(), False),
+                          pa.field("cost", pa.decimal128(15, 2), False)]))
+    labels = [(0, "a"), (4, "b"), (1, "b"), (1, "a"), (7, "a"), (4, "b"), (20, "c")]
+    dims = pa.table({"product": [k for k, _ in labels], "region": [v for _, v in labels]})
+    expected = []
+    for region in ("a", "b"):
+        selected = [value for key, flag, value in zip(keys, keep, amounts) if flag
+                    for other, tag in labels if key == other and tag == region]
+        expected.append({"region": region, "total": rounded(reduction(selected, "sum"), 38, 2, "exact")})
+    with tempfile.TemporaryDirectory(prefix="shardloom-selected-decimal-") as directory:
+        left, right = Path(directory) / "units.parquet", Path(directory) / "regions.parquet"
+        write(case, right, dims)
+        expr = native.Expression
+        for width in (7, 61):
+            with case.subTest(row_group_size=width):
+                pq.write_table(facts, left, row_group_size=width, use_dictionary=width == 7)
+                frame = (read(left, owner).filter(sl.col("keep") == 1)
+                         .join(read(right, owner), on="product", how="inner")
+                         .select("d.region AS region", "f.cost AS cost")
+                         .group_by("region").agg(total=f.sum("cost")).sort("region"))
+                relation = (native.Relation.scan(str(left)).filter(expr.column("keep") == expr.literal(1))
+                            .join(native.Relation.scan(str(right)), [("product", "product")],
+                                  [("right", "region", "region"), ("left", "cost", "cost")], kind="inner")
+                            .aggregate(["region"], [("sum", "cost", "total")]).sort([("region", False, None)]))
+                sql = (f"SELECT d.region AS region, SUM(f.cost) AS total FROM '{left}' f "
+                       f"JOIN '{right}' d ON f.product=d.product WHERE f.keep=1 GROUP BY d.region ORDER BY region")
+                tables = case.all_surfaces(frame, relation, sql)
+                for table in tables:
+                    case.assertEqual(table.schema, tables[0].schema)
+                    case.assertEqual(table.schema.field("total").type, pa.decimal128(38, 2))
+                    case.assertEqual(table.to_pylist(), expected)
+
+
 def check_aggregates(case):
     import shardloom as sl
     native, owner, source=case.native,client(case),population(case)

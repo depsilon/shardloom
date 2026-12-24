@@ -1,0 +1,316 @@
+seq,case,category,exclusive_wall_ns,active_wall_ns
+31,lookup_hot,Source and ranges,86382,859835
+31,lookup_hot,Read calls and buffers,300456,1653710
+31,lookup_hot,Parquet batches and decode,19543313,24661583
+31,lookup_hot,Input validation,45460,373828
+31,lookup_hot,Arrow intake,401622,1964210
+31,lookup_hot,Expressions and masks,1750,19291
+31,lookup_hot,Batch and key binding,1707,36167
+31,lookup_hot,Index and set operations,0,0
+31,lookup_hot,Measures,0,0
+31,lookup_hot,Other aggregation,0,0
+31,lookup_hot,Join build,0,0
+31,lookup_hot,Join probe,3338,13413
+31,lookup_hot,Join output,0,0
+31,lookup_hot,Selection and gathering,25418,56918
+31,lookup_hot,Value handling,62667,836537
+31,lookup_hot,Ordering,180876,1692131
+31,lookup_hot,Window,0,0
+31,lookup_hot,Result ownership,19960,19960
+31,lookup_hot,Certification,30040,30040
+31,lookup_hot,Concurrent categories,5484438,
+31,lookup_hot,Dispatch or unclassified,632906,
+38,exception_union,Source and ranges,1528969,1528969
+38,exception_union,Read calls and buffers,1631332,1631332
+38,exception_union,Parquet batches and decode,45188461,45188461
+38,exception_union,Input validation,314926,314926
+38,exception_union,Arrow intake,1949754,1949754
+38,exception_union,Expressions and masks,418388,418388
+38,exception_union,Batch and key binding,3204752,3204752
+38,exception_union,Index and set operations,45035506,45035506
+38,exception_union,Measures,435159,435159
+38,exception_union,Other aggregation,546655,546655
+38,exception_union,Join build,0,0
+38,exception_union,Join probe,90730,90730
+38,exception_union,Join output,0,0
+38,exception_union,Selection and gathering,1091411,1091411
+38,exception_union,Value handling,68739655,68739655
+38,exception_union,Ordering,0,0
+38,exception_union,Window,0,0
+38,exception_union,Result ownership,18210,18210
+38,exception_union,Certification,7743250,7743250
+38,exception_union,Concurrent categories,0,
+38,exception_union,Dispatch or unclassified,49174842,
+46,text_int,Source and ranges,37333,2643408
+46,text_int,Read calls and buffers,81332,665877
+46,text_int,Parquet batches and decode,172876,16205248
+46,text_int,Input validation,20041,5840247
+46,text_int,Arrow intake,50000,9988985
+46,text_int,Expressions and masks,0,0
+46,text_int,Batch and key binding,1265287,20910763
+46,text_int,Index and set operations,213729221,303297145
+46,text_int,Measures,0,31288574
+46,text_int,Other aggregation,1011986,4190612
+46,text_int,Join build,0,0
+46,text_int,Join probe,1750,13683
+46,text_int,Join output,0,0
+46,text_int,Selection and gathering,2622118,2622118
+46,text_int,Value handling,5308962,22545673
+46,text_int,Ordering,29657293,29657293
+46,text_int,Window,0,0
+46,text_int,Result ownership,19293,19293
+46,text_int,Certification,36791,36791
+46,text_int,Concurrent categories,90192715,
+46,text_int,Dispatch or unclassified,1117960,
+57,star_group,Source and ranges,107042,2080889
+57,star_group,Read calls and buffers,91042,1425162
+57,star_group,Parquet batches and decode,4093840,26311869
+57,star_group,Input validation,19458,265490
+57,star_group,Arrow intake,166295,2079192
+57,star_group,Expressions and masks,17083,17985583
+57,star_group,Batch and key binding,50250,10590987
+57,star_group,Index and set operations,127001,120277381
+57,star_group,Measures,22582,21652914
+57,star_group,Other aggregation,22501,1987020
+57,star_group,Join build,99086,191816
+57,star_group,Join probe,12601004,232076098
+57,star_group,Join output,6488583,446943485
+57,star_group,Selection and gathering,11425480,352991221
+57,star_group,Value handling,604086,4068841
+57,star_group,Ordering,216832,216832
+57,star_group,Window,0,0
+57,star_group,Result ownership,15457,15457
+57,star_group,Certification,19959,19959
+57,star_group,Concurrent categories,506048391,
+57,star_group,Dispatch or unclassified,605819,
+65,latest_per_user,Source and ranges,55208,55208
+65,latest_per_user,Read calls and buffers,84792,84792
+65,latest_per_user,Parquet batches and decode,2015875,2015875
+65,latest_per_user,Input validation,7206,7206
+65,latest_per_user,Arrow intake,51088,51088
+65,latest_per_user,Expressions and masks,125785,125785
+65,latest_per_user,Batch and key binding,43458,43458
+65,latest_per_user,Index and set operations,0,0
+65,latest_per_user,Measures,0,0
+65,latest_per_user,Other aggregation,0,0
+65,latest_per_user,Join build,0,0
+65,latest_per_user,Join probe,626,626
+65,latest_per_user,Join output,0,0
+65,latest_per_user,Selection and gathering,820081,820081
+65,latest_per_user,Value handling,281294,281294
+65,latest_per_user,Ordering,2374420,2374420
+65,latest_per_user,Window,34444130,34444130
+65,latest_per_user,Result ownership,19879,19879
+65,latest_per_user,Certification,19665,19665
+65,latest_per_user,Concurrent categories,0,
+65,latest_per_user,Dispatch or unclassified,228659,
+66,text_search,Source and ranges,283053,1357265
+66,text_search,Read calls and buffers,96206,374999
+66,text_search,Parquet batches and decode,9257582,19560720
+66,text_search,Input validation,1704416,6926550
+66,text_search,Arrow intake,3256233,11099754
+66,text_search,Expressions and masks,0,0
+66,text_search,Batch and key binding,0,0
+66,text_search,Index and set operations,0,0
+66,text_search,Measures,15581,64279
+66,text_search,Other aggregation,21793,86737
+66,text_search,Join build,0,0
+66,text_search,Join probe,2120,12123
+66,text_search,Join output,0,0
+66,text_search,Selection and gathering,416,416
+66,text_search,Value handling,5167,5167
+66,text_search,Ordering,0,0
+66,text_search,Window,0,0
+66,text_search,Result ownership,12291,12291
+66,text_search,Certification,17752,17752
+66,text_search,Concurrent categories,11747200,
+66,text_search,Dispatch or unclassified,3228982,
+79,scan_32,Source and ranges,34876,5242412
+79,scan_32,Read calls and buffers,3005078,17366374
+79,scan_32,Parquet batches and decode,24788131,313754910
+79,scan_32,Input validation,18291,4191879
+79,scan_32,Arrow intake,85418,27782423
+79,scan_32,Expressions and masks,0,0
+79,scan_32,Batch and key binding,2431474,156409497
+79,scan_32,Index and set operations,0,0
+79,scan_32,Measures,39560337,358936052
+79,scan_32,Other aggregation,55670,505096
+79,scan_32,Join build,0,0
+79,scan_32,Join probe,42,17466
+79,scan_32,Join output,0,0
+79,scan_32,Selection and gathering,2082,2082
+79,scan_32,Value handling,68876,68876
+79,scan_32,Ordering,0,0
+79,scan_32,Window,0,0
+79,scan_32,Result ownership,42249,42249
+79,scan_32,Certification,41877,41877
+79,scan_32,Concurrent categories,348784771,
+79,scan_32,Dispatch or unclassified,367703,
+81,top_32,Source and ranges,2342771,4861007
+81,top_32,Read calls and buffers,6597031,18851418
+81,top_32,Parquet batches and decode,141962701,466863393
+81,top_32,Input validation,1949311,3907619
+81,top_32,Arrow intake,13219220,25044366
+81,top_32,Expressions and masks,13661,1435239
+81,top_32,Batch and key binding,91665,3632480
+81,top_32,Index and set operations,0,0
+81,top_32,Measures,0,0
+81,top_32,Other aggregation,0,0
+81,top_32,Join build,0,0
+81,top_32,Join probe,82,16705
+81,top_32,Join output,0,0
+81,top_32,Selection and gathering,16441176,51418000
+81,top_32,Value handling,2258005,27403456
+81,top_32,Ordering,4017823,283312315
+81,top_32,Window,0,0
+81,top_32,Result ownership,25960,25960
+81,top_32,Certification,20000,20000
+81,top_32,Concurrent categories,346515155,
+81,top_32,Dispatch or unclassified,5733897,
+85,high_distinct,Source and ranges,33208,2137912
+85,high_distinct,Read calls and buffers,107458,1000670
+85,high_distinct,Parquet batches and decode,1052750,18258066
+85,high_distinct,Input validation,0,229988
+85,high_distinct,Arrow intake,0,1922807
+85,high_distinct,Expressions and masks,0,0
+85,high_distinct,Batch and key binding,0,3592398
+85,high_distinct,Index and set operations,147973278,174811967
+85,high_distinct,Measures,0,955982
+85,high_distinct,Other aggregation,107409,490535
+85,high_distinct,Join build,0,0
+85,high_distinct,Join probe,0,15415
+85,high_distinct,Join output,0,0
+85,high_distinct,Selection and gathering,667,667
+85,high_distinct,Value handling,16375,1881320
+85,high_distinct,Ordering,0,0
+85,high_distinct,Window,0,0
+85,high_distinct,Result ownership,22792,22792
+85,high_distinct,Certification,37332,37332
+85,high_distinct,Concurrent categories,27185605,
+85,high_distinct,Dispatch or unclassified,1772168,
+90,q01,Source and ranges,46540,5328890
+90,q01,Read calls and buffers,328045,2397173
+90,q01,Parquet batches and decode,2547209,84392876
+90,q01,Input validation,66208,60610522
+90,q01,Arrow intake,17583,16154361
+90,q01,Expressions and masks,1169457,1570070744
+90,q01,Batch and key binding,740073853,3316033534
+90,q01,Index and set operations,184459,589560298
+90,q01,Measures,956703,1278590029
+90,q01,Other aggregation,35083,6741027
+90,q01,Join build,0,0
+90,q01,Join probe,0,35672
+90,q01,Join output,0,0
+90,q01,Selection and gathering,23164,23164
+90,q01,Value handling,142336,214211
+90,q01,Ordering,17419,17419
+90,q01,Window,0,0
+90,q01,Result ownership,29458,29458
+90,q01,Certification,36916,36916
+90,q01,Concurrent categories,2616306609,
+90,q01,Dispatch or unclassified,177916,
+94,q05,Source and ranges,586754,4989653
+94,q05,Read calls and buffers,320128,10068625
+94,q05,Parquet batches and decode,8636989,70807624
+94,q05,Input validation,293730,18748805
+94,q05,Arrow intake,714336,4681300
+94,q05,Expressions and masks,5693904,7112939
+94,q05,Batch and key binding,5523424,6013224
+94,q05,Index and set operations,640923,640923
+94,q05,Measures,371572,371572
+94,q05,Other aggregation,289351,289351
+94,q05,Join build,38028826,40576902
+94,q05,Join probe,135161249,135165706
+94,q05,Join output,9205555,9205555
+94,q05,Selection and gathering,155694377,155823075
+94,q05,Value handling,987812184,1081173869
+94,q05,Ordering,7416,7416
+94,q05,Window,0,0
+94,q05,Result ownership,16876,16876
+94,q05,Certification,20459,20459
+94,q05,Concurrent categories,98275243,
+94,q05,Dispatch or unclassified,21273329,
+96,q07,Source and ranges,97294,2393760
+96,q07,Read calls and buffers,251081,2246584
+96,q07,Parquet batches and decode,12919769,65071941
+96,q07,Input validation,135176,18891136
+96,q07,Arrow intake,107621,5197629
+96,q07,Expressions and masks,517450,254106638
+96,q07,Batch and key binding,738182,148754745
+96,q07,Index and set operations,1291,1279373
+96,q07,Measures,917,595662
+96,q07,Other aggregation,8874,1540800
+96,q07,Join build,2230288,3303612
+96,q07,Join probe,5880126,211162732
+96,q07,Join output,22244865,842013249
+96,q07,Selection and gathering,3957053,132103123
+96,q07,Value handling,54650969,700859801
+96,q07,Ordering,7252,7252
+96,q07,Window,0,0
+96,q07,Result ownership,15583,15583
+96,q07,Certification,20585,20585
+96,q07,Concurrent categories,947983145,
+96,q07,Dispatch or unclassified,1218354,
+99,q10,Source and ranges,1916877,2728961
+99,q10,Read calls and buffers,806751,2112918
+99,q10,Parquet batches and decode,24731069,78926399
+99,q10,Input validation,1228865,19944859
+99,q10,Arrow intake,1812456,7971942
+99,q10,Expressions and masks,12995747,14514071
+99,q10,Batch and key binding,5889775,6449325
+99,q10,Index and set operations,18277505,18277505
+99,q10,Measures,3001245,3001245
+99,q10,Other aggregation,1963667,1963667
+99,q10,Join build,11088316,11931150
+99,q10,Join probe,22130992,22145126
+99,q10,Join output,17248502,17248502
+99,q10,Selection and gathering,11566293,11708051
+99,q10,Value handling,2967993749,3045283545
+99,q10,Ordering,1510661,1510661
+99,q10,Window,0,0
+99,q10,Result ownership,16667,16667
+99,q10,Certification,18787,18787
+99,q10,Concurrent categories,80708060,
+99,q10,Dispatch or unclassified,13841057,
+107,q18,Source and ranges,1489985,1791475
+107,q18,Read calls and buffers,589917,859711
+107,q18,Parquet batches and decode,25299171,34517926
+107,q18,Input validation,8971904,10729154
+107,q18,Arrow intake,1558120,2137535
+107,q18,Expressions and masks,32965768,32965768
+107,q18,Batch and key binding,304536595,304811761
+107,q18,Index and set operations,197057335,197057335
+107,q18,Measures,100817741,100817741
+107,q18,Other aggregation,57693841,57693841
+107,q18,Join build,18381691,18400315
+107,q18,Join probe,2808285,10638160
+107,q18,Join output,605322,14753376
+107,q18,Selection and gathering,4014153,4041441
+107,q18,Value handling,466686394,466983645
+107,q18,Ordering,22335,22335
+107,q18,Window,0,0
+107,q18,Result ownership,21167,21167
+107,q18,Certification,10079999,10079999
+107,q18,Concurrent categories,15580920,
+107,q18,Dispatch or unclassified,36832524,
+110,q21,Source and ranges,1646422,1884260
+110,q21,Read calls and buffers,1520374,1588540
+110,q21,Parquet batches and decode,26155006,27868218
+110,q21,Input validation,732284,982367
+110,q21,Arrow intake,3189866,3862745
+110,q21,Expressions and masks,37644045,37644045
+110,q21,Batch and key binding,15534561,15649274
+110,q21,Index and set operations,1609892,1609892
+110,q21,Measures,248500,248500
+110,q21,Other aggregation,498566,498566
+110,q21,Join build,1129336347,1129712886
+110,q21,Join probe,448067262,448068893
+110,q21,Join output,50757378,50757378
+110,q21,Selection and gathering,1266672381,1266724084
+110,q21,Value handling,287534822,288586949
+110,q21,Ordering,177749,177749
+110,q21,Window,0,0
+110,q21,Result ownership,19249,19249
+110,q21,Certification,4424626,4424626
+110,q21,Concurrent categories,2182545,
+110,q21,Dispatch or unclassified,117709917,

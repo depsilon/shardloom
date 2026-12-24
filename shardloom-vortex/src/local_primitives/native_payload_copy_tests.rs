@@ -280,7 +280,14 @@ fn decimal_buffers_keep_selected_order_precision_and_private_values() {
     )
     .unwrap()
     .into_array();
-    for source in [flat, chunks] {
+    let dictionary = |codes| {
+        DictArray::try_new(codes, flat.clone())
+            .unwrap()
+            .into_array()
+    };
+    let unsigned = dictionary(PrimitiveArray::from_iter([1_u16, 0, 4, 3, 2]).into_array());
+    let signed = dictionary(PrimitiveArray::from_iter([3_i64, 1, 2, 0, 4]).into_array());
+    for source in [flat, chunks, unsigned, signed] {
         let selected = [Some(3), Some(0), None, Some(1), Some(3), Some(1)];
         assert!(compare::<true>(
             Some(&source),
@@ -316,6 +323,52 @@ fn decimal_buffers_keep_selected_order_precision_and_private_values() {
             ));
         }
     }
+}
+
+#[test]
+fn selected_decimal_codes_preserve_error_order_and_skip_hidden_codes() {
+    use vortex::array::{arrays::DecimalArray, dtype::DecimalDType};
+    use vortex::buffer::Buffer;
+    let values = DecimalArray::try_new(
+        Buffer::from(vec![71_i128, 101, -99]),
+        DecimalDType::new(2, 0),
+        Validity::NonNullable,
+    )
+    .unwrap()
+    .into_array();
+    for codes in [
+        PrimitiveArray::from_iter([2_i8, -1, 1, 0]).into_array(),
+        PrimitiveArray::from_iter([2_u64, u64::MAX, 1, 0]).into_array(),
+        PrimitiveArray::from_iter([2_u32, 3, 1, 0]).into_array(),
+    ] {
+        let source = DictArray::try_new(codes, values.clone())
+            .unwrap()
+            .into_array();
+        let dtype = source.dtype();
+        for policy in [CopyPolicy::ValidateValues, CopyPolicy::PreserveUnobserved] {
+            for (rows, ok) in [
+                ([Some(3), None, Some(0)], true),
+                ([Some(0), Some(2), Some(1)], false),
+                ([Some(0), Some(1), Some(2)], false),
+                ([None, Some(4), None], false),
+            ] {
+                assert_eq!(compare::<true>(Some(&source), &rows, dtype, policy), ok);
+            }
+        }
+    }
+    let nullable = DictArray::try_new(
+        PrimitiveArray::from_option_iter([Some(0_u8), None, Some(2)]).into_array(),
+        values,
+    )
+    .unwrap()
+    .into_array();
+    let rows = [Some(1), Some(2), Some(0), None];
+    assert!(compare::<true>(
+        Some(&nullable),
+        &rows,
+        nullable.dtype(),
+        CopyPolicy::ValidateValues
+    ));
 }
 
 #[test]
