@@ -128,7 +128,10 @@ fn ordered_ranges_preserve_duplicate_order_masks_and_outer_completion() {
                     assert_eq!(work.runtime_filter.build_keys, 260);
                     assert_eq!(work.runtime_filter.ordered_range_builds, 1);
                     assert_eq!(work.runtime_filter.ordered_range_rows, keys.len() as u64);
-                    assert_eq!(work.runtime_filter.ordered_range_bytes, 260 * 16);
+                    // 778 key positions fit in 13 words with a prefix
+                    // ordinal each. Only duplicates need the start offsets.
+                    let expected = 13 * (8 + size_of::<usize>()) + 260 * size_of::<usize>();
+                    assert_eq!(work.runtime_filter.ordered_range_bytes, expected as u64);
                     assert_eq!(
                         (work.skew.admitted_groups, work.skew.admitted_rows),
                         (1, 80)
@@ -141,6 +144,41 @@ fn ordered_ranges_preserve_duplicate_order_masks_and_outer_completion() {
             assert_eq!(memory.snapshot().reserved_bytes, 0);
         }
     }
+}
+
+#[test]
+fn ordered_ranges_index_empty_words_and_boundary_bits_in_both_orders() {
+    let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            for (base, direction) in [(i64::MIN, 1_i64), (i64::MAX, -1)] {
+                let at = |i| Some(base + i * direction);
+                let keys: Vec<_> = (0..64).chain(128..193).chain(320..385).map(at).collect();
+                let probes: Vec<_> = (0..=385).map(at).chain([None]).collect();
+                let binding = signed_spec(Kind::Inner);
+                let mut join = Join::bound(&binding, &probe_schema(), context.memory())?;
+                for (part, batch) in keys.chunks(37).enumerate() {
+                    join.build(signed_input(batch, 37 * part, part % 3), context, 32)?;
+                }
+                let shared = join.into_shared(&probe_schema(), context)?;
+                assert!(shared.at_most_one_position());
+                assert_eq!(
+                    shared.join_work()?.runtime_filter.ordered_range_bytes,
+                    7 * 16
+                );
+                let mut actual = Vec::new();
+                shared.consume_shared(signed_input(&probes, 0, 0), context, 17, &mut |a| {
+                    actual.extend(pairs(&a));
+                    Ok(())
+                })?;
+                assert_eq!(actual, reference(&probes, &keys, Kind::Inner));
+            }
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
 }
 
 #[test]
@@ -198,40 +236,42 @@ fn ordered_ranges_keep_sparse_extremes_and_recheck_a_changed_probe() {
 
 #[test]
 fn ordered_range_filters_keep_one_credited_owner_after_cancellation() {
-    let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
-    let memory = session.memory().clone();
-    let cancel = CancellationToken::default();
-    let result = session.with_native_execution_context(&cancel, |context| {
-        let before_join = memory.snapshot().reserved_bytes;
-        let binding = signed_spec(Kind::Inner);
-        let mut join = Join::bound(&binding, &probe_schema(), context.memory())?;
-        let keys: Vec<_> = (0..512).flat_map(|i| [Some(i * 55); 4]).collect();
-        join.build(signed_input(&keys, 0, 0), context, 128)?;
-        let shared = join.into_shared(&probe_schema(), context)?;
-        let initial = memory.snapshot().reserved_bytes;
-        let filters = shared.probe_runtime_filters(context)?;
-        assert_eq!(initial, memory.snapshot().reserved_bytes);
-        let retained = shared.join_work()?.runtime_filter.ordered_range_bytes;
-        assert_eq!(retained, 512 * 16);
-        drop(shared);
-        assert_eq!(memory.snapshot().reserved_bytes, before_join + retained);
-        cancel.cancel();
-        let applied =
-            apply_membership_mask(&signed_input(&[Some(0)], 0, 0), &filters, None, context);
-        drop(filters);
-        assert_eq!(memory.snapshot().reserved_bytes, before_join);
-        applied.map(|_| ())
-    });
-    assert!(
-        result
-            .unwrap_err()
-            .to_string()
-            .to_lowercase()
-            .contains("cancel")
-    );
-    drop(session);
-    assert_eq!(memory.snapshot().reserved_bytes, 0);
-    assert_eq!(memory.snapshot().denied_reservations, 0);
+    for (step, bytes) in [(55, 512 * 16), (3, 512 * 8 + 24 * 16)] {
+        let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
+        let memory = session.memory().clone();
+        let cancel = CancellationToken::default();
+        let result = session.with_native_execution_context(&cancel, |context| {
+            let before_join = memory.snapshot().reserved_bytes;
+            let binding = signed_spec(Kind::Inner);
+            let mut join = Join::bound(&binding, &probe_schema(), context.memory())?;
+            let keys: Vec<_> = (0..512).flat_map(|i| [Some(i * step); 4]).collect();
+            join.build(signed_input(&keys, 0, 0), context, 128)?;
+            let shared = join.into_shared(&probe_schema(), context)?;
+            let initial = memory.snapshot().reserved_bytes;
+            let filters = shared.probe_runtime_filters(context)?;
+            assert_eq!(initial, memory.snapshot().reserved_bytes);
+            let retained = shared.join_work()?.runtime_filter.ordered_range_bytes;
+            assert_eq!(retained, bytes);
+            drop(shared);
+            assert_eq!(memory.snapshot().reserved_bytes, before_join + retained);
+            cancel.cancel();
+            let applied =
+                apply_membership_mask(&signed_input(&[Some(0)], 0, 0), &filters, None, context);
+            drop(filters);
+            assert_eq!(memory.snapshot().reserved_bytes, before_join);
+            applied.map(|_| ())
+        });
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .to_lowercase()
+                .contains("cancel")
+        );
+        drop(session);
+        assert_eq!(memory.snapshot().reserved_bytes, 0);
+        assert_eq!(memory.snapshot().denied_reservations, 0);
+    }
 }
 
 #[test]
@@ -247,21 +287,23 @@ fn ordered_ranges_decline_late_reversals_nulls_and_tight_optional_grants() {
     let memory = session.memory().clone();
     session
         .with_native_execution_context(&CancellationToken::default(), |context| {
-            let binding = signed_spec(Kind::Inner);
-            let mut join = Join::bound(&binding, &probe_schema(), context.memory())?;
-            join.build(signed_input(&keys, 0, 0), context, 20)?;
-            let before = memory.snapshot();
-            let pressure =
-                memory.reserve(before.limit_bytes - before.reserved_bytes - (40 << 10))?;
-            join.finish_build(Some(&probe_schema()), context)?;
-            drop(pressure);
-            assert!(join.index.runs().is_none());
-            let mut actual = Vec::new();
-            join.consume(signed_input(&probes, 0, 0), context, 5, &mut |a| {
-                actual.extend(pairs(&a));
-                Ok(())
-            })?;
-            assert_eq!(actual, reference(&probes, &keys, Kind::Inner));
+            for (kib, admitted) in [(32, false), (40, true)] {
+                let binding = signed_spec(Kind::Inner);
+                let mut join = Join::bound(&binding, &probe_schema(), context.memory())?;
+                join.build(signed_input(&keys, 0, 0), context, 20)?;
+                let before = memory.snapshot();
+                let pressure =
+                    memory.reserve(before.limit_bytes - before.reserved_bytes - (kib << 10))?;
+                join.finish_build(Some(&probe_schema()), context)?;
+                drop(pressure);
+                assert_eq!(join.index.runs().is_some(), admitted);
+                let mut actual = Vec::new();
+                join.consume(signed_input(&probes, 0, 0), context, 5, &mut |a| {
+                    actual.extend(pairs(&a));
+                    Ok(())
+                })?;
+                assert_eq!(actual, reference(&probes, &keys, Kind::Inner));
+            }
             Ok(())
         })
         .unwrap();

@@ -20,7 +20,7 @@ fn key_test(expr: &Expression, join: &JoinInput<'_>) -> bool {
     let (Kind::Column(x), Kind::Column(y)) = (&a.kind, &b.kind) else {
         return false;
     };
-    if a.dtype.as_nonnullable() != b.dtype.as_nonnullable() {
+    if !safe_domain(&a.dtype) || a.dtype.as_nonnullable() != b.dtype.as_nonnullable() {
         return false;
     }
     let same_pair = |x: &str, y: &str| {
@@ -32,28 +32,27 @@ fn key_test(expr: &Expression, join: &JoinInput<'_>) -> bool {
     same_pair(x, y) || same_pair(y, x)
 }
 
-// Inspect by reference so an ineligible ON tree stays exactly as bound.
-fn build_columns(
-    expr: &Expression,
-    join: &JoinInput<'_>,
-    map: &mut BTreeMap<String, String>,
-) -> Result<bool> {
-    if let Kind::Binary(left, BinaryOp::And, right) = &expr.kind {
-        return Ok(build_columns(left, join, map)? && build_columns(right, join, map)?);
-    }
-    if key_test(expr, join) {
-        return Ok(true);
-    }
-    let mut only_build = true;
-    expr.visit_columns(&mut |name| {
-        if let Some(local) = name.strip_prefix("right.") {
-            map.insert(name.to_owned(), local.to_owned());
-        } else {
-            only_build = false;
+// Key lookup already proved every mandatory equality on a matching
+// pair. Remove these tests before collecting column demand. The same
+// bound condition must reach execution when a caller supplies keys and
+// the residual separately or keeps the original ON expression.
+pub(super) fn residual(expression: Expression, join: &JoinInput<'_>) -> Option<Expression> {
+    fn contains_key(expr: &Expression, join: &JoinInput<'_>) -> bool {
+        match &expr.kind {
+            Kind::Binary(a, BinaryOp::And, b) => contains_key(a, join) || contains_key(b, join),
+            _ => key_test(expr, join),
         }
-        Ok(())
-    })?;
-    Ok(only_build)
+    }
+    if join.keys.is_empty()
+        || !expression.is_infallible_for_join_pushdown(true)
+        || !contains_key(&expression, join)
+    {
+        return Some(expression);
+    }
+    let mut parts = Vec::new();
+    expression.split_conjuncts(&mut parts);
+    parts.retain(|expr| !key_test(expr, join));
+    conjoin_bound_expressions(parts)
 }
 
 fn safe_domain(dtype: &DType) -> bool {
@@ -72,7 +71,7 @@ impl Binder<'_> {
         right: &mut Node,
     ) -> Result<Option<Condition>> {
         let before = self.metadata.bytes();
-        let Some(condition) = self.join_condition(join.condition, left, &right.fields)? else {
+        let Some(condition) = self.join_condition(join, left, &right.fields)? else {
             return Ok(None);
         };
         let metadata = self.metadata.bytes() - before;
@@ -102,31 +101,22 @@ impl Binder<'_> {
                 return Ok(Some(condition));
             }
         }
-        let mut map = BTreeMap::new();
-        if !build_columns(&condition.expression, join, &mut map)? || map.is_empty() {
+        if !can_push
+            || condition.columns.is_empty()
+            || condition
+                .columns
+                .iter()
+                .any(|(side, _)| *side != super::Side::Right)
+        {
             return Ok(Some(condition));
         }
-        let mut parts = Vec::new();
-        condition.expression.split_conjuncts(&mut parts);
-        parts.retain(|expr| !key_test(expr, join));
-        let mut predicate =
-            conjoin_bound_expressions(parts).ok_or_else(|| failed("empty build predicate"))?;
-        if !can_push {
-            // Hash lookup already proved the mandatory equalities. Keep the
-            // remaining predicate at the join, in its original scope, so no
-            // payload is read or rejected on a key that never matched.
-            let (fields, columns) = condition
-                .fields
-                .into_iter()
-                .zip(condition.columns)
-                .filter(|((name, _), _)| map.contains_key(name))
-                .unzip();
-            return Ok(Some(Condition {
-                expression: predicate,
-                fields,
-                columns,
-            }));
-        }
+        let map = condition
+            .fields
+            .into_iter()
+            .zip(condition.columns)
+            .map(|((name, _), (_, local))| (name, local))
+            .collect::<BTreeMap<_, _>>();
+        let mut predicate = condition.expression;
         if !predicate.remap_columns(&map) {
             return Err(failed("unmapped build predicate column"));
         }

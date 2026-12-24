@@ -257,9 +257,9 @@ impl<'a> Join<'a> {
         if self.build_finished {
             return Ok(());
         }
-        if self.extrema.is_some() {
-            self.index
-                .seal_join(JoinKeys::Membership(None), context.cancellation())?;
+        if let Some(extrema) = &mut self.extrema {
+            let keys = extrema.finish(&mut self.index, context)?;
+            self.index.seal_join(keys, context.cancellation())?;
         } else if let Some(membership) = &mut self.membership {
             // Existence joins retain just one representative per distinct key.
             // Prove the order on that compact index, never on the original input.
