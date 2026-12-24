@@ -2577,7 +2577,7 @@ fn decimal128_checked_operand(
             "decimal128 arithmetic output precision/scale is not admitted by this scoped slice",
         ));
     }
-    if decimal128_digit_count(value) > precision {
+    if !decimal128_fits_precision(value.unsigned_abs(), precision) {
         return Err(EvalFailure::invalid(
             "decimal128_arithmetic",
             "decimal128 arithmetic output exceeds declared precision",
@@ -3011,25 +3011,33 @@ const fn decimal128_precision_scale_is_valid(precision: u8, scale: u8) -> bool {
     precision >= 1 && precision <= 38 && scale <= precision
 }
 
-fn decimal128_power10(scale: u8) -> Option<i128> {
-    let mut value = 1_i128;
-    for _ in 0..scale {
-        value = value.checked_mul(10)?;
+// Decimal128 admits up to 38 digits. The exclusive bound 10^38 still
+// fits in i128. Share the same exact factors for rescaling and validation.
+static DECIMAL128_POWERS: [i128; 39] = {
+    let mut powers = [1_i128; 39];
+    let mut index = 1;
+    while index < powers.len() {
+        powers[index] = powers[index - 1] * 10;
+        index += 1;
     }
-    Some(value)
+    powers
+};
+
+fn decimal128_power10(scale: u8) -> Option<i128> {
+    DECIMAL128_POWERS.get(usize::from(scale)).copied()
+}
+
+pub(crate) fn decimal128_fits_precision(magnitude: u128, precision: u8) -> bool {
+    precision != 0
+        && decimal128_power10(precision).is_some_and(|limit| magnitude < limit.unsigned_abs())
 }
 
 fn decimal128_digit_count(value: i128) -> u8 {
-    let mut value = value.unsigned_abs();
-    if value == 0 {
-        return 1;
-    }
-    let mut digits = 0_u8;
-    while value > 0 {
-        value /= 10;
-        digits = digits.saturating_add(1);
-    }
-    digits
+    // Only literal inference needs the exact count. Both zero and i128::MIN
+    // are defined, including the 39-digit values outside Decimal128.
+    let magnitude = value.unsigned_abs();
+    let smaller = DECIMAL128_POWERS[1..].partition_point(|limit| limit.unsigned_abs() <= magnitude);
+    u8::try_from(smaller + 1).expect("an i128 has at most 39 decimal digits")
 }
 
 /// Parses an exact decimal, retaining the strict fractional-digit and exponent policy.
@@ -3102,7 +3110,7 @@ pub fn parse_decimal128_text(
             .parse::<i128>()
             .map_err(|_| "decimal128 fractional component is out of range".to_string())?;
         let padding = usize::from(scale) - fraction.len();
-        (0..padding).fold(digits, |value, _| value * 10)
+        digits * DECIMAL128_POWERS[padding]
     };
     let scaled = integer_value
         .checked_mul(scale_factor)
@@ -3115,7 +3123,7 @@ pub fn parse_decimal128_text(
     } else {
         scaled
     };
-    if decimal128_digit_count(scaled) > precision {
+    if !decimal128_fits_precision(scaled.unsigned_abs(), precision) {
         return Err(format!(
             "decimal128({precision},{scale}) cast source exceeds declared precision"
         ));
