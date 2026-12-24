@@ -4,12 +4,15 @@
 //! Equality can require an interior value and stays on the ordinary path.
 
 use super::super::native_relational_expression::{Kind as Expr, compare};
+use super::super::native_relational_probe_filter::BuildKeys;
 use super::witnesses::{Witnesses, signed, signed_values};
 use super::{
     ArrayRef, Batch, DType, LiveMemoryPool, NativeExecutionContext, Result, RowIndex, Side, Spec,
     failed,
 };
+use super::{Expression, JoinKeys};
 use shardloom_core::ComparisonOp;
+use std::sync::Arc;
 
 #[derive(Clone, Copy)]
 pub(super) struct Bounds {
@@ -18,14 +21,40 @@ pub(super) struct Bounds {
 }
 
 impl Bounds {
+    // min > max is empty, including when the only real value is i64::MIN or MAX.
+    const EMPTY: Self = Self {
+        min: i64::MAX,
+        max: i64::MIN,
+    };
+
+    fn accepts(self, value: i64, op: ComparisonOp, reversed: bool) -> bool {
+        let test = |witness: i64| {
+            let order = value.cmp(&witness);
+            compare(if reversed { order.reverse() } else { order }, op)
+        };
+        self.min <= self.max && (test(self.min) || test(self.max))
+    }
+
     fn merge(&mut self, value: Self) {
         self.min = self.min.min(value.min);
         self.max = self.max.max(value.max);
     }
 }
 
+// Keep both sets of bounds inline at one ordinal. A single condition
+// still stores just two endpoints per key.
+enum Directory {
+    Single(Witnesses<Bounds>),
+    Paired {
+        witnesses: Witnesses<[Bounds; 2]>,
+        predicate: Arc<Expression>,
+        op: ComparisonOp,
+        reversed: bool,
+    },
+}
+
 pub(super) struct Extrema {
-    pub(super) witnesses: Witnesses<Bounds>,
+    directory: Directory,
     probe: usize,
     build: usize,
     op: ComparisonOp,
@@ -74,12 +103,57 @@ impl Extrema {
             return Ok(None);
         };
         Ok(Some(Self {
-            witnesses: Witnesses::new(memory)?,
+            directory: Directory::Single(Witnesses::new(memory)?),
             probe,
             build,
             op,
             reversed,
         }))
+    }
+
+    pub(super) fn exclude(
+        &mut self,
+        predicate: Arc<Expression>,
+        op: ComparisonOp,
+        reversed: bool,
+        memory: &LiveMemoryPool,
+    ) -> Result<()> {
+        if !matches!(&self.directory, Directory::Single(keys) if keys.len() == 0) {
+            return Err(failed("ordered exclusion requires an empty witness index"));
+        }
+        self.directory = Directory::Paired {
+            witnesses: Witnesses::new(memory)?,
+            predicate,
+            op,
+            reversed,
+        };
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(super) fn len(&self) -> usize {
+        match &self.directory {
+            Directory::Single(witnesses) => witnesses.len(),
+            Directory::Paired { witnesses, .. } => witnesses.len(),
+        }
+    }
+
+    pub(super) fn keys(&self) -> &dyn BuildKeys {
+        match &self.directory {
+            Directory::Single(witnesses) => witnesses,
+            Directory::Paired { witnesses, .. } => witnesses,
+        }
+    }
+
+    pub(super) fn finish(
+        &mut self,
+        index: &mut RowIndex,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<JoinKeys> {
+        match &mut self.directory {
+            Directory::Single(witnesses) => witnesses.finish(index, context),
+            Directory::Paired { witnesses, .. } => witnesses.finish(index, context),
+        }
     }
 
     pub(super) fn build(
@@ -98,30 +172,77 @@ impl Extrema {
             [&spec.right_keys[0], &condition.columns[self.build].1],
             context,
         )?;
-        let key = signed_values(batch.key(0)?);
-        let column = signed_values(batch.key(1)?);
-        for row in 0..batch.array.len() {
-            if row.is_multiple_of(1024) {
-                context.check_cancelled()?;
-            }
-            let Some(k) = key(row)? else {
-                continue;
-            };
-            let Some(value) = column(row)? else {
-                continue;
-            };
-            self.witnesses.observe(
+        match &mut self.directory {
+            Directory::Single(witnesses) => accumulate(
+                witnesses,
                 index,
-                k,
-                Bounds {
-                    min: value,
-                    max: value,
-                },
-                Bounds::merge,
+                &batch,
                 context,
-            )?;
+                |_, bounds| bounds,
+                Bounds::merge,
+            ),
+            Directory::Paired {
+                witnesses,
+                predicate,
+                ..
+            } => {
+                // The mask uses the original row coordinates, even across
+                // NULL keys, NULL values or a late switch to hashing.
+                let mask = predicate.filter_mask(&batch.array, context)?;
+                accumulate(
+                    witnesses,
+                    index,
+                    &batch,
+                    context,
+                    |row, bounds| {
+                        [
+                            bounds,
+                            if mask.value(row) {
+                                bounds
+                            } else {
+                                Bounds::EMPTY
+                            },
+                        ]
+                    },
+                    |state, value| {
+                        state[0].merge(value[0]);
+                        state[1].merge(value[1]);
+                    },
+                )
+            }
         }
-        context.check_cancelled()
+    }
+
+    fn matches(
+        &self,
+        key: i64,
+        value: i64,
+        index: &RowIndex,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<bool> {
+        match &self.directory {
+            Directory::Single(witnesses) => {
+                Ok(witnesses
+                    .lookup(index, key, context)?
+                    .is_some_and(|position| {
+                        witnesses
+                            .value(position)
+                            .accepts(value, self.op, self.reversed)
+                    }))
+            }
+            Directory::Paired {
+                witnesses,
+                op,
+                reversed,
+                ..
+            } => Ok(witnesses
+                .lookup(index, key, context)?
+                .is_some_and(|position| {
+                    let [all, filtered] = witnesses.value(position);
+                    all.accepts(value, self.op, self.reversed)
+                        && !filtered.accepts(value, *op, *reversed)
+                })),
+        }
     }
 
     pub(super) fn probe(
@@ -150,21 +271,8 @@ impl Extrema {
             let mut matched = false;
             if let Some(k) = key(row)?
                 && let Some(value) = column(row)?
-                && let Some(position) = self.witnesses.lookup(index, k, context)?
             {
-                let entry = self.witnesses.value(position);
-                let accepts = |witness: i64| {
-                    let order = value.cmp(&witness);
-                    compare(
-                        if self.reversed {
-                            order.reverse()
-                        } else {
-                            order
-                        },
-                        self.op,
-                    )
-                };
-                matched = accepts(entry.min) || accepts(entry.max);
+                matched = self.matches(k, value, index, context)?;
             }
             if spec.keep_unpaired_left(matched) {
                 emit(row, None)?;
@@ -172,4 +280,39 @@ impl Extrema {
         }
         context.check_cancelled()
     }
+}
+
+fn accumulate<T: Copy>(
+    witnesses: &mut Witnesses<T>,
+    index: &mut RowIndex,
+    batch: &Batch,
+    context: &NativeExecutionContext<'_>,
+    bounds: impl Fn(usize, Bounds) -> T,
+    merge: fn(&mut T, T),
+) -> Result<()> {
+    let key = signed_values(batch.key(0)?);
+    let column = signed_values(batch.key(1)?);
+    for row in 0..batch.array.len() {
+        if row.is_multiple_of(1024) {
+            context.check_cancelled()?;
+        }
+        if let Some(k) = key(row)?
+            && let Some(value) = column(row)?
+        {
+            witnesses.observe(
+                index,
+                k,
+                bounds(
+                    row,
+                    Bounds {
+                        min: value,
+                        max: value,
+                    },
+                ),
+                merge,
+                context,
+            )?;
+        }
+    }
+    context.check_cancelled()
 }

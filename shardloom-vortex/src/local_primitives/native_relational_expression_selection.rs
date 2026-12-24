@@ -36,7 +36,7 @@ impl Expression {
         LocalSelection::from_mask(&mask, context)
     }
 
-    fn filter_mask(
+    pub(in crate::local_primitives) fn filter_mask(
         &self,
         input: &ArrayRef,
         context: &NativeExecutionContext<'_>,

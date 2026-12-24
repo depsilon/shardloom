@@ -79,6 +79,8 @@ pub use dynamic::{
 mod correlated;
 #[path = "local_primitive_relational_cyclic_exists.rs"]
 mod cyclic_exists;
+#[path = "local_primitive_relational_join_witnesses.rs"]
+mod join_witnesses;
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 #[path = "local_primitive_relational_metadata_count.rs"]
 mod metadata_count;
@@ -2654,6 +2656,15 @@ impl PreparedVortexRelational {
             let _cost = join_cost::scope(JoinPhase::CyclicExcluded);
             return cyclic.run(self, context, metrics, batch_rows, parameter, consume);
         }
+        let pair = if parameter.is_none() && probe_filters.is_empty() {
+            join_witnesses::Pair::admit(self, left, right, spec)
+        } else {
+            None
+        };
+        let (left, right, spec) = match &pair {
+            Some(pair) => (pair.probe, pair.build, &pair.combined),
+            None => (left, right, spec),
+        };
         #[cfg(test)]
         let cost = {
             use crate::relational_query::VortexRelationalJoinKind as Kind;
@@ -2678,7 +2689,18 @@ impl PreparedVortexRelational {
         #[cfg(test)]
         let setup_cost = cost.scope(JoinPhase::Setup);
         let mut join = native_relational_join::Join::bound(spec, &left.fields, context.memory())?;
-        let build_input = self.join_build_input(&join, right, metrics);
+        let build_input = if let Some(pair) = &pair {
+            join.exclude_ordered(
+                pair.predicate.clone(),
+                pair.op,
+                pair.reversed,
+                context.memory(),
+            )?;
+            // The two sets of bounds own their integers before the callback returns.
+            JoinBuildInput::Consume
+        } else {
+            self.join_build_input(&join, right, metrics)
+        };
         let (inherited, build_filters) =
             join_probe::input_filters(self, metrics, left, right, spec, probe_filters);
         #[cfg(test)]
