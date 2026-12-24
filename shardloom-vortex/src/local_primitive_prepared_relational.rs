@@ -55,6 +55,8 @@ mod grouping;
 mod join_aggregate;
 #[path = "local_primitive_relational_join_probe.rs"]
 mod join_probe;
+#[path = "local_primitive_relational_join_witnesses.rs"]
+mod join_witnesses;
 #[path = "local_primitive_relational_batch_replay.rs"]
 mod replay;
 #[path = "local_primitive_relational_request_plan.rs"]
@@ -2608,6 +2610,24 @@ impl PreparedVortexRelational {
         #[cfg(test)]
         let setup_cost = cost.scope(JoinPhase::Setup);
         let mut join = native_relational_join::Join::bound(spec, &left.fields, context.memory())?;
+        if parameter.is_none()
+            && probe_filters.is_empty()
+            && let Some(pair) = join_witnesses::Pair::admit(self, left, right, spec)
+        {
+            #[cfg(test)]
+            drop(setup_cost);
+            return pair.run(
+                self,
+                join,
+                left,
+                context,
+                metrics,
+                batch_rows,
+                consume,
+                #[cfg(test)]
+                cost,
+            );
+        }
         let consumes_signed = self.consumes_join_input(&join, right, metrics);
         let (inherited, build_filters) =
             join_probe::input_filters(self, metrics, left, right, spec, probe_filters);
@@ -2649,6 +2669,33 @@ impl PreparedVortexRelational {
         join.finish_build(Some(&left.fields), context)?;
         #[cfg(test)]
         drop(seal_cost);
+        self.probe_join(
+            left,
+            join,
+            inherited,
+            context,
+            metrics,
+            batch_rows,
+            parameter,
+            consume,
+            #[cfg(test)]
+            cost,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn probe_join(
+        &self,
+        left: &Node,
+        join: native_relational_join::Join<'_>,
+        inherited: Vec<native_relational_probe_filter::ProbeRuntimeFilter>,
+        context: &NativeExecutionContext<'_>,
+        metrics: &Metrics<'_>,
+        batch_rows: usize,
+        parameter: Option<&ArrayRef>,
+        consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
+        #[cfg(test)] cost: join_cost::Node,
+    ) -> Result<()> {
         let mut left_filters = join.probe_runtime_filters(context)?;
         left_filters.extend(inherited);
         #[cfg(test)]

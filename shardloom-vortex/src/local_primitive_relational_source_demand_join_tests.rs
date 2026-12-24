@@ -22,6 +22,9 @@ mod product_tests;
 #[path = "local_primitive_relational_join_predicate_tests.rs"]
 mod join_predicate_tests;
 
+#[path = "local_primitive_relational_join_witnesses_tests.rs"]
+mod witness_tests;
+
 #[path = "local_primitive_relational_grouped_join_demand_tests.rs"]
 mod grouped_join_demand_tests;
 
