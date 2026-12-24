@@ -71,9 +71,10 @@ impl Execution {
         })
     }
 
-    // Integer partial sums are safe if the total expansion is bounded by
-    // u64::MAX. An inner probe cannot match more rows than the entire build.
-    // Only the coordinator adds any unmatched build rows after the merge.
+    // Every probe through a repeating index produces at most the build
+    // length in positions. That length is at least two for duplicates,
+    // so it also covers a single missing position. Unmatched build rows
+    // are added once by the coordinator after all checked partial merges.
     pub(super) fn bounded_matches(&self, rows: u64) -> bool {
         self.stages
             .values
