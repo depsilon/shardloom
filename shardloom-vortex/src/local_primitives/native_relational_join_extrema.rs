@@ -5,7 +5,7 @@
 
 use super::super::{
     native_relational_expression::{Kind as Expr, compare},
-    native_relational_keys::Cell,
+    native_relational_keys::{Cell, signed_key_hash},
     native_relational_probe_filter::BuildKeys,
 };
 use super::{
@@ -32,31 +32,30 @@ fn signed(dtype: &DType) -> bool {
     matches!(dtype, DType::Primitive(p, _) if p.is_signed_int())
 }
 
-impl Extrema {
-    pub(super) fn bind(
-        spec: &Spec,
+impl Spec {
+    /// The planner and builder must agree on the same bound operands. This
+    /// proof admits only a single signed key and an ordered, two-sided test.
+    pub(in crate::local_primitives) fn ordered_witnesses(
+        &self,
         left: &[(String, DType)],
-        memory: &LiveMemoryPool,
-    ) -> Result<Option<Self>> {
-        let Some(condition) = &spec.condition else {
-            return Ok(None);
-        };
+    ) -> Option<(usize, usize, ComparisonOp, bool)> {
+        let condition = self.condition.as_ref()?;
         let Expr::Compare(lhs, op, rhs) = &condition.expression.kind else {
-            return Ok(None);
+            return None;
         };
         let (Expr::Column(first), Expr::Column(second)) = (&lhs.kind, &rhs.kind) else {
-            return Ok(None);
+            return None;
         };
         let ([probe], [build], [(name, dtype)]) = (
-            spec.left_keys.as_slice(),
-            spec.right_keys.as_slice(),
-            spec.right_key_fields.as_slice(),
+            self.left_keys.as_slice(),
+            self.right_keys.as_slice(),
+            self.right_key_fields.as_slice(),
         ) else {
-            return Ok(None);
+            return None;
         };
-        if !spec.short_circuit()
-            || spec.asof.is_some()
-            || spec.needs_build_columns()
+        if !self.short_circuit()
+            || self.asof.is_some()
+            || self.needs_build_columns()
             || name != build
             || !signed(dtype)
             || !left.iter().any(|(n, t)| n == probe && signed(t))
@@ -64,23 +63,34 @@ impl Extrema {
             || !signed(&lhs.dtype)
             || !signed(&rhs.dtype)
         {
-            return Ok(None);
+            return None;
         }
         let position = |name: &str| condition.fields.iter().position(|(n, _)| n == name);
-        let (Some(i), Some(j)) = (position(first), position(second)) else {
-            return Ok(None);
-        };
+        let (i, j) = (position(first)?, position(second)?);
         let (probe, build) = match (condition.columns[i].0, condition.columns[j].0) {
             (Side::Left, Side::Right) => (i, j),
             (Side::Right, Side::Left) => (j, i),
-            _ => return Ok(None),
+            _ => return None,
+        };
+        Some((probe, build, *op, probe == j))
+    }
+}
+
+impl Extrema {
+    pub(super) fn bind(
+        spec: &Spec,
+        left: &[(String, DType)],
+        memory: &LiveMemoryPool,
+    ) -> Result<Option<Self>> {
+        let Some((probe, build, op, reversed)) = spec.ordered_witnesses(left) else {
+            return Ok(None);
         };
         Ok(Some(Self {
             entries: ReservedVec::new(memory)?,
             probe,
             build,
-            op: *op,
-            reversed: probe == j,
+            op,
+            reversed,
         }))
     }
 
@@ -112,9 +122,7 @@ impl Extrema {
             let Some(value) = column.exact_i64(row)? else {
                 continue;
             };
-            let hash = batch
-                .hash_prefix(row, 1, false)?
-                .ok_or_else(|| failed("null existence key"))?;
+            let hash = signed_key_hash(k);
             let entries = &mut self.entries;
             let insert = index.prepare_insert(hash, context.cancellation(), |prior| {
                 Ok(entries.values[prior].key == k)
@@ -161,10 +169,10 @@ impl Extrema {
             let mut matched = false;
             if let Some(k) = key.exact_i64(row)?
                 && let Some(value) = column.exact_i64(row)?
-                && let Some(hash) = left.hash(row, false)?
-                && let Some(pos) = index.find(hash, context.cancellation(), |prior| {
-                    Ok(self.entries.values[prior].key == k)
-                })?
+                && let Some(pos) =
+                    index.find(signed_key_hash(k), context.cancellation(), |prior| {
+                        Ok(self.entries.values[prior].key == k)
+                    })?
             {
                 let entry = &self.entries.values[pos];
                 let accepts = |witness: i64| {

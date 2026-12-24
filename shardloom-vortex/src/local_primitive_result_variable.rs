@@ -37,6 +37,61 @@ enum Kind {
     },
 }
 
+/// Build into the final buffers from an immutable selected owner. No visible
+/// output exists until every value has been checked and every offset agrees.
+pub(in crate::local_primitives) fn build_selected_utf8(
+    dtype: &DType,
+    rows: usize,
+    execution: &mut ExecutionCtx,
+    mut length: impl FnMut(usize) -> Result<Option<usize>>,
+    mut write: impl FnMut(usize, &mut [u8]) -> Result<()>,
+) -> Result<ArrayRef> {
+    let allocator = &execution.host_allocator();
+    let mut validity = dtype
+        .is_nullable()
+        .then(|| allocate(allocator, rows.div_ceil(8), 1))
+        .transpose()?;
+    let mut offsets = allocate(allocator, multiply(add(rows, 1)?, 8)?, 8)?;
+    let mut bytes = 0;
+    for row in 0..rows {
+        if let Some(size) = length(row)? {
+            bytes = add(bytes, size)?;
+            if let Some(bitmap) = &mut validity {
+                set_bit(bitmap, row);
+            }
+        } else if !dtype.is_nullable() {
+            return Err(failed("null in a nonnullable output column"));
+        }
+        offsets.as_mut_slice()[(row + 1) * 8..(row + 2) * 8]
+            .copy_from_slice(&u64::try_from(bytes).map_err(vortex_error)?.to_ne_bytes());
+    }
+    let offsets = offsets.freeze();
+    let positions = vortex::buffer::Buffer::<u64>::from_byte_buffer(offsets.clone());
+    let mut payload = allocate(allocator, bytes, 1)?;
+    for (row, ends) in positions.windows(2).enumerate() {
+        if validity
+            .as_mut()
+            .is_none_or(|v| v.as_mut_slice()[row / 8] & (1 << (row % 8)) != 0)
+        {
+            let start = usize::try_from(ends[0]).map_err(vortex_error)?;
+            let end = usize::try_from(ends[1]).map_err(vortex_error)?;
+            write(row, &mut payload.as_mut_slice()[start..end])?;
+        }
+    }
+    let validity = validity
+        .map(|bitmap| finish_validity(bitmap.freeze(), rows, allocator))
+        .transpose()?
+        .unwrap_or(Validity::NonNullable);
+    finish_variable(
+        dtype,
+        offsets,
+        validity,
+        payload.freeze(),
+        allocator,
+        execution,
+    )
+}
+
 impl VariableValues {
     /// Bind only an already selected `Columnar` text or binary leaf. Other
     /// logical types retain their existing native consumer and diagnostics.

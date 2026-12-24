@@ -252,6 +252,57 @@ positions on translated inputs.
 | **J4 · Reduce repeated pairs before expansion** (Next) | Many probes to one build key | 16.21% | After pair acceptance, coalesce repeated group and build IDs into checked COUNT weights. Extend to sums only with proof of the same intermediate overflow and input order. | Count state updates per accepted pair. Test duplicate build keys, fanout, late residual rejection, zero contributions and intermediate overflow that would cancel in the final sum. |
 | **J5 · Prove only selected OnPair values** (Prototype) | Prepared Vortex join 791 | Vortex only | Use the immutable encoded owner and the sorted unique present positions of one request to prove dictionary codes, token lengths and UTF-8. Reuse those covered positions in the existing hidden-value validator. | Count selected values actually converted, proof bytes and unproved cells. Keep repeated positions, masks, a damaged token, split UTF-8, mixed encodings and the first error. Never credit a whole chunk. |
 
+### Bound existence joins
+
+A join condition can prevent the product binder from seeing that an
+enclosing count is independent of input order. After key types and hidden
+validation fields are bound, the count can recover that proof through an
+existence test backed by exact minimum and maximum signed values. Require
+a single ownership class across the tree. Reorient only a plain inner
+equijoin on signed columns between independent, engine-owned scans with
+known relative costs. Reverse the key lists and column origins together.
+Keep every occurrence, output alias, validation slot, filter and semi or
+anti join in place. Limits, observable first occurrences, ordered reductions,
+unproved comparisons, mixed owners and external providers keep their order.
+
+Each witness stores owned integers. Use the same normalized hash as an
+ordinary key batch, computed from the integer already read. Internal batch
+sources with only signed build fields need no detached copy when the
+witness consumes every input before the next callback. The ordinary build
+and its certificate accounting remain in force for retained payloads.
+
+### Selected text after exact scan predicates
+
+Vortex evaluates an installed comparison before returning its selected
+rows. A direct equality or positive membership comparison with bounded
+UTF-8 literals limits each surviving string to validated bytes. Use the
+physical scan predicate and the same held source, field, type and ordinal
+that own the join value. Nulls carry no text bytes. The ordinary binder
+continues to follow direct aliases. A range, negative comparison, unrelated
+column, residual, derived-field rewrite or computed alias supplies no
+such proof. Keep the scan filter and all observable values. A narrower
+output may remove the duplicate hidden-field validation and projection.
+
+### Selecting compressed values across retained batches
+
+Vortex 0.93 already offers `Chunked` take, FSST and OnPair take, integer
+child execution, validated OnPair dictionaries and symbol tables. A native
+take binds each participating chunk again on every scattered batch. Its
+dense decode option can expand a whole source, while the join owes checks
+only for coordinates that matched. For repeated, sparse reads, reuse the
+immutable physical metadata from those providers and ShardLoom's admitted
+integer decoder under the retained owner's memory limit. No query engine
+integration or reader-specific execution is involved.
+
+The existing gather owns ordinal validation and result order. Reuse needs an
+exact immutable source, valid slice boundaries, host storage, a supported
+non-null representation and sufficient memory. Other inputs keep the native
+selected take. A decoder must prove the selected byte range and symbol or
+token lengths before writing a row. UTF-8 is checked across the entire row,
+including split code points. Results must own their bytes after release of
+the build side. Verify masks, errors, duplicates, cancellation and memory
+release with independent fixtures before assessing the four input controls.
+
 ## Grouped aggregation
 
 Group ordinals, merge policy and statistical state in the shared operator. See the existing

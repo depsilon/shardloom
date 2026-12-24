@@ -261,6 +261,7 @@ impl Binder<'_> {
         if let Some(grouping) = &aggregate.grouping_sets {
             return self.grouping_aggregate(input, spec, grouping);
         }
+        self.orient_existence_probe(&mut input);
         Ok(plain_aggregate(input, spec))
     }
 

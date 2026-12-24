@@ -7,6 +7,36 @@ use crate::local_primitives::{
     native_relational_expression::{Expression, Kind},
     prepared_relational::provider,
 };
+use shardloom_core::{ComparisonOp, PredicateExpr, StatValue};
+
+/// Only inspect a predicate installed on the actual held scan. Each child
+/// of a conjunction is mandatory. Equality to a Rust string proves the
+/// complete bytes of a surviving value, including when the field is nullable.
+/// A range, exclusion, substring or another column cannot supply this proof.
+fn selected_text(predicate: &PredicateExpr, name: &str) -> bool {
+    let exact = |value: &StatValue| matches!(value, StatValue::Utf8(text) if u32::try_from(text.len()).is_ok());
+    match predicate {
+        PredicateExpr::And(parts) => parts.iter().any(|part| selected_text(part, name)),
+        PredicateExpr::Compare {
+            column,
+            op: ComparisonOp::Eq,
+            value,
+        } => column.as_str() == name && exact(value),
+        PredicateExpr::InList {
+            column,
+            values,
+            negated: false,
+        } => {
+            column.as_str() == name
+                && !values.is_empty()
+                && values
+                    .iter()
+                    .all(|value| matches!(value, StatValue::Null) || exact(value))
+        }
+        PredicateExpr::IsNull { column } => column.as_str() == name,
+        _ => false,
+    }
+}
 
 impl Binder<'_> {
     pub(super) fn infallible_held_field<'a>(&self, node: &'a Node, mut name: &'a str) -> bool {
@@ -48,6 +78,7 @@ impl Binder<'_> {
         }
         let NodeKind::Scan {
             source: ScanSource::File(index),
+            plan,
             columns,
             ..
         } = &source.kind
@@ -78,7 +109,15 @@ impl Binder<'_> {
                 provider::validated_payload(file, name, &dtype)
             }
             DType::Extension(_) => crate::native_temporal::accepts_all_storage_values(&dtype),
-            // A logical UTF-8 declaration does not prove its byte contents.
+            DType::Utf8(_) => {
+                plan.filter.is_some()
+                    && plan.residual_predicate.is_none()
+                    && plan.embedded_derived_column_rewrites.is_empty()
+                    && plan
+                        .pushdown_predicate
+                        .as_ref()
+                        .is_some_and(|p| selected_text(p, name))
+            }
             _ => false,
         }
     }

@@ -459,6 +459,96 @@ if loaded:
         candidate["rows"][special] = dict(status="error")
         self.assertEqual(report.full_decision(parent, candidate)["decision"], "invalid")
 
+    def test_oriented_witnesses_retain_all_four_inputs(self):
+        root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
+        folder = root / "oriented-witnesses"
+        self.check_transition(root / "held-owners", folder, 110, 0)
+        self.check_four_inputs(folder, "retain", {
+            "ShardLoom": (17_552_100_709, 17_942_029_584),
+            "Vortex": (23_089_546_126, 23_597_784_749),
+            "ORC": (23_841_660_461, 24_226_392_913),
+            "IPC": (16_533_214_122, 16_911_218_449),
+        })
+
+    def test_predicate_domains_only_reports_completed_inputs(self):
+        root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
+        folder = root / "predicate-domains"
+        self.check_transition(root / "held-owners", folder, 110, 0)
+        self.check_four_inputs(folder, "drop", {
+            "ShardLoom": (20_673_146_838, 21_093_722_378),
+            "Vortex": (29_304_736_416, 29_868_752_919),
+            "ORC": (28_426_483_585, 28_864_105_418),
+        })
+        self.assertNotIn("ipc", json.loads((folder / "environment.json").read_text()))
+        self.assertNotIn("IPC_engine_ns", (folder / "cases.csv").read_text().splitlines()[0])
+
+    def test_packed_bindings_full_coverage_preserves_the_workflow_drop(self):
+        root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
+        folder = root / "packed-bindings"
+        self.check_transition(root / "held-owners", folder, 110, 0)
+        self.check_four_inputs(folder, "drop", {
+            "ShardLoom": (19_504_208_754, 19_909_952_043),
+            "Vortex": (27_906_909_953, 28_425_619_580),
+            "ORC": (26_342_836_502, 26_746_966_755),
+            "IPC": (18_788_872_290, 19_187_716_501),
+        })
+
+    def test_selected_text_keeps_the_direct_timeout_and_the_full_parquet_decision(self):
+        root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
+        folder = root / "selected-text"
+        self.check_transition(root / "held-owners", folder, 110, 0)
+        self.check_four_inputs(folder, "drop", {
+            "ShardLoom": (19_764_907_912, 20_175_788_292),
+            "ORC": (26_144_925_251, 26_537_600_703),
+            "IPC": (18_537_869_539, 18_933_247_168),
+        })
+        with (folder / "cases.csv").open(newline="") as stream:
+            rows = list(csv.DictReader(stream))
+        failed, = [r for r in rows if r["Vortex_status"] not in ("pass", "semantics")]
+        self.assertEqual((failed["case"], failed["Vortex_status"]), ("q21", "timeout"))
+        self.assertFalse(failed["Vortex_engine_ns"] or failed["Vortex_sql_to_arrow_ns"])
+        table = (folder / "timings.md").read_text()
+        self.assertIn("111 calls | Parquet | ORC | Arrow IPC |", table)
+        self.assertIn("**Incomplete Direct Vortex.**", table)
+
+    def test_connected_products_cover_all_four_inputs_and_preserve_the_parquet_drop(self):
+        root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
+        folder = root / "connected-products"
+        self.check_transition(root / "held-owners", folder, 110, 0)
+        self.check_four_inputs(folder, "drop", {
+            "ShardLoom": (18_854_190_999, 19_250_940_253),
+            "Vortex": (28_466_313_087, 28_972_835_619),
+            "ORC": (24_979_952_413, 25_364_458_918),
+            "IPC": (17_552_848_331, 17_932_076_870),
+        })
+
+    def check_four_inputs(self, folder, verdict, expected):
+        env = json.loads((folder / "environment.json").read_text())
+        self.assertEqual(env["decision"]["decision"], verdict)
+        with (folder / "cases.csv").open(newline="") as stream:
+            rows = list(csv.DictReader(stream))
+        self.assertEqual(len(rows), 111)
+        for prefix, totals in expected.items():
+            if prefix == "ShardLoom":
+                cast = env["decision"]["candidate_cast"]
+            else:
+                run = env[prefix.lower()]
+                self.assertEqual(run["comparison"]["protocol"], score.protocol_for(prefix.lower()))
+                for k in ("source", "tree", "package", "library_sha256", "cli_sha256"):
+                    self.assertEqual(run["build"][k], env["engines"]["ShardLoom"]["build"][k])
+                cast = run["verified_cast"]
+            passed = [r for r in rows if r[prefix + "_status"] == "pass"]
+            self.assertEqual(len(passed), 110)
+            special, = [r for r in rows if r[prefix + "_status"] == "semantics"]
+            self.assertEqual((special["case"], special[prefix + "_detail"]),
+                             ("monthly_like", "verified truncating cast"))
+            for k, total in zip(("engine_ns", "sql_to_arrow_ns"), totals, strict=True):
+                self.assertEqual(sum(int(r[prefix + "_" + k]) for r in passed) + cast[k], total)
+        table = (folder / "timings.md").read_text()
+        if len(expected) == 4:
+            self.assertIn("111 calls | Parquet | Direct Vortex | ORC | Arrow IPC |", table)
+            self.assertNotIn("**Incomplete", table)
+
     def check_transition(self, root, repaired, required, gained, *, immediate=True):
         parent = json.loads((root / "environment.json").read_text())
         evidence = json.loads((repaired / "environment.json").read_text())

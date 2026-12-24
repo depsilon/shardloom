@@ -248,8 +248,8 @@ fn take_leaves(node: Box<Node>, out: &mut Vec<Option<Box<Node>>>) {
 }
 
 impl Binder<'_> {
-    // Metadata already held by the binder. No count query, source reopening
-    // or sampling. Opaque inputs disallow product reassociation.
+    // Exact extents come first. File length is a relative planning cost
+    // only. Never use it as a cardinality, reservation or pruning proof.
     fn product_rows(&self, node: &Node) -> Option<u64> {
         let NodeKind::Scan { source, .. } = &node.kind else {
             return None;
@@ -265,6 +265,37 @@ impl Binder<'_> {
             ScanSource::Batch { .. } => None,
             _ => node.upper_rows(&self.sources.values),
         }
+    }
+
+    pub(super) fn product_costs(&self, inputs: &[&Node]) -> Option<Vec<u64>> {
+        let rows = inputs
+            .iter()
+            .map(|node| self.product_rows(node))
+            .collect::<Option<Vec<_>>>();
+        if rows.is_some() {
+            return rows;
+        }
+
+        // Compare one unit across the entire product. Held file generations
+        // already own their lengths, even if row counts require a data read.
+        // Mixed owners with no comparable unit keep their written order.
+        #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+        return inputs
+            .iter()
+            .map(|node| {
+                let NodeKind::Scan {
+                    source: ScanSource::Batch { index, .. },
+                    ..
+                } = &node.kind
+                else {
+                    return None;
+                };
+                let local = self.batch_sources.values[*index].local.as_ref()?;
+                local.source.source_byte_size().ok()
+            })
+            .collect();
+        #[cfg(not(all(feature = "vortex-write", feature = "universal-format-io")))]
+        None
     }
 
     pub(super) fn bind_cross_keys(
@@ -299,10 +330,13 @@ impl Binder<'_> {
         {
             return Ok(());
         }
-        let rows = inputs
+        // Joining adjacent intervals only needs stable, owned scans.
+        // A missing estimate must never force a Cartesian prefix. Retained
+        // nodes still keep their original build position. External producers
+        // were excluded above, including streams with a cardinality hint.
+        let can_nest = inputs
             .iter()
-            .map(|node| self.product_rows(node))
-            .collect::<Option<Vec<_>>>();
+            .all(|node| matches!(node.kind, NodeKind::Scan { .. }));
         self.charge_fields(input.fields.len())?;
         let origins = input
             .fields
@@ -337,17 +371,18 @@ impl Binder<'_> {
                 filtered[i] = true;
             }
         }
-        let order = if self.product_order.permits(&input.fields)
-            && let Some(rows) = &rows
+        let order = if can_nest
+            && self.product_order.permits(&input.fields)
+            && let Some(costs) = self.product_costs(&inputs)
         {
-            let Some(order) = connected_order(&origins, &edges, rows, &filtered) else {
+            let Some(order) = connected_order(&origins, &edges, &costs, &filtered) else {
                 return Ok(());
             };
             order
         } else {
             (0..inputs.len()).collect()
         };
-        let Some(splits) = connected_splits(&order, &origins, &edges, rows.is_some()) else {
+        let Some(splits) = connected_splits(&order, &origins, &edges, can_nest) else {
             return Ok(());
         };
         // Retain every residual, including the entire disjunction when a
@@ -501,15 +536,15 @@ fn connected_splits(
 fn connected_order(
     origins: &[Origin],
     edges: &BTreeSet<Edge>,
-    rows: &[u64],
+    costs: &[u64],
     filtered: &[bool],
 ) -> Option<Vec<usize>> {
-    // The right input is retained. Stream the largest known source, then
+    // The right input is retained. Stream the highest-cost source, then
     // prefer connected small builds. Stable ordinal breaks ties.
-    let mut order = vec![(0..rows.len()).max_by_key(|&i| (rows[i], std::cmp::Reverse(i)))?];
-    while order.len() < rows.len() {
-        let mut links = vec![0usize; rows.len()];
-        let mut direct = vec![false; rows.len()];
+    let mut order = vec![(0..costs.len()).max_by_key(|&i| (costs[i], std::cmp::Reverse(i)))?];
+    while order.len() < costs.len() {
+        let mut links = vec![0usize; costs.len()];
+        let mut direct = vec![false; costs.len()];
         for &(a, b) in edges {
             let (a, b) = (origins[a].leaf, origins[b].leaf);
             direct[b] |= a == order[0];
@@ -521,7 +556,7 @@ fn connected_order(
                 links[a] += 1;
             }
         }
-        let next = (0..rows.len())
+        let next = (0..costs.len())
             .filter(|&i| links[i] != 0 && !order.contains(&i))
             // A secondary edge can be a low-cardinality attribute shared
             // by two dimensions. Bind every direct probe edge first to
@@ -531,7 +566,7 @@ fn connected_order(
                     !direct[i],
                     !filtered[i],
                     std::cmp::Reverse(links[i]),
-                    rows[i],
+                    costs[i],
                     i,
                 )
             })?;

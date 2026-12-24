@@ -65,6 +65,34 @@ fn records(rows: &[Row], dictionary: bool) -> ArrayRef {
 }
 
 #[test]
+fn extrema_signed_hash_matches_key_batch_for_nullable_and_dictionary_values() {
+    let rows = [
+        Some(i64::MIN),
+        Some(-1),
+        Some(0),
+        Some(1),
+        Some(i64::MAX),
+        None,
+    ]
+    .map(|k| (k, None));
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            for dictionary in [true, false] {
+                let batch = Batch::with_names(records(&rows, dictionary), ["key"], context)?;
+                for (row, (key, _)) in rows.iter().enumerate() {
+                    assert_eq!(
+                        batch.hash(row, false)?,
+                        key.map(crate::local_primitives::native_relational_keys::signed_key_hash)
+                    );
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
 fn extrema_preserve_exact_candidate_semantics_for_both_operand_orders_and_owners() {
     use ComparisonOp::{Eq, Gt, GtEq, Lt, LtEq, NotEq};
     let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
@@ -102,6 +130,9 @@ fn extrema_preserve_exact_candidate_semantics_for_both_operand_orders_and_owners
                     .with_native_execution_context(&CancellationToken::default(), |context| {
                         let mut plain = Join::new(&spec, context.memory())?;
                         let mut bound = Join::bound(&spec, &columns(), context.memory())?;
+                        assert!(!plain.consumes_signed_build(&columns()[..2]));
+                        assert!(!bound.consumes_signed_build(&columns()));
+                        assert_eq!(bound.consumes_signed_build(&columns()[..2]), op != Eq);
                         for (part, chunk) in right.chunks(3).enumerate() {
                             let input = records(chunk, part % 2 == 1);
                             plain.build(input.clone(), context, 2)?;

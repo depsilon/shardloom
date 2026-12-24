@@ -31,6 +31,8 @@ mod grouping;
 mod held_demand;
 #[path = "local_primitive_relational_join_demand.rs"]
 mod join_demand;
+#[path = "local_primitive_relational_join_order.rs"]
+mod join_order;
 #[path = "local_primitive_relational_join_predicate.rs"]
 mod join_predicate;
 #[path = "local_primitive_relational_membership_pushdown.rs"]
