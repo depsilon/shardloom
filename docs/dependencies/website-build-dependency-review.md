@@ -6,6 +6,38 @@ This document records dependency posture for the static Astro/Starlight website 
 build-time dependency ledger only. It does not authorize package publication, benchmark
 publication, runtime execution fallback, public performance claims, or production readiness.
 
+## December 23, 2026 static site dependency update
+
+The website job on [#1884](https://github.com/depsilon/shardloom/pull/1884)
+failed the low-threshold npm audit. The unmodified lock reproduced the
+failure locally. Two paths needed changes.
+
+- Astro's SVGO calls `css-select` with its SVG adapter. Pin its `domutils`
+  dependency from 3.2.2 to 4.1.2 (BSD-2-Clause). Earlier versions have
+  advisories for [subset traversal](https://github.com/advisories/GHSA-42h4-gpjh-8xhf),
+  [deep searches](https://github.com/advisories/GHSA-qx47-vpjg-465w),
+  [text extraction](https://github.com/advisories/GHSA-f3vc-4w2g-4762),
+  [element searches](https://github.com/advisories/GHSA-5pwf-qwq7-cwxj),
+  [position comparisons](https://github.com/advisories/GHSA-pvqx-4ghw-x6gp)
+  and [feed parsing](https://github.com/advisories/GHSA-67qx-9g9r-35qr).
+- Starlight's nested CSS plugin already overrides its selector parser.
+  Advance that override from 7.1.6 to 7.1.8 (MIT) for the
+  [selector parsing advisory](https://github.com/advisories/GHSA-67xj-gfww-g738).
+
+These tools process site sources during static generation. The dependency
+paths establish build exposure. They do not establish that visitors can
+invoke the parsers or that every affected method runs during a build.
+Keep the overrides scoped to the two consumers. Remove them when the
+ordinary dependency ranges admit fixed releases and the clean install,
+audit and build still pass.
+
+Clean installs with Node 22 and 26 passed `npm audit --audit-level=low`.
+Optimizing an SVG with a styled child and expanding nested CSS with
+`:is()` produced byte-identical output before and after the change.
+The site build, type checks, search policy, link checks, public status,
+readiness and asset validation passed. The framework and generated
+website are unchanged.
+
 ## 2026-08-29 Website Audit Closeout
 
 - Trigger: PR #1402 website/docs validation failed on `npm audit --audit-level=low` after the

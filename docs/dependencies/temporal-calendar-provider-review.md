@@ -8,9 +8,9 @@ release, complete temporal-support or performance claim.
 
 ## Dependency decision
 
-The existing lockfile already contains Jiff 0.2.35, jiff-core 0.1.0 and
-jiff-tzdb 0.1.6 through the pinned Vortex dependency graph. The temporal work
-adds exact direct workspace declarations for Jiff and its database, both
+The December 23 intake of [PR #1715](https://github.com/depsilon/shardloom/pull/1715)
+pins Jiff 1.1.1 and jiff-tzdb 1.0.0 for native calendar calculations.
+The workspace declares exact versions of Jiff and its database, both
 `Unlicense OR MIT`, selecting the MIT-compatible permission. They are optional
 dependencies of `shardloom-core`, behind `temporal-calendar`, activated by the
 `shardloom-vortex` `native-temporal` feature used by native reads/execution and
@@ -20,14 +20,16 @@ Jiff is a civil-calendar/timezone library, not an execution engine. ShardLoom
 calls its checked calendar/offset conversion APIs from admitted native kernels.
 No query-engine integration, external executor, host timezone inference,
 filesystem lookup or network access is introduced. The pinned database embeds
-IANA **2026a** rules. `BoundTimeZone` reads the database's TZif bytes directly,
+IANA **2026f** rules. `BoundTimeZone` reads the database's TZif bytes directly,
 binds immutable rules once per expression and exposes a conservative workspace
 reservation before parsing. Its parsed state must fit that reservation.
 The native binder remains responsible for holding the corresponding credit.
-The vendored Vortex array provider also pins `jiff-tzdb` 0.1.6 directly for
-timestamp scalar validation and diagnostic display. Named-zone scalar admission
-only checks the immutable name inventory; display resolves embedded TZif bytes.
-Neither path uses Jiff's host-database lookup.
+The Vortex 0.93 provider retains its own Jiff 0.2.39 and jiff-tzdb 0.1.6
+(2026a). Its timestamp scalar check looks up names only. Both embedded name
+tables contain the same 599 names. Provider diagnostics can display different
+offsets where rules changed. They never provide offsets for the native calendar
+kernels. Neither path consults the host timezone database. Recheck this split
+at the next provider intake.
 
 Native timestamps retain their full signed-64-bit tick range. Calendar operations
 use their narrower declared range and reject invalid conversions. Unit scaling
