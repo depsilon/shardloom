@@ -1,6 +1,12 @@
 # Overall workload, December 22
 
-The [source replay build](resident-replay-transfer/README.md) is the current
+The [conditional join build](conditional-match-positions/README.md) is the current
+four-input reference. All 444 answers verified. Parquet SQL through Arrow
+fell from 11.075259 to 11.032639 s. Direct Vortex Q13 used 44.3% less
+engine time. The [timing tables](conditional-match-positions/timings.md)
+keep all 111 calls separate from the 109 common competitor answers.
+
+The [source replay build](resident-replay-transfer/README.md) was the prior
 four-input reference. All 444 answers verified. Parquet SQL through Arrow
 fell from 11.548547 to 11.075259 s. Q21 used 32.9% less engine time on
 Parquet. The [timing tables](resident-replay-transfer/timings.md) separate

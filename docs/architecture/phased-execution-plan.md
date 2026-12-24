@@ -568,6 +568,11 @@ records completed decisions. Preserve the per-request regressions.
         separate fixtures. All 444 answers verified. Retain `b38bea585`
         at 11.075259 s for the 111 Parquet workflows. Held Vortex files
         still need source evidence for repeated reads and match predicates.
+      - [x] [Pass conditional matches to shared aggregates](../benchmarks/overall-workload-2026-12-22/conditional-match-positions/README.md).
+        The direct Vortex Q13 fixture supplied 1,248,349 positions to the
+        same aggregate as Parquet. All 444 answers verified. Retain
+        `eff43014c` at 11.032639 s for the 111 Parquet workflows.
+        Investigate demand for repeated native segments before worker changes.
     - [ ] 10. Carry masks, runs and validity into broad, nullable and wide
       scan reductions. Count decoded, validated and consumed rows separately.
       - [x] [Compare exact decimal bounds in packed predicates](../benchmarks/overall-workload-2026-12-22/decimal-predicates/README.md).
