@@ -1084,18 +1084,55 @@ impl DecimalColumn {
         })
     }
 
+    pub(super) fn validity(&self) -> &Mask {
+        &self.valid
+    }
+
+    #[inline]
+    fn coefficient(value: DecimalValue, limit: u128) -> Result<i128> {
+        let value = value
+            .cast::<i128>()
+            .ok_or_else(|| failed("decimal key exceeds signed 128-bit storage"))?;
+        if value.unsigned_abs() >= limit {
+            return Err(failed("decimal key exceeds its declared precision"));
+        }
+        Ok(value)
+    }
+
     fn cell(&self, row: usize) -> Result<Cell> {
         if !self.valid.value(row) {
             return Ok(Cell::Null);
         }
         let value = vortex::array::match_each_decimal_value_type!(self.values.values_type(), |D| {
-            DecimalValue::from(self.values.buffer::<D>()[row]).cast::<i128>()
-        })
-        .ok_or_else(|| failed("decimal key exceeds signed 128-bit storage"))?;
-        if value.unsigned_abs() >= 10_u128.pow(u32::from(self.dtype.precision())) {
-            return Err(failed("decimal key exceeds its declared precision"));
-        }
-        Ok(Cell::Decimal(value, self.dtype))
+            DecimalValue::from(self.values.buffer::<D>()[row])
+        });
+        let limit = 10_u128.pow(u32::from(self.dtype.precision()));
+        Ok(Cell::Decimal(Self::coefficient(value, limit)?, self.dtype))
+    }
+
+    /// Dispatch once per predicate word and check only live coefficients. A
+    /// null slot can contain arbitrary physical bytes, including a wide value.
+    pub(super) fn matching_word(
+        &self,
+        start: usize,
+        end: usize,
+        valid: u64,
+        accepts: impl Fn(i128) -> bool,
+    ) -> Result<u64> {
+        debug_assert!(start <= end && end - start <= 64 && end <= self.valid.len());
+        let limit = 10_u128.pow(u32::from(self.dtype.precision()));
+        let mut matches = 0;
+        vortex::array::match_each_decimal_value_type!(self.values.values_type(), |D| {
+            let values = self.values.buffer::<D>();
+            for (offset, &value) in values.as_slice()[start..end].iter().enumerate() {
+                let bit = 1_u64 << offset;
+                if valid & bit != 0 && accepts(Self::coefficient(DecimalValue::from(value), limit)?)
+                {
+                    matches |= bit;
+                }
+            }
+        });
+        Ok(matches)
     }
 }
 

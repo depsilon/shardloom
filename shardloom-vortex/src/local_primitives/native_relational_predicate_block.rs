@@ -7,7 +7,8 @@ use super::{
     PType, Result, UnaryOp, failed, keys, parent_validity, result_batch,
 };
 use crate::local_primitives::{
-    native_numeric_owner::NativeNumericOwner, native_relational_keys::validate_float_scalar,
+    native_numeric_owner::NativeNumericOwner,
+    native_relational_keys::{DecimalColumn, validate_float_scalar},
 };
 use crate::native_mask::{mask_bit_word, read_bit_word, tail_mask};
 use shardloom_core::{FloatPolicy, float_policy::float_key_bits};
@@ -15,7 +16,7 @@ use std::cmp::Ordering;
 use vortex::{
     array::{
         arrays::{BoolArray, bool::BoolArrayExt as _},
-        dtype::half::f16,
+        dtype::{DecimalDType, half::f16},
         memory::HostMemorySessionExt as _,
         scalar::{PValue, Scalar, ScalarValue},
     },
@@ -40,6 +41,7 @@ enum ColumnKind {
     SignedInt,
     UnsignedInt,
     Float,
+    Decimal(DecimalDType),
     Temporal { is_date32: bool },
     ValidityOnly,
 }
@@ -58,6 +60,11 @@ enum Instruction {
         column: u8,
         op: ComparisonOp,
         literal: LiteralValue,
+    },
+    CompareDecimal {
+        column: u8,
+        op: ComparisonOp,
+        coefficient: i128,
     },
     CompareColumns {
         left: u8,
@@ -86,6 +93,7 @@ struct Column {
 
 enum ColumnOwner {
     Numeric(NativeNumericOwner),
+    Decimal(DecimalColumn),
     Bool { values: BoolArray, valid: Mask },
     Validity(Mask),
 }
@@ -94,6 +102,7 @@ impl ColumnOwner {
     fn validity(&self) -> &Mask {
         match self {
             Self::Numeric(owner) => owner.validity(),
+            Self::Decimal(owner) => owner.validity(),
             Self::Bool { valid, .. } | Self::Validity(valid) => valid,
         }
     }
@@ -129,6 +138,19 @@ impl Recipe {
             root: 0,
         };
         recipe.root = recipe.lower(expression)?;
+        // Keep the first failing row and column deterministic. A second decimal
+        // or a strict float can fail before the first column's next word.
+        let mut decimal = false;
+        let mut float = false;
+        for column in recipe.columns[..recipe.column_count].iter().flatten() {
+            match column.kind {
+                ColumnKind::Decimal(_) if decimal || float => return None,
+                ColumnKind::Decimal(_) => decimal = true,
+                ColumnKind::Float if decimal => return None,
+                ColumnKind::Float => float = true,
+                _ => {}
+            }
+        }
         Some(recipe)
     }
 
@@ -211,6 +233,16 @@ impl Recipe {
         scalar: &Scalar,
     ) -> Option<Instruction> {
         let col_kind = value_column_kind(&column.dtype)?;
+        if let ColumnKind::Decimal(dtype) = col_kind {
+            let coefficient = decimal_coefficient(dtype, literal_expr, scalar)?;
+            let column = self.column(column, false)?;
+            self.comparisons += 1;
+            return Some(Instruction::CompareDecimal {
+                column,
+                op,
+                coefficient,
+            });
+        }
         let literal = extract_literal_value(col_kind, &column.dtype, literal_expr, scalar)?;
         let col_idx = self.column(column, false)?;
         self.comparisons += 1;
@@ -405,6 +437,19 @@ impl Recipe {
                     };
                     ColumnOwner::Numeric(owner)
                 }
+                ColumnKind::Decimal(dtype) => {
+                    if !matches!(array.dtype(), DType::Decimal(actual, _) if *actual == dtype) {
+                        return Err(failed(
+                            "scalar expression changed its bound schema or row count",
+                        ));
+                    }
+                    let KeyColumn::Decimal(owner) = keys(&array, context)? else {
+                        return Err(failed(
+                            "pure predicate requires its bound decimal native owner",
+                        ));
+                    };
+                    ColumnOwner::Decimal(owner)
+                }
                 ColumnKind::Temporal { is_date32 } => {
                     let storage = crate::native_payload_schema::temporal_storage(array.dtype());
                     let expected = if is_date32 {
@@ -465,6 +510,17 @@ impl Recipe {
                     };
                     compare_literal_block(owner, start, end, op, literal, float_policy)?
                 }
+                Instruction::CompareDecimal {
+                    column,
+                    op,
+                    coefficient,
+                } => compare_decimal_block(
+                    owners[usize::from(column)].as_ref(),
+                    start,
+                    end,
+                    op,
+                    coefficient,
+                )?,
                 Instruction::CompareColumns { left, op, right } => compare_columns_block(
                     owners[usize::from(left)]
                         .as_ref()
@@ -498,7 +554,7 @@ impl Recipe {
                         no: (!value_word) & valid_word,
                     }
                 }
-                Instruction::IsNull(column) => {
+                Instruction::IsNull(column) | Instruction::IsNotNull(column) => {
                     let owner = owners[usize::from(column)]
                         .as_ref()
                         .ok_or_else(|| failed("pure predicate lost its validity owner"))?;
@@ -506,24 +562,15 @@ impl Recipe {
                     if valid.len() < end {
                         return Err(failed("pure predicate validity is shorter than its column"));
                     }
-                    let valid_word = mask_bit_word(valid, start, end);
+                    let present = mask_bit_word(valid, start, end);
+                    let yes = if matches!(instruction, Instruction::IsNull(_)) {
+                        !present & row_mask
+                    } else {
+                        present & row_mask
+                    };
                     Truth {
-                        yes: (!valid_word) & row_mask,
-                        no: valid_word & row_mask,
-                    }
-                }
-                Instruction::IsNotNull(column) => {
-                    let owner = owners[usize::from(column)]
-                        .as_ref()
-                        .ok_or_else(|| failed("pure predicate lost its validity owner"))?;
-                    let valid = owner.validity();
-                    if valid.len() < end {
-                        return Err(failed("pure predicate validity is shorter than its column"));
-                    }
-                    let valid_word = mask_bit_word(valid, start, end);
-                    Truth {
-                        yes: valid_word & row_mask,
-                        no: (!valid_word) & row_mask,
+                        yes,
+                        no: !yes & row_mask,
                     }
                 }
                 Instruction::And(left, right) => Truth {
@@ -548,6 +595,9 @@ impl Recipe {
 fn value_column_kind(dtype: &DType) -> Option<ColumnKind> {
     match dtype {
         DType::Bool(_) => Some(ColumnKind::Bool),
+        DType::Decimal(dtype, _) if crate::native_payload_schema::admitted_decimal(*dtype) => {
+            Some(ColumnKind::Decimal(*dtype))
+        }
         DType::Primitive(ptype, _) if ptype.is_signed_int() => Some(ColumnKind::SignedInt),
         DType::Primitive(ptype, _) if ptype.is_unsigned_int() => Some(ColumnKind::UnsignedInt),
         DType::Primitive(ptype, _) if ptype.is_float() => Some(ColumnKind::Float),
@@ -566,6 +616,31 @@ fn value_column_kind(dtype: &DType) -> Option<ColumnKind> {
         },
         _ => None,
     }
+}
+
+/// Compare in the column's existing scale. Non-exact literals stay with
+/// numeric cell ordering, which compares scales without rounding or overflow.
+fn decimal_coefficient(dtype: DecimalDType, literal: &Expression, scalar: &Scalar) -> Option<i128> {
+    if scalar.dtype() != &literal.dtype {
+        return None;
+    }
+    let value = match (scalar.dtype(), scalar.value()?) {
+        (DType::Decimal(_, _), ScalarValue::Decimal(value)) => value.cast::<i128>()?,
+        (DType::Primitive(p, _), ScalarValue::Primitive(_)) if p.is_signed_int() => {
+            i128::from(scalar.as_primitive().as_::<i64>()?)
+        }
+        (DType::Primitive(p, _), ScalarValue::Primitive(_)) if p.is_unsigned_int() => {
+            i128::from(scalar.as_primitive().as_::<u64>()?)
+        }
+        _ => return None,
+    };
+    let operand = super::scalar::decimal_operand(value, scalar.dtype()).ok()?;
+    Some(
+        operand
+            .rescale(38, u8::try_from(dtype.scale()).ok()?)
+            .ok()?
+            .value(),
+    )
 }
 
 fn extract_literal_value(
@@ -675,6 +750,26 @@ const fn op_matches(order: Ordering, op: ComparisonOp) -> bool {
         ComparisonOp::Gt => matches!(order, Ordering::Greater),
         ComparisonOp::GtEq => matches!(order, Ordering::Greater | Ordering::Equal),
     }
+}
+
+fn compare_decimal_block(
+    owner: Option<&ColumnOwner>,
+    start: usize,
+    end: usize,
+    op: ComparisonOp,
+    coefficient: i128,
+) -> Result<Truth> {
+    let Some(ColumnOwner::Decimal(owner)) = owner else {
+        return Err(failed("pure predicate lost its decimal native owner"));
+    };
+    let valid = mask_bit_word(owner.validity(), start, end);
+    let yes = owner.matching_word(start, end, valid, |value| {
+        op_matches(value.cmp(&coefficient), op)
+    })?;
+    Ok(Truth {
+        yes,
+        no: valid & !yes,
+    })
 }
 
 fn compare_literal_block(
