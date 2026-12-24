@@ -151,7 +151,7 @@ def python_reference(root: Path) -> tuple[list[dict], dict[str, str]]:
         "_native_memory", "_result_exports", "_scalar_functions", "_temporal_functions", "_window_functions",
         "_native_inputs", "_native_request", "_batch_input", "_scalar_expressions", "_aggregate_functions",
         "_window", "_window_expressions", "_catalog",
-        "_deferred_expression", "_workflow_io", "_sql_sources", "_workflow_stages",
+        "_deferred_expression", "_scalar_declaration", "_workflow_io", "_sql_sources", "_workflow_stages",
         "_connected", "_native_stages", "_client_binary", "_reductions", "_session_preparation", "_timeout",
         "_text_expressions", "_temporal_expressions", "_subquery_predicates", "_specialized_functions",
         "_dataframe_catalog", "_workflow_catalog", "_memory_sources",

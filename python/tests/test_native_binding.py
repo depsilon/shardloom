@@ -337,6 +337,68 @@ class NativeBindingTests(unittest.TestCase):
         self.assertEqual(second.report["resident_relational_declaration_reused"], "true")
         self.assertEqual(pa.RecordBatchReader.from_stream(second).read_all().to_pylist(), expected)
 
+    def test_plain_execution_defers_python_expression_and_schema_owners(self):
+        self.arrow()
+        import shardloom as sl
+
+        # Exercise the source checkout and installed wheel with their own
+        # native module. The parent may have already used every optional API.
+        script = r"""
+from pathlib import Path
+import pickle
+import sys
+from typing import get_args, get_type_hints
+
+sys.path[:0] = sys.argv[1:]
+from test_native_binding import _load_native
+_load_native()
+import shardloom as sl
+from shardloom import query
+assert Path(sl.__file__).resolve().parent.parent == Path(sys.argv[1]).resolve()
+
+def check_plain():
+    assert "ColumnExpression" in dir(query) and "ResultType" in query.__all__
+    assert "ColumnExpression" not in vars(query) and "PredicateExpression" not in vars(query)
+    assert {"shardloom._result_schema", "shardloom._column_expression"}.isdisjoint(sys.modules)
+
+with sl.context(transport="native", memory_bytes=64 << 20, max_parallelism=1) as ctx:
+    check_plain()
+    leaf = ctx.read_parquet("declaration-only.parquet")
+    frame = ctx.sql("SELECT 7 AS id", relations={"inactive": leaf})
+    result = frame.collect()
+    check_plain()
+    assert result.to_arrow().to_pydict() == {"id": [7]}
+    check_plain()
+    assert "shardloom._scalar_declaration" not in sys.modules
+    projected = frame.select("id").collect()
+    assert "shardloom._scalar_declaration" in sys.modules
+    assert projected.to_arrow().to_pydict() == {"id": [7]}
+    check_plain()
+    expression = sl.col("id")
+    assert isinstance(expression, sl.ColumnExpression)
+    assert isinstance(expression > 1, query.PredicateExpression)
+    assert pickle.loads(pickle.dumps(expression))._declaration.name == "id"
+    assert pickle.loads(b"cshardloom.query\nColumnExpression\n.") is type(expression)
+    assert pickle.loads(b"cshardloom.query\nPredicateExpression\n.") is type(expression > 1)
+    assert get_type_hints(sl.col)["return"] is type(expression)
+    values = frame.filter(expression > 1).select((expression + 3).alias("b")).collect()
+    assert values.to_arrow().to_pydict() == {"b": [10]}
+    assert "shardloom._result_schema" not in sys.modules
+schema_type = get_type_hints(query.Result.result_schema.fget)["return"]
+assert get_args(get_args(schema_type)[0])[1] is query.ResultType is sl.ResultType
+assert result.result_schema[0][0] == "id"
+assert isinstance(result.result_schema[0][1], query.ResultType)
+assert query.schema_fields is sys.modules["shardloom._result_schema"].schema_fields
+"""
+        completed = subprocess.run(
+            [sys.executable, "-IB", "-c", script, str(Path(sl.__file__).resolve().parents[1]),
+             str(Path(__file__).resolve().parent)],
+            env={**os.environ, "SHARDLOOM_NATIVE_TEST_LIBRARY": str(Path(self.native.__file__).resolve()),
+                 "SHARDLOOM_REQUIRE_NATIVE_PYTHON": "1"},
+            capture_output=True, text=True, timeout=60, check=False,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+
     def test_file_collection_keeps_optional_owners_out_through_delivery(self):
         """Check the first real action in a clean interpreter for each install."""
         self.arrow()
