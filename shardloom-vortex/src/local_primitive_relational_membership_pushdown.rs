@@ -1,6 +1,7 @@
 //! A membership-only semi-join commutes with an inner equijoin when its
 //! entire key is supplied by one input. Reduce the probe before expanding
 //! matches, keeping the existing native hash set and the original output.
+use super::super::PipelineKind;
 use super::{
     Binder, JoinKind, Node, NodeKind, Result, ScanSource, Side, source_demand::ProjectionScope,
 };
@@ -48,10 +49,7 @@ impl Binder<'_> {
         else {
             return Ok(());
         };
-        let Some(scope) = build
-            .membership_scan()
-            .and_then(|node| self.projection_scope(node))
-        else {
+        let Some(scope) = self.membership_input_scope(build) else {
             return Ok(());
         };
         if !membership(filter, probe) || self.projection_scope(probe) != Some(scope) {
@@ -156,6 +154,35 @@ impl Binder<'_> {
                 .iter()
                 .all(|(name, _)| self.infallible_held_field(node, name)),
             _ => false,
+        }
+    }
+
+    // Only an independently grouped scan qualifies. Keep the aggregate
+    // itself intact, including all measures and their validation.
+    fn membership_input_scope(&self, mut node: &Node) -> Option<ProjectionScope> {
+        loop {
+            match &node.kind {
+                NodeKind::Filter { input, .. } | NodeKind::Project { input, .. } => node = input,
+                NodeKind::Pipeline { input, stages }
+                    if stages.iter().all(|stage| {
+                        matches!(
+                            stage.kind,
+                            PipelineKind::Filter(_) | PipelineKind::Project(_)
+                        )
+                    }) =>
+                {
+                    node = input;
+                }
+                NodeKind::Aggregate {
+                    input,
+                    spec,
+                    expansion: None,
+                    ..
+                } if !spec.groups.is_empty() && matches!(input.kind, NodeKind::Scan { .. }) => {
+                    return self.projection_scope(input);
+                }
+                _ => return None,
+            }
         }
     }
 }

@@ -337,15 +337,9 @@ impl<'a> Plan<'a> {
             .scan
             .as_ref()
             .map_or(batch_rows, |chain| chain.delivery_rows(batch_rows));
-        prepared.run_input(
-            &input,
-            context,
-            metrics,
-            input_rows,
-            None,
-            None,
-            &mut |array| execution.consume(&mut aggregate, array, context, batch_rows, &mut work),
-        )?;
+        prepared.run_input(&input, context, metrics, input_rows, None, &mut |array| {
+            execution.consume(&mut aggregate, array, context, batch_rows, &mut work)
+        })?;
         execution.finish(&mut aggregate, context, batch_rows)?;
         record_work(context, work)?;
         Ok(aggregate)
