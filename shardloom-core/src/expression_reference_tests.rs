@@ -120,6 +120,63 @@ fn reference_branches_resolve_types_without_evaluating_unused_values() {
 }
 
 #[test]
+fn decimal128_bounds_match_independent_digits_for_every_precision() {
+    for exponent in 0..=u8::MAX {
+        assert_eq!(
+            decimal128_power10(exponent),
+            10_i128.checked_pow(u32::from(exponent))
+        );
+    }
+    for precision in 1..=38_u8 {
+        let limit = 10_i128.pow(u32::from(precision));
+        for value in [
+            i128::MIN,
+            -limit - 1,
+            -limit,
+            -limit + 1,
+            -1,
+            0,
+            1,
+            limit - 1,
+            limit,
+            limit + 1,
+            i128::MAX,
+        ] {
+            let text = value.to_string();
+            let digits = text.trim_start_matches('-').len();
+            assert_eq!(usize::from(decimal128_digit_count(value)), digits);
+            let fits = digits <= usize::from(precision);
+            for scale in [0, precision / 2, precision] {
+                let bound = Decimal128Operand::decimal(value, precision, scale);
+                assert_eq!(bound.is_ok(), fits, "{text} at ({precision},{scale})");
+                if fits {
+                    assert_eq!(bound.unwrap().value(), value);
+                }
+            }
+            let parsed = parse_decimal128_text(&text, precision, 0);
+            assert_eq!(parsed.is_ok(), fits, "{text} at precision {precision}");
+            if fits {
+                assert_eq!(parsed.unwrap(), value);
+            }
+        }
+        let fraction = format!("-0.{}", "9".repeat(usize::from(precision)));
+        assert_eq!(
+            parse_decimal128_text(&fraction, precision, precision),
+            Ok(1 - limit)
+        );
+        assert_eq!(
+            parse_decimal128_text("-.1", precision, precision),
+            Ok(-limit / 10)
+        );
+        assert!(Decimal128Operand::decimal(0, precision, precision + 1).is_err());
+    }
+    for invalid in [0, 39, u8::MAX] {
+        assert!(Decimal128Operand::decimal(0, invalid, 0).is_err());
+        assert!(parse_decimal128_text("0", invalid, 0).is_err());
+    }
+}
+
+#[test]
 fn reference_decimal_branches_preserve_declared_common_domains_and_typed_nulls() {
     for (expression, value, dtype) in [
         (

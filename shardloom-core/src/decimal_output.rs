@@ -5,7 +5,7 @@
 
 use crate::{
     Result, ShardLoomError,
-    expression::{BinaryOp, Decimal128Operand},
+    expression::{BinaryOp, Decimal128Operand, decimal128_fits_precision},
 };
 use std::cmp::Ordering;
 
@@ -258,7 +258,7 @@ impl DecimalOutput {
                 .checked_add(u128::from(increment))
                 .ok_or_else(|| failed("final precision overflow"))?;
         }
-        if coefficient >= 10_u128.pow(u32::from(self.precision)) {
+        if !decimal128_fits_precision(coefficient, self.precision) {
             return Err(failed("final precision overflow"));
         }
         let coefficient =
