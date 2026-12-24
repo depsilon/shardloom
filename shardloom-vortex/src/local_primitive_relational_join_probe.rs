@@ -42,11 +42,16 @@ impl<'a> ProbeValidation<'a> {
         let Some((name, dtype)) = self.fact.fields.get(column) else {
             return false;
         };
-        if is_infallible_payload_dtype(dtype) || self.typed_fact && matches!(dtype, DType::Utf8(_))
+        // The previous join's checked gather owns its values. It still
+        // decides independently which filters may cross its own inputs.
+        if safe_storage(dtype)
+            || (self.typed_fact || matches!(self.fact.semantic_kind(), NodeKind::Join { .. }))
+                && intake_validated(dtype)
         {
             return true;
         }
-        if matches!(dtype, DType::Primitive(PType::F32 | PType::F64, _))
+        let float = matches!(dtype, DType::Primitive(PType::F32 | PType::F64, _));
+        if (float || matches!(dtype, DType::Decimal(..)))
             && let NodeKind::Scan {
                 source: ScanSource::File(index),
                 columns,
@@ -57,7 +62,7 @@ impl<'a> ProbeValidation<'a> {
             && let Some(file) = self.prepared.sources.get(*index)
             && provider::validated_payload(file.file(), name, dtype)
         {
-            self.used_footer = true;
+            self.used_footer |= float;
             return true;
         }
         false
@@ -73,7 +78,7 @@ impl<'a> ProbeValidation<'a> {
     /// Detaching a streamed build validated its payload. A resident
     /// build can supply additional evidence from its actual held values.
     pub(super) fn build(&self, dtype: &DType) -> bool {
-        is_infallible_payload_dtype(dtype) || self.detached_build && matches!(dtype, DType::Utf8(_))
+        safe_storage(dtype) || self.detached_build && intake_validated(dtype)
     }
 
     pub(super) fn record(&self, metrics: &Metrics<'_>) {
@@ -83,15 +88,14 @@ impl<'a> ProbeValidation<'a> {
     }
 }
 
-/// Private batch readers validate these fields before the join sees them.
+fn safe_storage(dtype: &DType) -> bool {
+    is_infallible_payload_dtype(dtype) || crate::native_temporal::accepts_all_storage_values(dtype)
+}
+
+/// Private batch intake and checked copies validate text and decimals.
 /// Floating point and restricted temporal values need stronger evidence.
 pub(super) fn intake_validated(dtype: &DType) -> bool {
-    match dtype {
-        DType::Bool(_) | DType::Utf8(_) | DType::Binary(_) | DType::Decimal(..) => true,
-        DType::Primitive(p, _) => p.is_int(),
-        DType::Extension(_) => crate::native_temporal::accepts_all_storage_values(dtype),
-        _ => false,
-    }
+    safe_storage(dtype) || matches!(dtype, DType::Utf8(_) | DType::Decimal(..))
 }
 
 fn validated_input(prepared: &PreparedVortexRelational, node: &Node, probe: bool) -> bool {
@@ -130,8 +134,7 @@ fn validated_input(prepared: &PreparedVortexRelational, node: &Node, probe: bool
             let file = file.file();
             node.fields.iter().enumerate().all(|(i, (name, dtype))| {
                 columns.get(i) == Some(name)
-                    && (is_infallible_payload_dtype(dtype)
-                        || crate::native_temporal::accepts_all_storage_values(dtype)
+                    && (safe_storage(dtype)
                         || matches!(dtype, DType::Decimal(..))
                             && file
                                 .dtype()
@@ -194,7 +197,7 @@ pub(super) fn input_filters(
             probe.push(mapped);
         } else if spec.kind == Kind::Inner
             && !spec.right_keys.is_empty()
-            && filter.small_key_domain()
+            && filter.selective_for_build()
             && *can_build.get_or_insert_with(|| {
                 validated_input(prepared, right, false) && validated_input(prepared, left, true)
             })

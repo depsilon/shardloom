@@ -1,5 +1,12 @@
 # Overall workload, December 22
 
+The [sparse key filter build](sparse-join-filters/README.md) is the current
+four-input reference. All 444 answers verified. The Parquet workflow
+fell from 12.109383 to 11.695604 s. Q07 improved on Parquet, ORC and
+IPC. Direct Vortex rose to 19.774385 s across all 111. The [timing
+tables](sparse-join-filters/timings.md) separate the full workflow and
+the 109 common competitor answers.
+
 The [shared build scan](shared-witness-build/README.md) removed one
 of three reads of the same input. Q21 improved on all four inputs,
 but the Parquet total rose to 12.155151 s. Drop the change.
@@ -7,9 +14,9 @@ but the Parquet total rose to 12.155151 s. Drop the change.
 The [signed witness trial](signed-witness-runs/README.md) improved Q04
 and Q21 on all inputs. The 111 Parquet workflows rose from 12.109383 to
 12.121214 s. Drop the extra run folding and keep decimal predicates
-as the reference.
+as that trial’s reference.
 
-The [decimal predicate build](decimal-predicates/README.md) is the current
+The [decimal predicate build](decimal-predicates/README.md) was the prior
 four-input reference. All 444 answers verified. The 111 Parquet workflows
 fell from 12.456216 to 12.109383 s. Q06 engine time fell by 64–72% across
 inputs. The [timing tables](decimal-predicates/timings.md) include the

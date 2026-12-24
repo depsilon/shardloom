@@ -538,6 +538,17 @@ if loaded:
         self.check_reader_pair("grouped-validation", "vortex", (
             (23_089_546_126, 23_597_784_749), (23_739_791_210, 24_258_268_591)))
 
+    def test_sparse_join_filters_replay_all_four_inputs(self):
+        root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
+        folder = root / "sparse-join-filters"
+        self.check_transition(root / "decimal-predicates", folder, 110, 0)
+        self.check_four_inputs(folder, "retain", {
+            "ShardLoom": (11_298_728_670, 11_695_604_118),
+            "Vortex": (19_264_376_044, 19_774_384_999),
+            "ORC": (15_787_342_333, 16_167_759_915),
+            "IPC": (10_589_804_628, 10_971_119_799),
+        })
+
     def test_shared_witness_build_replays_all_four_inputs(self):
         root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
         folder = root / "shared-witness-build"

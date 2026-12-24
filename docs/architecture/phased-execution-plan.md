@@ -560,6 +560,11 @@ records completed decisions. Preserve the per-request regressions.
         Q21 improved on all inputs. The two indexes still held the same
         number of entries. Drop the trial at 12.155151 s against
         12.109383 s for all 111 Parquet workflows.
+      - [x] [Reuse sparse build filters across joins](../benchmarks/overall-workload-2026-12-22/sparse-join-filters/README.md).
+        The shared filter removed 1,122,528 detached build rows on
+        an independent Q07 fixture. Retain at 11.695604 s against
+        12.109383 s for the 111 Parquet workflows. All 444 answers
+        verified. Direct Vortex still needs its own validation proof.
     - [ ] 11. Check lookup, range, membership and text predicates against
       clustered and scattered selections. Distinguish reads from probes.
       - [x] [Shared join filters](../benchmarks/overall-workload-2026-12-22/join-domains/README.md)

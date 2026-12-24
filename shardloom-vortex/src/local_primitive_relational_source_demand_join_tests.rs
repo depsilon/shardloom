@@ -739,6 +739,124 @@ fn downstream_build_key_prunes_both_inner_inputs_without_deduplicating_matches()
 }
 
 #[test]
+fn downstream_build_key_reuses_ordered_membership_across_a_sparse_domain() {
+    let domain: Vec<_> = (0..2048_i64).map(Some).collect();
+    let a = grouped_key_fixture(&domain, 256);
+    let b = grouped_key_fixture(&domain, 256);
+    for reversed in [false, true] {
+        let mut keys: Vec<_> = (0..256_i64).map(|i| Some(i * 8)).collect();
+        if reversed {
+            keys.reverse();
+        }
+        let c = grouped_key_fixture(&keys, 64);
+        let plan = join_build_domain(&a, &b, &c, JoinKind::Inner);
+        let prepared = prepare(&[&a, &b, &c], &plan);
+        let before = prepared.snapshot().reserved_without_source_segment_cache();
+        let result = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        let expected: Vec<_> = (0..256)
+            .map(|i| json!({"id": i * 8, "value": i * 8, "ordinal": if reversed { 255 - i } else { i }}))
+            .collect();
+        assert_eq!(json_rows(&result), expected);
+        let input = result.execution.input.as_ref().unwrap();
+        assert_eq!(input.join_build_rows_detached, 512);
+        drop(result);
+        assert_eq!(
+            prepared.snapshot().reserved_without_source_segment_cache(),
+            before
+        );
+    }
+}
+
+#[test]
+fn downstream_build_key_crosses_a_join_with_validated_payloads() {
+    let keys: Vec<_> = (0..2048_i64).map(Some).collect();
+    let a = ParquetFixture::with_batch_rows(
+        RecordBatch::try_from_iter([
+            ("n", key_batch(&keys).column(0).clone()),
+            (
+                "other",
+                Arc::new(arrow_array::Date32Array::from_iter_values(0..2048))
+                    as arrow_array::ArrayRef,
+            ),
+            (
+                "text",
+                Arc::new(
+                    arrow_array::Decimal128Array::from_iter_values(0..2048)
+                        .with_precision_and_scale(8, 2)
+                        .unwrap(),
+                ) as arrow_array::ArrayRef,
+            ),
+        ])
+        .unwrap(),
+        EnabledStatistics::Chunk,
+        256,
+    );
+    let b = grouped_key_fixture(&keys, 256);
+    let d = grouped_key_fixture(&keys, 256);
+    let c = grouped_key_fixture(&(0..256).map(|i| Some(i * 8)).collect::<Vec<_>>(), 64);
+    let VortexRelationalPlan::Join(mut last) = join_build_domain(&a, &b, &c, JoinKind::Inner)
+    else {
+        unreachable!();
+    };
+    last.left = VortexRelationalPlan::Join(Box::new(VortexRelationalJoin {
+        left: last.left,
+        right: d.scan(&["n", "text"], None),
+        kind: JoinKind::Inner,
+        keys: vec![VortexRelationalJoinKey {
+            left: ColumnRef::new("left_n").unwrap(),
+            right: ColumnRef::new("n").unwrap(),
+        }],
+        condition: None,
+        columns: [
+            (Side::Left, "left_n", "left_n"),
+            (Side::Left, "right_other", "right_other"),
+            (Side::Left, "left_other", "date"),
+            (Side::Left, "left_text", "amount"),
+            (Side::Right, "text", "label"),
+        ]
+        .into_iter()
+        .map(|(side, name, alias)| VortexRelationalJoinColumn {
+            side,
+            column: ColumnRef::new(name).unwrap(),
+            output_column: alias.into(),
+        })
+        .collect(),
+    }));
+    for name in ["date", "amount", "label"] {
+        last.columns.push(VortexRelationalJoinColumn {
+            side: Side::Left,
+            column: ColumnRef::new(name).unwrap(),
+            output_column: name.into(),
+        });
+    }
+    let plan = VortexRelationalPlan::Join(last);
+    let result = prepare(&[&a, &b, &c, &d], &plan)
+        .collect_jsonl(&CancellationToken::default())
+        .unwrap();
+    let rows = json_rows(&result);
+    assert_eq!(rows.len(), 256);
+    for (i, row) in rows.iter().enumerate() {
+        assert_eq!(row["id"], i * 8);
+        assert_eq!(row["value"], i * 8);
+        assert_eq!(row["ordinal"], i);
+        assert_eq!(row["label"], format!("λ-{}", i * 8));
+        assert!(!row["date"].is_null() && !row["amount"].is_null());
+    }
+    // d still needs its full build. The two other builds need just the winners.
+    assert_eq!(
+        result
+            .execution
+            .input
+            .as_ref()
+            .unwrap()
+            .join_build_rows_detached,
+        2048 + 2 * 256
+    );
+}
+
+#[test]
 fn downstream_build_key_cannot_hide_an_earlier_non_finite_payload() {
     let a = ParquetFixture::new();
     let b = ParquetFixture::new();
