@@ -858,7 +858,9 @@ impl Spec {
         *written = next;
         pairs.left.values.clear();
         pairs.right.values.clear();
-        pairs.probe_prefix = 0;
+        if let Some(prefix) = &mut pairs.probe_prefix {
+            *prefix = 0;
+        }
         Ok(())
     }
 }
@@ -890,11 +892,9 @@ pub(super) struct Pairs {
     left: ReservedVec<SourceRow>,
     right: ReservedVec<SourceRow>,
     limit: usize,
-    // Ordered probe rows 0..probe_prefix need no coordinates. The first
-    // duplicate, gap or missing side starts an explicit tail. Build rows
-    // keep their own ordering and nulls independently of this prefix.
-    probe_prefix: usize,
-    probe_only: bool,
+    // Some(n) is the implicit prefix 0..n of an exact membership selection.
+    // A gap materializes it into left. Right ordinals are never needed there.
+    probe_prefix: Option<usize>,
 }
 impl Pairs {
     fn new(limit: usize, memory: &LiveMemoryPool) -> Result<Self> {
@@ -905,40 +905,42 @@ impl Pairs {
         if limit == 0 {
             return Err(failed("output batch rows must be positive"));
         }
-        let left = ReservedVec::new(memory)?;
+        let mut left = ReservedVec::new(memory)?;
         let mut right = ReservedVec::new(memory)?;
         if !probe_only {
+            left.reserve(limit)?;
             right.reserve(limit)?;
         }
         Ok(Self {
             left,
             right,
             limit,
-            probe_prefix: 0,
-            probe_only,
+            probe_prefix: probe_only.then_some(0),
         })
     }
 
     fn len(&self) -> usize {
-        self.probe_prefix + self.left.values.len()
+        self.probe_prefix.unwrap_or(0) + self.left.values.len()
     }
 
-    /// Matching row counts alone cannot establish identity. A partial
-    /// prefix or a nullable outer side still uses the checked index owner.
+    /// Prefix identity is proved by ordered membership, never by equal
+    /// cardinality alone. A split output must still detach its selected rows.
     fn left_indices(
         &self,
         source_rows: usize,
         nullable: bool,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Option<TakeIndices>> {
-        if !nullable && self.probe_prefix == source_rows && self.left.values.is_empty() {
+        if self.probe_prefix == Some(source_rows) {
             return Ok(None);
         }
-        take_indices(source_rows, self.len(), nullable, context, |row| {
-            Ok(if row < self.probe_prefix {
+        let rows = self.len();
+        let prefix = self.probe_prefix == Some(rows);
+        take_indices(source_rows, rows, nullable, context, |row| {
+            Ok(if prefix {
                 Some(row)
             } else {
-                self.left.values[row - self.probe_prefix].get()
+                self.left.values[row].get()
             })
         })
         .map(Some)
@@ -950,31 +952,29 @@ impl Pairs {
         right: Option<usize>,
         context: &NativeExecutionContext<'_>,
     ) -> Result<()> {
-        if self.probe_only && (left.is_none() || right.is_some()) {
+        let Some(prefix) = &mut self.probe_prefix else {
+            let left = SourceRow::new(left)?;
+            let right = SourceRow::new(right)?;
+            self.left.values.push(left);
+            self.right.values.push(right);
+            return Ok(());
+        };
+        if left.is_none() || right.is_some() {
             return Err(failed("invalid native probe-only join coordinates"));
         }
-        let right = SourceRow::new(right)?;
-        if self.left.values.is_empty() && left == Some(self.probe_prefix) {
-            self.probe_prefix += 1;
-        } else {
-            let position = SourceRow::new(left)?;
-            if self.left.values.is_empty() {
+        if self.left.values.is_empty() && left == Some(*prefix) {
+            *prefix += 1;
+            return Ok(());
+        }
+        self.left.reserve(*prefix + 1)?;
+        for row in 0..*prefix {
+            if row.is_multiple_of(1024) {
                 context.check_cancelled()?;
-                if !self.probe_only {
-                    // One admission covers this and later batches, even when
-                    // a later tail starts earlier in the probe.
-                    self.left.reserve(self.limit)?;
-                }
             }
-            if self.probe_only {
-                self.left.push(position)?;
-            } else {
-                self.left.values.push(position);
-            }
+            self.left.values.push(SourceRow::new(Some(row))?);
         }
-        if !self.probe_only {
-            self.right.values.push(right);
-        }
+        *prefix = 0;
+        self.left.values.push(SourceRow::new(left)?);
         Ok(())
     }
 }
