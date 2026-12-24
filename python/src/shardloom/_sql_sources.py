@@ -77,9 +77,7 @@ def declare_sql(
             if limits != frame.resource_limits:
                 # Resource inheritance changes the action grant only. Keep
                 # the exact declaration used to discover the bound inputs.
-                constrained = replace(frame, resource_limits=limits)
-                object.__setattr__(constrained, "_native_plan", frame._native_plan)
-                frame = constrained
+                frame = replace(frame, resource_limits=limits)
     return frame
 
 

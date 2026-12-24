@@ -1,10 +1,14 @@
 # Overall workload, December 22
 
-The [shared label build](shared-label-positions/README.md) is the current
+The [shared declaration build](declaration-owners/README.md) is the current
 four-input reference. All 444 answers verified. Parquet SQL through Arrow
-fell from 14.542350 s to 14.446875 s. The
-[tables](shared-label-positions/timings.md) separate all 111 calls from
-the 109 matching competitor answers.
+fell from 14.446875 s to 14.125529 s. The [tables](declaration-owners/timings.md)
+separate all 111 calls from the 109 matching competitor answers. The native
+binaries were unchanged. Keep the observed engine variation separate from
+the evidence of work removed during declaration.
+
+The [shared label build](shared-label-positions/README.md) reduced Parquet
+SQL through Arrow from 14.542350 s to 14.446875 s.
 
 The [mixed group build](mixed-group-ordinals/README.md) reduced Parquet
 SQL through Arrow from 15.451636 s to 14.542350 s.

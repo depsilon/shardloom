@@ -66,9 +66,9 @@ def _source_plan(backend, source, binding_for, spill):
     root = source.relation
     if root is None:
         arguments = _input_arguments((source,), binding_for)
-        parents = [plan for _, plan in arguments.pop("relations")]
+        parents = arguments.pop("relations")
         if parents:
-            return parents[0]
+            return parents[0][1]
         scan = backend.module.Relation.scan(source.uri)
         return backend.session.plan(scan, **arguments, spill=spill)
     relations = [(name, binding_for(value)) for name, value in root.relations]
@@ -78,25 +78,28 @@ def _source_plan(backend, source, binding_for, spill):
         left, right = (plan for _, plan in relations)
         relation = left.as_relation().set_operation(right.as_relation(), kind=root._declaration)
         return backend.session.plan(relation, inputs=[left, right], spill=spill)
-    parameters = [(name, native_parameter(backend.module, value)) for name, value in root.parameters]
-    return backend.session.sql(
-        root.statement, **_input_arguments(root.source_bindings, binding_for, relations=relations),
-        parameters=parameters, spill=spill,
-    )
+    parameters = [
+        (name, native_parameter(backend.module, value)) for name, value in root.parameters
+    ] if root.parameters else None
+    arguments = _input_arguments(root.source_bindings, binding_for, relations=relations)
+    if parameters is not None:
+        arguments["parameters"] = parameters
+    return backend.session.sql(root.statement, **arguments, spill=spill)
 
 
 def native_declaration(backend, frame, spill=None, *, inspect_only=False):
     """Bind the immutable relation graph once in dependency order, without I/O."""
     from ._native_backend import _checked_native_call
 
-    # A frozen frame and its source each own a distinct state. Replacing a
-    # declaration (including its snapshot) creates a fresh state. Only the
-    # session and spill options can vary across uses of the same owner.
-    key = (id(backend), spill)
+    # A frame without operations shares its immutable source's owner.
+    # A transform has its own state. Spill is the only mutable binding
+    # option inside one backend's registry.
+    key = (spill,)
     root = frame._native_plan
     with root.lock:
-        if root.key == key and root.plan is not None:
-            return root.plan
+        plan = root.lookup(backend, key)
+        if plan is not None:
+            return plan
 
     # Hold the exact native plan we saw, even if another action prepares the same
     # child with different spill options before its parent has been lowered.
@@ -108,16 +111,15 @@ def native_declaration(backend, frame, spill=None, *, inspect_only=False):
     def publish_locked(state, plan):
         bound[state] = plan
         if not inspect_only:
-            state.key, state.plan = key, plan
-            with backend._plans_lock:
-                backend._plans.add(state)
+            state.publish(backend, key, plan)
 
     def source_binding(source):
         state = source._native_plan
         if state not in bound:
             with state.lock:
-                if state.key == key and state.plan is not None:
-                    bound[state] = state.plan
+                plan = state.lookup(backend, key)
+                if plan is not None:
+                    bound[state] = plan
                 else:
                     plan = _checked_native_call(_source_plan, backend, source, binding_for, spill)
                     publish_locked(state, plan)
@@ -133,12 +135,16 @@ def native_declaration(backend, frame, spill=None, *, inspect_only=False):
         if not ready:
             if state in active:
                 raise ValueError("cyclic relation declaration is not supported")
-            with state.lock:
-                if state.key == key and state.plan is not None:
-                    bound[state] = state.plan
+            if state is not root:
+                with state.lock:
+                    plan = state.lookup(backend, key)
+                if plan is not None:
+                    bound[state] = plan
                     continue
             # Reject conflicting sources before binding any child.
-            declared = unique_sources(current._declared_sources())
+            declared = current._declared_sources()
+            if len(declared) > 1:
+                declared = unique_sources(declared)
             active.add(state)
             pending.append((current, True))
             children = {}
@@ -154,6 +160,6 @@ def native_declaration(backend, frame, spill=None, *, inspect_only=False):
         if current.operations:
             from ._native_stages import bind_stages
             binding = bind_stages(backend, current, binding, binding_for, spill)
-        with state.lock:
-            publish_locked(state, binding)
+            with state.lock:
+                publish_locked(state, binding)
     return bound[root]

@@ -150,12 +150,27 @@ def _spill_argument(spill):
 
 
 class NativePlanState:
-    """Plan-local ownership; no result replay or process-global handle cache."""
+    """One declaration per immutable owner. All access holds the state lock."""
+
+    __slots__ = ("lock", "registry", "key", "plan", "__weakref__")
 
     def __init__(self):
         self.lock = threading.Lock()
-        self.key = None
-        self.plan = None
+        self.registry = self.key = self.plan = None
+
+    def lookup(self, backend, key):
+        if self.registry is backend._plans and self.key == key:
+            return self.plan
+        return None
+
+    def publish(self, backend, key, plan):
+        # A registry holds weak references only. Its identity outlives a
+        # recycled backend address without keeping the client itself alive.
+        if self.registry is not backend._plans:
+            with backend._plans_lock:
+                backend._plans.add(self)
+            self.registry = backend._plans
+        self.key, self.plan = key, plan
 
 
 def execution_envelope(fields, *, result=None, operation="collect"):
@@ -256,9 +271,11 @@ class NativeBackend(_NativeMethods):
             states = list(self._plans)
         for state in states:
             with state.lock:
-                if state.plan is not None:
+                # The same immutable source may have been rebound by a
+                # different client since this registry saw it.
+                if state.registry is self._plans and state.plan is not None:
                     _checked_native_call(state.plan.release_prepared)
-                state.key, state.plan = None, None
+                    state.key, state.plan = None, None
 
     def _plan(self, request, allocation, *, resources=None, inspect_only=False):
         if request.get("fanout_outputs") and request.get("requested_output", "collect") == "collect":

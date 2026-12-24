@@ -708,7 +708,7 @@ class LazyFrame(_FrameMethods):
     engine_mode: str = "auto"
     resources: ExecutionResources | _LocalRequest | None = None
     resource_limits: ExecutionResourceLimits | None = None
-    _native_plan: NativePlanState = field(default_factory=NativePlanState, init=False, repr=False, compare=False)
+    _native_plan: NativePlanState = field(init=False, repr=False, compare=False)
 
     @classmethod
     def from_sql(
@@ -787,6 +787,10 @@ class LazyFrame(_FrameMethods):
         # direct construction and dataclasses.replace with a new sequence.
         operations = tuple(self.operations)
         object.__setattr__(self, "operations", operations)
+        # A scan, SQL statement or typed set with no added operations
+        # already has a declaration owner, including its lock and release.
+        state = NativePlanState() if operations else self.source._native_plan
+        object.__setattr__(self, "_native_plan", state)
         limits = merge_resource_limits(
             self.resource_limits, getattr(self.client, "resource_limits", None),
             *(op.resource_limits for op in operations),
@@ -1107,6 +1111,10 @@ class LazyFrame(_FrameMethods):
             engine_mode=engine_mode, resources=self.resources, resource_limits=self.resource_limits,
         )
         object.__setattr__(frame, "operations", self.operations + added)
+        if not added:
+            # Engine mode belongs to the action. A transformed prefix
+            # must never publish its declaration in the bare source slot.
+            object.__setattr__(frame, "_native_plan", self._native_plan)
         return frame
 
     def _with_rewritten_projection(
@@ -1189,6 +1197,8 @@ class LazyFrame(_FrameMethods):
 
     def _declared_sources(self) -> tuple[WorkflowSource, ...]:
         root = self.source.relation.source_bindings if self.source.relation is not None else (self.source,)
+        if not self.operations:
+            return root
         sources = list(root)
         for operation in self.operations:
             # The rendered join and the retained stage must declare the same

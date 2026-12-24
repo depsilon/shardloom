@@ -90,6 +90,10 @@ class NativeInputs:
 
 def graph_arguments(sources, binding_for, *, relations=()):
     """Owner conflicts were checked across the whole graph before binding."""
+    if not sources:
+        # Bound parents already own their inputs. Leave absent categories
+        # to the Rust session defaults for both SQL and DataFrame stages.
+        return {"relations": relations}
     args = NativeInputs()
     relations = list(relations)
     seen = set()
