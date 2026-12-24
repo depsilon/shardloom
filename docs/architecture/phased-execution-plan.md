@@ -507,6 +507,13 @@ records completed decisions. Preserve the per-request regressions.
     - [ ] 15. Check remaining import, context, binder and CLI variation
       against the [first-use evidence](../benchmarks/overall-workload-2026-12-22/first-use/README.md).
       Separate source, installed and repeated calls. Keep row delivery closed.
+      - [x] [Share declaration owners](../benchmarks/overall-workload-2026-12-22/declaration-owners/README.md)
+        for untransformed SQL and DataFrame sources. Both binders now
+        release only their own registrations. Retain `e1b4c9624` with 444
+        verified answers and 14.125529 s for Parquet SQL through Arrow.
+        SQL declaration fell by 0.576 ms and setup rose by 3.494 ms.
+        The native binaries were unchanged. Keep context imports and
+        native session admission separate from this result.
   - **Conditions for every trial.** Start from the last retained build.
     Validate ordinary and renamed cases, adverse inputs, five equivalent
     public surfaces, memory pressure, cancellation and error order. Show
