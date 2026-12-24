@@ -501,6 +501,17 @@ if loaded:
         self.check_reader_pair("grouped-validation", "vortex", (
             (23_089_546_126, 23_597_784_749), (23_739_791_210, 24_258_268_591)))
 
+    def test_integer_ordering_replays_all_four_inputs(self):
+        root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
+        folder = root / "integer-ordering"
+        self.check_transition(root / "integer-distinct", folder, 110, 0)
+        self.check_four_inputs(folder, "retain", {
+            "ShardLoom": (13_122_143_955, 13_520_781_914),
+            "Vortex": (19_751_790_213, 20_258_368_632),
+            "ORC": (17_097_497_249, 17_476_325_579),
+            "IPC": (11_972_644_706, 12_349_765_457),
+        })
+
     def test_integer_distinct_replays_all_four_inputs(self):
         root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
         folder = root / "integer-distinct"

@@ -1,6 +1,13 @@
 # Overall workload, December 22
 
-The [integer DISTINCT build](integer-distinct/README.md) is the current
+The [integer ordering build](integer-ordering/README.md) is the current
+four-input reference. All 444 answers verified. The 111 Parquet workflows
+fell from 13.536111 to 13.520782 s. The nine Top-K queries used less
+engine time on every input. The full direct Vortex, ORC and IPC totals
+rose. The [tables](integer-ordering/timings.md) include 109 answers
+shared with Polars, DuckDB and DataFusion.
+
+The [integer DISTINCT build](integer-distinct/README.md) was the prior
 four-input reference. All 444 answers verified. The 111 Parquet workflows
 fell from 13.865002 to 13.536111 s. Four large distinct counts used
 74.6% less engine time on Parquet. Their direct Vortex total rose 5.8%.
