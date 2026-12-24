@@ -8,6 +8,9 @@ use vortex::array::{
     extension::datetime::{Date, TimeUnit, Timestamp},
 };
 
+#[path = "native_relational_sort_batch_tests.rs"]
+mod batch_tests;
+
 fn record(keys: ArrayRef, payload: ArrayRef) -> ArrayRef {
     let count = keys.len();
     StructArray::new(

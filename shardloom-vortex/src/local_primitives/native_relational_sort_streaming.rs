@@ -109,15 +109,29 @@ impl<'a> StreamingPrefix<'a> {
             // Only compaction establishes K winners in one sorted batch.
             // A set of tiny owned inputs can have K rows in arbitrary order.
             let settled = !self.positions.values.is_empty();
+            // Only the exact, immutable integer record can cross validation
+            // pages as a unit. Keep ordinary key checks and the same lifetime
+            // for payloads. Rich or deferred pages still fail in source order.
+            let covered = input_rows > self.validation_rows
+                && native_payload::prove_integer_record(&array, fields, context)?;
+            #[cfg(all(test, debug_assertions))]
+            if covered {
+                crate::local_primitives::native_relational_observation::record(|counts| {
+                    counts.sort_covered_batches += 1;
+                    counts.sort_covered_pages += input_rows.div_ceil(self.validation_rows) as u64;
+                });
+            }
             let mut check_page = |page: ArrayRef| {
-                native_payload::validate_record(&page, fields, context)?;
+                if !covered {
+                    native_payload::validate_record(&page, fields, context)?;
+                }
                 let batch = self.sort.checked_batch(page, context)?;
                 if !settled || !super::numeric::outside_prefix(&self.sort, &batch, context)? {
                     self.sort.table.push(batch)?;
                 }
                 Ok(())
             };
-            if input_rows > self.validation_rows {
+            if !covered && input_rows > self.validation_rows {
                 LocalSelection::all(input_rows).for_each_batch(
                     &array,
                     fields,

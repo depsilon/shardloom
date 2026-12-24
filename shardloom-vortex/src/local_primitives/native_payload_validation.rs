@@ -14,6 +14,7 @@ use vortex::array::{
 #[path = "native_payload_validation_typed.rs"]
 mod typed;
 pub(super) use typed::dictionary::checked_selection;
+pub(in crate::local_primitives) use typed::prove_integer_record;
 pub(super) use typed::{prove_decimal, prove_nested, prove_selection};
 
 /// A complete source or slice has already resolved its row domain. Never
