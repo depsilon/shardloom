@@ -72,18 +72,17 @@ impl Binder<'_> {
             {
                 self.projection_scope(input)
             }
-            // An independently grouped local scan owns its result. Parent
-            // demand can discard unused join payload on either side of it.
-            // The aggregate itself remains a barrier in narrow_source_demand:
-            // it still computes and validates every key and measure.
+            // A grouped result can carry the ownership proof of a whole
+            // bound input, including joins. Parent demand may narrow its
+            // peers. It stops at the aggregate itself, which still consumes
+            // and validates every key and measure. Held inputs retain their
+            // individual value checks. Mixed and external trees stay opaque.
             NodeKind::Aggregate {
                 input,
                 spec,
                 expansion: None,
                 ..
-            } if !spec.groups.is_empty() && matches!(input.kind, NodeKind::Scan { .. }) => {
-                self.projection_scope(input).filter(|scope| *scope == Local)
-            }
+            } if !spec.groups.is_empty() => self.projection_scope(input),
             NodeKind::Join { left, right, .. } => {
                 let scope = self.projection_scope(left)?;
                 (self.projection_scope(right)? == scope).then_some(scope)

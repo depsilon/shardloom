@@ -705,6 +705,66 @@ fn decimal_build(proven: bool, last: i128) -> super::super::super::Fixture {
 }
 
 #[test]
+fn held_grouped_build_narrows_proven_columns_and_keeps_hidden_checks() {
+    use super::super::super::{Fixture, join, keyed, policy};
+
+    let source = Fixture::new(keyed(&[Some(2), Some(2), Some(3), None], &[9, 4, 5, 6]), 2);
+    for (proven, last) in [(true, 9999), (false, 9999), (false, 10000)] {
+        let probe = decimal_build(proven, last);
+        let VortexRelationalPlan::Join(mut outer) = join(&probe, &source, JoinKind::Left) else {
+            unreachable!()
+        };
+        outer.right = VortexRelationalPlan::Aggregate(Box::new(VortexRelationalAggregate {
+            input: source.scan(),
+            group_by: vec![ColumnRef::new("entity").unwrap()],
+            grouping_sets: None,
+            measures: vec![VortexSimpleAggregateMeasure::new(
+                "min",
+                Some(ColumnRef::new("amount").unwrap()),
+                "amount".to_owned(),
+            )],
+        }));
+        let plan = project(
+            VortexRelationalPlan::Filter(Box::new(VortexRelationalFilter {
+                input: VortexRelationalPlan::Join(outer),
+                predicate: cmp_i64("credit", ComparisonOp::Lt, 5),
+            })),
+            &[("credit", "winner")],
+        );
+        let prepared = prepare_relational(&plan, policy()).unwrap();
+        let PreparedRoot::Bound(root) = &prepared.root else {
+            panic!("expected bound plan")
+        };
+        let mut node = root;
+        loop {
+            match &node.kind {
+                NodeKind::Project { input, .. }
+                | NodeKind::Filter { input, .. }
+                | NodeKind::Pipeline { input, .. } => node = input,
+                NodeKind::Join { left, spec, .. } => {
+                    assert_eq!(node.fields.len(), 1);
+                    assert_eq!(left.fields.len(), if proven { 1 } else { 2 });
+                    assert_eq!(spec.retained.is_some(), !proven);
+                    break;
+                }
+                _ => panic!("expected join below the filter"),
+            }
+        }
+        let result = prepared.collect_jsonl(&CancellationToken::default());
+        if last == 10000 {
+            // The invalid decimal belongs to a row the parent filter removes.
+            let error = result.err().expect("hidden decimal must still be checked");
+            assert!(error.to_string().contains("precision"), "{error}");
+        } else {
+            assert_eq!(
+                json_rows(&result.unwrap()),
+                vec![json!({"winner":4}), json!({"winner":4})]
+            );
+        }
+    }
+}
+
+#[test]
 fn held_membership_can_filter_a_validated_join_before_fanout_but_not_hide_invalid_decimals() {
     use super::super::super::{Fixture, join, keyed, policy};
     use vortex::array::{IntoArray as _, arrays::VarBinViewArray};
