@@ -1,5 +1,10 @@
 # Overall workload, December 22
 
+The [signed witness trial](signed-witness-runs/README.md) improved Q04
+and Q21 on all inputs. The 111 Parquet workflows rose from 12.109383 to
+12.121214 s. Drop the extra run folding and keep decimal predicates
+as the reference.
+
 The [decimal predicate build](decimal-predicates/README.md) is the current
 four-input reference. All 444 answers verified. The 111 Parquet workflows
 fell from 12.456216 to 12.109383 s. Q06 engine time fell by 64–72% across

@@ -501,6 +501,17 @@ if loaded:
         self.check_reader_pair("grouped-validation", "vortex", (
             (23_089_546_126, 23_597_784_749), (23_739_791_210, 24_258_268_591)))
 
+    def test_signed_witness_runs_replay_all_four_inputs(self):
+        root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
+        folder = root / "signed-witness-runs"
+        self.check_transition(root / "decimal-predicates", folder, 110, 0)
+        self.check_four_inputs(folder, "drop", {
+            "ShardLoom": (11_726_115_675, 12_121_214_123),
+            "Vortex": (19_122_647_249, 19_632_860_294),
+            "ORC": (16_337_097_992, 16_717_149_086),
+            "IPC": (11_113_436_541, 11_494_873_706),
+        })
+
     def test_decimal_predicates_replay_all_four_inputs(self):
         root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
         folder = root / "decimal-predicates"

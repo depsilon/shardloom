@@ -550,6 +550,11 @@ records completed decisions. Preserve the per-request regressions.
         12.456216 to 12.109383 s. Q06 used 64–72% less engine time on
         every input. Retain `61587423d`. Keep independent evaluation for
         inexact scaling and competing error sources.
+      - [x] [Combine adjacent signed join witnesses](../benchmarks/overall-workload-2026-12-22/signed-witness-runs/README.md).
+        Q04 and Q21 improved on all inputs. The 111 Parquet workflows
+        rose from 12.109383 to 12.121214 s. Drop the change and preserve
+        the previous membership semantics. Check repeated source reads
+        before another change to the witness index.
     - [ ] 11. Check lookup, range, membership and text predicates against
       clustered and scattered selections. Distinguish reads from probes.
       - [x] [Shared join filters](../benchmarks/overall-workload-2026-12-22/join-domains/README.md)
