@@ -1,7 +1,7 @@
 //! Optional adaptation of an immutable, fully validated native join build.
 
 use super::super::native_capacity::{ReservedVec, bytes, has_headroom};
-use super::{EMPTY, RowIndex, failed, runs::Runs};
+use super::{EMPTY, Entries, RowIndex, failed, runs::Runs};
 use shardloom_core::{Result, ShardLoomError, native_join_work::NativeJoinWork};
 use shardloom_exec::compute_pool::CancellationToken;
 use std::sync::{
@@ -164,7 +164,8 @@ impl RowIndex {
         work.runtime_filter.ordered_range_builds = 1;
         work.runtime_filter.ordered_range_rows = runs.rows() as u64;
         work.runtime_filter.ordered_range_bytes = runs.retained_bytes()?;
-        work.skew.considered = 1;
+        // Set entries have no duplicate chain to accelerate.
+        work.skew.considered = u64::from(matches!(self.entries, Entries::Linked(_)));
         if runs.has_duplicates() {
             for entry in 0..runs.len() {
                 if entry.is_multiple_of(1024) {
@@ -237,7 +238,7 @@ impl RowIndex {
                 work.runtime_filter.declined_memory = 1;
             }
         }
-        if !matches!(keys, JoinKeys::Membership(_)) {
+        if !matches!(keys, JoinKeys::Membership(_)) && matches!(self.entries, Entries::Linked(_)) {
             work.skew.considered = 1;
             let mut groups = 0usize;
             let mut rows = 0usize;

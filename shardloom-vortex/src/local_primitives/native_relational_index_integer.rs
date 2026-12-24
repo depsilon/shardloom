@@ -44,17 +44,21 @@ pub(in super::super) enum Admission {
 }
 
 impl Directory {
+    pub(in super::super) fn from_order(index: &RowIndex) -> Option<Self> {
+        index
+            .ordinals()
+            .map(Self::Ordered)
+            .or_else(|| index.runs().cloned().map(Self::Runs))
+    }
+
     pub(in super::super) fn prepare(
         right: &Table,
         index: &RowIndex,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Admission> {
         context.check_cancelled()?;
-        if let Some(ordinals) = index.ordinals() {
-            return Ok(Admission::Admitted(Self::Ordered(ordinals)));
-        }
-        if let Some(runs) = index.runs() {
-            return Ok(Admission::Admitted(Self::Runs(runs.clone())));
+        if let Some(directory) = Self::from_order(index) {
+            return Ok(Admission::Admitted(directory));
         }
         let keys = index.unique_rows();
         if keys < MIN_KEYS {

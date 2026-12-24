@@ -111,11 +111,11 @@ impl State {
     }
 
     /// The sealed membership index remains the authority for all physical
-    /// representations. Only its exact ordinal proof can replace a lookup.
+    /// representations. Only its exact interval or run proof replaces a lookup.
     pub(super) fn reuse_membership(&mut self, index: &RowIndex) {
-        if let Some(order) = index.ordinals() {
+        if let Some(directory) = Directory::from_order(index) {
             self.considered = true;
-            self.install(index, Admission::Admitted(Directory::Ordered(order)));
+            self.install(index, Admission::Admitted(directory));
         }
     }
 

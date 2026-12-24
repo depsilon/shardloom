@@ -103,7 +103,7 @@ impl<'a> IntegerKey<'a> {
         Self::from_view(batch.first_key()?, batch.len())
     }
 
-    fn from_view(view: KeyView<'a>, rows: usize) -> Result<Option<Self>> {
+    pub(super) fn from_view(view: KeyView<'a>, rows: usize) -> Result<Option<Self>> {
         let Some((KeyColumn::Numeric(owner), selection)) = view.flat() else {
             return Ok(None);
         };

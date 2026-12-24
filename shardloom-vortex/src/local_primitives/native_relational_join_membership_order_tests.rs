@@ -30,6 +30,7 @@ fn membership_order_shares_one_proof_after_deduplication_without_a_filter_grant(
                     .with_native_execution_context(&CancellationToken::default(), |context| {
                         let binding = signed_spec(kind);
                         let mut join = Join::bound(&binding, &probe_schema(), context.memory())?;
+                        let base = memory.snapshot().reserved_bytes;
                         for (i, chunk) in right.chunks(17).enumerate() {
                             join.build(signed_input(chunk, i * 17, i % 3), context, 13)?;
                         }
@@ -39,7 +40,12 @@ fn membership_order_shares_one_proof_after_deduplication_without_a_filter_grant(
                         let shared = join.into_shared(&probe_schema(), context)?;
                         let filters = shared.probe_runtime_filters(context)?;
                         drop(pressure);
-                        assert_eq!(memory.snapshot().reserved_bytes, before.reserved_bytes);
+                        // The late duplicate forced a hash replay. A full
+                        // ordinal proof releases both that index and its keys.
+                        assert_eq!(memory.snapshot().reserved_bytes, base);
+                        assert_eq!(shared.index.unique_rows(), 128);
+                        assert!(shared.index.consecutive().is_some());
+                        assert!(before.reserved_bytes > 128 * 8);
                         let work = shared.join_work()?;
                         assert_eq!(
                             (
@@ -138,7 +144,7 @@ fn membership_order_preserves_position_output_and_rechecks_each_physical_batch()
         let left = [Some(127), None, Some(128), Some(0), Some(0)];
         for kind in [Kind::LeftSemi, Kind::LeftAnti] {
             let binding = signed_spec(kind);
-            let mut join = Join::new(&binding,context.memory())?;
+            let mut join = Join::bound(&binding, &probe_schema(), context.memory())?;
             join.build(signed_input(&right, 0, 0), context, 17)?;
             join.finish_build(Some(&probe_schema()), context)?;
             let wrong = input(&[Some(127),None,Some(128),Some(0),Some(u64::MAX)], &[0,1,2,3,4]);
@@ -175,6 +181,116 @@ fn membership_order_preserves_position_output_and_rechecks_each_physical_batch()
     }).unwrap();
     drop(session);
     assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn signed_membership_uses_the_sealed_index_for_both_matches_and_misses() {
+    for step in [1_i64, 3, -3, 97, -97] {
+        let start = if step > 0 { i64::MIN } else { i64::MAX };
+        let at = |i: i64| Some(start + step * i);
+        for kind in [Kind::LeftSemi, Kind::LeftAnti] {
+            for inversion in [false, true] {
+                let mut right: Vec<_> = (0..257).flat_map(|i| [at(i), None, at(i)]).collect();
+                if inversion {
+                    // A previously unseen key invalidates order. Unlike
+                    // an old duplicate it cannot use the first-key interval.
+                    right.push(at(272));
+                    right.push(at(258));
+                }
+                let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+                let memory = session.memory().clone();
+                session
+                    .with_native_execution_context(&CancellationToken::default(), |context| {
+                        let spec = signed_spec(kind);
+                        let mut join = Join::bound(&spec, &probe_schema(), context.memory())?;
+                        assert!(join.consumes_signed_build(&probe_schema()[..1]));
+                        assert!(!join.consumes_signed_build(&probe_schema()));
+                        for (i, part) in right.chunks(31).enumerate() {
+                            join.build(signed_input(part, 0, i % 3), context, 3)?;
+                        }
+                        let mut join = join.into_shared(&probe_schema(), context)?;
+                        let Some(Existence::Signed(keys)) = &join.existence else {
+                            panic!("signed semi / anti keys");
+                        };
+                        assert_eq!(join.right.rows(), 0);
+                        assert_eq!(join.index.unique_rows(), if inversion { 259 } else { 257 });
+                        assert_eq!(keys.len(), if inversion { 259 } else { 0 });
+                        assert_eq!(join.index.consecutive().is_some(), !inversion && step == 1);
+                        assert_eq!(join.index.runs().is_some(), !inversion && step != 1);
+                        assert_eq!(join.join_work()?.skew.considered, 0);
+                        let filters = join.probe_runtime_filters(context)?;
+                        assert_eq!(filters.len(), usize::from(kind == Kind::LeftSemi));
+                        assert!(
+                            join.build(signed_input(&[at(99)], 0, 1), context, 1)
+                                .is_err()
+                        );
+                        let left = [
+                            at(0),
+                            at(64),
+                            None,
+                            at(258),
+                            at(257),
+                            at(272),
+                            at(256),
+                            Some(start + step.signum()),
+                        ];
+                        let input = signed_input(&left, 0, 2);
+                        let expected = reference(&left, &right, kind);
+                        let mut pairs_out = Vec::new();
+                        join.consume_shared(input.clone(), context, 3, &mut |data| {
+                            pairs_out.extend(pairs(&data));
+                            Ok(())
+                        })?;
+                        assert_eq!(pairs_out, expected);
+                        let batch = Batch::new(input, &spec.left_keys, context)?;
+                        let mut matched = Vec::new();
+                        join.match_positions(&batch, context, 2, &mut |parents, build| {
+                            assert!(matches!(build, BuildRows::Borrowed(None)));
+                            matched.extend(parents.iter().map(|&row| (Some(row as u64), None)));
+                            Ok(())
+                        })?;
+                        assert_eq!(matched, expected);
+                        Ok(())
+                    })
+                    .unwrap();
+                drop(session);
+                assert_eq!(memory.snapshot().reserved_bytes, 0);
+                assert_eq!(memory.snapshot().denied_reservations, 0);
+            }
+        }
+    }
+}
+
+#[test]
+fn signed_membership_refunds_an_unordered_prefix_on_denial_and_cancellation() {
+    let session = ResidentVortexSession::new(1 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    for cancel in [false, true] {
+        let token = CancellationToken::default();
+        let result = session.with_native_execution_context(&token, |context| {
+            let spec = signed_spec(Kind::LeftAnti);
+            let mut join = Join::bound(&spec, &probe_schema(), context.memory())?;
+            let base = memory.snapshot().reserved_bytes;
+            let keys: Vec<_> = (0..4096).map(Some).collect();
+            join.build(signed_input(&keys, 0, 0), context, 32)?;
+            assert_eq!(join.index.unique_rows(), 0);
+            // Only the distinct i64 keys remain, no source selection or record.
+            assert_eq!(memory.snapshot().reserved_bytes - base, 4096 * 8);
+            let before = memory.snapshot();
+            let _held = memory.reserve(before.limit_bytes - before.reserved_bytes - 4096)?;
+            if cancel {
+                token.cancel();
+            }
+            join.build(signed_input(&[Some(-1)], 0, 0), context, 32)
+        });
+        let error = result.unwrap_err();
+        assert_eq!(
+            matches!(error, shardloom_core::ShardLoomError::Cancelled(_)),
+            cancel
+        );
+        assert_eq!(memory.snapshot().reserved_bytes, 0);
+        assert_eq!(memory.snapshot().denied_reservations, 1);
+    }
 }
 
 #[test]
