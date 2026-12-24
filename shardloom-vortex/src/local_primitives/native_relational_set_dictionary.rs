@@ -24,18 +24,92 @@ fn mask_word(valid: &Mask, domain_len: usize, word_idx: usize) -> u64 {
     word
 }
 
-/// Owned snapshot of a small dictionary domain under the operator memory pool;
-/// retains zero input `ArrayRef`, `BufferHandle`, or `MemoryLease` aliases.
-pub(super) struct Snapshot {
+/// Alignment-free label bytes. Both dictionary snapshots and mixed
+/// keys own only the bytes they keep, independent of any input buffer.
+pub(super) struct Labels {
     offsets: ReservedVec<u32>,
     bytes: ReservedVec<u8>,
+}
+
+impl Labels {
+    pub(super) fn payload(
+        domain: &VariableDomain,
+        valid: &Mask,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Option<usize>> {
+        let mut total = 0_usize;
+        for idx in 0..domain.len() {
+            if idx.is_multiple_of(1024) {
+                context.check_cancelled()?;
+            }
+            if valid.value(idx) {
+                let Some(next) = total.checked_add(domain.borrowed_bytes(idx)?.len()) else {
+                    return Ok(None);
+                };
+                total = next;
+            }
+        }
+        Ok(u32::try_from(total).is_ok().then_some(total))
+    }
+
+    pub(super) fn reserve(
+        count: usize,
+        payload: usize,
+        additional: u64,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Option<Self>> {
+        let Some(entries) = count.checked_add(1) else {
+            return Ok(None);
+        };
+        let needed = bytes::<u32>(entries)?
+            .checked_add(bytes::<u8>(payload)?)
+            .and_then(|total| total.checked_add(additional));
+        let memory = context.memory();
+        if needed.is_none_or(|total| !has_headroom(memory, total)) {
+            return Ok(None);
+        }
+        let Some(mut offsets) = ReservedVec::try_with_capacity(memory, entries)? else {
+            return Ok(None);
+        };
+        let Some(bytes) = ReservedVec::try_with_capacity(memory, payload)? else {
+            return Ok(None);
+        };
+        offsets.values.push(0);
+        Ok(Some(Self { offsets, bytes }))
+    }
+
+    /// One-based positions leave zero free for NULL. Never reallocate
+    /// for a new value outside the admitted domain.
+    pub(super) fn append(&mut self, value: &[u8]) -> Option<u32> {
+        let end = self.bytes.values.len().checked_add(value.len())?;
+        if self.offsets.values.len() == self.offsets.values.capacity()
+            || end > self.bytes.values.capacity()
+        {
+            return None;
+        }
+        let position = u32::try_from(self.offsets.values.len()).ok()?;
+        let end = u32::try_from(end).ok()?;
+        self.bytes.values.extend_from_slice(value);
+        self.offsets.values.push(end);
+        Some(position)
+    }
+
+    pub(super) fn value(&self, position: u32) -> &[u8] {
+        let end = position as usize;
+        let offsets = &self.offsets.values;
+        &self.bytes.values[offsets[end - 1] as usize..offsets[end] as usize]
+    }
+}
+
+struct Snapshot {
+    labels: Labels,
     valid_words: ReservedVec<u64>,
     domain_len: usize,
     binary: bool,
 }
 
 impl Snapshot {
-    pub(super) fn capture(
+    fn capture(
         domain: &VariableDomain,
         valid: &Mask,
         binary: bool,
@@ -44,40 +118,13 @@ impl Snapshot {
     ) -> Result<Option<Self>> {
         let domain_len = domain.len();
         let word_len = domain_len.div_ceil(64);
-        let Some(offsets_len) = domain_len.checked_add(1) else {
+        let Some(payload) = Labels::payload(domain, valid, context)? else {
             return Ok(None);
         };
-        let mut total_bytes = 0_usize;
-        for idx in 0..domain_len {
-            if idx.is_multiple_of(1024) {
-                context.check_cancelled()?;
-            }
-            if valid.value(idx) {
-                let Some(next) = total_bytes.checked_add(domain.borrowed_bytes(idx)?.len()) else {
-                    return Ok(None);
-                };
-                total_bytes = next;
-            }
-        }
-        if u32::try_from(total_bytes).is_err() {
-            return Ok(None);
-        }
-        let offsets_bytes = bytes::<u32>(offsets_len)?;
-        let payload_bytes = bytes::<u8>(total_bytes)?;
-        let valid_bytes = bytes::<u64>(word_len)?;
-        let needed = offsets_bytes
-            .checked_add(payload_bytes)
-            .and_then(|total| total.checked_add(valid_bytes))
-            .and_then(|total| total.checked_add(additional));
-        if needed.is_none_or(|total| !has_headroom(context.memory(), total)) {
-            return Ok(None);
-        }
-        let Some(mut offsets) = ReservedVec::try_with_capacity(context.memory(), offsets_len)?
-        else {
+        let Some(required) = bytes::<u64>(word_len)?.checked_add(additional) else {
             return Ok(None);
         };
-        let Some(mut bytes_buf) = ReservedVec::try_with_capacity(context.memory(), total_bytes)?
-        else {
+        let Some(mut labels) = Labels::reserve(domain_len, payload, required, context)? else {
             return Ok(None);
         };
         let Some(mut valid_words) = ReservedVec::try_with_capacity(context.memory(), word_len)?
@@ -89,38 +136,25 @@ impl Snapshot {
                 .values
                 .push(mask_word(valid, domain_len, word_idx));
         }
-        offsets.values.push(0);
         for idx in 0..domain_len {
             if idx.is_multiple_of(1024) {
                 context.check_cancelled()?;
             }
-            if valid.value(idx) {
-                bytes_buf
-                    .values
-                    .extend_from_slice(domain.borrowed_bytes(idx)?);
-            }
-            let end = u32::try_from(bytes_buf.values.len())
-                .map_err(|_| failed("epoch domain bytes overflow"))?;
-            offsets.values.push(end);
+            let value = if valid.value(idx) {
+                domain.borrowed_bytes(idx)?
+            } else {
+                &[]
+            };
+            labels
+                .append(value)
+                .ok_or_else(|| failed("epoch domain bytes overflow"))?;
         }
         Ok(Some(Self {
-            offsets,
-            bytes: bytes_buf,
+            labels,
             valid_words,
             domain_len,
             binary,
         }))
-    }
-
-    pub(super) fn value(&self, index: usize) -> Option<&[u8]> {
-        if index >= self.domain_len
-            || (self.valid_words.values[index >> 6] >> (index & 63)) & 1 == 0
-        {
-            return None;
-        }
-        let start = self.offsets.values[index] as usize;
-        let end = self.offsets.values[index + 1] as usize;
-        Some(&self.bytes.values[start..end])
     }
 
     fn matches(
@@ -143,9 +177,8 @@ impl Snapshot {
                 context.check_cancelled()?;
             }
             if (self.valid_words.values[idx >> 6] >> (idx & 63)) & 1 != 0 {
-                let start = self.offsets.values[idx] as usize;
-                let end = self.offsets.values[idx + 1] as usize;
-                if domain.borrowed_bytes(idx)? != &self.bytes.values[start..end] {
+                let position = u32::try_from(idx + 1).expect("bounded dictionary");
+                if domain.borrowed_bytes(idx)? != self.labels.value(position) {
                     return Ok(false);
                 }
             }

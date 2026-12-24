@@ -1235,9 +1235,15 @@ impl VariableColumn {
         self.codes.as_ref().map(|codes| (codes, self.values.len()))
     }
 
+    pub(super) fn membership_domain(
+        &self,
+    ) -> (&VariableDomain, &Mask, Option<&NativeNumericOwner>, bool) {
+        (&self.values, &self.valid, self.codes.as_ref(), self.binary)
+    }
+
     pub(super) fn dict_epoch(&self) -> Option<(&VariableDomain, &Mask, &NativeNumericOwner, bool)> {
-        let codes = self.codes.as_ref()?;
-        Some((&self.values, &self.valid, codes, self.binary))
+        let (values, valid, codes, binary) = self.membership_domain();
+        Some((values, valid, codes?, binary))
     }
 
     /// Borrow only within the prepared native owner. The expression result

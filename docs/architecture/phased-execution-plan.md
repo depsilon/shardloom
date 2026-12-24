@@ -478,8 +478,13 @@ records completed decisions. Preserve the per-request regressions.
         across reordered dictionaries. Verified 444 answers. The four
         mixed Parquet cases fell from 1.309464 to 0.715165 engine seconds
         and the full workflow from 15.451636 to 14.542350 s.
-      - [ ] Check plain or differently encoded labels and high-cardinality
-        DISTINCT. Verify which batches reach the shared directory.
+      - [x] [Share positions across plain views and reordered codes](../benchmarks/overall-workload-2026-12-22/shared-label-positions/README.md).
+        The separate fixture used one exact lookup per distinct pair on
+        each input. The four mixed groups improved by 24.5–54.7% across
+        inputs. All 444 answers verified. Retain `cd94cb97f` at 14.446875 s
+        on all 111 Parquet workflows. TPC-H and joins rose on every input.
+      - [ ] Check high-cardinality DISTINCT for repeated probes, copying,
+        promotion and partial merge work.
     - [ ] 7. Compare local reduction with state growth and final merge work.
       Include high-cardinality pairs, nullable counts and overlapping keys.
     - [ ] 8. Delay wide Top-K payload reads behind a proven winner bound

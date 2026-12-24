@@ -538,6 +538,17 @@ if loaded:
         self.check_reader_pair("grouped-validation", "vortex", (
             (23_089_546_126, 23_597_784_749), (23_739_791_210, 24_258_268_591)))
 
+    def test_shared_labels_replay_all_four_inputs(self):
+        root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
+        folder = root / "shared-label-positions"
+        self.check_transition(root / "mixed-group-ordinals", folder, 110, 0)
+        self.check_four_inputs(folder, "retain", {
+            "ShardLoom": (14_044_488_790, 14_446_875_243),
+            "Vortex": (20_380_013_914, 20_913_982_621),
+            "ORC": (18_038_174_706, 18_427_607_252),
+            "IPC": (12_914_303_794, 13_300_541_413),
+        })
+
     def test_mixed_group_ordinals_replay_all_four_inputs(self):
         root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
         folder = root / "mixed-group-ordinals"

@@ -140,6 +140,141 @@ fn reordered_labels_keep_prior_ordinals_in_both_key_orders() {
     assert_eq!(session.memory().snapshot().reserved_bytes, 0);
 }
 
+/// A row set can see different source encodings with disjoint physical
+/// codebooks. Only positions proven over the same value bytes may survive.
+#[test]
+fn mixed_plain_and_encoded_inputs_share_ordinals_with_moving_limits() {
+    let session = ResidentVortexSession::new(32 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            for reverse in [true, false] {
+                for binary in [true, false] {
+                    let (fields, names) = names(reverse, binary);
+                    let mut all = std::collections::BTreeMap::new();
+                    let mut set = RowSet::new(&fields, &names, ctx.memory())?;
+                    let mut labels = (0..97)
+                        .map(|i| Some(format!("repeated identity/{i}")))
+                        .collect::<Vec<_>>();
+                    labels[0] = Some(String::new());
+                    labels[1] = None;
+                    labels[2] = labels[4].clone();
+                    let views = |items: Vec<Option<&str>>| {
+                        if binary {
+                            VarBinViewArray::from_iter_nullable_bin(
+                                items.into_iter().map(|s| s.map(str::as_bytes)),
+                            )
+                            .into_array()
+                        } else {
+                            VarBinViewArray::from_iter_nullable_str(items).into_array()
+                        }
+                    };
+                    for (epoch, minimum) in [0_i64, -2, 4, 0, i64::MIN, -2].into_iter().enumerate()
+                    {
+                        labels.rotate_left(9);
+                        let rows = 4096;
+                        let code = |i: usize| i % labels.len();
+                        let number = |i: usize| {
+                            let local = i / labels.len() % 7;
+                            (local != 6).then(|| minimum + i64::try_from(local).unwrap())
+                        };
+                        let wanted = (0..rows)
+                            .map(|i| {
+                                let key =
+                                    (labels[code(i)].as_deref().map(str::to_owned), number(i));
+                                let pos = all.len();
+                                *all.entry(key).or_insert(pos)
+                            })
+                            .collect::<Vec<_>>();
+                        let mut batch = vec![
+                            if epoch % 2 == 0 {
+                                views((0..rows).map(|i| labels[code(i)].as_deref()).collect())
+                            } else {
+                                let codes = PrimitiveArray::from_iter(
+                                    (0..rows).map(|i| u16::try_from(code(i)).unwrap()),
+                                );
+                                DictArray::try_new(
+                                    codes.into_array(),
+                                    views(labels.iter().map(Option::as_deref).collect()),
+                                )
+                                .unwrap()
+                                .into_array()
+                            },
+                            PrimitiveArray::from_option_iter((0..rows).map(number)).into_array(),
+                        ];
+                        if reverse {
+                            batch.reverse();
+                        }
+                        #[cfg(debug_assertions)]
+                        let observation =
+                            super::super::native_relational_observation::Session::start();
+                        let mapped = set.intern_batch(record(batch), ctx, 128)?;
+                        assert_eq!(mapped.values, wanted);
+                        assert_eq!(set.rows(), all.len());
+                        #[cfg(debug_assertions)]
+                        {
+                            let work = observation.finish();
+                            assert_eq!(work.mixed_directory_builds, u64::from(epoch == 0));
+                            if epoch == 1 {
+                                assert!(work.mixed_axis_extensions > 0);
+                            }
+                            if epoch == 3 || epoch == 5 {
+                                assert_eq!(work.key_cache_hits, rows as u64);
+                                assert_eq!(work.key_exact_lookups, 0);
+                            }
+                        }
+                    }
+                    set.release_transient_caches();
+                    assert!(set.epoch_domain.is_none());
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn mixed_plain_declines_unique_samples_and_keeps_uncached_tail_exact() {
+    let session = ResidentVortexSession::new(32 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            let (fields, names) = names(false, false);
+            let labels = (0..2048)
+                .map(|n| Some(format!("unique label {n}")))
+                .collect::<Vec<_>>();
+            let plain = |labels: &[Option<String>]| {
+                record(vec![
+                    VarBinViewArray::from_iter_nullable_str(labels.iter().map(Option::as_deref))
+                        .into_array(),
+                    PrimitiveArray::from_option_iter(
+                        (0..labels.len()).map(|i| Some(i64::try_from(i % 23).unwrap())),
+                    )
+                    .into_array(),
+                ])
+            };
+            let unique = Batch::for_membership(plain(&labels), &names, ctx)?;
+            let pair = mixed::Pair::bind(&unique).unwrap();
+            assert!(pair.admit(None, ctx)?.is_none());
+            let mut hot = labels;
+            for value in &mut hot[..512] {
+                *value = Some("long repeated value".to_owned());
+            }
+            hot[1024] = Some("a".repeat(8192));
+            let mut set = RowSet::new(&fields, &names, ctx.memory())?;
+            let ordinals = set.intern_batch(plain(&hot), ctx, 128)?;
+            assert_eq!(set.rows(), 23 + 1536);
+            assert!(matches!(set.epoch_domain, Some(Domain::Mixed(_))));
+            assert_eq!(
+                set.intern_batch(plain(&hot), ctx, 128)?.values,
+                ordinals.values
+            );
+            assert_eq!(set.rows(), 23 + 1536);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+}
+
 fn repeated(n: usize, corrupt: bool, spread: bool) -> ArrayRef {
     let values =
         VarBinViewArray::from_iter_nullable_str([Some("one"), None, Some("two")]).into_array();
