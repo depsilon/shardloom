@@ -186,7 +186,7 @@ fn native_temporal_calendar_workflow_keeps_units_nulls_zones_and_dst_days() {
         .source_pushdown_report
         .proof_basis;
     assert!(proof.contains("temporal_calendar_provider=jiff-0.2.35"));
-    assert!(proof.contains("temporal_timezone_database=2026a"));
+    assert!(proof.contains("temporal_timezone_database=2026f"));
     drop((prepared, empty));
     assert_eq!(completed.result.dtype(), &expected);
     assert_eq!(completed.result.row_count(), 3);

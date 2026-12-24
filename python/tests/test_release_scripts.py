@@ -4232,6 +4232,8 @@ class ReleaseScriptTests(unittest.TestCase):
                 self._dependabot_pr(1636, "Bump rusqlite from 0.40.2 to 0.41.1"),
                 self._dependabot_pr(1701, "Bump regex from 1.13.1 to 1.13.2"),
                 self._dependabot_pr(1705, "Bump rusqlite from 0.41.1 to 0.43.0"),
+                self._dependabot_pr(1729, "Bump sha2 from 0.11.1 to 0.11.3"),
+                self._dependabot_pr(1838, "Bump rusqlite from 0.43.0 to 0.44.0"),
             ],
             open_prs_status="loaded_from_file",
             require_live_github=True,
@@ -4240,7 +4242,7 @@ class ReleaseScriptTests(unittest.TestCase):
         self.assertEqual(report["status"], "passed", report["blockers"])
         self.assertEqual(
             report["admitted_open_dependabot_prs"],
-            [1149, 1151, 1152, 1153, 1223, 1392, 1569, 1570, 1636, 1701, 1705],
+            [1149, 1151, 1152, 1153, 1223, 1392, 1569, 1570, 1636, 1701, 1705, 1729, 1838],
         )
         self.assertTrue(report["benchmark_refresh_allowed"])
         self.assertFalse(report["benchmark_run_performed"])
@@ -4291,9 +4293,12 @@ class ReleaseScriptTests(unittest.TestCase):
         for dependency, previous, expected_prs, patch_pr in (
             ("serde_json", "1.0.151", (1151, 1570), 1570),
             ("serde_json", "1.0.154", (1151, 1570), 1570),
-            ("sha2", "0.11.0", (1152, 1569), 1569),
-            ("rusqlite", "0.41.1", (1153, 1636, 1705), 1705),
-            ("libsqlite3-sys", "0.39.1", (1153, 1636, 1705), 1705),
+            ("sha2", "0.11.0", (1152, 1569, 1729), 1569),
+            ("sha2", "0.11.1", (1152, 1569, 1729), 1729),
+            ("rusqlite", "0.41.1", (1153, 1636, 1705, 1838), 1705),
+            ("rusqlite", "0.43.0", (1153, 1636, 1705, 1838), 1838),
+            ("libsqlite3-sys", "0.39.1", (1153, 1636, 1705, 1838), 1705),
+            ("libsqlite3-sys", "0.40.0", (1153, 1636, 1705, 1838), 1838),
             ("regex", "1.13.1", (1392, 1701), 1701),
         ):
             for version in (previous, "999.0.0"):
