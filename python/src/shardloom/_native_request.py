@@ -50,14 +50,12 @@ def workflow_plan(backend, request, allocation):
 
 def _bind(backend, request, identity, declare, *args, **kwargs):
     state = request.get("_native_plan") or NativePlanState()
-    with backend._plans_lock:
-        backend._plans.add(state)
-    key = (id(backend), *identity)
     with state.lock:
-        if state.key != key:
+        plan = state.lookup(backend, identity)
+        if plan is None:
             plan = declare(*args, **kwargs)
-            state.key, state.plan = key, plan
-        return state.plan
+            state.publish(backend, identity, plan)
+        return plan
 
 
 def request_arguments(request):

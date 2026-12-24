@@ -26,6 +26,95 @@ class ConnectedProgrammingTests(unittest.TestCase):
         self.addCleanup(context.close)
         return context
 
+    def test_one_native_owner_per_leaf_preserves_transformations_and_releases(self):
+        from dataclasses import replace
+        from shardloom._native_backend import NativePlanState
+
+        ctx = self.context()
+        backend = ctx.client._native_backend_for()
+        source = ctx.read_parquet("declared-only.parquet")
+        self.assertIs(source._native_plan, source.source._native_plan)
+        self.assertIsNone(source._native_plan.plan)
+        self.assertEqual(source.explain(check=True).field("data_read"), "false")
+        self.assertEqual(len(backend._plans), 0)
+        with patch.object(backend, "session", wraps=backend.session) as session:
+            leaf = ctx.sql("SELECT 13 AS ticket")
+            self.assertIs(leaf._native_plan, leaf.source._native_plan)
+            self.assertEqual(set(backend._plans), {leaf._native_plan})
+            root = backend.declaration(leaf)
+            self.assertIs(root, backend.declaration(replace(leaf)))
+            self.assertEqual(session.sql.call_count, 1)
+            limited = leaf.limit(0)
+            self.assertIsNot(limited._native_plan, leaf._native_plan)
+            self.assertIsInstance(limited._native_plan, NativePlanState)
+            self.assertEqual(limited.with_engine("batch").collect().to_rows(), ())
+            self.assertEqual(leaf.collect().to_rows(), ({"ticket": 13},))
+            self.assertEqual(limited.collect().to_rows(), ())
+            self.assertIs(leaf._native_plan.plan, root)
+            self.assertIsNot(limited._native_plan.plan, root)
+            self.assertIs(replace(limited, operations=())._native_plan, leaf._native_plan)
+            self.assertEqual(session.sql.call_count, 1)
+            ctx.client.release_prepared()
+            self.assertIsNone(leaf._native_plan.plan)
+            self.assertIsNone(limited._native_plan.plan)
+            self.assertEqual(leaf.collect().to_rows(), ({"ticket": 13},))
+            self.assertIsNot(leaf._native_plan.plan, root)
+            self.assertEqual(session.sql.call_count, 2)
+
+    def test_releasing_a_client_leaves_rebound_source_owners_intact(self):
+        from dataclasses import replace
+
+        first, second = self.context(), self.context()
+        left = first.read_parquet("not-opened.parquet")
+        right = replace(left, client=second.client)
+        a = first.client._native_backend_for()
+        b = second.client._native_backend_for()
+        first_plan = a.declaration(left)
+        second_plan = b.declaration(right)
+        self.assertIsNot(first_plan, second_plan)
+        first.client.release_prepared()
+        self.assertIs(right.source._native_plan.plan, second_plan)
+        self.assertIs(b.declaration(right), second_plan)
+        second.client.release_prepared()
+        self.assertIsNone(right.source._native_plan.plan)
+        self.assertIsNone(right._native_plan.plan)
+        self.assertIsNot(a.declaration(left), second_plan)
+
+    def test_bare_and_parent_only_declarations_skip_inline_source_conversion(self):
+        from shardloom import _native_inputs
+
+        ctx = self.context()
+        with patch.object(_native_inputs, "NativeInputs", side_effect=AssertionError("inline inputs")):
+            leaf = ctx.sql("SELECT 13 AS ticket")
+            renamed = ctx.sql(
+                "SELECT ticket AS id FROM orders WHERE ticket > :minimum",
+                relations={"orders": leaf}, parameters={"minimum": 0},
+            )
+            selected = renamed.filter("id > 10").limit(1)
+            self.assertEqual(selected.collect().to_rows(), ({"id": 13},))
+            ctx.client.release_prepared()
+            self.assertEqual(renamed.collect().to_rows(), ({"id": 13},))
+            self.assertEqual(leaf.collect().to_rows(), ({"ticket": 13},))
+
+    def test_mapping_uses_the_same_client_release_boundary(self):
+        from shardloom._native_backend import NativePlanState
+
+        first, second = self.context(), self.context()
+        a = first.client._native_backend_for()
+        b = second.client._native_backend_for()
+        state = NativePlanState()
+        request = {"sql_statement": "SELECT 1 AS id", "_native_plan": state}
+        left = a._plan(request, None)
+        self.assertIs(a._plan(request, None), left)
+        right = b._plan(request, None)
+        self.assertIsNot(left, right)
+        first.client.release_prepared()
+        self.assertIs(b._plan(request, None), right)
+        self.assertIsNot(b._plan(dict(request, sql_statement="SELECT 2 AS id"), None), right)
+        self.assertEqual(set(b._plans), {state})
+        second.client.release_prepared()
+        self.assertIsNone(state.plan)
+
     def test_native_vortex_run_preserves_default_and_explicit_policy(self):
         context = self.context()
         with tempfile.TemporaryDirectory(prefix="shardloom-connected-policy-") as directory:
