@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import importlib.util
 import json
 from pathlib import Path
@@ -41,6 +42,26 @@ def load_native(path):
     return native
 
 
+@contextmanager
+def reference_batches(path, kind):
+    """Decode the original independently of the native writer and reader."""
+    import pyarrow as pa
+
+    if kind == "direct-vortex" and Path(path).suffix.lower() == ".parquet":
+        import pyarrow.parquet as pq
+        with pq.ParquetFile(path) as reader:
+            yield reader.schema_arrow, reader.schema_arrow, reader.iter_batches(use_threads=False)
+        return
+
+    with pa.OSFile(path, "rb") as file:
+        reader = pa.ipc.open_file(file)
+        decoded = reader.schema
+        if kind is not None:
+            from query_surface.format_inputs import representation, text_schema
+            decoded = text_schema(reader) if kind == "csv" else representation(reader.schema, kind)
+        yield reader.schema, decoded, (reader.get_batch(i) for i in range(reader.num_record_batches))
+
+
 def readback(job, native):
     """Compare every persisted source value with native streamed readback."""
     import pyarrow as pa
@@ -55,10 +76,10 @@ def readback(job, native):
         else:
             from shardloom.client import _schema_command_arg
             from query_surface.adapters import source_format
-            from query_surface.format_inputs import csv_declaration, original_values, representation, text_schema
+            from query_surface.format_inputs import csv_declaration, original_values
 
             if len(job["source_paths"]) != 1:
-                raise ValueError("comparison input requires a single original IPC file")
+                raise ValueError("comparison input requires a single original file")
 
             fmt = source_format(destination)
             if fmt != ("vortex" if kind == "direct-vortex" else kind):
@@ -74,17 +95,13 @@ def readback(job, native):
         actual = None
         offset = 0
         for path in job["source_paths"]:
-            with pa.OSFile(path, "rb") as file:
-                reader = pa.ipc.open_file(file)
+            with reference_batches(path, kind) as (schema, decoded, original):
                 if source_schema is None:
-                    source_schema = reader.schema
-                    decoded = source_schema
-                    if kind is not None:
-                        decoded = text_schema(reader) if kind == "csv" else representation(source_schema, kind)
-                elif reader.schema != source_schema:
+                    source_schema = schema
+                elif schema != source_schema:
                     raise ResultMismatch("source parts have different schemas")
-                for i in range(reader.num_record_batches):
-                    wanted, consumed = reader.get_batch(i), 0
+                for wanted in original:
+                    consumed = 0
                     expected_rows += wanted.num_rows
                     while consumed < wanted.num_rows:
                         if actual is None or offset == actual.num_rows:
@@ -126,7 +143,10 @@ def readback(job, native):
                 "schema": schema_record(arrow_schema(source_schema)),
                 "native_report": dict(result.report),
                 "method": ("all source Arrow values versus independently streamed native Vortex readback"
-                           if kind is None else f"all original IPC values versus streamed {kind} readback"),
+                           if kind is None else
+                           "all original Parquet values versus streamed direct-vortex readback"
+                           if Path(path).suffix.lower() == ".parquet" else
+                           f"all original IPC values versus streamed {kind} readback"),
                 "comparison_engine_invoked": False}
     finally:
         if result is not None:

@@ -10,6 +10,7 @@ CLOCKS = ("declaration_ns", "collect_ns", "arrow_export_ns", "sql_to_arrow_ns")
 SETUP = ("import_ns", "context_ns", "registration_ns")
 PROTOCOL = dict(archive=ARCHIVE, answers=ANSWERS, format="Parquet", threads=4, warmups=0,
                 samples=1, timeout_s=5, rpc_timeout_s=9, clock="SQL construction through Arrow return")
+VORTEX_PROTOCOL = dict(PROTOCOL, format="Direct Vortex")
 
 
 def check_clocks(row, engine, budget_mib):
@@ -77,8 +78,10 @@ def total(rows, selected):
 
 
 def decision(parent, candidate):
+    from .boundary import same_measurement
+
     if (parent["engine"] != "ShardLoom" or candidate["engine"] != "ShardLoom"
-            or parent["comparison"] != candidate["comparison"]
+            or not same_measurement(parent["comparison"], candidate["comparison"])
             or parent["comparison"]["protocol"] != PROTOCOL
             or list(parent["rows"]) != list(candidate["rows"]) or len(parent["rows"]) != 111):
         raise ValueError("different protocol, host, harness, or case population")
@@ -99,7 +102,10 @@ def decision(parent, candidate):
 
 def replay(packet, answers, run):
     cases = packet["cases"]
-    if (run["engine"] not in ENGINES or run["comparison"]["protocol"] != PROTOCOL or run["guard_failures"] or not run["samples"]
+    vortex = "vortex" in run
+    protocol = VORTEX_PROTOCOL if vortex else PROTOCOL
+    if (run["engine"] not in ENGINES or (vortex and run["engine"] != "ShardLoom")
+            or run["comparison"]["protocol"] != protocol or run["guard_failures"] or not run["samples"]
             or len(run["records"]) != len(cases) or len(cases) != 111):
         raise ValueError("invalid supervision or incomplete replay")
     setup_total(run["sessions"], cases)
@@ -107,6 +113,10 @@ def replay(packet, answers, run):
     for c, item in zip(cases, run["records"], strict=True):
         if item["case"] != c or key(c) in rows:
             raise ValueError("missing, duplicate or reordered query")
-        rows[key(c)] = summarize(c, answers, item["observation"], run["engine"])
+        row = item["observation"]
+        if vortex and row["status"] == "returned":
+            from query_surface.format_inputs import check_source
+            check_source(row["fields"], "direct-vortex")
+        rows[key(c)] = summarize(c, answers, row, run["engine"])
     return dict(engine=run["engine"], comparison=run["comparison"], build=run["build"],
                 sessions=run["sessions"], rows=rows)

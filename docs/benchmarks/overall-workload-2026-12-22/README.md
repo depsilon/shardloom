@@ -9,6 +9,8 @@ Parquet reference. All 111 verified calls took 19.501098 s from SQL
 declaration through Arrow return, down from 28.382157 s on the
 [first-use parent](first-use/README.md). The [four-engine table](selected-decimals/timings.md)
 uses the 109 common answers. Keep the other populations for diagnosis.
+The [direct Vortex control](direct-vortex/README.md) verified 99 of the
+same 111 calls on that build. Its incomplete run has no full score.
 The [shared execution trace](shared-execution/README.md) is unscored.
 The [typed decimal trial](bound-decimals-isolated/README.md) missed the
 parent on the isolated pass. The earlier disturbed run is kept separately.

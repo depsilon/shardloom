@@ -1,4 +1,4 @@
-# Overall workload on Parquet
+# Overall workload on Parquet and direct Vortex
 
 The [December 22 baseline](../../../../docs/benchmarks/overall-workload-2026-12-22/README.md)
 uses one local execution per case, no warmup, and a separate worker for each
@@ -36,6 +36,26 @@ the TPC-H computations. The TPC-H check uses row multisets, ignores output
 labels and compares fractional values at relative 1e-9 or absolute 1e-7.
 Both known integer-cast variants have exact controls. A third result fails.
 
+## Direct Vortex control
+
+Build an independent generation once from those same 17 frozen Parquet
+files. Use the library installed in the accepted ShardLoom wheel. The
+shared input writer persists a normal Vortex file for each table. A new
+process reopens it through the native reader and checks every batch
+against PyArrow's Parquet decoder, including schema, order and nulls.
+Preparation uses the existing supervised writer policy of two workers
+and 2 GiB. It happens outside all query clocks.
+
+```sh
+"$SHARDLOOM_PYTHON" -IB "$tools/vortex_inputs.py" "$ARCHIVE" "$PROFILE" \
+  --library-sha256 "$LIBRARY_SHA"
+```
+
+Preserve the printed manifest digest as `VORTEX_SHA`. Supply it explicitly
+to use these files. Each query run checks the original input hashes and
+all Vortex hashes before and after execution. Use a new generation and
+an explicit comparison if the writer changes.
+
 ## One authorized execution
 
 Set `SOURCE` to the exact 40-character source revision. Use the extension
@@ -48,6 +68,20 @@ again after measurement. Keep all other jobs idle during timing.
 "$SHARDLOOM_PYTHON" -IB "$tools/run.py" "$ARCHIVE" "$PROFILE" shardloom-base \
   --revision "$SOURCE" --library-sha256 "$LIBRARY_SHA" --cli-sha256 "$CLI_SHA"
 ```
+
+When the second input is requested, run the same command separately with
+a fresh name and `--vortex-manifest-sha256 "$VORTEX_SHA"`. Only the
+ShardLoom source registration changes. The same six worker sessions,
+statements, budgets, deadlines, public API calls and Arrow comparison
+apply. Add `--vortex NAME` to the report command for the same ShardLoom
+build. Keep the Parquet decision and rival columns independent. A Vortex
+failure gets an explicit entry and prevents a complete Vortex total.
+
+The [measurement check](boundary.py) admits the original Parquet runner
+and the input-aware revision only at their exact reviewed program hashes.
+The [timed function](../arrow_comparison/worker.py) and other hashes must
+match. The reports retain the observed program identities. The separate
+Q19 correction remains restricted to its original receipts.
 
 Use `--check` to check admission without executing a query. The initial
 local rival receipts already exist. A separately authorized new comparison

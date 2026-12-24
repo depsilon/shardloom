@@ -244,5 +244,37 @@ class FormatReadbackTests(unittest.TestCase):
             raise unittest.SkipTest("optional Snappy OCF fixture dependencies are absent") from error
         self.check_input("avro")
 
+    def test_direct_vortex_from_parquet_checks_late_rows_and_types(self):
+        from datetime import date
+        from decimal import Decimal
+        import pyarrow.parquet as pq
+
+        pa = self.pa
+        schema = pa.schema([pa.field("id", pa.int64(), False), pa.field("label", pa.string()),
+                            pa.field("price", pa.decimal128(15, 2), False), pa.field("day", pa.date32(), False)])
+        table = pa.Table.from_arrays([
+            range(1003), ["", "東京", None] * 334 + ["last"],
+            [Decimal("-123.45")] * 1003, [date(2024, 2, 29)] * 1003,
+        ], schema=schema)
+        with tempfile.TemporaryDirectory() as folder:
+            src, dst = Path(folder) / "fact.parquet", Path(folder) / "fact.vortex"
+            pq.write_table(table, src, row_group_size=96)
+            job = dict(memory_bytes=256 << 20, parallelism=2, comparison_input="direct-vortex",
+                       source_paths=[str(src)], native_path=str(dst))
+            write_input(src, dst, "direct-vortex", self.native, job["memory_bytes"], 2)
+            with self.assertRaises(FileExistsError):
+                write_input(src, dst, "direct-vortex", self.native, job["memory_bytes"], 2)
+            proof = readback(job, self.native)
+            self.assertEqual(proof["checked_rows"], len(table))
+            self.assertIn("Parquet", proof["method"])
+            check_source(proof["native_report"], "direct-vortex")
+            corrupted = table.set_column(0, schema.field("id"), pa.array([*range(1002), 12]))
+            pq.write_table(corrupted, src)
+            with self.assertRaisesRegex(ResultMismatch, "changed id"):
+                readback(job, self.native)
+            pq.write_table(table.rename_columns(["different", "label", "price", "day"]), src)
+            with self.assertRaisesRegex(ResultMismatch, "schema"):
+                readback(job, self.native)
+
     def test_direct_vortex(self):
         self.check_input("direct-vortex")
