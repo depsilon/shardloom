@@ -41,10 +41,15 @@ fn suspended_only(
     if child_idx != 0 || parent.slots()[0].is_some() {
         return Ok(None);
     }
-    ctx.session()
+    let prior = ctx
+        .session()
         .get::<SuspendedCalls>()
         .0
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    vortex_ensure!(
+        prior == 0,
+        "dictionary re-entered the same suspended code child"
+    );
     chunked::execute_shared_dictionary(child, parent, child_idx, ctx)
 }
 
@@ -250,6 +255,65 @@ fn native_dictionary_suspended_nullable_and_empty_preserve_values_and_release() 
 fn chunks(values: Vec<ArrayRef>) -> ArrayRef {
     let dtype = values[0].dtype().clone();
     ChunkedArray::try_new(values, dtype).unwrap().into_array()
+}
+
+/// A sparse dictionary append can ask the provider to execute the original
+/// dictionary. Catch a second visit to the same unfinished code child before
+/// it can exhaust the process stack.
+#[test]
+fn native_dictionary_sparse_chunked_codes_make_progress_before_gather() {
+    for nullable in [false, true] {
+        for rows in [1_usize, 7, 64] {
+            let values = Sequence::try_new_typed(-17i64, 3, Nullability::NonNullable, 1024)
+                .unwrap()
+                .into_array();
+            let input = DictArray::try_new(code_chunks(rows, nullable), values)
+                .unwrap()
+                .into_array();
+            let expected = (0..rows).map(|i| [-11i64, -17, -11, -14][i % 4]);
+            let expected = if nullable {
+                PrimitiveArray::from_option_iter(
+                    expected.enumerate().map(|(i, v)| (i % 4 != 1).then_some(v)),
+                )
+                .into_array()
+            } else {
+                PrimitiveArray::from_iter(expected).into_array()
+            };
+            for limit in [1, 1 << 20] {
+                let memory = LiveMemoryPool::new(limit).unwrap();
+                let isolated = suspended_session(&memory);
+                let result = input
+                    .clone()
+                    .execute::<Canonical>(&mut isolated.create_execution_ctx());
+                assert_eq!(
+                    isolated
+                        .get::<SuspendedCalls>()
+                        .0
+                        .load(std::sync::atomic::Ordering::Relaxed),
+                    1
+                );
+                if limit == 1 {
+                    assert!(crate::owned_buffers::is_owned_reservation_denial(
+                        &result.unwrap_err()
+                    ));
+                } else {
+                    let output = result.unwrap().into_array();
+                    assert_values(&output, &expected);
+                    let held = output.buffers()[0].clone();
+                    drop(output);
+                    assert_eq!(memory.snapshot().reserved_bytes, rows as u64 * 8 + 256);
+                    drop(held);
+                    let actual = input
+                        .clone()
+                        .execute::<Canonical>(&mut session(&memory).create_execution_ctx())
+                        .unwrap()
+                        .into_array();
+                    assert_values(&actual, &expected);
+                }
+                assert_eq!(memory.snapshot().reserved_bytes, 0);
+            }
+        }
+    }
 }
 
 #[test]

@@ -87,6 +87,18 @@ fn append_leaves(
         .filter(|workspace| workspace.bytes != 0)
         .map(|workspace| crate::owned_buffers::reserve(memory, workspace.bytes))
         .transpose()?;
+    // A sparse dictionary append can execute the dictionary itself to push a
+    // take into its encoded values. If its codes are still chunked, the
+    // provider would re-enter execute_shared_dictionary on that same pair.
+    // Finish the child first, inside the output and scratch reservations.
+    // Only the integer codes change representation. The values stay encoded
+    // and the provider retains the choice of gather kernel.
+    if let Some(dict) = array.as_opt::<Dict>()
+        && dict.codes().is::<Chunked>()
+    {
+        let codes = dict.codes().clone().execute::<PrimitiveArray>(ctx)?;
+        return with_codes(dict, codes.into_array())?.append_to_builder(builder, ctx);
+    }
     array.append_to_builder(builder, ctx)
 }
 

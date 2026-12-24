@@ -56,20 +56,28 @@ pub(super) fn execute_shared_dictionary(
     {
         return fixed_width::decode(parent, ctx, &memory).map(Some);
     }
+    let complete = with_codes(dict, child.clone())?;
+    fixed_width::decode(&complete, ctx, &memory).map(Some)
+}
+
+/// Both replacements describe the same logical codes, including their
+/// validity. Keep the dictionary metadata and statistics on the new owner.
+fn with_codes(dict: ArrayView<'_, Dict>, codes: ArrayRef) -> VortexResult<ArrayRef> {
+    let parent = dict.array();
     let complete = Array::<Dict>::try_from_parts(ArrayParts::new(
         Dict,
         parent.dtype().clone(),
         parent.len(),
         dict.data().clone(),
         DictSlots {
-            codes: child.clone(),
+            codes,
             values: dict.values().clone(),
         }
         .into_slots(),
     ))?
     .into_array();
     complete.statistics().inherit_from(parent.statistics());
-    fixed_width::decode(&complete, ctx, &memory).map(Some)
+    Ok(complete)
 }
 
 pub(super) fn execute(
