@@ -383,27 +383,32 @@ impl Binder<'_> {
         };
         let mut conjuncts = Vec::new();
         predicate.split_conjuncts(&mut conjuncts);
-        // Factoring a conjunction that every disjunct requires is valid
-        // under SQL three-valued logic. Reuse the ordinary pushdown rules.
+        // Prefer static scan pushdown. A held build may need its actual
+        // values before the same necessary predicate can be admitted.
+        let mut deferred = Vec::new();
         if matches!(spec.kind, JoinKind::Inner | JoinKind::Cross)
             && conjuncts
                 .iter()
                 .any(|e| matches!(e.kind, Kind::Binary(_, BinaryOp::Or, _)))
         {
-            let mut domains = Vec::new();
             let infer = conjuncts
                 .iter()
-                .all(|part| part.is_infallible_for_join_pushdown(true))
-                && self.allows_join_domains(input);
+                .all(|part| part.is_infallible_for_join_pushdown(true));
+            let immediate = infer && self.allows_join_domains(input);
             factor_common_predicates(&mut conjuncts, |rows| {
                 if infer {
-                    self.derive_join_domains(spec, rows, &mut domains)?;
+                    self.derive_join_domains(spec, rows, &mut deferred)?;
                 }
                 Ok(())
             })?;
-            conjuncts.extend(domains);
+            if immediate {
+                conjuncts.append(&mut deferred);
+            }
         }
         self.bind_cross_keys(input, &mut conjuncts)?;
+        for domain in deferred {
+            self.defer_build_domain(input, domain)?;
+        }
         let NodeKind::Join { left, right, spec } = &mut input.kind else {
             unreachable!("product reduction preserves a join root")
         };

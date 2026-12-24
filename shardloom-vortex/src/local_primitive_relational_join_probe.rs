@@ -157,6 +157,52 @@ fn remap(filter: &ProbeRuntimeFilter, spec: &Spec, target: Side) -> Option<Probe
     })
 }
 
+/// Filter the actual right input before indexing only after proving that
+/// skipped matches cannot suppress an error. A failed optional proof leaves
+/// the original rows for selected-value validation in the join.
+#[derive(Default)]
+pub(super) struct InputFilters {
+    pub(super) probe: Vec<ProbeRuntimeFilter>,
+    restrict_build: bool,
+    check_text: bool,
+}
+
+impl InputFilters {
+    pub(super) fn select(
+        &mut self,
+        spec: &Spec,
+        fields: &[(String, DType)],
+        array: super::ArrayRef,
+        context: &super::NativeExecutionContext<'_>,
+    ) -> super::Result<Option<super::ArrayRef>> {
+        if self.check_text {
+            for (name, dtype) in fields {
+                if !matches!(dtype, DType::Utf8(_)) {
+                    continue;
+                }
+                let column = super::super::logical_field_from_native_array(&array, name)?;
+                if super::super::native_payload::validate_selection(&column, None, dtype, context)
+                    .is_err()
+                {
+                    context.check_cancelled()?;
+                    // An invalid text value may never be matched. Leave the
+                    // normal gather responsible for the original diagnostic.
+                    self.probe.clear();
+                    self.restrict_build = false;
+                    self.check_text = false;
+                    return Ok(Some(array));
+                }
+            }
+        }
+        if self.restrict_build
+            && let Some(predicate) = &spec.build_domain
+        {
+            return super::transform::filter_array(predicate, fields, &array, context);
+        }
+        Ok(Some(array))
+    }
+}
+
 /// A later join can constrain a build column that is unrelated to this
 /// join's key. Build the earlier index from the remaining rows, then let
 /// that index generate its own probe filters. Both joins still check matches.
@@ -167,8 +213,8 @@ pub(super) fn input_filters(
     right: &Node,
     spec: &Spec,
     downstream: &[ProbeRuntimeFilter],
-) -> (Vec<ProbeRuntimeFilter>, Vec<ProbeRuntimeFilter>) {
-    if downstream.is_empty()
+) -> (InputFilters, Vec<ProbeRuntimeFilter>) {
+    if downstream.is_empty() && spec.build_domain.is_none()
         || spec.condition.is_some()
         || spec.asof.is_some()
         || !matches!(
@@ -180,6 +226,24 @@ pub(super) fn input_filters(
     }
     let mut proof = ProbeValidation::new(prepared, left, fact_probe_filter_target(left), metrics);
     // Hidden keys and validation-only fields still belong to this join.
+    // Bound opportunistic proof work to one output-sized held build.
+    // File projections keep the original scan as their semantic node.
+    let small = spec.kind == Kind::Inner
+        && matches!(
+            right.semantic_kind(),
+            NodeKind::Scan {
+                source: ScanSource::File(_),
+                plan,
+                residual: None,
+                ..
+            } if plan.source_order_limit.is_none()
+                && plan.residual_predicate.is_none()
+                && plan.embedded_derived_column_rewrites.is_empty()
+        )
+        && right
+            .upper_rows(&prepared.sources)
+            .is_some_and(|rows| rows <= super::BATCH_ROWS as u64);
+    let mut check_text = false;
     let can_probe = spec.left_keys.iter().all(|name| proof.probe_name(name))
         && spec.columns.iter().all(|(side, name)| match side {
             Side::Left => proof.probe_name(name),
@@ -187,7 +251,16 @@ pub(super) fn input_filters(
                 .fields
                 .iter()
                 .find(|(field, _)| field == name)
-                .is_some_and(|(_, dtype)| proof.build(dtype)),
+                .is_some_and(|(_, dtype)| {
+                    if proof.build(dtype) {
+                        return true;
+                    }
+                    if small && matches!(dtype, DType::Utf8(_)) {
+                        check_text = true;
+                        return true;
+                    }
+                    false
+                }),
         });
     let mut probe = Vec::new();
     let mut build = Vec::new();
@@ -209,5 +282,13 @@ pub(super) fn input_filters(
     if !probe.is_empty() {
         proof.record(metrics);
     }
-    (probe, build)
+    let restrict_build = can_probe && small && spec.build_domain.is_some();
+    (
+        InputFilters {
+            check_text: restrict_build || check_text && !probe.is_empty(),
+            restrict_build,
+            probe,
+        },
+        build,
+    )
 }

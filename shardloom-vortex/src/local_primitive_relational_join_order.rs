@@ -16,6 +16,7 @@ fn keyed_inner(spec: &Spec, left: &Node, right: &Node) -> bool {
     spec.kind == JoinKind::Inner
         && spec.asof.is_none()
         && spec.condition.is_none()
+        && spec.build_domain.is_none()
         && !spec.left_keys.is_empty()
         && signed_keys(left, &spec.left_keys)
         && signed_keys(right, &spec.right_keys)
