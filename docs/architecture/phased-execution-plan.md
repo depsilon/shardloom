@@ -472,6 +472,11 @@ records completed decisions. Preserve the per-request regressions.
         All 444 answers verified. Q4 and Q22 improved on every input.
         Retain `0b9008510` by maintainer exception and preserve the
         scored drop. Remaining demand work covers other join shapes.
+      - [x] [Ordered probe prefixes](../benchmarks/overall-workload-2026-12-22/ordered-probe-prefix/README.md)
+        removed probe writes on complete mappings, with no change to
+        hidden validation. All 444 answers verified. Join engine time
+        fell slightly on Parquet and IPC. Drop `97599e8df` at 13.912746 s
+        for the full Parquet workflow.
     - [ ] 6. Check DISTINCT and mixed groups for repeated dictionary
       validation, hashing and remapping across batches and generations.
       - [x] [Reuse exact mixed group positions](../benchmarks/overall-workload-2026-12-22/mixed-group-ordinals/README.md)
