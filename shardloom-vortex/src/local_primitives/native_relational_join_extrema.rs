@@ -4,7 +4,7 @@
 //! Equality can require an interior value and stays on the ordinary path.
 
 use super::super::native_relational_expression::{Kind as Expr, compare};
-use super::witnesses::{Witnesses, dense_signed, signed, signed_values};
+use super::witnesses::{Witnesses, signed, signed_values};
 use super::{
     ArrayRef, Batch, DType, LiveMemoryPool, NativeExecutionContext, Result, RowIndex, Side, Spec,
     failed,
@@ -18,13 +18,6 @@ pub(super) struct Bounds {
 }
 
 impl Bounds {
-    fn single(value: i64) -> Self {
-        Self {
-            min: value,
-            max: value,
-        }
-    }
-
     fn merge(&mut self, value: Self) {
         self.min = self.min.min(value.min);
         self.max = self.max.max(value.max);
@@ -105,19 +98,8 @@ impl Extrema {
             [&spec.right_keys[0], &condition.columns[self.build].1],
             context,
         )?;
-        let key = batch.key(0)?;
-        let column = batch.key(1)?;
-        if let (Some(keys), Some(values)) = (dense_signed(key), dense_signed(column)) {
-            return self.witnesses.observe_runs(
-                index,
-                keys,
-                |row| Bounds::single(values[row]),
-                Bounds::merge,
-                context,
-            );
-        }
-        let key = signed_values(key);
-        let column = signed_values(column);
+        let key = signed_values(batch.key(0)?);
+        let column = signed_values(batch.key(1)?);
         for row in 0..batch.array.len() {
             if row.is_multiple_of(1024) {
                 context.check_cancelled()?;
@@ -128,8 +110,16 @@ impl Extrema {
             let Some(value) = column(row)? else {
                 continue;
             };
-            self.witnesses
-                .observe(index, k, Bounds::single(value), Bounds::merge, context)?;
+            self.witnesses.observe(
+                index,
+                k,
+                Bounds {
+                    min: value,
+                    max: value,
+                },
+                Bounds::merge,
+                context,
+            )?;
         }
         context.check_cancelled()
     }

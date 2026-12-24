@@ -25,15 +25,6 @@ pub(super) fn signed(dtype: &DType) -> bool {
     matches!(dtype, DType::Primitive(p, _) if p.is_signed_int())
 }
 
-// The page owner has already checked both the logical width and validity.
-// Nulls and other physical types still require the exact row conversion.
-pub(super) fn dense_signed(key: &KeyColumn) -> Option<&[i64]> {
-    match key {
-        KeyColumn::Numeric(owner) => owner.i64_values(),
-        _ => None,
-    }
-}
-
 // Bind original-width integer buffers once per page. A changed physical
 // type must retain the ordinary exact conversion (including float policy).
 pub(super) fn signed_values(key: &KeyColumn) -> impl Fn(usize) -> Result<Option<i64>> + '_ {
@@ -123,39 +114,6 @@ impl<T: Copy> Witnesses<T> {
         Ok(JoinKeys::Membership(order))
     }
 
-    /// Fold adjacent equal keys before touching the shared sequence or hash
-    /// index. This is page-local, with no order assumption across runs or
-    /// pages. The first occurrence of every key keeps its original ordinal.
-    pub(super) fn observe_runs(
-        &mut self,
-        index: &mut RowIndex,
-        keys: &[i64],
-        value: impl Fn(usize) -> T,
-        merge: impl Fn(&mut T, T) + Copy,
-        context: &NativeExecutionContext<'_>,
-    ) -> Result<()> {
-        context.check_cancelled()?;
-        let Some(&first) = keys.first() else {
-            return Ok(());
-        };
-        let mut key = first;
-        let mut state = value(0);
-        for (row, &next) in keys.iter().enumerate().skip(1) {
-            if row.is_multiple_of(1024) {
-                context.check_cancelled()?;
-            }
-            if next == key {
-                merge(&mut state, value(row));
-            } else {
-                self.observe(index, key, state, merge, context)?;
-                key = next;
-                state = value(row);
-            }
-        }
-        self.observe(index, key, state, merge, context)?;
-        context.check_cancelled()
-    }
-
     pub(super) fn observe(
         &mut self,
         index: &mut RowIndex,
@@ -164,10 +122,6 @@ impl<T: Copy> Witnesses<T> {
         update: impl FnOnce(&mut T, T),
         context: &NativeExecutionContext<'_>,
     ) -> Result<()> {
-        #[cfg(all(test, debug_assertions))]
-        super::super::native_relational_observation::record(|counts| {
-            counts.join_witness_updates += 1;
-        });
         if let Some(sequence) = &mut self.sequence {
             match sequence.observe(key) {
                 Some(true) => return self.entries.push(Entry { key, value }),
@@ -228,11 +182,7 @@ impl Witnesses<()> {
         context: &NativeExecutionContext<'_>,
     ) -> Result<()> {
         let batch = Batch::new(array, &spec.right_keys, context)?;
-        let key = batch.key(0)?;
-        if let Some(keys) = dense_signed(key) {
-            return self.observe_runs(index, keys, |_| (), |(), ()| {}, context);
-        }
-        let key = signed_values(key);
+        let key = signed_values(batch.key(0)?);
         for row in 0..batch.array.len() {
             if row.is_multiple_of(1024) {
                 context.check_cancelled()?;
