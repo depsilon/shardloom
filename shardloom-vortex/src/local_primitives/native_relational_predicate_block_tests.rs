@@ -146,6 +146,141 @@ fn or(left: Option<bool>, right: Option<bool>) -> Option<bool> {
     }
 }
 
+fn decimal_column(dtype: DecimalDType) -> Expression {
+    Expression::new(
+        DType::Decimal(dtype, Nullability::Nullable),
+        Kind::Column("d".into()),
+    )
+}
+
+fn decimal_literal(value: i128, scale: i8) -> Expression {
+    let scalar = Scalar::decimal(
+        vortex::array::scalar::DecimalValue::I128(value),
+        DecimalDType::new(38, scale),
+        Nullability::NonNullable,
+    );
+    Expression::new(scalar.dtype().clone(), Kind::Literal(scalar))
+}
+
+#[test]
+fn decimal_blocks_match_exact_order_on_sliced_nullable_words_and_reversed_bounds() {
+    use vortex::array::arrays::DecimalArray;
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let dtype = DecimalDType::new(15, 2);
+    let domain = [
+        Some(-101_i64),
+        Some(-100),
+        Some(-99),
+        None,
+        Some(0),
+        Some(5),
+        Some(6),
+        Some(7),
+        Some(8),
+    ];
+    for rows in [0, 1, 63, 64, 65, 131] {
+        let source: Vec<_> = domain.into_iter().cycle().take(rows + 3).collect();
+        let input = batch(&[(
+            "d",
+            DecimalArray::from_option_iter(source.iter().copied(), dtype).into_array(),
+        )])
+        .slice(3..rows + 3)
+        .unwrap();
+        for op in [
+            ComparisonOp::Eq,
+            ComparisonOp::NotEq,
+            ComparisonOp::Lt,
+            ComparisonOp::LtEq,
+            ComparisonOp::Gt,
+            ComparisonOp::GtEq,
+        ] {
+            let predicate = comparison(decimal_literal(-1000, 3), op, decimal_column(dtype));
+            let expected: Vec<_> = source[3..]
+                .iter()
+                .map(|v| v.map(|v| op_matches((-100_i64).cmp(&v), op)))
+                .collect();
+            check(&predicate, &input, &expected, &session);
+        }
+        let predicate = binary(
+            comparison(decimal_column(dtype), ComparisonOp::GtEq, lit(-1)),
+            BinaryOp::And,
+            comparison(
+                decimal_column(dtype),
+                ComparisonOp::LtEq,
+                decimal_literal(70, 3),
+            ),
+        );
+        let expected: Vec<_> = source[3..]
+            .iter()
+            .map(|v| v.map(|v| (-100..=7).contains(&v)))
+            .collect();
+        check(&predicate, &input, &expected, &session);
+    }
+}
+
+#[test]
+fn decimal_blocks_validate_only_live_values_and_keep_full_precision() {
+    use vortex::{array::arrays::DecimalArray, buffer::Buffer};
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let dtype = DecimalDType::new(38, 2);
+    let bound = 10_i128.pow(38) - 1;
+    let predicate = comparison(
+        decimal_column(dtype),
+        ComparisonOp::Eq,
+        decimal_literal(bound, 2),
+    );
+    let recipe = Recipe::compile(&predicate).unwrap();
+    let input = |visible| {
+        batch(&[(
+            "d",
+            DecimalArray::try_new(
+                Buffer::from(vec![bound - 1, bound, i128::MAX, i128::MIN]),
+                dtype,
+                Validity::from_iter([true, true, visible, false]),
+            )
+            .unwrap()
+            .into_array(),
+        )])
+    };
+    check(
+        &predicate,
+        &input(false),
+        &[Some(false), Some(true), None, None],
+        &session,
+    );
+    let error = session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            recipe.evaluate_mask(&input(true), context)
+        })
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("decimal key exceeds its declared precision")
+    );
+}
+
+#[test]
+fn decimal_blocks_leave_rounding_overflow_and_other_fallible_columns_to_ordered_evaluation() {
+    let dtype = DecimalDType::new(15, 2);
+    let cmp = |literal| comparison(decimal_column(dtype), ComparisonOp::Lt, literal);
+    for literal in [decimal_literal(501, 3), decimal_literal(10_i128.pow(37), 0)] {
+        assert!(Recipe::compile(&cmp(literal)).is_none());
+    }
+    let other = Expression::new(
+        DType::Decimal(dtype, Nullability::Nullable),
+        Kind::Column("other".into()),
+    );
+    assert!(
+        Recipe::compile(&binary(
+            cmp(lit(0)),
+            BinaryOp::Or,
+            comparison(other, ComparisonOp::Eq, lit(0))
+        ))
+        .is_none()
+    );
+}
+
 #[test]
 fn pure_predicate_blocks_preserve_nullable_truth_tables_slices_and_tails() {
     let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
