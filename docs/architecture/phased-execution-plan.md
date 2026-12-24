@@ -435,31 +435,60 @@ records completed decisions. Preserve the per-request regressions.
     passed truncation and partial-read checks and reduced the ORC workflow
     from 24.226393 s to 21.602023 s. Retain the reader in `c9ddc8c57`.
   - [ ] Revisit the remaining join, lookup and grouping differences by input.
-  - **Shared trials, December 24 priority.** Finish the outer join position
-    trial, then work through the four shared concerns below before resuming
-    operator trials. Checklist numbers remain stable references. Recheck
-    actual work avoided on each new baseline. A missing precondition is a
-    reason to record a stop, never to restore a historical route.
-    1. **Source-aware execution (9).** Trace demand from ordinary requests
-       through FileKernel and Chrysalis into the same operators. Verify
-       selection, generation, coverage, dictionary identity and validation
-       before removing a read, conversion or copy. Compare first use with
-       reuse and partial hits with misses.
-    2. **Workers (14).** Measure work left per worker after pruning and
-       actual use of the assignment. Check skew, queue waits, merge order
-       and cancellation with the existing PulseWeave pool and fixed grant.
-    3. **Memory (14).** Follow Capillary credit and buffer lifetimes through
-       handoff, held inputs and the last consumer. Exercise tight budgets,
-       slow consumers, failed reads and abandoned output.
-    4. **Shared request overhead (15).** Separate first use and repeated
-       calls. Check context and session setup, registration, declaration and
-       binding across SQL, DataFrame, CLI and API entry points. Keep common
-       decisions in one owner and keep result delivery out of scope.
+  - **Shared trials by potential impact, December 24.** Start with the
+    largest remaining absolute gaps on the [retained build](../benchmarks/overall-workload-2026-12-22/resident-join-input/README.md).
+    The [report](../../benchmarks/traditional_analytics/query_surface/overall_workload/README.md#prioritizing-shared-work)
+    recomputes the ranking from receipts after each retained change.
+    Across 109 common answers the Parquet workflow took 10.199530 s
+    versus 2.293637 s for the fastest eligible rival on each request.
+    The gaps below include wins. They measure whole statements and set
+    investigation priority, without assigning those seconds to an operator.
+    Keep the decision on the complete 111 verified Parquet workflows
+    (10.880347 s here). Check direct Vortex, ORC and IPC for changes to
+    shared code. Leave CSV, TSV, Avro and result delivery out of this queue.
 
-    Resume joins and repeated build work (5), grouped state (7), wide Top-K
-    (8), masks and nullable scans (10), lookups and text predicates (11),
-    sets and subqueries (12), then windows (13). The first three historical
-    items came from the internal trace. Preserve their evidence below.
+    1. **Repeated inputs and subqueries (5, 9, 12).** Nine cases account
+       for 2.543 s of the gap. Start with Q02, Q21 and Q18 (1.310 s).
+       Check what repeated scans still send to the index, grouped state
+       and probes after file reuse. Bind compatible key domains once or
+       use a proven outer restriction before an inner reduction. Verify
+       duplicates, NULLs, one-shot inputs and hidden field errors.
+    2. **Selective joins (5, 9, 11).** Eleven cases account for 2.200 s.
+       Apply exact build restrictions before gathering wide payloads. Check
+       rejected rows, repeated keys and the required validation order.
+    3. **Direct joins, outer joins and fanout (5, 14).** Twenty-two cases
+       account for 0.886 s. Carry matches and multiplicities into reductions
+       without expanding payloads. Check misses and ordered float updates.
+    4. **Grouping and DISTINCT (7).** Thirty common cases account for
+       0.866 s. Compare local state, high-cardinality remapping and merging
+       with direct ordinals. Validate domain changes and memory pressure.
+    5. **Decimal and conditional reductions (7, 10).** Q06 and Q12
+       account for 0.269 s. Q01 adds a separate 0.562 s difference to
+       DuckDB, which moves this above wide scans. DataFusion disagreed
+       on Q01, so it stays outside all four-engine totals. Look for shared
+       arithmetic over selected values beyond previously dropped trials.
+    6. **Wide scans (10).** Four cases account for 0.453 s. Test projected
+       reductions over encoded spans before allocating row buffers.
+    7. **Top-K (8).** Nine cases account for 0.307 s. Verify sparse
+       winner reads across source layouts, especially ORC and direct Vortex.
+    8. **Lookups and filters (11).** Nineteen cases account for 0.234 s.
+       Compare segment pruning with actual rows and values touched.
+    9. **Sets (12).** Two cases account for 0.114 s. Check repeated
+       membership probes while preserving first occurrence and NULLs.
+    10. **Windows (13).** One case accounts for 0.036 s. Verify partition
+        and peer reuse on broader independent fixtures before more trials.
+    11. **Shared request overhead (15).** Park the static binding trial.
+        SQL declaration and all other collection work together cost
+        0.121 s on 111 calls. Only a fraction belongs to binding. Check
+        first use and repeated calls separately. Setup stays outside the
+        decision clock.
+
+    For each item verify source generation and FileKernel demand against
+    Chrysalis coverage before skipping work. Check PulseWeave assignment
+    after pruning and Capillary reservations through last use (9, 14).
+    Treat these as parts of the affected operator. Reorder when the new
+    evidence supports a larger opportunity. Stable checklist numbers and
+    original dispositions follow.
     - [x] 1. [Binding the decimal buffer once per typed input](../benchmarks/overall-workload-2026-12-22/bound-decimals-isolated/README.md)
       passed correctness. The isolated 111 took 21.071174 s against
       19.501098 s. Drop this change and preserve both observations.
@@ -588,7 +617,7 @@ records completed decisions. Preserve the per-request regressions.
         instead of 4,881,156. Q02 avoided 664,005 copies. Retain
         `8bd6ccb51` at 10.880347 s for the 111 Parquet workflows, a
         3.935 ms difference. All 444 answers verified. The ORC and IPC
-        totals rose. Keep static input binding next in the shared queue.
+        totals rose. The impact ranking above moves static input binding later.
     - [ ] 10. Carry masks, runs and validity into broad, nullable and wide
       scan reductions. Count decoded, validated and consumed rows separately.
       - [x] [Compare exact decimal bounds in packed predicates](../benchmarks/overall-workload-2026-12-22/decimal-predicates/README.md).

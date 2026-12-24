@@ -122,6 +122,23 @@ queries, so it cannot isolate the cost of an individual operator.
 Keep historical trials under their original rules and the supplied Linux
 observations separate from same-host decisions.
 
+### Prioritizing shared work
+
+The report ranks investigations by the signed sum of local Parquet SQL
+through Arrow differences. Each common answer contributes once. Take the
+fastest eligible rival per statement using the same eligibility rule as
+the case table. Only DuckDB and DataFusion have a comparable cap at
+256 MiB. A ShardLoom win reduces the gap. Shares are omitted when the
+net total is zero or negative.
+
+The `focus` and `local_gap_ns` columns in `cases.csv` show the assignment
+and calculation. The gap is blank for an unmatched answer. The
+[reporting groups](impact.py) split TPC-H by the first shared mechanism
+to investigate. This is a classification of statements. It cannot tell
+how much time a single operator consumed or how much can be saved.
+These labels are used only when reading receipts. They never enter
+preparation, execution, verification or retention.
+
 ### Comparing a change to one reader
 
 When a candidate only affects a supplemental reader, replay the two saved

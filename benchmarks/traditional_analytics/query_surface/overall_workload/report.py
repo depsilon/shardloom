@@ -14,6 +14,7 @@ import sys
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE.parents[3] / "scripts"), str(HERE.parents[1])]
 
+from query_surface.overall_workload import impact
 from query_surface.overall_workload.boundary import same_measurement
 from query_surface.overall_workload.packet import ENGINES, IDENTITY, eligible, family, key, read, suite
 from query_surface.overall_workload.recheck import load_run, verified_answers
@@ -106,6 +107,7 @@ def table(packet, runs):
               "The last row adds each represented session’s setup once. A dash means the API does",
               "not expose a comparable split. These are sums of measured calls. Warmups, retries",
               "and query construction outside the clock are absent."]
+    lines.extend(impact.breakdown(common, runs))
     lines.extend(query_breakdown(common, runs["ShardLoom"]))
     lines += ["", "## Coverage on all 111 cases", "", HEAD.format("Status"), RULE]
     counters = [Counter(row["status"] for row in run["rows"].values()) for run in runs.values()]
@@ -133,16 +135,20 @@ def details(packet, runs):
     for c in packet["cases"]:
         k = key(c)
         current = {e: runs[e]["rows"][k] for e in ENGINES}
-        local = [(current[e]["sql_to_arrow_ns"], e) for e in eligible(c) if current[e]["status"] == "pass"]
+        fastest, winner = impact.fastest(c, current)
         source = packet["rows"][k]
         original = [(source[e]["median_ms"], e) for e in eligible(c) if source[e]["status"] == "pass"]
         item = {**{field: c[field] for field in IDENTITY}, "family": family(c), "suite": suite(c),
                 "sql_sha256": hashlib.sha256(c["sql"].encode()).hexdigest(),
                 "common": all(v["status"] == "pass" for v in current.values())}
-        for label, best, sl in (("local", local, current["ShardLoom"].get("sql_to_arrow_ns")),
-                                ("supplied", original, source["ShardLoom"].get("median_ms"))):
-            item[label + "_fastest_eligible"] = min(best)[1] if best and sl else None
-            item[label + "_ratio"] = sl / min(best)[0] if best and sl else None
+        measured = current["ShardLoom"].get("sql_to_arrow_ns")
+        item["focus"] = impact.focus(c)
+        item["local_gap_ns"] = measured - fastest if item["common"] else None
+        item["local_fastest_eligible"] = winner if measured else None
+        item["local_ratio"] = measured / fastest if fastest and measured else None
+        supplied = source["ShardLoom"].get("median_ms")
+        item["supplied_fastest_eligible"] = min(original)[1] if original and supplied else None
+        item["supplied_ratio"] = supplied / min(original)[0] if original and supplied else None
         for e, row in current.items():
             item[e + "_status"] = row["status"]
             item[e + "_detail"] = row.get("detail", "").split("\n", 1)[0]
