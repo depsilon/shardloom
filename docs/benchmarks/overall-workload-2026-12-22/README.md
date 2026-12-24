@@ -1,6 +1,12 @@
 # Overall workload, December 22
 
-The [conditional join build](conditional-match-positions/README.md) is the current
+The [repeated demand build](repeated-file-demand/README.md) is the current
+four-input reference. All 444 answers verified. Parquet SQL through Arrow
+fell from 11.032639 to 11.000273 s. Direct Vortex Q21 used 6.6% less
+engine time. The [timing tables](repeated-file-demand/timings.md)
+separate the 111 calls from the 109 common competitor answers.
+
+The [conditional join build](conditional-match-positions/README.md) was the prior
 four-input reference. All 444 answers verified. Parquet SQL through Arrow
 fell from 11.075259 to 11.032639 s. Direct Vortex Q13 used 44.3% less
 engine time. The [timing tables](conditional-match-positions/timings.md)

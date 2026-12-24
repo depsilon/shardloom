@@ -1,0 +1,708 @@
+{
+  "comparison": {
+    "protocol": {
+      "archive": "610a9e1eda15d4bab9435fb8fafeec733d44b2f82c28ed16ffdcfc059745832b",
+      "answers": "36fc76aba7af6391b49c0ab02d50a04ce0ee75e59f119fc2a592d938b557ed91",
+      "format": "Parquet",
+      "threads": 4,
+      "warmups": 0,
+      "samples": 1,
+      "timeout_s": 5,
+      "rpc_timeout_s": 9,
+      "clock": "SQL construction through Arrow return"
+    },
+    "python": "3.13.13 (main, Apr  7 2026, 18:19:01) [Clang 21.0.0 (clang-2100.0.123.102)]",
+    "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+    "cpu": "Apple M5",
+    "affinity": null,
+    "machine": "arm64",
+    "threads": {
+      "OPENBLAS_NUM_THREADS": "1",
+      "OMP_NUM_THREADS": "1",
+      "RAYON_NUM_THREADS": "4",
+      "MKL_NUM_THREADS": "1",
+      "POLARS_MAX_THREADS": "4"
+    },
+    "packages": {
+      "numpy": {
+        "version": "2.5.5",
+        "sha256": "66fb9090f8372cfce27f73827ffd56f2b13458cbe32fcdf03cca8a6b8533141c"
+      },
+      "pyarrow": {
+        "version": "26.0.1",
+        "sha256": "c800ced6b589617f0d0855b77284e2bc7f50c7ee3d04467cd83687273789ea7f"
+      }
+    },
+    "programs": {
+      "benchmarks/traditional_analytics/query_surface/overall_workload/worker.py": "3b3ab4d6379111f64bc4e72b66228cb1ebc98d8538b6f7594be7d23e1af0b549",
+      "benchmarks/traditional_analytics/query_surface/overall_workload/run.py": "f39c924dc052ca76911e9ca5850453181edbe6c0c03285f3d6b4c669519c4464",
+      "benchmarks/traditional_analytics/query_surface/overall_workload/packet.py": "b36e428387f050e9892fbc7f0c6b64ff8216e1207d934bc6282df81f8a226637",
+      "benchmarks/traditional_analytics/query_surface/overall_workload/score.py": "351f938fd48269eea2bddec30ecf3d5162194a252212bf0433291b484a2f62d7",
+      "benchmarks/traditional_analytics/query_surface/overall_workload/answers.py": "dac8f7e2d8abec1928a3901992e7202dcc7e20644a3b7687a6564120787d8445",
+      "benchmarks/traditional_analytics/query_surface/overall_workload/inputs.py": "86cc2a053ab87af4e376b0ce82c943c0ddb6006f6945b1bda94a510690745ced",
+      "benchmarks/traditional_analytics/resources.py": "68a44a5c837bf6d639cc7f506a9f9fabcee3f1ab24db436fc081fa97d7efcdd0",
+      "benchmarks/traditional_analytics/query_surface/evidence.py": "bc0216b9d4bcfb88742d719cb0712b69927d4726d5567824918aa47eafcca36f",
+      "benchmarks/traditional_analytics/query_surface/format_inputs.py": "58d0d304e54e52151b373d8fbecf9a9a996142b89359a1375ca98e2338bd67f1",
+      "scripts/query_timing_report.py": "1b0fd51d1ef359ee6603f8ffddad9223df3b10e2ee5195f17acaf4a3ad86d5d1",
+      "benchmarks/traditional_analytics/query_surface/arrow_comparison/worker.py": "6f9bde0d9c878328ac383ba72c6a313849bc74c5575d5a4b4f4a601ce5532ac2",
+      "benchmarks/traditional_analytics/query_surface/arrow_comparison/report.py": "147910cac0c24970d67b0dba61247e5ebf4775689350d63a653cce5f4a082bb7",
+      "benchmarks/traditional_analytics/query_surface/arrow_comparison/fixture.py": "dd0552b787b61000133947e723a4510aa605c65a732695693bc4704e1378ef29",
+      "benchmarks/traditional_analytics/query_surface/arrow_comparison/run.py": "5231573cfb8b34229d270b59fb3ba87cd5aa5d23f12d4c739ea52a860293dcef"
+    }
+  },
+  "engines": {
+    "ShardLoom": {
+      "build": {
+        "source": "77a2aeab3baadd78d5ded8e7f097b708bed9814f",
+        "tree": "4d4afda1906b6e1c79fa0edfa9a49d74e9f9e940",
+        "library_sha256": "af9fd0f4900f8225d8ca780d2d42a096c649159e724089efbe1424be485986d9",
+        "cli_sha256": "9b6a4891832644933ad09c1207fb9fcdbbab23bb9fe86967c7f9a18e3f621a5c",
+        "package": {
+          "version": "1.3.0",
+          "sha256": "0c338691740f8e34af95bbcaefbc85cf671a24c035f439a4df9dfde3f3ea7dde"
+        },
+        "harness": "77a2aeab3baadd78d5ded8e7f097b708bed9814f"
+      },
+      "receipt_sha256": "4134a3da025559cdb2b792b16a0fa4ec1031de3333d79da8e9a8c3d28565cdb1",
+      "sessions": [
+        {
+          "import_ns": 2415833,
+          "context_ns": 25942125,
+          "registration_ns": 149083,
+          "setup_ns": 28507041,
+          "profile": "clustered",
+          "budget_mib": 2048
+        },
+        {
+          "import_ns": 2532750,
+          "context_ns": 26017458,
+          "registration_ns": 148750,
+          "setup_ns": 28698958,
+          "profile": "skew",
+          "budget_mib": 2048
+        },
+        {
+          "import_ns": 2449000,
+          "context_ns": 25901958,
+          "registration_ns": 146625,
+          "setup_ns": 28497583,
+          "profile": "uniform",
+          "budget_mib": 2048
+        },
+        {
+          "import_ns": 2413542,
+          "context_ns": 26094333,
+          "registration_ns": 147000,
+          "setup_ns": 28654875,
+          "profile": "wide",
+          "budget_mib": 2048
+        },
+        {
+          "import_ns": 2373458,
+          "context_ns": 25675250,
+          "registration_ns": 145709,
+          "setup_ns": 28194417,
+          "profile": "uniform",
+          "budget_mib": 256
+        },
+        {
+          "import_ns": 2430042,
+          "context_ns": 26394083,
+          "registration_ns": 155459,
+          "setup_ns": 28979584,
+          "profile": "tpch",
+          "budget_mib": 2048
+        }
+      ]
+    },
+    "Polars": {
+      "build": {
+        "packages": {
+          "polars": {
+            "version": "2.2.0",
+            "sha256": "4482d0d0901b8ddf5d7b6c263cdd68d6337f977ba0f63080c98e376f8d288ed4"
+          },
+          "polars-runtime-32": {
+            "version": "2.2.0",
+            "sha256": "028e26f1c6343deabf646ca8880864969b31ea2def6ef37c69a9117c397ce119"
+          }
+        },
+        "harness": "9024325d5bf00c37f3ca428b4fdbfc5083b32776"
+      },
+      "receipt_sha256": "0f4ba3b7aba402b74c0a9407967206cf7637c67542025e8f7007015f668b1627",
+      "sessions": [
+        {
+          "import_ns": 53806292,
+          "context_ns": 58958,
+          "registration_ns": 138542,
+          "setup_ns": 54003792,
+          "profile": "clustered",
+          "budget_mib": 2048
+        },
+        {
+          "import_ns": 53433292,
+          "context_ns": 64833,
+          "registration_ns": 146375,
+          "setup_ns": 53644500,
+          "profile": "skew",
+          "budget_mib": 2048
+        },
+        {
+          "import_ns": 52651750,
+          "context_ns": 61875,
+          "registration_ns": 153084,
+          "setup_ns": 52866709,
+          "profile": "uniform",
+          "budget_mib": 2048
+        },
+        {
+          "import_ns": 52360875,
+          "context_ns": 63292,
+          "registration_ns": 146833,
+          "setup_ns": 52571000,
+          "profile": "wide",
+          "budget_mib": 2048
+        },
+        {
+          "import_ns": 54260417,
+          "context_ns": 59625,
+          "registration_ns": 152708,
+          "setup_ns": 54472750,
+          "profile": "uniform",
+          "budget_mib": 256
+        },
+        {
+          "import_ns": 54025792,
+          "context_ns": 59208,
+          "registration_ns": 167375,
+          "setup_ns": 54252375,
+          "profile": "tpch",
+          "budget_mib": 2048
+        }
+      ]
+    },
+    "DuckDB": {
+      "build": {
+        "packages": {
+          "duckdb": {
+            "version": "2.0.1",
+            "sha256": "9a2f3c604a2e88ef052905fc27d39b68b14db3ca694754f496b56b49943d0a6f"
+          }
+        },
+        "harness": "9024325d5bf00c37f3ca428b4fdbfc5083b32776"
+      },
+      "receipt_sha256": "e04cb56a84868c5b54571be410bfb91ce04634e089870d926a7eb25195c923d5",
+      "sessions": [
+        {
+          "import_ns": 29996209,
+          "context_ns": 8368250,
+          "registration_ns": 1264458,
+          "setup_ns": 39628917,
+          "profile": "clustered",
+          "budget_mib": 2048
+        },
+        {
+          "import_ns": 29479291,
+          "context_ns": 8857917,
+          "registration_ns": 1326958,
+          "setup_ns": 39664166,
+          "profile": "skew",
+          "budget_mib": 2048
+        },
+        {
+          "import_ns": 29716209,
+          "context_ns": 8576583,
+          "registration_ns": 1444292,
+          "setup_ns": 39737084,
+          "profile": "uniform",
+          "budget_mib": 2048
+        },
+        {
+          "import_ns": 31290334,
+          "context_ns": 9115833,
+          "registration_ns": 1803125,
+          "setup_ns": 42209292,
+          "profile": "wide",
+          "budget_mib": 2048
+        },
+        {
+          "import_ns": 30329250,
+          "context_ns": 8700042,
+          "registration_ns": 1384333,
+          "setup_ns": 40413625,
+          "profile": "uniform",
+          "budget_mib": 256
+        },
+        {
+          "import_ns": 29573542,
+          "context_ns": 8516916,
+          "registration_ns": 1842584,
+          "setup_ns": 39933042,
+          "profile": "tpch",
+          "budget_mib": 2048
+        }
+      ]
+    },
+    "DataFusion": {
+      "build": {
+        "packages": {
+          "datafusion": {
+            "version": "55.0.0",
+            "sha256": "9db57bf16f2cc1da519e80c2709aa58fc425138a241b95a427a5098a20295ffa"
+          }
+        },
+        "harness": "9024325d5bf00c37f3ca428b4fdbfc5083b32776"
+      },
+      "receipt_sha256": "8efbfa14f51f58e5ccbc3bfe565e821c180f4dd5317edac60d788e11220b0427",
+      "sessions": [
+        {
+          "import_ns": 59496791,
+          "context_ns": 339084,
+          "registration_ns": 1003500,
+          "setup_ns": 60839375,
+          "profile": "clustered",
+          "budget_mib": 2048
+        },
+        {
+          "import_ns": 60735792,
+          "context_ns": 346042,
+          "registration_ns": 1021958,
+          "setup_ns": 62103792,
+          "profile": "skew",
+          "budget_mib": 2048
+        },
+        {
+          "import_ns": 64755542,
+          "context_ns": 363666,
+          "registration_ns": 926334,
+          "setup_ns": 66045542,
+          "profile": "uniform",
+          "budget_mib": 2048
+        },
+        {
+          "import_ns": 64295458,
+          "context_ns": 359375,
+          "registration_ns": 1084833,
+          "setup_ns": 65739666,
+          "profile": "wide",
+          "budget_mib": 2048
+        },
+        {
+          "import_ns": 59903125,
+          "context_ns": 362500,
+          "registration_ns": 961916,
+          "setup_ns": 61227541,
+          "profile": "uniform",
+          "budget_mib": 256
+        },
+        {
+          "import_ns": 65546333,
+          "context_ns": 365292,
+          "registration_ns": 1282958,
+          "setup_ns": 67194583,
+          "profile": "tpch",
+          "budget_mib": 2048
+        }
+      ]
+    }
+  },
+  "vortex": {
+    "build": {
+      "source": "77a2aeab3baadd78d5ded8e7f097b708bed9814f",
+      "tree": "4d4afda1906b6e1c79fa0edfa9a49d74e9f9e940",
+      "library_sha256": "af9fd0f4900f8225d8ca780d2d42a096c649159e724089efbe1424be485986d9",
+      "cli_sha256": "9b6a4891832644933ad09c1207fb9fcdbbab23bb9fe86967c7f9a18e3f621a5c",
+      "package": {
+        "version": "1.3.0",
+        "sha256": "0c338691740f8e34af95bbcaefbc85cf671a24c035f439a4df9dfde3f3ea7dde"
+      },
+      "harness": "77a2aeab3baadd78d5ded8e7f097b708bed9814f"
+    },
+    "receipt_sha256": "a335556dffac9b4ad4485ec4984310b30d3f8da1d117b1ea73aa4fa9842d3b78",
+    "sessions": [
+      {
+        "import_ns": 2376459,
+        "context_ns": 25911583,
+        "registration_ns": 146333,
+        "setup_ns": 28434375,
+        "profile": "clustered",
+        "budget_mib": 2048
+      },
+      {
+        "import_ns": 2412417,
+        "context_ns": 25915541,
+        "registration_ns": 148209,
+        "setup_ns": 28476167,
+        "profile": "skew",
+        "budget_mib": 2048
+      },
+      {
+        "import_ns": 2455209,
+        "context_ns": 26195458,
+        "registration_ns": 149833,
+        "setup_ns": 28800500,
+        "profile": "uniform",
+        "budget_mib": 2048
+      },
+      {
+        "import_ns": 2373333,
+        "context_ns": 26065917,
+        "registration_ns": 150166,
+        "setup_ns": 28589416,
+        "profile": "wide",
+        "budget_mib": 2048
+      },
+      {
+        "import_ns": 2362583,
+        "context_ns": 25880875,
+        "registration_ns": 148209,
+        "setup_ns": 28391667,
+        "profile": "uniform",
+        "budget_mib": 256
+      },
+      {
+        "import_ns": 2391875,
+        "context_ns": 25990958,
+        "registration_ns": 156584,
+        "setup_ns": 28539417,
+        "profile": "tpch",
+        "budget_mib": 2048
+      }
+    ],
+    "comparison": {
+      "protocol": {
+        "archive": "610a9e1eda15d4bab9435fb8fafeec733d44b2f82c28ed16ffdcfc059745832b",
+        "answers": "36fc76aba7af6391b49c0ab02d50a04ce0ee75e59f119fc2a592d938b557ed91",
+        "format": "Direct Vortex",
+        "threads": 4,
+        "warmups": 0,
+        "samples": 1,
+        "timeout_s": 5,
+        "rpc_timeout_s": 9,
+        "clock": "SQL construction through Arrow return"
+      },
+      "python": "3.13.13 (main, Apr  7 2026, 18:19:01) [Clang 21.0.0 (clang-2100.0.123.102)]",
+      "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+      "cpu": "Apple M5",
+      "affinity": null,
+      "machine": "arm64",
+      "threads": {
+        "OPENBLAS_NUM_THREADS": "1",
+        "OMP_NUM_THREADS": "1",
+        "RAYON_NUM_THREADS": "4",
+        "MKL_NUM_THREADS": "1",
+        "POLARS_MAX_THREADS": "4"
+      },
+      "packages": {
+        "numpy": {
+          "version": "2.5.5",
+          "sha256": "66fb9090f8372cfce27f73827ffd56f2b13458cbe32fcdf03cca8a6b8533141c"
+        },
+        "pyarrow": {
+          "version": "26.0.1",
+          "sha256": "c800ced6b589617f0d0855b77284e2bc7f50c7ee3d04467cd83687273789ea7f"
+        }
+      },
+      "programs": {
+        "benchmarks/traditional_analytics/query_surface/overall_workload/worker.py": "3b3ab4d6379111f64bc4e72b66228cb1ebc98d8538b6f7594be7d23e1af0b549",
+        "benchmarks/traditional_analytics/query_surface/overall_workload/run.py": "f39c924dc052ca76911e9ca5850453181edbe6c0c03285f3d6b4c669519c4464",
+        "benchmarks/traditional_analytics/query_surface/overall_workload/packet.py": "b36e428387f050e9892fbc7f0c6b64ff8216e1207d934bc6282df81f8a226637",
+        "benchmarks/traditional_analytics/query_surface/overall_workload/score.py": "351f938fd48269eea2bddec30ecf3d5162194a252212bf0433291b484a2f62d7",
+        "benchmarks/traditional_analytics/query_surface/overall_workload/answers.py": "dac8f7e2d8abec1928a3901992e7202dcc7e20644a3b7687a6564120787d8445",
+        "benchmarks/traditional_analytics/query_surface/overall_workload/inputs.py": "86cc2a053ab87af4e376b0ce82c943c0ddb6006f6945b1bda94a510690745ced",
+        "benchmarks/traditional_analytics/resources.py": "68a44a5c837bf6d639cc7f506a9f9fabcee3f1ab24db436fc081fa97d7efcdd0",
+        "benchmarks/traditional_analytics/query_surface/evidence.py": "bc0216b9d4bcfb88742d719cb0712b69927d4726d5567824918aa47eafcca36f",
+        "benchmarks/traditional_analytics/query_surface/format_inputs.py": "58d0d304e54e52151b373d8fbecf9a9a996142b89359a1375ca98e2338bd67f1",
+        "scripts/query_timing_report.py": "1b0fd51d1ef359ee6603f8ffddad9223df3b10e2ee5195f17acaf4a3ad86d5d1",
+        "benchmarks/traditional_analytics/query_surface/arrow_comparison/worker.py": "6f9bde0d9c878328ac383ba72c6a313849bc74c5575d5a4b4f4a601ce5532ac2",
+        "benchmarks/traditional_analytics/query_surface/arrow_comparison/report.py": "147910cac0c24970d67b0dba61247e5ebf4775689350d63a653cce5f4a082bb7",
+        "benchmarks/traditional_analytics/query_surface/arrow_comparison/fixture.py": "dd0552b787b61000133947e723a4510aa605c65a732695693bc4704e1378ef29",
+        "benchmarks/traditional_analytics/query_surface/arrow_comparison/run.py": "5231573cfb8b34229d270b59fb3ba87cd5aa5d23f12d4c739ea52a860293dcef"
+      }
+    },
+    "manifest_sha256": "3e9e6aef2b2009d2a1d70ea9c44480fc1d2134004e7beb7a8405d59cc58496d6",
+    "verified_cast": {
+      "declaration_ns": 147583,
+      "collect_ns": 52256792,
+      "arrow_export_ns": 64583,
+      "sql_to_arrow_ns": 52468958,
+      "engine_ns": 51088000
+    }
+  },
+  "orc": {
+    "build": {
+      "source": "77a2aeab3baadd78d5ded8e7f097b708bed9814f",
+      "tree": "4d4afda1906b6e1c79fa0edfa9a49d74e9f9e940",
+      "library_sha256": "af9fd0f4900f8225d8ca780d2d42a096c649159e724089efbe1424be485986d9",
+      "cli_sha256": "9b6a4891832644933ad09c1207fb9fcdbbab23bb9fe86967c7f9a18e3f621a5c",
+      "package": {
+        "version": "1.3.0",
+        "sha256": "0c338691740f8e34af95bbcaefbc85cf671a24c035f439a4df9dfde3f3ea7dde"
+      },
+      "harness": "77a2aeab3baadd78d5ded8e7f097b708bed9814f"
+    },
+    "receipt_sha256": "202f0e39782989ec368b0fdc878030f0633f686045fbba55904a1a2641d98fc1",
+    "sessions": [
+      {
+        "import_ns": 2386750,
+        "context_ns": 26123000,
+        "registration_ns": 144167,
+        "setup_ns": 28653917,
+        "profile": "clustered",
+        "budget_mib": 2048
+      },
+      {
+        "import_ns": 2359625,
+        "context_ns": 26054125,
+        "registration_ns": 152542,
+        "setup_ns": 28566292,
+        "profile": "skew",
+        "budget_mib": 2048
+      },
+      {
+        "import_ns": 2455917,
+        "context_ns": 25914750,
+        "registration_ns": 144250,
+        "setup_ns": 28514917,
+        "profile": "uniform",
+        "budget_mib": 2048
+      },
+      {
+        "import_ns": 2444084,
+        "context_ns": 25792333,
+        "registration_ns": 146083,
+        "setup_ns": 28382500,
+        "profile": "wide",
+        "budget_mib": 2048
+      },
+      {
+        "import_ns": 2451708,
+        "context_ns": 25951083,
+        "registration_ns": 149500,
+        "setup_ns": 28552291,
+        "profile": "uniform",
+        "budget_mib": 256
+      },
+      {
+        "import_ns": 2385167,
+        "context_ns": 25754291,
+        "registration_ns": 158334,
+        "setup_ns": 28297792,
+        "profile": "tpch",
+        "budget_mib": 2048
+      }
+    ],
+    "comparison": {
+      "protocol": {
+        "archive": "610a9e1eda15d4bab9435fb8fafeec733d44b2f82c28ed16ffdcfc059745832b",
+        "answers": "36fc76aba7af6391b49c0ab02d50a04ce0ee75e59f119fc2a592d938b557ed91",
+        "format": "ORC",
+        "threads": 4,
+        "warmups": 0,
+        "samples": 1,
+        "timeout_s": 5,
+        "rpc_timeout_s": 9,
+        "clock": "SQL construction through Arrow return"
+      },
+      "python": "3.13.13 (main, Apr  7 2026, 18:19:01) [Clang 21.0.0 (clang-2100.0.123.102)]",
+      "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+      "cpu": "Apple M5",
+      "affinity": null,
+      "machine": "arm64",
+      "threads": {
+        "OPENBLAS_NUM_THREADS": "1",
+        "OMP_NUM_THREADS": "1",
+        "RAYON_NUM_THREADS": "4",
+        "MKL_NUM_THREADS": "1",
+        "POLARS_MAX_THREADS": "4"
+      },
+      "packages": {
+        "numpy": {
+          "version": "2.5.5",
+          "sha256": "66fb9090f8372cfce27f73827ffd56f2b13458cbe32fcdf03cca8a6b8533141c"
+        },
+        "pyarrow": {
+          "version": "26.0.1",
+          "sha256": "c800ced6b589617f0d0855b77284e2bc7f50c7ee3d04467cd83687273789ea7f"
+        }
+      },
+      "programs": {
+        "benchmarks/traditional_analytics/query_surface/overall_workload/worker.py": "3b3ab4d6379111f64bc4e72b66228cb1ebc98d8538b6f7594be7d23e1af0b549",
+        "benchmarks/traditional_analytics/query_surface/overall_workload/run.py": "f39c924dc052ca76911e9ca5850453181edbe6c0c03285f3d6b4c669519c4464",
+        "benchmarks/traditional_analytics/query_surface/overall_workload/packet.py": "b36e428387f050e9892fbc7f0c6b64ff8216e1207d934bc6282df81f8a226637",
+        "benchmarks/traditional_analytics/query_surface/overall_workload/score.py": "351f938fd48269eea2bddec30ecf3d5162194a252212bf0433291b484a2f62d7",
+        "benchmarks/traditional_analytics/query_surface/overall_workload/answers.py": "dac8f7e2d8abec1928a3901992e7202dcc7e20644a3b7687a6564120787d8445",
+        "benchmarks/traditional_analytics/query_surface/overall_workload/inputs.py": "86cc2a053ab87af4e376b0ce82c943c0ddb6006f6945b1bda94a510690745ced",
+        "benchmarks/traditional_analytics/resources.py": "68a44a5c837bf6d639cc7f506a9f9fabcee3f1ab24db436fc081fa97d7efcdd0",
+        "benchmarks/traditional_analytics/query_surface/evidence.py": "bc0216b9d4bcfb88742d719cb0712b69927d4726d5567824918aa47eafcca36f",
+        "benchmarks/traditional_analytics/query_surface/format_inputs.py": "58d0d304e54e52151b373d8fbecf9a9a996142b89359a1375ca98e2338bd67f1",
+        "scripts/query_timing_report.py": "1b0fd51d1ef359ee6603f8ffddad9223df3b10e2ee5195f17acaf4a3ad86d5d1",
+        "benchmarks/traditional_analytics/query_surface/arrow_comparison/worker.py": "6f9bde0d9c878328ac383ba72c6a313849bc74c5575d5a4b4f4a601ce5532ac2",
+        "benchmarks/traditional_analytics/query_surface/arrow_comparison/report.py": "147910cac0c24970d67b0dba61247e5ebf4775689350d63a653cce5f4a082bb7",
+        "benchmarks/traditional_analytics/query_surface/arrow_comparison/fixture.py": "dd0552b787b61000133947e723a4510aa605c65a732695693bc4704e1378ef29",
+        "benchmarks/traditional_analytics/query_surface/arrow_comparison/run.py": "5231573cfb8b34229d270b59fb3ba87cd5aa5d23f12d4c739ea52a860293dcef"
+      }
+    },
+    "manifest_sha256": "96caed81adf1c2b0a863748adb3f9706bb096133906d11fa70a5679dfdf9d831",
+    "verified_cast": {
+      "declaration_ns": 134500,
+      "collect_ns": 41604542,
+      "arrow_export_ns": 59750,
+      "sql_to_arrow_ns": 41798792,
+      "engine_ns": 41167125
+    }
+  },
+  "ipc": {
+    "build": {
+      "source": "77a2aeab3baadd78d5ded8e7f097b708bed9814f",
+      "tree": "4d4afda1906b6e1c79fa0edfa9a49d74e9f9e940",
+      "library_sha256": "af9fd0f4900f8225d8ca780d2d42a096c649159e724089efbe1424be485986d9",
+      "cli_sha256": "9b6a4891832644933ad09c1207fb9fcdbbab23bb9fe86967c7f9a18e3f621a5c",
+      "package": {
+        "version": "1.3.0",
+        "sha256": "0c338691740f8e34af95bbcaefbc85cf671a24c035f439a4df9dfde3f3ea7dde"
+      },
+      "harness": "77a2aeab3baadd78d5ded8e7f097b708bed9814f"
+    },
+    "receipt_sha256": "54a869f25c1139c69bb30a41deb406f2f1ef5dcc5125e33a21eb3156153a8d5a",
+    "sessions": [
+      {
+        "import_ns": 2482667,
+        "context_ns": 26388166,
+        "registration_ns": 149042,
+        "setup_ns": 29019875,
+        "profile": "clustered",
+        "budget_mib": 2048
+      },
+      {
+        "import_ns": 2479041,
+        "context_ns": 25947542,
+        "registration_ns": 148958,
+        "setup_ns": 28575541,
+        "profile": "skew",
+        "budget_mib": 2048
+      },
+      {
+        "import_ns": 2398958,
+        "context_ns": 26258125,
+        "registration_ns": 148250,
+        "setup_ns": 28805333,
+        "profile": "uniform",
+        "budget_mib": 2048
+      },
+      {
+        "import_ns": 2460125,
+        "context_ns": 25964250,
+        "registration_ns": 144541,
+        "setup_ns": 28568916,
+        "profile": "wide",
+        "budget_mib": 2048
+      },
+      {
+        "import_ns": 2399125,
+        "context_ns": 26139375,
+        "registration_ns": 145458,
+        "setup_ns": 28683958,
+        "profile": "uniform",
+        "budget_mib": 256
+      },
+      {
+        "import_ns": 2566542,
+        "context_ns": 28096916,
+        "registration_ns": 167542,
+        "setup_ns": 30831000,
+        "profile": "tpch",
+        "budget_mib": 2048
+      }
+    ],
+    "comparison": {
+      "protocol": {
+        "archive": "610a9e1eda15d4bab9435fb8fafeec733d44b2f82c28ed16ffdcfc059745832b",
+        "answers": "36fc76aba7af6391b49c0ab02d50a04ce0ee75e59f119fc2a592d938b557ed91",
+        "format": "Arrow IPC",
+        "threads": 4,
+        "warmups": 0,
+        "samples": 1,
+        "timeout_s": 5,
+        "rpc_timeout_s": 9,
+        "clock": "SQL construction through Arrow return"
+      },
+      "python": "3.13.13 (main, Apr  7 2026, 18:19:01) [Clang 21.0.0 (clang-2100.0.123.102)]",
+      "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+      "cpu": "Apple M5",
+      "affinity": null,
+      "machine": "arm64",
+      "threads": {
+        "OPENBLAS_NUM_THREADS": "1",
+        "OMP_NUM_THREADS": "1",
+        "RAYON_NUM_THREADS": "4",
+        "MKL_NUM_THREADS": "1",
+        "POLARS_MAX_THREADS": "4"
+      },
+      "packages": {
+        "numpy": {
+          "version": "2.5.5",
+          "sha256": "66fb9090f8372cfce27f73827ffd56f2b13458cbe32fcdf03cca8a6b8533141c"
+        },
+        "pyarrow": {
+          "version": "26.0.1",
+          "sha256": "c800ced6b589617f0d0855b77284e2bc7f50c7ee3d04467cd83687273789ea7f"
+        }
+      },
+      "programs": {
+        "benchmarks/traditional_analytics/query_surface/overall_workload/worker.py": "3b3ab4d6379111f64bc4e72b66228cb1ebc98d8538b6f7594be7d23e1af0b549",
+        "benchmarks/traditional_analytics/query_surface/overall_workload/run.py": "f39c924dc052ca76911e9ca5850453181edbe6c0c03285f3d6b4c669519c4464",
+        "benchmarks/traditional_analytics/query_surface/overall_workload/packet.py": "b36e428387f050e9892fbc7f0c6b64ff8216e1207d934bc6282df81f8a226637",
+        "benchmarks/traditional_analytics/query_surface/overall_workload/score.py": "351f938fd48269eea2bddec30ecf3d5162194a252212bf0433291b484a2f62d7",
+        "benchmarks/traditional_analytics/query_surface/overall_workload/answers.py": "dac8f7e2d8abec1928a3901992e7202dcc7e20644a3b7687a6564120787d8445",
+        "benchmarks/traditional_analytics/query_surface/overall_workload/inputs.py": "86cc2a053ab87af4e376b0ce82c943c0ddb6006f6945b1bda94a510690745ced",
+        "benchmarks/traditional_analytics/resources.py": "68a44a5c837bf6d639cc7f506a9f9fabcee3f1ab24db436fc081fa97d7efcdd0",
+        "benchmarks/traditional_analytics/query_surface/evidence.py": "bc0216b9d4bcfb88742d719cb0712b69927d4726d5567824918aa47eafcca36f",
+        "benchmarks/traditional_analytics/query_surface/format_inputs.py": "58d0d304e54e52151b373d8fbecf9a9a996142b89359a1375ca98e2338bd67f1",
+        "scripts/query_timing_report.py": "1b0fd51d1ef359ee6603f8ffddad9223df3b10e2ee5195f17acaf4a3ad86d5d1",
+        "benchmarks/traditional_analytics/query_surface/arrow_comparison/worker.py": "6f9bde0d9c878328ac383ba72c6a313849bc74c5575d5a4b4f4a601ce5532ac2",
+        "benchmarks/traditional_analytics/query_surface/arrow_comparison/report.py": "147910cac0c24970d67b0dba61247e5ebf4775689350d63a653cce5f4a082bb7",
+        "benchmarks/traditional_analytics/query_surface/arrow_comparison/fixture.py": "dd0552b787b61000133947e723a4510aa605c65a732695693bc4704e1378ef29",
+        "benchmarks/traditional_analytics/query_surface/arrow_comparison/run.py": "5231573cfb8b34229d270b59fb3ba87cd5aa5d23f12d4c739ea52a860293dcef"
+      }
+    },
+    "manifest_sha256": "c42cc977ea43ca253b660e37cad7c544e74fb4d047f188a4c8c377354487b4b5",
+    "verified_cast": {
+      "declaration_ns": 127459,
+      "collect_ns": 32762250,
+      "arrow_export_ns": 63000,
+      "sql_to_arrow_ns": 32952709,
+      "engine_ns": 32350750
+    }
+  },
+  "decision": {
+    "decision": "retain",
+    "cases": 111,
+    "parent_ns": 11032638827,
+    "candidate_ns": 11000272540,
+    "delta_ns": -32366287,
+    "parent_cast": {
+      "declaration_ns": 126541,
+      "collect_ns": 34799500,
+      "arrow_export_ns": 57917,
+      "sql_to_arrow_ns": 34983958,
+      "engine_ns": 34305625
+    },
+    "candidate_cast": {
+      "declaration_ns": 122083,
+      "collect_ns": 34519333,
+      "arrow_export_ns": 61084,
+      "sql_to_arrow_ns": 34702500,
+      "engine_ns": 34020125
+    }
+  },
+  "comparable_110": {
+    "decision": "retain",
+    "cases": 110,
+    "gained": [],
+    "parent_ns": 10997654869,
+    "candidate_ns": 10965570040,
+    "delta_ns": -32084829
+  },
+  "parent_sha256": "5e7f8a3cd8544258e1247350168b17c40bc059b54f6354d808eec108fe3e24d5"
+}

@@ -403,6 +403,25 @@ impl NativeExecutionContext<'_> {
             .source_for_path(&path))
     }
 
+    /// A hint inside the usual request. The actual reads still require
+    /// generation and alias validation and a complete immutable segment.
+    #[cfg(all(feature = "vortex-local-primitives", unix))]
+    pub(crate) fn admit_repeated_scan(&self, source: &super::PreparedVortexSource) -> Result<()> {
+        if let Some(identity) = &source.0.identity {
+            self.owner.source_segments.admit_repeated(
+                identity,
+                self.operation,
+                source.file().footer().segment_map().len(),
+            )?;
+        }
+        Ok(())
+    }
+
+    #[cfg(all(feature = "vortex-local-primitives", unix))]
+    pub(crate) fn finish_repeated_scans(&self) -> Result<()> {
+        self.owner.source_segments.finish_reads(self.operation)
+    }
+
     /// Record the completed logical contract at its execution owner. The caller
     /// credits temporary column vectors; this state credits retained metadata.
     #[cfg(all(feature = "vortex-local-primitives", unix))]
