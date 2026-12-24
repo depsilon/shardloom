@@ -1,16 +1,16 @@
 //! A mixed key uses a verified label position and an integer offset.
 //! Only the ordinary `RowSet` index can assign a group. The compact slots
-//! remember those assignments even when a later dictionary reorders codes.
+//! remember those assignments even when later batches reorder or omit codes.
 
 use super::{
     Batch, Domain, NativeExecutionContext, ReservedVec, Result,
-    dictionary::{MAX_EPOCH_DOMAIN_COMPARE_LEN, MAX_EPOCH_DOMAIN_LEN, Snapshot},
+    dictionary::{Labels, MAX_EPOCH_DOMAIN_COMPARE_LEN, MAX_EPOCH_DOMAIN_LEN},
     failed,
     integer::Axis,
 };
 use crate::local_primitives::{
     compound_count_partial::{bucket, string_hash},
-    native_capacity::bytes,
+    native_capacity::{bytes, has_headroom},
     native_numeric_owner::NativeNumericOwner,
     native_relational_keys::{KeyColumn, VariableDomain, dictionary_position, ordinal},
 };
@@ -20,7 +20,7 @@ use vortex::mask::Mask;
 // One fixed bound per operator. Smaller products fit the batch directory.
 // Never retain a reference to a dictionary, its codes or its parent file.
 pub(super) struct Directory {
-    labels: Snapshot,
+    labels: Labels,
     binary: bool,
     axis: Axis,
     buckets: ReservedVec<u32>,
@@ -33,7 +33,7 @@ pub(super) struct Pair<'a> {
     labels: &'a VariableDomain,
     valid: &'a Mask,
     binary: bool,
-    codes: &'a NativeNumericOwner,
+    codes: Option<&'a NativeNumericOwner>,
     number: &'a NativeNumericOwner,
 }
 
@@ -45,15 +45,15 @@ impl<'a> Pair<'a> {
         else {
             return None;
         };
-        let (labels, valid, codes, binary) = text.dict_epoch()?;
-        // Only fully admitted domains can be examined before the row
-        // visitor. In particular, never inspect borrowed offset tails.
+        let (labels, valid, codes, binary) = text.membership_domain();
+        // The complete view domain has passed normal key preparation.
+        // Never sample borrowed offset tails or unselected match positions.
         (matches!(labels, VariableDomain::Views(_))
-            && (1..=MAX_EPOCH_DOMAIN_COMPARE_LEN).contains(&labels.len())
             && number.is_integer()
             && labels.len() == valid.len()
-            && codes.len() == number.len()
-            && codes.len() == batch.array.len()
+            && codes.map_or(labels.len(), NativeNumericOwner::len) == number.len()
+            && number.len() == batch.array.len()
+            && (codes.is_none() || (1..=MAX_EPOCH_DOMAIN_COMPARE_LEN).contains(&labels.len()))
             && batch.key_column(2).is_none())
         .then_some(Self {
             labels,
@@ -71,31 +71,53 @@ impl<'a> Pair<'a> {
     ) -> Result<Option<Box<Directory>>> {
         if let Some(Domain::Mixed(mut old)) = previous
             && self.binary == old.binary
-            && self.labels.len() <= old.translate.values.len()
+            && (self.codes.is_none() || self.labels.len() <= old.translate.values.len())
         {
             old.translate_codes(self, context)?;
             return Ok(Some(old));
         }
-        let n = self.labels.len();
-        // A full dictionary may span many input pages. Bound the initial
-        // product by the observed population as well as the absolute cap.
-        let limit = MAX_EPOCH_DOMAIN_LEN.min(self.codes.len().saturating_mul(32));
-        if self.codes.len() < 1024 || n > self.codes.len() {
+        let rows = self.number.len();
+        if rows < 1024 {
             return Ok(None);
         }
-        let Some(axis) = Axis::bounded(self.number, limit / (n + 1), context)? else {
-            return Ok(None);
+        context.check_cancelled()?;
+        let limit = MAX_EPOCH_DOMAIN_LEN.min(rows.saturating_mul(128));
+        let (axis, n, payload) = if self.codes.is_some() {
+            let n = self.labels.len();
+            if n > rows.saturating_mul(4) {
+                return Ok(None);
+            }
+            let Some(axis) = Axis::bounded(self.number, limit / (n + 1), context)? else {
+                return Ok(None);
+            };
+            if (n + 1) * axis.slots <= 512 {
+                return Ok(None);
+            }
+            let Some(payload) = Labels::payload(self.labels, self.valid, context)? else {
+                return Ok(None);
+            };
+            (axis, n, payload)
+        } else {
+            let Some((width, sample_capacity)) = self.repeated_labels()? else {
+                return Ok(None);
+            };
+            let Some(axis) = Axis::bounded(self.number, limit / 64, context)? else {
+                return Ok(None);
+            };
+            let n = (limit / axis.slots - 1)
+                .min(sample_capacity)
+                .min(rows.saturating_mul(2));
+            // Keep short, highly repetitive pairs in the inline cache.
+            if width <= 12 && (sample_capacity <= 256 || (n + 1) * axis.slots <= 512) {
+                return Ok(None);
+            }
+            (axis, n, n * width.clamp(16, 128))
         };
         let slots = (n + 1) * axis.slots;
-        if slots <= 512 {
-            return Ok(None);
-        }
         let capacity = (n * 2).next_power_of_two();
         let state = bytes::<Directory>(1)?;
         let additional = bytes::<u32>(capacity + n + slots)? + state;
-        let Some(labels) =
-            Snapshot::capture(self.labels, self.valid, self.binary, additional, context)?
-        else {
+        let Some(labels) = Labels::reserve(n, payload, additional, context)? else {
             return Ok(None);
         };
         let memory = context.memory();
@@ -123,25 +145,45 @@ impl<'a> Pair<'a> {
             groups,
             _credit: credit,
         });
-        for code in 0..n {
-            if code.is_multiple_of(1024) {
-                context.check_cancelled()?;
-            }
-            if let Some(value) = directory.labels.value(code) {
-                let bucket = directory.locate(value, context)?;
-                let label = &mut directory.buckets.values[bucket];
-                if *label == 0 {
-                    *label = u32::try_from(code + 1).expect("bounded dictionary");
-                }
-                directory.translate.values[code] = *label;
-            }
-        }
+        directory.translate_codes(self, context)?;
         #[cfg(all(test, debug_assertions))]
         super::super::native_relational_observation::record(|counts| {
             counts.mixed_directory_builds += 1;
             counts.key_cache_slots += slots as u64;
         });
         Ok(Some(directory))
+    }
+
+    /// A sample can justify allocating a bounded directory. It cannot
+    /// publish a position, prove a value absent or skip any input row.
+    fn repeated_labels(&self) -> Result<Option<(usize, usize)>> {
+        const SAMPLE: usize = 512;
+        let mut prior = [0_u16; SAMPLE];
+        let mut repeats = 0;
+        let mut width = 0;
+        let mut null_seen = false;
+        for row in 0..SAMPLE {
+            if self.valid.value(row) {
+                let value = self.labels.borrowed_bytes(row)?;
+                let slot = &mut prior[bucket(string_hash(value), SAMPLE)];
+                if *slot != 0 && self.labels.borrowed_bytes(usize::from(*slot) - 1)? == value {
+                    repeats += 1;
+                }
+                *slot = u16::try_from(row + 1).expect("bounded label sample");
+                width = width.max(value.len());
+            } else {
+                repeats += usize::from(null_seen);
+                null_seen = true;
+            }
+        }
+        // A small hot vocabulary needs only a few label slots. On less
+        // repetitive inputs use the product bound and available credit.
+        let capacity = if repeats >= SAMPLE * 3 / 4 {
+            (SAMPLE - repeats).max(16) * 2
+        } else {
+            MAX_EPOCH_DOMAIN_COMPARE_LEN
+        };
+        Ok((repeats >= SAMPLE / 32).then_some((width, capacity)))
     }
 
     pub(super) fn visit(
@@ -154,25 +196,13 @@ impl<'a> Pair<'a> {
         #[cfg(all(test, debug_assertions))]
         super::super::native_relational_observation::record(|counts| {
             counts.key_cache_batches += 1;
-            counts.mixed_directory_rows += self.codes.len() as u64;
-        });
-        let numbers = self.number.bind_column();
-        self.codes.visit_integer(|row, value| {
-            if row.is_multiple_of(1024) {
-                context.check_cancelled()?;
+            counts.mixed_directory_rows += self.number.len() as u64;
+            if self.codes.is_none() {
+                counts.mixed_plain_rows += self.number.len() as u64;
             }
-            // Check every code in row order, even after a cache hit. A
-            // validity-masked label and a NULL code share the zero row.
-            let code = dictionary_position(value, self.labels.len(), self.valid)?;
-            let label = code.map_or(0, |i| directory.translate.values[i]);
-            let number = directory.axis.position(ordinal(numbers, row)?);
-            let entry = if label == u32::MAX {
-                None
-            } else {
-                number.map(|offset| {
-                    &mut directory.groups.values[(label as usize) * directory.axis.slots + offset]
-                })
-            };
+        });
+        let mut visit = |row, directory: &mut Directory, label: u32, value: Option<i128>| {
+            let entry = directory.entry(label, value, context)?;
             let group = if let Some(&known) = entry.as_deref()
                 && known != 0
             {
@@ -195,28 +225,60 @@ impl<'a> Pair<'a> {
                 mapping.values.push(group);
             }
             Ok(())
-        })
+        };
+        if let Some(codes) = self.codes {
+            let numbers = self.number.bind_column();
+            codes.visit_integer(|row, value| {
+                if row.is_multiple_of(1024) {
+                    context.check_cancelled()?;
+                }
+                // Both a NULL code and a code pointing at NULL use zero.
+                let code = dictionary_position(value, self.labels.len(), self.valid)?;
+                let label = code.map_or(0, |i| directory.translate.values[i]);
+                visit(row, directory, label, ordinal(numbers, row)?)
+            })
+        } else {
+            self.number.visit_integer(|row, value| {
+                if row.is_multiple_of(1024) {
+                    context.check_cancelled()?;
+                }
+                let label = directory.label(self, row)?;
+                visit(row, directory, label, value)
+            })
+        }
     }
 }
 
 impl Directory {
-    // The table is at most half full. Compare actual bytes on every
-    // collision, including empty labels and binary values with embedded NULs.
-    fn locate(&self, value: &[u8], context: &NativeExecutionContext<'_>) -> Result<usize> {
-        let table = &self.buckets.values;
+    /// The same exact bytes identify a label whether a reader supplies
+    /// codes or views. Long probe chains and excess labels use the
+    /// ordinary full key. No hash or sample establishes identity.
+    fn label(&mut self, pair: &Pair<'_>, index: usize) -> Result<u32> {
+        if !pair.valid.value(index) {
+            return Ok(0);
+        }
+        let value = pair.labels.borrowed_bytes(index)?;
+        let table = &mut self.buckets.values;
         let mut slot = bucket(string_hash(value), table.len());
-        let mut probes = 0_usize;
-        loop {
-            let entry = table[slot];
-            if entry == 0 || self.labels.value((entry - 1) as usize) == Some(value) {
-                return Ok(slot);
+        for _ in 0..32 {
+            let position = table[slot];
+            if position == 0 {
+                let Some(new) = self.labels.append(value) else {
+                    break;
+                };
+                table[slot] = new;
+                #[cfg(all(test, debug_assertions))]
+                super::super::native_relational_observation::record(|counts| {
+                    counts.mixed_stored_labels += 1;
+                });
+                return Ok(new);
             }
-            probes += 1;
-            if probes.is_multiple_of(256) {
-                context.check_cancelled()?;
+            if self.labels.value(position) == value {
+                return Ok(position);
             }
             slot = (slot + 1) & (table.len() - 1);
         }
+        Ok(u32::MAX)
     }
 
     fn translate_codes(
@@ -224,26 +286,74 @@ impl Directory {
         pair: &Pair<'_>,
         context: &NativeExecutionContext<'_>,
     ) -> Result<()> {
+        if pair.codes.is_none() {
+            return Ok(());
+        }
         for code in 0..pair.labels.len() {
             if code.is_multiple_of(1024) {
                 context.check_cancelled()?;
             }
-            self.translate.values[code] = if pair.valid.value(code) {
-                let value = pair.labels.borrowed_bytes(code)?;
-                let bucket = self.locate(value, context)?;
-                match self.buckets.values[bucket] {
-                    // New labels never alias NULL or a previous occupant.
-                    0 => u32::MAX,
-                    label => label,
-                }
-            } else {
-                0
-            };
+            self.translate.values[code] = self.label(pair, code)?;
         }
         #[cfg(all(test, debug_assertions))]
         super::super::native_relational_observation::record(|counts| {
             counts.mixed_label_remaps += pair.labels.len() as u64;
         });
         Ok(())
+    }
+
+    #[inline]
+    fn entry(
+        &mut self,
+        label: u32,
+        value: Option<i128>,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Option<&mut u32>> {
+        if label == u32::MAX {
+            return Ok(None);
+        }
+        let offset = if let Some(offset) = self.axis.position(value) {
+            offset
+        } else {
+            if !self.widen(value.expect("NULL has a reserved slot"), context)? {
+                return Ok(None);
+            }
+            self.axis.position(value).expect("expanded integer domain")
+        };
+        Ok(Some(
+            &mut self.groups.values[(label as usize) * self.axis.slots + offset],
+        ))
+    }
+
+    #[cold]
+    fn widen(&mut self, value: i128, context: &NativeExecutionContext<'_>) -> Result<bool> {
+        let rows = self.translate.values.len() + 1;
+        let Some((next, shift)) = self.axis.extend(value, MAX_EPOCH_DOMAIN_LEN / rows) else {
+            return Ok(false);
+        };
+        let slots = rows * next.slots;
+        if !has_headroom(context.memory(), bytes::<u32>(slots)?) {
+            return Ok(false);
+        }
+        let Some(mut replacement) = ReservedVec::try_with_capacity(context.memory(), slots)? else {
+            return Ok(false);
+        };
+        replacement.values.resize(slots, 0);
+        for (row, old) in self.groups.values.chunks_exact(self.axis.slots).enumerate() {
+            if row.is_multiple_of(256) {
+                context.check_cancelled()?;
+            }
+            let start = row * next.slots;
+            replacement.values[start] = old[0];
+            let base = start + 1 + shift;
+            replacement.values[base..base + old.len() - 1].copy_from_slice(&old[1..]);
+        }
+        self.axis = next;
+        self.groups = replacement;
+        #[cfg(all(test, debug_assertions))]
+        super::super::native_relational_observation::record(|counts| {
+            counts.mixed_axis_extensions += 1;
+        });
+        Ok(true)
     }
 }

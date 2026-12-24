@@ -199,9 +199,7 @@ fn parquet_mixed_group_distinct_keeps_aliases_null_order_and_offset() {
 }
 
 #[cfg(debug_assertions)]
-#[test]
-fn parquet_mixed_group_shares_positions_after_physical_code_rotation() {
-    use crate::local_primitives::native_relational_observation::Session;
+fn rotating_pairs() -> (RecordBatch, std::collections::BTreeMap<(String, i64), u64>) {
     // An occupied label can have a different physical code in every row group.
     // Every page covers all pairs and uses integer keys on both sides of zero.
     let counts = 4 * GROUP;
@@ -229,46 +227,116 @@ fn parquet_mixed_group_shares_positions_after_physical_code_rotation() {
         ],
     )
     .unwrap();
+    (batch, expected)
+}
+
+#[cfg(debug_assertions)]
+fn check_pairs(rows: Vec<Value>, mut expected: std::collections::BTreeMap<(String, i64), u64>) {
+    assert_eq!(rows.len(), expected.len());
+    for row in rows {
+        let pair = (
+            row["district"].as_str().unwrap().to_owned(),
+            row["sector"].as_i64().unwrap(),
+        );
+        assert_eq!(row["hits"], expected.remove(&pair).unwrap());
+    }
+    assert!(expected.is_empty());
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn mixed_group_shares_positions_across_file_and_batch_boundaries() {
+    use super::super::indexed::Indexed;
+    use crate::local_primitives::{
+        VortexLocalPrimitiveRowExportFormat as Format, native_relational_observation::Session,
+    };
+    let (batch, expected) = rotating_pairs();
+    let counts = batch.num_rows();
     let fixture = ParquetFixture::with_properties(
-        batch,
+        batch.clone(),
         WriterProperties::builder()
             .set_max_row_group_row_count(Some(GROUP))
             .set_dictionary_enabled(true)
             .build(),
     );
-    for keys in [["district", "sector"], ["sector", "district"]] {
-        let plan = aggregate(
-            fixture.scan(&[], None),
-            &keys,
-            vec![measure("count", None, "hits")],
-        );
-        let prepared = prepare_with_policy(&fixture, with_parallelism(1, 128 << 20), &plan);
-        let pool = prepared.session.shared_memory_pool();
-        let observed = Session::start();
-        let result = prepared
-            .collect_jsonl(&CancellationToken::default())
+    let input = Indexed::new();
+    let batches = (0..4)
+        .map(|i| batch.slice(i * GROUP, GROUP))
+        .collect::<Vec<_>>();
+    input.write("measurements.arrow", &batches, None);
+    let vortex = fixture.0.join("measurements.vortex");
+    let orc = fixture.0.join("measurements.orc");
+    input
+        .prepare(|scan| scan)
+        .write(&vortex, Format::Vortex, false)
+        .unwrap();
+    let mut writer =
+        orc_rust::ArrowWriterBuilder::new(fs::File::create(&orc).unwrap(), batch.schema())
+            .try_build()
             .unwrap();
-        let work = observed.finish();
-        assert_eq!(work.mixed_directory_builds, 1);
-        assert_eq!(work.mixed_directory_rows, counts as u64);
-        assert!(work.mixed_label_remaps >= (3 * labels.len()) as u64);
-        assert_eq!(work.key_exact_lookups, expected.len() as u64);
-        assert_eq!(work.key_cache_hits, (counts - expected.len()) as u64);
-        assert_eq!(work.variable_hash_on_demand_values, expected.len() as u64);
-        let rows = json_rows(&result);
-        assert_eq!(rows.len(), expected.len());
-        let mut remaining = expected.clone();
-        for row in rows {
-            let pair = (
-                row["district"].as_str().unwrap().to_owned(),
-                row["sector"].as_i64().unwrap(),
+    for frame in &batches {
+        writer.write(frame).unwrap();
+    }
+    writer.close().unwrap();
+    for (format, path) in [
+        ("parquet", fixture.path()),
+        ("arrow-ipc", input.0.clone()),
+        ("orc", orc),
+        ("vortex", vortex),
+    ] {
+        for keys in [["district", "sector"], ["sector", "district"]] {
+            let plan = aggregate(
+                VortexRelationalPlan::Scan(VortexRelationalScan {
+                    source_uri: DatasetUri::new(path.display().to_string()).unwrap(),
+                    projection: ProjectionRequest::All,
+                    predicate: None,
+                }),
+                &keys,
+                vec![measure("count", None, "hits")],
             );
-            assert_eq!(row["hits"], remaining.remove(&pair).unwrap());
+            let execution = with_parallelism(1, 128 << 20);
+            let prepared = if format == "vortex" {
+                prepare_relational(&plan, execution).unwrap()
+            } else {
+                prepare_relational_with_schema(execution, |preparation| {
+                    let source = LocalColumnarSource::admit(
+                        &path,
+                        format,
+                        &preparation.shared_memory_pool(),
+                        &preparation.cancellation_token(),
+                    )?;
+                    preparation.register_local_source(
+                        DatasetUri::new(path.display().to_string())?,
+                        source,
+                    )?;
+                    Ok(plan)
+                })
+                .unwrap()
+            };
+            let pool = prepared.session.shared_memory_pool();
+            let observed = Session::start();
+            let result = prepared
+                .collect_jsonl(&CancellationToken::default())
+                .unwrap();
+            let work = observed.finish();
+            assert_eq!(work.mixed_directory_builds, 1);
+            assert_eq!(work.mixed_directory_rows, counts as u64);
+            assert_eq!(work.mixed_stored_labels, 257);
+            if matches!(format, "arrow-ipc" | "orc") {
+                assert_eq!(work.mixed_plain_rows, counts as u64);
+                assert_eq!(work.mixed_label_remaps, 0);
+            } else {
+                assert_eq!(work.mixed_plain_rows, 0);
+                assert!(work.mixed_label_remaps >= 3 * 257);
+            }
+            assert_eq!(work.key_exact_lookups, expected.len() as u64);
+            assert_eq!(work.key_cache_hits, (counts - expected.len()) as u64);
+            assert_eq!(work.variable_hash_on_demand_values, expected.len() as u64);
+            check_pairs(json_rows(&result), expected.clone());
+            assert!(result.execution.native_io_certificate.is_certified());
+            drop((result, prepared));
+            assert_eq!(pool.snapshot().reserved_bytes, 0);
         }
-        assert!(remaining.is_empty());
-        assert!(result.execution.native_io_certificate.is_certified());
-        drop((result, prepared));
-        assert_eq!(pool.snapshot().reserved_bytes, 0);
     }
 }
 

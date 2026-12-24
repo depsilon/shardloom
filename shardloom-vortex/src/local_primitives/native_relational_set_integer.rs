@@ -169,6 +169,39 @@ impl Axis {
             }))
     }
 
+    /// A later batch may reveal a wider compact axis. Preserve the
+    /// zero slot and move old coordinates by the new minimum's offset.
+    pub(super) fn extend(self, value: i128, limit: usize) -> Option<(Self, usize)> {
+        let old = (self.slots > 1).then_some(&self);
+        let lower = old.map_or(value, |axis| axis.minimum.min(value));
+        let upper = old.map_or(value, |axis| {
+            (axis.minimum + axis.slots as i128 - 2).max(value)
+        });
+        if upper - lower >= limit.saturating_sub(1) as i128 {
+            return None;
+        }
+        let mut axis = Bounds(Some((value, value))).axis(old);
+        if axis.slots > limit {
+            // Use the last permitted allocation once. Near the bound,
+            // successive edge values must not trigger linear reallocation.
+            let minimum = if value < self.minimum {
+                upper - limit as i128 + 2
+            } else {
+                lower
+            };
+            axis = Self {
+                minimum,
+                slots: limit,
+            };
+        }
+        let shift = if old.is_some() {
+            usize::try_from(self.minimum - axis.minimum).ok()?
+        } else {
+            0
+        };
+        Some((axis, shift))
+    }
+
     fn covers(
         &self,
         values: &NativeNumericOwner,
