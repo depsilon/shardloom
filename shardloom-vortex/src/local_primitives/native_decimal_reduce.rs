@@ -69,7 +69,13 @@ impl Total {
     }
 
     pub(super) fn add(&mut self, value: i128, source: DecimalDType) -> Result<()> {
-        validate(value, source)?;
+        self.add_operand(validate(value, source)?)
+    }
+
+    /// The operand already proves the source precision and scale. Keep
+    /// count and wide sum updates atomic even on the last representable row.
+    pub(super) fn add_operand(&mut self, operand: Decimal128Operand) -> Result<()> {
+        let value = operand.value();
         let count = self
             .count
             .checked_add(1)
@@ -166,9 +172,9 @@ fn subtract_exact(left: &DecimalValue, right: &DecimalValue) -> Option<DecimalVa
     DecimalValue::I256(left.as_i256()).checked_sub(right)
 }
 
-fn validate(value: i128, dtype: DecimalDType) -> Result<()> {
+fn validate(value: i128, dtype: DecimalDType) -> Result<Decimal128Operand> {
     let scale = u8::try_from(dtype.scale()).map_err(|_| failed("negative decimal scale"))?;
-    Decimal128Operand::decimal(value, dtype.precision(), scale).map(|_| ())
+    Decimal128Operand::decimal(value, dtype.precision(), scale)
 }
 
 fn failed(message: &str) -> ShardLoomError {

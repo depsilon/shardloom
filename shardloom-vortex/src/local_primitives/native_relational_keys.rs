@@ -51,7 +51,10 @@ use super::{
     native_numeric_owner::{BoundNumericCell, BoundNumericColumn},
     vortex_error,
 };
-use shardloom_core::{FloatPolicy, Result, ShardLoomError, float_policy::float_key_bits};
+use shardloom_core::{
+    FloatPolicy, Result, ShardLoomError, expression::Decimal128Operand,
+    float_policy::float_key_bits,
+};
 use shardloom_exec::{
     compute_pool::CancellationToken,
     live_memory::{LiveMemoryPool, MemoryLease},
@@ -1096,6 +1099,46 @@ impl DecimalColumn {
             return Err(failed("decimal key exceeds its declared precision"));
         }
         Ok(Cell::Decimal(value, self.dtype))
+    }
+
+    fn operand(&self, value: DecimalValue) -> Result<Decimal128Operand> {
+        let value = value
+            .cast::<i128>()
+            .ok_or_else(|| failed("decimal key exceeds signed 128-bit storage"))?;
+        // bind_leaf admits only nonnegative scales through Decimal128.
+        let scale = u8::try_from(self.dtype.scale()).expect("admitted decimal scale");
+        Decimal128Operand::decimal(value, self.dtype.precision(), scale)
+            .map_err(|_| failed("decimal key exceeds its declared precision"))
+    }
+
+    pub(super) fn dtype(&self) -> DecimalDType {
+        self.dtype
+    }
+
+    /// Dispatch once for a sequential consumer. Keep the original row
+    /// coordinates so nulls never shift groups or expose hidden storage.
+    pub(super) fn visit_valid(
+        &self,
+        cancellation: &CancellationToken,
+        mut visit: impl FnMut(usize, Decimal128Operand) -> Result<()>,
+    ) -> Result<()> {
+        let all_valid = self.valid.all_true();
+        vortex::array::match_each_decimal_value_type!(self.values.values_type(), |D| {
+            let values = self.values.buffer::<D>();
+            #[cfg(all(test, debug_assertions))]
+            super::native_relational_observation::record(|counts| {
+                counts.decimal_operand_batches += 1;
+            });
+            for row in 0..values.len() {
+                if row.is_multiple_of(1024) {
+                    cancellation.check()?;
+                }
+                if all_valid || self.valid.value(row) {
+                    visit(row, self.operand(DecimalValue::from(values[row]))?)?;
+                }
+            }
+        });
+        Ok(())
     }
 }
 
