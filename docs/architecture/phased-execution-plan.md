@@ -565,6 +565,11 @@ records completed decisions. Preserve the per-request regressions.
         an independent Q07 fixture. Retain at 11.695604 s against
         12.109383 s for the 111 Parquet workflows. All 444 answers
         verified. Direct Vortex still needs its own validation proof.
+      - [x] [Validate the held build before restricting keys](../benchmarks/overall-workload-2026-12-22/validated-build-domains/README.md).
+        Direct Vortex Q07 used 91.4% fewer indexed keys on a separate
+        fixture and saved 188.496 engine ms in the full run. Drop
+        at 11.855792 s on all 111 Parquet workflows. All 444 answers
+        verified. Check held scan work before repeating this approach.
     - [ ] 11. Check lookup, range, membership and text predicates against
       clustered and scattered selections. Distinguish reads from probes.
       - [x] [Shared join filters](../benchmarks/overall-workload-2026-12-22/join-domains/README.md)

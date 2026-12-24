@@ -7,6 +7,10 @@ IPC. Direct Vortex rose to 19.774385 s across all 111. The [timing
 tables](sparse-join-filters/timings.md) separate the full workflow and
 the 109 common competitor answers.
 
+The [held build trial](validated-build-domains/README.md) reduced
+direct Vortex Q07 engine time from 1,172.124 to 983.628 ms. The
+111 Parquet workflows rose to 11.855792 s. Drop the implementation.
+
 The [shared build scan](shared-witness-build/README.md) removed one
 of three reads of the same input. Q21 improved on all four inputs,
 but the Parquet total rose to 12.155151 s. Drop the change.
