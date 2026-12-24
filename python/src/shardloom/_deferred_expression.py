@@ -8,17 +8,15 @@ expressions with relational scope belong to the SQL binder as a unit.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from datetime import datetime, timezone
+from functools import partial
+from typing import TYPE_CHECKING, Callable
 
+from ._compat import dataclass
 from ._exports import deferred_exports
 
 if TYPE_CHECKING:
-    from ._column_expression import ColumnExpression as ColumnExpression, PredicateExpression as PredicateExpression
     from ._reductions import GroupedLazyFrame as GroupedLazyFrame, Measure as Measure
-    from ._scalar_declaration import (
-        Scalar as Scalar, alias as alias, call as call, column as column,
-        compose as compose, literal as literal,
-    )
     from ._sql_sources import SqlRelation as SqlRelation
     from ._window_expressions import WindowProjection as WindowProjection
 
@@ -27,6 +25,75 @@ class ExpressionInputs:
     """Common marker for declarations carrying sources and execution limits."""
 
     __slots__ = ()
+
+
+@dataclass(frozen=True, slots=True)
+class Scalar:
+    constructor: Callable
+    children: tuple[Scalar, ...] = ()
+    name: str | None = None
+    aliased: bool = False
+
+    def bind(self, module):
+        # Use the extension's depth checks even for long Python expressions.
+        # No Python values are computed here. The operators construct native
+        # Expression nodes, just as they do for shardloom.native.col.
+        pending = [(self, False)]
+        values = []
+        while pending:
+            node, ready = pending.pop()
+            if not node.children:
+                values.append(node.constructor(module))
+            elif ready:
+                start = len(values) - len(node.children)
+                values[start:] = [node.constructor(*values[start:])]
+            else:
+                pending.append((node, True))
+                pending.extend((child, False) for child in reversed(node.children))
+        return values[0]
+
+
+def _column(name, module):
+    return module.Expression.column(name)
+
+
+def column(name):
+    return Scalar(partial(_column, name), name=name) if "." not in name else None
+
+
+def _literal(value, module):
+    from ._connected import native_parameter
+
+    return native_parameter(module, value)
+
+
+def literal(value):
+    if isinstance(value, bytearray):
+        value = bytes(value)
+    if isinstance(value, datetime) and value.tzinfo is not None:
+        value = value.astimezone(timezone.utc).replace(tzinfo=None)
+    return Scalar(partial(_literal, value))
+
+
+def _call(name, *args):
+    return type(args[0]).call(name, list(args))
+
+
+def call(name, *operands):
+    return compose(partial(_call, name), *operands)
+
+
+def compose(constructor, *operands):
+    if not operands or any(child is None or child.aliased for child in operands):
+        return None
+    return Scalar(constructor, operands)
+
+
+def alias(child, name):
+    if child is None or child.aliased:
+        return None
+    # Projection names are carried by the relation, not by a nested alias.
+    return Scalar(child.constructor, child.children, name, True)
 
 
 def attach(result, declaration):
@@ -39,11 +106,6 @@ def attach(result, declaration):
 # Share the lazy type owners with the public frame annotations, so runtime
 # type resolution works without loading every constructor on an ordinary read.
 _DECLARATIONS = {
-    **dict.fromkeys((
-        "Scalar", "column", "literal", "call", "compose", "alias",
-        "_column", "_literal", "_call",
-    ), "_scalar_declaration"),
-    "ColumnExpression": "_column_expression", "PredicateExpression": "_column_expression",
     "GroupedLazyFrame": "_reductions", "Measure": "_reductions", "SqlRelation": "_sql_sources",
     "WindowProjection": "_window_expressions",
 }

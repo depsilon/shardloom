@@ -65,7 +65,7 @@ Point, LineString and Polygon columns, coordinate metadata and the shared
 `ST_*` function family in published 1.3.0 and current source builds.
 
 <!-- BEGIN GENERATED APPLICATION REFERENCE -->
-Source identity: `7032d236687f319479fb103e2fb2a836944db38090e28cbdb5c07306dd7e63b5` (SHA-256 of the listed source inputs).
+Source identity: `ffb1a5bdfb756f13595ea592d3f7cb95c2508c30d477630528864006bcbf5e58` (SHA-256 of the listed source inputs).
 This reference describes the listed source inputs; published package availability is tracked in the [selected-channel package readiness matrix](../release/package-channel-readiness-matrix.md).
 
 ### Python application exports
@@ -77,7 +77,7 @@ Method contracts are available on the linked classes; normal use starts with `co
 | --- | --- | --- |
 | [`BatchFunction`](../../python/src/shardloom/_batch_function.py) | class | Immutable registered function snapshot accepted by ``frame.map_batches``. |
 | [`BatchFunctionRegistry`](../../python/src/shardloom/_batch_function.py) | class | Named immutable callback snapshots belonging to one context or session. |
-| [`ColumnExpression`](../../python/src/shardloom/_column_expression.py) | class | A scoped column expression for Python query-builder predicates. |
+| [`ColumnExpression`](../../python/src/shardloom/query.py) | class | A scoped column expression for Python query-builder predicates. |
 | [`ComplexProjectionExpression`](../../python/src/shardloom/_projection_expressions.py) | class | A scoped ARRAY or STRUCT projection expression for local-source rows. |
 | [`Diagnostic`](../../python/src/shardloom/models.py) | class | Diagnostic entry copied from a ShardLoom output envelope. |
 | [`ExecutionResourceLimits`](../../python/src/shardloom/execution_resources.py) | class | Explicit deployment ceilings; this object does not authenticate their source. |
@@ -85,7 +85,7 @@ Method contracts are available on the linked classes; normal use starts with `co
 | [`GroupedLazyFrame`](../../python/src/shardloom/_reductions.py) | class | Grouped lazy workflow handle for scoped aggregation and blockers. |
 | [`IntervalLiteral`](../../python/src/shardloom/_temporal_expressions.py) | class | A scoped ANSI interval literal for admitted temporal helper functions. |
 | [`LazyFrame`](../../python/src/shardloom/query.py) | class | A lazy ShardLoom workflow plan. |
-| [`PredicateExpression`](../../python/src/shardloom/_column_expression.py) | class | A scoped SQL predicate expression for ShardLoom local-source smokes. |
+| [`PredicateExpression`](../../python/src/shardloom/query.py) | class | A scoped SQL predicate expression for ShardLoom local-source smokes. |
 | [`Result`](../../python/src/shardloom/query.py) | class | Completed data and its existing native owner, or a completed write receipt. |
 | [`ResultBatch`](../../python/src/shardloom/_batches.py) | class | One provisional batch; success is established by the iterator's final report. |
 | [`ResultBatchIterator`](../../python/src/shardloom/_batches.py) | class | One native transaction with explicit backpressure and deterministic close. |
@@ -111,8 +111,8 @@ Method contracts are available on the linked classes; normal use starts with `co
 | [`calendar`](../../python/src/shardloom/_memory_sources.py) | function | Create a scoped source-free calendar/date dimension for local output. |
 | [`case_when`](../../python/src/shardloom/_projection_expressions.py) | function | Return a scoped single-branch `CASE WHEN` computed-column expression. |
 | [`ceil`](../../python/src/shardloom/_projection_expressions.py) | function | Return a scoped `CEIL(column)` numeric rounding expression. |
-| [`col`](../../python/src/shardloom/_column_expression.py) | function | Return a scoped column expression for local ShardLoom predicates. |
-| [`column`](../../python/src/shardloom/_column_expression.py) | function | Alias for `col(...)`. |
+| [`col`](../../python/src/shardloom/query.py) | function | Return a scoped column expression for local ShardLoom predicates. |
+| [`column`](../../python/src/shardloom/query.py) | function | Alias for `col(...)`. |
 | [`column_transform`](../../python/src/shardloom/_frame_transforms.py) | function | Declare scoped column rewrites for `map`, `applymap`, or `transform`. |
 | [`concat`](../../python/src/shardloom/_text_expressions.py) | function | Return a scoped `CONCAT(column-or-string-literal, ...)` expression. |
 | [`context`](../../python/src/shardloom/context.py) | function | Return a side-effect-free ShardLoom context. |
@@ -188,8 +188,8 @@ Method contracts are available on the linked classes; normal use starts with `co
 | [`shardloom.functions.catalog`](../../python/src/shardloom/functions.py) | function | Inspect native scalar names, aliases, argument counts and type/null rules. |
 | [`shardloom.functions.ceil`](../../python/src/shardloom/_scalar_functions.py) | function | Declare rounding toward positive infinity. |
 | [`shardloom.functions.coalesce`](../../python/src/shardloom/_scalar_functions.py) | function | Declare the first non-null expression; use lit() for scalar constants. |
-| [`shardloom.functions.col`](../../python/src/shardloom/_column_expression.py) | function | Return a scoped column expression for local ShardLoom predicates. |
-| [`shardloom.functions.column`](../../python/src/shardloom/_column_expression.py) | function | Alias for `col(...)`. |
+| [`shardloom.functions.col`](../../python/src/shardloom/query.py) | function | Return a scoped column expression for local ShardLoom predicates. |
+| [`shardloom.functions.column`](../../python/src/shardloom/query.py) | function | Alias for `col(...)`. |
 | [`shardloom.functions.concat`](../../python/src/shardloom/_scalar_functions.py) | function | Concatenate columns or expressions; use lit() for string constants. |
 | [`shardloom.functions.contains`](../../python/src/shardloom/_scalar_functions.py) | function | Match a literal UTF8 substring, including percent and underscore characters. |
 | [`shardloom.functions.count`](../../python/src/shardloom/_aggregate_functions.py) | function | Count all rows with no argument; otherwise count non-null values. |

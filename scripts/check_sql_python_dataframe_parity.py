@@ -96,11 +96,12 @@ REQUIRED_SOURCE_MARKERS = {
                                           'def except_(', 'def except_rows(', 'def subtract('],
  'python/src/shardloom/_frame_outputs.py': ['def write_vortex(', 'def to_pandas('],
  'python/src/shardloom/_frame_transforms.py': ['def dropna(', 'def astype(', 'def nlargest(', 'def nsmallest('],
- 'python/src/shardloom/_column_expression.py': ['def is_distinct_from(', 'def is_not_distinct_from('],
  'python/src/shardloom/query.py': ['class LazyFrame', 'def from_sql(',
                                    'def collect(',
                                    'def to_pandas(',
                                    'def sql(',
+                                   'def is_distinct_from(',
+                                   'def is_not_distinct_from(',
                                    'def query(',
                                    'def _normalize_sort_nulls(',
                                    'class Result',
@@ -324,12 +325,12 @@ DEFERRED_METHODS = {
 }
 
 
-def deferred_method_blockers(source: str, columns: str) -> list[str]:
+def deferred_method_blockers(source: str) -> list[str]:
     try:
-        trees = {"_FrameMethods": ast.parse(source), "_ColumnMethods": ast.parse(columns)}
+        tree = ast.parse(source)
         blockers = []
         for (mixin, module, owner), required in DEFERRED_METHODS.items():
-            names = deferred_methods(trees[mixin], mixin, module, owner)
+            names = deferred_methods(tree, mixin, module, owner)
             for name in required:
                 if names.count(name) != 1:
                     blockers.append(f"{mixin}.{name} must bind once to {module}.{owner}")
@@ -346,8 +347,7 @@ def missing_marker_blockers(repo_root: Path) -> list[str]:
             blockers.append(f"missing required file: {rel_path}")
             continue
         if rel_path == "python/src/shardloom/query.py":
-            columns = read_text(repo_root / "python/src/shardloom/_column_expression.py")
-            blockers.extend(deferred_method_blockers(text, columns))
+            blockers.extend(deferred_method_blockers(text))
         for marker in markers:
             if marker not in text:
                 blockers.append(f"{rel_path} missing marker: {marker}")
