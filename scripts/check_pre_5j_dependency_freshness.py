@@ -104,11 +104,11 @@ ADMITTED_DEPENDABOT_PRS: dict[int, dict[str, Any]] = {
         "dependency": "sha2",
         "expected_manifest": "shardloom-vortex/Cargo.toml",
         "expected_manifest_version": "0.11",
-        "expected_lock_versions": {"sha2": "0.11.1", "digest": "0.11.3"},
+        "expected_lock_versions": {"sha2": "0.11.3", "digest": "0.11.3"},
         "review_doc": "docs/dependencies/json-digest-dependency-review.md",
         "review_markers": [
             "Dependabot PR <https://github.com/depsilon/shardloom/pull/1152>",
-            "sha2 = 0.11.1",
+            "sha2 = 0.11.3",
             "MIT OR Apache-2.0",
             "fallback execution",
         ],
@@ -116,16 +116,16 @@ ADMITTED_DEPENDABOT_PRS: dict[int, dict[str, Any]] = {
     1153: {
         "dependency": "rusqlite",
         "expected_manifest": "shardloom-cli/Cargo.toml",
-        "expected_manifest_version": "0.43.0",
+        "expected_manifest_version": "0.44.0",
         "expected_lock_versions": {
-            "rusqlite": "0.43.0",
-            "libsqlite3-sys": "0.40.0",
+            "rusqlite": "0.44.0",
+            "libsqlite3-sys": "0.41.0",
         },
         "review_doc": "docs/dependencies/sqlite-rusqlite-dependency-review.md",
         "review_markers": [
             "https://github.com/depsilon/shardloom/pull/1153",
-            "rusqlite = 0.43.0",
-            "libsqlite3-sys = 0.40.0",
+            "rusqlite = 0.44.0",
+            "libsqlite3-sys = 0.41.0",
             "default-features = false",
             "features = [\"bundled\"]",
             "fallback execution",
@@ -136,6 +136,20 @@ ADMITTED_DEPENDABOT_PRS: dict[int, dict[str, Any]] = {
 # Historical intake IDs and superseding patch PRs share the reviewed current
 # graph. Each new PR also requires its own recorded review reference.
 ADMITTED_DEPENDABOT_PRS.update({
+    1838: {
+        **ADMITTED_DEPENDABOT_PRS[1153],
+        "review_markers": [
+            *ADMITTED_DEPENDABOT_PRS[1153]["review_markers"],
+            "https://github.com/depsilon/shardloom/pull/1838",
+        ],
+    },
+    1729: {
+        **ADMITTED_DEPENDABOT_PRS[1152],
+        "review_markers": [
+            *ADMITTED_DEPENDABOT_PRS[1152]["review_markers"],
+            "https://github.com/depsilon/shardloom/pull/1729",
+        ],
+    },
     1705: {
         **ADMITTED_DEPENDABOT_PRS[1153],
         "review_markers": [
