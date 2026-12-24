@@ -43,6 +43,31 @@ pub(super) struct Schema {
 }
 
 impl Schema {
+    /// The producer drains ranges while holding all earlier replay blocks.
+    /// Leave room for those blocks, the ordered readers and downstream work
+    /// before scheduling. Actual storage still requires a live reservation.
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+    pub(super) fn admits_parallel_capture(
+        &self,
+        rows: u64,
+        reader_workspace: u64,
+        readers: usize,
+        context: &NativeExecutionContext<'_>,
+    ) -> bool {
+        let Ok(cost) = crate::native_work_sizing::fields_cost(&self.spec.fields, 1, context) else {
+            return false;
+        };
+        let replay = cost
+            .fixed_bytes
+            .saturating_mul(rows.div_ceil(COPY_ROWS as u64))
+            .saturating_add(cost.bytes_per_unit.saturating_mul(rows));
+        let required = reader_workspace
+            .saturating_mul(readers as u64)
+            .saturating_add(replay);
+        let memory = context.memory().snapshot();
+        required <= memory.limit_bytes.saturating_sub(memory.reserved_bytes) / 2
+    }
+
     pub(super) fn new(dtype: &DType, context: &NativeExecutionContext<'_>) -> Result<Self> {
         let metadata = crate::native_payload_schema::reserve_schema(dtype, context)?;
         let fields = dtype

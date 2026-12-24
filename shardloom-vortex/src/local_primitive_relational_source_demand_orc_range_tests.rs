@@ -43,6 +43,51 @@ fn prepare_lanes(
 }
 
 #[test]
+fn ordered_replay_applies_each_consumer_to_the_same_read_of_the_stripes() {
+    let fixture = striped();
+    let path = &fixture.path;
+    let plan = || {
+        VortexRelationalPlan::Set(Box::new(VortexRelationalSet {
+            left: scan(path, Some(equal("g", 0))),
+            right: scan(path, Some(equal("g", 1))),
+            kind: VortexRelationalSetKind::UnionAll,
+        }))
+    };
+    let token = CancellationToken::default();
+    let serial = prepare_lanes(path, plan(), 1, 128 << 20)
+        .collect_jsonl(&token)
+        .unwrap();
+    let prepared = prepare_lanes(path, plan(), 4, 128 << 20);
+    let initial = prepared.snapshot().memory.reserved_bytes;
+    let result = prepared.collect_jsonl(&token).unwrap();
+    let expected = (STRIPE..2 * STRIPE)
+        .chain(0..STRIPE)
+        .chain(2 * STRIPE..4 * STRIPE + 17)
+        .map(|n| json!({"n":n}))
+        .collect::<Vec<_>>();
+    assert_eq!(json_rows(&serial), expected);
+    assert_eq!(json_rows(&result), expected);
+    let input = result.execution.input.as_ref().unwrap();
+    assert_eq!(input.parallel_range_tasks, 5);
+    assert_eq!(
+        (input.replay_sources, input.replay_passes, input.replay_rows),
+        (1, 1, expected.len() as u64)
+    );
+    assert_eq!(
+        input.columnar_data_read_bytes,
+        serial
+            .execution
+            .input
+            .as_ref()
+            .unwrap()
+            .columnar_data_read_bytes
+    );
+    assert_work(&result, 5, expected.len() as u64);
+    drop(result);
+    assert_eq!(prepared.snapshot().memory.reserved_bytes, initial);
+}
+
+#[test]
 fn orc_ordered_ranges_skip_stripes_without_replaying_the_prefix() {
     let fixture = striped();
     let path = &fixture.path;
