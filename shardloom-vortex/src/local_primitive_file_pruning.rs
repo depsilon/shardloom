@@ -18,12 +18,9 @@ use shardloom_core::{ComparisonOp, PredicateExpr, StatValue};
 use std::cmp::Ordering;
 use vortex::array::{
     dtype::{DType, PType, StructFields},
-    expr::{
-        BoundExpression,
-        stats::{Precision, Stat},
-    },
+    expr::BoundExpression,
     scalar::Scalar,
-    stats::StatsSet,
+    stats::{Precision, Stat, StatsSet},
 };
 use vortex::file::{FileStatistics, VortexFile};
 

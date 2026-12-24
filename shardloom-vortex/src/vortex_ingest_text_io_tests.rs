@@ -7,6 +7,7 @@
 
 use super::*;
 use std::{io::Write as _, os::unix::fs::MetadataExt as _, time::Duration};
+use vortex::expr::ArrayExprExt as _;
 
 use arrow_schema::{DataType, Field, Schema};
 use serde_json::{Value, json};

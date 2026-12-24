@@ -224,7 +224,7 @@ fn owned_rel_policy(bytes: u64) -> VortexLocalPrimitiveExecutionPolicy {
 
 #[test]
 fn owned_scan_prunes_fused_bounds_without_losing_either_endpoint() {
-    use vortex::array::expr::{and, col, gt, gt_eq, lit, lt, lt_eq};
+    use vortex::expr::{and, col, gt, gt_eq, lit, lt, lt_eq};
     let session = ResidentVortexSession::new(16 << 20, 1).unwrap();
     let memory = session.memory().clone();
     let source = kv_memory_source(&session, 20_000, |k| k)
@@ -542,9 +542,9 @@ fn owned_scan_sub_zone_batches_and_concurrent_scans_isolate_pruning_certificates
     let (chunks, excluded_zones) = session
         .with_native_session(|vortex_session, runtime| {
             let (scan, stats) = source.scan_with_stats(vortex_session);
-            let expr = vortex::array::expr::lt(
-                vortex::array::expr::get_item("k", vortex::array::expr::root()),
-                vortex::array::expr::lit(0_i64),
+            let expr = vortex::expr::lt(
+                vortex::expr::get_item("k", vortex::expr::root()),
+                vortex::expr::lit(0_i64),
             )
             .bind(source.dtype())
             .map_err(|e| shardloom_core::ShardLoomError::InvalidOperation(e.to_string()))?;

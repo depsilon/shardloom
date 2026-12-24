@@ -6,6 +6,7 @@
 use futures::{StreamExt as _, future::BoxFuture, stream};
 use shardloom_exec::live_memory::MemoryLease;
 use std::sync::{Arc, Mutex};
+use vortex::array::{arrays::Slice, optimizer::ArrayOptimizer as _};
 use vortex::{
     error::{VortexResult, vortex_err},
     layout::{
@@ -112,7 +113,16 @@ impl LayoutStrategy for SequentialNativeFlatLayout {
                         "native leaf writer exceeded admitted chunk count"
                     ));
                 }
-                let item = item?;
+                let (sequence, array) = item?;
+                // A slice is an executable view, not a file encoding. Push
+                // it through the native layout without decoding the payload.
+                // Flat still rejects a view the session cannot reduce.
+                let array = if array.depth_first_traversal().any(|part| part.is::<Slice>()) {
+                    array.optimize_ctx(session)?
+                } else {
+                    array
+                };
+                let item = (sequence, array);
                 if let Some(metadata) = &self.metadata {
                     let bytes = u64::try_from(children.len() + 1)
                         .ok()

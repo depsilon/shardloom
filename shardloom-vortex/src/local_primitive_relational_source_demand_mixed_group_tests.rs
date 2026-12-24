@@ -326,7 +326,7 @@ fn mixed_group_shares_positions_across_file_and_batch_boundaries() {
                 assert_eq!(work.mixed_plain_rows, counts as u64);
                 assert_eq!(work.mixed_label_remaps, 0);
             } else {
-                assert_eq!(work.mixed_plain_rows, 0);
+                assert_eq!(work.mixed_plain_rows, 0, "{format} {keys:?}");
                 assert!(work.mixed_label_remaps >= 3 * 257);
             }
             assert_eq!(work.key_exact_lookups, expected.len() as u64);

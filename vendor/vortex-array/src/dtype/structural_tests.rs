@@ -324,10 +324,14 @@ fn run_deep(kind: &str) {
     assert!(a == b);
     assert!(a != changed);
     assert!(a != nullable);
-    assert!(a.eq_ignore_nullability(&nullable));
+    // A foreign extension stores a declaration with only the outer level
+    // normalized. Nested field nullability is part of that metadata.
+    assert_eq!(a.eq_ignore_nullability(&nullable), kind != "mixed");
     assert!(!a.eq_ignore_nullability(&changed));
     assert_eq!(hash(&a, false), hash(&b, false));
-    assert_eq!(hash(&a, true), hash(&nullable, true));
+    if kind != "mixed" {
+        assert_eq!(hash(&a, true), hash(&nullable, true));
+    }
     // Root clones use the established composite Arc shortcuts where available.
     assert!(a == a.clone());
     let converted = a.as_nullable();

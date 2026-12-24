@@ -78,6 +78,9 @@
 //! [`SliceArray`]: arrays::SliceArray
 //! [`ScalarFnArray`]: arrays::ScalarFnArray
 
+#[cfg(not(target_endian = "little"))]
+compile_error!("vortex-array requires a little-endian target");
+
 extern crate self as vortex_array;
 
 pub use array::*;
@@ -113,7 +116,6 @@ pub mod display;
 pub mod dtype;
 mod executor;
 pub mod expr;
-mod expression;
 pub mod extension;
 pub mod flatbuffers;
 mod hash;

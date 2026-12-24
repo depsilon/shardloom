@@ -108,7 +108,7 @@ fn columnar_avro_reopen_checks_nested_names_types_nullability_and_metadata() {
     let wrap = |field| Field::new("items", DataType::List(Arc::new(field)), true);
     let original = record("code", DataType::Int64, true);
     let expected = wrap(original.clone());
-    let record_metadata = [("avro.name".into(), "item_record".into())].into();
+    let record_metadata = [("avro.name", "item_record")];
     assert!(nested::avro_field_matches(
         &wrap(original.clone().with_metadata(record_metadata)),
         &expected,
@@ -117,7 +117,7 @@ fn columnar_avro_reopen_checks_nested_names_types_nullability_and_metadata() {
         record("renamed", DataType::Int64, true),
         record("code", DataType::Int32, true),
         record("code", DataType::Int64, false),
-        original.with_metadata([("ARROW:extension:name".into(), "custom".into())].into()),
+        original.with_metadata([("ARROW:extension:name", "custom")]),
     ] {
         assert!(!nested::avro_field_matches(&wrap(changed), &expected));
     }
@@ -263,9 +263,7 @@ fn columnar_avro_timestamp_annotation_requires_exact_unit_and_schema() {
         DataType::Timestamp(TimeUnit::Nanosecond, Some("+00:00".into())),
         true,
     );
-    let annotated = |field: Field, value: &str| {
-        field.with_metadata([("arrowTimeUnit".into(), value.into())].into())
-    };
+    let annotated = |field: Field, value: &str| field.with_metadata([("arrowTimeUnit", value)]);
     let actual = annotated(expected.clone(), "\"nanosecond\"");
     assert!(nested::avro_field_matches(&actual, &expected));
     for value in ["nanosecond", "\"microsecond\"", "\"second\"", "null"] {

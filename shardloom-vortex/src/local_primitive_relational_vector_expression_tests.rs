@@ -427,7 +427,7 @@ fn native_vector_binding_rejects_unadmitted_storage_and_conflicting_identity() {
     let f64type = DType::Primitive(PType::F64, Nullability::Nullable);
     let embedding = |metadata: &str| {
         DType::Extension(
-            ExtDType::<Embedding>::try_new(
+            ExtDType::<Embedding>::try_from_storage(
                 Metadata::parse(metadata).unwrap(),
                 DType::FixedSizeList(f64type.clone().into(), 2, Nullability::Nullable),
             )

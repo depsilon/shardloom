@@ -13,8 +13,8 @@ use vortex::{
     array::{
         VortexSessionExecute as _,
         arrays::{Struct, StructArray, VarBinView, VarBinViewArray, struct_::StructArrayExt as _},
-        expr::stats::{Precision, Stat, StatsProvider as _},
         iter::{ArrayIteratorAdapter, ArrayIteratorExt as _},
+        stats::{Precision, Stat, StatsProvider as _},
     },
     file::{OpenOptionsSessionExt as _, WriteOptionsSessionExt as _},
     io::{

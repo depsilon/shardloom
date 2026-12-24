@@ -19,6 +19,10 @@ mod credit;
 #[cfg(all(feature = "vortex-local-primitives", unix))]
 pub(crate) use credit::retain_allocator_credit;
 
+#[cfg(all(test, feature = "vortex-local-primitives"))]
+static KERNEL_INITIALIZATIONS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
 /// Array builders that only hold owned buffers need the built-in Vortex
 /// validation kernels. Reuse their registry, never a session's mutable
 /// allocator or the state of a query. Builders with an execution context
@@ -36,7 +40,11 @@ pub(crate) fn construction_context(
         session::VortexSession,
     };
 
-    static BUILTINS: LazyLock<KernelSession> = LazyLock::new(KernelSession::default);
+    static BUILTINS: LazyLock<KernelSession> = LazyLock::new(|| {
+        #[cfg(test)]
+        KERNEL_INITIALIZATIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        KernelSession::default()
+    });
     let session = VortexSession::empty();
     session.register(BUILTINS.clone());
     session
@@ -303,10 +311,10 @@ mod tests {
         use std::sync::Arc;
         use vortex::array::{
             ArrayVTable as _,
-            arrays::Struct,
+            arrays::Bool,
             memory::HostAllocatorRef,
             optimizer::kernels::ArrayKernelsExt as _,
-            scalar_fn::{ScalarFnVTable as _, fns::cast::Cast},
+            scalar_fn::{ScalarFnVTable as _, builtin::boolean::Boolean},
         };
 
         let capacity = allocation_capacity(128, Alignment::none()).unwrap();
@@ -316,18 +324,18 @@ mod tests {
         let b: HostAllocatorRef = Arc::new(ReservedHostAllocator::new(second.clone()));
         let left = construction_context(&a);
         let right = construction_context(&b);
-        assert!(Arc::ptr_eq(
-            &left
-                .session()
-                .kernels()
-                .find_reduce_parent(Cast.id(), Struct.id())
-                .unwrap(),
-            &right
-                .session()
-                .kernels()
-                .find_reduce_parent(Cast.id(), Struct.id())
-                .unwrap(),
-        ));
+        for context in [&left, &right] {
+            assert!(
+                context
+                    .session()
+                    .kernels()
+                    .has_execute_parent(Boolean.id(), Bool.id())
+            );
+        }
+        assert_eq!(
+            KERNEL_INITIALIZATIONS.load(std::sync::atomic::Ordering::Relaxed),
+            1
+        );
         let retained = left
             .host_allocator()
             .allocate(128, Alignment::none())

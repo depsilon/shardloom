@@ -9,6 +9,7 @@ use vortex_error::VortexResult;
 use vortex_session::registry::CachedId;
 
 use super::ValueDisplay;
+use crate::dtype::extension::ProbeMetadata;
 use crate::dtype::extension::{ExtDType, ExtId, ExtVTable};
 use crate::dtype::{DType, Nullability, UnionVariants};
 use crate::scalar::{Scalar, ScalarValue, UnionValue};
@@ -130,20 +131,28 @@ impl fmt::Display for Unformatted {
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
 struct Probe;
 impl ExtVTable for Probe {
-    type Metadata = Unformatted;
+    type Metadata = ProbeMetadata<Unformatted>;
+    type StoredMetadata = Unformatted;
     type NativeValue<'a> = &'a ScalarValue;
     fn id(&self) -> ExtId {
         static ID: CachedId = CachedId::new("test.scalar_diagnostic");
         *ID
     }
-    fn serialize_metadata(&self, _: &Unformatted) -> VortexResult<Vec<u8>> {
+    fn serialize_metadata(&self, _: &Self::Metadata) -> VortexResult<Vec<u8>> {
         panic!("no metadata serialization")
     }
     fn deserialize_metadata(&self, _: &[u8]) -> VortexResult<Unformatted> {
         panic!("no metadata deserialization")
     }
-    fn validate_dtype(_: &ExtDType<Self>) -> VortexResult<()> {
-        Ok(())
+    fn metadata_from_storage(
+        &self,
+        stored: Self::StoredMetadata,
+        storage: &DType,
+    ) -> VortexResult<Self::Metadata> {
+        Ok(ProbeMetadata { stored, storage: storage.clone() })
+    }
+    fn storage_dtype(metadata: &Self::Metadata) -> DType {
+        metadata.storage.clone()
     }
     fn unpack_native<'a>(
         _: &'a ExtDType<Self>,
@@ -157,7 +166,7 @@ impl ExtVTable for Probe {
 fn diagnostic_probe_never_formats_or_validates_hidden_values() {
     let leaf = Scalar {
         dtype: DType::Extension(
-            ExtDType::<Probe>::try_new(Unformatted, DType::Bool(Nullability::NonNullable))
+            ExtDType::<Probe>::try_from_storage(Unformatted, DType::Bool(Nullability::NonNullable))
                 .unwrap()
                 .erased(),
         ),

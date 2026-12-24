@@ -13,8 +13,8 @@ use shardloom_core::DatasetUri;
 use std::sync::Arc;
 use vortex::array::{
     dtype::{FieldNames, Nullability, StructFields},
-    expr::stats::Precision,
     scalar::ScalarValue,
+    stats::Precision,
     stats::StatsSet,
 };
 

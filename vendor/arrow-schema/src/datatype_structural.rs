@@ -331,7 +331,7 @@ pub(crate) fn compare(left: &DataType, right: &DataType) -> Ordering {
             }
             Compare::FieldTail(a, b) => {
                 compare!(a.is_nullable().cmp(&b.is_nullable()));
-                compare!(metadata_cmp(a.metadata(), b.metadata()));
+                compare!(a.metadata().cmp(b.metadata()));
             }
             Compare::Size(a, b) => compare!(a.cmp(&b)),
             Compare::Sorted(a, b) => compare!(a.cmp(&b)),
@@ -342,28 +342,6 @@ pub(crate) fn compare(left: &DataType, right: &DataType) -> Ordering {
             None => return Ordering::Equal,
         }
     }
-}
-
-pub(crate) fn metadata_cmp(
-    left: &std::collections::HashMap<String, String>,
-    right: &std::collections::HashMap<String, String>,
-) -> Ordering {
-    // Preserve Field::cmp's sorted union of keys, including duplicate keys and
-    // its original ordering for a key present on only one side.
-    let mut keys: Vec<&String> = left.keys().chain(right.keys()).collect();
-    keys.sort();
-    for key in keys {
-        match (left.get(key), right.get(key)) {
-            (None, None) => {}
-            (Some(_), None) => return Ordering::Less,
-            (None, Some(_)) => return Ordering::Greater,
-            (Some(a), Some(b)) => match a.cmp(b) {
-                Ordering::Equal => {}
-                other => return other,
-            },
-        }
-    }
-    Ordering::Equal
 }
 
 enum HashWork<'a> {
@@ -487,7 +465,7 @@ pub(crate) fn hash<H: Hasher>(dtype: &DataType, state: &mut H) {
             }
             HashWork::FieldTail(field) => {
                 field.is_nullable().hash(state);
-                hash_metadata(field.metadata(), state);
+                field.metadata().hash(state);
             }
             HashWork::Size(size) => size.hash(state),
             HashWork::Sorted(sorted) => sorted.hash(state),
@@ -497,18 +475,6 @@ pub(crate) fn hash<H: Hasher>(dtype: &DataType, state: &mut H) {
             Some(next) => current = next,
             None => return,
         }
-    }
-}
-
-pub(crate) fn hash_metadata<H: Hasher>(
-    metadata: &std::collections::HashMap<String, String>,
-    state: &mut H,
-) {
-    let mut keys: Vec<&String> = metadata.keys().collect();
-    keys.sort();
-    for key in keys {
-        key.hash(state);
-        metadata.get(key).expect("key valid").hash(state);
     }
 }
 

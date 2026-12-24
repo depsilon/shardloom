@@ -1,51 +1,55 @@
 {
   "provider": "parquet-variant",
-  "version": "59.3.2",
+  "version": "60.2.0",
   "license": "Apache-2.0",
-  "registry_archive_sha256": "4d0085fde95ccfae0b8d703acd1245bda8855a0bf996eba848e8e2f9995f8606",
-  "registry_archive_file_count": 20,
-  "registry_archive_uncompressed_bytes": 482705,
-  "source_of_truth": "https://static.crates.io/crates/parquet-variant/parquet-variant-59.3.2.crate",
+  "registry_archive_sha256": "767810501f136d7119d9994f0b8416e8317fa12d2275b18643be22c31250f3a6",
+  "registry_archive_file_count": 24,
+  "registry_archive_uncompressed_bytes": 531545,
+  "source_of_truth": "https://static.crates.io/crates/parquet-variant/parquet-variant-60.2.0.crate",
   "vcs_info": null,
   "source_revision_status": "Not supplied by the published crate archive; no revision inferred",
   "original_files_sha256": {
-    "Cargo.lock": "990403100531f3964049472555266f195b579945acf081fa7389ab9ea77ccbd9",
-    "Cargo.toml": "416c1f3949c7d9e25a0d824c282d3f6f7ffb0470fce4062b1bde73f8e825fc8d",
-    "Cargo.toml.orig": "330194e76dd5c4f93108d0deb22a81d2b381c275066eddc74b2b8d62e604f2a0",
-    "README.md": "0e8d9ae4f79b0c14b352e95b24fa12c3885fb1ca572e304ab485a0a4c13fdbec",
-    "benches/variant_builder.rs": "936a20bd01fe6ef3d2403abd9ddc71c5bbad70ca5ed9a448d9b7c594b9d6bdd9",
-    "benches/variant_validation.rs": "f9fb0b8a71ee4c04696b54a1dd06d2a20a381fd75b30170e117f405bec5bdf01",
-    "src/builder/list.rs": "087a285a693a481ea22ae6b64122dafe2e1b7f1669ea0317cd2bccbfff397849",
-    "src/builder/metadata.rs": "66676d3017d45158e20b06ed3fcac1c0b3804fe53f412cb054c267c8ad8f7e2a",
-    "src/builder/object.rs": "fb362d72b4dd94276c978ac943e8cb5609c49531d62089d426439e13d2a31315",
-    "src/builder.rs": "e21f086e75213ee51f2bdbf658bb437382a3713ad528cc745d0771ca784e2d2b",
-    "src/decoder.rs": "05977f720cfa5194e84a202f1791fc4b44a7c4a9db92ab123a4f56cc06ff749a",
-    "src/lib.rs": "0e7891add8604c0779236eb930048058fa9a5f84dcae1f82eb9cd4cce700ca66",
-    "src/path.rs": "18a996424a29d16dd7545c489464b2533a10bc1ad497c9930b5a294558150292",
-    "src/utils.rs": "659999c6df223409f593a3d9365b3e68ed4810287cbe1b58631421289499dd52",
-    "src/variant/decimal.rs": "83d380e39a50bcde42b91eeccbac09fc0899e9eb048718e15334d1681c1eb720",
-    "src/variant/list.rs": "b52b7499bee07fdebecaac24156cf8cd8196fd466539daecb5c7ec46542cdee1",
-    "src/variant/metadata.rs": "48a6c845dc9fa30bd675d78a1b15c1a000b75fe29626fdc5f93cbb1e7a5c6a5c",
-    "src/variant/object.rs": "3e0bd7493207a979cd6d7c288ec147fb093b11b79872b0fb3f912ff2318d6de3",
-    "src/variant.rs": "614f4f194d62c13c7c9802b384630e566db5c8eebeb8257a341df51870f74cbe",
-    "tests/variant_interop.rs": "bf979b3b9f31f52d5808e41a991996ef86e0078b66c5dbafb22a3d056b59b667"
+    "Cargo.lock": "9855c5e6bc48edf2522088e4f9800e3dc42224246bf68a0acf01e51a66cada6a",
+    "Cargo.toml": "ab698319fa15e6ae622d20635d47c9461d1856c1aed37bf29e5a0b3487ce0498",
+    "Cargo.toml.orig": "7c420b1959c2c9db1a20940c14759ebf0dfe37989df4e53a79d0d0d0ad6c9d55",
+    "LICENSE.txt": "03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72",
+    "NOTICE.txt": "e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6",
+    "README.md": "dbabf9e248efdfaa48d15bb8ccf1f8e8e82d7494d8a14c0f7d275f9f74737ea4",
+    "benches/variant_builder.rs": "137223dbf7cf924c6f69ac8c0d3ad5c32c6b3e2e4c9adce8ac028fa786a66f28",
+    "benches/variant_path.rs": "67f84bfe14b0a513790f5828aec2a3943905241391c376f0adb584a268cb683e",
+    "benches/variant_validation.rs": "e2e86985f54952a9fc5f693450f8f757f8b7c7cc3bac62f484c32d82bb7dc977",
+    "src/builder/list.rs": "27e0850c6d9e7337059ccb54a90f695d5b8cd4cac913cb862d644a8749bc38f4",
+    "src/builder/metadata.rs": "f69ba957a08b872b47fef7a556267a994ef1ba8ca078f4c2d028d879f25526ef",
+    "src/builder/object.rs": "d0950801a6ce9bed6d48c26b99dbc7d9f61cdea2751afdebfe349089aa1cea55",
+    "src/builder.rs": "bfe06f4ff80a27ad2e8caf88cd29025a31480e0036d7eb45774ad7eb1d06c60c",
+    "src/decoder.rs": "e5c49def2acaeeb4e83491f1ad12a85636db64326fb7355ed16fcb718d91f0f1",
+    "src/lib.rs": "6fcd8049a7b26b9555f75cfe36cba8b1fea01fea12ef7407a4754237ac8d7d7d",
+    "src/path.rs": "6efbfa0a2374225c928520ec6ec7bb6f0ae1fcccdf3b770321724c8fe2cff2f7",
+    "src/utils.rs": "230fc6aaf9f67a31da07519d88ef9b285f8b47df54dd1a3366da8eccd2711f42",
+    "src/variant/decimal.rs": "2c424d8bedfae64d9f11e9312c5066a58ef66dd3b798de49d38f87840c47c144",
+    "src/variant/list.rs": "a53f62c57b154594b7ef1a7c0783e220848ae5dd5260a65077a3c1666436c88e",
+    "src/variant/metadata.rs": "a506f7eb422215377d99e45f81286efac4b5dc85e2884e530d8a1d8762cfd229",
+    "src/variant/object.rs": "e918a16791303f63e50fb5c6c35465029fe1bffef6c7e3db0a836707609f8e1d",
+    "src/variant.rs": "00bf76a7091c39fa153e66c3f5369327615bf1155ee5a5a0bb00f0bc78b6d56c",
+    "tests/proptest.rs": "2be1180c0cb93c5dbc5456c0110392f185f7dcf3ec88a95283da63bc377c9826",
+    "tests/variant_interop.rs": "fafbf6248e8c88526c65334dc0f277f9f6ab802de8298f78ac6b9331a08caa35"
   },
   "modified_files_sha256": {
-    "Cargo.toml": "950f9bc2bd4405deb6d449f62ad8e6e7be6bbe2061e3e339913abf4586fa9295",
-    "src/variant/list.rs": "6061cd955f414df3d504aa5715d0c3c6185382d8cfaf5813671b63b8ada3ed8f",
-    "src/variant/object.rs": "2239910f33c10a42062c026683813e04d90d2c9199887fec6b080407e78bcce6",
-    "src/variant.rs": "12c1f0319953146903e6790e7a9ef1626496bd50a9a724d3f8c226f6226db8f2"
+    "Cargo.toml": "8d8b7c661003fd42b8bc4ecb710017b098c1375154f635e05a43cfd38f1695d5",
+    "src/variant/list.rs": "4c06af87084fa73e02b3b6d6094eda471f515fe76b4a11b8f10e8f3ed961b4d7",
+    "src/variant/object.rs": "feab124ccc8cb1dd6c5296ded3fe6296c06526e3c48d1122d2e5ca8ca7dd2c47",
+    "src/variant.rs": "766ed25fe6f6540cd84924a8bdbbc215f52064701527af35e2cb57e94db3e1b7"
   },
   "added_files_sha256": {
     "LICENSE": "03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72",
     "LICENSE-parquet-testing": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
     "NOTICE": "e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6",
-    "README.shardloom.md": "fba53e0b16c2cf399469dbf4eac7027d8ed36771effe76bcddabce6901d47698",
-    "src/variant/list_validation_reference.rs": "7abfaee9cdd6d66e1e4a0422deae0fc4e44686339c167c97bd0799b373a1431f",
-    "src/variant/object_validation_reference.rs": "a84b0d6efe9908a9f9d02d89ff304cf88853ded053a028be54cc056ec7bdfc42",
-    "src/variant/validation.rs": "bb1b58888db6645bf07af552104780dd3d43674d697d0b69f21a305803b713f2",
-    "src/variant/validation_reference.rs": "cab53559879069d606e862c23c8938d012099595ad9e1ed20ee01e89dd7c4751",
-    "src/variant/validation_tests.rs": "31fb3d8a1508f1673a37b665bd47e248ef586393fefe738d40ce93b770a77886",
+    "README.shardloom.md": "cc99aac8c4f01409492a34f8ca3c58ac8507a41a801a4bcea41d2f7f963c9ab4",
+    "src/variant/list_validation_reference.rs": "781fc8fd0b3259903d8cf82359a3215d8f706b397f791f2837cb90bb931c74cc",
+    "src/variant/object_validation_reference.rs": "0ce7699dac628f83dfb3bc5425a570af9b40162c371f5575062dae8a128454dc",
+    "src/variant/validation.rs": "4da7daee60af25dda2d9c0b6f6d0e032635c060b7682f540bd9ed66ea0c7a1e6",
+    "src/variant/validation_reference.rs": "e787aa91efd61d888d8b9c507d2597a34dda8e433fcc00e449e916688e1c3c58",
+    "src/variant/validation_tests.rs": "e619b158df2a4152deaf800d66da7f49dfc68666979edad116f136a7968c79c7",
     "test/parquet-testing/LICENSE.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
     "test/parquet-testing/data/README.md": "459151277ea9786b734386986a345e971027e4e5a2e677d6299641ea3329241a",
     "test/parquet-testing/variant/README.md": "04e0d0843b23c04b0c6d1095e3529642be30e0f21c6a3351665c0df4427a8b0d",
@@ -111,11 +115,11 @@
     "test/parquet-testing/variant/short_string.value": "a79afff8eca5910f49304251a99930961be33c59d8670350425c451c2c63f025"
   },
   "omitted_files": {
-    "Cargo.lock": "Workspace/standalone checked lockfiles own resolution"
+    "Cargo.lock": "Workspace and standalone checked lockfiles own resolution"
   },
   "local_changes_documentation": {
     "path": "README.shardloom.md",
-    "sha256": "fba53e0b16c2cf399469dbf4eac7027d8ed36771effe76bcddabce6901d47698"
+    "sha256": "cc99aac8c4f01409492a34f8ca3c58ac8507a41a801a4bcea41d2f7f963c9ab4"
   },
   "additional_license_files": [
     {
@@ -628,7 +632,14 @@
     }
   },
   "license_sha256": "03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72",
-  "license_url": "https://static.crates.io/crates/parquet/parquet-59.3.2.crate#LICENSE.txt",
+  "license_url": "https://static.crates.io/crates/parquet-variant/parquet-variant-60.2.0.crate#LICENSE.txt",
   "notice_sha256": "e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6",
-  "notice_url": "https://static.crates.io/crates/parquet/parquet-59.3.2.crate#NOTICE.txt"
+  "notice_url": "https://static.crates.io/crates/parquet-variant/parquet-variant-60.2.0.crate#NOTICE.txt",
+  "predecessor": {
+    "source_commit": "137cf217436e753fc6cfdcce6568520c50a8f069",
+    "version": "59.3.2",
+    "registry_archive_sha256": "4d0085fde95ccfae0b8d703acd1245bda8855a0bf996eba848e8e2f9995f8606",
+    "provenance_path": "vendor/parquet-variant/upstream-provenance.json"
+  },
+  "migration_status": "retained_local_contract_port"
 }

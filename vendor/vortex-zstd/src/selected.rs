@@ -149,6 +149,8 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use vortex_array::VortexSessionExecute;
+    use vortex_array::optimizer::ArrayOptimizer;
+    use vortex_session::VortexSession;
 
     use vortex_array::dtype::Nullability;
     use vortex_array::memory::{
@@ -330,14 +332,16 @@ mod tests {
                     dtype.clone(),
                 );
                 for dictionary in [false, true] {
-                    let mut ctx = VortexSession::empty().create_execution_ctx();
+                    let session = VortexSession::empty();
+                    crate::initialize(&session);
+                    let mut ctx = session.create_execution_ctx();
                     let encoded = if dictionary {
                         Zstd::from_var_bin_view(&plain, 0, 8, &mut ctx)?
                     } else {
                         Zstd::from_var_bin_view_without_dict(&plain, 0, 8, &mut ctx)?
                     }
                     .into_array();
-                    let sliced = encoded.slice(3..93)?.slice(5..85)?;
+                    let sliced = encoded.slice(3..93)?.optimize_ctx(&session)?.slice(5..85)?.optimize_ctx(&session)?;
                     let selected = [0, 1, 17, 79];
                     let output = decompress(sliced.as_::<Zstd>(), &selected, &mut ctx)?;
                     assert_eq!(output.dtype(), &dtype);

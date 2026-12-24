@@ -50,7 +50,7 @@ pub(super) fn fixture(shape: &str, rows: usize, count: usize) -> (ArrayRef, Arra
             DecimalDType::new(38, 4),
         )
         .into_array(),
-        "decimal76" => DecimalArray::new(
+        "decimal76" => crate::native_provider_memory::decimal::fixture(
             (0..rows)
                 .map(|row| {
                     let value = i256::from_parts(row as u128 + 17, 1 << 70);
@@ -59,8 +59,7 @@ pub(super) fn fixture(shape: &str, rows: usize, count: usize) -> (ArrayRef, Arra
                 .collect::<vortex::buffer::Buffer<_>>(),
             DecimalDType::new(76, -2),
             Validity::NonNullable,
-        )
-        .into_array(),
+        ),
         "bitpacked_i32" => {
             PrimitiveArray::from_iter((0..rows).map(|row| i32::try_from(row % 13).unwrap()))
                 .into_array()

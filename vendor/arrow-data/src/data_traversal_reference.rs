@@ -1,5 +1,6 @@
-// Test-only pre-traversal reference from the pinned Apache-2.0 provider.
-// Source spans and the only permitted name adaptation are in the manifest.
+// SPDX-License-Identifier: Apache-2.0
+// Test-only reference from the pinned Apache Arrow Data provider.
+// Source spans and the only name adaptation are in the manifest.
 #![allow(dead_code, missing_docs)]
 use super::*;
 
@@ -24,7 +25,7 @@ impl ArrayData {
         let mut result: usize = 0;
         let layout = layout(&self.data_type);
 
-        for spec in layout.buffers.iter() {
+        for spec in &layout.buffers {
             match spec {
                 BufferSpec::FixedWidth { byte_width, .. } => {
                     // Offset buffers contain len+1 elements: one boundary per element
@@ -75,6 +76,13 @@ impl ArrayData {
             }
         }
 
+        if layout.variadic {
+            // Slicing view arrays retains all variadic data buffers unchanged.
+            for buffer in self.buffers.iter().skip(layout.buffers.len()) {
+                result += buffer.capacity();
+            }
+        }
+
         if self.nulls().is_some() {
             result += bit_util::ceil(self.len, 8);
         }
@@ -106,53 +114,53 @@ impl ArrayData {
 
     #[rustfmt::skip]
     pub fn reference_slice(&self, offset: usize, length: usize) -> ArrayData {
+        self.clone().reference_sliced(offset, length)
+    }
+
+    #[rustfmt::skip]
+    pub fn reference_sliced(mut self, offset: usize, length: usize) -> Self {
+        self.reference_slice_in_place(offset, length);
+        self
+    }
+
+    #[rustfmt::skip]
+    fn reference_slice_in_place(&mut self, offset: usize, length: usize) {
         let end = offset
             .checked_add(length)
             .expect("offset + length overflow");
         assert!(end <= self.len());
 
         if let DataType::Struct(_) = self.data_type() {
-            // Structs have no value buffer of their own. Apply the complete
-            // parent offset to the children, then reset it on this descriptor.
-            // Retaining it as well would slice nested structs twice when an
-            // ArrayData consumer constructs the typed child arrays.
-            let new_offset = self.offset + offset;
-            ArrayData {
-                data_type: self.data_type().clone(),
-                len: length,
-                offset: 0,
-                buffers: self.buffers.clone(),
-                // Slice child data, to propagate offsets down to them
-                child_data: self
-                    .child_data()
-                    .iter()
-                    .map(|data| data.reference_slice(new_offset, length))
-                    .collect(),
-                nulls: self.nulls.as_ref().map(|x| x.slice(offset, length)),
+            // A struct has no buffers of its own, and reading child element `i`
+            // combines this array's offset with the child's own offset. Applying
+            // the slice to both would count it twice, so the cumulative offset
+            // goes to the children and this array's offset is reset to 0.
+            let child_offset = self.offset + offset;
+            for child in &mut self.child_data {
+                child.reference_slice_in_place(child_offset, length);
             }
+            self.offset = 0;
         } else {
-            let mut new_data = self.clone();
-
-            new_data.len = length;
-            new_data.offset = offset + self.offset;
-            new_data.nulls = self.nulls.as_ref().map(|x| x.slice(offset, length));
-
-            new_data
+            self.offset += offset;
         }
+        self.len = length;
+        // `nulls` belongs to this array rather than to the children, so
+        // it is sliced by `offset` alone.
+        self.nulls = self.nulls.as_ref().map(|x| x.slice(offset, length));
     }
 
     #[rustfmt::skip]
     pub fn reference_align_buffers(&mut self) {
         let layout = layout(&self.data_type);
         for (buffer, spec) in self.buffers.iter_mut().zip(&layout.buffers) {
-            if let BufferSpec::FixedWidth { alignment, .. } = spec {
-                if buffer.as_ptr().align_offset(*alignment) != 0 {
-                    *buffer = Buffer::from_slice_ref(buffer.as_ref());
-                }
+            if let BufferSpec::FixedWidth { alignment, .. } = spec
+                && buffer.as_ptr().align_offset(*alignment) != 0
+            {
+                *buffer = Buffer::from_slice_ref(buffer.as_ref());
             }
         }
         // align children data recursively
-        for data in self.child_data.iter_mut() {
+        for data in &mut self.child_data {
             data.reference_align_buffers()
         }
     }
@@ -244,14 +252,6 @@ impl ArrayData {
                 )));
             }
 
-            let actual_len = nulls.validity().len();
-            let needed_len = bit_util::ceil(len_plus_offset, 8);
-            if actual_len < needed_len {
-                return Err(ArrowError::InvalidArgumentError(format!(
-                    "null_bit_buffer size too small. got {actual_len} needed {needed_len}",
-                )));
-            }
-
             if nulls.len() != self.len {
                 return Err(ArrowError::InvalidArgumentError(format!(
                     "null buffer incorrect size. got {} expected {}",
@@ -298,7 +298,7 @@ impl ArrayData {
                 ));
             }
             _ => {}
-        };
+        }
 
         Ok(())
     }
@@ -309,12 +309,10 @@ impl ArrayData {
             DataType::List(field) => {
                 let values_data = self.reference_get_single_valid_child_data(field.data_type())?;
                 self.validate_offsets::<i32>(values_data.len)?;
-                Ok(())
             }
             DataType::LargeList(field) => {
                 let values_data = self.reference_get_single_valid_child_data(field.data_type())?;
                 self.validate_offsets::<i64>(values_data.len)?;
-                Ok(())
             }
             DataType::Map(field, _) => {
                 let DataType::Struct(entries_fields) = field.data_type() else {
@@ -338,17 +336,14 @@ impl ArrayData {
                 }
                 let values_data = self.reference_get_single_valid_child_data(field.data_type())?;
                 self.validate_offsets::<i32>(values_data.len)?;
-                Ok(())
             }
             DataType::ListView(field) => {
                 let values_data = self.reference_get_single_valid_child_data(field.data_type())?;
                 self.validate_offsets_and_sizes::<i32>(values_data.len)?;
-                Ok(())
             }
             DataType::LargeListView(field) => {
                 let values_data = self.reference_get_single_valid_child_data(field.data_type())?;
                 self.validate_offsets_and_sizes::<i64>(values_data.len)?;
-                Ok(())
             }
             DataType::FixedSizeList(field, list_size) => {
                 let values_data = self.reference_get_single_valid_child_data(field.data_type())?;
@@ -360,39 +355,46 @@ impl ArrayData {
                     ))
                 })?;
 
-                let expected_values_len = self.len
-                    .checked_mul(list_size)
-                    .expect("integer overflow computing expected number of expected values in FixedListSize");
+                let len_plus_offset =
+                    checked_len_plus_offset(&self.data_type, self.len, self.offset)?;
+                let expected_values_len = len_plus_offset.checked_mul(list_size).ok_or_else(|| {
+                    ArrowError::InvalidArgumentError(format!(
+                        "Integer overflow computing expected number of values in {}: length + offset ({}) multiplied by list size ({}) exceeds usize",
+                        self.data_type, len_plus_offset, list_size
+                    ))
+                })?;
 
                 if values_data.len < expected_values_len {
                     return Err(ArrowError::InvalidArgumentError(format!(
-                        "Values length {} is less than the length ({}) multiplied by the value size ({}) for {}",
-                        values_data.len, self.len, list_size, self.data_type
+                        "Values length {} is less than the length + offset ({}) multiplied by the value size ({}) for {}",
+                        values_data.len, len_plus_offset, list_size, self.data_type
                     )));
                 }
-
-                Ok(())
             }
             DataType::Struct(fields) => {
                 self.reference_validate_num_child_data(fields.len())?;
+                let len_plus_offset =
+                    checked_len_plus_offset(&self.data_type, self.len, self.offset)?;
                 for (i, field) in fields.iter().enumerate() {
                     let field_data = self.reference_get_valid_child_data(i, field.data_type())?;
 
                     // Ensure child field has sufficient size
-                    if field_data.len < self.len {
+                    if field_data.len < len_plus_offset {
                         return Err(ArrowError::InvalidArgumentError(format!(
                             "{} child array #{} for field {} has length smaller than expected for struct array ({} < {})",
                             self.data_type,
                             i,
                             field.name(),
                             field_data.len,
-                            self.len
+                            len_plus_offset
                         )));
                     }
                 }
-                Ok(())
             }
             DataType::RunEndEncoded(run_ends_field, values_field) => {
+                // See the `RunArray` invariants for the rules enforced here and
+                // in `check_run_ends`:
+                // https://docs.rs/arrow/latest/arrow/array/struct.RunArray.html#offset-and-len
                 self.reference_validate_num_child_data(2)?;
                 let run_ends_data = self.reference_get_valid_child_data(0, run_ends_field.data_type())?;
                 let values_data = self.reference_get_valid_child_data(1, values_field.data_type())?;
@@ -407,7 +409,6 @@ impl ArrayData {
                         "Found null values in run_ends array. The run_ends array should not have null values.".to_string(),
                     ));
                 }
-                Ok(())
             }
             DataType::Union(fields, mode) => {
                 self.reference_validate_num_child_data(fields.len())?;
@@ -426,11 +427,9 @@ impl ArrayData {
                         }
                     }
                 }
-                Ok(())
             }
             DataType::Dictionary(_key_type, value_type) => {
                 self.reference_get_single_valid_child_data(value_type)?;
-                Ok(())
             }
             _ => {
                 // other types do not have child data
@@ -441,9 +440,9 @@ impl ArrayData {
                         self.child_data.len()
                     )));
                 }
-                Ok(())
             }
         }
+        Ok(())
     }
 
     #[rustfmt::skip]

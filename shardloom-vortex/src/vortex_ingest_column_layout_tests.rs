@@ -6,6 +6,7 @@ mod benchmark;
 #[path = "vortex_ingest_temporal_tests.rs"]
 mod temporal;
 use vortex::{
+    array::stats::Stat,
     array::{
         ArrayRef, IntoArray as _, VortexSessionExecute as _,
         arrays::{DictArray, PrimitiveArray, StructArray, VarBinViewArray},
@@ -14,7 +15,6 @@ use vortex::{
         scalar::Scalar,
         validity::Validity,
     },
-    expr::stats::Stat,
     file::OpenOptionsSessionExt as _,
     io::runtime::BlockingRuntime as _,
     layout::{
@@ -30,12 +30,14 @@ const BASE: i64 = 1_i64 << 60;
 struct Directory(PathBuf);
 impl Directory {
     fn new() -> Self {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let stamp = std::time::SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
         let path = std::env::temp_dir().join(format!(
-            "shardloom-column-compositions-{}-{stamp}",
+            "shardloom-column-compositions-{}-{stamp}-{id}",
             std::process::id()
         ));
         fs::create_dir(&path).unwrap();

@@ -317,8 +317,8 @@ fn deep_child() {
 }
 
 fn deep_unwind(metadata: &[u8]) {
-    // Preserve the pinned decoder's inherited out-of-range date panic. Here it
-    // is a fault injection after thousands of parents/credits were suspended.
+    // Out-of-range dates now return an error. Check that path, then
+    // inject an unwind after the same number of parents have been retained.
     let mut bytes = vec![11 << 2];
     bytes.extend_from_slice(&i32::MAX.to_le_bytes());
     let inner = record(&["value"], vec![binary(bytes)], Validity::NonNullable);
@@ -328,7 +328,7 @@ fn deep_unwind(metadata: &[u8]) {
     session
         .with_native_execution_context(&CancellationToken::default(), |context| {
             let before = context.memory().snapshot().reserved_bytes;
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let visit = || {
                 let mut execution = context.native_session().create_execution_ctx();
                 validation::walk::parts(
                     metadata,
@@ -340,10 +340,15 @@ fn deep_unwind(metadata: &[u8]) {
                     0,
                     usize::MAX,
                 )
-            }));
-            assert!(
-                result.is_err(),
-                "pinned date decoder must trigger the unwind fixture"
+            };
+            let error = visit().unwrap_err();
+            assert!(error.to_string().contains("NaiveDate"), "{error}");
+            assert_eq!(context.memory().snapshot().reserved_bytes, before);
+            crate::native_variant::PANIC_ON_RAW.set(true);
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(visit));
+            assert_eq!(
+                result.unwrap_err().downcast_ref::<&str>(),
+                Some(&"injected Variant validation panic")
             );
             assert_eq!(context.memory().snapshot().reserved_bytes, before);
             Ok(())

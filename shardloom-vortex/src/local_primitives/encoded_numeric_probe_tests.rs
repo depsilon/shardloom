@@ -12,6 +12,7 @@ use std::{
         atomic::{AtomicUsize, Ordering},
     },
 };
+use vortex::expr::ArrayExprExt as _;
 use vortex::{
     VortexSessionDefault as _,
     array::{
@@ -21,7 +22,6 @@ use vortex::{
         arrays::{PrimitiveArray, SliceArray, StructArray},
         buffer::BufferHandle,
         dtype::{DType, FieldNames},
-        serde::ArrayChildren,
         validity::Validity,
         with_empty_buffers,
     },
@@ -103,22 +103,6 @@ impl VTable for ObservedNative {
         buffers: &[BufferHandle],
     ) -> VortexResult<ArrayParts<Self>> {
         with_empty_buffers(self, array, buffers)
-    }
-    fn serialize(_: ArrayView<'_, Self>, _: &VortexSession) -> VortexResult<Option<Vec<u8>>> {
-        Ok(None)
-    }
-    fn deserialize(
-        &self,
-        _: &DType,
-        _: usize,
-        _: &[u8],
-        _: &[BufferHandle],
-        _: &dyn ArrayChildren,
-        _: &VortexSession,
-    ) -> VortexResult<ArrayParts<Self>> {
-        Err(vortex_err!(
-            "observed native is test-only and cannot be deserialized"
-        ))
     }
     fn slot_name(_: ArrayView<'_, Self>, index: usize) -> String {
         assert_eq!(index, 0);

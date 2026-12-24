@@ -41,7 +41,7 @@ fn variable_tensor(invalid: bool, masked: bool) -> ArrayRef {
     )
     .unwrap()
     .into_array();
-    let dtype = ExtDType::<crate::native_variable_tensor::VariableShapeTensor>::try_new(
+    let dtype = ExtDType::<crate::native_variable_tensor::VariableShapeTensor>::try_from_storage(
         crate::native_variable_tensor::Metadata::parse("{}").unwrap(),
         storage.dtype().clone(),
     )
@@ -142,14 +142,14 @@ fn fixtures() -> Vec<ArrayRef> {
         PrimitiveArray::from_iter([1.0_f32, 2.0, 3.0, 4.0, 5.0, 6.0]).into_array(),
         2,
     );
-    let embedding_dtype = ExtDType::<crate::native_embedding::Embedding>::try_new(
+    let embedding_dtype = ExtDType::<crate::native_embedding::Embedding>::try_from_storage(
         crate::native_embedding::Metadata::parse(r#"{"version":1,"space_id":"prefix"}"#).unwrap(),
         embedding.dtype().clone(),
     )
     .unwrap()
     .erased();
     let tensor = fixed(PrimitiveArray::from_iter(0_i16..12).into_array(), 4);
-    let tensor_dtype = ExtDType::<crate::native_tensor::FixedShapeTensor>::try_new(
+    let tensor_dtype = ExtDType::<crate::native_tensor::FixedShapeTensor>::try_from_storage(
         crate::native_tensor::Metadata::parse(r#"{"shape":[2,2],"permutation":[1,0]}"#).unwrap(),
         tensor.dtype().clone(),
     )
@@ -164,9 +164,10 @@ fn fixtures() -> Vec<ArrayRef> {
         .into_array(),
         16,
     );
-    let uuid_dtype = ExtDType::try_with_vtable(Uuid, UuidMetadata::default(), uuid.dtype().clone())
-        .unwrap()
-        .erased();
+    let uuid_dtype =
+        ExtDType::try_from_storage_with_vtable(Uuid, UuidMetadata::default(), uuid.dtype().clone())
+            .unwrap()
+            .erased();
     let arrays = vec![
         ExtensionArray::new(embedding_dtype, embedding).into_array(),
         ExtensionArray::new(tensor_dtype, tensor).into_array(),

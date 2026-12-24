@@ -165,13 +165,14 @@ impl Hash for FixedShapeTensor {
 }
 
 impl ExtVTable for FixedShapeTensor {
-    type Metadata = Metadata;
+    type Metadata = crate::native_extensions::Declaration<Metadata>;
+    type StoredMetadata = Metadata;
     type NativeValue<'a> = &'a ScalarValue;
     fn id(&self) -> ExtId {
         static NAME: CachedId = CachedId::new(ID);
         *NAME
     }
-    fn serialize_metadata(&self, metadata: &Metadata) -> VortexResult<Vec<u8>> {
+    fn serialize_metadata(&self, metadata: &Self::Metadata) -> VortexResult<Vec<u8>> {
         Ok(metadata.as_str().as_bytes().to_vec())
     }
     fn deserialize_metadata(&self, raw: &[u8]) -> VortexResult<Metadata> {
@@ -208,10 +209,23 @@ impl ExtVTable for FixedShapeTensor {
         metadata.credit = credit.map(Arc::new);
         Ok(metadata)
     }
-    fn validate_dtype(dtype: &ExtDType<Self>) -> VortexResult<()> {
+    fn metadata_from_storage(
+        &self,
+        logical: Self::StoredMetadata,
+        storage: &DType,
+    ) -> VortexResult<Self::Metadata> {
+        Ok(crate::native_extensions::Declaration {
+            logical,
+            storage: storage.clone(),
+        })
+    }
+    fn storage_dtype(metadata: &Self::Metadata) -> DType {
+        metadata.storage.clone()
+    }
+    fn validate_metadata(metadata: &Self::Metadata) -> VortexResult<()> {
         vortex_ensure!(
-            matches!(dtype.storage_dtype(), DType::FixedSizeList(child, size, _)
-            if element_admitted(child) && *size == dtype.metadata().elements),
+            matches!(&metadata.storage, DType::FixedSizeList(child, size, _)
+            if element_admitted(child) && *size == metadata.elements),
             "tensor storage requires a Boolean/integer/Float16/Float32/Float64 fixed-size list matching the shape product"
         );
         Ok(())

@@ -27,9 +27,9 @@ use crate::dtype::Nullability;
 use crate::dtype::PType;
 use crate::dtype::StructFields;
 use crate::dtype::UnionVariants;
-use crate::expr::stats::Precision;
-use crate::expr::stats::Stat;
-use crate::expr::stats::StatsProviderExt;
+use crate::stats::Precision;
+use crate::stats::Stat;
+use crate::stats::StatsProviderExt;
 use crate::extension::datetime::TimeUnit;
 use crate::extension::datetime::Timestamp;
 use crate::scalar::Scalar;
@@ -87,6 +87,8 @@ fn shallow_pushdown_preserves_slice_stats_and_retained_owner() -> VortexResult<(
     );
 
     let owner: Arc<dyn Any + Send + Sync> = Arc::new(99_usize);
+    // A lazy slice holds the input until optimization or release.
+    drop(sliced);
     let owned = st.with_retained_owner(Arc::clone(&owner))?;
     let owned_slice = owned.slice(0..2)?;
     assert!(owned_slice.is::<Slice>());

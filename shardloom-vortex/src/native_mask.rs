@@ -1,6 +1,7 @@
 //! Vortex mask words shared by predicates, ranking and retained input selection.
 //! The caller supplies truth words. The session owns the packed mask storage.
 use shardloom_core::{Result, ShardLoomError};
+use vortex::expr::ArrayExprExt as _;
 use vortex::{
     array::memory::HostAllocatorRef,
     buffer::{Alignment, BitBuffer},

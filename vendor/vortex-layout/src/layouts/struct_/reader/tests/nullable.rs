@@ -9,11 +9,12 @@ use vortex_array::RecursiveCanonical;
 use vortex_array::aggregate_fn::fns::all_non_distinct::all_non_distinct;
 use vortex_array::arrays::DictArray;
 use vortex_array::builtins::ArrayBuiltins;
-use vortex_array::expr::fill_null;
-use vortex_array::expr::is_not_null;
-use vortex_array::expr::is_null;
-use vortex_array::expr::merge;
-use vortex_array::expr::select_exclude;
+use vortex_expr::ArrayExprExt;
+use vortex_expr::fill_null;
+use vortex_expr::is_not_null;
+use vortex_functions::expr::is_null;
+use vortex_functions::expr::merge;
+use vortex_functions::expr::select_exclude;
 use vortex_error::VortexExpect;
 use vortex_error::VortexResult;
 

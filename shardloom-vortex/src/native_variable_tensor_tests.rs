@@ -139,7 +139,7 @@ fn variable_tensor_storage_preserves_all_five_nullability_flags() {
             for rank in [0, 3, u32::MAX] {
                 let storage = physical(element.clone(), rank, flags);
                 let dtype = DType::Extension(
-                    ExtDType::<VariableShapeTensor>::try_new(
+                    ExtDType::<VariableShapeTensor>::try_from_storage(
                         Metadata::parse("{}").unwrap(),
                         storage.clone(),
                     )
@@ -160,7 +160,7 @@ fn variable_tensor_storage_preserves_all_five_nullability_flags() {
         DType::Null,
     ] {
         assert!(
-            ExtDType::<VariableShapeTensor>::try_new(
+            ExtDType::<VariableShapeTensor>::try_from_storage(
                 Metadata::parse("{}").unwrap(),
                 physical(element, 2, 0)
             )
@@ -168,7 +168,7 @@ fn variable_tensor_storage_preserves_all_five_nullability_flags() {
         );
     }
     assert!(
-        ExtDType::<VariableShapeTensor>::try_new(
+        ExtDType::<VariableShapeTensor>::try_from_storage(
             Metadata::parse(r#"{"permutation":[0]}"#).unwrap(),
             physical(DType::Bool(false.into()), 2, 0)
         )
@@ -214,7 +214,7 @@ fn variable_tensor_arrow_schema_preserves_flags_and_refuses_rank_overflow() {
             flags,
         );
         let dtype = DType::Extension(
-            ExtDType::<VariableShapeTensor>::try_new(
+            ExtDType::<VariableShapeTensor>::try_from_storage(
                 Metadata::parse(r#"{"permutation":[2,0,1],"uniform_shape":[null,2,null]}"#)
                     .unwrap(),
                 storage,
@@ -226,7 +226,7 @@ fn variable_tensor_arrow_schema_preserves_flags_and_refuses_rank_overflow() {
         assert_eq!(super::arrow::dtype(&field).unwrap(), dtype);
     }
     let wide = DType::Extension(
-        ExtDType::<VariableShapeTensor>::try_new(
+        ExtDType::<VariableShapeTensor>::try_from_storage(
             Metadata::parse("{}").unwrap(),
             physical(DType::Bool(false.into()), u32::MAX, 0),
         )

@@ -13,9 +13,10 @@ use vortex::array::{
     },
     dtype::{DType, PType},
     matcher::Matcher,
-    scalar_fn::fns::{get_item::GetItem, select::Select},
+    scalar_fn::builtin::get_item::GetItem,
 };
 use vortex::encodings::runend::{RunEnd, RunEndArrayExt as _, RunEndArraySlotsExt as _};
+use vortex::functions::select::Select;
 
 use super::{
     AggregateDistinctValue, AggregateValueTransform, NativeNumericAccessorWork, NativeNumericOwner,

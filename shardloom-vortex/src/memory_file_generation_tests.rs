@@ -5,6 +5,7 @@ use std::{
     path::PathBuf,
     sync::atomic::{AtomicU64, Ordering},
 };
+use vortex::expr::ArrayExprExt as _;
 
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -23,6 +24,16 @@ use crate::{
     },
     resident_session::ResidentVortexSession,
 };
+
+fn slice_generation_column(
+    session: &ResidentVortexSession,
+    array: &vortex::array::ArrayRef,
+    range: std::ops::Range<usize>,
+) -> shardloom_core::Result<(vortex::array::ArrayRef, u64)> {
+    session.with_native_session(|native, _| {
+        super::slice_generation_column(array, range, &session.native_allocator(), native)
+    })
+}
 
 static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(0);
 
@@ -209,9 +220,7 @@ fn unsigned_varbin_slices_preserve_values_schema_and_owned_lifetimes() {
             )
             .unwrap()
             .into_array();
-            let (whole, copied) =
-                super::slice_generation_column(&original, 0..6, &session.native_allocator())
-                    .unwrap();
+            let (whole, copied) = slice_generation_column(&session, &original, 0..6).unwrap();
             assert_eq!(copied, 0);
             assert_eq!(
                 whole
@@ -224,9 +233,7 @@ fn unsigned_varbin_slices_preserve_values_schema_and_owned_lifetimes() {
                 ptype
             );
             drop(whole);
-            let (slice, copied) =
-                super::slice_generation_column(&original, 1..5, &session.native_allocator())
-                    .unwrap();
+            let (slice, copied) = slice_generation_column(&session, &original, 1..5).unwrap();
             assert_eq!(copied, 5 * 8);
             assert_eq!(slice.dtype(), &dtype);
             let compact = slice.as_opt::<VarBin>().unwrap();
@@ -247,11 +254,9 @@ fn unsigned_varbin_slices_preserve_values_schema_and_owned_lifetimes() {
             ];
             drop(original);
             assert_varbin_values(&slice, &expected);
-            let (all_null, _) =
-                super::slice_generation_column(&slice, 1..2, &session.native_allocator()).unwrap();
+            let (all_null, _) = slice_generation_column(&session, &slice, 1..2).unwrap();
             assert_varbin_values(&all_null, &[None]);
-            let (empty, _) =
-                super::slice_generation_column(&slice, 2..2, &session.native_allocator()).unwrap();
+            let (empty, _) = slice_generation_column(&session, &slice, 2..2).unwrap();
             assert_eq!(empty.dtype(), &dtype);
             assert_varbin_values(&empty, &[]);
             drop(all_null);
@@ -312,8 +317,7 @@ fn encoded_varbin_offsets_retain_native_backing_and_obey_serialized_byte_bound()
     )
     .unwrap()
     .into_array();
-    let (slice, copied) =
-        super::slice_generation_column(&original, 1..4, &session.native_allocator()).unwrap();
+    let (slice, copied) = slice_generation_column(&session, &original, 1..4).unwrap();
     assert_eq!(copied, 0);
     assert!(slice.as_opt::<VarBin>().unwrap().offsets().is::<Constant>());
     assert_eq!(slice.as_opt::<VarBin>().unwrap().bytes().len(), 64 * 1024);
@@ -579,8 +583,7 @@ fn generation_preserves_exact_long_text_stats_without_reusing_whole_column_bound
         .array()
         .statistics()
         .set(Stat::IsSorted, Precision::Exact(true.into()));
-    let (slice, _) =
-        super::slice_generation_column(column.array(), 1..2, &session.native_allocator()).unwrap();
+    let (slice, _) = slice_generation_column(&session, column.array(), 1..2).unwrap();
     assert!(slice.statistics().get(Stat::Min).as_exact().is_none());
     assert!(slice.statistics().get(Stat::Max).as_exact().is_none());
     assert_eq!(

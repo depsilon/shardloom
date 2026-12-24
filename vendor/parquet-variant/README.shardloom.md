@@ -1,6 +1,6 @@
 # ShardLoom local parquet-variant patch
 
-This preserves the existing Apache-2.0 `parquet-variant` 59.3.2 package from its
+This preserves the existing Apache-2.0 `parquet-variant` 60.2.0 package from its
 checksum-verified registry archive. No dependency version changes. The archive
 omits legal texts and source-revision metadata. `LICENSE` and `NOTICE` retain
 the same-release Parquet workspace texts already used by ShardLoom's dependency

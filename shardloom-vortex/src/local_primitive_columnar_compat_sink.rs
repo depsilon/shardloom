@@ -35,7 +35,7 @@ use vortex::{
         dtype::{DType, Nullability},
         validity::Validity,
     },
-    arrow::{ArrowExportOptions, ArrowSessionExt as _, CompactBuffers},
+    arrow::{ArrowExportOptions, CompactBuffers},
 };
 
 use crate::native_arrow_conversion as nested;

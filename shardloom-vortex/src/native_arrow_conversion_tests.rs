@@ -35,14 +35,8 @@ fn deep_mixed_dtype(depth: usize) -> DType {
 fn deep_avro_struct(depth: usize, with_avro_meta: bool) -> ArrowField {
     let mut current = ArrowField::new("amount", ArrowType::Decimal128(38, 6), true);
     if with_avro_meta {
-        current = current.with_metadata(
-            [
-                ("precision".into(), "38".into()),
-                ("scale".into(), "6".into()),
-                ("avro.name".into(), "Money".into()),
-            ]
-            .into(),
-        );
+        current =
+            current.with_metadata([("precision", "38"), ("scale", "6"), ("avro.name", "Money")]);
     }
     for level in 0..depth {
         let field_name = if level % 2 == 0 { "items" } else { "nested" };
@@ -53,8 +47,7 @@ fn deep_avro_struct(depth: usize, with_avro_meta: bool) -> ArrowField {
         };
         current = ArrowField::new(field_name, dt, true);
         if with_avro_meta && level % 2 == 1 {
-            current =
-                current.with_metadata([("avro.namespace".into(), "com.example".into())].into());
+            current = current.with_metadata([("avro.namespace", "com.example")]);
         }
     }
     current

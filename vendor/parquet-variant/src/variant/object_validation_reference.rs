@@ -15,14 +15,28 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Frozen recursive validation oracle from parquet-variant 59.3.2.
+//! Frozen recursive validation oracle from parquet-variant 60.2.0.
+//! Source src/variant/object.rs (e918a16791303f63e50fb5c6c35465029fe1bffef6c7e3db0a836707609f8e1d).
 
 use super::*;
 
 #[rustfmt::skip]
-impl<'m, 'v> VariantObject<'m, 'v> {
-    pub(crate) fn with_full_validation_reference(mut self) -> Result<Self, ArrowError> {
+impl VariantObject<'_, '_> {
+    pub(crate) fn with_full_validation_reference(self) -> Result<Self, ArrowError> {
+        self.with_full_validation_at_depth_reference(0)
+    }
+
+    pub(crate) fn with_full_validation_at_depth_reference(
+        mut self,
+        depth: usize,
+    ) -> Result<Self, ArrowError> {
         if !self.validated {
+            if depth >= MAX_NESTING_DEPTH {
+                return Err(ArrowError::InvalidArgumentError(format!(
+                    "Variant nesting depth exceeds the maximum of {MAX_NESTING_DEPTH}"
+                )));
+            }
+
             // Validate the metadata dictionary first, if not already validated, because we pass it
             // by value to all the children (who would otherwise re-validate it repeatedly).
             self.metadata = self.metadata.with_full_validation()?;
@@ -76,12 +90,14 @@ impl<'m, 'v> VariantObject<'m, 'v> {
                 for field_id in field_ids_iter {
                     let next_field_name = self.metadata.get(field_id)?;
 
-                    if let Some(current_name) = current_field_name {
-                        if next_field_name < current_name {
-                            return Err(ArrowError::InvalidArgumentError(
-                                "field names not sorted".to_string(),
-                            ));
-                        }
+                    // Equal names are rejected as well: field names must be unique within an
+                    // object. The sorted branch above enforces this via strictly ordered ids.
+                    if let Some(current_name) = current_field_name
+                        && next_field_name <= current_name
+                    {
+                        return Err(ArrowError::InvalidArgumentError(
+                            "field names not sorted".to_string(),
+                        ));
                     }
                     current_field_name = Some(next_field_name);
                 }
@@ -100,7 +116,11 @@ impl<'m, 'v> VariantObject<'m, 'v> {
                 .take(num_offsets.saturating_sub(1))
                 .try_for_each(|offset| {
                     let value_bytes = slice_from_slice(value_buffer, offset..)?;
-                    Variant::try_new_with_metadata_reference(self.metadata.clone(), value_bytes)?;
+                    Variant::try_new_with_metadata_at_depth_reference(
+                        self.metadata.clone(),
+                        value_bytes,
+                        depth + 1,
+                    )?;
 
                     Ok::<_, ArrowError>(())
                 })?;

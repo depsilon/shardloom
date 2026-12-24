@@ -6,10 +6,10 @@ use vortex::{
         IntoArray as _,
         arrays::{BoolArray, ConstantArray, PrimitiveArray, VarBinArray, bool::BoolArrayExt as _},
         dtype::Nullability,
-        scalar_fn::fns::like::{LikeKernel, LikeOptions},
     },
     buffer::Buffer,
     encodings::fsst::FSST,
+    functions::like::{LikeKernel, LikeOptions},
 };
 
 fn fixture(values: &[Option<&str>]) -> ArrayRef {

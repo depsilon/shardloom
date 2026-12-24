@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright the Vortex contributors
+// Modified by ShardLoom. See README.shardloom.md for the local changes.
 
 mod reader;
 pub mod writer;
@@ -33,9 +34,9 @@ use crate::LayoutReaderRef;
 use crate::LayoutRef;
 use crate::VTable;
 use crate::children::OwnedLayoutChildren;
+use crate::lowering::slots_from_layout;
 use crate::plan::physical::PackPlan;
 use crate::plan::physical::PlanRef;
-use crate::plan::physical::PlanSlots;
 use crate::segments::SegmentSource;
 
 /// Struct layout vtable.
@@ -136,7 +137,7 @@ impl VTable for Struct {
                 layout.struct_fields().clone(),
                 layout.dtype().nullability(),
                 layout.row_count(),
-                PlanSlots::from_layout(&layout.to_layout()),
+                slots_from_layout(&layout.to_layout()),
             )
         };
         Ok(plan.into_plan())

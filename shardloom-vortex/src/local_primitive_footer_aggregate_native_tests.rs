@@ -23,7 +23,7 @@ use vortex::{
     array::{
         IntoArray as _,
         arrays::{PrimitiveArray, StructArray},
-        expr::stats::Stat,
+        stats::Stat,
         validity::Validity,
     },
     file::WriteOptionsSessionExt as _,

@@ -160,7 +160,7 @@ impl<'a> Shapes<'a> {
     fn reference(&self, name: &str, namespace: Option<&str>) -> Shape {
         let (namespace, name) = name
             .rsplit_once('.')
-            .unwrap_or((namespace.unwrap_or(""), name));
+            .unwrap_or_else(|| (namespace.unwrap_or(""), name));
         let mut shape = self
             .names
             .iter()

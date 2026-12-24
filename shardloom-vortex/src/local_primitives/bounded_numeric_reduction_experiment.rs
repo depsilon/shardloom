@@ -2,7 +2,9 @@
 //! scalar consumers. No production dispatch until paired measurements pass.
 
 use super::*;
-use vortex::array::{ArrayRef, IntoArray as _, arrays::PrimitiveArray};
+use vortex::array::{
+    ArrayRef, IntoArray as _, arrays::PrimitiveArray, optimizer::ArrayOptimizer as _,
+};
 use vortex::encodings::fastlanes::{BitPacked, BitPackedArrayExt as _, FoR, FoRArraySlotsExt as _};
 
 #[derive(Default, Debug)]
@@ -239,6 +241,7 @@ mod tests {
                 .unwrap()
                 .into_array()
                 .slice(19..19 + values.len())
+                .and_then(|slice| slice.optimize_ctx(&ctx))
                 .unwrap();
             assert!(supported_leaf(&array));
             let regrouped = values.chunks(block_rows).fold(7.0, |sum, block| {

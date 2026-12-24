@@ -20,9 +20,9 @@ fn decode(
             &Default::default(),
         );
     let schema_message = crate::root_as_message(&encoded_schema.ipc_message).unwrap();
-    let schema = Arc::new(crate::convert::fb_to_schema(
+    let schema = Arc::new(crate::convert::try_fb_to_schema(
         schema_message.header_as_schema().unwrap(),
-    ));
+    )?);
     let (_, encoded) = crate::writer::IpcDataGenerator::default().encode(
         batch,
         &mut tracker,

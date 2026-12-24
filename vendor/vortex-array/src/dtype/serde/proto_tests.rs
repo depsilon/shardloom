@@ -13,6 +13,7 @@ use vortex_error::{VortexResult, vortex_err};
 use vortex_session::VortexSession;
 use vortex_session::registry::CachedId;
 
+use crate::dtype::extension::ProbeMetadata;
 use crate::dtype::extension::{ExtDType, ExtId, ExtVTable, ForeignExtDType};
 use crate::dtype::proto::dtype::{self as pb, d_type::DtypeType};
 use crate::dtype::session::DTypeSessionExt;
@@ -268,13 +269,15 @@ fn events() -> Vec<String> {
 struct Probe;
 
 impl ExtVTable for Probe {
-    type Metadata = u8;
+    type Metadata = ProbeMetadata<u8>;
+    type StoredMetadata = u8;
     type NativeValue<'a> = &'a ScalarValue;
     fn id(&self) -> ExtId {
         static ID: CachedId = CachedId::new("test.proto.order");
         *ID
     }
-    fn serialize_metadata(&self, id: &u8) -> VortexResult<Vec<u8>> {
+    fn serialize_metadata(&self, complete: &Self::Metadata) -> VortexResult<Vec<u8>> {
+        let id = &complete.stored;
         EVENTS.with(|events| events.borrow_mut().push(format!("write{id}")));
         if *id == 255 {
             return Err(vortex_err!("test metadata write failure"));
@@ -291,11 +294,22 @@ impl ExtVTable for Probe {
         }
         Ok(id)
     }
-    fn validate_dtype(dtype: &ExtDType<Self>) -> VortexResult<()> {
+    fn metadata_from_storage(
+        &self,
+        stored: Self::StoredMetadata,
+        storage: &DType,
+    ) -> VortexResult<Self::Metadata> {
+        Ok(ProbeMetadata { stored, storage: storage.clone() })
+    }
+    fn storage_dtype(metadata: &Self::Metadata) -> DType {
+        metadata.storage.clone()
+    }
+    fn validate_metadata(complete: &Self::Metadata) -> VortexResult<()> {
+        let metadata = &complete.stored;
         EVENTS.with(|events| {
             events
                 .borrow_mut()
-                .push(format!("validate{}", dtype.metadata()))
+                .push(format!("validate{}", metadata))
         });
         Ok(())
     }
@@ -308,7 +322,7 @@ impl ExtVTable for Probe {
 }
 
 fn probe(id: u8, child: DType) -> DType {
-    DType::Extension(ExtDType::<Probe>::try_new(id, child).unwrap().erased())
+    DType::Extension(ExtDType::<Probe>::try_from_storage(id, child).unwrap().erased())
 }
 
 fn proto_probe(id: u8, child: pb::DType) -> pb::DType {

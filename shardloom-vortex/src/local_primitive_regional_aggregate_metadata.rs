@@ -13,8 +13,8 @@ use vortex::{
         aggregate_fn::fns::{max::Max, min::Min, null_count::NullCount},
         arrays::{PrimitiveArray, StructArray, struct_::StructArrayExt as _},
         dtype::{DType, Nullability, PType},
-        expr::{root, select},
     },
+    expr::{root, select},
     file::VortexFile,
     io::runtime::BlockingRuntime,
     layout::{

@@ -198,9 +198,8 @@ fn variable_tensor_arrow_roundtrip_preserves_schema_slices_and_float_bits() {
             session.arrow().to_arrow_field("t", native.dtype()).unwrap(),
             target
         );
-        let output = session
-            .arrow()
-            .execute_arrow(native, Some(&target), &mut session.create_execution_ctx())
+        let output = native
+            .execute_arrow(Some(&target), &mut session.create_execution_ctx())
             .unwrap();
         assert_eq!(input.data_type(), output.data_type());
         assert_eq!(input.len(), output.len());

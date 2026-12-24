@@ -6,7 +6,7 @@ use vortex::{
     array::{
         ArrayRef, IntoArray as _, VortexSessionExecute as _,
         arrays::{PrimitiveArray, StructArray},
-        expr::stats::Stat,
+        stats::Stat,
     },
     encodings::{
         alp::alp_encode,

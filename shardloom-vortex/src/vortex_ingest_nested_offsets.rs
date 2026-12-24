@@ -9,8 +9,9 @@ use vortex::{
     array::{
         Array, ArrayParts, ArrayRef, ArraySlots, ArrayVTable, ArrayView, IntoArray,
         arrays::{
-            List, Primitive, PrimitiveArray, Struct, VarBin,
+            List, ListView, Primitive, PrimitiveArray, Struct, VarBin,
             list::{ListArraySlotsExt as _, ListSlots},
+            listview::{ListViewArraySlotsExt as _, ListViewSlots},
             struct_::{StructArrayExt as _, StructSlots},
             varbin::{VarBinArraySlotsExt as _, VarBinSlots},
         },
@@ -153,6 +154,34 @@ fn compact(chunk: &ArrayRef, pool: &LiveMemoryPool) -> VortexResult<Option<Array
     if chunk.len() < 256 {
         return Ok(None);
     }
+    if let Some(view) = chunk.as_opt::<ListView>() {
+        // Unlike List offsets, starts may repeat, overlap or run backwards.
+        // Preserve both coordinates exactly, including masked slots. The
+        // existing provider owns the in-bounds proof for each (start, size).
+        let extent = view.elements().len();
+        let offsets = narrow_coordinates(view.offsets(), extent, pool, false)?;
+        let sizes = narrow_coordinates(view.sizes(), extent, pool, false)?;
+        if offsets.is_none() && sizes.is_none() {
+            return Ok(None);
+        }
+        let offset_type = offsets
+            .as_ref()
+            .unwrap_or(view.offsets())
+            .dtype()
+            .as_ptype();
+        let size_type = sizes.as_ref().unwrap_or(view.sizes()).dtype().as_ptype();
+        if size_type.byte_width() > offset_type.byte_width() {
+            return Ok(None);
+        }
+        let mut slots: ArraySlots = view.slots().iter().cloned().collect();
+        if let Some(offsets) = offsets {
+            slots[ListViewSlots::OFFSETS] = Some(offsets);
+        }
+        if let Some(sizes) = sizes {
+            slots[ListViewSlots::SIZES] = Some(sizes);
+        }
+        return rebuild(ListView, view, slots, None).map(Some);
+    }
     if let Some(list) = chunk.as_opt::<List>() {
         let Some(offsets) = narrow(list.offsets(), list.elements().len(), pool)? else {
             return Ok(None);
@@ -197,6 +226,7 @@ fn copy_offsets<I: Copy, O: TryFrom<I> + Copy + TryInto<usize>>(
     input: &[I],
     output: &mut [O],
     extent: usize,
+    ordered: bool,
 ) -> VortexResult<()> {
     if input.len() != output.len() {
         return Err(vortex_err!("nested writer offset count mismatch"));
@@ -208,7 +238,7 @@ fn copy_offsets<I: Copy, O: TryFrom<I> + Copy + TryInto<usize>>(
         let at = offset
             .try_into()
             .map_err(|_| vortex_err!("nested writer offset outside addressable extent"))?;
-        if at < previous || at > extent {
+        if (ordered && at < previous) || at > extent {
             return Err(vortex_err!(
                 "nested writer offset outside ordered child extent"
             ));
@@ -225,6 +255,15 @@ fn narrow(
     offsets: &ArrayRef,
     extent: usize,
     pool: &LiveMemoryPool,
+) -> VortexResult<Option<ArrayRef>> {
+    narrow_coordinates(offsets, extent, pool, true)
+}
+
+fn narrow_coordinates(
+    offsets: &ArrayRef,
+    extent: usize,
+    pool: &LiveMemoryPool,
+    ordered: bool,
 ) -> VortexResult<Option<ArrayRef>> {
     let Some(source) = offsets.as_opt::<Primitive>() else {
         return Ok(None);
@@ -256,7 +295,7 @@ fn narrow(
         };
         let output = buffer.as_mut_slice_typed::<O>()?;
         match_each_integer_ptype!(ptype, |I| {
-            copy_offsets(source.as_slice::<I>(), output, extent)?;
+            copy_offsets(source.as_slice::<I>(), output, extent, ordered)?;
         });
         Ok(Some(
             PrimitiveArray::new(

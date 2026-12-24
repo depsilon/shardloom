@@ -86,13 +86,13 @@ class OperatorInputTests(unittest.TestCase):
         report = {
             "artifact": {"sha256": "sha256:" + digest},
             "schema_version": "shardloom_physical_encoding_inventory_v1",
-            "provider_version": "=0.93.0", "complete_flat_inspection": True,
+            "provider_version": "=0.95.0", "complete_flat_inspection": True,
             "all_referenced_segments_are_flat": True, "non_flat_segment_reference_count": 0,
             "external_engine_invoked": False, "fallback_attempted": False,
             "columns": [other, values, rows],
         }
         self.assertEqual(text_layout(report, [digest]), {
-            "provider": "=0.93.0", "column": (4, ["fastlanes.bitpacked.v2"]),
+            "provider": "=0.95.0", "column": (4, ["fastlanes.bitpacked.v2"]),
             "values": (4, ["vortex.fsst"]), "zones": None,
         })
         for ids in ([], [digest, digest], ["11" * 32]):

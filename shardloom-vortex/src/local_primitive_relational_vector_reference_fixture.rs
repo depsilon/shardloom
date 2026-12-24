@@ -43,7 +43,7 @@ fn dense(value: &Json) -> ArrayRef {
     if value["embedding"].is_null() {
         storage
     } else {
-        let dtype = ExtDType::<crate::native_embedding::Embedding>::try_new(
+        let dtype = ExtDType::<crate::native_embedding::Embedding>::try_from_storage(
             crate::native_embedding::Metadata::parse(&value["embedding"].to_string()).unwrap(),
             storage.dtype().clone(),
         )
@@ -158,7 +158,7 @@ fn fixed(value: &Json) -> ArrayRef {
     if let Some(order) = value.get("permutation") {
         metadata["permutation"] = order.clone();
     }
-    let dtype = ExtDType::<crate::native_tensor::FixedShapeTensor>::try_new(
+    let dtype = ExtDType::<crate::native_tensor::FixedShapeTensor>::try_from_storage(
         crate::native_tensor::Metadata::parse(&metadata.to_string()).unwrap(),
         storage.dtype().clone(),
     )
@@ -202,7 +202,7 @@ fn variable(value: &Json) -> ArrayRef {
             metadata[key] = v.clone();
         }
     }
-    let dtype = ExtDType::<crate::native_variable_tensor::VariableShapeTensor>::try_new(
+    let dtype = ExtDType::<crate::native_variable_tensor::VariableShapeTensor>::try_from_storage(
         crate::native_variable_tensor::Metadata::parse(&metadata.to_string()).unwrap(),
         storage.dtype().clone(),
     )

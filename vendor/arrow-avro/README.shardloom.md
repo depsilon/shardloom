@@ -1,6 +1,6 @@
 # ShardLoom Arrow Avro continuation and resource patch
 
-This is the Apache-2.0 `arrow-avro` 59.3.2 registry source from the SHA-256
+This is the Apache-2.0 `arrow-avro` 60.2.0 registry source from the SHA-256
 verified archive recorded in `upstream-provenance.json`. Original license and
 NOTICE texts are preserved. The archive lockfile is omitted because the root
 workspace lockfile owns dependency resolution; this local package cannot publish.

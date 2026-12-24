@@ -100,8 +100,12 @@ fn extension_fixtures() -> [ArrayRef; 2] {
     )
     .unwrap()
     .into_array();
-    let dtype =
-        ExtDType::try_with_vtable(Uuid, UuidMetadata::default(), storage.dtype().clone()).unwrap();
+    let dtype = ExtDType::try_from_storage_with_vtable(
+        Uuid,
+        UuidMetadata::default(),
+        storage.dtype().clone(),
+    )
+    .unwrap();
     let uuid = ExtensionArray::new(dtype.erased(), storage).into_array();
     let storage = FixedSizeListArray::try_new(
         PrimitiveArray::from_option_iter([
@@ -119,7 +123,7 @@ fn extension_fixtures() -> [ArrayRef; 2] {
     )
     .unwrap()
     .into_array();
-    let dtype = ExtDType::<crate::native_embedding::Embedding>::try_new(
+    let dtype = ExtDType::<crate::native_embedding::Embedding>::try_from_storage(
         crate::native_embedding::Metadata::parse(r#"{"version":1}"#).unwrap(),
         storage.dtype().clone(),
     )

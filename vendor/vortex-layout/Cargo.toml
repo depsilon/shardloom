@@ -10,11 +10,12 @@
 # See Cargo.toml.orig for the original contents.
 
 [package]
+# Modified by ShardLoom for local provider integration. See README.shardloom.md.
 publish = false
 edition = "2024"
 rust-version = "1.95"
 name = "vortex-layout"
-version = "0.93.0"
+version = "0.95.0"
 authors = ["Vortex Authors <hello@vortex.dev>"]
 build = false
 include = [
@@ -64,10 +65,10 @@ path = "src/lib.rs"
 version = "0.2.0"
 
 [dependencies.arrow-array]
-version = "59.2"
+version = "60.1.0"
 
 [dependencies.arrow-schema]
-version = "59.2"
+version = "60.1.0"
 
 [dependencies.async-channel]
 version = "2.5.0"
@@ -127,11 +128,8 @@ version = "0.11.4"
 [dependencies.rustc-hash]
 version = "2.1.1"
 
-[dependencies.sketches-ddsketch]
-version = "0.4.0"
-
 [dependencies.smallvec]
-version = "1.15.1"
+version = "1.15.2"
 
 [dependencies.termtree]
 version = "1.0"
@@ -149,55 +147,63 @@ default-features = false
 version = "2.1.2"
 
 [dependencies.vortex-array]
-version = "0.93.0"
+version = "0.95.0"
 default-features = false
 
 [dependencies.vortex-arrow]
-version = "0.93.0"
+version = "0.95.0"
 default-features = false
 
 [dependencies.vortex-btrblocks]
-version = "0.93.0"
+version = "0.95.0"
 default-features = false
 
 [dependencies.vortex-buffer]
-version = "0.93.0"
+version = "0.95.0"
+default-features = false
+
+[dependencies.vortex-decimal-byte-parts]
+version = "0.95.0"
 default-features = false
 
 [dependencies.vortex-error]
-version = "0.93.0"
+version = "0.95.0"
 default-features = false
 
 [dependencies.vortex-expr]
-version = "0.93.0"
+version = "0.95.0"
+default-features = false
+
+[dependencies.vortex-functions]
+version = "0.95.0"
 default-features = false
 
 [dependencies.vortex-io]
-version = "0.93.0"
+version = "0.95.0"
 default-features = false
 
 [dependencies.vortex-mask]
-version = "0.93.0"
+version = "0.95.0"
 default-features = false
 
 [dependencies.vortex-metrics]
-version = "0.93.0"
+version = "0.95.0"
 default-features = false
 
 [dependencies.vortex-scan]
-version = "0.93.0"
+version = "0.95.0"
 default-features = false
 
 [dependencies.vortex-sequence]
-version = "0.93.0"
+version = "0.95.0"
 default-features = false
 
 [dependencies.vortex-session]
-version = "0.93.0"
+version = "0.95.0"
 default-features = false
 
 [dependencies.vortex-utils]
-version = "0.93.0"
+version = "0.95.0"
 features = ["dashmap"]
 default-features = false
 
@@ -205,7 +211,7 @@ default-features = false
 version = "1.0.100"
 
 [dev-dependencies.arrow-array]
-version = "59.2"
+version = "60.1.0"
 
 [dev-dependencies.divan]
 version = "6.0.0"
@@ -226,7 +232,7 @@ version = "1.43"
 version = "0.1.42"
 
 [dev-dependencies.object_store]
-version = "0.13.2"
+version = "0.14.2"
 default-features = false
 
 [dev-dependencies.rand]
@@ -248,11 +254,11 @@ features = [
 ]
 
 [dev-dependencies.vortex-buffer]
-version = "0.93.0"
+version = "0.95.0"
 default-features = false
 
 [dev-dependencies.vortex-edition]
-version = "0.93.0"
+version = "0.95.0"
 default-features = false
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies.uuid]

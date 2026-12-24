@@ -57,8 +57,9 @@ impl Projected {
     }
 }
 
-/// Arrow projection shares fields but creates a field-reference table and
-/// clones schema metadata. Admit those structures before calling the provider.
+/// Projection shares fields and the immutable metadata map. Admit the
+/// projected reference table before calling the provider. Retain the
+/// metadata allowance for as long as the projection may own the map.
 /// Complete projections can reuse the already admitted source schema.
 pub(super) fn project(
     source: &SchemaRef,
@@ -70,7 +71,7 @@ pub(super) fn project(
     }
     let capacity = add(
         add(8192, mul(indices.len() as u64, 32)?)?,
-        mul(source.metadata().capacity() as u64, 128)?,
+        mul(source.metadata().len() as u64, 128)?,
     )?;
     let capacity = source
         .metadata()

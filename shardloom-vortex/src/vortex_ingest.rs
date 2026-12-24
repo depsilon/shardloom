@@ -13891,7 +13891,7 @@ fn empty_columnar_decimal128_to_vortex_array(
             "local vortex_ingest column '{column}' has unsupported decimal128 scale {scale_u8}; no fallback execution was attempted"
         ))
     })?;
-    let mut builder = vortex::array::builders::DecimalBuilder::with_capacity_in::<i128>(
+    let mut builder = vortex::array::builders::DecimalBuilder::with_capacity_in(
         0,
         DecimalDType::new(precision, scale_i8),
         Nullability::Nullable,
@@ -14372,7 +14372,7 @@ fn scalar_decimal128_to_vortex_array(
     } else {
         Nullability::NonNullable
     };
-    let mut builder = vortex::array::builders::DecimalBuilder::with_capacity_in::<i128>(
+    let mut builder = vortex::array::builders::DecimalBuilder::with_capacity_in(
         rows.len(),
         vortex::array::dtype::DecimalDType::new(precision, scale_i8),
         nullability,
@@ -14385,6 +14385,10 @@ fn scalar_decimal128_to_vortex_array(
                 precision: value_precision,
                 scale: value_scale,
             } if *value_precision == precision && *value_scale == scale_u8 => {
+                // The canonical builder assumes every value fits its precision.
+                shardloom_core::expression::Decimal128Operand::decimal(
+                    *value, precision, scale_u8,
+                )?;
                 builder.append_value(*value);
             }
             ScalarValue::Null => builder.append_null(),
@@ -15535,10 +15539,9 @@ fn large_source_fast_zstd_text_leaf_strategy(
         if !chunk.dtype().is_utf8() {
             // A caller-selected non-text field is passed through unchanged,
             // so its original provider statistics remain persisted and useful.
-            chunk.statistics().compute_all(
-                &vortex::array::expr::stats::Stat::all().collect::<Vec<_>>(),
-                ctx,
-            )?;
+            chunk
+                .statistics()
+                .compute_all(&vortex::array::stats::Stat::all().collect::<Vec<_>>(), ctx)?;
             return Ok(chunk.clone());
         }
         let compression_start = Instant::now();

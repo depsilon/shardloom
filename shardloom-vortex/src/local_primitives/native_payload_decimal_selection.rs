@@ -3,8 +3,8 @@
 //! ends the run. Never sort the positions, or read gaps between them.
 
 use super::{
-    ArrayRef, Chunked, Decimal, DecimalByteParts, DecimalStorage, DecimalValue, DecimalWork, Dict,
-    Result, Rows, Slice, decimal_value, failed, visit_leaf, vortex_error,
+    ArrayRef, Chunked, DecimalByteParts, DecimalStorage, DecimalValue, DecimalWork, Dict, Result,
+    Rows, Slice, decimal_value, failed, visit_leaf, vortex_error,
 };
 use crate::local_primitives::native_relational_batch::take_indices_in;
 use std::ops::Range;
@@ -15,6 +15,7 @@ use vortex::{
             primitive::PrimitiveArrayExt, slice::SliceArraySlotsExt as _,
         },
         match_each_integer_ptype,
+        optimizer::ArrayOptimizer as _,
     },
     encodings::decimal_byte_parts::DecimalBytePartsArraySlotsExt as _,
 };
@@ -179,9 +180,19 @@ fn selected(
                 &work.execution.host_allocator(),
                 |i| Ok(at(next + i).map(|row| region.span(row).0)),
             )?;
-            let parts = region.source.take(indices).map_err(vortex_error)?;
+            // The new take is lazy. Reduce only these positions before
+            // resolving the raw coefficient buffer, including stored widths.
+            let parts = region
+                .source
+                .take(indices)
+                .map_err(vortex_error)?
+                .optimize_ctx(work.execution)
+                .map_err(vortex_error)?;
             let array = DecimalStorage::resolve(parts, work.execution, work.memory)?;
-            if array.len() != count || array.dtype() != source.dtype() || !array.is::<Decimal>() {
+            if array.len() != count
+                || array.dtype() != source.dtype()
+                || crate::native_provider_memory::decimal::Leaf::bind(&array).is_none()
+            {
                 return Err(failed("decimal selection changed dtype or row count"));
             }
             visit_leaf(&array, 0..count, work, &mut *visit)?;

@@ -10,6 +10,7 @@ use vortex_array::ArrayRef;
 use vortex_array::ArrayView;
 use vortex_array::ExecutionCtx;
 use vortex_array::IntoArray;
+use vortex_array::arrays::Primitive;
 use vortex_array::arrays::PrimitiveArray;
 use vortex_array::arrays::varbinview::build_views::MAX_BUFFER_LEN;
 use vortex_array::arrays::varbinview::build_views::build_views_in;
@@ -22,7 +23,6 @@ use vortex_error::vortex_ensure_eq;
 use vortex_error::vortex_err;
 
 use crate::FSST;
-use crate::FSSTArrayExt;
 use crate::FSSTArraySlotsExt;
 
 pub(super) fn canonicalize_fsst(
@@ -36,7 +36,7 @@ pub(super) fn canonicalize_fsst(
             uncompressed_bytes.freeze(),
             uncompressed_lens.as_slice::<P>(),
             array.dtype().clone(),
-            array.codes().validity()?,
+            array.validity()?,
             ctx,
         )
     })?;
@@ -77,15 +77,33 @@ pub(crate) struct FsstDecodePlan {
 }
 
 impl FsstDecodePlan {
-    pub(crate) fn new(
+    /// Builds the plan for an array whose children can still be encoded.
+    ///
+    /// Builder paths bypass `FSST::execute`, so they execute the codes offsets and uncompressed
+    /// lengths here.
+    pub(crate) fn execute(
         fsst_array: ArrayView<'_, FSST>,
         ctx: &mut ExecutionCtx,
     ) -> VortexResult<Self> {
-        // Builder paths can bypass `FSST::execute`, so their offsets may still be encoded.
         let offsets = fsst_array
             .codes_offsets()
             .clone()
             .execute::<PrimitiveArray>(ctx)?;
+        let lengths = fsst_array
+            .uncompressed_lengths()
+            .clone()
+            .execute::<PrimitiveArray>(ctx)?;
+
+        Self::new(fsst_array.codes_bytes(), offsets.as_view(), lengths)
+    }
+
+    /// Builds the plan from the codes bytes and the primitive codes offsets and uncompressed
+    /// lengths.
+    fn new(
+        codes: &ByteBuffer,
+        offsets: ArrayView<'_, Primitive>,
+        lengths: PrimitiveArray,
+    ) -> VortexResult<Self> {
         let (first_offset, last_offset) = match_each_integer_ptype!(offsets.ptype(), |P| {
             let offsets = offsets.as_slice::<P>();
             (
@@ -96,7 +114,6 @@ impl FsstDecodePlan {
         let (first_offset, last_offset) = first_offset.zip(last_offset).ok_or_else(|| {
             vortex_err!("FSST codes offsets are missing, negative or overflow usize")
         })?;
-        let codes = fsst_array.codes_bytes();
         vortex_ensure!(
             first_offset <= last_offset,
             "FSST first codes offset {first_offset} exceeds last codes offset {last_offset}"
@@ -107,10 +124,6 @@ impl FsstDecodePlan {
             codes.len()
         );
         let codes = codes.slice(first_offset..last_offset);
-        let lengths = fsst_array
-            .uncompressed_lengths()
-            .clone()
-            .execute::<PrimitiveArray>(ctx)?;
 
         let total_size = total_uncompressed_len(&lengths)?;
 
@@ -150,12 +163,16 @@ pub(crate) fn fsst_decode_bytes(
     fsst_array: ArrayView<'_, FSST>,
     ctx: &mut ExecutionCtx,
 ) -> VortexResult<(ByteBufferMut, PrimitiveArray)> {
-    let plan = FsstDecodePlan::new(fsst_array, ctx)?;
+    let plan = FsstDecodePlan::execute(fsst_array, ctx)?;
+    decode_bytes(&fsst_array.decompressor(), plan)
+}
+
+fn decode_bytes(
+    decompressor: &Decompressor<'_>,
+    plan: FsstDecodePlan,
+) -> VortexResult<(ByteBufferMut, PrimitiveArray)> {
     let mut uncompressed_bytes = ByteBufferMut::with_capacity(plan.total_size + FSST_DECODE_SLACK);
-    let len = plan.decode_into(
-        &fsst_array.decompressor(),
-        uncompressed_bytes.spare_capacity_mut(),
-    )?;
+    let len = plan.decode_into(decompressor, uncompressed_bytes.spare_capacity_mut())?;
     // SAFETY: `decode_into` initialized the first `len` bytes.
     unsafe { uncompressed_bytes.set_len(len) };
     Ok((uncompressed_bytes, plan.lengths))
@@ -194,7 +211,11 @@ mod tests {
     use crate::fsst_compress;
     use crate::fsst_train_compressor;
 
-    static SESSION: LazyLock<VortexSession> = LazyLock::new(VortexSession::empty);
+    static SESSION: LazyLock<VortexSession> = LazyLock::new(|| {
+        let session = VortexSession::empty();
+        crate::initialize(&session);
+        session
+    });
 
     fn make_data() -> (VarBinArray, Vec<Option<Vec<u8>>>) {
         const STRING_COUNT: usize = 1000;

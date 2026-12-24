@@ -94,7 +94,7 @@ fn original_descriptor_export_buffers_metadata_and_offsets() {
     let values: ArrayRef = Arc::new(Int32Array::from(vec![1, 2, 3, 4]));
     let field = Arc::new(
         Field::new("named", DataType::Int32, true)
-            .with_metadata([("key".into(), "value".into())].into()),
+            .with_metadata([("key", "value")]),
     );
     let list = ListArray::new(
         field,

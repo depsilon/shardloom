@@ -5,15 +5,12 @@
 // Modified by ShardLoom on 2026-10-17: retain checked UTF-8 validation on identical replacement.
 
 use std::hash::Hasher;
-use std::mem::size_of;
 use std::sync::Arc;
 
-use vortex_buffer::Buffer;
 use vortex_error::VortexResult;
 use vortex_error::vortex_bail;
 use vortex_error::vortex_ensure;
 use vortex_error::vortex_ensure_eq;
-use vortex_error::vortex_err;
 use vortex_error::vortex_panic;
 use vortex_session::VortexSession;
 use vortex_session::registry::CachedId;
@@ -23,16 +20,13 @@ use crate::ArrayRef;
 use crate::EqMode;
 use crate::ExecutionCtx;
 use crate::ExecutionResult;
-use crate::VortexSessionExecute;
 use crate::array::Array;
 use crate::array::ArrayId;
 use crate::array::ArrayView;
 use crate::array::VTable;
 use crate::array::child_to_validity;
-use crate::arrays::varbinview::BinaryView;
 use crate::arrays::varbinview::VarBinViewData;
 use crate::arrays::varbinview::array::VarBinViewSlots;
-use crate::arrays::varbinview::compute::rules::PARENT_RULES;
 use crate::arrays::varbinview::metadata::MetadataVec;
 use crate::buffer::BufferHandle;
 use crate::builders::ArrayBuilder;
@@ -43,11 +37,9 @@ use crate::hash::ArrayHash;
 use crate::match_each_varbin_builder;
 use crate::memory::DefaultHostAllocator;
 use crate::memory::HostAllocatorRef;
-use crate::memory::HostMemorySessionExt;
-use crate::serde::ArrayChildren;
-use crate::validity::Validity;
 mod kernel;
 mod operations;
+mod plugin;
 mod validity;
 /// A [`VarBinView`]-encoded Vortex array.
 pub type VarBinViewArray = Array<VarBinView>;
@@ -179,7 +171,7 @@ impl VTable for VarBinView {
         // any safe reconstruction can rely on this array's validation.
         if matches!(dtype, DType::Utf8(_)) && !data.utf8_values {
             let validity = child_to_validity(
-                slots[VarBinViewSlots::VALIDITY].as_ref(),
+                slots[VarBinViewSlots::VALIDITY_CHILD].as_ref(),
                 dtype.nullability(),
             );
             VarBinViewData::validate_handle_contents(&data.views, &data.buffers, dtype, &validity)?;
@@ -230,142 +222,8 @@ impl VTable for VarBinView {
         )
     }
 
-    fn serialize(
-        _array: ArrayView<'_, Self>,
-        _session: &VortexSession,
-    ) -> VortexResult<Option<Vec<u8>>> {
-        Ok(Some(vec![]))
-    }
-
-    fn deserialize(
-        &self,
-        dtype: &DType,
-        len: usize,
-        metadata: &[u8],
-
-        buffers: &[BufferHandle],
-        children: &dyn ArrayChildren,
-        session: &VortexSession,
-    ) -> VortexResult<ArrayParts<Self>> {
-        let children = crate::serde::SynchronousArrayChildren::new(children);
-        crate::serde::finish_deserialize(<Self as VTable>::deserialize_async(
-            self, dtype, len, metadata, buffers, &children, session,
-        ))
-    }
-
-    fn deserialize_async<'a>(
-        &'a self,
-        dtype: &'a DType,
-        len: usize,
-        metadata: &'a [u8],
-
-        buffers: &'a [BufferHandle],
-        children: &'a dyn ArrayChildren,
-        session: &'a VortexSession,
-    ) -> crate::serde::DeserializeFuture<'a, ArrayParts<Self>> {
-        Box::pin(async move {
-            if !metadata.is_empty() {
-                vortex_bail!(
-                    "VarBinViewArray expects empty metadata, got {} bytes",
-                    metadata.len()
-                );
-            }
-            let Some((views_handle, data_handles)) = buffers.split_last() else {
-                vortex_bail!("Expected at least 1 buffer, got 0");
-            };
-
-            let validity = if children.is_empty() {
-                Validity::from(dtype.nullability())
-            } else if children.len() == 1 {
-                let validity = children.get_async(0, &Validity::DTYPE, len).await?;
-                Validity::Array(validity)
-            } else {
-                vortex_bail!("Expected 0 or 1 children, got {}", children.len());
-            };
-
-            let views_nbytes = views_handle.len();
-            let expected_views_nbytes = len
-                .checked_mul(size_of::<BinaryView>())
-                .ok_or_else(|| vortex_err!("views byte length overflow for len={len}"))?;
-            if views_nbytes != expected_views_nbytes {
-                vortex_bail!(
-                    "Expected views buffer length {} bytes, got {} bytes",
-                    expected_views_nbytes,
-                    views_nbytes
-                );
-            }
-            VarBinViewData::check_view_layout(views_handle)?;
-            let allocator = session.host_allocator();
-
-            // Device contents remain opaque; the checked constructor still validates
-            // every available host view and every known payload-buffer extent.
-            if buffers.iter().any(|b| b.is_on_device()) {
-                let data = VarBinViewData::try_new_handle_in(
-                    views_handle.clone(),
-                    data_handles.iter().cloned(),
-                    dtype.clone(),
-                    validity.clone(),
-                    &allocator,
-                )?;
-                let slots = VarBinViewData::make_slots(&validity, len);
-                return Ok(ArrayParts::new(
-                    self.clone(),
-                    dtype.clone(),
-                    len,
-                    data,
-                    slots,
-                ));
-            }
-
-            // The temporary host-only validation list is independent of the final
-            // handle table. It remains admitted until validation has finished.
-            let data_buffers = MetadataVec::from_iter(
-                data_handles.iter().map(|b| b.as_host().clone()),
-                &allocator,
-            )?;
-            let views =
-                Buffer::<BinaryView>::from_byte_buffer(views_handle.clone().as_host().clone());
-            let views = VarBinViewData::validate_and_fix(
-                views,
-                &data_buffers,
-                dtype,
-                &validity,
-                &mut session.create_execution_ctx(),
-            )?;
-            drop(data_buffers);
-            // SAFETY: validate_and_fix checked all non-null values against exactly
-            // these host payloads and replaced null slots with valid empty views.
-            // Dropping the temporary handle list does not change the buffers.
-            let data = unsafe {
-                VarBinViewData::try_new_handle_in_unchecked(
-                    BufferHandle::new_host(views.into_byte_buffer()),
-                    data_handles.iter().cloned(),
-                    dtype.clone(),
-                    validity.clone(),
-                    &allocator,
-                )?
-            };
-            let slots = VarBinViewData::make_slots(&validity, len);
-            Ok(ArrayParts::new(
-                self.clone(),
-                dtype.clone(),
-                len,
-                data,
-                slots,
-            ))
-        })
-    }
-
     fn slot_name(_array: ArrayView<'_, Self>, idx: usize) -> String {
         VarBinViewSlots::NAMES[idx].to_string()
-    }
-
-    fn reduce_parent(
-        array: ArrayView<'_, Self>,
-        parent: &ArrayRef,
-        child_idx: usize,
-    ) -> VortexResult<Option<ArrayRef>> {
-        PARENT_RULES.evaluate(array, parent, child_idx)
     }
 
     fn append_to_builder(
@@ -374,7 +232,7 @@ impl VTable for VarBinView {
         ctx: &mut ExecutionCtx,
     ) -> VortexResult<()> {
         if let Some(builder) = builder.as_any_mut().downcast_mut::<VarBinViewBuilder>() {
-            return builder.append_varbinview_array(&array.into_owned(), ctx);
+            return builder.append_varbinview_array(array, ctx);
         }
         if let Some(result) =
             match_each_varbin_builder!(builder, |builder| builder.append_varbinview(array, ctx))

@@ -5280,7 +5280,7 @@ fn assert_source_dictionary_fusion_for_ordered_domain_length(transform: &str) {
     );
     assert_eq!(
         payload["aggregate_accessor_summary"],
-        serde_json::json!("URL:chunk_utf8_dictionary")
+        serde_json::json!("URL:vortex_utf8_dictionary")
     );
     let values = payload["values"].as_array().expect("grouped rows");
     assert_eq!(values.len(), 2);
@@ -17307,11 +17307,7 @@ fn grouped_count_star_ordered_topk_uses_compact_counts_without_fallback() {
     assert!(!report.fallback_execution_allowed);
     assert_eq!(
         report.state_budget.state_family,
-        if cfg!(unix) {
-            "grouped_aggregate_state+topk+count_star_direct+compact_group_state"
-        } else {
-            "grouped_aggregate_state+topk+count_star_direct+compact_group_state+chunk_dictionary_counts"
-        }
+        "grouped_aggregate_state+topk+count_star_direct+compact_group_state+chunk_dictionary_counts"
     );
     assert!(
         report
@@ -17320,14 +17316,10 @@ fn grouped_count_star_ordered_topk_uses_compact_counts_without_fallback() {
             .contains(&"compact_group_state_memory".to_string())
     );
     assert!(
-        report.state_budget.capillary_work_units.contains(
-            &if cfg!(unix) {
-                "count_star_direct_group_update"
-            } else {
-                "chunk_dictionary_count_star_group_update"
-            }
-            .to_string()
-        )
+        report
+            .state_budget
+            .capillary_work_units
+            .contains(&"chunk_dictionary_count_star_group_update".to_string())
     );
     assert!(
         report
@@ -17347,19 +17339,11 @@ fn grouped_count_star_ordered_topk_uses_compact_counts_without_fallback() {
     );
     assert_eq!(
         payload["compact_group_state_strategy"],
-        if cfg!(unix) {
-            "compact_count_star_group_state"
-        } else {
-            "chunk_dictionary_count_star_group_state"
-        }
+        "chunk_dictionary_count_star_group_state"
     );
     assert_eq!(
         payload["aggregate_update_strategy"],
-        if cfg!(unix) {
-            "count_star_direct_group_update"
-        } else {
-            "chunk_dictionary_count_star_group_update"
-        }
+        "chunk_dictionary_count_star_group_update"
     );
     assert_eq!(
         payload["group_key_storage"],
@@ -17399,6 +17383,7 @@ fn grouped_count_star_ordered_topk_uses_compact_counts_without_fallback() {
     #[cfg(unix)]
     {
         assert_eq!(payload["aggregate_workers_rows"], 3);
+        assert_eq!(payload["aggregate_workers_native_dictionary_chunks"], 1);
         assert_eq!(payload["aggregate_workers_submitted_chunks"], 1);
         assert_eq!(payload["aggregate_workers_completed_chunks"], 1);
         assert_eq!(payload["aggregate_workers_partial_entries"], 2);

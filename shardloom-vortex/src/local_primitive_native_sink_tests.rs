@@ -390,7 +390,7 @@ fn persisted_statistics_prevent_resident_projection_payload_requests() {
     use crate::resident_session::{
         ResidentVortexSession, file_pruning_tests::check_native_predicate,
     };
-    use vortex::array::expr::{get_item, gt, gt_eq, lit, root};
+    use vortex::expr::{get_item, gt, gt_eq, lit, root};
 
     let fixture = Fixture::new();
     let original = fixture.source(40_000);

@@ -161,7 +161,7 @@ fn binary_object_metadata(fields: &Map<String, Value>) -> Result<()> {
 
 #[cfg(feature = "native-binary-objects")]
 fn binary_object_dtype(storage: DType) -> Result<DType> {
-    ExtDType::<crate::native_binary_type::BinaryObjectType>::try_new(
+    ExtDType::<crate::native_binary_type::BinaryObjectType>::try_from_storage(
         crate::native_binary_type::Metadata,
         storage,
     )
@@ -184,7 +184,7 @@ fn embedding_dtype(extension: &Map<String, Value>, storage: DType) -> Result<DTy
         .deserialize_metadata(&metadata)
         .map_err(vortex_error)?;
     Ok(DType::Extension(
-        ExtDType::<crate::native_embedding::Embedding>::try_new(metadata, storage)
+        ExtDType::<crate::native_embedding::Embedding>::try_from_storage(metadata, storage)
             .map_err(vortex_error)?
             .erased(),
     ))
@@ -205,7 +205,7 @@ fn tensor_dtype(extension: &Map<String, Value>, storage: DType) -> Result<DType>
         .deserialize_metadata(&metadata)
         .map_err(vortex_error)?;
     Ok(DType::Extension(
-        ExtDType::<crate::native_tensor::FixedShapeTensor>::try_new(metadata, storage)
+        ExtDType::<crate::native_tensor::FixedShapeTensor>::try_from_storage(metadata, storage)
             .map_err(vortex_error)?
             .erased(),
     ))
@@ -226,9 +226,11 @@ fn variable_tensor_dtype(extension: &Map<String, Value>, storage: DType) -> Resu
         .deserialize_metadata(&metadata)
         .map_err(vortex_error)?;
     Ok(DType::Extension(
-        ExtDType::<crate::native_variable_tensor::VariableShapeTensor>::try_new(metadata, storage)
-            .map_err(vortex_error)?
-            .erased(),
+        ExtDType::<crate::native_variable_tensor::VariableShapeTensor>::try_from_storage(
+            metadata, storage,
+        )
+        .map_err(vortex_error)?
+        .erased(),
     ))
 }
 
@@ -355,7 +357,7 @@ fn temporal_dtype(value: &Value) -> Result<DType> {
                 ));
             }
             DType::Extension(
-                ExtDType::<$ty>::try_new(decoded, storage)
+                ExtDType::<$ty>::try_from_storage(decoded, storage)
                     .map_err(vortex_error)?
                     .erased(),
             )

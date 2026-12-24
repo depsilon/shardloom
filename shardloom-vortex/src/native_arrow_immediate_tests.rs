@@ -15,7 +15,7 @@ use vortex::{
         memory::{HostAllocator as _, HostMemorySessionExt as _},
         validity::Validity,
     },
-    arrow::{ArrowExportOptions, ArrowSessionExt as _, CompactBuffers},
+    arrow::{ArrowExportOptions, CompactBuffers, ExecuteArrowExt as _},
     buffer::{Alignment, Buffer},
     session::VortexSession,
 };
@@ -63,11 +63,8 @@ fn fixture(
     .unwrap()
     .into_array();
     let schema = Arc::new(Schema::new_with_metadata(
-        vec![
-            Field::new("text", DataType::Utf8, true)
-                .with_metadata([("meaning".into(), "source text".into())].into()),
-        ],
-        [("dataset".into(), "immediate export".into())].into(),
+        vec![Field::new("text", DataType::Utf8, true).with_metadata([("meaning", "source text")])],
+        [("dataset", "immediate export")],
     ));
     (array, schema, memory, session, pointer)
 }
@@ -103,16 +100,14 @@ fn immediate_parquet_views_share_payload_keep_credit_and_reopen_declared_schema(
     assert_eq!(view_schema.field(0).metadata(), schema.field(0).metadata());
     assert_eq!(view_schema.metadata(), schema.metadata());
     let options = ArrowExportOptions::default().with(CompactBuffers(false));
-    let arrow = session
-        .arrow()
-        .exporter(&options)
-        .execute_arrow(
-            canonical,
+    let arrow = canonical
+        .execute_arrow_with_options(
             Some(&Field::new(
                 "",
                 DataType::Struct(view_schema.fields().clone()),
                 false,
             )),
+            &options,
             &mut session.create_execution_ctx(),
         )
         .unwrap();
@@ -243,16 +238,14 @@ fn immediate_parquet_views_preserve_binary_nulls_beside_nested_text() {
         .expect("binary views admitted");
     assert_eq!(view_schema.field(0).data_type(), &DataType::BinaryView);
     assert_eq!(view_schema.field(1), schema.field(1));
-    let arrow = session
-        .arrow()
-        .exporter(&ArrowExportOptions::default().with(CompactBuffers(false)))
-        .execute_arrow(
-            canonical,
+    let arrow = canonical
+        .execute_arrow_with_options(
             Some(&Field::new(
                 "",
                 DataType::Struct(view_schema.fields().clone()),
                 false,
             )),
+            &ArrowExportOptions::default().with(CompactBuffers(false)),
             &mut session.create_execution_ctx(),
         )
         .unwrap();

@@ -1,7 +1,7 @@
 //! A payload mask preserves the selected-value checks of complete join output.
 
 use super::*;
-use vortex::{array::arrays::DecimalArray, array::dtype::DecimalDType, buffer::Buffer};
+use vortex::{array::dtype::DecimalDType, buffer::Buffer};
 
 fn right_payload(parent_valid: bool) -> ArrayRef {
     let nested = StructArray::new(
@@ -11,13 +11,11 @@ fn right_payload(parent_valid: bool) -> ArrayRef {
         Validity::from_iter([true, parent_valid]),
     )
     .into_array();
-    let amounts = DecimalArray::try_new(
+    let amounts = crate::native_provider_memory::decimal::fixture(
         Buffer::from(vec![7_i128, 999]),
         DecimalDType::new(2, 0),
         Validity::NonNullable,
-    )
-    .unwrap()
-    .into_array();
+    );
     StructArray::new(
         FieldNames::from(["key", "id", "nested", "amount"]),
         vec![

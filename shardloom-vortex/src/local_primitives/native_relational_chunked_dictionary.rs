@@ -179,14 +179,25 @@ fn single_offset_dictionary(
     }
     cancellation.check()?;
     // Only the array header is new. Its value and validity buffers stay shared.
-    let owner = codes.primitive();
-    let retained = PrimitiveArray::from_buffer_handle(
+    let retained = code_header(codes.primitive());
+    retain_dictionary(array, retained, domain.clone())
+}
+
+fn code_header(owner: &PrimitiveArray) -> ArrayRef {
+    PrimitiveArray::from_buffer_handle(
         owner.buffer_handle().clone(),
-        codes.ptype(),
+        owner.ptype(),
         PrimitiveArrayExt::validity(owner),
     )
-    .into_array();
-    retain_dictionary(array, retained, domain.clone())
+    .into_array()
+}
+
+pub(super) fn retain_codes(array: &ArrayRef, codes: &PrimitiveArray) -> Result<PrimitiveArray> {
+    code_header(codes)
+        .with_retained_owner(Arc::new(array.clone()))
+        .map_err(vortex_error)?
+        .try_downcast::<Primitive>()
+        .map_err(|_| failed("retained dictionary codes changed representation"))
 }
 
 fn retain_dictionary(

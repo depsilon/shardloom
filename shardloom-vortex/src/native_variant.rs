@@ -42,11 +42,21 @@ pub(crate) fn workspace(bytes: usize) -> Result<u64> {
         .ok_or_else(|| failed("validation workspace overflow"))
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static PANIC_ON_RAW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 pub(crate) fn value<'m, 'v>(
     metadata: &'m [u8],
     value: &'v [u8],
     check: &dyn Fn() -> Result<()>,
 ) -> Result<Variant<'m, 'v>> {
+    #[cfg(test)]
+    assert!(
+        !PANIC_ON_RAW.replace(false),
+        "injected Variant validation panic"
+    );
     raw::value(metadata, value, check, 24)
 }
 

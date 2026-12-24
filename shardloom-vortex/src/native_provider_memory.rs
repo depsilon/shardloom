@@ -29,7 +29,7 @@ use vortex::{
         optimizer::kernels::{ArrayKernelsExt as _, ExecuteParentFn},
         scalar_fn::{
             ScalarFnVTable as _,
-            fns::{cast::Cast, fill_null::FillNull},
+            builtin::{cast::Cast, fill_null::FillNull},
         },
         session::ArraySessionExt as _,
         validity::Validity,
@@ -60,7 +60,7 @@ pub(crate) use chunked::concatenate_views;
 pub(crate) mod selected_text;
 
 #[path = "native_provider_decimal.rs"]
-mod decimal;
+pub(crate) mod decimal;
 
 #[path = "native_provider_zstd_filter.rs"]
 mod zstd_filter;
@@ -158,7 +158,7 @@ pub(crate) fn shared_pool(session: &VortexSession) -> Option<LiveMemoryPool> {
 /// then replaces only its memory owner.
 pub(crate) fn install(session: &VortexSession, memory: LiveMemoryPool) {
     if session.get_opt::<ProviderMemory>().is_none() {
-        session.arrays().register(decimal::NativeDecimalStorage);
+        decimal::register(session);
         session.kernels().register_execute_parent(
             Dict.id(),
             Chunked.id(),
@@ -554,7 +554,7 @@ fn decode_integer(
     if array.encoding_id() == Cast.id() {
         let cast = array.as_::<ScalarFn>();
         let child = decode_integer(cast.get_child(0), ctx, depth + 1)?;
-        return Cast::new(child.into_array(), array.dtype().clone())
+        return Cast::try_new(child.into_array(), array.dtype().clone())?
             .into_array()
             .execute::<PrimitiveArray>(ctx);
     }

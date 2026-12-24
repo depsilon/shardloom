@@ -5,7 +5,7 @@ use shardloom_core::FloatPolicy;
 use vortex::{
     array::{
         VortexSessionExecute as _,
-        arrays::{BoolArray, DecimalArray, DictArray, ListArray, VarBinViewArray},
+        arrays::{BoolArray, DictArray, ListArray, VarBinViewArray},
         dtype::{DecimalDType, Nullability, PType, half::f16},
     },
     buffer::Buffer,
@@ -27,13 +27,11 @@ fn record(fields: Vec<(&str, ArrayRef)>) -> ArrayRef {
 }
 
 fn decimal(values: &[i128]) -> ArrayRef {
-    DecimalArray::try_new(
+    crate::native_provider_memory::decimal::fixture(
         Buffer::from(values.to_vec()),
         DecimalDType::new(2, 0),
         Validity::NonNullable,
     )
-    .unwrap()
-    .into_array()
 }
 
 fn list(values: ArrayRef, offsets: &[u64], validity: Validity) -> ArrayRef {

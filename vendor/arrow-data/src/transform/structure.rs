@@ -1,37 +1,36 @@
-// Licensed to the Apache Software Foundation (ASF) under one
-// or more contributor license agreements.  See the NOTICE file
-// distributed with this work for additional information
-// regarding copyright ownership.  The ASF licenses this file
-// to you under the Apache License, Version 2.0 (the
-// "License"); you may not use this file except in compliance
-// with the License.  You may obtain a copy of the License at
-//
-//   http://www.apache.org/licenses/LICENSE-2.0
-//
-// Unless required by applicable law or agreed to in writing,
-// software distributed under the License is distributed on an
-// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
-// KIND, either express or implied.  See the License for the
-// specific language governing permissions and limitations
-// under the License.
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
+// SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
+// Modified by ShardLoom. See README.shardloom.md for the local changes.
 
 use super::{_MutableArrayData, ChildExtendNullsTask, ChildExtendTask, Extend};
 use crate::ArrayData;
 use arrow_schema::{ArrowError, DataType};
 
-pub(super) fn build_extend(_: &ArrayData) -> Extend<'_> {
+pub(super) fn build_extend(array: &ArrayData) -> Extend<'_> {
+    let offset = array.offset();
     Box::new(
         move |mutable: &mut _MutableArrayData,
               index: usize,
               start: usize,
               len: usize,
               tasks: &mut Vec<ChildExtendTask>| {
+            let start = start.checked_add(offset).ok_or_else(|| {
+                ArrowError::InvalidArgumentError(format!(
+                    "struct offset {offset} with start {start} overflows usize"
+                ))
+            })?;
+            let end = start.checked_add(len).ok_or_else(|| {
+                ArrowError::InvalidArgumentError(format!(
+                    "struct start {start} with length {len} overflows usize"
+                ))
+            })?;
             for col_idx in 0..mutable.child_data.len() {
                 tasks.push(ChildExtendTask {
                     child_idx: col_idx,
                     array_idx: index,
                     start,
-                    end: start + len,
+                    end,
                     wrap_struct_col: true,
                 });
             }

@@ -8,7 +8,7 @@ use vortex::array::{
     arrays::fixed_size_list::{FixedSizeListArrayExt as _, FixedSizeListArraySlotsExt as _},
     arrays::list::{ListArrayExt as _, ListArraySlotsExt as _},
     arrays::listview::{ListViewArrayExt as _, ListViewArraySlotsExt as _},
-    arrays::primitive::{PrimitiveArrayExt, PrimitiveData},
+    arrays::primitive::{PrimitiveArrayExt, PrimitiveArraySlotsExt as _, PrimitiveData},
     arrays::{Bool, FixedSizeListArray, List, ListView, ListViewArray, Primitive, PrimitiveArray},
     dtype::DType,
     match_each_integer_ptype,

@@ -1,4 +1,4 @@
-//! Finite byte-buffer bounds for the pinned 0.93 physical decoder paths.
+//! Finite byte-buffer bounds for the pinned physical decoder paths.
 //!
 //! Sum potential allocations throughout a closed tree rather than assuming
 //! children are unique or their temporary outputs cannot overlap. These credits
@@ -7,7 +7,7 @@
 
 use super::*;
 use vortex::{
-    array::arrays::{Patched, decimal::DecimalArrayExt as _, patched::PatchedArraySlotsExt as _},
+    array::arrays::{Patched, decimal::StoredDecimal, patched::PatchedArraySlotsExt as _},
     encodings::{
         alp::{ALP, ALPArrayExt as _, ALPRD},
         fastlanes::{
@@ -270,7 +270,10 @@ fn children(array: &ArrayRef, depth: usize) -> VortexResult<Option<Workspace>> {
 }
 
 fn canonical(array: &ArrayRef) -> bool {
-    array.is::<Primitive>() || array.is::<Bool>() || array.is::<Decimal>()
+    array.is::<Primitive>()
+        || array.is::<Bool>()
+        || array.is::<Decimal>()
+        || array.is::<StoredDecimal>()
 }
 
 fn host_buffer_alignment(array: &ArrayRef) -> Option<usize> {
@@ -284,9 +287,8 @@ fn host_buffer_alignment(array: &ArrayRef) -> Option<usize> {
             .as_host_opt()
             .map(|buffer| buffer.alignment().as_usize());
     }
-    if let Some(decimal) = array.as_opt::<Decimal>() {
+    if let Some(decimal) = crate::native_provider_memory::decimal::Leaf::bind(array) {
         return decimal
-            .data()
             .buffer_handle()
             .as_host_opt()
             .map(|buffer| buffer.alignment().as_usize());
@@ -400,14 +402,11 @@ fn decoded_capacity(array: &ArrayRef, rows: usize, alignment: usize) -> VortexRe
         }
         DType::Primitive(ptype, _) => ptype.byte_width(),
         DType::Decimal(decimal, _) => {
-            if let Some(decimal) = array.as_opt::<Decimal>() {
+            if let Some(decimal) = crate::native_provider_memory::decimal::Leaf::bind(array) {
                 decimal.values_type().byte_width()
-            } else if let Some(constant) = array.as_opt::<Constant>() {
-                constant.scalar().as_decimal().decimal_value().map_or_else(
-                    || decimal.canonical_values_type().byte_width(),
-                    |value| value.decimal_type().byte_width(),
-                )
             } else {
+                // Canonical decimal constants use the declared width even
+                // when their scalar was read from a narrower physical leaf.
                 decimal.canonical_values_type().byte_width()
             }
         }

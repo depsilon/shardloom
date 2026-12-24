@@ -278,6 +278,15 @@ fn integer_probe_requires_an_exact_lower_bound_and_keeps_ineligible_samples() {
         PrimitiveArray::new((0..5000_i64).collect::<Vec<_>>(), Validity::AllValid).into_array();
     let slice = array.slice(321..4417).unwrap();
     assert!(excludes_integer_dictionary(&slice).unwrap());
+    let mixed = PrimitiveArray::new(
+        (0..4096_i64)
+            .chain(std::iter::repeat_n(7, 1024))
+            .collect::<Vec<_>>(),
+        Validity::NonNullable,
+    )
+    .into_array();
+    assert!(!excludes_integer_dictionary(&mixed.slice(4096..5120).unwrap()).unwrap());
+    assert!(excludes_integer_dictionary(&mixed.slice(1..4096).unwrap()).unwrap());
     let chunked = vortex::array::arrays::ChunkedArray::try_new(
         vec![slice.clone(), slice.clone()],
         slice.dtype().clone(),

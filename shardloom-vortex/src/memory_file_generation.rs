@@ -31,6 +31,7 @@ use vortex::{
         buffer::BufferHandle,
         dtype::{DType, PType},
         memory::HostAllocatorRef,
+        optimizer::ArrayOptimizer as _,
         stream::ArrayStreamAdapter,
         validity::Validity,
     },
@@ -753,7 +754,7 @@ impl<'a> GenerationBuilder<'a> {
                     .saturating_add(self.geometry.row_group_rows)
                     .min(self.array.len());
                 let (chunk, offset_bytes) =
-                    slice_generation_column(field, start..end, &self.sink.allocator)?;
+                    slice_generation_column(field, start..end, &self.sink.allocator, native)?;
                 work.offset_bytes = work
                     .offset_bytes
                     .checked_add(offset_bytes)
@@ -1146,8 +1147,15 @@ fn slice_generation_column(
     array: &ArrayRef,
     range: std::ops::Range<usize>,
     allocator: &HostAllocatorRef,
+    native: &VortexSession,
 ) -> Result<(ArrayRef, u64)> {
-    let slice = array.slice(range).map_err(generation_error)?;
+    // Vortex creates lazy range expressions. Reduce them through the
+    // admitted provider before inspecting offset buffers. This preserves
+    // encoded offsets without materializing the rest of a row group.
+    let slice = array
+        .slice(range)
+        .and_then(|range| range.optimize_ctx(native))
+        .map_err(generation_error)?;
     let Some(varbin) = slice.as_opt::<VarBin>() else {
         return Ok((slice, 0));
     };

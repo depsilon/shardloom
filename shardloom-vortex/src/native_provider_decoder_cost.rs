@@ -6,6 +6,7 @@ use std::{hint::black_box, time::Instant};
 use vortex::{
     array::{
         arrays::{DictArray, Patched},
+        optimizer::ArrayOptimizer as _,
         patches::Patches,
     },
     buffer::Buffer,
@@ -95,12 +96,11 @@ fn reference(shape: &str, rows: usize) -> ArrayRef {
             Validity::NonNullable,
         )
         .into_array(),
-        "dict_decimal" => DecimalArray::new(
+        "dict_decimal" => crate::native_provider_memory::decimal::fixture(
             (0..rows).map(|row| [123i128, -456, 789][row % 3]).collect(),
             DecimalDType::new(18, 2),
             Validity::NonNullable,
-        )
-        .into_array(),
+        ),
         "dict_i64" => {
             PrimitiveArray::from_iter((0..rows).map(|row| [7i64, -17, 91][row % 3])).into_array()
         }
@@ -115,7 +115,11 @@ fn fixture(shape: &str, rows: usize, count: usize) -> (ArrayRef, ArrayRef) {
         .map(|chunk| {
             let start = chunk * rows / count;
             let stop = (chunk + 1) * rows / count;
-            let values = expected.slice(start..stop).unwrap();
+            let values = expected
+                .slice(start..stop)
+                .unwrap()
+                .optimize_ctx(&ctx)
+                .unwrap();
             physical_leaf(shape, start, stop, values, &mut ctx)
         })
         .collect();

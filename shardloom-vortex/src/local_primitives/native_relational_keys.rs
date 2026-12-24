@@ -61,9 +61,8 @@ use vortex::{
     array::{
         ArrayRef, ExecutionCtx,
         arrays::{
-            BoolArray, Chunked, DecimalArray, Dict, PrimitiveArray, VarBinViewArray,
-            bool::BoolArrayExt as _, decimal::DecimalArrayExt as _, dict::DictArraySlotsExt as _,
-            varbinview::VarBinViewArrayExt as _,
+            BoolArray, Chunked, Dict, PrimitiveArray, VarBinViewArray, bool::BoolArrayExt as _,
+            dict::DictArraySlotsExt as _, varbinview::VarBinViewArrayExt as _,
         },
         dtype::{DType, DecimalDType, PType},
         scalar::DecimalValue,
@@ -188,7 +187,7 @@ impl VariableHashes {
 }
 
 pub(super) struct DecimalColumn {
-    values: DecimalArray,
+    values: crate::native_provider_memory::decimal::Leaf,
     valid: Mask,
     dtype: DecimalDType,
 }
@@ -1110,6 +1109,10 @@ impl VariableColumn {
         let binary = matches!(array.dtype(), DType::Binary(_));
         let normalized = if array.is::<Chunked>() {
             chunked_dictionary::concatenate(array, context, memory, cancellation)?
+        } else if array.is::<vortex::array::arrays::Slice>() {
+            // The provider now defers slices. Expose the requested positions
+            // without selecting, expanding or rebuilding their label domain.
+            super::native_payload::expose_dictionary_codes(array, &*context, cancellation)?
         } else if purpose == Preparation::Values && !binary {
             selected_dictionary::compose(array, context, cancellation)?
         } else {
@@ -1119,6 +1122,10 @@ impl VariableColumn {
             .as_ref()
             .filter(|_| array.is::<Dict>())
             .map(|_| array.clone());
+        let slice_owner = normalized
+            .as_ref()
+            .filter(|_| array.is::<vortex::array::arrays::Slice>())
+            .map(|_| array);
         let array = normalized.as_ref().unwrap_or(array);
         let dictionary = array.as_opt::<Dict>();
         let domain = dictionary
@@ -1148,7 +1155,7 @@ impl VariableColumn {
             .execute_mask(values.len(), context)
             .map_err(vortex_error)?;
         let codes = dictionary
-            .map(|dict| Self::prepare_codes(dict.codes(), array.len(), context))
+            .map(|dict| Self::prepare_codes(dict.codes(), array.len(), slice_owner, context))
             .transpose()?;
         if let Some(hashes) = &mut hashes {
             hashes
@@ -1208,6 +1215,7 @@ impl VariableColumn {
     fn prepare_codes(
         source: &ArrayRef,
         rows: usize,
+        slice_owner: Option<&ArrayRef>,
         context: &mut ExecutionCtx,
     ) -> Result<NativeNumericOwner> {
         let codes = source
@@ -1219,6 +1227,13 @@ impl VariableColumn {
                 "dictionary code execution changed dtype or row count",
             ));
         }
+        // Executing the codes can detach the outer slice. Preserve its
+        // opaque owner on a fresh header for value and hash consumers alike.
+        let codes = if let Some(parent) = slice_owner {
+            chunked_dictionary::retain_codes(parent, &codes)?
+        } else {
+            codes
+        };
         let owner = NativeNumericOwner::new(codes, context)?;
         if !owner.is_integer() {
             return Err(failed("dictionary codes must be integers"));

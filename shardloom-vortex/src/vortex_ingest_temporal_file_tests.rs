@@ -7,11 +7,9 @@ use crate::{
 };
 use std::collections::BTreeSet;
 use vortex::{
-    array::{
-        expr::{
-            Expression, eq, get_item, gt, gt_eq, is_not_null, is_null, lit, lt, lt_eq, not_eq, root,
-        },
-        scalar::{PValue, ScalarValue},
+    array::scalar::{PValue, ScalarValue},
+    expr::{
+        Expression, eq, get_item, gt, gt_eq, is_not_null, is_null, lit, lt, lt_eq, not_eq, root,
     },
     file::WriteOptionsSessionExt as _,
     layout::layouts::flat::writer::FlatLayoutStrategy,

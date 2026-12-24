@@ -20,7 +20,7 @@ use std::{
     time::{Duration, Instant},
 };
 #[cfg(all(feature = "vortex-local-primitives", unix))]
-use vortex::array::scalar_fn::fns::binary::observation::{CompareWork, CompareWorkScope};
+use vortex::array::scalar_fn::builtin::compare::observation::{CompareWork, CompareWorkScope};
 #[cfg(all(feature = "vortex-local-primitives", unix))]
 use vortex::encodings::fsst::matcher_reuse::{
     MatcherReuse, MatcherReuseScope, MatcherReuseSnapshot,
@@ -334,7 +334,7 @@ impl NativeExecutionContext<'_> {
             proof.push_str(" native_fsst_matcher_scope=unavailable");
             return;
         };
-        write!(proof, " native_fsst_matcher_scope=exclusive_operation;positive_case_sensitive_contains;exact_symbols_lengths_pattern;single_entry;no_result_cache;vortex_0.93.0 native_fsst_matcher_lookups={} native_fsst_matcher_hits={} native_fsst_matcher_misses={} native_fsst_matcher_admitted_constructions={} native_fsst_matcher_denied={} native_fsst_matcher_retained_capacity_bytes={} native_fsst_matcher_retained_reservation_bytes={} ",
+        write!(proof, " native_fsst_matcher_scope=exclusive_operation;positive_case_sensitive_contains;exact_symbols_lengths_pattern;single_entry;no_result_cache;vortex_0.95.0 native_fsst_matcher_lookups={} native_fsst_matcher_hits={} native_fsst_matcher_misses={} native_fsst_matcher_admitted_constructions={} native_fsst_matcher_denied={} native_fsst_matcher_retained_capacity_bytes={} native_fsst_matcher_retained_reservation_bytes={} ",
             work.lookups, work.hits, work.misses, work.constructions, work.denied,
             work.retained_table_capacity_bytes, work.retained_reservation_bytes)
             .expect("String writes cannot fail");
@@ -356,7 +356,7 @@ impl NativeExecutionContext<'_> {
             proof.push_str(" native_encoded_compare_scope=unavailable");
             return;
         };
-        proof.push_str(" native_encoded_compare_scope=exclusive_operation;successful_adaptor_dispatches;logical_operand_rows;not_unique_rows;decoder_bytes_unobserved;vortex_0.93.0");
+        proof.push_str(" native_encoded_compare_scope=exclusive_operation;successful_adaptor_dispatches;logical_operand_rows;not_unique_rows;decoder_bytes_unobserved;vortex_0.95.0");
         for (family, counts) in ["alp", "bitpacked", "for"]
             .into_iter()
             .zip(delta.as_chunks::<2>().0)
@@ -1519,7 +1519,7 @@ struct DeferredFileSegments {
 }
 
 struct AdmittedFileSegments {
-    source: FileSegmentSource,
+    source: FileSegmentSource<SegmentMap>,
 }
 
 /// Register live sharing when a future is constructed, before its first poll.

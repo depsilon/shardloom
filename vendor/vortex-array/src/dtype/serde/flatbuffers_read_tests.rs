@@ -14,6 +14,7 @@ use vortex_session::VortexSession;
 use vortex_session::registry::CachedId;
 
 use super::super::ViewedDType;
+use crate::dtype::extension::ProbeMetadata;
 use crate::dtype::extension::{ExtDType, ExtId, ExtVTable, ForeignExtDType};
 use crate::dtype::session::DTypeSessionExt;
 use crate::dtype::{
@@ -397,13 +398,15 @@ impl fmt::Display for Metadata {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Recording;
 impl ExtVTable for Recording {
-    type Metadata = Metadata;
+    type Metadata = ProbeMetadata<Metadata>;
+    type StoredMetadata = Metadata;
     type NativeValue<'a> = &'a ScalarValue;
     fn id(&self) -> ExtId {
         static ID: CachedId = CachedId::new("test.dtype_reader_order");
         *ID
     }
-    fn serialize_metadata(&self, metadata: &Metadata) -> VortexResult<Vec<u8>> {
+    fn serialize_metadata(&self, complete: &Self::Metadata) -> VortexResult<Vec<u8>> {
+        let metadata = &complete.stored;
         Ok(vec![metadata.0])
     }
     fn deserialize_metadata(&self, metadata: &[u8]) -> VortexResult<Metadata> {
@@ -414,8 +417,15 @@ impl ExtVTable for Recording {
         }
         Ok(Metadata(id))
     }
-    fn validate_dtype(_: &ExtDType<Self>) -> VortexResult<()> {
-        Ok(())
+    fn metadata_from_storage(
+        &self,
+        stored: Self::StoredMetadata,
+        storage: &DType,
+    ) -> VortexResult<Self::Metadata> {
+        Ok(ProbeMetadata { stored, storage: storage.clone() })
+    }
+    fn storage_dtype(metadata: &Self::Metadata) -> DType {
+        metadata.storage.clone()
     }
     fn unpack_native<'a>(
         _: &'a ExtDType<Self>,

@@ -1,49 +1,58 @@
 {
   "provider": "vortex-zigzag",
-  "version": "0.93.0",
+  "version": "0.95.0",
   "license": "Apache-2.0",
   "license_sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
-  "license_url": "https://github.com/vortex-data/vortex/blob/c1439e69bf833fc702a60335ed674a1674ca358d/LICENSE",
+  "license_url": "https://github.com/vortex-data/vortex/blob/7c61ab62bd0e286e9165b042062a1eabe220fc71/LICENSE",
   "license_git_blob_sha1": "d645695673349e3947e8e5ae42332d0ac3164cd7",
-  "registry_archive_sha256": "3b77cf988874b09f4e8d5305a8441ba949214bbc7f92ec2a32ec8a19b51c7d18",
-  "registry_archive_file_count": 13,
-  "registry_archive_uncompressed_bytes": 82404,
-  "source_of_truth": "https://static.crates.io/crates/vortex-zigzag/vortex-zigzag-0.93.0.crate",
+  "registry_archive_sha256": "81165e1c9a6ab9f685975282c4a30b557e3d66cf40264396e18909a5bd292839",
+  "registry_archive_file_count": 14,
+  "registry_archive_uncompressed_bytes": 84021,
+  "source_of_truth": "https://static.crates.io/crates/vortex-zigzag/vortex-zigzag-0.95.0.crate",
   "vcs_info": {
     "git": {
-      "sha1": "c1439e69bf833fc702a60335ed674a1674ca358d",
+      "sha1": "7c61ab62bd0e286e9165b042062a1eabe220fc71",
       "dirty": true
     },
     "path_in_vcs": "encodings/zigzag"
   },
   "original_files_sha256": {
-    ".cargo_vcs_info.json": "a0afa2f30ae6277db0299235696cbbc318c675e7188af7691fa44ecb6670bbea",
-    "Cargo.lock": "9db311a3915bceabd0e92d13fd07397b8777df62af0c3f3cf68842692288fc51",
-    "Cargo.toml": "cca18d9da17930651da06ddf289c2bfd41802431ef1587ce17f36e5026721bee",
-    "Cargo.toml.orig": "0b61d01dc05380d376a0a5027eeb07e33d487587ea1b35d66e6df91f2312c5da",
-    "README.md": "7b33d2246600fc362e70a45b333695f29b9810fa4c519854c357e4d7f17fff7d",
-    "src/array.rs": "e22b403fe36d95f1692ea3140499d77052cc72d9d120786e71b9843126b707d6",
-    "src/compress.rs": "cfd969bbfccd5892e788992d7fa18791278fbc3ded2669240247ca97def28b31",
-    "src/compute/cast.rs": "7f1626ab285b4a265b9952f402d170e437c17d88cdedd18a863ae9508868ce35",
-    "src/compute/mod.rs": "260e63974bea1bdbcebed794cd60010c032dcf1cb16675ef995edf5b8b364dcf",
+    ".cargo_vcs_info.json": "013bb633d8dd2eb0d438ea98acd32ee3602ed63a523cd66302dd0babc8ce2841",
+    "Cargo.lock": "bc9622db7d9943cffa87dcefbf7518d7df7e0bcbd883dab1e19bbd99cc1248e2",
+    "Cargo.toml": "26dab8bc7ffe230e42d56b62bb208ab147ba7290a099ab20c1bd5a0adcd67fb0",
+    "Cargo.toml.orig": "9768b493cd2aecbd0abf21b4aa9380a4716c4cfa321aa272e3ec3ec2a8f32a9f",
+    "README.md": "3cc496ef0e28c3dc2b89ed4249bbee7a7856b0b611189175c084d37486b576a5",
+    "src/array/mod.rs": "6ee6ec88d3b12d97d46deba6d31ee02703bbacd35ffeb0978670d75b7751c05a",
+    "src/array/plugin.rs": "2263de365586722f63f7a5198c57e84c6682c9ea04b0561f0a292fcb074ada46",
+    "src/compress.rs": "7a57194c0378e55ba63e6c087b5b53bd9c2b7965de61f6de5f3ff0ea854d50ad",
+    "src/compute/cast.rs": "feaeff653ab0f3d8848514ce8fdbee8f0a33f19b3a0cc5ec67c1afa9615f8833",
+    "src/compute/mod.rs": "6d41f2a12d3c4499b3adad28b2dd1e9ee448a690316ea0696fcb720298ac0816",
     "src/kernel.rs": "80f2ef020b6e172ab11e810d14306ad6fe13c667c53b89559f8d8c8d3f90693f",
-    "src/lib.rs": "a70a6dacdbc6d8ca1422e2283e9b167403a51179a57f1f3cbf003e662b6ef4df",
-    "src/rules.rs": "8b787cdcee5332fbce0094db19371ae7999616f73d27a06f5b33ac55731ad8d5",
+    "src/lib.rs": "baac5982d7d8bbf189db45e12fdc416c84fa22b90d4d3fb6a3027117c329b4ea",
+    "src/rules.rs": "795117b64679e153b18a8c599b08c2f4cbfe0d78ab9d403d6773e1940ce5071f",
     "src/slice.rs": "40da618334439879f0a976a4e808e29fba83833f0a56c5648251a96070913f02"
   },
   "modified_files_sha256": {
-    "Cargo.toml": "07f7c2fbf5ed2bac229b8eb86db17539ccbcc7b7c8e9e276240e0b7b5b6f8626",
-    "src/array.rs": "0a8e0e749c172248d948864881b87003b2ce58715a241516b29f33dd9a0967c0"
+    "Cargo.toml": "dce0263a37480b10ac875abbce12746fa777609badd12d305555d433d8ec5cab",
+    "src/array/mod.rs": "421c806478508659e9cbe5ccd591e7668102264daac7be27f34b865e294fd17e",
+    "src/array/plugin.rs": "e7e177a8c9ec3980a97b98ed419568d0c2ff38d54ac96a00e95e6e380c30469f"
   },
   "added_files_sha256": {
     "LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
-    "README.shardloom.md": "637303b76b5ff54027762da69eab9356beafb054308e3704dd9a90cf78e9e61b"
+    "README.shardloom.md": "500a1005193df40f9c4d253313333babb87d94a114b360ad6882b48dd094a592"
   },
   "omitted_files": {
-    "Cargo.lock": "Workspace/standalone checked lockfiles own resolution"
+    "Cargo.lock": "Workspace and standalone checked lockfiles own resolution"
   },
   "local_changes_documentation": {
     "path": "README.shardloom.md",
-    "sha256": "637303b76b5ff54027762da69eab9356beafb054308e3704dd9a90cf78e9e61b"
-  }
+    "sha256": "500a1005193df40f9c4d253313333babb87d94a114b360ad6882b48dd094a592"
+  },
+  "predecessor": {
+    "source_commit": "137cf217436e753fc6cfdcce6568520c50a8f069",
+    "version": "0.93.0",
+    "registry_archive_sha256": "3b77cf988874b09f4e8d5305a8441ba949214bbc7f92ec2a32ec8a19b51c7d18",
+    "provenance_path": "vendor/vortex-zigzag/upstream-provenance.json"
+  },
+  "migration_status": "retained_local_contract_port"
 }

@@ -2175,7 +2175,7 @@ mod track_a_merge_tests {
     use crate::resident_session::ResidentVortexSession;
     use shardloom_exec::compute_pool::CancellationToken;
     use vortex::array::{
-        arrays::{DecimalArray, PrimitiveArray, StructArray, struct_::StructArrayExt as _},
+        arrays::{PrimitiveArray, StructArray, struct_::StructArrayExt as _},
         dtype::{DecimalDType, FieldNames, Nullability},
         scalar::Scalar,
         validity::Validity,
@@ -2352,9 +2352,11 @@ mod track_a_merge_tests {
                 FieldNames::from(["g", "d"]),
                 vec![
                     PrimitiveArray::from_iter(keys.iter().copied()).into_array(),
-                    DecimalArray::try_new(Buffer::from(values), src, valid)
-                        .unwrap()
-                        .into_array(),
+                    crate::native_provider_memory::decimal::fixture(
+                        Buffer::from(values),
+                        src,
+                        valid,
+                    ),
                 ],
                 keys.len(),
                 Validity::NonNullable,

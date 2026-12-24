@@ -14,6 +14,7 @@ use vortex_error::{VortexResult, vortex_err};
 use vortex_session::VortexSession;
 use vortex_session::registry::CachedId;
 
+use crate::dtype::extension::ProbeMetadata;
 use crate::dtype::extension::{ExtDType, ExtId, ExtVTable, ForeignExtDType};
 use crate::dtype::{
     DType, DecimalDType, Nullability, PType, StructFields, UnionVariants, flatbuffers as fb,
@@ -260,13 +261,15 @@ impl fmt::Display for Metadata {
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
 struct Recording;
 impl ExtVTable for Recording {
-    type Metadata = Metadata;
+    type Metadata = ProbeMetadata<Metadata>;
+    type StoredMetadata = Metadata;
     type NativeValue<'a> = &'a ScalarValue;
     fn id(&self) -> ExtId {
         static ID: CachedId = CachedId::new("test.dtype_writer_order");
         *ID
     }
-    fn serialize_metadata(&self, metadata: &Metadata) -> VortexResult<Vec<u8>> {
+    fn serialize_metadata(&self, complete: &Self::Metadata) -> VortexResult<Vec<u8>> {
+        let metadata = &complete.stored;
         metadata.events.lock().push(metadata.id);
         if metadata.fail {
             return Err(vortex_err!("metadata failure {}", metadata.id));
@@ -276,8 +279,15 @@ impl ExtVTable for Recording {
     fn deserialize_metadata(&self, _: &[u8]) -> VortexResult<Metadata> {
         Err(vortex_err!("test metadata has no reader"))
     }
-    fn validate_dtype(_: &ExtDType<Self>) -> VortexResult<()> {
-        Ok(())
+    fn metadata_from_storage(
+        &self,
+        stored: Self::StoredMetadata,
+        storage: &DType,
+    ) -> VortexResult<Self::Metadata> {
+        Ok(ProbeMetadata { stored, storage: storage.clone() })
+    }
+    fn storage_dtype(metadata: &Self::Metadata) -> DType {
+        metadata.storage.clone()
     }
     fn unpack_native<'a>(
         _: &'a ExtDType<Self>,
@@ -293,7 +303,7 @@ fn iterative_writer_preserves_metadata_callback_order_and_partial_error_bytes() 
     for fail in [false, true] {
         let extension = |id, storage| {
             DType::Extension(
-                ExtDType::<Recording>::try_new(
+                ExtDType::<Recording>::try_from_storage(
                     Metadata {
                         id,
                         fail: fail && id == 3,

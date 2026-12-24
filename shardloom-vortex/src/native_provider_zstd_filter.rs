@@ -10,7 +10,7 @@ use vortex::{
         vtable::child_to_validity,
     },
     buffer::Buffer,
-    encodings::zstd::{Zstd, ZstdSlots},
+    encodings::zstd::{Zstd, ZstdArraySlotsExt as _},
     mask::{AllOr, Mask},
 };
 
@@ -73,10 +73,7 @@ pub(super) fn prepare(
     {
         return Ok(None);
     }
-    let validity = child_to_validity(
-        array.slots()[ZstdSlots::VALIDITY].as_ref(),
-        array.dtype().nullability(),
-    );
+    let validity = child_to_validity(array.validity_child(), array.dtype().nullability());
     if !matches!(validity, Validity::NonNullable | Validity::AllValid) {
         return Ok(None);
     }

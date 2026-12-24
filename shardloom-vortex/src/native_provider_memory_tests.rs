@@ -1,4 +1,5 @@
 use super::*;
+use vortex::array::optimizer::ArrayOptimizer as _;
 use vortex::{
     VortexSessionDefault as _,
     array::{
@@ -55,7 +56,11 @@ fn native_fsst_sparse_small_array_gathers_before_admitted_decode() {
         // This is the same generic take/execution dispatch used by selected
         // native rows. The first step gathers compressed codes, before the
         // ShardLoom decoder reserves and materializes only the chosen values.
-        let gathered = selected.execute::<ArrayRef>(&mut ctx).unwrap();
+        let gathered = selected
+            .optimize_ctx(&ctx)
+            .unwrap()
+            .execute::<ArrayRef>(&mut ctx)
+            .unwrap();
         assert!(gathered.is::<FSST>(), "{}", gathered.encoding_id());
         assert_eq!(gathered.len(), expected_rows.len());
         let output = gathered.execute::<VarBinViewArray>(&mut ctx).unwrap();
@@ -345,6 +350,8 @@ fn native_fsst_code_lengths_preserve_integer_widths_and_sliced_ranges() {
             .unwrap()
             .into_array()
             .slice(1..4)
+            .unwrap()
+            .optimize_ctx(&ctx)
             .unwrap();
             let base = base.as_::<FSST>();
             let slots = FSSTSlots {
@@ -906,18 +913,20 @@ fn native_fsst_nullable_gathers_admit_nested_indices_and_release_scratch() {
 fn native_fsst_metadata_nullability_casts_preserve_checked_errors() {
     use vortex::array::dtype::PType;
     let child = PrimitiveArray::from_option_iter([Some(1i32), None]).into_array();
-    let narrowed = Cast::new(
+    let narrowed = Cast::try_new(
         child.clone(),
         DType::Primitive(PType::I32, Nullability::NonNullable),
     )
+    .unwrap()
     .into_array();
     assert_eq!(integer_workspace(&narrowed, 0).unwrap().bytes, 0);
     let mut ctx = VortexSession::default().create_execution_ctx();
     assert!(decode_integer(&narrowed, &mut ctx, 0).is_err());
-    let changed = Cast::new(
+    let changed = Cast::try_new(
         child,
         DType::Primitive(PType::I64, Nullability::NonNullable),
     )
+    .unwrap()
     .into_array();
     assert!(integer_workspace(&changed, 0).is_err());
 }
@@ -1112,8 +1121,8 @@ fn native_fsst_encoded_like_does_not_admit_or_materialize_string_payloads() {
     use vortex::array::{
         arrays::bool::BoolArrayExt as _,
         arrays::{BoolArray, ConstantArray},
-        scalar_fn::fns::like::{Like, LikeOptions},
     };
+    use vortex::functions::like::{Like, LikeOptions};
     let encoded = fixture(&[Some("long repeated native text"), Some("different text")]);
     let memory = LiveMemoryPool::new(1).unwrap();
     let session = session(&memory);

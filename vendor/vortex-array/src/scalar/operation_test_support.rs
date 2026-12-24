@@ -10,6 +10,7 @@ use parking_lot::Mutex;
 use vortex_error::{VortexResult, vortex_bail};
 use vortex_session::{VortexSession, registry::CachedId};
 
+use crate::dtype::extension::ProbeMetadata;
 use crate::dtype::extension::{ExtDType, ExtId, ExtVTable, ForeignExtDType};
 use crate::dtype::{DType, MapDType, Nullability, StructFields, UnionVariants};
 use crate::flatbuffers::{FlatBuffer, WriteFlatBuffer};
@@ -155,23 +156,31 @@ impl Hash for Metadata {
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
 pub(super) struct Probe;
 impl ExtVTable for Probe {
-    type Metadata = Metadata;
+    type Metadata = ProbeMetadata<Metadata>;
+    type StoredMetadata = Metadata;
     type NativeValue<'a> = &'a ScalarValue;
     fn id(&self) -> ExtId {
         static ID: CachedId = CachedId::new("test.scalar_operations_probe");
         *ID
     }
-    fn serialize_metadata(&self, _: &Metadata) -> VortexResult<Vec<u8>> {
+    fn serialize_metadata(&self, _: &Self::Metadata) -> VortexResult<Vec<u8>> {
         panic!("no metadata serialization")
     }
     fn deserialize_metadata(&self, _: &[u8]) -> VortexResult<Metadata> {
         panic!("no metadata deserialization")
     }
-    fn validate_dtype(_: &ExtDType<Self>) -> VortexResult<()> {
-        Ok(())
+    fn metadata_from_storage(
+        &self,
+        stored: Self::StoredMetadata,
+        storage: &DType,
+    ) -> VortexResult<Self::Metadata> {
+        Ok(ProbeMetadata { stored, storage: storage.clone() })
+    }
+    fn storage_dtype(metadata: &Self::Metadata) -> DType {
+        metadata.storage.clone()
     }
     fn validate_scalar_value(dtype: &ExtDType<Self>, _: &ScalarValue) -> VortexResult<()> {
-        let metadata = dtype.metadata();
+        let metadata = &dtype.metadata().stored;
         metadata.events.lock().push(metadata.id);
         if metadata.reject {
             vortex_bail!("rejected probe {}", metadata.id);
@@ -188,7 +197,7 @@ impl ExtVTable for Probe {
 
 pub(super) fn probe_dtype(storage: DType, id: u8, reject: bool, events: &Events) -> DType {
     DType::Extension(
-        ExtDType::<Probe>::try_new(
+        ExtDType::<Probe>::try_from_storage(
             Metadata {
                 id,
                 reject,

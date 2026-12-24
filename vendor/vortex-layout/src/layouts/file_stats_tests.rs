@@ -197,7 +197,7 @@ fn disabled_statistics_leave_nullable_constant_structs_unexecuted() {
     let array = ConstantArray::new(Scalar::null(dtype.clone()), 3).into_array();
     let accumulator = FileStatsAccumulator::try_new(
         &dtype,
-        Some(Arc::new([])),
+        FileStatsSelection::new().with_default(vec![]),
         false,
         true,
         &LayoutWriterContext::new(ArrayContext::empty()),
@@ -225,7 +225,7 @@ fn nullable_root_statistics_never_publish_unmasked_child_bounds() {
     let array = ConstantArray::new(Scalar::null(dtype.clone()), 5).into_array();
     let accumulator = FileStatsAccumulator::try_new(
         &dtype,
-        None,
+        FileStatsSelection::new(),
         false,
         true,
         &LayoutWriterContext::new(ArrayContext::empty()),
@@ -249,7 +249,7 @@ fn legacy_defaults_preserve_sum_and_absorbing_overflow() {
         let dtype = DType::Primitive(vortex_array::dtype::PType::I64, Nullability::NonNullable);
         let accumulator = FileStatsAccumulator::try_new(
             &dtype,
-            None,
+            FileStatsSelection::new(),
             false,
             true,
             &LayoutWriterContext::new(ArrayContext::empty()),

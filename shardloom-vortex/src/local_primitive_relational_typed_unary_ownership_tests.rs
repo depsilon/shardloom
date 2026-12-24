@@ -5,6 +5,7 @@ use vortex::array::{
     arrays::{DictArray, FilterArray, MaskedArray, SliceArray},
     memory::HostMemorySessionExt as _,
 };
+use vortex::expr::ArrayExprExt as _;
 
 #[test]
 fn typed_unary_lazy_field_wrappers_never_evaluate_unselected_struct_scalars() {

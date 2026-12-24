@@ -9,17 +9,18 @@ use vortex::{
     array::{
         ExecutionCtx, IntoArray as _, VortexSessionExecute as _,
         arrays::{
-            Bool, BoolArray, Chunked, Constant, Decimal, DecimalArray, Dict, Masked, Primitive,
-            PrimitiveArray, Slice,
+            Bool, BoolArray, Chunked, Constant, Decimal, Dict, Masked, Primitive, PrimitiveArray,
+            Slice, WidenArray,
             bool::BoolArrayExt,
             chunked::ChunkedArrayExt as _,
-            decimal::DecimalArrayExt as _,
+            decimal::{StoredDecimal, StoredDecimalArray},
             dict::DictArraySlotsExt as _,
             masked::{MaskedArrayExt as _, MaskedArraySlotsExt as _},
-            slice::SliceArraySlotsExt as _,
+            slice::{SliceArraySlotsExt as _, SliceReduce},
         },
-        dtype::{DecimalDType, PType, i256},
+        dtype::{DecimalDType, DecimalType, PType, i256},
         matcher::Matcher,
+        optimizer::ArrayOptimizer as _,
         scalar::{DecimalValue, Scalar, ScalarValue},
         validity::Validity,
     },
@@ -151,6 +152,8 @@ pub(super) fn decimal<const RETAIN: bool>(
             array.clone()
         } else {
             rows.select(array, context, allocator)?
+                .optimize_ctx(&execution)
+                .map_err(vortex_error)?
         };
         selected = DecimalStorage::resolve(parts, &mut execution, context.memory())?;
         if selected.dtype() != array.dtype() || selected.len() != rows.len() {
@@ -210,7 +213,7 @@ pub(in crate::local_primitives) fn decimal_key(
     execution: &mut ExecutionCtx,
     memory: &LiveMemoryPool,
     cancellation: &CancellationToken,
-) -> Result<DecimalArray> {
+) -> Result<crate::native_provider_memory::decimal::Leaf> {
     cancellation.check()?;
     let array = DecimalStorage::resolve(source.clone(), execution, memory)?;
     if array.dtype() != source.dtype() || array.len() != source.len() {
@@ -218,14 +221,14 @@ pub(in crate::local_primitives) fn decimal_key(
             "decimal storage execution changed dtype or row count",
         ));
     }
-    if let Some(decimal) = array.as_opt::<Decimal>() {
-        return Ok(decimal.into_owned());
+    if let Some(decimal) = crate::native_provider_memory::decimal::Leaf::bind(&array) {
+        return Ok(decimal);
     }
     let allocator = crate::owned_buffers::with_credit(
         execution.host_allocator(),
         crate::native_payload_schema::reserve_metadata(source.dtype(), (memory, cancellation))?,
     );
-    if let Some(values) = super::decimal::try_copy(
+    let array = if let Some(values) = super::decimal::try_copy(
         &array,
         Rows::All(array.len()),
         array.dtype(),
@@ -233,21 +236,23 @@ pub(in crate::local_primitives) fn decimal_key(
         (memory, cancellation).into(),
         &allocator,
     )? {
-        return Ok(values);
-    }
-    let array = decimal_with::<true>(
-        Some(&array),
-        Rows::All(array.len()),
-        array.dtype(),
-        CopyPolicy::PreserveUnobserved,
-        &mut DecimalWork {
-            memory,
-            cancellation,
-            execution,
-        },
-        &allocator,
-    )?;
-    Ok(array.as_::<Decimal>().into_owned())
+        values
+    } else {
+        decimal_with::<true>(
+            Some(&array),
+            Rows::All(array.len()),
+            array.dtype(),
+            CopyPolicy::PreserveUnobserved,
+            &mut DecimalWork {
+                memory,
+                cancellation,
+                execution,
+            },
+            &allocator,
+        )?
+    };
+    crate::native_provider_memory::decimal::Leaf::bind(&array)
+        .ok_or_else(|| failed("decimal copy did not produce native storage"))
 }
 
 #[path = "native_payload_decimal_selection.rs"]
@@ -287,7 +292,7 @@ fn decimal_ranges(
             let parts = if start == 0 && count == source.len() {
                 source
             } else {
-                source.slice(start..start + count).map_err(vortex_error)?
+                slice_parts(&source, start..start + count)?
             };
             source = DecimalStorage::resolve(parts, work.execution, work.memory)?;
             if source.len() != count || source.dtype() != dtype {
@@ -321,7 +326,7 @@ fn visit_leaf(
     work: &mut DecimalWork<'_>,
     mut visit: impl FnMut(Option<DecimalValue>) -> Result<()>,
 ) -> Result<()> {
-    if let Some(array) = source.as_opt::<Decimal>()
+    if let Some(array) = crate::native_provider_memory::decimal::Leaf::bind(source)
         && let Some(bytes) = array.buffer_handle().as_host_opt()
         && source.len().checked_mul(array.values_type().byte_width()) == Some(bytes.len())
         && let Ok(validity) = array.validity()
@@ -465,22 +470,32 @@ fn decimal_with<const RETAIN: bool>(
         }
     }
     let output = if wide {
-        DecimalArray::try_new(
+        crate::native_provider_memory::decimal::from_buffer(
             Buffer::<i256>::from_byte_buffer(data.freeze()),
             *decimal,
             validity,
         )
     } else {
-        DecimalArray::try_new(
+        crate::native_provider_memory::decimal::from_buffer(
             Buffer::<i128>::from_byte_buffer(data.freeze()),
             *decimal,
             validity,
         )
     };
     output
-        .map(vortex::array::IntoArray::into_array)
         .and_then(|array| crate::owned_buffers::retain_empty_array_credit(array, allocator))
         .map_err(vortex_error)
+}
+
+// A generic slice is a deferred wrapper. When peeling wrappers here, reduce
+// the byte-parts slice directly so the next step cannot revisit the same row.
+fn slice_parts(source: &ArrayRef, range: std::ops::Range<usize>) -> Result<ArrayRef> {
+    let parts = source
+        .as_opt::<DecimalByteParts>()
+        .ok_or_else(|| failed("decimal range lost byte parts"))?;
+    DecimalByteParts::slice(parts, range)
+        .map_err(vortex_error)?
+        .ok_or_else(|| failed("decimal range could not slice byte parts"))
 }
 
 struct DecimalStorage;
@@ -496,16 +511,23 @@ impl DecimalStorage {
         if Self::try_match(&source).is_some() {
             return Ok(source);
         }
-        // Vortex 0.93 reuses a narrow most-significant buffer. With lower
-        // parts it assembles a fresh BufferMut outside the session allocator.
-        // Reserve that buffer including its alignment padding before decoding.
-        let layout = match source
-            .as_opt::<DecimalByteParts>()
-            .map(|a| a.lower_parts().len())
+        // A single integer part can keep its stored width. Lower limbs
+        // assemble outside the session allocator at the canonical width,
+        // even when a single lower limb belongs to a 256-bit decimal.
+        let parts = source.as_opt::<DecimalByteParts>();
+        let layout = if let Some(parts) = parts
+            && !parts.lower_parts().is_empty()
         {
-            None | Some(0) => None,
-            Some(1) => Some(std::alloc::Layout::new::<i128>()),
-            Some(_) => Some(std::alloc::Layout::new::<i256>()),
+            let DType::Decimal(dtype, _) = source.dtype() else {
+                return Err(failed("decimal parts changed dtype"));
+            };
+            Some(match dtype.canonical_values_type() {
+                DecimalType::I128 => std::alloc::Layout::new::<i128>(),
+                DecimalType::I256 => std::alloc::Layout::new::<i256>(),
+                _ => return Err(failed("decimal parts exceed canonical width")),
+            })
+        } else {
+            None
         };
         let credit = if let Some(layout) = layout
             && !source.is_empty()
@@ -525,28 +547,49 @@ impl DecimalStorage {
             counts.decimal_provider_calls += 1;
             counts.decimal_provider_rows += source.len() as u64;
         });
+        if let Some(parts) = parts
+            && parts.lower_parts().is_empty()
+        {
+            let DType::Decimal(dtype, _) = source.dtype() else {
+                return Err(failed("decimal parts changed dtype"));
+            };
+            let msp = parts
+                .msp()
+                .optimize_ctx(&*execution)
+                .map_err(vortex_error)?;
+            let msp = WidenArray::to_stored_integer(&msp)
+                .execute::<PrimitiveArray>(execution)
+                .map_err(vortex_error)?;
+            return StoredDecimalArray::from_storage(
+                msp.buffer_handle().clone(),
+                DecimalType::try_from(msp.ptype()).map_err(vortex_error)?,
+                *dtype,
+                msp.validity().map_err(vortex_error)?,
+            )
+            .map_err(vortex_error);
+        }
         let values = source
             .execute_until::<Self>(execution)
             .map_err(vortex_error)?;
         let Some(credit) = credit else {
             return Ok(values);
         };
-        let parts = values
-            .try_downcast::<Decimal>()
-            .map_err(|_| failed("decimal assembly did not produce native storage"))?
-            .into_data_parts();
-        let buffer = parts
-            .values
+        let leaf = crate::native_provider_memory::decimal::Leaf::bind(&values)
+            .ok_or_else(|| failed("decimal assembly did not produce native storage"))?;
+        let DType::Decimal(dtype, _) = values.dtype() else {
+            return Err(failed("decimal assembly changed dtype"));
+        };
+        let buffer = leaf
+            .buffer_handle()
             .as_host_opt()
             .ok_or_else(|| failed("decimal assembly requires host storage"))?;
         let buffer = crate::owned_buffers::retain_credit(buffer.clone(), credit);
-        DecimalArray::try_new_handle(
+        StoredDecimalArray::from_storage(
             vortex::array::buffer::BufferHandle::new_host(buffer),
-            parts.values_type,
-            parts.decimal_dtype,
-            parts.validity,
+            leaf.values_type(),
+            *dtype,
+            values.validity().map_err(vortex_error)?,
         )
-        .map(vortex::array::IntoArray::into_array)
         .map_err(vortex_error)
     }
 }
@@ -554,7 +597,8 @@ impl DecimalStorage {
 impl Matcher for DecimalStorage {
     type Match<'a> = ();
     fn try_match(array: &ArrayRef) -> Option<()> {
-        (array.as_opt::<Decimal>().is_some()
+        (array.is::<Decimal>()
+            || array.is::<StoredDecimal>()
             || array.as_opt::<Chunked>().is_some()
             || array.as_opt::<Dict>().is_some()
             || array.as_opt::<Masked>().is_some()
@@ -604,11 +648,11 @@ fn decimal_value(
         // after resolving their wrappers. Slice its parts before assembly;
         // an unobserved sibling must not be narrowed or validated.
         if source.is::<DecimalByteParts>() && source.len() > 1 {
-            source = source.slice(row..row + 1).map_err(vortex_error)?;
+            source = slice_parts(&source, row..row + 1)?;
             row = 0;
         }
         source = DecimalStorage::resolve(source, execution, work.memory)?;
-        if let Some(array) = source.as_opt::<Decimal>() {
+        if let Some(array) = crate::native_provider_memory::decimal::Leaf::bind(&source) {
             if !array
                 .validity()
                 .map_err(vortex_error)?

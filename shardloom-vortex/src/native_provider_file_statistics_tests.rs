@@ -10,12 +10,12 @@ use vortex::{
     VortexSessionDefault as _,
     array::{
         dtype::{DType, FieldName, FieldNames, Nullability, PType, StructFields},
-        expr::stats::{Precision, Stat},
         memory::{
             DefaultHostAllocator, HostAllocator, HostMemoryReservation, HostMemorySessionExt as _,
             WritableHostBuffer,
         },
         stats::StatsSet,
+        stats::{Precision, Stat},
     },
     buffer::Alignment,
     error::VortexResult,

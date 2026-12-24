@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright the Vortex contributors
+// Modified by ShardLoom. See README.shardloom.md for the local changes.
 
 //! An array that uses the [Fast Static Symbol Table][fsst] compression scheme
 //! to compress string arrays.
@@ -46,4 +47,5 @@ pub fn initialize(session: &VortexSession) {
         Some(UncompressedSizeInBytes.id()),
         &compute::uncompressed_size_in_bytes::FsstUncompressedSizeKernel,
     );
+    rules::register_parent_rules(session);
 }

@@ -22,7 +22,7 @@
 //!
 //! Multiple plugins may register against the same key. They are tried in registration order;
 //! each may return [`ArrowExport::Unsupported`] / [`ArrowImport::Unsupported`] to defer to
-//! the next.
+//! the next. [`ArrowImportVTable`] states when an importer may defer.
 //!
 //! A Vortex extension type that does not have a plugin exports its storage, plus Arrow extension
 //! metadata that holds its Vortex ID. [`ArrowSession`] describes this format.
@@ -36,47 +36,33 @@ use arrow_array::Array as ArrowArray;
 use arrow_array::ArrayRef as ArrowArrayRef;
 use arrow_array::OffsetSizeTrait;
 use arrow_array::RecordBatch;
-use arrow_array::RunArray;
 use arrow_array::StructArray as ArrowStructArray;
 use arrow_array::cast::AsArray;
-use arrow_array::make_array;
-use arrow_array::types::Int16Type;
-use arrow_array::types::Int32Type;
-use arrow_array::types::Int64Type;
-use arrow_array::types::RunEndIndexType;
-use arrow_buffer::NullBuffer;
-use arrow_buffer::OffsetBuffer;
+use arrow_buffer::{NullBuffer, OffsetBuffer};
 use arrow_schema::DataType;
 use arrow_schema::Field;
 use arrow_schema::FieldRef;
 use arrow_schema::Fields;
 use arrow_schema::Schema;
-use arrow_schema::extension::EXTENSION_TYPE_METADATA_KEY;
 use arrow_schema::extension::EXTENSION_TYPE_NAME_KEY;
-use base64::Engine;
-use base64::prelude::BASE64_STANDARD;
-use tracing::debug;
-use tracing::trace;
 use vortex_array::ArrayRef;
 use vortex_array::ExecutionCtx;
 use vortex_array::IntoArray;
-use vortex_array::arrays::DictArray;
 use vortex_array::arrays::ExtensionArray;
 use vortex_array::arrays::FixedSizeListArray;
 use vortex_array::arrays::ListArray;
 use vortex_array::arrays::ListViewArray;
 use vortex_array::arrays::StructArray;
-use vortex_array::arrays::extension::ExtensionArrayExt;
 use vortex_array::dtype::DType;
 use vortex_array::dtype::FieldName;
 use vortex_array::dtype::FieldNames;
 use vortex_array::dtype::IntegerPType;
-use vortex_array::dtype::NativePType;
 use vortex_array::dtype::Nullability;
 use vortex_array::dtype::StructFields;
 use vortex_array::dtype::extension::ExtDTypeRef;
 use vortex_array::dtype::extension::ExtId;
 use vortex_array::dtype::session::DTypeSession;
+use vortex_array::dtype::session::DTypeSessionExt;
 use vortex_array::dtype::session::ExtDTypeRegistry;
 use vortex_array::extension::datetime::AnyTemporal;
 use vortex_array::validity::Validity;
@@ -93,21 +79,18 @@ use vortex_session::registry::Id;
 
 use crate::ArrowExportOptions;
 use crate::IntoVortexArray;
+use crate::convert::DictionaryImport;
 use crate::convert::from_arrow_dyn;
 use crate::convert::map_from_arrow_parts;
-use crate::convert::nulls;
-use crate::convert::remove_nulls;
 use crate::convert::trim_map_entries;
 use crate::convert::trim_offsets;
 use crate::dtype::from_arrow_data_type;
-
-#[path = "variant_chunks.rs"]
-mod variant_chunks;
 use crate::dtype::to_data_type_naive;
-use crate::executor::ExportTask;
-use crate::executor::run_export;
-use crate::run_end_import::extract_run_end_parts;
-use crate::run_end_import::finish_run_end;
+use crate::ext_metadata::decode_arrow_ext_metadata;
+use crate::ext_metadata::encode_arrow_ext_metadata;
+use crate::import_nullability::level_validity;
+use crate::import_nullability::storage_import_field;
+use crate::run_end_import::{extract_run_end_parts, finish_run_end};
 
 /// Outcome of a successful call to [`ArrowExportVTable::execute_arrow`].
 ///
@@ -123,11 +106,12 @@ pub enum ArrowExport {
 
 /// Outcome of a successful call to [`ArrowImportVTable::from_arrow_array`].
 ///
-/// Plugins that don't handle the supplied array return [`Unsupported`][Self::Unsupported]
-/// with ownership of the input so the session can probe the next plugin or fall back to the
-/// canonical path. Errors are propagated through [`VortexResult`].
+/// A plugin that defers the supplied array returns [`Unsupported`][Self::Unsupported] with
+/// ownership of the input so the session can probe the next plugin or fall back to the canonical
+/// path. [`ArrowImportVTable`] states when a plugin may defer. Errors are propagated through
+/// [`VortexResult`].
 pub enum ArrowImport {
-    /// The plugin does not handle this input; the session may try another plugin.
+    /// The plugin defers this input; the session may try another plugin.
     Unsupported(ArrowArrayRef),
     /// A successful import.
     Imported(ArrayRef),
@@ -176,8 +160,23 @@ impl<'a> IntoArrowField<'a> for Nullability {
 
 /// Plugin layer for exporting a Vortex array to an Arrow extension type.
 ///
+/// A successful export **must** preserve the logical value of each row, including nulls. The
+/// physical layout can change. For example, a UUID stored as a fixed-size list of 16 bytes can
+/// export as Arrow `FixedSizeBinary(16)` with the same bytes.
+///
+/// Importing an inferred field with [`ArrowSession::from_arrow_field`] **must** recover the
+/// complete Vortex dtype passed to [`ArrowSession::to_arrow_field`], including extension IDs,
+/// metadata, storage, and nullability at every nesting level. Exporting and importing an array
+/// with that field **must** recover the original dtype and values. Several Arrow representations
+/// can import as the same Vortex dtype.
+///
+/// Prefer [`crate::ArrowExtVTable`] for automatic Vortex metadata transport.
+///
 /// This is purely an implementation trait, its methods should not be called directly. Instead,
-/// use the methods on [`ArrowSession`].
+/// use [`ExecuteArrowExt`] to export an array, and the methods on [`ArrowSession`] to convert a
+/// dtype.
+///
+/// [`ExecuteArrowExt`]: crate::ExecuteArrowExt
 pub trait ArrowExportVTable: 'static + Send + Sync + Debug {
     /// The Arrow extension ID this plugin produces.
     fn arrow_ext_id(&self) -> Id;
@@ -200,7 +199,28 @@ pub trait ArrowExportVTable: 'static + Send + Sync + Debug {
     ///
     /// Returns ownership of `array` via [`ArrowExport::Unsupported`] when the plugin cannot
     /// handle the input. Plugins that export child or storage arrays must pass `options` on to
-    /// those exports.
+    /// those exports, through [`ExecuteArrowExt::execute_arrow_with_options`]. The [`ArrowSession`]
+    /// of `ctx` is the session of the export, so a plugin that needs one must use it.
+    ///
+    /// # Exported values
+    ///
+    /// Every export **must** preserve the nulls of `array`.
+    ///
+    /// If `array` has an extension dtype and the output type supports the Arrow comparison kernels,
+    /// the export **must** preserve equality and order. Two non-null exported values compare the
+    /// same way in Arrow as their storage values compare in Vortex. Nested Arrow types only have
+    /// the null requirement.
+    ///
+    /// The comparison rule holds across batches in one Arrow representation. To push a comparison
+    /// down to Vortex storage, an engine also needs to know that both operands use compatible
+    /// representations. Two exporters can each preserve order and still encode equal storage
+    /// values differently. A round trip alone does not even ensure that one exporter preserves
+    /// order. An exporter can reverse the bytes of each value and undo that change on import.
+    ///
+    /// A plugin that breaks these rules gives incorrect query results instead of an error. It does
+    /// not cause memory unsafety. `test_harness::check_arrow` checks both rules for one array.
+    ///
+    /// [`ExecuteArrowExt::execute_arrow_with_options`]: crate::ExecuteArrowExt::execute_arrow_with_options
     fn execute_arrow(
         &self,
         array: ArrayRef,
@@ -212,10 +232,25 @@ pub trait ArrowExportVTable: 'static + Send + Sync + Debug {
 
 /// Plugin layer for importing an Arrow extension-typed array into a Vortex array.
 ///
+/// A successful import **must** preserve each logical Arrow value as described by the field,
+/// applying the [import nullability rules](ArrowSession::from_arrow_array) at each level.
+/// The returned array must have the dtype inferred from the field, as checked by [`ArrowSession`].
+/// See [`ArrowExportVTable`] for the Vortex-to-Arrow round-trip contract.
+///
+/// Prefer [`crate::ArrowExtVTable`] for automatic Vortex metadata transport.
+///
 /// Plugins are dispatched by `arrow_ext_id`. The session peels Arrow dictionaries before it
-/// dispatches, so a plugin never sees a [`DataType::Dictionary`] field or array. It sees the value
-/// field, with the dictionary field's metadata, and the values array. The session then wraps the
-/// plugin's result in a [`DictArray`] with the dictionary's codes.
+/// dispatches. The session uses the dictionary field's metadata to import the values because
+/// Arrow gives dictionary values a bare [`DataType`]. It then wraps the imported values in a
+/// [`vortex_array::arrays::DictArray`] with the dictionary's codes. Run-end values carry their
+/// own [`Field`] and metadata.
+///
+/// A plugin **must** defer only an input that another plugin under the same Arrow extension name
+/// owns, by returning `None` from [`from_arrow_field`][Self::from_arrow_field] or
+/// [`ArrowImport::Unsupported`] from [`from_arrow_array`][Self::from_arrow_array]. An input that no
+/// plugin takes imports as plain storage and loses its type, so a field or array that names the
+/// plugin's type but falls outside its domain is an error instead. The `arrow.parquet.variant`
+/// importer is the known exception: it still defers a variant array that is not a struct.
 ///
 /// Arrow stores dictionary values as a bare [`DataType`], so their extension metadata lives on
 /// the outer [`Field`]. Peeling the dictionary lets the importer see the value type described by
@@ -229,7 +264,7 @@ pub trait ArrowImportVTable: 'static + Send + Sync + Debug {
     fn arrow_ext_id(&self) -> Id;
 
     /// Build the Vortex [`DType`] that corresponds to `field` (which carries this plugin's
-    /// Arrow extension metadata).
+    /// Arrow extension metadata), or `None` to defer it.
     ///
     /// `session` is provided so plugins can resolve nested or storage fields through the
     /// plugin-aware conversion (e.g. [`ArrowSession::from_arrow_datatype`]) instead of the
@@ -243,12 +278,13 @@ pub trait ArrowImportVTable: 'static + Send + Sync + Debug {
 
     /// Convert an Arrow array into a Vortex array of `dtype`.
     ///
-    /// Returns ownership of `array` via [`ArrowImport::Unsupported`] when the plugin cannot
-    /// handle the input.
+    /// Returns ownership of `array` via [`ArrowImport::Unsupported`] to defer it.
     ///
-    /// `session` is provided so plugins can convert storage or nested arrays through the
-    /// session (e.g. [`ArrowSession::from_arrow_array`], passing a nullability rather than a
-    /// [`Field`] so the plugin is not dispatched again).
+    /// The importer receives the Arrow nulls as supplied. It **must** apply the
+    /// [import nullability rules](ArrowSession::from_arrow_array) to each level it converts.
+    /// Use [`ArrowSession::from_arrow_storage`] when the Arrow layout matches the storage layout
+    /// of `dtype`. When importing storage with another layout, pass a nullability to
+    /// [`ArrowSession::from_arrow_array`] to avoid dispatching this plugin again.
     #[allow(clippy::wrong_self_convention)]
     fn from_arrow_array(
         &self,
@@ -271,44 +307,62 @@ type ArrowImporterRegistry = ArcSwapMap<Id, Arc<[ArrowImportVTableRef]>>;
 
 /// Session-scoped registry of Arrow extension plugins.
 ///
-/// Exporters are stored in two indices: one keyed by Arrow extension Id (used for
-/// `execute_arrow` dispatch) and one keyed by Vortex extension Id (used **only** by
-/// `to_arrow_field` / `to_arrow_schema` inference, when callers need to translate a Vortex
-/// extension `DType` into an Arrow `Field` with no target schema in hand). Importers are
-/// keyed by Arrow extension name. Extension plugins are registered by the crate that owns the
-/// extension type (for example `vortex-uuid`); temporal extensions are handled by the canonical
-/// Arrow ↔ Vortex path and do not need plugins.
+/// The session checks inferred fields and the dtypes of successful plugin imports. See
+/// [`ArrowExportVTable`] and [`ArrowImportVTable`] for the conversion contracts. The importing
+/// session must register the owning dtype and any Arrow plugins used for the conversion.
 ///
-/// An extension type that does not have an exporter exports its storage field, with two Arrow
-/// metadata keys added: `ARROW:extension:name` holds its Vortex ID, and `ARROW:extension:metadata`
-/// holds its serialized metadata in standard padded base64. The metadata is base64 because Arrow
-/// field metadata must be UTF-8, which is also how Parquet stores `ARROW:schema`. DataFusion
-/// compares these strings when it merges file schemas, so [`ExtDTypeRef::serialize_metadata`] must
-/// give equal bytes for equal dtypes. The export fails if the storage field already has an Arrow
-/// extension name, because one field cannot have two.
+/// An Arrow reader observes exported values before any Vortex importer runs.
+/// [`ArrowExportVTable::execute_arrow`] defines the null and comparison rules for those values.
 ///
-/// A caller can also export to such a field directly. If no exporter accepts the target, but its
-/// extension name is the Vortex ID of the array, the array exports its storage. This works for
-/// every extension type, so a caller can export a timestamp column as `Int64` without losing its
-/// type. However, the target must have the same metadata as the array, because different metadata
-/// would give the values a different meaning, such as a different time unit for a timestamp. To
-/// check this, a session that knows the Vortex ID rebuilds the dtype from the target and compares
-/// the dtypes, and any other session compares the metadata bytes.
+/// Explicit export targets may request a different dtype. Unknown Vortex IDs import as storage.
 ///
-/// On import, the importers run first. If none of them accepts the field, but its extension name is
-/// a Vortex ID that the session knows (see [`initialize`]), the field imports as that extension
-/// type over its storage. In that case, the import fails if the type rejects the metadata or the
-/// storage. A field with any other extension name imports as plain storage.
+/// A plugin converts one Vortex extension type to and from an Arrow extension type. The crate that
+/// owns the type registers its plugin, as `vortex-uuid` does. Temporal types need no plugin,
+/// because Arrow has native types for them.
 ///
-/// [`initialize`]: crate::initialize
-#[derive(Clone, Debug, Default)]
+/// Every [`ArrowSession`] belongs to a [`VortexSession`], which creates it on first use of
+/// [`ArrowSessionExt::arrow`]. An export takes no session, because it uses the session of its
+/// [`ExecutionCtx`] (see [`ExecuteArrowExt`]). So one export cannot mix the plugins of two sessions.
+///
+/// An extension type without a plugin exports as its storage, and the Arrow field records the type
+/// so that an import can restore it. `ARROW:extension:name` holds the Vortex ID, and
+/// `ARROW:extension:metadata` holds the metadata in base64, since Arrow metadata must be UTF-8
+/// ([`ext_metadata`] describes the format). DataFusion compares this metadata when it merges file
+/// schemas, so [`ExtDTypeRef::serialize_metadata`] must give equal bytes for equal types.
+///
+/// A caller can also export an array to a field that names its Vortex ID, such as a field from
+/// [`Self::to_arrow_storage_field`]. The export then checks that the field describes the type of
+/// the array. Registered importers read the field's metadata in the plugin's format and must infer
+/// the same dtype apart from outer nullability. Without a matching importer, the metadata must
+/// decode to the bytes returned by [`ExtDTypeRef::serialize_metadata`]. Its Arrow type must also
+/// import as the storage type (or as the type itself, such as an Arrow timestamp). Nested extension
+/// types count as their storage types in this check, and the export checks each nested field when
+/// it reaches it. Without these checks, values could silently change meaning, such as milliseconds
+/// that read back as seconds. For the same reason, an extension array cannot export to a field that
+/// names a different known Vortex ID.
+///
+/// On import, the plugins run first. If none applies, a field that names a known Vortex ID imports
+/// as that type over its storage, and a field with any other name imports as plain storage. A
+/// Vortex ID is known if its type is registered in the [`DTypeSession`] of the same
+/// [`VortexSession`], even after the first use of the Arrow session. The Arrow session keeps the
+/// registry of the [`DTypeSession`] that existed at its first use, so it does not see a new
+/// [`DTypeSession`] that later replaces it through [`VortexSession::register`].
+///
+/// A map's entries field only groups the key and value fields. Both dtype and array imports ignore
+/// its extension name so it remains a plain struct. Key and value fields still reach their
+/// importers.
+///
+/// [`ExecuteArrowExt`]: crate::ExecuteArrowExt
+/// [`ext_metadata`]: crate::ext_metadata
+/// [`VortexSession`]: vortex_session::VortexSession
+/// [`VortexSession::register`]: vortex_session::VortexSession::register
+#[derive(Clone, Debug)]
 pub struct ArrowSession {
     exporters: ArrowExporterRegistry,
     exporters_by_vortex: VortexExporterRegistry,
     importers: ArrowImporterRegistry,
-    /// The extension dtypes that the session can look up by Vortex ID. [`Self::new`] shares the
-    /// registry of a [`DTypeSession`], so dtypes that are registered there later are also found.
-    /// The default session has none.
+    /// The extension dtypes that the session can look up by Vortex ID. This is the registry of a
+    /// [`DTypeSession`], so dtypes that are registered there later are also found.
     ext_dtypes: ExtDTypeRegistry,
     preserve_decimal_storage: bool,
 }
@@ -328,11 +382,15 @@ impl ArrowSession {
         }
     }
 
-    /// Create a session that can look up the extension dtypes of `dtype_session` by Vortex ID.
-    pub(crate) fn new(dtype_session: &DTypeSession) -> Self {
+    /// Create a session without plugins that can look up the extension dtypes of `dtype_session`
+    /// by Vortex ID.
+    fn new(dtype_session: &DTypeSession) -> Self {
         Self {
+            exporters: ArrowExporterRegistry::default(),
+            exporters_by_vortex: VortexExporterRegistry::default(),
+            importers: ArrowImporterRegistry::default(),
             ext_dtypes: dtype_session.registry().clone(),
-            ..Self::default()
+            preserve_decimal_storage: false,
         }
     }
 
@@ -352,7 +410,7 @@ impl ArrowSession {
         self.importers.push(importer.arrow_ext_id(), importer);
     }
 
-    fn exporters(&self, id: &Id) -> Arc<[ArrowExportVTableRef]> {
+    pub(crate) fn exporters(&self, id: &Id) -> Arc<[ArrowExportVTableRef]> {
         self.exporters.get(id).unwrap_or_else(|| Arc::from([]))
     }
 
@@ -371,8 +429,7 @@ impl ArrowSession {
     /// For [`DType::Extension`]s, plugins registered against the extension's `Id`
     /// are tried in registration order; the first plugin to return `Some(field)` wins.
     ///
-    /// An extension type without a plugin exports its storage field, plus Arrow extension metadata
-    /// that holds its Vortex ID (see [`ArrowSession`]).
+    /// An extension type without a plugin exports through [`Self::to_arrow_storage_field`].
     pub fn to_arrow_field(&self, name: &str, dtype: &DType) -> VortexResult<Field> {
         enum ToFieldStep {
             Completed(Field),
@@ -616,14 +673,9 @@ impl ArrowSession {
                                     "the Arrow storage of {ext_dtype} must not be an Arrow extension type, got {storage_name}"
                                 );
                             }
-                            let metadata = BASE64_STANDARD.encode(ext_dtype.serialize_metadata()?);
-                            field.metadata_mut().extend([
-                                (
-                                    EXTENSION_TYPE_NAME_KEY.to_owned(),
-                                    ext_dtype.id().to_string(),
-                                ),
-                                (EXTENSION_TYPE_METADATA_KEY.to_owned(), metadata),
-                            ]);
+                            field
+                                .metadata_mut()
+                                .extend(encode_arrow_ext_metadata(&ext_dtype)?);
                             step = ToFieldStep::Completed(field);
                         }
                     },
@@ -690,6 +742,15 @@ impl ArrowSession {
 
         for plugin in self.exporters_by_vortex(&ext_dtype.id()).iter() {
             if let Some(field) = plugin.to_arrow_field(name, &dtype, self)? {
+                // Check the completed field through normal routing because another importer can
+                // take precedence over the exporter that inferred it.
+                vortex_ensure_eq!(
+                    self.from_arrow_field(&field)?,
+                    dtype,
+                    "Arrow field {:?} must preserve its Vortex dtype",
+                    name
+                );
+
                 return Ok(Some(field));
             }
         }
@@ -697,26 +758,161 @@ impl ArrowSession {
         Ok(None)
     }
 
-    /// Rebuild the extension dtype whose Vortex ID is the extension name of `field`, with
-    /// `storage_dtype` as its storage.
+    /// Returns the storage field of `ext_dtype`, with field metadata that holds the extension type
+    /// ([`ext_metadata`] describes the format).
     ///
-    /// Returns `None` if the session does not know that Vortex ID, and an error if the metadata of
-    /// `field` is not valid for that dtype.
+    /// A type with its own Arrow type can also export to this field, for example to export a
+    /// timestamp column as `Int64` and import it back as a timestamp.
+    ///
+    /// Fails if the storage field already has an Arrow extension name.
+    ///
+    /// [`ext_metadata`]: crate::ext_metadata
+    pub fn to_arrow_storage_field(
+        &self,
+        name: &str,
+        ext_dtype: &ExtDTypeRef,
+    ) -> VortexResult<Field> {
+        let mut field = self.to_arrow_field(name, ext_dtype.storage_dtype())?;
+        if let Some(storage_name) = field.extension_type_name() {
+            vortex_bail!(
+                "the Arrow storage of {ext_dtype} must not be an Arrow extension type, got {storage_name}"
+            );
+        }
+
+        field
+            .metadata_mut()
+            .extend(encode_arrow_ext_metadata(ext_dtype)?);
+
+        Ok(field)
+    }
+
+    /// Returns whether an export of `ext_dtype` to `field` produces exactly its storage.
+    ///
+    /// A caller can use the answer to plan reads into the storage without the array. The export
+    /// produces the storage only when `field` names the Vortex ID of `ext_dtype` and passes the
+    /// checks that the [`ArrowSession`] docs describe for such a field. A registered exporter can
+    /// produce any data for the same field, so a name with an exporter gives `false`.
+    ///
+    /// The answer covers only the top level of `field`. Each storage child exports to its own
+    /// field, which can name another exporter. [`Self::exports_without_plugins`] checks for
+    /// exporters at every depth.
     #[expect(clippy::disallowed_methods, reason = "interning a dynamic id")]
-    fn rebuild_ext_dtype_by_vortex_id(
+    pub fn exports_extension_storage(&self, ext_dtype: &ExtDTypeRef, field: &Field) -> bool {
+        // A dictionary or run-end encoded field holds the storage values behind an encoding, so
+        // its Arrow data is not the storage, even though it can import as the storage dtype.
+        if matches!(
+            field.data_type(),
+            DataType::Dictionary(..) | DataType::RunEndEncoded(..)
+        ) {
+            return false;
+        }
+
+        let Some(name) = field.extension_type_name() else {
+            return false;
+        };
+        let id = Id::new(name);
+
+        // The export tries the registered exporters before the storage route.
+        if !self.exporters(&id).is_empty() {
+            return false;
+        }
+
+        // The storage route needs a name that the session resolves to the Vortex ID of
+        // `ext_dtype`. The name can be an alias of that ID.
+        if self.known_vortex_id(&id) != Some(ext_dtype.id()) {
+            return false;
+        }
+
+        // The export fails unless the field describes `ext_dtype`.
+        if self.ensure_ext_storage_metadata(ext_dtype, field).is_err() {
+            return false;
+        }
+
+        // The export also accepts some Arrow types that import as another dtype, such as an Arrow
+        // timestamp, which imports as the extension type itself. Only an exact match means that
+        // the Arrow data has the type of the storage.
+        self.from_arrow_datatype(field.data_type(), ext_dtype.nullability())
+            .is_ok_and(|dtype| &dtype == ext_dtype.storage_dtype())
+    }
+
+    /// Returns whether exporting to `field` uses only the built-in conversions at every depth.
+    ///
+    /// A registered exporter can choose the Arrow representation even if the field also supports
+    /// a built-in conversion. The answer is conservative because the plugin can defer at runtime.
+    pub fn exports_without_plugins(&self, field: &Field) -> bool {
+        !field_uses_plugin(field, &|id| !self.exporters(id).is_empty())
+    }
+
+    /// Returns whether importing from `field` uses only the built-in conversions at every depth.
+    ///
+    /// A registered importer can transform values before Vortex sees them, even if the outer field
+    /// has no extension name.
+    pub fn imports_without_plugins(&self, field: &Field) -> bool {
+        !field_uses_plugin(field, &|id| !self.importers(id).is_empty())
+    }
+
+    /// Fails unless `field`, which names the Vortex ID of `ext_dtype`, describes `ext_dtype`.
+    ///
+    /// An importer that recognizes `field` reads its metadata in the plugin's format, so the check
+    /// asks the importer first, as [`Self::infer_field_dtype_with_importers`] explains. Without
+    /// one, the field must carry the metadata of `ext_dtype`.
+    pub(crate) fn ensure_ext_storage_metadata(
+        &self,
+        ext_dtype: &ExtDTypeRef,
+        field: &Field,
+    ) -> VortexResult<()> {
+        let Some(importer_dtype) = self.infer_field_dtype_with_importers(field)? else {
+            return ensure_ext_metadata(field, &decode_arrow_ext_metadata(field)?, ext_dtype);
+        };
+
+        vortex_ensure_eq!(
+            importer_dtype.as_nullable(),
+            DType::Extension(ext_dtype.with_nullability(Nullability::Nullable)),
+            "Arrow field {:?} must describe the source extension type",
+            field.name()
+        );
+
+        Ok(())
+    }
+
+    /// Returns the Vortex ID that the extension name `id` resolves to, or `None` if the session does
+    /// not know it. The registry can hold an alias, so the result can differ from `id`.
+    pub(crate) fn known_vortex_id(&self, id: &Id) -> Option<ExtId> {
+        self.ext_dtypes
+            .get(id)
+            .map(|ext_dtype_plugin| ext_dtype_plugin.id())
+    }
+
+    /// Returns the extension type that `field` names by Vortex ID, to wrap around `storage_dtype`.
+    ///
+    /// Returns `None` if the session does not know that Vortex ID, or if `storage_dtype` already is
+    /// that type, such as an Arrow timestamp that names `vortex.timestamp`. Fails if the metadata
+    /// of `field` does not fit the type.
+    fn ext_dtype_to_wrap(
         &self,
         field: &Field,
         storage_dtype: &DType,
     ) -> VortexResult<Option<ExtDTypeRef>> {
-        let Some(dtype_plugin) = field
-            .extension_type_name()
-            .and_then(|name| self.ext_dtypes.get(&Id::new(name)))
-        else {
+        let Some(extension_name) = field.extension_type_name() else {
             return Ok(None);
         };
+        #[expect(clippy::disallowed_methods, reason = "interning a dynamic id")]
+        let Some(ext_dtype_plugin) = self.ext_dtypes.get(&Id::new(extension_name)) else {
+            return Ok(None);
+        };
+        let metadata = decode_arrow_ext_metadata(field)?;
 
-        dtype_plugin
-            .deserialize(&decode_ext_metadata(field)?, storage_dtype.clone())
+        // Wrapping a storage that already is the type would nest the type inside itself.
+        let existing_ext_dtype = storage_dtype
+            .as_extension_opt()
+            .filter(|ext_dtype| ext_dtype.id() == ext_dtype_plugin.id());
+        if let Some(existing_ext_dtype) = existing_ext_dtype {
+            ensure_ext_metadata(field, &metadata, existing_ext_dtype)?;
+            return Ok(None);
+        }
+
+        ext_dtype_plugin
+            .deserialize(&metadata, storage_dtype.clone())
             .map(Some)
     }
 
@@ -725,16 +921,48 @@ impl ArrowSession {
     /// A [`DataType::Dictionary`] field converts as its value field with the same metadata.
     ///
     /// Plugins registered against the field's Arrow extension name are tried in
-    /// registration order; the first plugin to return `Some(dtype)` wins. If none
-    /// match (or all return `None`), the builtin `arrow.parquet.variant` extension maps
-    /// to [`DType::Variant`], and any other field converts through
-    /// [`Self::from_arrow_datatype`] so extension metadata on nested element/struct
+    /// registration order; the first plugin to return `Some(dtype)` wins. If no plugin is
+    /// registered, or every plugin defers the field as [`ArrowImportVTable`] allows, the builtin
+    /// `arrow.parquet.variant` extension maps to [`DType::Variant`], and any other field converts
+    /// through [`Self::from_arrow_datatype`] so extension metadata on nested element/struct
     /// fields is preserved.
     ///
-    /// If the extension name of `field` is a Vortex ID that the session knows, the result is that
-    /// extension type over the converted storage (see [`ArrowSession`]).
+    /// If no plugin recognizes `field` and its extension name is a known Vortex ID, the result is
+    /// that extension type over the converted storage (see [`ArrowSession`]).
     pub fn from_arrow_field(&self, field: &Field) -> VortexResult<DType> {
         self.run_import_dtype(ImportDTypeTask::Field(field.clone()))
+    }
+
+    /// Returns the dtype that the importers registered for the extension name of `field` infer.
+    ///
+    /// Returns `None` if `field` has no extension name or if no importer recognizes it.
+    ///
+    /// An importer owns the format of its Arrow metadata, which can differ from the Vortex wire
+    /// metadata of the same type. For example, a plugin can store unmarked base64, which
+    /// [`decode_arrow_ext_metadata`] reads as UTF-8 text. So import and export both ask the
+    /// importer which type a field describes before they compare any metadata bytes.
+    #[expect(clippy::disallowed_methods, reason = "interning a dynamic id")]
+    pub(crate) fn infer_field_dtype_with_importers(
+        &self,
+        field: &Field,
+    ) -> VortexResult<Option<DType>> {
+        let Some(name) = field.extension_type_name() else {
+            return Ok(None);
+        };
+
+        for plugin in self.importers(&Id::new(name)).iter() {
+            let dtype = plugin.from_arrow_field(field, self).map_err(|err| {
+                err.with_context(format!(
+                    "Failed to import Arrow field {:?} as {name}",
+                    field.name()
+                ))
+            })?;
+            if let Some(dtype) = dtype {
+                return Ok(Some(dtype));
+            }
+        }
+
+        Ok(None)
     }
 
     /// Build the Vortex [`DType`] for an Arrow [`DataType`].
@@ -758,7 +986,6 @@ impl ArrowSession {
         })
     }
 
-    #[expect(clippy::disallowed_methods, reason = "interning a dynamic id")]
     fn prepare_import_field(&self, field: Field) -> VortexResult<ImportFieldStep> {
         let mut current = field;
         while let DataType::Dictionary(_, value_type) = current.data_type() {
@@ -766,18 +993,13 @@ impl ArrowSession {
             current = current.with_data_type(next_dt);
         }
 
-        if let Some(name) = current.metadata().get(EXTENSION_TYPE_NAME_KEY) {
-            for plugin in self.importers(&Id::new(name)).iter() {
-                if let Some(dtype) = plugin.from_arrow_field(&current, self)? {
-                    return Ok(ImportFieldStep::Done(dtype));
-                }
-            }
-            // Parquet Variant is understood even without a registered importer plugin.
-            if name == "arrow.parquet.variant" {
-                return Ok(ImportFieldStep::Done(DType::Variant(
-                    current.is_nullable().into(),
-                )));
-            }
+        if let Some(dtype) = self.infer_field_dtype_with_importers(&current)? {
+            return Ok(ImportFieldStep::Done(dtype));
+        }
+        if current.extension_type_name() == Some("arrow.parquet.variant") {
+            return Ok(ImportFieldStep::Done(DType::Variant(
+                current.is_nullable().into(),
+            )));
         }
 
         let wrap_field = current
@@ -846,7 +1068,7 @@ impl ArrowSession {
     ) -> VortexResult<ImportDTypeStep> {
         match frame {
             ImportDTypeFrame::WrapExtension { field } => {
-                let dtype = match self.rebuild_ext_dtype_by_vortex_id(&field, &completed)? {
+                let dtype = match self.ext_dtype_to_wrap(&field, &completed)? {
                     Some(ext_dtype) => DType::Extension(ext_dtype),
                     None => completed,
                 };
@@ -856,9 +1078,13 @@ impl ArrowSession {
                 Arc::new(completed),
                 nullability,
             ))),
-            ImportDTypeFrame::FixedSizeList { size, nullability } => Ok(
-                ImportDTypeStep::Completed(DType::FixedSizeList(Arc::new(completed), size, nullability)),
-            ),
+            ImportDTypeFrame::FixedSizeList { size, nullability } => {
+                Ok(ImportDTypeStep::Completed(DType::FixedSizeList(
+                    Arc::new(completed),
+                    size,
+                    nullability,
+                )))
+            }
             ImportDTypeFrame::MapKey {
                 value_field,
                 keys_sorted,
@@ -910,12 +1136,13 @@ impl ArrowSession {
     /// Build Vortex [`StructFields`] for Arrow [`Fields`], dispatching each field through
     /// [`Self::from_arrow_field`].
     pub fn from_arrow_fields(&self, fields: &Fields) -> VortexResult<StructFields> {
-        let mut out = Vec::with_capacity(fields.len());
-        for arrow_field in fields.iter() {
-            let dtype = self.from_arrow_field(arrow_field)?;
-            out.push((FieldName::from(arrow_field.name().as_str()), dtype));
-        }
-        Ok(out.into_iter().collect())
+        fields
+            .iter()
+            .map(|f| {
+                self.from_arrow_field(f)
+                    .map(|dt| (FieldName::from(f.name().as_str()), dt))
+            })
+            .collect::<VortexResult<StructFields>>()
     }
 
     /// Build the Vortex [`DType`] for an Arrow [`Schema`], dispatching extension fields
@@ -955,86 +1182,38 @@ impl ArrowSession {
         Ok(StructArray::try_new(names, columns, length, Validity::NonNullable)?.into_array())
     }
 
-    /// Execute a Vortex array into an Arrow array.
-    ///
-    /// If `target` carries an `ARROW:extension:name`, the plugin registry is probed for one that
-    /// can support executing to the target extension type. If no plugin accepts it, but the
-    /// extension name is the Vortex ID of the array, the array exports its storage (see
-    /// [`ArrowSession`]).
-    ///
-    /// With `target = None`, the export uses the field from [`Self::default_arrow_export_field`],
-    /// so it fails for the same types. If that field has an Arrow extension name, the plugins
-    /// export the array to it, as above. Otherwise, the array exports to its preferred Arrow type,
-    /// and each nested extension type exports through its plugin, or as its storage plus Arrow
-    /// extension metadata.
-    ///
-    /// Uses the default [`ArrowExportOptions`]; see [`exporter`](Self::exporter) to
-    /// change them.
-    pub fn execute_arrow(
-        &self,
-        array: ArrayRef,
-        target: Option<&Field>,
-        ctx: &mut ExecutionCtx,
-    ) -> VortexResult<ArrowArrayRef> {
-        self.exporter(&ArrowExportOptions::default())
-            .execute_arrow(array, target, ctx)
-    }
-
-    /// Return an exporter that applies `options` to its exports.
-    ///
-    /// ```
-    /// use arrow_array::Array;
-    /// use vortex_array::IntoArray;
-    /// use vortex_array::VortexSessionExecute;
-    /// use vortex_session::VortexSession;
-    /// use vortex_array::arrays::VarBinViewArray;
-    /// use vortex_arrow::ArrowExportOptions;
-    /// use vortex_arrow::ArrowSessionExt;
-    /// use vortex_arrow::CompactBuffers;
-    ///
-    /// let session = VortexSession::empty();
-    /// let array = VarBinViewArray::from_iter_str(["a", "b"]).into_array();
-    /// let options = ArrowExportOptions::default().with(CompactBuffers(false));
-    /// let arrow = session.arrow().exporter(&options).execute_arrow(
-    ///     array,
-    ///     None,
-    ///     &mut session.create_execution_ctx(),
-    /// )?;
-    /// assert_eq!(arrow.len(), 2);
-    /// # Ok::<(), vortex_error::VortexError>(())
-    /// ```
-    pub fn exporter<'a>(&'a self, options: &'a ArrowExportOptions) -> ArrowExporter<'a> {
-        ArrowExporter {
-            session: self,
-            options,
-        }
-    }
-
     /// Decode an Arrow array into a Vortex array.
     ///
-    /// `field` describes the Arrow type the array is imported from: pass an Arrow [`Field`] when
-    /// one is available, or just the desired nullability (`true` / `false` /
-    /// [`Nullability`]) to synthesize an anonymous field from the array's own data type. See
-    /// [`IntoArrowField`] for the trade-off between the two.
+    /// Pass a [`Field`] to supply the Arrow schema and its extension metadata. Pass a `bool`
+    /// or [`Nullability`] to use the array's data type and set the root nullability. See
+    /// [`IntoArrowField`].
     ///
-    /// Routes through the registered import plugin if `field` carries an Arrow extension
-    /// name we recognize, probing each plugin in registration order until one handles the
-    /// input or all return [`ArrowImport::Unsupported`]. Otherwise recurses into container
-    /// arrays ([`arrow_array::StructArray`], [`arrow_array::GenericListArray`],
-    /// [`arrow_array::FixedSizeListArray`], [`arrow_array::GenericListViewArray`]) so
-    /// extension fields nested inside containers reach their importers; leaf types fall
-    /// through to the canonical Arrow → Vortex array conversion.
+    /// For a field with a registered Arrow extension name, the session tries its importers in
+    /// registration order until one handles the array or all return [`ArrowImport::Unsupported`].
+    /// Nested fields also reach their importers when the session converts a container.
     ///
-    /// If the extension name of `field` is a Vortex ID that the session knows, the import wraps the
-    /// converted array in that extension type (see [`ArrowSession`]).
+    /// If no plugin imports the array and the extension name of `field` is a known Vortex ID,
+    /// the import wraps the converted storage in that extension type (see [`ArrowSession`]).
     ///
-    /// A dictionary array imports as a [`DictArray`]. Its values import as described above, with
-    /// `field`'s metadata.
+    /// Each level follows its own declared nullability. Nullable levels keep their validity.
+    /// Non-nullable storage leaves fill nulls with the zero of their type, such as `0`, `false`,
+    /// or `""`. Non-nullable containers drop their validity and keep their contents, so a null
+    /// list with no elements becomes an empty list. Each child follows its own field, even under
+    /// a null parent row.
+    ///
+    /// The fill uses the storage type's zero even when it falls outside the extension's domain.
+    /// For example, a JSON slot can become `""`.
+    ///
+    /// A non-nullable dictionary imports null keys as references to entry zero. If there are
+    /// keys but no values, the import adds one entry by importing a single null Arrow row of the
+    /// value type under these rules. So a leaf value is its zero, and a struct value is a valid
+    /// row whose nullable fields stay null.
+    /// A run-end encoded array applies the requested nullability to its run values.
     ///
     /// # Errors
     ///
-    /// Returns an error if the field (or requested nullability) is non-nullable but the array
-    /// physically contains nulls, or if the Arrow data type is unsupported.
+    /// Returns an error for unsupported Arrow types, including Arrow `Null` with a non-nullable
+    /// request, or if an import plugin rejects the field or array.
     pub fn from_arrow_array<'a>(
         &self,
         array: ArrowArrayRef,
@@ -1044,11 +1223,36 @@ impl ArrowSession {
         self.from_arrow_array_inner(array, field.as_ref())
     }
 
-    /// [`Self::from_arrow_array`] with the Arrow [`Field`] already resolved: peel a dictionary,
-    /// probe the import plugins registered for the field's extension name, then fall back to the
-    /// canonical conversion. If the extension name of the field is a Vortex ID that the session
-    /// knows, the result is wrapped in that extension type. Also the recursion point for nested
-    /// fields, which already have a [`Field`].
+    /// Import `array`, which holds the Arrow form of the storage of `ext`, as an array of `ext`.
+    ///
+    /// Use this when the Arrow layout matches the Vortex storage layout. The storage dtype
+    /// supplies the nullability of each level for the rules in [`Self::from_arrow_array`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Arrow layout and the storage dtype differ in field names, field
+    /// order, or types, or if converting the storage fails.
+    pub fn from_arrow_storage(
+        &self,
+        array: ArrowArrayRef,
+        ext: &ExtDTypeRef,
+    ) -> VortexResult<ArrayRef> {
+        let storage_dtype = ext.storage_dtype();
+        let arrow_dtype =
+            self.from_arrow_datatype(array.data_type(), storage_dtype.nullability())?;
+        vortex_ensure!(
+            arrow_dtype.eq_ignore_nullability(storage_dtype),
+            "Arrow storage of {} must convert to {storage_dtype} apart from nullability, got {arrow_dtype}",
+            ext.id()
+        );
+
+        let field = Field::new("", array.data_type().clone(), storage_dtype.is_nullable());
+        let field = storage_import_field(&field, storage_dtype);
+        let storage = self.from_arrow_array_inner(array, &field)?;
+        Ok(ExtensionArray::try_new(ext.clone(), storage)?.into_array())
+    }
+
+    /// Import a nested array or root array with a resolved Arrow [`Field`].
     #[allow(clippy::wrong_self_convention)]
     fn from_arrow_array_inner(
         &self,
@@ -1060,40 +1264,40 @@ impl ArrowSession {
         let mut cur_field = Cow::Borrowed(field);
 
         loop {
-            while let DataType::Dictionary(..) = cur_field.data_type() {
+            while let DataType::Dictionary(_, values_type) = cur_field.data_type() {
                 let dict = cur_array.as_any_dictionary_opt().ok_or_else(|| {
                     vortex_err!(
-                        "expected an Arrow DictionaryArray, got {}",
+                        "Arrow dictionary import requires a DictionaryArray, got {}",
                         cur_array.data_type()
                     )
                 })?;
-                let codes = dict.keys();
-                let codes = from_arrow_dyn(codes, codes.is_nullable())?;
-                stack.push(ImportArrayFrame::Dict { codes });
-                let values = ArrowArrayRef::clone(dict.values());
-                let values_field = cur_field
-                    .into_owned()
-                    .with_data_type(values.data_type().clone());
+                let (import, values) = DictionaryImport::start(dict, cur_field.is_nullable())?;
+                let data_type = values_type.as_ref().clone();
+                cur_field = Cow::Owned(cur_field.into_owned().with_data_type(data_type));
                 cur_array = values;
-                cur_field = Cow::Owned(values_field);
+                stack.push(ImportArrayFrame::Dict(import));
             }
 
-            let mut step = if let Some(imported) =
-                self.try_import_with_plugins(&mut cur_array, cur_field.as_ref())?
-            {
-                ImportArrayStep::Completed(imported)
-            } else {
-                if cur_field.extension_type_name().is_some() {
-                    stack.push(ImportArrayFrame::WrapExtension {
-                        field: cur_field.as_ref().clone(),
-                    });
-                }
-                self.step_from_arrow_array_canonical(cur_array.as_ref(), cur_field.as_ref())?
-            };
+            let mut step =
+                match self.from_arrow_array_with_importers(cur_array, cur_field.as_ref())? {
+                    ArrowImport::Imported(array) => ImportArrayStep::Completed(array),
+                    ArrowImport::Unsupported(storage) => {
+                        if cur_field.extension_type_name().is_some() {
+                            stack.push(ImportArrayFrame::WrapExtension {
+                                field: cur_field.as_ref().clone(),
+                            });
+                        }
+                        self.step_from_arrow_array_canonical(storage.as_ref(), cur_field.as_ref())?
+                    }
+                };
 
             loop {
                 match step {
-                    ImportArrayStep::Descend { frame, array, field } => {
+                    ImportArrayStep::Descend {
+                        frame,
+                        array,
+                        field,
+                    } => {
                         stack.push(frame);
                         cur_array = array;
                         cur_field = Cow::Owned(field);
@@ -1110,53 +1314,61 @@ impl ArrowSession {
         }
     }
 
-    #[expect(clippy::disallowed_methods, reason = "interning a dynamic id")]
-    fn try_import_with_plugins(
+    /// Probe registered importers, checking imported dtypes and all returned array lengths.
+    ///
+    /// If every plugin declines, return [`ArrowImport::Unsupported`] with the remaining array.
+    /// Canonical conversion and Vortex ID wrapping belong to [`Self::from_arrow_array_inner`].
+    #[allow(clippy::wrong_self_convention)]
+    fn from_arrow_array_with_importers(
         &self,
-        current: &mut ArrowArrayRef,
+        mut array: ArrowArrayRef,
         field: &Field,
-    ) -> VortexResult<Option<ArrayRef>> {
-        let Some(extension_name) = field.metadata().get(EXTENSION_TYPE_NAME_KEY) else {
-            return Ok(None);
-        };
-        let importers = self.importers(&Id::new(extension_name));
-        if importers.is_empty() {
-            return Ok(None);
-        }
-        let dtype = self.from_arrow_field(field)?;
-        let len = current.len();
+    ) -> VortexResult<ArrowImport> {
+        if let Some(extension_name) = field.metadata().get(EXTENSION_TYPE_NAME_KEY) {
+            #[expect(clippy::disallowed_methods, reason = "interning a dynamic id")]
+            let importers = self.importers(&Id::new(extension_name));
+            if !importers.is_empty() {
+                let dtype = self.from_arrow_field(field)?;
+                let len = array.len();
+                for plugin in importers.iter() {
+                    match plugin.from_arrow_array(array, field, &dtype, self)? {
+                        // Parents such as lists reuse the Arrow offsets into this array without
+                        // checking them again, so a plugin must preserve its length, both in what
+                        // it imports and in what it hands back when it declines.
+                        ArrowImport::Imported(arr) => {
+                            vortex_ensure_eq!(
+                                arr.len(),
+                                len,
+                                "Arrow importer {} returned {} elements for an array of {}",
+                                plugin.arrow_ext_id(),
+                                arr.len(),
+                                len
+                            );
+                            vortex_ensure_eq!(
+                                arr.dtype(),
+                                &dtype,
+                                "Arrow importer must preserve the dtype inferred from its field"
+                            );
 
-        for plugin in importers.iter() {
-            let input = ArrowArrayRef::clone(current);
-            match plugin.from_arrow_array(input, field, &dtype, self)? {
-                // Parents such as lists reuse the Arrow offsets into this array without
-                // checking them again, so a plugin must preserve its length, both in what
-                // it imports and in what it hands back when it declines.
-                ArrowImport::Imported(arr) => {
-                    vortex_ensure_eq!(
-                        arr.len(),
-                        len,
-                        "Arrow importer {} returned {} elements for an array of {}",
-                        plugin.arrow_ext_id(),
-                        arr.len(),
-                        len
-                    );
-                    return Ok(Some(arr));
-                }
-                ArrowImport::Unsupported(arr) => {
-                    vortex_ensure_eq!(
-                        arr.len(),
-                        len,
-                        "Arrow importer {} declined and returned {} elements for an array of {}",
-                        plugin.arrow_ext_id(),
-                        arr.len(),
-                        len
-                    );
-                    *current = arr;
+                            return Ok(ArrowImport::Imported(arr));
+                        }
+                        ArrowImport::Unsupported(arr) => {
+                            vortex_ensure_eq!(
+                                arr.len(),
+                                len,
+                                "Arrow importer {} declined and returned {} elements for an array of {}",
+                                plugin.arrow_ext_id(),
+                                arr.len(),
+                                len
+                            );
+                            array = arr;
+                        }
+                    }
                 }
             }
         }
-        Ok(None)
+
+        Ok(ArrowImport::Unsupported(array))
     }
 
     fn step_from_arrow_array_canonical(
@@ -1179,7 +1391,7 @@ impl ArrowSession {
             DataType::LargeList(elem_field) => start_import_list::<i64>(array, elem_field, field),
             DataType::FixedSizeList(elem_field, list_size) => {
                 let fsl = array.as_fixed_size_list();
-                let validity = nulls(fsl.nulls(), field.is_nullable())?;
+                let validity = level_validity(fsl.nulls(), field.is_nullable())?;
                 Ok(ImportArrayStep::Descend {
                     frame: ImportArrayFrame::FixedSizeList {
                         list_size: *list_size as u32,
@@ -1208,7 +1420,12 @@ impl ArrowSession {
                         nullable: field.is_nullable(),
                     },
                     array: entries_array,
-                    field: entries_field.as_ref().clone(),
+                    // Only the key and value fields carry extension metadata here.
+                    field: Field::new(
+                        entries_field.name(),
+                        entries_field.data_type().clone(),
+                        entries_field.is_nullable(),
+                    ),
                 })
             }
             DataType::RunEndEncoded(ends_field, values_field) => {
@@ -1225,22 +1442,15 @@ impl ArrowSession {
     ) -> VortexResult<ImportArrayStep> {
         match frame {
             ImportArrayFrame::WrapExtension { field } => {
-                match self.rebuild_ext_dtype_by_vortex_id(&field, completed.dtype())? {
-                    Some(ext_dtype) => {
-                        ExtensionArray::try_new(ext_dtype, completed).map(|arr| {
-                            ImportArrayStep::Completed(arr.into_array())
-                        })
-                    }
+                match self.ext_dtype_to_wrap(&field, completed.dtype())? {
+                    Some(ext_dtype) => ExtensionArray::try_new(ext_dtype, completed)
+                        .map(|arr| ImportArrayStep::Completed(arr.into_array())),
                     None => Ok(ImportArrayStep::Completed(completed)),
                 }
             }
-            ImportArrayFrame::Dict { codes } => {
-                // SAFETY: arrow-rs enforces the dictionary invariants on construction, so the codes
-                // are in-bounds for the values.
-                Ok(ImportArrayStep::Completed(
-                    unsafe { DictArray::new_unchecked(codes, completed) }.into_array(),
-                ))
-            }
+            ImportArrayFrame::Dict(import) => Ok(ImportArrayStep::Completed(
+                import.finish(completed)?.into_array(),
+            )),
             ImportArrayFrame::Struct {
                 names,
                 arrow_struct,
@@ -1332,13 +1542,10 @@ fn variant_arrow_field(name: &str, nullable: bool) -> Field {
         ),
         nullable,
     )
-    .with_metadata(
-        [(
-            EXTENSION_TYPE_NAME_KEY.to_string(),
-            "arrow.parquet.variant".to_string(),
-        )]
-        .into(),
-    )
+    .with_metadata([(
+        EXTENSION_TYPE_NAME_KEY.to_string(),
+        "arrow.parquet.variant".to_string(),
+    )])
 }
 
 enum ImportDTypeTask {
@@ -1477,8 +1684,7 @@ fn step_import_data_type(
                 });
             }
             _ => {
-                return from_arrow_data_type(current, nullability)
-                    .map(ImportDTypeStep::Completed);
+                return from_arrow_data_type(current, nullability).map(ImportDTypeStep::Completed);
             }
         }
     }
@@ -1488,9 +1694,7 @@ enum ImportArrayFrame {
     WrapExtension {
         field: Field,
     },
-    Dict {
-        codes: ArrayRef,
-    },
+    Dict(DictionaryImport),
     Struct {
         names: FieldNames,
         arrow_struct: ArrowStructArray,
@@ -1544,16 +1748,15 @@ fn prepare_struct_column(
     fields: &Fields,
     idx: usize,
 ) -> VortexResult<(ArrowArrayRef, Field)> {
-    let col = arrow_struct.column(idx);
-    let child_field = &fields[idx];
-    // Arrow pushes nulls into non-nullable fields; strip before recursing
-    // so Vortex's stricter validity invariants are upheld.
-    let inner = if col.null_count() > 0 && !child_field.is_nullable() {
-        make_array(remove_nulls(col.to_data())?)
-    } else {
-        ArrowArrayRef::clone(col)
-    };
-    Ok((inner, child_field.as_ref().clone()))
+    vortex_ensure_eq!(
+        arrow_struct.num_columns(),
+        fields.len(),
+        "Arrow struct column count does not match field"
+    );
+    Ok((
+        ArrowArrayRef::clone(arrow_struct.column(idx)),
+        fields[idx].as_ref().clone(),
+    ))
 }
 
 fn start_import_struct(
@@ -1561,8 +1764,12 @@ fn start_import_struct(
     fields: &Fields,
     field: &Field,
 ) -> VortexResult<ImportArrayStep> {
-    let names = FieldNames::from_iter(fields.iter().map(|fld| FieldName::from(fld.name().as_str())));
-    let validity = nulls(arrow_struct.nulls(), field.is_nullable())?;
+    let names = FieldNames::from_iter(
+        fields
+            .iter()
+            .map(|fld| FieldName::from(fld.name().as_str())),
+    );
+    let validity = level_validity(arrow_struct.nulls(), field.is_nullable())?;
     if fields.is_empty() {
         return StructArray::try_new(names, Vec::new(), arrow_struct.len(), validity)
             .map(|arr| ImportArrayStep::Completed(arr.into_array()));
@@ -1589,7 +1796,7 @@ fn start_import_list<O: OffsetSizeTrait + IntegerPType>(
 ) -> VortexResult<ImportArrayStep> {
     let list = array.as_list::<O>();
     let (offsets, referenced) = trim_offsets(list.offsets());
-    let validity = nulls(list.nulls(), field.is_nullable())?;
+    let validity = level_validity(list.nulls(), field.is_nullable())?;
     Ok(ImportArrayStep::Descend {
         frame: ImportArrayFrame::List {
             offsets: offsets.into_array(),
@@ -1608,7 +1815,7 @@ fn start_import_list_view<O: OffsetSizeTrait + IntegerPType>(
     let list = array.as_list_view::<O>();
     let offsets = list.offsets().clone().into_array();
     let sizes = list.sizes().clone().into_array();
-    let validity = nulls(list.nulls(), field.is_nullable())?;
+    let validity = level_validity(list.nulls(), field.is_nullable())?;
     Ok(ImportArrayStep::Descend {
         frame: ImportArrayFrame::ListView {
             offsets,
@@ -1620,19 +1827,6 @@ fn start_import_list_view<O: OffsetSizeTrait + IntegerPType>(
     })
 }
 
-fn downcast_extract_run_end<R: RunEndIndexType>(
-    array: &dyn ArrowArray,
-) -> VortexResult<(ArrayRef, ArrowArrayRef, usize, usize)>
-where
-    R::Native: NativePType,
-{
-    let run_array = array
-        .as_any()
-        .downcast_ref::<RunArray<R>>()
-        .ok_or_else(|| vortex_err!("expected an Arrow RunArray, got {}", array.data_type()))?;
-    Ok(extract_run_end_parts(run_array))
-}
-
 fn start_import_run_end(
     array: &dyn ArrowArray,
     ends_field: &FieldRef,
@@ -1640,14 +1834,7 @@ fn start_import_run_end(
     field: &Field,
 ) -> VortexResult<ImportArrayStep> {
     let values_field = run_end_values_field(values_field, field.is_nullable().into());
-    let (ends, sliced_values, offset, len) = match ends_field.data_type() {
-        DataType::Int16 => downcast_extract_run_end::<Int16Type>(array)?,
-        DataType::Int32 => downcast_extract_run_end::<Int32Type>(array)?,
-        DataType::Int64 => downcast_extract_run_end::<Int64Type>(array)?,
-        ends_dt => vortex_bail!(
-            "Arrow run-end array run ends must be Int16, Int32 or Int64, got {ends_dt}"
-        ),
-    };
+    let (ends, sliced_values, offset, len) = extract_run_end_parts(array, ends_field.data_type())?;
     Ok(ImportArrayStep::Descend {
         frame: ImportArrayFrame::RunEnd { ends, offset, len },
         array: sliced_values,
@@ -1664,20 +1851,6 @@ fn run_end_values_field(values_field: &FieldRef, nullability: Nullability) -> Fi
         .with_nullable(nullability.into())
 }
 
-/// Decode the base64 `ARROW:extension:metadata` of a field whose extension name is a Vortex ID.
-///
-/// A field without that key has empty metadata, as Arrow allows.
-fn decode_ext_metadata(field: &Field) -> VortexResult<Vec<u8>> {
-    let encoded = field.extension_type_metadata().unwrap_or_default();
-
-    BASE64_STANDARD.decode(encoded).map_err(|err| {
-        vortex_err!(
-            "Arrow field {:?} must carry base64 extension metadata, got {encoded:?}: {err}",
-            field.name()
-        )
-    })
-}
-
 impl SessionVar for ArrowSession {
     fn as_any(&self) -> &dyn Any {
         self
@@ -1688,171 +1861,63 @@ impl SessionVar for ArrowSession {
     }
 }
 
-/// An [`ArrowSession`] bound to [`ArrowExportOptions`], created by [`ArrowSession::exporter`].
-#[derive(Clone, Copy, Debug)]
-pub struct ArrowExporter<'a> {
-    session: &'a ArrowSession,
-    options: &'a ArrowExportOptions,
+/// Fails unless `metadata`, the extension metadata of `field`, is the metadata of `ext_dtype`.
+pub(crate) fn ensure_ext_metadata(
+    field: &Field,
+    metadata: &[u8],
+    ext_dtype: &ExtDTypeRef,
+) -> VortexResult<()> {
+    vortex_ensure!(
+        metadata == ext_dtype.serialize_metadata()?,
+        "Arrow field {:?} must carry the metadata of {ext_dtype}, got {metadata:?}",
+        field.name()
+    );
+
+    Ok(())
 }
 
-pub(crate) enum ExecuteArrowPrep {
-    Done(ArrowArrayRef),
-    Naive {
-        array: ArrayRef,
-        data_type: Option<DataType>,
-    },
-}
-
-impl ArrowExporter<'_> {
-    pub(crate) fn options(&self) -> &ArrowExportOptions {
-        self.options
-    }
-
-    /// Execute a Vortex array into an Arrow array with the bound options.
-    ///
-    /// Behaves like [`ArrowSession::execute_arrow`]. The options are propagated to nested arrays
-    /// and to registered export plugins.
-    pub fn execute_arrow(
-        &self,
-        array: ArrayRef,
-        target: Option<&Field>,
-        ctx: &mut ExecutionCtx,
-    ) -> VortexResult<ArrowArrayRef> {
-        run_export(
-            self,
-            ExportTask::WithField {
-                array,
-                target: target.cloned(),
-            },
-            ctx,
-        )
-    }
-
-    #[expect(clippy::disallowed_methods, reason = "interning a dynamic id")]
-    pub(crate) fn prepare_execute_arrow(
-        &self,
-        array: ArrayRef,
-        target: Option<&Field>,
-        ctx: &mut ExecutionCtx,
-    ) -> VortexResult<ExecuteArrowPrep> {
-        // NOTE(aduffy): this looks strange, but we do this to keep target_field as &Field so
-        //  we can avoid cloning target when it is provided. It contains a HashMap internally that
-        //  can be expensive to copy.
-        let arrow_field;
-        let target_field = match target {
-            Some(field) => field,
-            None => {
-                arrow_field = self.session.default_arrow_export_field(array.dtype())?;
-                &arrow_field
-            }
-        };
-
-        if let Some(exported) = variant_chunks::export(self, &array, target_field, ctx)? {
-            return Ok(ExecuteArrowPrep::Done(exported));
-        }
-
-        if let Some(arrow_ext_name) = target_field.metadata().get(EXTENSION_TYPE_NAME_KEY) {
-            let arrow_ext_id = Id::new(arrow_ext_name);
-
-            // There can be multiple plugins that report support for a particular extension type.
-            // We try them in order until one of them reports a successful conversion.
-            let len = array.len();
-            let mut current = array;
-
-            for plugin in self.session.exporters(&arrow_ext_id).iter() {
-                trace!(
-                    plugin = ?plugin,
-                    extension_name = arrow_ext_name,
-                    "probing plugin for converting Arrow array"
-                );
-
-                match plugin.execute_arrow(current, target_field, self.options, ctx)? {
-                    ArrowExport::Exported(arrow) => {
-                        vortex_ensure_eq!(
-                            arrow.len(),
-                            len,
-                            "Arrow array length does not match Vortex array length after conversion to {:?}",
-                            arrow
-                        );
-                        return Ok(ExecuteArrowPrep::Done(arrow));
-                    }
-                    ArrowExport::Unsupported(array) => current = array,
-                }
-            }
-
-            if let Some(ext_dtype) = current
-                .dtype()
-                .as_extension_opt()
-                .filter(|ext_dtype| ext_dtype.id() == arrow_ext_id)
-                .cloned()
-            {
-                let storage =
-                    self.unwrap_ext_storage(current, &ext_dtype, target_field, ctx)?;
-                return Ok(ExecuteArrowPrep::Naive {
-                    array: storage,
-                    data_type: Some(target_field.data_type().clone()),
-                });
-            }
-
-            debug!(
-                extension_id = arrow_ext_name,
-                data_type = ?target_field.data_type(),
-                "unsupported Arrow extension type encountered, falling back to naive execution"
-            );
-
-            return Ok(ExecuteArrowPrep::Naive {
-                array: current,
-                data_type: Some(target_field.data_type().clone()),
-            });
-        }
-
-        Ok(ExecuteArrowPrep::Naive {
-            array,
-            data_type: target.map(|field| field.data_type().clone()),
-        })
-    }
-
-    /// Validate `target`'s Vortex extension metadata and unwrap `array` to its storage array.
-    fn unwrap_ext_storage(
-        &self,
-        array: ArrayRef,
-        ext_dtype: &ExtDTypeRef,
-        target: &Field,
-        ctx: &mut ExecutionCtx,
-    ) -> VortexResult<ArrayRef> {
-        match self
-            .session
-            .rebuild_ext_dtype_by_vortex_id(target, ext_dtype.storage_dtype())?
+#[expect(clippy::disallowed_methods, reason = "interning a dynamic id")]
+fn field_uses_plugin(field: &Field, is_registered: &impl Fn(&Id) -> bool) -> bool {
+    let mut pending = vec![field];
+    while let Some(field) = pending.pop() {
+        if field
+            .extension_type_name()
+            .is_some_and(|name| is_registered(&Id::new(name)))
         {
-            Some(target_dtype) => vortex_ensure!(
-                target_dtype == *ext_dtype,
-                "Arrow field {:?} must name {ext_dtype}, got {target_dtype}",
-                target.name()
-            ),
-            None => vortex_ensure!(
-                decode_ext_metadata(target)? == ext_dtype.serialize_metadata()?,
-                "Arrow field {:?} must carry the metadata of {ext_dtype}, got {:?}",
-                target.name(),
-                target.extension_type_metadata().unwrap_or_default()
-            ),
+            return true;
         }
-
-        Ok(array
-            .execute::<ExtensionArray>(ctx)?
-            .storage_array()
-            .clone())
+        let mut ty = field.data_type();
+        while let DataType::Dictionary(_, values) = ty {
+            ty = values;
+        }
+        match ty {
+            DataType::Struct(fields) => pending.extend(fields.iter().map(AsRef::as_ref)),
+            DataType::Union(fields, _) => pending.extend(fields.iter().map(|(_, f)| f.as_ref())),
+            DataType::List(child)
+            | DataType::LargeList(child)
+            | DataType::ListView(child)
+            | DataType::LargeListView(child)
+            | DataType::FixedSizeList(child, _)
+            | DataType::Map(child, _)
+            | DataType::RunEndEncoded(_, child) => pending.push(child),
+            _ => {}
+        }
     }
+    false
 }
 
 /// Extension trait for accessing the [`ArrowSession`] on a Vortex session.
 pub trait ArrowSessionExt: SessionExt {
-    /// Get the Arrow session.
+    /// Get the Arrow session, creating it on first use.
+    ///
+    /// The new session has no plugins, and it can look up the extension types of
+    /// [`DTypeSessionExt::dtypes`] by Vortex ID.
     fn arrow(&self) -> SessionGuard<'_, ArrowSession>;
 }
 
 impl<S: SessionExt> ArrowSessionExt for S {
     fn arrow(&self) -> SessionGuard<'_, ArrowSession> {
-        self.get::<ArrowSession>()
+        self.get_or_insert_with(|| ArrowSession::new(&self.dtypes()))
     }
 }
 
@@ -1863,6 +1928,7 @@ mod tests {
     use std::sync::LazyLock;
 
     use arrow_array::DictionaryArray;
+    use arrow_array::FixedSizeListArray as ArrowFixedSizeListArray;
     use arrow_array::GenericListArray;
     use arrow_array::GenericListViewArray;
     use arrow_array::Int32Array;
@@ -1870,25 +1936,35 @@ mod tests {
     use arrow_array::MapArray;
     use arrow_array::StringArray;
     use arrow_array::StructArray;
+    use arrow_array::new_null_array;
     use arrow_array::types::Int32Type;
+    use arrow_buffer::NullBuffer;
     use arrow_buffer::OffsetBuffer;
     use arrow_buffer::ScalarBuffer;
     use arrow_schema::DataType;
     use arrow_schema::Field;
     use arrow_schema::FieldRef;
     use arrow_schema::Fields;
+    use arrow_schema::Metadata;
     use rstest::rstest;
     use vortex_array::IntoArray;
     use vortex_array::VortexSessionExecute as _;
     use vortex_array::arrays::Dict;
+    use vortex_array::arrays::FixedSizeList;
     use vortex_array::arrays::ListArray;
     use vortex_array::arrays::PrimitiveArray;
+    use vortex_array::arrays::StructArray as VortexStructArray;
     use vortex_array::arrays::VarBinViewArray;
+    use vortex_array::arrays::fixed_size_list::FixedSizeListArraySlotsExt;
     use vortex_array::assert_arrays_eq;
     use vortex_array::dtype::DType;
     use vortex_array::dtype::Nullability;
     use vortex_array::dtype::PType;
+    use vortex_array::dtype::extension::ExtDType;
+    use vortex_array::dtype::extension::ExtVTable;
+    use vortex_array::scalar::ScalarValue;
     use vortex_array::validity::Validity;
+    use vortex_buffer::buffer;
     use vortex_error::VortexResult;
     use vortex_session::VortexSession;
     use vortex_session::registry::CachedId;
@@ -1929,7 +2005,7 @@ mod tests {
                 ))
             }
         };
-        let session = ArrowSession::default();
+        let session = SESSION.arrow();
         let sliced = session.from_arrow_array(lists(0..1000).slice(start, len), false)?;
         let fresh = session.from_arrow_array(lists(start as i64..(start + len) as i64), false)?;
         assert_eq!(sliced.nbytes(), fresh.nbytes());
@@ -1950,7 +2026,7 @@ mod tests {
 
     #[test]
     fn from_arrow_fields_matches_schema_conversion() -> VortexResult<()> {
-        let session = ArrowSession::default();
+        let session = SESSION.arrow();
         let fields = Fields::from(vec![
             Field::new("a", DataType::Int32, false),
             Field::new("b", DataType::Utf8View, true),
@@ -1971,7 +2047,7 @@ mod tests {
 
     #[test]
     fn from_arrow_field_maps_variant_without_importer() -> VortexResult<()> {
-        let session = ArrowSession::default();
+        let session = SESSION.arrow();
         let storage = DataType::Struct(
             vec![
                 Field::new("metadata", DataType::BinaryView, false),
@@ -1979,13 +2055,10 @@ mod tests {
             ]
             .into(),
         );
-        let field = Field::new("v", storage, true).with_metadata(
-            [(
-                "ARROW:extension:name".to_string(),
-                "arrow.parquet.variant".to_string(),
-            )]
-            .into(),
-        );
+        let field = Field::new("v", storage, true).with_metadata([(
+            "ARROW:extension:name".to_string(),
+            "arrow.parquet.variant".to_string(),
+        )]);
         assert_eq!(
             session.from_arrow_field(&field)?,
             DType::Variant(Nullability::Nullable)
@@ -2045,7 +2118,8 @@ mod tests {
     #[case::plain(None)]
     #[case::extension_name(Some(*REJECT_DICTIONARY_ID))]
     fn dictionary_imports_as_dict_encoding(#[case] extension_name: Option<Id>) -> VortexResult<()> {
-        let session = ArrowSession::default();
+        let vortex_session = VortexSession::empty();
+        let session = vortex_session.arrow();
         session.register_importer(Arc::new(DictionaryRejectingImporter));
         let dict: ArrowArrayRef = Arc::new(DictionaryArray::<Int32Type>::try_new(
             Int32Array::from(vec![0, 1, 0, 1]),
@@ -2054,7 +2128,7 @@ mod tests {
         let metadata = extension_name
             .map(|id| (EXTENSION_TYPE_NAME_KEY.to_string(), id.to_string()))
             .into_iter()
-            .collect();
+            .collect::<Metadata>();
         let field = Field::new("s", dict.data_type().clone(), false).with_metadata(metadata);
 
         let dtype = session.from_arrow_field(&field)?;
@@ -2113,15 +2187,10 @@ mod tests {
     }
 
     fn truncated_field(name: &str, data_type: DataType) -> FieldRef {
-        Arc::new(
-            Field::new(name, data_type, false).with_metadata(
-                [(
-                    EXTENSION_TYPE_NAME_KEY.to_string(),
-                    "test.truncate".to_string(),
-                )]
-                .into(),
-            ),
-        )
+        Arc::new(Field::new(name, data_type, false).with_metadata([(
+            EXTENSION_TYPE_NAME_KEY.to_string(),
+            "test.truncate".to_string(),
+        )]))
     }
 
     fn list_with_truncated_child() -> ArrowArrayRef {
@@ -2143,24 +2212,52 @@ mod tests {
         ))
     }
 
-    fn map_with_truncated_child() -> ArrowArrayRef {
+    fn map_entries_with_value_field(value_field: FieldRef) -> StructArray {
         let key_field = Arc::new(Field::new("key", DataType::Int64, false));
-        let value_field = Arc::new(Field::new("value", DataType::Int64, false));
-        let entries = StructArray::new(
+
+        StructArray::new(
             Fields::from(vec![key_field, value_field]),
             vec![
                 Arc::new(Int64Array::from_iter_values(0..5)),
                 Arc::new(Int64Array::from_iter_values(5..10)),
             ],
             None,
-        );
+        )
+    }
+
+    fn map_with_truncated_child() -> ArrowArrayRef {
+        let entries = map_entries_with_value_field(truncated_field("value", DataType::Int64));
         Arc::new(MapArray::new(
-            truncated_field("entries", entries.data_type().clone()),
+            Arc::new(Field::new("entries", entries.data_type().clone(), false)),
             OffsetBuffer::new(vec![0, 5].into()),
             entries,
             None,
             false,
         ))
+    }
+
+    #[test]
+    fn test_map_entries_ignore_import_plugins() -> VortexResult<()> {
+        let vortex_session = VortexSession::empty();
+        let session = vortex_session.arrow();
+        session.register_importer(Arc::new(TruncatingImporter { decline: false }));
+
+        let value_field = Arc::new(Field::new("value", DataType::Int64, false));
+        let entries = map_entries_with_value_field(value_field);
+        let map = MapArray::new(
+            truncated_field("entries", entries.data_type().clone()),
+            OffsetBuffer::new(vec![0, 5].into()),
+            entries,
+            None,
+            false,
+        );
+        let field = Field::new("map", map.data_type().clone(), false);
+        let expected_dtype = session.from_arrow_field(&field)?;
+
+        let imported = session.from_arrow_array(Arc::new(map), &field)?;
+        assert_eq!(imported.dtype(), &expected_dtype);
+
+        Ok(())
     }
 
     #[rstest]
@@ -2171,7 +2268,8 @@ mod tests {
         #[case] array: ArrowArrayRef,
         #[values(false, true)] decline: bool,
     ) {
-        let session = ArrowSession::default();
+        let vortex_session = VortexSession::empty();
+        let session = vortex_session.arrow();
         session.register_importer(Arc::new(TruncatingImporter { decline }));
 
         let err = session
@@ -2181,6 +2279,381 @@ mod tests {
             err.to_string()
                 .contains("returned 4 elements for an array of 5"),
             "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn test_import_struct_with_non_nullable_descendants_under_null_row() -> VortexResult<()> {
+        let row_nulls = NullBuffer::from(vec![true, false]);
+        let inner = StructArray::try_new(
+            Fields::from(vec![Field::new("x", DataType::Int32, false)]),
+            vec![Arc::new(Int32Array::from(vec![Some(1), None]))],
+            Some(row_nulls.clone()),
+        )?;
+        let outer = StructArray::try_new(
+            Fields::from(vec![Field::new("inner", inner.data_type().clone(), false)]),
+            vec![Arc::new(inner)],
+            Some(row_nulls),
+        )?;
+        let imported = SESSION.arrow().from_arrow_array(Arc::new(outer), true)?;
+
+        let inner = VortexStructArray::from_fields(&[("x", buffer![1i32, 0].into_array())])?;
+        let expected = VortexStructArray::try_new(
+            FieldNames::from(["inner"]),
+            vec![inner.into_array()],
+            2,
+            Validity::from_iter([true, false]),
+        )?;
+        assert_arrays_eq!(imported, expected, &mut SESSION.create_execution_ctx());
+        Ok(())
+    }
+
+    /// A list element field of nullable `i32` values.
+    fn nullable_item() -> FieldRef {
+        Arc::new(Field::new_list_field(DataType::Int32, true))
+    }
+
+    /// A map from `i32` keys to nullable `i32` values.
+    fn int_map_type() -> DataType {
+        let entries = Field::new_struct(
+            "entries",
+            vec![
+                Field::new("key", DataType::Int32, false),
+                Field::new("value", DataType::Int32, true),
+            ],
+            false,
+        );
+        DataType::Map(Arc::new(entries), false)
+    }
+
+    /// Create a dictionary with one null key and one available value.
+    fn dictionary_with_null_key() -> ArrowArrayRef {
+        Arc::new(DictionaryArray::<Int32Type>::new(
+            Int32Array::new_null(1),
+            Arc::new(StringArray::from(vec!["a"])),
+        ))
+    }
+
+    /// Outer joins can produce null rows with nulls in declared non-nullable fields.
+    #[rstest]
+    #[case::list(new_null_array(&DataType::List(nullable_item()), 1))]
+    #[case::large_list(new_null_array(&DataType::LargeList(nullable_item()), 1))]
+    #[case::fixed_size_list(new_null_array(&DataType::FixedSizeList(nullable_item(), 2), 1))]
+    #[case::list_view(new_null_array(&DataType::ListView(nullable_item()), 1))]
+    #[case::large_list_view(new_null_array(&DataType::LargeListView(nullable_item()), 1))]
+    #[case::map(new_null_array(&int_map_type(), 1))]
+    #[case::dictionary(dictionary_with_null_key())]
+    fn test_struct_with_null_children_preserves_declared_dtype(
+        #[case] child: ArrowArrayRef,
+    ) -> VortexResult<()> {
+        let row = StructArray::try_new(
+            Fields::from(vec![Field::new("c", child.data_type().clone(), false)]),
+            vec![child],
+            Some(NullBuffer::new_null(1)),
+        )?;
+        let field = Field::new("s", row.data_type().clone(), true);
+        let session = SESSION.arrow();
+        let imported = session.from_arrow_array(Arc::new(row), &field)?;
+        assert_eq!(imported.dtype(), &session.from_arrow_field(&field)?);
+        Ok(())
+    }
+
+    #[test]
+    fn test_dictionary_without_values_in_null_list_gets_zero_entry() -> VortexResult<()> {
+        let dictionary = DataType::Dictionary(Box::new(DataType::Int32), Box::new(DataType::Utf8));
+        let element = Arc::new(Field::new_list_field(dictionary, false));
+        let lists = new_null_array(&DataType::FixedSizeList(element, 2), 1);
+        let imported = SESSION.arrow().from_arrow_array(lists, true)?;
+
+        let expected = VarBinViewArray::from_iter_str(["", ""]);
+        let imported = imported.as_::<FixedSizeList>();
+        assert_arrays_eq!(
+            imported.elements(),
+            expected,
+            &mut SESSION.create_execution_ctx()
+        );
+        Ok(())
+    }
+
+    /// Build the structs `[{x: null}, null]` and a field that declares `x` non-nullable.
+    fn struct_with_null_in_valid_row() -> (ArrowArrayRef, Field) {
+        let rows = StructArray::new(
+            Fields::from(vec![Field::new("x", DataType::Int32, true)]),
+            vec![Arc::new(Int32Array::from(vec![None, Some(5)]))],
+            Some(NullBuffer::from(vec![true, false])),
+        );
+        let field = Field::new_struct("s", vec![Field::new("x", DataType::Int32, false)], true);
+        (Arc::new(rows), field)
+    }
+
+    /// Build the lists `[[1, null], null]` and a field that declares the elements non-nullable.
+    fn fixed_size_list_with_null_in_valid_row() -> (ArrowArrayRef, Field) {
+        let lists = ArrowFixedSizeListArray::new(
+            nullable_item(),
+            2,
+            Arc::new(Int32Array::from(vec![Some(1), None, Some(3), Some(4)])),
+            Some(NullBuffer::from(vec![true, false])),
+        );
+        let element = Field::new_list_field(DataType::Int32, false);
+        let field = Field::new_fixed_size_list("l", element, 2, true);
+        (Arc::new(lists), field)
+    }
+
+    #[rstest]
+    #[case::struct_field(
+        struct_with_null_in_valid_row(),
+        VortexStructArray::new(
+            FieldNames::from(["x"]),
+            vec![buffer![0i32, 5].into_array()],
+            2,
+            Validity::from_iter([true, false]),
+        ).into_array(),
+    )]
+    #[case::fixed_size_list_element(
+        fixed_size_list_with_null_in_valid_row(),
+        FixedSizeListArray::new(
+            buffer![1i32, 0, 3, 4].into_array(),
+            2,
+            Validity::from_iter([true, false]),
+            2,
+        ).into_array(),
+    )]
+    fn test_declared_non_nullable_leaf_fills_null_in_valid_row(
+        #[case] input: (ArrowArrayRef, Field),
+        #[case] expected: ArrayRef,
+    ) -> VortexResult<()> {
+        let (array, field) = input;
+        let imported = SESSION.arrow().from_arrow_array(array, &field)?;
+        assert_arrays_eq!(imported, expected, &mut SESSION.create_execution_ctx());
+        Ok(())
+    }
+
+    /// An extension type over any storage dtype.
+    ///
+    /// Its metadata is the storage dtype that it declares, which it reads back from the stored
+    /// storage, so its serialized metadata is empty.
+    #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+    struct AnyStorage;
+
+    impl ExtVTable for AnyStorage {
+        type Metadata = DType;
+        type StoredMetadata = ();
+        type NativeValue<'a> = &'a ScalarValue;
+
+        fn id(&self) -> ExtId {
+            static ID: CachedId = CachedId::new("test.any_storage");
+            *ID
+        }
+
+        fn serialize_metadata(&self, _metadata: &DType) -> VortexResult<Vec<u8>> {
+            Ok(Vec::new())
+        }
+
+        fn deserialize_metadata(&self, _metadata: &[u8]) -> VortexResult<()> {
+            Ok(())
+        }
+
+        fn metadata_from_storage(
+            &self,
+            _stored_metadata: (),
+            storage_dtype: &DType,
+        ) -> VortexResult<DType> {
+            Ok(storage_dtype.clone())
+        }
+
+        fn storage_dtype(metadata: &DType) -> DType {
+            metadata.clone()
+        }
+
+        fn unpack_native<'a>(
+            _ext_dtype: &'a ExtDType<Self>,
+            storage_value: &'a ScalarValue,
+        ) -> VortexResult<&'a ScalarValue> {
+            Ok(storage_value)
+        }
+    }
+
+    /// An [`AnyStorage`] dtype over `storage`.
+    fn any_storage(storage: DType) -> VortexResult<ExtDTypeRef> {
+        Ok(ExtDType::try_from_storage_with_vtable(AnyStorage, (), storage)?.erased())
+    }
+
+    /// The Arrow lists `[[{x: 1}], [{x: null}]]` with nullable fields at every level, where
+    /// `list_nulls` is the validity of the two lists.
+    fn lists_of_points(list_nulls: Option<NullBuffer>) -> ArrowArrayRef {
+        let points = StructArray::new(
+            Fields::from(vec![Field::new("x", DataType::Int32, true)]),
+            vec![Arc::new(Int32Array::from(vec![Some(1), None]))],
+            None,
+        );
+        Arc::new(GenericListArray::<i32>::new(
+            Arc::new(Field::new("item", points.data_type().clone(), true)),
+            OffsetBuffer::new(vec![0, 1, 2].into()),
+            Arc::new(points),
+            list_nulls,
+        ))
+    }
+
+    /// Nullable lists of `{x: i32}` points, non-nullable below the lists.
+    fn lists_of_points_dtype() -> DType {
+        let x = DType::Primitive(PType::I32, Nullability::NonNullable);
+        let point = DType::Struct(
+            StructFields::from_iter([("x", x)]),
+            Nullability::NonNullable,
+        );
+        DType::List(Arc::new(point), Nullability::Nullable)
+    }
+
+    #[rstest]
+    #[case::valid_rows(lists_of_points(None), &[1, 0], &[0, 1, 2], Validity::AllValid)]
+    #[case::under_null_row(
+        lists_of_points(Some(NullBuffer::from(vec![true, false]))),
+        &[1, 0],
+        &[0, 1, 2],
+        Validity::from_iter([true, false]),
+    )]
+    #[case::outside_sliced_rows(
+        lists_of_points(None).slice(0, 1),
+        &[1],
+        &[0, 1],
+        Validity::AllValid,
+    )]
+    fn test_from_arrow_storage_fills_null_coordinates(
+        #[case] lists: ArrowArrayRef,
+        #[case] expected_coordinates: &[i32],
+        #[case] expected_offsets: &[i32],
+        #[case] validity: Validity,
+    ) -> VortexResult<()> {
+        let ext = any_storage(lists_of_points_dtype())?;
+        let imported = SESSION.arrow().from_arrow_storage(lists, &ext)?;
+
+        let mut ctx = SESSION.create_execution_ctx();
+        let coordinates = PrimitiveArray::from_iter(expected_coordinates.iter().copied());
+        let points = VortexStructArray::from_fields(&[("x", coordinates.into_array())])?;
+        let lists = ListArray::try_new(
+            points.into_array(),
+            PrimitiveArray::from_iter(expected_offsets.iter().copied()).into_array(),
+            validity,
+            &mut ctx,
+        )?;
+        let expected = ExtensionArray::try_new(ext, lists.into_array())?;
+        assert_arrays_eq!(imported, expected, &mut ctx);
+        Ok(())
+    }
+
+    /// Arrow storage `{x: i32, y: i32}` against declared storage with other field names, field
+    /// order, or types.
+    #[rstest]
+    #[case::names(["x", "z"], [PType::I32, PType::I32])]
+    #[case::order(["y", "x"], [PType::I32, PType::I32])]
+    #[case::types(["x", "y"], [PType::I64, PType::I32])]
+    fn test_from_arrow_storage_rejects_other_fields(
+        #[case] names: [&str; 2],
+        #[case] ptypes: [PType; 2],
+    ) -> VortexResult<()> {
+        let point: ArrowArrayRef = Arc::new(StructArray::from(vec![
+            (
+                Arc::new(Field::new("x", DataType::Int32, false)),
+                Arc::new(Int32Array::from(vec![1])) as ArrowArrayRef,
+            ),
+            (
+                Arc::new(Field::new("y", DataType::Int32, false)),
+                Arc::new(Int32Array::from(vec![2])) as ArrowArrayRef,
+            ),
+        ]));
+        let fields = ptypes.map(|ptype| DType::Primitive(ptype, Nullability::NonNullable));
+        let storage = DType::Struct(
+            StructFields::new(FieldNames::from(names), fields.to_vec()),
+            Nullability::NonNullable,
+        );
+
+        let err = SESSION
+            .arrow()
+            .from_arrow_storage(point, &any_storage(storage)?)
+            .expect_err("storage with other fields must fail the import");
+        assert!(
+            err.to_string()
+                .contains("Arrow storage of test.any_storage must convert to"),
+            "unexpected error: {err}"
+        );
+        Ok(())
+    }
+
+    const EXPORTER_NAME: &str = "test.exporter";
+    static EXPORTER_ID: CachedId = CachedId::new(EXPORTER_NAME);
+
+    /// Declines every array, because the tests only need an exporter registered under its name.
+    #[derive(Debug)]
+    struct DecliningExporter;
+
+    impl ArrowExportVTable for DecliningExporter {
+        fn arrow_ext_id(&self) -> Id {
+            *EXPORTER_ID
+        }
+
+        fn vortex_id(&self) -> Id {
+            *EXPORTER_ID
+        }
+
+        fn to_arrow_field(
+            &self,
+            _name: &str,
+            _dtype: &DType,
+            _session: &ArrowSession,
+        ) -> VortexResult<Option<Field>> {
+            Ok(None)
+        }
+
+        fn execute_arrow(
+            &self,
+            array: ArrayRef,
+            _target: &Field,
+            _options: &ArrowExportOptions,
+            _ctx: &mut ExecutionCtx,
+        ) -> VortexResult<ArrowExport> {
+            Ok(ArrowExport::Unsupported(array))
+        }
+    }
+
+    /// An `Int32` field that names `extension_name`, or a plain one without it.
+    fn leaf(extension_name: Option<&str>) -> FieldRef {
+        let mut leaf = Field::new("leaf", DataType::Int32, true);
+        if let Some(name) = extension_name {
+            leaf = leaf.with_metadata(Metadata::from_iter([(
+                EXTENSION_TYPE_NAME_KEY.to_string(),
+                name.to_string(),
+            )]));
+        }
+
+        Arc::new(leaf)
+    }
+
+    /// Only a leaf that names a registered exporter makes an export call a plugin, at any depth.
+    #[rstest]
+    #[case::top_level(     |leaf: FieldRef| leaf.as_ref().clone())]
+    #[case::struct_child(  |leaf: FieldRef| Field::new_struct("a", vec![leaf], true))]
+    #[case::list_item(     |leaf: FieldRef| Field::new_list("a", leaf, true))]
+    #[case::run_end_values(|leaf: FieldRef| {
+        let run_ends = Arc::new(Field::new("run_ends", DataType::Int32, false));
+        Field::new("a", DataType::RunEndEncoded(run_ends, leaf), true)
+    })]
+    #[case::dictionary_values(|leaf: FieldRef| {
+        Field::new_dictionary("a", DataType::Int32, DataType::Struct(vec![leaf].into()), true)
+    })]
+    fn test_exports_without_plugins_finds_exporters_at_any_depth(
+        #[case] wrap: fn(FieldRef) -> Field,
+        #[values(None, Some("test.unregistered"), Some(EXPORTER_NAME))] leaf_name: Option<&str>,
+    ) {
+        let vortex_session = VortexSession::empty();
+        let session = vortex_session.arrow();
+        session.register_exporter(Arc::new(DecliningExporter));
+
+        let field = wrap(leaf(leaf_name));
+        let leaf_names_exporter = leaf_name == Some(EXPORTER_NAME);
+
+        assert_eq!(
+            session.exports_without_plugins(&field),
+            !leaf_names_exporter
         );
     }
 
@@ -2213,8 +2686,8 @@ mod tests {
         use vortex_error::vortex_err;
         use vortex_session::VortexSession;
 
-        use crate::ArrowExportOptions;
         use crate::ArrowSessionExt;
+        use crate::ExecuteArrowExt;
 
         fn build_deep_session_fixture(
             depth: usize,
@@ -2231,10 +2704,8 @@ mod tests {
                 // Seed the leaf inside a DictionaryArray so dictionary import/export participates
                 // without hitting arrow_cast's lack of Dictionary-over-Map packing.
                 let base: ArrowArrayRef = Arc::new(Int32Array::from(vec![10, 20]));
-                let dict = DictionaryArray::<Int32Type>::try_new(
-                    Int32Array::from(vec![0, 1]),
-                    base,
-                )?;
+                let dict =
+                    DictionaryArray::<Int32Type>::try_new(Int32Array::from(vec![0, 1]), base)?;
                 let dict_dt = dict.data_type().clone();
                 (Arc::new(dict), Field::new("leaf", dict_dt, false))
             };
@@ -2297,11 +2768,8 @@ mod tests {
                             vec![Arc::new(Int32Array::from(vec![1, 2])), array],
                             None,
                         );
-                        let entries_field = Arc::new(Field::new_struct(
-                            "entries",
-                            entry_fields,
-                            false,
-                        ));
+                        let entries_field =
+                            Arc::new(Field::new_struct("entries", entry_fields, false));
                         let dt = DataType::Map(Arc::clone(&entries_field), false);
                         let map = ArrowMapArray::new(
                             entries_field,
@@ -2328,8 +2796,7 @@ mod tests {
         #[test]
         fn deep_dictionary_nesting_imports_iteratively_on_small_stack() -> VortexResult<()> {
             let depth = 2048;
-            let mut array: ArrowArrayRef =
-                Arc::new(StringArray::from(vec!["alpha", "beta"]));
+            let mut array: ArrowArrayRef = Arc::new(StringArray::from(vec!["alpha", "beta"]));
             for _ in 0..depth {
                 array = Arc::new(DictionaryArray::<Int32Type>::try_new(
                     Int32Array::from(vec![0, 1]),
@@ -2347,10 +2814,7 @@ mod tests {
                     let vx_arr = arrow_session.from_arrow_array(array, &field)?;
                     assert_eq!(vx_arr.dtype(), &vx_dtype);
                     let mut ctx = vx_session.create_execution_ctx();
-                    let options = ArrowExportOptions::default();
-                    let arrow_out = arrow_session
-                        .exporter(&options)
-                        .execute_arrow(vx_arr.clone(), Some(&field), &mut ctx)?;
+                    let arrow_out = vx_arr.clone().execute_arrow(Some(&field), &mut ctx)?;
                     Ok((vx_arr, arrow_out))
                 })
                 .map_err(|err| vortex_err!("spawn 128 KiB thread: {err}"))?;
@@ -2388,33 +2852,35 @@ mod tests {
 
             let handle = thread::Builder::new()
                 .stack_size(128 * 1024)
-                .spawn(move || -> VortexResult<(ArrayRef, ArrowArrayRef, ArrowArrayRef)> {
-                    let vx_session = VortexSession::empty();
-                    let arrow_session = vx_session.arrow();
+                .spawn(
+                    move || -> VortexResult<(ArrayRef, ArrowArrayRef, ArrowArrayRef)> {
+                        let vx_session = VortexSession::empty();
+                        let arrow_session = vx_session.arrow();
 
-                    let vx_dtype = arrow_session.from_arrow_field(&field_in)?;
-                    let rt_field = arrow_session.to_arrow_field(field_in.name(), &vx_dtype)?;
-                    assert_eq!(rt_field.name(), field_in.name());
-                    let fields = Fields::from(vec![FieldRef::new(field_in.clone())]);
-                    let vx_fields = arrow_session.from_arrow_fields(&fields)?;
-                    assert_eq!(vx_fields.field_by_index(0), Some(vx_dtype));
+                        let vx_dtype = arrow_session.from_arrow_field(&field_in)?;
+                        let rt_field = arrow_session.to_arrow_field(field_in.name(), &vx_dtype)?;
+                        assert_eq!(rt_field.name(), field_in.name());
+                        let fields = Fields::from(vec![FieldRef::new(field_in.clone())]);
+                        let vx_fields = arrow_session.from_arrow_fields(&fields)?;
+                        assert_eq!(vx_fields.field_by_index(0), Some(vx_dtype));
 
-                    let vx_arr = arrow_session.from_arrow_array(arrow_in, &field_in)?;
-                    let vx_inferred_input =
-                        arrow_session.from_arrow_array(inferred_arr, &inferred_field)?;
-                    let mut ctx = vx_session.create_execution_ctx();
-                    let options = ArrowExportOptions::default();
-                    let exporter = arrow_session.exporter(&options);
-                    let arrow_out =
-                        exporter.execute_arrow(vx_arr.clone(), Some(&field_in), &mut ctx)?;
-                    let arrow_inferred =
-                        exporter.execute_arrow(vx_inferred_input, None, &mut ctx)?;
-                    assert_eq!(arrow_out.len(), 2);
-                    assert_eq!(arrow_inferred.len(), 2);
+                        let vx_arr = arrow_session.from_arrow_array(arrow_in, &field_in)?;
+                        let vx_inferred_input =
+                            arrow_session.from_arrow_array(inferred_arr, &inferred_field)?;
+                        let mut ctx = vx_session.create_execution_ctx();
+                        let arrow_out = vx_arr.clone().execute_arrow(Some(&field_in), &mut ctx)?;
+                        let arrow_inferred = vx_inferred_input.execute_arrow(None, &mut ctx)?;
+                        assert_eq!(arrow_out.len(), 2);
+                        assert_eq!(arrow_inferred.len(), 2);
 
-                    assert!(arrow_session.from_arrow_array(arrow_err, &field_err).is_err());
-                    Ok((vx_arr, arrow_out, arrow_inferred))
-                })
+                        assert!(
+                            arrow_session
+                                .from_arrow_array(arrow_err, &field_err)
+                                .is_err()
+                        );
+                        Ok((vx_arr, arrow_out, arrow_inferred))
+                    },
+                )
                 .map_err(|err| vortex_err!("spawn 128 KiB thread: {err}"))?;
 
             let (vx_arr, arrow_out, arrow_inferred) = handle
@@ -2437,12 +2903,10 @@ mod tests {
             let rt_field = arrow_session.to_arrow_field(field_in.name(), &vx_dtype)?;
             assert_eq!(rt_field.name(), field_in.name());
 
-            let vx_arr = arrow_session.from_arrow_array(ArrowArrayRef::clone(&arrow_in), &field_in)?;
+            let vx_arr =
+                arrow_session.from_arrow_array(ArrowArrayRef::clone(&arrow_in), &field_in)?;
             let mut ctx = vx_session.create_execution_ctx();
-            let options = ArrowExportOptions::default();
-            let arrow_out = arrow_session
-                .exporter(&options)
-                .execute_arrow(vx_arr, Some(&field_in), &mut ctx)?;
+            let arrow_out = vx_arr.execute_arrow(Some(&field_in), &mut ctx)?;
             assert_eq!(arrow_out.len(), arrow_in.len());
             assert_eq!(arrow_out.data_type(), arrow_in.data_type());
             Ok(())
@@ -2453,12 +2917,10 @@ mod tests {
             let (arrow_in, field_in) = build_deep_session_fixture(6, false)?;
             let vx_session = VortexSession::empty();
             let arrow_session = vx_session.arrow();
-            let vx_arr = arrow_session.from_arrow_array(ArrowArrayRef::clone(&arrow_in), &field_in)?;
+            let vx_arr =
+                arrow_session.from_arrow_array(ArrowArrayRef::clone(&arrow_in), &field_in)?;
             let mut ctx = vx_session.create_execution_ctx();
-            let options = ArrowExportOptions::default();
-            let arrow_out = arrow_session
-                .exporter(&options)
-                .execute_arrow(vx_arr, Some(&field_in), &mut ctx)?;
+            let arrow_out = vx_arr.execute_arrow(Some(&field_in), &mut ctx)?;
             assert_eq!(arrow_out.to_data(), arrow_in.to_data());
             Ok(())
         }

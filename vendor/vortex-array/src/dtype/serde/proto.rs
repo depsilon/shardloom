@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright the Vortex contributors
+// Modified by ShardLoom. See README.shardloom.md for the local changes.
 
 use vortex_error::VortexError;
 use vortex_error::VortexResult;
@@ -566,6 +567,10 @@ mod tests {
         };
         assert_eq!(ext.id().as_ref(), "vortex.test.foreign_ext");
         assert_eq!(ext.serialize_metadata().unwrap(), vec![1, 2, 3]);
+        assert_eq!(
+            ext.storage_dtype(),
+            &DType::Primitive(PType::I32, Nullability::NonNullable)
+        );
 
         let mut roundtrip = pb::DType::try_from(&dtype).unwrap();
         let DtypeType::Extension(roundtrip_ext) = roundtrip.dtype_type.take().unwrap() else {

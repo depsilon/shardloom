@@ -60,7 +60,7 @@ impl Timestamp {
                 unit: time_unit,
                 tz: timezone,
             },
-            DType::Primitive(PType::I64, nullability),
+            nullability,
         )
     }
 
@@ -107,7 +107,7 @@ impl fmt::Display for TimestampOptions {
 }
 
 /// Resolve an Arrow timestamp timezone, accepting IANA names and fixed offsets.
-pub(crate) fn resolve_time_zone(name: Option<&str>) -> VortexResult<TimeZone> {
+pub fn resolve_time_zone(name: Option<&str>) -> VortexResult<TimeZone> {
     Ok(match name {
         Some(name) if name.starts_with('+') || name.starts_with('-') => {
             DateTimeParser::new().parse_time_zone(name)?
@@ -120,6 +120,30 @@ pub(crate) fn resolve_time_zone(name: Option<&str>) -> VortexResult<TimeZone> {
         }
         None => TimeZone::UTC,
     })
+}
+
+/// Shift a timestamp count into the local wall-clock time of `zone`.
+///
+/// The whole days and the remainder of the result give the local date and time of day. A timestamp
+/// without a time zone already counts local time, so a `None` zone returns the count unchanged.
+///
+/// The result is an `i128` because the shift can move a count near either end of the `i64` range
+/// past that end.
+pub fn local_count(value: i64, unit: TimeUnit, zone: Option<&TimeZone>) -> VortexResult<i128> {
+    let Some(zone) = zone else {
+        return Ok(i128::from(value));
+    };
+
+    let units_per_second = TimeUnit::Seconds.nanos_per_unit() / unit.nanos_per_unit();
+    let offset = if let Ok(offset) = zone.to_fixed_offset() {
+        offset
+    } else {
+        let second = value.div_euclid(units_per_second);
+        let nanos = value.rem_euclid(units_per_second) * unit.nanos_per_unit();
+        zone.to_offset(jiff::Timestamp::new(second, i32::try_from(nanos)?)?)
+    };
+
+    Ok(i128::from(value) + i128::from(offset.seconds()) * i128::from(units_per_second))
 }
 
 /// Unpacked value of a [`Timestamp`] extension scalar.
@@ -158,7 +182,7 @@ impl fmt::Display for TimestampValue<'_> {
                 None => return write!(f, "{timestamp}"),
                 Some(tz) => {
                     if let Ok(zone) = resolve_time_zone(Some(tz)) {
-                        return write!(f, "{}", timestamp.to_zoned(zone));
+                        return write!(f, "{}", timestamp.to_zoned_datetime(zone));
                     }
                 }
             }
@@ -173,6 +197,7 @@ impl fmt::Display for TimestampValue<'_> {
 
 impl ExtVTable for Timestamp {
     type Metadata = TimestampOptions;
+    type StoredMetadata = Self::Metadata;
 
     type NativeValue<'a> = TimestampValue<'a>;
 
@@ -204,7 +229,7 @@ impl ExtVTable for Timestamp {
         Ok(bytes)
     }
 
-    fn deserialize_metadata(&self, data: &[u8]) -> VortexResult<Self::Metadata> {
+    fn deserialize_metadata(&self, data: &[u8]) -> VortexResult<Self::StoredMetadata> {
         vortex_ensure!(
             data.len() >= 3,
             "Timestamp metadata must have at least 3 bytes, got {}",
@@ -243,17 +268,25 @@ impl ExtVTable for Timestamp {
         })
     }
 
-    fn validate_dtype(ext_dtype: &ExtDType<Self>) -> VortexResult<()> {
+    fn metadata_from_storage(
+        &self,
+        stored_metadata: Self::StoredMetadata,
+        _storage_dtype: &DType,
+    ) -> VortexResult<Self::Metadata> {
+        Ok(stored_metadata)
+    }
+
+    fn storage_dtype(_metadata: &Self::Metadata) -> DType {
+        DType::Primitive(PType::I64, Nullability::NonNullable)
+    }
+
+    fn validate_metadata(metadata: &Self::Metadata) -> VortexResult<()> {
         vortex_ensure!(
-            matches!(ext_dtype.storage_dtype(), DType::Primitive(PType::I64, _)),
-            "Timestamp storage dtype must be i64"
-        );
-        vortex_ensure!(
-            ext_dtype.metadata().unit != TimeUnit::Days,
+            metadata.unit != TimeUnit::Days,
             "Timestamp time unit must be finer than days, got {:?}",
-            ext_dtype.metadata().unit
+            metadata.unit
         );
-        resolve_time_zone(ext_dtype.metadata().tz.as_deref())?;
+        resolve_time_zone(metadata.tz.as_deref())?;
 
         Ok(())
     }

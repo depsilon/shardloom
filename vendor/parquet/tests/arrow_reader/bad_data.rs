@@ -36,6 +36,7 @@ static KNOWN_FILES: &[&str] = &[
     "ARROW-GH-43605.parquet",
     "ARROW-RS-GH-6229-DICTHEADER.parquet",
     "ARROW-RS-GH-6229-LEVELS.parquet",
+    "ARROW-RS-GH-11261-FLBA-DICT.parquet",
     "ARROW-GH-45185.parquet",
     "ARROW-GH-47662.parquet",
     "README.md",
@@ -43,7 +44,7 @@ static KNOWN_FILES: &[&str] = &[
 ];
 
 /// Returns the path to 'parquet-testing/bad_data'
-fn bad_data_dir() -> PathBuf {
+pub(super) fn bad_data_dir() -> PathBuf {
     // points to parquet-testing/data
     let parquet_testing_data = parquet_test_data();
     PathBuf::from(parquet_testing_data)
@@ -55,7 +56,7 @@ fn bad_data_dir() -> PathBuf {
 #[test]
 // Ensure that if we add a new test the files are added to the tests.
 fn test_invalid_files() {
-    let known_files: HashSet<_> = KNOWN_FILES.iter().cloned().collect();
+    let known_files: HashSet<_> = KNOWN_FILES.iter().copied().collect();
     let mut seen_files = HashSet::new();
 
     let files = std::fs::read_dir(bad_data_dir()).unwrap();
@@ -92,6 +93,7 @@ fn test_parquet_1481() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore)] // Takes too long
 fn test_arrow_gh_41321() {
     let err = read_file("ARROW-GH-41321.parquet").unwrap_err();
     assert_eq!(
@@ -146,7 +148,7 @@ fn test_arrow_gh_47662() {
     let err = read_file("ARROW-GH-47662.parquet").unwrap_err();
     assert_eq!(
         err.to_string(),
-        "External: Parquet argument error: Parquet error: insufficient values read from column - expected: 100, got: 91"
+        "External: Parquet argument error: Parquet error: Invalid FIXED_LEN_BYTE_ARRAY PLAIN data page payload length: expected 400 bytes (100 values of 4 bytes), got 364"
     );
 }
 
@@ -167,6 +169,7 @@ fn read_file(name: &str) -> Result<usize, ParquetError> {
     Ok(num_rows)
 }
 
+#[cfg_attr(miri, ignore)] // calls native Zstd code unsupported by Miri
 #[test]
 fn non_standard_delta_blocks() {
     let file = Bytes::from_static(include_bytes!("bigdelta.parquet"));

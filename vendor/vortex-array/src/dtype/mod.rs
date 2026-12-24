@@ -19,6 +19,10 @@
 mod arbitrary;
 mod bigint;
 mod children;
+mod claim;
+pub use claim::Claim;
+pub use claim::Claims;
+
 mod decimal;
 mod dtype_impl;
 pub mod extension;

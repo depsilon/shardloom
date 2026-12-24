@@ -6,6 +6,7 @@ use vortex::{
         arrays::{ChunkedArray, DictArray, VarBinArray},
         dtype::Nullability,
         memory::HostMemorySessionExt as _,
+        optimizer::ArrayOptimizer as _,
     },
     buffer::buffer,
     encodings::fsst::{fsst_compress, fsst_train_compressor},
@@ -97,18 +98,25 @@ fn code_chunks(rows: usize, nullable: bool) -> ArrayRef {
     } else {
         PrimitiveArray::from_iter(codes).into_array()
     };
+    // This session deliberately registers no slice kernels. Give it physical code chunks.
+    let session = VortexSession::default();
     chunks(vec![
-        codes.slice(0..rows / 2).unwrap(),
-        codes.slice(rows / 2..rows).unwrap(),
+        codes
+            .slice(0..rows / 2)
+            .unwrap()
+            .optimize_ctx(&session)
+            .unwrap(),
+        codes
+            .slice(rows / 2..rows)
+            .unwrap()
+            .optimize_ctx(&session)
+            .unwrap(),
     ])
 }
 
 #[test]
 fn native_dictionary_suspended_fixed_width_preserves_admission_and_last_owner() {
-    use vortex::array::{
-        arrays::{BoolArray, DecimalArray},
-        dtype::DecimalDType,
-    };
+    use vortex::array::{arrays::BoolArray, dtype::DecimalDType};
     let decimal = DecimalDType::new(18, 2);
     for rows in [1usize, 7, 8, 65] {
         for (values, expected, output_bytes, gather_bytes) in [
@@ -126,16 +134,18 @@ fn native_dictionary_suspended_fixed_width_preserves_admission_and_last_owner() 
                 rows.div_ceil(64) as u64 * 8 + 256 + 8,
             ),
             (
-                DecimalArray::new(buffer![123i128, -456, 789], decimal, Validity::NonNullable)
-                    .into_array(),
-                DecimalArray::new(
+                crate::native_provider_memory::decimal::fixture(
+                    buffer![123i128, -456, 789],
+                    decimal,
+                    Validity::NonNullable,
+                ),
+                crate::native_provider_memory::decimal::fixture(
                     (0..rows)
                         .map(|row| [789i128, 123, 789, -456][row % 4])
                         .collect(),
                     decimal,
                     Validity::NonNullable,
-                )
-                .into_array(),
+                ),
                 rows as u64 * 8 + 256,
                 rows as u64 * 16 + 256,
             ),

@@ -19,6 +19,7 @@ use vortex::array::{
     Columnar, IntoArray as _,
     scalar::{PValue, Scalar, ScalarValue},
 };
+use vortex::expr::ArrayExprExt as _;
 
 const SOURCE_ROWS: u64 = 99_997_497;
 const CASES: [(u64, u64); 4] = [

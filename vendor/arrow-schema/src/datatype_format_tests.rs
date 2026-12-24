@@ -31,9 +31,8 @@ fn schema_formatting_matches_original_text_and_flags() {
                 assert_eq!(
                     format!($spec, dtype),
                     format!($spec, old),
-                    "format {} fixture {}",
-                    $spec,
-                    index
+                    "format {} fixture {index}",
+                    stringify!($spec)
                 );
             };
         }
@@ -59,8 +58,8 @@ fn schema_formatting_matches_original_text_and_flags() {
         );
         let field = Field::new("root", dtype.clone(), true);
         let old_field = original::Field::from_current(&field);
-        assert_eq!(format!("{:#?}", field), format!("{:#?}", old_field));
-        assert_eq!(format!("{:+08?}", field), format!("{:+08?}", old_field));
+        assert_eq!(format!("{field:#?}"), format!("{old_field:#?}"));
+        assert_eq!(format!("{field:+08?}"), format!("{old_field:+08?}"));
     }
 }
 

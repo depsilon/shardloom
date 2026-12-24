@@ -3,8 +3,8 @@ use vortex::VortexSessionDefault as _;
 use vortex::array::arrays::slice::SliceKernel;
 use vortex::array::arrays::{BoolArray, ConstantArray, PrimitiveArray, StructArray};
 use vortex::array::builtins::ArrayBuiltins;
-use vortex::array::scalar_fn::fns::binary::CompareKernel;
-use vortex::array::scalar_fn::fns::operators::{CompareOperator, Operator};
+use vortex::array::scalar_fn::builtin::compare::CompareKernel;
+use vortex::array::scalar_fn::builtin::operators::CompareOperator;
 use vortex::array::validity::Validity;
 use vortex::array::{IntoArray, VortexSessionExecute};
 use vortex::encodings::fastlanes::{BitPacked, BitPackedArrayExt, BitPackedData, FoR};
@@ -178,7 +178,7 @@ fn frame_of_reference_provider_compares_full_signed_distance_domain() {
             let actual = array
                 .clone()
                 .into_array()
-                .binary(rhs, Operator::from(op))
+                .compare(rhs, op)
                 .unwrap()
                 .execute::<BoolArray>(&mut ctx)
                 .unwrap();

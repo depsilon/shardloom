@@ -50,7 +50,7 @@ pub fn read_schema_with_memory(
     let mut dictionary_fields = 0;
     let capacity = schema_capacity(schema, &mut dictionary_fields)?;
     let credit = Arc::from(memory.reserve(capacity)?);
-    let schema = Arc::new(crate::convert::fb_to_schema(schema));
+    let schema = Arc::new(crate::convert::try_fb_to_schema(schema)?);
     Ok(OwnedSchema {
         schema,
         dictionary_fields,
@@ -83,7 +83,17 @@ fn metadata(
     let Some(metadata) = metadata else {
         return Ok(0);
     };
-    let mut bytes = table::<(String, String)>(metadata.len())?;
+    // The conversion builds a HashMap, then moves its strings through a
+    // sorting buffer into Arrow 60's Arc<BTreeMap>. Allow for node slack,
+    // links, and the initial leaf even when there is only one pair.
+    let entries = metadata.len();
+    if entries == 0 {
+        return Ok(0);
+    }
+    let mut bytes = table::<(String, String)>(entries)?;
+    let pair = size_of::<(String, String)>();
+    let slots = add(12, times(4, entries)?)?;
+    bytes = add(bytes, times(slots, add(pair, size_of::<usize>())?)?)?;
     for entry in metadata {
         if let (Some(key), Some(value)) = (entry.key(), entry.value()) {
             bytes = add(bytes, add(key.len(), value.len())?)?;

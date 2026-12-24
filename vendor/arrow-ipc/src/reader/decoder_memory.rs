@@ -41,7 +41,7 @@ pub(crate) fn aligned_capacity(length: usize) -> Result<usize, ArrowError> {
     length
         .checked_add(63)
         .map(|length| length & !63)
-        .filter(|capacity| *capacity <= isize::MAX as usize)
+        .filter(|capacity| isize::try_from(*capacity).is_ok())
         .ok_or_else(|| invalid("IPC buffer capacity overflow"))
 }
 

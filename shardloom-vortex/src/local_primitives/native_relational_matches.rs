@@ -495,7 +495,7 @@ mod tests {
     fn deferred_matches_share_checked_positions_without_hiding_payload_errors() {
         use vortex::{
             array::{
-                arrays::{DecimalArray, DictArray, ListArray, PrimitiveArray},
+                arrays::{DictArray, ListArray, PrimitiveArray},
                 dtype::DecimalDType,
             },
             buffer::Buffer,
@@ -506,13 +506,11 @@ mod tests {
         session
             .with_native_execution_context(&CancellationToken::default(), |context| {
                 let values = PrimitiveArray::from_iter(0_i64..5).into_array();
-                let amount = DecimalArray::try_new(
+                let amount = crate::native_provider_memory::decimal::fixture(
                     Buffer::from(vec![0_i128, 1, 2, 3, 4]),
                     DecimalDType::new(6, 2),
                     Validity::NonNullable,
-                )
-                .unwrap()
-                .into_array();
+                );
                 let label = DictArray::try_new(
                     PrimitiveArray::from_iter([1_u8, 0, 1, 2, 0]).into_array(),
                     VarBinViewArray::from_iter_nullable_str([Some("west"), None, Some("東京")])

@@ -7,9 +7,9 @@ use vortex::{
         ArrayRef, IntoArray as _, VortexSessionExecute as _,
         arrays::{PrimitiveArray, VarBinArray, VarBinViewArray},
         dtype::{DType, Nullability},
-        expr::stats::Stat,
         iter::ArrayIteratorAdapter,
         scalar::Scalar,
+        stats::Stat,
     },
     file::{OpenOptionsSessionExt as _, VortexFile, WriteOptionsSessionExt as _},
 };

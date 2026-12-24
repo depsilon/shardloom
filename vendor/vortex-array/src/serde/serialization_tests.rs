@@ -15,7 +15,7 @@ use super::*;
 use crate::array::{ArrayDeserialization, new_foreign_array};
 use crate::buffer::BufferHandle;
 use crate::dtype::{DType, Nullability};
-use crate::expr::stats::{Precision, Stat};
+use crate::stats::{Precision, Stat};
 use crate::serde::SerializeOptions;
 use crate::{ArrayPlugin, ArraySerialization};
 

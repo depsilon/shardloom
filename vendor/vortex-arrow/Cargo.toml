@@ -11,10 +11,11 @@
 
 [package]
 edition = "2024"
+# Modified by ShardLoom for local provider integration. See README.shardloom.md.
 publish = false
 rust-version = "1.95"
 name = "vortex-arrow"
-version = "0.93.0"
+version = "0.95.0"
 authors = ["Vortex Authors <hello@vortex.dev>"]
 build = false
 include = [
@@ -44,29 +45,65 @@ repository = "https://github.com/vortex-data/vortex"
 [package.metadata.docs.rs]
 all-features = true
 
+[features]
+_test-harness = [
+    "vortex-array/_test-harness",
+    "dep:arrow-ord",
+    "dep:arrow-select",
+]
+_test-harness-hegel = [
+    "_test-harness",
+    "dep:hegeltest",
+    "dep:half",
+]
+
 [lib]
 name = "vortex_arrow"
 path = "src/lib.rs"
 
 [dependencies.arrow-array]
-version = "59.2"
+version = "60.1.0"
 features = ["ffi"]
 
 [dependencies.arrow-buffer]
-version = "59.2"
+version = "60.1.0"
 
 [dependencies.arrow-cast]
-version = "59.2"
+version = "60.1.0"
 
 [dependencies.arrow-data]
-version = "59.2"
+version = "60.1.0"
+
+[dependencies.arrow-ord]
+version = "60.1.0"
+optional = true
 
 [dependencies.arrow-schema]
-version = "59.2"
+version = "60.1.0"
 features = ["canonical_extension_types"]
+
+[dependencies.arrow-select]
+version = "60.1.0"
+optional = true
 
 [dependencies.base64]
 version = "0.23.1"
+
+[dependencies.futures]
+version = "0.3.31"
+default-features = false
+
+[dependencies.half]
+version = "2.7.1"
+features = [
+    "std",
+    "num-traits",
+]
+optional = true
+
+[dependencies.hegeltest]
+version = "0.28.7"
+optional = true
 
 [dependencies.itertools]
 version = "0.14.0"
@@ -82,24 +119,36 @@ version = "0.1.41"
 default-features = false
 
 [dependencies.vortex-array]
-version = "0.93.0"
+version = "0.95.0"
 default-features = false
 
 [dependencies.vortex-buffer]
-version = "0.93.0"
+version = "0.95.0"
 features = ["arrow"]
 default-features = false
 
 [dependencies.vortex-error]
-version = "0.93.0"
+version = "0.95.0"
+default-features = false
+
+[dependencies.vortex-expr]
+version = "0.95.0"
+default-features = false
+
+[dependencies.vortex-functions]
+version = "0.95.0"
 default-features = false
 
 [dependencies.vortex-mask]
-version = "0.93.0"
+version = "0.95.0"
+default-features = false
+
+[dependencies.vortex-scan]
+version = "0.95.0"
 default-features = false
 
 [dependencies.vortex-session]
-version = "0.93.0"
+version = "0.95.0"
 default-features = false
 
 [dev-dependencies.divan]
@@ -113,24 +162,24 @@ version = "0.1.42"
 version = "0.26.1"
 
 [dev-dependencies.vortex-array]
-version = "0.93.0"
+version = "0.95.0"
 features = ["_test-harness"]
 default-features = false
 
 [dev-dependencies.vortex-decimal-byte-parts]
-version = "0.93.0"
+version = "0.95.0"
 default-features = false
 
 [dev-dependencies.vortex-fsst]
-version = "0.93.0"
+version = "0.95.0"
 default-features = false
 
 [dev-dependencies.vortex-onpair]
-version = "0.93.0"
+version = "0.95.0"
 default-features = false
 
 [dev-dependencies.vortex-zstd]
-version = "0.93.0"
+version = "0.95.0"
 default-features = false
 
 [lints.clippy]

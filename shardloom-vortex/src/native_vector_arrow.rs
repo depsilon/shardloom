@@ -12,7 +12,7 @@ use vortex::{
     },
     arrow::{
         ArrowExport, ArrowExportOptions, ArrowExportVTable, ArrowImport, ArrowImportVTable,
-        ArrowSession, ArrowSessionExt as _,
+        ArrowSession, ArrowSessionExt as _, ExecuteArrowExt as _,
     },
     error::{VortexResult, vortex_ensure, vortex_err},
     session::{
@@ -134,7 +134,7 @@ pub(crate) fn field(name: &str, dtype: &DType) -> VortexResult<Field> {
     let metadata =
         super::metadata(dtype).ok_or_else(|| vortex_err!("vector requires typed metadata"))?;
     let storage = super::storage(dtype).expect("typed vector");
-    let physical = ArrowSession::default().to_arrow_field(name, storage)?;
+    let physical = crate::native_extensions::physical_arrow().to_arrow_field(name, storage)?;
     Ok(physical.with_metadata(HashMap::from([
         (NAME.into(), metadata.kind().id().into()),
         (META.into(), metadata.as_str().into()),
@@ -144,7 +144,7 @@ pub(crate) fn field(name: &str, dtype: &DType) -> VortexResult<Field> {
 pub(crate) fn dtype(field: &Field) -> VortexResult<DType> {
     vortex_ensure!(admitted(field), "invalid Arrow vector extension or storage");
     let physical = Field::new(field.name(), field.data_type().clone(), field.is_nullable());
-    let storage = ArrowSession::default().from_arrow_field(&physical)?;
+    let storage = crate::native_extensions::physical_arrow().from_arrow_field(&physical)?;
     super::dtype(
         Metadata::parse(
             kind(field).expect("admitted vector"),
@@ -224,11 +224,10 @@ impl ArrowExportVTable for VectorArrow {
             target.data_type().clone(),
             target.is_nullable(),
         );
-        let exported = ArrowSession::default().exporter(options).execute_arrow(
-            extension.storage_array().clone(),
-            Some(&physical),
-            ctx,
-        )?;
+        let exported = extension
+            .storage_array()
+            .clone()
+            .execute_arrow_with_options(Some(&physical), options, ctx)?;
         Ok(ArrowExport::Exported(exported))
     }
 }

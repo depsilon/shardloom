@@ -14,7 +14,7 @@ and `ZstdData::from_var_bin_without_dict` backed by a shared `pack_valid_byte_sl
 helper so non-dictionary Zstd compression packs valid slices directly from `VarBinArray`
 offsets without inflating intermediate `VarBinViewArray` canonical buffers.
 
-This is the reviewed Apache-2.0 `vortex-zstd` 0.93.0 published source, with the
+This is the reviewed Apache-2.0 `vortex-zstd` 0.95.0 published source, with the
 existing ShardLoom resource and text-construction changes ported to its context
 and serialization APIs. `upstream-provenance.json` records the authoritative
 archive, original member hashes, license and preceding provider identity.

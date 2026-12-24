@@ -2,6 +2,7 @@ use super::super::super as runtime;
 use super::*;
 use shardloom_exec::{compute_pool::CancellationToken, live_memory::LiveMemoryPool};
 use vortex::array::VortexSessionExecute as _;
+use vortex::expr::ArrayExprExt as _;
 
 fn large_source(fixture: &Fixture, rows: usize) -> PathBuf {
     let path = fixture.0.join("large.vortex");

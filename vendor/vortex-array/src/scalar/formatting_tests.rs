@@ -13,6 +13,7 @@ use parking_lot::Mutex;
 use vortex_error::{VortexResult, vortex_bail};
 use vortex_session::{VortexSession, registry::CachedId};
 
+use crate::dtype::extension::ProbeMetadata;
 use crate::dtype::extension::{ExtDType, ExtId, ExtVTable, ForeignExtDType};
 use crate::dtype::half::f16;
 use crate::dtype::{
@@ -311,34 +312,41 @@ impl fmt::Display for Native<'_> {
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
 struct Probe;
 impl ExtVTable for Probe {
-    type Metadata = Metadata;
+    type Metadata = ProbeMetadata<Metadata>;
+    type StoredMetadata = Metadata;
     type NativeValue<'a> = Native<'a>;
     fn id(&self) -> ExtId {
         static ID: CachedId = CachedId::new("test.scalar_formatting");
         *ID
     }
-    fn serialize_metadata(&self, _: &Metadata) -> VortexResult<Vec<u8>> {
+    fn serialize_metadata(&self, _: &Self::Metadata) -> VortexResult<Vec<u8>> {
         panic!("no metadata serialization")
     }
     fn deserialize_metadata(&self, _: &[u8]) -> VortexResult<Metadata> {
         panic!("no metadata deserialization")
     }
-    fn validate_dtype(_: &ExtDType<Self>) -> VortexResult<()> {
-        Ok(())
+    fn metadata_from_storage(
+        &self,
+        stored: Self::StoredMetadata,
+        storage: &DType,
+    ) -> VortexResult<Self::Metadata> {
+        Ok(ProbeMetadata { stored, storage: storage.clone() })
+    }
+    fn storage_dtype(metadata: &Self::Metadata) -> DType {
+        metadata.storage.clone()
     }
     fn validate_scalar_value(dtype: &ExtDType<Self>, _: &ScalarValue) -> VortexResult<()> {
-        dtype
-            .metadata()
+        dtype.metadata().stored
             .events
             .lock()
-            .push(("validate", dtype.metadata().id));
+            .push(("validate", dtype.metadata().stored.id));
         Ok(())
     }
     fn unpack_native<'a>(
         dtype: &'a ExtDType<Self>,
         _: &'a ScalarValue,
     ) -> VortexResult<Native<'a>> {
-        let metadata = dtype.metadata();
+        let metadata = &dtype.metadata().stored;
         metadata.events.lock().push(("unpack", metadata.id));
         if metadata.fail == 1 {
             vortex_bail!("probe unpack error");
@@ -350,7 +358,7 @@ fn probe(id: u8, fail: u8, events: &Events) -> Scalar {
     Scalar {
         value: Some(ScalarValue::Bool(true)),
         dtype: DType::Extension(
-            ExtDType::<Probe>::try_new(
+            ExtDType::<Probe>::try_from_storage(
                 Metadata {
                     id,
                     fail,

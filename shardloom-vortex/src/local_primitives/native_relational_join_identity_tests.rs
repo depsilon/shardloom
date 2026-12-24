@@ -2,6 +2,7 @@ use super::*;
 #[cfg(debug_assertions)]
 use crate::local_primitives::native_relational_observation;
 use vortex::array::arrays::{Primitive, primitive::PrimitiveArrayExt as _};
+use vortex::array::optimizer::ArrayOptimizer as _;
 
 fn left_only() -> Spec {
     let mut binding = signed_spec(Kind::Inner);
@@ -228,7 +229,11 @@ fn whole_probe_mapping_copies_an_unproved_slice_foreign_or_attached_owner() {
                     .into_array()
                 },
                 PrimitiveArray::from_iter(7u32..10).into_array(),
-                ids(context, 8192).slice(0..3).unwrap(),
+                ids(context, 8192)
+                    .slice(0..3)
+                    .unwrap()
+                    .optimize_ctx(context.native_session())
+                    .unwrap(),
                 {
                     let source = ids(context, 3);
                     let leaf = source.as_opt::<Primitive>().unwrap();

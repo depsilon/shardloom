@@ -1,6 +1,6 @@
 # ShardLoom Arrow array provider corrections
 
-This is the `arrow-array` 59.3.2 registry source, licensed Apache-2.0 AND MIT.
+This is the `arrow-array` 60.2.0 registry source, licensed Apache-2.0 AND MIT.
 `upstream-provenance.json` records the exact archive, original source members,
 and preserved Apache license, MIT license and notice files. The root lockfile
 owns runtime resolution; `publish = false` prevents publishing this provider.

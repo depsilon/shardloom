@@ -295,7 +295,7 @@ fn native_uuid_shared_field_admission_retains_declarations_and_resource_limits()
     use arrow_schema::{DataType, Field};
     let memory = LiveMemoryPool::new(32 << 10).unwrap();
     let field = Field::new("id", DataType::FixedSizeBinary(16), true)
-        .with_metadata([("ARROW:extension:name".into(), "arrow.uuid".into())].into());
+        .with_metadata([("ARROW:extension:name", "arrow.uuid")]);
     for declared in [
         field.clone(),
         field.clone().with_data_type(DataType::Dictionary(
@@ -313,7 +313,7 @@ fn native_uuid_shared_field_admission_retains_declarations_and_resource_limits()
         field.clone().with_data_type(DataType::FixedSizeBinary(15)),
         field
             .clone()
-            .with_metadata([("ARROW:extension:name".into(), "other.uuid".into())].into()),
+            .with_metadata([("ARROW:extension:name", "other.uuid")]),
     ] {
         assert!(arrow_field_metadata_bytes(&invalid, &memory).is_err());
         assert!(arrow_file_metadata_bytes(&invalid, &memory).is_err());

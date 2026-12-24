@@ -178,18 +178,18 @@ pub(super) fn node(
         construction = add(construction, times(bitmap, 3)?)?;
         construction = add(construction, collection::<(i8, NullBuffer)>(slots)?)?;
     }
-    if let DataType::FixedSizeList(field, width) = dtype {
-        if !field.is_nullable() {
-            // ArrayData::validate_nulls expands the parent's validity to child
-            // rows before checking a nonnullable fixed-list child.
-            let width =
-                usize::try_from(*width).map_err(|_| invalid("negative IPC fixed list width"))?;
-            let bytes = times(rows, width)?.div_ceil(8);
-            construction = add(
-                construction,
-                super::decoder_memory::aligned_capacity(bytes)?,
-            )?;
-        }
+    if let DataType::FixedSizeList(field, width) = dtype
+        && !field.is_nullable()
+    {
+        // ArrayData::validate_nulls expands the parent's validity to child
+        // rows before checking a nonnullable fixed-list child.
+        let width =
+            usize::try_from(*width).map_err(|_| invalid("negative IPC fixed list width"))?;
+        let bytes = times(rows, width)?.div_ceil(8);
+        construction = add(
+            construction,
+            super::decoder_memory::aligned_capacity(bytes)?,
+        )?;
     }
     Ok(Capacity {
         retained: represented,
@@ -385,7 +385,7 @@ impl Encoded<'_, '_> {
                 capacity.include(self.field(values, depth + 1, selected)?)?;
             }
             DataType::Dictionary(_, value_type) if selected => {
-                #[allow(deprecated)]
+                #[expect(deprecated)]
                 let id = field
                     .dict_id()
                     .ok_or_else(|| invalid("IPC dictionary field has no id"))?;
@@ -439,13 +439,8 @@ pub(super) fn record_batch(decoder: &RecordBatchDecoder<'_>) -> Result<Capacity,
                 collection::<arrow_schema::FieldRef>(count)?,
             )?,
         )?;
-        capacity.retained = add(
-            capacity.retained,
-            super::schema_owned::table::<(String, String)>(decoder.schema.metadata().capacity())?,
-        )?;
-        for (key, value) in decoder.schema.metadata() {
-            capacity.retained = add(capacity.retained, add(key.len(), value.len())?)?;
-        }
+        // Arrow 60 shares the projected schema's immutable metadata Arc.
+        // The original schema's reservation outlives this batch.
         capacity.temporary = add(capacity.temporary, collection::<(usize, ArrayRef)>(count)?)?;
     }
     Ok(capacity)

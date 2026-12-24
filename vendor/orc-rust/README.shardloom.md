@@ -139,3 +139,9 @@ The October 31 combined batch has not yet completed validation.
 The November 17 Arrow ownership checkpoint also borrows the timestamp timezone
 when matching `DataType`. This preserves the existing UTC check with the
 same-version schema destructor; timestamp values and decoding are unchanged.
+
+## December 24 Arrow alignment
+
+The runtime and standalone test dependencies use Arrow 60.2.0. The rich
+writer fixture supplies metadata as key and value pairs to the updated
+Arrow schema constructors. The ORC package stays at 0.9.0.

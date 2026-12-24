@@ -143,7 +143,8 @@ fn native_variant_shredded_lists_and_nested_null_ancestors_keep_complete_values(
         vec![Variant::Int64(1), Variant::Null, Variant::Int64(-7)]
     );
     assert!(decode(1).as_list().unwrap().is_empty());
-    assert!(payload.is_valid(2) && payload.column(1).is_null(2));
+    assert!(payload.is_valid(2) && payload.column(1).is_valid(2));
+    assert_eq!(decode(2), Variant::Null);
     assert!(detail.is_null(3));
     drop((stream, output, result));
     assert_eq!(session.memory().snapshot().reserved_bytes, 0);

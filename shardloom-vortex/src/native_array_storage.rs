@@ -27,7 +27,10 @@ impl VortexEncodedChunkDescriptor {
             "vortex.shared" => Self::Shared,
             "vortex.alprd" => Self::AlpRd,
             "vortex.zstd" => Self::Zstd,
-            "vortex.alp" | "fastlanes.bitpacked.v2" | "fastlanes.for.v2" => Self::Parts,
+            "shardloom.stored_decimal"
+            | "vortex.alp"
+            | "fastlanes.bitpacked.v2"
+            | "fastlanes.for.v2" => Self::Parts,
             "vortex.null"
             | "vortex.bool"
             | "vortex.primitive"

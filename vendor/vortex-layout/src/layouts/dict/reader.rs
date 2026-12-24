@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright the Vortex contributors
+// Modified by ShardLoom. See README.shardloom.md for the local changes.
 
 use std::ops::BitAnd;
 use std::ops::Range;
@@ -19,21 +20,21 @@ use vortex_array::builtins::ArrayBuiltins;
 use vortex_array::dtype::DType;
 use vortex_array::dtype::FieldMask;
 use vortex_array::dtype::Nullability;
-use vortex_array::expr::BoundExpression;
-use vortex_array::expr::ExactBoundExpr;
-use vortex_array::expr::bound::pack as bound_pack;
-use vortex_array::expr::root;
 use vortex_array::optimizer::ArrayOptimizer;
-use vortex_array::scalar_fn::is_negative_cost;
 use vortex_error::VortexError;
 use vortex_error::VortexExpect;
 use vortex_error::VortexResult;
+use vortex_expr::ArrayExprExt;
+use vortex_expr::BoundExpression;
+use vortex_expr::ExactBoundExpr;
+use vortex_expr::bound::pack as bound_pack;
 use vortex_expr::direct_bound_annotations;
 use vortex_expr::label_bound_tree;
+use vortex_expr::root;
 use vortex_expr::transform::partition_bound_annotations;
+use vortex_functions::is_negative_cost;
 use vortex_mask::Mask;
 use vortex_session::VortexSession;
-use vortex_utils::aliases::dash_map::DashMap;
 
 use super::DictLayout;
 use crate::LayoutReader;
@@ -41,6 +42,7 @@ use crate::LayoutReaderRef;
 use crate::RowSplits;
 use crate::SplitRange;
 use crate::arrays::shared::Shared;
+use crate::expr_cache::WeakExprCache;
 use crate::layouts::SharedArrayFuture;
 use crate::segments::SegmentSource;
 
@@ -55,7 +57,7 @@ pub struct DictReader {
     /// Cached dict values array
     values_array: OnceLock<SharedArrayFuture>,
     /// Cache of expression evaluation results on the values array by expression
-    values_evals: DashMap<ExactBoundExpr, SharedArrayFuture>,
+    values_evals: WeakExprCache<SharedArrayFuture>,
 
     values: LayoutReaderRef,
     codes: LayoutReaderRef,
@@ -104,7 +106,7 @@ impl DictReader {
             storage_allocator,
             values_len,
             values_array: Default::default(),
-            values_evals: DashMap::with_hasher_and_shard_amount(Default::default(), 8),
+            values_evals: WeakExprCache::with_shard_amount(8),
             values,
             codes,
         })
@@ -185,30 +187,21 @@ impl DictReader {
         })
     }
 
-    fn values_eval(&self, expr: BoundExpression) -> SharedArrayFuture {
+    fn values_eval(&self, expr: &BoundExpression) -> SharedArrayFuture {
         // The filter checks the whole expression for fallibility and the code
         // stream for nullability before sharing a value-domain evaluation.
 
-        let key = ExactBoundExpr(expr.clone());
-
-        // Check cache first with read-only lock
-        if let Some(fut) = self.values_evals.get(&key) {
-            return fut.clone();
-        }
-
-        let storage_allocator = self.storage_allocator.clone();
-        self.values_evals
-            .entry(key)
-            .or_insert_with(|| {
-                self.values_array_uncanonical()
-                    .map(move |array| {
-                        let array = array?.apply_bound(&expr)?;
-                        Ok(Shared::with_storage_allocator(array, storage_allocator).into_array())
-                    })
-                    .boxed()
-                    .shared()
-            })
-            .clone()
+        self.values_evals.get_or_insert_with(expr, || {
+            let expr = expr.detach_identity();
+            let storage_allocator = self.storage_allocator.clone();
+            self.values_array_uncanonical()
+                .map(move |array| {
+                    let array = array?.apply_bound(&expr)?;
+                    Ok(Shared::with_storage_allocator(array, storage_allocator).into_array())
+                })
+                .boxed()
+                .shared()
+        })
     }
 }
 
@@ -257,7 +250,7 @@ fn split_expression_for_pushdown(
 }
 
 fn needs_selected_rows(expr: &BoundExpression) -> VortexResult<bool> {
-    use vortex_array::expr::traversal::{TraversalOrder, pre_order_visit_down};
+    use vortex_expr::traversal::{TraversalOrder, pre_order_visit_down};
 
     if expr.is_root() {
         return Ok(false);
@@ -332,7 +325,7 @@ impl LayoutReader for DictReader {
             }));
         }
 
-        let values_eval = self.values_eval(expr.clone());
+        let values_eval = self.values_eval(expr);
 
         // We register interest on the entire codes row_range for now, there
         // is no straightforward shift into the codes domain we can do to the expression
@@ -412,13 +405,16 @@ impl LayoutReader for DictReader {
         // remove positions, so the resolved length also covers pending masks.
         let full_len = self.layout.row_count();
         let full_domain = self.layout.has_all_values_referenced() && *row_range == (0..full_len);
+        let session = self.session.clone();
         Ok(async move {
             let (values, codes) = try_join!(values_eval.map_err(VortexError::from), codes_eval)?;
 
             let all_values_referenced = full_domain && codes.len() as u64 == full_len;
-            // SAFETY: Layout was validated at write time.
+            // SAFETY:
             //  * The codes dtype is guaranteed to be an integer type from the layout
             //  * The codes child reader ensures the correct dtype.
+            //  * The codes come from the file and are not checked here. Each operation that
+            //    uses a code as an index into the values does its own bounds check.
             //  * The layout stores `all_values_referenced` and if this is malicious then it must
             //    only affect correctness not memory safety.
             let array = unsafe {
@@ -426,7 +422,7 @@ impl LayoutReader for DictReader {
                     .set_all_values_referenced(all_values_referenced)
             }
             .into_array()
-            .optimize()?;
+            .optimize_ctx(&session)?;
 
             array.apply_bound(&expr_outer)
         }
@@ -459,21 +455,22 @@ mod tests {
     use vortex_array::dtype::Nullability;
     use vortex_array::dtype::PType;
     use vortex_array::dtype::StructFields;
-    use vortex_array::expr::BoundExpression;
-    use vortex_array::expr::Expression;
-    use vortex_array::expr::bound::pack as bound_pack;
-    use vortex_array::expr::byte_length;
-    use vortex_array::expr::cast;
-    use vortex_array::expr::eq;
-    use vortex_array::expr::get_item;
-    use vortex_array::expr::is_not_null;
-    use vortex_array::expr::like;
-    use vortex_array::expr::lit;
-    use vortex_array::expr::pack;
-    use vortex_array::expr::root;
     use vortex_array::validity::Validity;
     use vortex_btrblocks::BtrBlocksCompressorBuilder;
     use vortex_error::VortexResult;
+    use vortex_expr::ArrayExprExt;
+    use vortex_expr::BoundExpression;
+    use vortex_expr::Expression;
+    use vortex_expr::bound::pack as bound_pack;
+    use vortex_expr::cast;
+    use vortex_expr::eq;
+    use vortex_expr::get_item;
+    use vortex_expr::is_not_null;
+    use vortex_expr::lit;
+    use vortex_expr::pack;
+    use vortex_expr::root;
+    use vortex_functions::expr::byte_length;
+    use vortex_functions::expr::like;
     use vortex_io::runtime::Handle;
     use vortex_io::runtime::single::block_on;
     use vortex_io::session::RuntimeSession;
@@ -878,7 +875,7 @@ mod tests {
     #[test]
     fn dict_selection_null_codes_and_null_values_recover_their_original_positions() {
         use vortex_array::arrays::PrimitiveArray;
-        use vortex_array::expr::is_null;
+        use vortex_functions::expr::is_null;
         use vortex_mask::Mask;
 
         block_on(|handle| async move {
@@ -959,14 +956,14 @@ mod tests {
 
     #[test]
     fn dict_selection_filter_validates_only_live_rows() {
-        use vortex_array::expr::binary;
-        use vortex_array::scalar_fn::fns::operators::Operator;
+        use vortex_array::scalar::NumericOperator;
+        use vortex_expr::binary;
         use vortex_mask::Mask;
 
         block_on(|handle| async move {
             let session = session_with_handle(handle);
             let reader = complete_domain_reader(&session).await;
-            let quotient = binary(Operator::Div, lit(49_i32), root());
+            let quotient = binary(NumericOperator::Div, lit(49_i32), root());
             let expr = eq(quotient, lit(7_i32)).bind(reader.dtype()).unwrap();
             let selected = Mask::from_iter((0..8).map(|i| i % 2 == 1));
             let filtered = reader
@@ -989,14 +986,14 @@ mod tests {
     #[test]
     fn dict_selection_projection_handles_empty_sparse_and_complete_masks() {
         use vortex_array::arrays::PrimitiveArray;
-        use vortex_array::expr::binary;
-        use vortex_array::scalar_fn::fns::operators::Operator;
+        use vortex_array::scalar::NumericOperator;
+        use vortex_expr::binary;
         use vortex_mask::Mask;
 
         block_on(|handle| async move {
             let session = session_with_handle(handle);
             let reader = complete_domain_reader(&session).await;
-            let quotient = binary(Operator::Div, lit(42_i32), root())
+            let quotient = binary(NumericOperator::Div, lit(42_i32), root())
                 .bind(reader.dtype())
                 .unwrap();
             let mut ctx = session.create_execution_ctx();

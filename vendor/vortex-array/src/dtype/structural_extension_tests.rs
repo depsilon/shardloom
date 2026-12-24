@@ -10,6 +10,7 @@ use parking_lot::Mutex;
 use vortex_error::VortexResult;
 use vortex_session::registry::CachedId;
 
+use crate::dtype::extension::ProbeMetadata;
 use crate::dtype::extension::{ExtDType, ExtId, ExtVTable};
 use crate::dtype::{DType, Nullability, PType};
 use crate::scalar::ScalarValue;
@@ -65,24 +66,35 @@ impl Hash for Metadata {
 struct Probe;
 
 impl ExtVTable for Probe {
-    type Metadata = Metadata;
+    type Metadata = ProbeMetadata<Metadata>;
+    type StoredMetadata = Metadata;
     type NativeValue<'a> = &'a ScalarValue;
     fn id(&self) -> ExtId {
         static ID: CachedId = CachedId::new("test.structural_probe");
         *ID
     }
-    fn serialize_metadata(&self, _: &Metadata) -> VortexResult<Vec<u8>> {
+    fn serialize_metadata(&self, _: &Self::Metadata) -> VortexResult<Vec<u8>> {
         panic!("structural operation must not serialize extension metadata")
     }
     fn deserialize_metadata(&self, _: &[u8]) -> VortexResult<Metadata> {
         panic!("this test has no serialized metadata")
     }
-    fn validate_dtype(dtype: &ExtDType<Self>) -> VortexResult<()> {
-        dtype
-            .metadata()
+    fn metadata_from_storage(
+        &self,
+        stored: Self::StoredMetadata,
+        storage: &DType,
+    ) -> VortexResult<Self::Metadata> {
+        Ok(ProbeMetadata { stored, storage: storage.clone() })
+    }
+    fn storage_dtype(metadata: &Self::Metadata) -> DType {
+        metadata.storage.clone()
+    }
+    fn validate_metadata(complete: &Self::Metadata) -> VortexResult<()> {
+        let metadata = &complete.stored;
+        metadata
             .events
             .lock()
-            .push(format!("validate{}", dtype.metadata().id));
+            .push(format!("validate{}", metadata.id));
         Ok(())
     }
     fn unpack_native<'a>(
@@ -95,7 +107,7 @@ impl ExtVTable for Probe {
 
 fn probe(id: u8, storage: DType, events: &Arc<Mutex<Vec<String>>>) -> DType {
     DType::Extension(
-        ExtDType::<Probe>::try_new(
+        ExtDType::<Probe>::try_from_storage(
             Metadata {
                 id,
                 cloned: false,
@@ -138,13 +150,14 @@ fn structural_extension_metadata_dispatch_and_clone_order() {
     assert_eq!(*events.lock(), ["hash1", "hash2"]);
     events.lock().clear();
     let converted = a.as_nullable();
-    assert_eq!(*events.lock(), ["clone1", "clone2"]);
+    // The declaration already owns the normalized nullable child.
+    assert_eq!(*events.lock(), ["clone1"]);
     assert!(converted.is_nullable());
     assert!(!a.is_nullable());
     assert!(converted.eq_ignore_nullability(&a));
     events.lock().clear();
     drop(converted);
-    assert_eq!(*events.lock(), ["drop1", "drop2"]);
+    assert_eq!(*events.lock(), ["drop1"]);
 }
 
 #[test]
@@ -169,13 +182,16 @@ fn structural_extension_conversion_preserves_identity_and_unwind_order() {
         .with_nullability(Nullability::NonNullable)
         .downcast::<Probe>();
     assert!(!Arc::ptr_eq(&typed, &new_typed));
-    assert_eq!(*events.lock(), ["clone1"]);
+    // The typed API asks the normalized declaration for non-nullable
+    // storage again. Both extension layers need a fresh value.
+    assert_eq!(*events.lock(), ["clone1", "clone2"]);
     let (DType::Extension(before), DType::Extension(after)) =
         (typed.storage_dtype(), new_typed.storage_dtype())
     else {
         unreachable!()
     };
-    assert!(Arc::ptr_eq(
+    assert_eq!(before, after);
+    assert!(!Arc::ptr_eq(
         &before.clone().downcast::<Probe>(),
         &after.clone().downcast::<Probe>()
     ));

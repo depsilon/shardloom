@@ -15,7 +15,7 @@ use vortex::{
     },
     arrow::{
         ArrowExport, ArrowExportOptions, ArrowExportVTable, ArrowImport, ArrowImportVTable,
-        ArrowSession, ArrowSessionExt as _,
+        ArrowSession, ArrowSessionExt as _, ExecuteArrowExt as _,
     },
     error::{VortexResult, vortex_ensure, vortex_err},
     session::{
@@ -123,8 +123,11 @@ fn dtype(field: &Field) -> VortexResult<DType> {
         field.is_nullable().into(),
     );
     Ok(DType::Extension(
-        ExtDType::<FixedShapeTensor>::try_new(Metadata::parse(&field.metadata()[META])?, storage)?
-            .erased(),
+        ExtDType::<FixedShapeTensor>::try_from_storage(
+            Metadata::parse(&field.metadata()[META])?,
+            storage,
+        )?
+        .erased(),
     ))
 }
 
@@ -193,11 +196,10 @@ impl ArrowExportVTable for TensorArrow {
             target.data_type().clone(),
             target.is_nullable(),
         );
-        let exported = ArrowSession::default().exporter(options).execute_arrow(
-            extension.storage_array().clone(),
-            Some(&physical),
-            ctx,
-        )?;
+        let exported = extension
+            .storage_array()
+            .clone()
+            .execute_arrow_with_options(Some(&physical), options, ctx)?;
         Ok(ArrowExport::Exported(exported))
     }
 }
@@ -248,9 +250,8 @@ mod tests {
                 session.arrow().to_arrow_field("t", native.dtype()).unwrap(),
                 target
             );
-            let output = session
-                .arrow()
-                .execute_arrow(native, Some(&target), &mut session.create_execution_ctx())
+            let output = native
+                .execute_arrow(Some(&target), &mut session.create_execution_ctx())
                 .unwrap();
             let output = output
                 .as_any()
@@ -328,9 +329,8 @@ mod tests {
                     .arrow()
                     .from_arrow_array(input.clone(), &target)
                     .unwrap();
-                let output = session
-                    .arrow()
-                    .execute_arrow(native, Some(&target), &mut session.create_execution_ctx())
+                let output = native
+                    .execute_arrow(Some(&target), &mut session.create_execution_ctx())
                     .unwrap();
                 assert_eq!(output.to_data(), input.to_data());
             }
@@ -364,13 +364,12 @@ mod tests {
         let native = session.arrow().from_arrow_array(array, &original).unwrap();
         let changed = target(physical, true, r#"{"shape":[3,2]}"#);
         assert!(
-            session
-                .arrow()
-                .execute_arrow(native, Some(&changed), &mut session.create_execution_ctx())
+            native
+                .execute_arrow(Some(&changed), &mut session.create_execution_ctx())
                 .is_err()
         );
         let dtype = DType::Extension(
-            ExtDType::<FixedShapeTensor>::try_new(
+            ExtDType::<FixedShapeTensor>::try_from_storage(
                 Metadata::parse(r#"{"shape":[4294967295]}"#).unwrap(),
                 DType::FixedSizeList(
                     DType::Primitive(PType::F64, true.into()).into(),

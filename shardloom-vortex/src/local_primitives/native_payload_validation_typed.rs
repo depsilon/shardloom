@@ -10,9 +10,8 @@ use crate::local_primitives::{
 use vortex::array::{
     ArrayRef, ExecutionCtx, VortexSessionExecute as _,
     arrays::{
-        Bool, Decimal, Dict, Primitive, Struct, VarBin, VarBinView,
+        Bool, Dict, Primitive, Struct, VarBin, VarBinView,
         bool::BoolArrayExt,
-        decimal::DecimalArrayExt as _,
         struct_::StructArrayExt as _,
         varbin::{VarBinArrayExt as _, VarBinArraySlotsExt as _},
         varbinview::VarBinViewArrayExt as _,
@@ -44,9 +43,11 @@ pub(in super::super) fn prove_decimal(
     dtype: &DType,
     context: &NativeExecutionContext<'_>,
 ) -> Result<bool> {
-    let (Rows::All(len), DType::Decimal(decimal, _), Some(values)) =
-        (rows, dtype, column.as_opt::<Decimal>())
-    else {
+    let (Rows::All(len), DType::Decimal(decimal, _), Some(values)) = (
+        rows,
+        dtype,
+        crate::native_provider_memory::decimal::Leaf::bind(column),
+    ) else {
         return Ok(false);
     };
     if column.dtype() != dtype
@@ -311,8 +312,12 @@ pub(in super::super) fn prove_selection(
         }
         return Ok(proved);
     }
-    if column.is::<Dict>() {
-        return dictionary::prove(column, rows, context);
+    if column.is::<Dict>() || column.is::<vortex::array::arrays::Slice>() {
+        let resolved = dictionary::expose_codes(column, context)?;
+        let physical = resolved.as_ref().unwrap_or(column);
+        if physical.is::<Dict>() {
+            return dictionary::prove(physical, rows, context);
+        }
     }
     prove_views(column, rows.len(), rows.len(), context, |i| Ok(rows.at(i)))
 }

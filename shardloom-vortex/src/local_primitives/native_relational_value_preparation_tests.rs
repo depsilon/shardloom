@@ -197,12 +197,11 @@ fn value_preparation_validates_every_observed_nested_child_but_skips_null_parent
         drop((values, hashed));
         assert_eq!(memory.snapshot().reserved_bytes, 0);
     }
-    let children = DecimalArray::new(
+    let children = crate::native_provider_memory::decimal::fixture(
         vec![0i128, 10].into(),
         DecimalDType::new(1, 0),
         Validity::NonNullable,
-    )
-    .into_array();
+    );
     let lists = ListViewArray::try_new(
         children,
         PrimitiveArray::from_iter([0u64, 0]).into_array(),

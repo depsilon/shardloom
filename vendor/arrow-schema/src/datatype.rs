@@ -1,19 +1,7 @@
-// Licensed to the Apache Software Foundation (ASF) under one
-// or more contributor license agreements.  See the NOTICE file
-// distributed with this work for additional information
-// regarding copyright ownership.  The ASF licenses this file
-// to you under the Apache License, Version 2.0 (the
-// "License"); you may not use this file except in compliance
-// with the License.  You may obtain a copy of the License at
-//
-//   http://www.apache.org/licenses/LICENSE-2.0
-//
-// Unless required by applicable law or agreed to in writing,
-// software distributed under the License is distributed on an
-// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
-// KIND, either express or implied.  See the License for the
-// specific language governing permissions and limitations
-// under the License.
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
+// SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
+// Modified by ShardLoom. See README.shardloom.md for the local changes.
 
 use std::str::FromStr;
 use std::sync::Arc;
@@ -318,7 +306,7 @@ pub enum DataType {
     /// A list of some logical data type with variable length.
     ///
     /// Logically the same as [`List`], but the internal representation differs in how child
-    /// data is referenced, allowing flexibility in how data is layed out.
+    /// data is referenced, allowing flexibility in how data is laid out.
     ///
     /// [`List`]: Self::List
     ListView(FieldRef),
@@ -331,7 +319,7 @@ pub enum DataType {
     /// A list of some logical data type with variable length and 64-bit offsets.
     ///
     /// Logically the same as [`LargeList`], but the internal representation differs in how child
-    /// data is referenced, allowing flexibility in how data is layed out.
+    /// data is referenced, allowing flexibility in how data is laid out.
     ///
     /// [`LargeList`]: Self::LargeList
     LargeListView(FieldRef),
@@ -414,6 +402,11 @@ pub enum DataType {
     /// has two children: key type and the second the value type. The names of the
     /// child fields may be respectively "entries", "key", and "value", but this is
     /// not enforced.
+    ///
+    /// # Requirements
+    /// - The entries [`Field`] (first argument) must be non-nullable.
+    /// - The entries field must be a [`DataType::Struct`] with exactly 2 children.
+    /// - The first child (key) must be non-nullable.
     Map(FieldRef, bool),
     /// A run-end encoding (REE) is a variation of run-length encoding (RLE). These
     /// encodings are well-suited for representing data containing sequences of the
@@ -426,6 +419,10 @@ pub enum DataType {
     ///
     /// These child arrays are prescribed the standard names of "run_ends" and "values"
     /// respectively.
+    ///
+    /// # Requirements
+    /// - The run_ends [`Field`] (first argument) must be non-nullable and of type
+    ///   [`DataType::Int16`], [`DataType::Int32`], or [`DataType::Int64`].
     RunEndEncoded(FieldRef, FieldRef),
 }
 
@@ -826,6 +823,67 @@ mod tests {
     use super::*;
 
     #[test]
+    fn test_union_contains_subset() {
+        for mode in [UnionMode::Sparse, UnionMode::Dense] {
+            let number = Field::new("number", DataType::Int32, false);
+            let text = Field::new("text", DataType::Utf8, false);
+            let superset = DataType::Union(
+                UnionFields::try_new([0, 1], [number.clone(), text.clone()]).unwrap(),
+                mode,
+            );
+            let subset =
+                DataType::Union(UnionFields::try_new([0], [number.clone()]).unwrap(), mode);
+            let reordered =
+                DataType::Union(UnionFields::try_new([1, 0], [text, number]).unwrap(), mode);
+            let empty = DataType::Union(UnionFields::empty(), mode);
+
+            assert!(superset.contains(&subset));
+            assert!(!subset.contains(&superset));
+            assert!(superset.contains(&superset));
+            assert!(superset.contains(&reordered));
+            assert!(reordered.contains(&superset));
+            assert!(superset.contains(&empty));
+            assert!(!empty.contains(&superset));
+            assert!(empty.contains(&empty));
+        }
+    }
+
+    #[test]
+    fn test_union_contains_field_compatibility() {
+        for mode in [UnionMode::Sparse, UnionMode::Dense] {
+            let field = Field::new("number", DataType::Int32, false);
+            let union = DataType::Union(UnionFields::try_new([0], [field.clone()]).unwrap(), mode);
+            let nullable = DataType::Union(
+                UnionFields::try_new([0], [field.clone().with_nullable(true)]).unwrap(),
+                mode,
+            );
+            assert!(nullable.contains(&union));
+            assert!(!union.contains(&nullable));
+
+            let different_id =
+                DataType::Union(UnionFields::try_new([1], [field.clone()]).unwrap(), mode);
+            assert!(!union.contains(&different_id));
+            assert!(!different_id.contains(&union));
+
+            let different_type = DataType::Union(
+                UnionFields::try_new([0], [field.clone().with_data_type(DataType::Utf8)]).unwrap(),
+                mode,
+            );
+            assert!(!union.contains(&different_type));
+            assert!(!different_type.contains(&union));
+
+            let other_mode = match mode {
+                UnionMode::Sparse => UnionMode::Dense,
+                UnionMode::Dense => UnionMode::Sparse,
+            };
+            let different_mode =
+                DataType::Union(UnionFields::try_new([0], [field]).unwrap(), other_mode);
+            assert!(!union.contains(&different_mode));
+            assert!(!different_mode.contains(&union));
+        }
+    }
+
+    #[test]
     #[cfg(feature = "serde")]
     fn serde_struct_type() {
         use std::collections::HashMap;
@@ -1192,7 +1250,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore)] // Can't handle the inlined strings of the assert_debug_snapshot macro
+    #[cfg_attr(miri, ignore)] // fork is not supported
     fn test_debug_format_field() {
         // Make sure the `Debug` formatting of `DataType` is readable and not too long
         insta::assert_debug_snapshot!(DataType::new_list(DataType::Int8, false), @r"

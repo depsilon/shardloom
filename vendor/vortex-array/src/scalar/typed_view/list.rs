@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright the Vortex contributors
+// Modified by ShardLoom. See README.shardloom.md for the local changes.
 
 //! [`ListScalar`] typed view implementation.
 
@@ -145,7 +146,7 @@ impl<'a> ListScalar<'a> {
     /// scalar for each.
     ///
     /// Returns None if the list is null.
-    pub(crate) fn element_values(&self) -> Option<&'a [Option<ScalarValue>]> {
+    pub fn element_values(&self) -> Option<&'a [Option<ScalarValue>]> {
         self.elements
     }
 

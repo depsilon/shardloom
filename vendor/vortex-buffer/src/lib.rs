@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright the Vortex contributors
+// Modified by ShardLoom. See README.shardloom.md for the local changes.
 
 #![deny(missing_docs)]
 
@@ -65,6 +66,7 @@ mod bytes;
 mod const_;
 mod debug;
 mod dispatch;
+pub mod filter;
 mod macros;
 #[cfg(feature = "memmap2")]
 mod memmap2;

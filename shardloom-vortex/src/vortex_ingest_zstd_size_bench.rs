@@ -3,7 +3,7 @@
 use super::*;
 use crate::vortex_ingest as ingest;
 use vortex::{
-    array::expr::{get_item, like, lit, not_like, root},
+    expr::{get_item, like, lit, not_like, root},
     layout::{
         LayoutStrategy,
         layouts::{

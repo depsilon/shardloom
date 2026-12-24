@@ -609,7 +609,7 @@ fn direct_columnar_denial_and_cancellation_release_credits_and_allow_retry() {
         RecordBatch::try_new(
             Arc::new(Schema::new(vec![
                 Field::new("n", DataType::Int64, true)
-                    .with_metadata([("ARROW:extension:name".into(), "unsupported".into())].into()),
+                    .with_metadata([("ARROW:extension:name", "unsupported")]),
             ])),
             vec![Arc::new(Int64Array::from(vec![1]))],
         )

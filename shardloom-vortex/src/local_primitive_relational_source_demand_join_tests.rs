@@ -974,7 +974,7 @@ fn post_join_filter_pushdown_respects_outer_join_and_fallible_expression_contrac
 fn vortex_multifile_inner_join_prunes_probe_files_via_runtime_filter() {
     use super::super::{Fixture, keyed};
     use crate::relational_query::{VortexRelationalSet, VortexRelationalSetKind};
-    use vortex::array::expr::stats::Stat;
+    use vortex::array::stats::Stat;
 
     let stats = vec![Stat::Min, Stat::Max, Stat::NullCount];
     let strategy = |rows: usize| {
@@ -1069,7 +1069,7 @@ fn vortex_multifile_inner_join_prunes_probe_files_via_runtime_filter() {
 #[test]
 fn vortex_dense_probe_interval_skips_only_an_applied_range() {
     use super::super::{Fixture, join};
-    use vortex::array::{IntoArray as _, arrays::PrimitiveArray, expr::stats::Stat};
+    use vortex::array::{IntoArray as _, arrays::PrimitiveArray, stats::Stat};
 
     let fixture = |keys: Vec<Option<i64>>| {
         let rows = keys.len();

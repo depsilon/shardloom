@@ -237,7 +237,9 @@ fn embedding_metadata(dtype: &DType) -> Option<&native_embedding::Metadata> {
     let DType::Extension(extension) = dtype else {
         return None;
     };
-    extension.metadata_opt::<native_embedding::Embedding>()
+    extension
+        .metadata_opt::<native_embedding::Embedding>()
+        .map(|m| &m.logical)
 }
 
 fn identity<'a>(value: &'a serde_json::Value, field: &str) -> Option<&'a str> {
@@ -283,7 +285,7 @@ fn shape(binder: &mut Binder<'_>, dtype: &DType, physical: bool) -> Result<Shape
             .map_err(super::super::vortex_error)?;
         let json = metadata_json(binder, metadata.as_str())?;
         Ok(Shape::Variable {
-            metadata: metadata.clone(),
+            metadata: metadata.logical.clone(),
             rank,
             order: order(&json, rank as usize, physical)?,
         })

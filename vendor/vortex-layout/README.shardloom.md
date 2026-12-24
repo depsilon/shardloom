@@ -1,6 +1,6 @@
 # ShardLoom native layout patches
 
-This directory contains the reviewed Apache-2.0 `vortex-layout` 0.93.0 registry
+This directory contains the reviewed Apache-2.0 `vortex-layout` 0.95.0 registry
 source. `upstream-provenance.json` records the authoritative archive, original
 member hashes, license and dirty upstream revision. The workspace lockfile owns
 dependency resolution; the archive's crate-local lockfile is recorded but omitted.

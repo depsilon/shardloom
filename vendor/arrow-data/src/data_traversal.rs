@@ -55,10 +55,10 @@ pub(super) fn align_buffers(root: &mut ArrayData) {
         };
         let layout = layout(&data.data_type);
         for (buffer, spec) in data.buffers.iter_mut().zip(&layout.buffers) {
-            if let BufferSpec::FixedWidth { alignment, .. } = spec {
-                if buffer.as_ptr().align_offset(*alignment) != 0 {
-                    *buffer = Buffer::from_slice_ref(buffer.as_ref());
-                }
+            if let BufferSpec::FixedWidth { alignment, .. } = spec
+                && buffer.as_ptr().align_offset(*alignment) != 0
+            {
+                *buffer = Buffer::from_slice_ref(buffer.as_ref());
             }
         }
         if !data.child_data.is_empty() {
@@ -148,25 +148,28 @@ fn child_suffix(data: &ArrayData, index: usize) -> Result<(), ArrowError> {
                     data.data_type, list_size
                 ))
             })?;
-            let expected_values_len = data.len.checked_mul(list_size).expect(
-                "integer overflow computing expected number of expected values in FixedListSize",
-            );
+            let len_plus_offset = checked_len_plus_offset(&data.data_type, data.len, data.offset)?;
+            let expected_values_len = len_plus_offset.checked_mul(list_size).ok_or_else(|| {
+                ArrowError::InvalidArgumentError(format!(
+                    "Integer overflow computing expected number of values in {}: length + offset ({}) multiplied by list size ({}) exceeds usize",
+                    data.data_type, len_plus_offset, list_size
+                ))
+            })?;
             if values.len < expected_values_len {
                 return Err(ArrowError::InvalidArgumentError(format!(
-                    "Values length {} is less than the length ({}) multiplied by the value size ({}) for {}",
-                    values.len, data.len, list_size, data.data_type
+                    "Values length {} is less than the length + offset ({}) multiplied by the value size ({}) for {}",
+                    values.len, len_plus_offset, list_size, data.data_type
                 )));
             }
         }
-        DataType::Struct(fields) if values.len < data.len => {
-            return Err(ArrowError::InvalidArgumentError(format!(
-                "{} child array #{} for field {} has length smaller than expected for struct array ({} < {})",
-                data.data_type,
-                index,
-                fields[index].name(),
-                values.len,
-                data.len
-            )));
+        DataType::Struct(fields) => {
+            let len_plus_offset = checked_len_plus_offset(&data.data_type, data.len, data.offset)?;
+            if values.len < len_plus_offset {
+                return Err(ArrowError::InvalidArgumentError(format!(
+                    "{} child array #{} for field {} has length smaller than expected for struct array ({} < {})",
+                    data.data_type, index, fields[index].name(), values.len, len_plus_offset
+                )));
+            }
         }
         DataType::RunEndEncoded(_, _) if index == 1 => {
             let ends = &data.child_data[0];

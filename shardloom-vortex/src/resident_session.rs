@@ -870,9 +870,9 @@ impl ResidentVortexSession {
         // This fixed control marker holds only a weak operation pointer, like
         // other session registries. Counted state and its credit are call-owned.
         #[cfg(all(feature = "vortex-local-primitives", unix))]
-        let _ = session
-            .clone()
-            .with_some(vortex::array::scalar_fn::fns::binary::observation::CompareWork::default());
+        let _ = session.clone().with_some(
+            vortex::array::scalar_fn::builtin::compare::observation::CompareWork::default(),
+        );
         crate::native_extensions::register(&session);
         #[cfg(all(feature = "native-binary-objects", unix))]
         crate::binary_object::Arena::install(&session, memory.clone())?;
@@ -1872,7 +1872,7 @@ impl PreparedVortexSource {
         max_rows: u64,
         max_output_bytes: u64,
     ) -> Result<PreparedVortexProjection> {
-        use vortex::array::scalar_fn::fns::select::{FieldSelection, Select};
+        use vortex::functions::select::{FieldSelection, Select};
 
         self.validate_generation()?;
         let projection = projection();

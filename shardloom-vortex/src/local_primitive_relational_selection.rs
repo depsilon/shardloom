@@ -10,6 +10,7 @@ use crate::resident_session::NativeExecutionContext;
 use shardloom_core::Result;
 use shardloom_exec::live_memory::MemoryLease;
 use std::ops::Range;
+use vortex::array::optimizer::ArrayOptimizer as _;
 use vortex::array::{
     ArrayRef,
     arrays::StructArray,
@@ -470,7 +471,16 @@ fn selected_range(
         // Even a record can contain a Variant with no generic canonical empty.
         return super::native_payload::empty_record(input.dtype(), context);
     }
-    input.slice(range).map_err(vortex_error)
+    let slice = input.slice(range).map_err(vortex_error)?;
+    if input.is::<vortex::array::arrays::Constant>() {
+        // Reduce a repeated scalar without executing its payload. Owned
+        // transfers keep their slice wrapper under the provider's rules.
+        slice
+            .optimize_ctx(context.native_session())
+            .map_err(vortex_error)
+    } else {
+        Ok(slice)
+    }
 }
 
 /// Bind the coordinates once. Resolve the logical child before gathering:
@@ -486,7 +496,7 @@ pub(super) fn project_selected_batch(
     let mut columns = ReservedVec::new(context.memory())?;
     columns.reserve(fields.len())?;
     for (name, _) in fields {
-        let field = super::logical_field_from_native_array(input, name)?;
+        let field = super::projected_native_field(input, name, context.native_session())?;
         columns.values.push(take.apply(&field, context)?);
     }
     let (columns, _ownership) = columns.into_parts();

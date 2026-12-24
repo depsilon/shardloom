@@ -56,13 +56,21 @@ fn native_vector_metadata_is_versioned_canonical_and_preserves_identity_presence
         r#"{"index_policy":"preserve","normalization":null,"space_id":"未知 Ω","version":1}"#
     );
     let provider = SparseVector::default();
-    let bytes = provider.serialize_metadata(&metadata).unwrap();
+    let declared = ExtDType::<SparseVector>::try_from_storage(
+        metadata.clone(),
+        physical(Kind::Sparse, PType::U32, PType::F32, false, 0),
+    )
+    .unwrap();
+    let bytes = declared.serialize_metadata().unwrap();
     assert_eq!(provider.deserialize_metadata(&bytes).unwrap(), metadata);
     assert!(provider.deserialize_metadata(raw.as_bytes()).is_err());
     assert!(provider.deserialize_metadata(&[0xff]).is_err());
     assert!(
         QuantizedVector::default()
-            .serialize_metadata(&metadata)
+            .serialize_metadata(&crate::native_extensions::Declaration {
+                logical: metadata.clone(),
+                storage: physical(Kind::Quantized, PType::I8, PType::F32, false, 0),
+            })
             .is_err()
     );
     for invalid in [

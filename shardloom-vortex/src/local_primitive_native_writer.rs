@@ -112,7 +112,7 @@ impl<'runtime, 'sink, B: BlockingRuntime> NativeWriter<'runtime, 'sink, B> {
     ) -> Self {
         let failure = SinkFailure::default();
         let selected_statistics = if statistics.is_some() {
-            use vortex::array::expr::stats::Stat;
+            use vortex::array::stats::Stat;
             [
                 Stat::Min,
                 Stat::Max,

@@ -586,7 +586,7 @@ mod tests {
             assert!(family(&dtype).is_err());
         }
         let extension = Field::new("item", DataType::Utf8, true)
-            .with_metadata([("ARROW:extension:name".into(), "custom".into())].into());
+            .with_metadata([("ARROW:extension:name", "custom")]);
         assert!(family(&DataType::List(Arc::new(extension))).is_err());
     }
 

@@ -506,7 +506,7 @@ fn regional_aggregate_native_unsupported_measure_and_group_shapes_decline_before
 #[allow(clippy::single_range_in_vec_init)] // Each item is a complete range request, not a row vector.
 fn regional_aggregate_native_ranges_keep_projection_filter_order_and_reject_bad_bounds() {
     use crate::local_primitives::aggregate_scan_source::AggregateScanSource;
-    use vortex::array::expr::{root, select};
+    use vortex::expr::{root, select};
 
     let fixture = Fixture::new(49, [8, 4, 8], false, false, false);
     let session = ResidentVortexSession::new(8 << 20, 2).unwrap();

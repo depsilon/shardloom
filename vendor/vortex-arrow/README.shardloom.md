@@ -1,6 +1,6 @@
 # ShardLoom Arrow storage boundaries
 
-This directory contains the Apache-2.0 `vortex-arrow` 0.93.0 published registry
+This directory contains the Apache-2.0 `vortex-arrow` 0.95.0 published registry
 source. The provenance record binds its archive, complete member hashes and
 upstream license. The archive's lock is recorded but omitted; the workspace and
 reviewed standalone lockfiles control resolution. Publishing is disabled.

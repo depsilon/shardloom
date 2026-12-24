@@ -292,7 +292,7 @@ fn encoded_transfer_copies_shared_nodes_and_exact_buffer_aliases_once() {
 fn additional_encoded_providers_preserve_values_and_execute_after_transfer() {
     use vortex::array::{
         Canonical,
-        arrays::{DecimalArray, ListViewArray, MaskedArray},
+        arrays::{ListViewArray, MaskedArray},
         dtype::DecimalDType,
     };
     use vortex::encodings::{
@@ -310,13 +310,11 @@ fn additional_encoded_providers_preserve_values_and_execute_after_transfer() {
     );
     let fixtures = vec![
         ByteBool::from_option_vec(vec![Some(false), None, Some(true), Some(true)]).into_array(),
-        DecimalArray::try_new(
+        crate::native_provider_memory::decimal::fixture(
             Buffer::copy_from([-999_999_999_999i128, 0, 77, 999_999_999_999]),
             DecimalDType::new(12, 3),
             Validity::from_iter([true, false, true, true]),
-        )
-        .unwrap()
-        .into_array(),
+        ),
         ListViewArray::try_new(
             PrimitiveArray::from_option_iter([Some(51i32), None, Some(-7), Some(90)]).into_array(),
             PrimitiveArray::from_iter([2u32, 0, 1]).into_array(),

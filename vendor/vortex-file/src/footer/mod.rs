@@ -35,6 +35,7 @@ use vortex_buffer::ByteBuffer;
 use vortex_error::VortexResult;
 use vortex_error::vortex_bail;
 use vortex_error::vortex_err;
+use vortex_io::segments::SegmentLocation;
 use vortex_layout::LayoutId;
 use vortex_layout::LayoutRef;
 use vortex_layout::layout_from_flatbuffer_with_options;
@@ -224,6 +225,14 @@ impl Footer {
             self.segments.clone(),
             (!self.metadata.is_empty()).then(|| self.metadata.clone()),
         )
+    }
+
+    /// Where every segment of the file lives, metadata segments included, indexed by id.
+    pub(crate) fn segment_locations(&self) -> Arc<[SegmentLocation]> {
+        self.segment_specs_with_metadata()
+            .iter()
+            .map(SegmentLocation::from)
+            .collect()
     }
 
     /// Computes the compressed size in bytes of every field in the file, keyed by field path.

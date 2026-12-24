@@ -222,8 +222,8 @@ fn with_false_statistics(dtype: &[u8], bytes: &[u8]) -> Vec<u8> {
 #[test]
 fn ipc_never_installs_wire_statistics_or_parses_their_scalar_payloads() {
     use vortex::{
+        array::stats::{Stat, StatsProvider as _},
         array::{VortexSessionExecute as _, arrays::struct_::StructArraySlotsExt as _},
-        expr::stats::{Stat, StatsProvider as _},
     };
     let (dtype, bytes) = primitive_messages();
     let bytes = with_false_statistics(&dtype, &bytes);

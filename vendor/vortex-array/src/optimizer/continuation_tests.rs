@@ -15,15 +15,15 @@ use vortex_error::{VortexResult, vortex_bail};
 use vortex_session::VortexSession;
 use vortex_session::registry::CachedId;
 
-use super::kernels::{ArrayKernels, ReduceParentFn};
+use super::kernels::ArrayKernels;
+use super::rules::ArrayParentReduceRule;
 use super::{ArrayOptimizer, Optimizer, reference};
 use crate::array::vtable::{NotSupported, ValidityVTable, with_empty_buffers};
 use crate::arrays::{FixedSizeListArray, ListArray, PrimitiveArray, SliceArray, StructArray};
 use crate::buffer::BufferHandle;
 use crate::dtype::{DType, Nullability, PType};
-use crate::expr::stats::{Precision, Stat, StatsProvider};
+use crate::stats::{Precision, Stat, StatsProvider};
 use crate::scalar::ScalarValue;
-use crate::serde::ArrayChildren;
 use crate::test_harness::trace::{TraceOptions, TraceResolution, trace_op_with};
 use crate::validity::Validity;
 use crate::{
@@ -180,23 +180,6 @@ impl VTable for Node {
     fn buffer_name(_array: ArrayView<'_, Self>, _idx: usize) -> Option<String> {
         None
     }
-    fn serialize(
-        _array: ArrayView<'_, Self>,
-        _session: &VortexSession,
-    ) -> VortexResult<Option<Vec<u8>>> {
-        Ok(None)
-    }
-    fn deserialize(
-        &self,
-        _dtype: &DType,
-        _len: usize,
-        _metadata: &[u8],
-        _buffers: &[BufferHandle],
-        _children: &dyn ArrayChildren,
-        _session: &VortexSession,
-    ) -> VortexResult<ArrayParts<Self>> {
-        vortex_bail!("test node is not serialized")
-    }
     fn with_buffers(
         &self,
         array: ArrayView<'_, Self>,
@@ -261,24 +244,25 @@ impl VTable for Node {
         })
     }
 
+}
+
+#[derive(Debug)]
+struct SessionRule(bool);
+
+impl ArrayParentReduceRule<Node> for SessionRule {
+    type Parent = Node;
+
     fn reduce_parent(
-        array: ArrayView<'_, Self>,
-        parent: &ArrayRef,
+        &self,
+        child: ArrayView<'_, Node>,
+        parent: ArrayView<'_, Node>,
         slot: usize,
     ) -> VortexResult<Option<ArrayRef>> {
-        record(array.array(), "static-parent", slot);
-        let Some(parent) = parent.as_opt::<Node>() else {
-            return Ok(None);
-        };
-        if parent.data().action == Action::AwaitParent {
-            return Ok(Some(node(
-                &parent.data().owner.0,
-                300,
-                Action::Keep,
-                parent.slots().iter().cloned().collect(),
-            )));
+        if self.0 {
+            session_rewrite(child.array(), parent.array(), slot)
+        } else {
+            session_decline(child.array(), parent.array(), slot)
         }
-        Ok(None)
     }
 }
 
@@ -311,14 +295,8 @@ fn session_rewrite(
 
 fn kernels() -> ArrayKernels {
     let kernels = ArrayKernels::default();
-    kernels.register_reduce_parent(
-        Node.id(),
-        Node.id(),
-        &[
-            session_decline as ReduceParentFn,
-            session_rewrite as ReduceParentFn,
-        ],
-    );
+    kernels.register_reduce_parent_rule(Node, Node, &SessionRule(false));
+    kernels.register_reduce_parent_rule(Node, Node, &SessionRule(true));
     kernels
 }
 
@@ -481,12 +459,10 @@ enum Runner<'a> {
     Original(reference::Optimizer<'a>),
 }
 impl Runner<'_> {
-    fn run(&mut self, root: &ArrayRef, session: bool) -> VortexResult<ArrayRef> {
-        match (self, session) {
-            (Self::Current(runner), true) => runner.optimize_array(root),
-            (Self::Current(runner), false) => runner.optimize_root(root.clone()),
-            (Self::Original(runner), true) => runner.optimize_array(root),
-            (Self::Original(runner), false) => runner.optimize_root(root.clone()),
+    fn run(&mut self, root: &ArrayRef) -> VortexResult<ArrayRef> {
+        match self {
+            Self::Current(runner) => runner.optimize_array(root),
+            Self::Original(runner) => runner.optimize_array(root),
         }
     }
 }
@@ -507,8 +483,9 @@ fn observe(case: usize, session: bool, shared: bool, original: bool) -> Observat
         .statistics()
         .set(Stat::IsSorted, Precision::Exact(ScalarValue::from(true)));
     let alias = shared.then(|| input.clone());
-    let kernels = kernels();
-    let active = session.then_some(&kernels);
+    let kernels = if session { kernels() } else { ArrayKernels::empty() };
+    let snapshot = kernels.reduce_parent_snapshot();
+    let active = &snapshot;
     let mut runner = if original {
         Runner::Original(reference::Optimizer::new(active))
     } else {
@@ -520,7 +497,7 @@ fn observe(case: usize, session: bool, shared: bool, original: bool) -> Observat
         },
         || {
             Ok(runner
-                .run(&input, session)
+                .run(&input)
                 .map_err(|error| error.to_string()))
         },
     )
@@ -529,7 +506,7 @@ fn observe(case: usize, session: bool, shared: bool, original: bool) -> Observat
     let output = traced.output;
     let graph = output.as_ref().map(graph).map_err(Clone::clone);
     let reused = output.as_ref().ok().and_then(|output| {
-        session.then(|| ArrayRef::ptr_eq(output, &runner.run(&input, session).unwrap()))
+        session.then(|| ArrayRef::ptr_eq(output, &runner.run(&input).unwrap()))
     });
     let events = ledger.events.lock().clone();
     let values = output.as_ref().ok().map(|array| {
@@ -627,11 +604,12 @@ fn optimizer_continuations_match_original_native_compound_rewrites() {
                         .into_array(),
                 )
             };
-            let kernels = kernels();
-            let old = reference::Optimizer::new(Some(&kernels))
+            let kernels = VortexSession::empty();
+            let snapshot = crate::optimizer::kernels::ArrayKernelsExt::kernels(&kernels).reduce_parent_snapshot();
+            let old = reference::Optimizer::new(&snapshot)
                 .optimize_array(&build())
                 .unwrap();
-            let new = Optimizer::new(Some(&kernels))
+            let new = Optimizer::new(&snapshot)
                 .optimize_array(&build())
                 .unwrap();
             assert_eq!(graph(&new), graph(&old));

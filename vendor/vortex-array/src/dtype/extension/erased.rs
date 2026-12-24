@@ -14,11 +14,13 @@ use vortex_error::VortexExpect;
 use vortex_error::VortexResult;
 use vortex_error::vortex_err;
 
+use crate::dtype::Claims;
 use crate::dtype::DType;
 use crate::dtype::Nullability;
 use crate::dtype::extension::ExtDType;
 use crate::dtype::extension::ExtId;
 use crate::dtype::extension::ExtVTable;
+use crate::dtype::extension::ForeignExtDType;
 use crate::dtype::extension::Matcher;
 use crate::dtype::extension::typed::DynExtDType;
 use crate::dtype::formatting::display_extension;
@@ -40,12 +42,34 @@ pub struct ExtDTypeRef(pub(super) Arc<dyn DynExtDType>);
 
 impl ExtDTypeRef {
     pub(in crate::dtype) fn metadata_eq(&self, other: &Self) -> bool {
-        self.id() == other.id() && self.0.metadata_eq(other.0.metadata_any())
+        if self.id() != other.id() {
+            return false;
+        }
+        // The structural walker already visits the declared storage. An
+        // opaque extension carries this same child in its metadata, so
+        // comparing it here as well would double the work at every level.
+        if let Some(own) = self.metadata_opt::<ForeignExtDType>() {
+            return other.metadata_opt::<ForeignExtDType>().is_some_and(|rhs| own.bytes == rhs.bytes);
+        }
+        self.0.metadata_eq(other.0.metadata_any())
+    }
+
+    pub(in crate::dtype) fn same_owner(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    pub(in crate::dtype) fn foreign_storage_equal(&self, other: &Self) -> Option<bool> {
+        let left = self.metadata_opt::<ForeignExtDType>()?;
+        Some(other.metadata_opt::<ForeignExtDType>().is_some_and(|right| left == right))
     }
 
     pub(in crate::dtype) fn hash_metadata<H: Hasher>(&self, state: &mut H) {
         self.id().hash(state);
-        self.0.metadata_hash(state);
+        if let Some(metadata) = self.metadata_opt::<ForeignExtDType>() {
+            metadata.bytes.hash(state);
+        } else {
+            self.0.metadata_hash(state);
+        }
     }
 
     pub(crate) fn into_storage_dtype(self) -> Option<DType> {
@@ -60,6 +84,10 @@ impl ExtDTypeRef {
     /// Returns the storage dtype of the extension type.
     pub fn storage_dtype(&self) -> &DType {
         self.0.storage_dtype()
+    }
+
+    pub(crate) fn claims(&self) -> Claims {
+        self.0.claims()
     }
 
     /// Returns the nullability of the storage dtype.
@@ -93,8 +121,7 @@ impl ExtDTypeRef {
     /// Hash this extension dtype using the same equivalence relation as
     /// [`Self::eq_ignore_nullability`].
     pub(crate) fn hash_ignore_nullability<H: Hasher>(&self, state: &mut H) {
-        self.id().hash(state);
-        self.0.metadata_hash(state);
+        self.hash_metadata(state);
         self.storage_dtype().hash_ignore_nullability(state);
     }
 
@@ -178,17 +205,14 @@ impl ExtDTypeRef {
 
 impl PartialEq for ExtDTypeRef {
     fn eq(&self, other: &Self) -> bool {
-        self.id() == other.id()
-            && self.0.metadata_eq(other.0.metadata_any())
-            && self.storage_dtype() == other.storage_dtype()
+        self.metadata_eq(other) && self.storage_dtype() == other.storage_dtype()
     }
 }
 impl Eq for ExtDTypeRef {}
 
 impl Hash for ExtDTypeRef {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.id().hash(state);
-        self.0.metadata_hash(state);
+        self.hash_metadata(state);
         self.storage_dtype().hash(state);
     }
 }

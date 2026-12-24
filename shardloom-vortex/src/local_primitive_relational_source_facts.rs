@@ -5,9 +5,9 @@ use shardloom_core::{ColumnRef, ComparisonOp, PredicateExpr, StatValue};
 use vortex::{
     array::{
         dtype::{DType, PType},
-        expr::stats::{Precision, Stat},
         scalar::{Scalar, ScalarValue},
         stats::StatsSet,
+        stats::{Precision, Stat},
     },
     file::{FileStatistics, VortexFile},
 };

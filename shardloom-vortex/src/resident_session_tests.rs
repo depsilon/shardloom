@@ -881,7 +881,7 @@ fn scan_zoned_key_gt_count(
     threshold: i64,
 ) -> Result<(usize, usize)> {
     use futures::TryStreamExt as _;
-    use vortex::array::expr::{get_item, gt, lit, root};
+    use vortex::expr::{get_item, gt, lit, root};
 
     let reader = file.layout_reader().map_err(native_error)?;
     let ptr = Arc::as_ptr(&reader).cast::<()>() as usize;

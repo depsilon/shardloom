@@ -17,6 +17,7 @@ use vortex_session::VortexSession;
 use vortex_session::registry::CachedId;
 
 use super::*;
+use crate::dtype::extension::ProbeMetadata;
 use crate::dtype::extension::{ExtDType, ExtId, ExtVTable, ForeignExtDType};
 use crate::dtype::session::DTypeSessionExt;
 use crate::flatbuffers::{FlatBuffer, WriteFlatBufferExt};
@@ -237,20 +238,28 @@ impl fmt::Display for Metadata {
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
 struct Probe;
 impl ExtVTable for Probe {
-    type Metadata = Metadata;
+    type Metadata = ProbeMetadata<Metadata>;
+    type StoredMetadata = Metadata;
     type NativeValue<'a> = &'a ScalarValue;
     fn id(&self) -> ExtId {
         static ID: CachedId = CachedId::new("test.format_probe");
         *ID
     }
-    fn serialize_metadata(&self, _: &Metadata) -> VortexResult<Vec<u8>> {
+    fn serialize_metadata(&self, _: &Self::Metadata) -> VortexResult<Vec<u8>> {
         panic!("formatting must not serialize metadata")
     }
     fn deserialize_metadata(&self, _: &[u8]) -> VortexResult<Metadata> {
         panic!("no serialized probe metadata")
     }
-    fn validate_dtype(_: &ExtDType<Self>) -> VortexResult<()> {
-        Ok(())
+    fn metadata_from_storage(
+        &self,
+        stored: Self::StoredMetadata,
+        storage: &DType,
+    ) -> VortexResult<Self::Metadata> {
+        Ok(ProbeMetadata { stored, storage: storage.clone() })
+    }
+    fn storage_dtype(metadata: &Self::Metadata) -> DType {
+        metadata.storage.clone()
     }
     fn unpack_native<'a>(
         _: &'a ExtDType<Self>,
@@ -261,7 +270,7 @@ impl ExtVTable for Probe {
 }
 fn probe(id: u8, child: DType, events: &Arc<Mutex<Vec<String>>>) -> DType {
     DType::Extension(
-        ExtDType::<Probe>::try_new(
+        ExtDType::<Probe>::try_from_storage(
             Metadata {
                 id,
                 events: Arc::clone(events),

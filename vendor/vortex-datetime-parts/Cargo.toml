@@ -13,7 +13,8 @@
 edition = "2024"
 rust-version = "1.95"
 name = "vortex-datetime-parts"
-version = "0.93.0"
+version = "0.95.0"
+# Modified by ShardLoom for local provider integration. See README.shardloom.md.
 publish = false
 authors = ["Vortex Authors <hello@vortex.dev>"]
 build = false
@@ -52,27 +53,31 @@ version = "0.2.19"
 version = "0.14"
 
 [dependencies.vortex-array]
-version = "0.93.0"
+version = "0.95.0"
 default-features = false
 
 [dependencies.vortex-buffer]
-version = "0.93.0"
+version = "0.95.0"
 default-features = false
 
 [dependencies.vortex-compute]
-version = "0.93.0"
+version = "0.95.0"
 default-features = false
 
 [dependencies.vortex-error]
-version = "0.93.0"
+version = "0.95.0"
+default-features = false
+
+[dependencies.vortex-functions]
+version = "0.95.0"
 default-features = false
 
 [dependencies.vortex-mask]
-version = "0.93.0"
+version = "0.95.0"
 default-features = false
 
 [dependencies.vortex-session]
-version = "0.93.0"
+version = "0.95.0"
 default-features = false
 
 [dev-dependencies.divan]
@@ -89,12 +94,12 @@ version = "0.10.3"
 version = "0.26.1"
 
 [dev-dependencies.vortex-array]
-version = "0.93.0"
+version = "0.95.0"
 features = ["_test-harness"]
 default-features = false
 
 [dev-dependencies.vortex-error]
-version = "0.93.0"
+version = "0.95.0"
 default-features = false
 
 [lints.clippy]

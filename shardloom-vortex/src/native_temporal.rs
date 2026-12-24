@@ -34,7 +34,7 @@ pub(crate) fn invalid_timestamp_for_test(
         extension::datetime::TimestampOptions,
         scalar::ScalarValue,
     };
-    use vortex::error::{VortexResult, vortex_ensure};
+    use vortex::error::VortexResult;
 
     // A separate test vtable keeps malformed wire metadata opaque. It cannot
     // downcast to the real Timestamp provider or bypass its checked constructor.
@@ -42,6 +42,7 @@ pub(crate) fn invalid_timestamp_for_test(
     struct UnresolvedTimestamp;
     impl ExtVTable for UnresolvedTimestamp {
         type Metadata = TimestampOptions;
+        type StoredMetadata = Self::Metadata;
         type NativeValue<'a> = &'a ScalarValue;
 
         fn id(&self) -> ExtId {
@@ -53,13 +54,18 @@ pub(crate) fn invalid_timestamp_for_test(
         fn deserialize_metadata(&self, metadata: &[u8]) -> VortexResult<Self::Metadata> {
             Timestamp.deserialize_metadata(metadata)
         }
-        fn validate_dtype(dtype: &ExtDType<Self>) -> VortexResult<()> {
-            vortex_ensure!(matches!(
-                dtype.storage_dtype(),
-                DType::Primitive(PType::I64, _)
-            ));
-            Ok(())
+        fn metadata_from_storage(
+            &self,
+            stored: Self::StoredMetadata,
+            _: &DType,
+        ) -> VortexResult<Self::Metadata> {
+            Ok(stored)
         }
+
+        fn storage_dtype(_: &Self::Metadata) -> DType {
+            DType::Primitive(PType::I64, vortex::array::dtype::Nullability::Nullable)
+        }
+
         fn unpack_native<'a>(
             _dtype: &'a ExtDType<Self>,
             value: &'a ScalarValue,
@@ -72,9 +78,9 @@ pub(crate) fn invalid_timestamp_for_test(
         tz: timezone.map(std::sync::Arc::from),
     };
     let storage = DType::Primitive(PType::I64, nullability);
-    assert!(ExtDType::<Timestamp>::try_new(options.clone(), storage.clone()).is_err());
+    assert!(ExtDType::<Timestamp>::try_from_storage(options.clone(), storage.clone()).is_err());
     DType::Extension(
-        ExtDType::<UnresolvedTimestamp>::try_new(options, storage)
+        ExtDType::<UnresolvedTimestamp>::try_from_storage(options, storage)
             .unwrap()
             .erased(),
     )
@@ -412,7 +418,7 @@ mod tests {
             tz: None,
         };
         assert!(
-            ExtDType::<Timestamp>::try_new(
+            ExtDType::<Timestamp>::try_from_storage(
                 options,
                 DType::Primitive(PType::U64, Nullability::Nullable)
             )
@@ -520,7 +526,7 @@ mod tests {
         assert!(Duration.deserialize_metadata(&[4]).is_err());
         assert!(Duration.deserialize_metadata(&[0, 0]).is_err());
         assert!(
-            ExtDType::<Duration>::try_new(
+            ExtDType::<Duration>::try_from_storage(
                 TemporalUnit::Seconds,
                 DType::Primitive(PType::U64, Nullability::Nullable)
             )
@@ -550,8 +556,8 @@ mod tests {
                 IntoArray as _, VortexSessionExecute as _,
                 arrays::{BoolArray, ConstantArray, ExtensionArray, PrimitiveArray, TemporalArray},
                 builtins::ArrayBuiltins as _,
-                expr::stats::Stat,
-                scalar_fn::fns::operators::Operator,
+                scalar_fn::builtin::operators::CompareOperator,
+                stats::Stat,
             },
             compressor::BtrBlocksCompressorBuilder,
             encodings::datetime_parts::DateTimeParts,
@@ -665,12 +671,12 @@ mod tests {
                 }
                 for threshold in boundary.iter().copied().map(Some).chain([None]) {
                     for operator in [
-                        Operator::Eq,
-                        Operator::NotEq,
-                        Operator::Lt,
-                        Operator::Lte,
-                        Operator::Gt,
-                        Operator::Gte,
+                        CompareOperator::Eq,
+                        CompareOperator::NotEq,
+                        CompareOperator::Lt,
+                        CompareOperator::Lte,
+                        CompareOperator::Gt,
+                        CompareOperator::Gte,
                     ] {
                         let rhs = ConstantArray::new(
                             threshold.map_or_else(
@@ -682,9 +688,9 @@ mod tests {
                         .into_array();
                         for reversed in [false, true] {
                             let comparison = if reversed {
-                                rhs.binary(encoded.clone(), operator)
+                                rhs.compare(encoded.clone(), operator)
                             } else {
-                                encoded.binary(rhs.clone(), operator)
+                                encoded.compare(rhs.clone(), operator)
                             };
                             // Execute the whole encoded comparison. Scalar-at-a-time
                             // evaluation can bypass the encoding-specific kernel.
@@ -701,13 +707,12 @@ mod tests {
                                         (value, threshold)
                                     };
                                     match operator {
-                                        Operator::Eq => left == right,
-                                        Operator::NotEq => left != right,
-                                        Operator::Lt => left < right,
-                                        Operator::Lte => left <= right,
-                                        Operator::Gt => left > right,
-                                        Operator::Gte => left >= right,
-                                        _ => unreachable!(),
+                                        CompareOperator::Eq => left == right,
+                                        CompareOperator::NotEq => left != right,
+                                        CompareOperator::Lt => left < right,
+                                        CompareOperator::Lte => left <= right,
+                                        CompareOperator::Gt => left > right,
+                                        CompareOperator::Gte => left >= right,
                                     }
                                 });
                                 assert_eq!(

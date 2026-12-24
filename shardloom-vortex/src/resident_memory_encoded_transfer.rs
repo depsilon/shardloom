@@ -559,7 +559,15 @@ impl Copier<'_, '_> {
         } else if matches!(node.kind, Kind::Parts) {
             // These pinned data objects carry slice/patch coordinates that their
             // serializers omit or reset. Replace payloads and keep those coordinates.
-            if input.is::<ALP>() {
+            use vortex::array::arrays::decimal::StoredDecimal;
+            if input.is::<StoredDecimal>() {
+                // The private decimal leaf has no independent wire reader. Keep
+                // its original width and copied validity until selected validation.
+                let parts = StoredDecimal
+                    .with_buffers(input.as_::<StoredDecimal>(), &buffers)
+                    .map_err(native_error)?;
+                finish_parts(parts, dtype, input, children)?
+            } else if input.is::<ALP>() {
                 let parts = ALP
                     .with_buffers(input.as_::<ALP>(), &buffers)
                     .map_err(native_error)?;

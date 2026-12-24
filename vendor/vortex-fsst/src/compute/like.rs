@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright the Vortex contributors
+// Modified by ShardLoom. See README.shardloom.md for the local changes.
 
 use num_traits::AsPrimitive;
 use vortex_array::ArrayRef;
@@ -10,9 +11,9 @@ use vortex_array::arrays::BoolArray;
 use vortex_array::arrays::PrimitiveArray;
 use vortex_array::arrays::varbin::VarBinArraySlotsExt;
 use vortex_array::match_each_integer_ptype;
-use vortex_array::scalar_fn::fns::like::LikeKernel;
-use vortex_array::scalar_fn::fns::like::LikeOptions;
 use vortex_error::VortexResult;
+use vortex_functions::like::LikeKernel;
+use vortex_functions::like::LikeOptions;
 use vortex_session::SessionExt as _;
 
 use crate::FSST;
@@ -133,10 +134,10 @@ mod tests {
     use vortex_array::assert_arrays_eq;
     use vortex_array::dtype::DType;
     use vortex_array::dtype::Nullability;
-    use vortex_array::scalar_fn::fns::like::Like;
-    use vortex_array::scalar_fn::fns::like::LikeKernel;
-    use vortex_array::scalar_fn::fns::like::LikeOptions;
     use vortex_error::VortexResult;
+    use vortex_functions::like::Like;
+    use vortex_functions::like::LikeKernel;
+    use vortex_functions::like::LikeOptions;
     use vortex_session::VortexSession;
 
     use crate::FSST;

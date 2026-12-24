@@ -143,11 +143,19 @@ pub(super) fn equal(lhs: &DType, rhs: &DType, ignore_nullability: bool) -> bool 
                     }
                 }
                 (DType::Extension(a), DType::Extension(b)) => {
-                    if !a.metadata_eq(b) {
-                        return false;
+                    if !a.same_owner(b) {
+                        if !a.metadata_eq(b) {
+                            return false;
+                        }
+                        if let Some(equal) = ignore_nullability.then(|| a.foreign_storage_equal(b)).flatten() {
+                            if !equal {
+                                return false;
+                            }
+                        } else {
+                            current = Compare::Node(a.storage_dtype(), b.storage_dtype());
+                            continue;
+                        }
                     }
-                    current = Compare::Node(a.storage_dtype(), b.storage_dtype());
-                    continue;
                 }
                 // Keep additions to the native enum visible to this match.
                 (DType::Null, _)

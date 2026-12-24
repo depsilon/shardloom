@@ -255,9 +255,6 @@ impl vortex::session::SessionVar for QueryContextProbe {
 }
 
 #[cfg(test)]
-impl vortex::session::VortexSessionVar for QueryContextProbe {}
-
-#[cfg(test)]
 fn observe_test_query_context(ctx: &ExecutionCtx) -> Result<()> {
     use vortex::session::SessionExt as _;
     if let Some(probe) = ctx.session().get_opt::<QueryContextProbe>() {

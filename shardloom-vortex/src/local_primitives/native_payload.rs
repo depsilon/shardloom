@@ -82,7 +82,9 @@ pub(super) use sizing::gather_scratch_per_row;
 
 #[path = "native_payload_validation.rs"]
 mod validation;
-pub(super) use validation::{prove_integer_record, validate_record, validate_typed_column};
+pub(super) use validation::{
+    expose_dictionary_codes, prove_integer_record, validate_record, validate_typed_column,
+};
 
 #[cfg(all(test, feature = "vortex-write"))]
 #[path = "native_payload_decimal_tests.rs"]

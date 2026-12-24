@@ -25,7 +25,7 @@ use vortex_compressor::{
     stats::{ArrayAndStats, GenerateStatsOptions},
 };
 
-/// In 0.93 these two schemes can never produce a dictionary at the root.
+/// In 0.95 these two schemes can never produce a dictionary at the root.
 /// Sampling and child compression must remain real. They decide whether a
 /// dictionary wins, including the compressed size of its own values.
 #[derive(Debug)]
@@ -100,8 +100,7 @@ pub(super) fn compressor(session: &VortexSession) -> BtrBlocksCompressor {
     static TEXT: LazyLock<Vec<ProbeText>> = LazyLock::new(|| {
         CompressionSession::default()
             .schemes()
-            .iter()
-            .copied()
+            .into_iter()
             .filter(|s| {
                 matches!(
                     s.scheme_name(),
@@ -128,7 +127,7 @@ pub(super) fn compressor(session: &VortexSession) -> BtrBlocksCompressor {
     // Replacing in place preserves the upstream tie order. Start from the
     // caller's builder so edition and registered-encoding filters still apply.
     let mut probe = builder.exclude_schemes(schemes.iter().map(|s| s.id()));
-    for &scheme in schemes {
+    for scheme in schemes {
         let replacement = TEXT.iter().find(|text| text.id() == scheme.id());
         probe = probe.with_new_scheme(match replacement {
             Some(text) => text,
