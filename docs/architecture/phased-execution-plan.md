@@ -448,8 +448,12 @@ records completed decisions. Preserve the per-request regressions.
       Decimal copies and keys now bind intersecting spans once. Keep the
       combined build for coverage. The trial did not isolate a speedup
       from either change.
-    - [ ] 3. Separate build detachment, extrema and index sealing. Retire
-      unnecessary state only after checking residuals, outer tails and ties.
+    - [x] 3. The [ordered witness index](../benchmarks/overall-workload-2026-12-22/ordered-witness-index/README.md)
+      uses one ordered build proof for signed keys and compact extrema.
+      Key binding, late inversions, ties, outer tails, cancellation and
+      constrained memory passed. All 40 public fixture executions used it.
+      Retain `2a455c58e` at 15.167200 s on all 111 Parquet calls. All
+      444 answers verified. Check membership detachment separately in 5.
     - [x] 4. [Signed measures on matched rows](../benchmarks/overall-workload-2026-12-22/matched-arithmetic/README.md)
       preserve duplicate fanout, nullable misses, overflow and encounter
       order. Retain `c9fe8810a` at 16.676712 s for the full Parquet workflow.

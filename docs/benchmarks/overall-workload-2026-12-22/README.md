@@ -1,10 +1,14 @@
 # Overall workload, December 22
 
-The [parallel join build](shared-match-ranges/README.md) is the current
-four-input reference. All 444 answers verified. Parquet SQL through Arrow
-fell from 16.676712 s on the [join measure build](matched-arithmetic/README.md)
-to 16.236823 s. The [tables](shared-match-ranges/timings.md)
-separate all 111 calls from the 109 matching competitor answers.
+The [ordered witness index](ordered-witness-index/README.md) is the
+current four-input reference. All 444 answers verified. Parquet SQL
+through Arrow fell from 16.236823 s to 15.167200 s. The
+[tables](ordered-witness-index/timings.md) separate all 111 calls
+from the 109 matching competitor answers.
+
+The [parallel join build](shared-match-ranges/README.md) reduced the
+same workflow from 16.676712 s on the
+[join measure build](matched-arithmetic/README.md) to 16.236823 s.
 
 The [bound existence join build](oriented-witnesses/README.md) was the
 previous four-input reference. The [bounded ORC decoder](packed-orc/README.md)
