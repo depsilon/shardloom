@@ -501,6 +501,17 @@ if loaded:
         self.check_reader_pair("grouped-validation", "vortex", (
             (23_089_546_126, 23_597_784_749), (23_739_791_210, 24_258_268_591)))
 
+    def test_decimal_predicates_replay_all_four_inputs(self):
+        root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
+        folder = root / "decimal-predicates"
+        self.check_transition(root / "build-filters", folder, 110, 0)
+        self.check_four_inputs(folder, "retain", {
+            "ShardLoom": (11_712_063_783, 12_109_382_870),
+            "Vortex": (18_963_507_790, 19_469_998_457),
+            "ORC": (16_280_955_038, 16_660_214_583),
+            "IPC": (11_135_919_834, 11_510_281_537),
+        })
+
     def test_build_filters_replay_all_four_inputs(self):
         root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
         folder = root / "build-filters"
@@ -898,6 +909,20 @@ if loaded:
             packet.validate_rows([c], rows, [entry, entry])
         self.assertIsNone(packet.checked_median(dict(status="timeout", timed_ms=[])))
         self.assertNotIn("Polars", packet.eligible(dict(c, budget_mib=256)))
+
+    def test_scale_reference_distinguishes_empty_sums_from_zero(self):
+        try:
+            import numpy as np
+            from query_surface.overall_workload.tpch import scaled_sum
+        except ImportError as error:
+            raise unittest.SkipTest("optional scale fixture dependencies are absent") from error
+
+        for divisor in (700, 10_000):
+            self.assertIsNone(scaled_sum(np.array([], dtype=np.int64), divisor))
+            self.assertEqual(scaled_sum(np.array([1, -1]), divisor), 0.0)
+            self.assertEqual(scaled_sum(np.array([divisor, 2 * divisor]), divisor), 3.0)
+        self.assertIsNone(answers.compare([[None]], answers.encode(["sum"], [[None]]), True))
+        self.assertIsNotNone(answers.compare([[0.0]], answers.encode(["sum"], [[None]]), True))
 
     def test_complete_answers_and_decimal_tolerance(self):
         encoded = answers.encode(["a", "b"], [[2, 1], [Decimal("2.0"), None]])

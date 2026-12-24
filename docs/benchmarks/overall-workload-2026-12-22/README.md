@@ -1,6 +1,12 @@
 # Overall workload, December 22
 
-The [inner build filters](build-filters/README.md) are the current
+The [decimal predicate build](decimal-predicates/README.md) is the current
+four-input reference. All 444 answers verified. The 111 Parquet workflows
+fell from 12.456216 to 12.109383 s. Q06 engine time fell by 64–72% across
+inputs. The [timing tables](decimal-predicates/timings.md) include the
+109 answers shared with Polars, DuckDB and DataFusion.
+
+The [inner build filters](build-filters/README.md) were the prior
 four-input reference. All 444 answers verified. The 111 Parquet workflows
 fell from 12.678326 to 12.456216 s. The [timing tables](build-filters/timings.md)
 include 109 common answers with Polars, DuckDB and DataFusion.

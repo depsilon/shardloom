@@ -545,6 +545,11 @@ records completed decisions. Preserve the per-request regressions.
       generation changes, partial coverage, eviction and last-owner release.
     - [ ] 10. Carry masks, runs and validity into broad, nullable and wide
       scan reductions. Count decoded, validated and consumed rows separately.
+      - [x] [Compare exact decimal bounds in packed predicates](../benchmarks/overall-workload-2026-12-22/decimal-predicates/README.md).
+        All 444 answers verified. The 111 Parquet workflows fell from
+        12.456216 to 12.109383 s. Q06 used 64–72% less engine time on
+        every input. Retain `61587423d`. Keep independent evaluation for
+        inexact scaling and competing error sources.
     - [ ] 11. Check lookup, range, membership and text predicates against
       clustered and scattered selections. Distinguish reads from probes.
       - [x] [Shared join filters](../benchmarks/overall-workload-2026-12-22/join-domains/README.md)
