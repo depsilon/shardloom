@@ -7,6 +7,10 @@
 mod reuse_tests;
 
 #[cfg(test)]
+#[path = "native_relational_aggregate_decimal_tests.rs"]
+mod decimal_tests;
+
+#[cfg(test)]
 #[path = "native_relational_aggregate_numeric_tests.rs"]
 mod numeric_tests;
 
@@ -1617,19 +1621,18 @@ fn accumulate_decimal(
     source: DecimalDType,
     context: &NativeExecutionContext<'_>,
 ) -> Result<()> {
-    for (row, group) in ordinals.iter() {
-        if row.is_multiple_of(1024) {
-            context.check_cancelled()?;
-        }
-        match values.raw_cell(row)? {
-            Cell::Null => {}
-            Cell::Decimal(value, dtype) if dtype == source => {
-                totals[group * width + index].add(value, source)?;
-            }
-            _ => return Err(failed("decimal aggregate input domain changed")),
-        }
+    if values.len() != ordinals.len() {
+        return Err(failed("decimal aggregate input length changed"));
     }
-    Ok(())
+    let KeyColumn::Decimal(column) = values else {
+        return Err(failed("decimal aggregate input domain changed"));
+    };
+    if column.dtype() != source {
+        return Err(failed("decimal aggregate input domain changed"));
+    }
+    column.visit_valid(context.cancellation(), |row, operand| {
+        totals[ordinals.at(row) * width + index].add_operand(operand)
+    })
 }
 
 fn update_native_extreme(
