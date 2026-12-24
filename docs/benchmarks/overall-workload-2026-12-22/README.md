@@ -21,6 +21,10 @@ The [decimal reduction trial](decimal-reduction-only/README.md) left
 scalar access unchanged. Q06 and Q07 still rose across all inputs.
 Drop the change at 13.970958 s for the 111 Parquet workflows.
 
+The [ordered probe trial](ordered-probe-prefix/README.md) saved a small
+amount on the Parquet and IPC join families. All four complete workflows
+rose. Drop the change at 13.912746 s for the 111 Parquet workflows.
+
 The [shared declaration build](declaration-owners/README.md) reduced Parquet
 SQL through Arrow from 14.446875 s to 14.125529 s with identical native
 binaries. Its engine clock varied between observations.

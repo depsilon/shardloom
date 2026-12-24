@@ -501,6 +501,17 @@ if loaded:
         self.check_reader_pair("grouped-validation", "vortex", (
             (23_089_546_126, 23_597_784_749), (23_739_791_210, 24_258_268_591)))
 
+    def test_ordered_probe_prefix_replays_all_four_inputs(self):
+        root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
+        folder = root / "ordered-probe-prefix"
+        self.check_transition(root / "decimal-precision", folder, 110, 0)
+        self.check_four_inputs(folder, "drop", {
+            "ShardLoom": (13_511_978_745, 13_912_746_002),
+            "Vortex": (20_019_875_586, 20_534_286_501),
+            "ORC": (18_432_021_997, 18_840_992_127),
+            "IPC": (12_406_752_374, 12_784_845_079),
+        })
+
     def test_decimal_reduction_only_replays_all_four_inputs(self):
         root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
         folder = root / "decimal-reduction-only"
