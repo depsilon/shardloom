@@ -487,6 +487,11 @@ records completed decisions. Preserve the per-request regressions.
         promotion and partial merge work.
     - [ ] 7. Compare local reduction with state growth and final merge work.
       Include high-cardinality pairs, nullable counts and overlapping keys.
+      - [x] [Share exact decimal bounds](../benchmarks/overall-workload-2026-12-22/decimal-precision/README.md)
+        across arithmetic, reductions, casts and output rounding. Retain
+        `0292f7ead` with 444 verified answers and 13.865002 s for
+        Parquet SQL through Arrow. Q01 improved across all inputs.
+        Q06 and Q07 rose. Check repeated decimal totals separately.
     - [ ] 8. Delay wide Top-K payload reads behind a proven winner bound
       where legal. Test offsets, ties, late winners and malformed losers.
     - [ ] 9. Follow [FileKernel demand and Chrysalis coverage](source-aware-execution-review-2026-12-13.md#what-an-ordinary-request-can-use)
