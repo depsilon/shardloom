@@ -488,8 +488,15 @@ records completed decisions. Preserve the per-request regressions.
         each input. The four mixed groups improved by 24.5–54.7% across
         inputs. All 444 answers verified. Retain `cd94cb97f` at 14.446875 s
         on all 111 Parquet workflows. TPC-H and joins rose on every input.
-      - [ ] Check high-cardinality DISTINCT for repeated probes, copying,
+      - [x] Check high-cardinality DISTINCT for repeated probes, copying,
         promotion and partial merge work.
+        [Exact integer membership](../benchmarks/overall-workload-2026-12-22/integer-distinct/README.md)
+        cut the four high-cardinality Parquet counts from 516.200 to
+        130.969 engine ms. Direct Vortex rose 5.75% on those counts.
+        All 444 answers verified. Retain `38dba2554` at 13.536111 s
+        for the 111 Parquet workflows.
+      - [ ] Check reuse of mixed group positions during worker merges.
+        Verify exact fallback-free membership as label domains change.
     - [ ] 7. Compare local reduction with state growth and final merge work.
       Include high-cardinality pairs, nullable counts and overlapping keys.
       - [x] [Share exact decimal bounds](../benchmarks/overall-workload-2026-12-22/decimal-precision/README.md)

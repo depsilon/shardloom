@@ -1,6 +1,13 @@
 # Overall workload, December 22
 
-The [decimal precision build](decimal-precision/README.md) is the current
+The [integer DISTINCT build](integer-distinct/README.md) is the current
+four-input reference. All 444 answers verified. The 111 Parquet workflows
+fell from 13.865002 to 13.536111 s. Four large distinct counts used
+74.6% less engine time on Parquet. Their direct Vortex total rose 5.8%.
+The [timing tables](integer-distinct/timings.md) include the 109 answers
+shared with Polars, DuckDB and DataFusion.
+
+The [decimal precision build](decimal-precision/README.md) was the prior
 four-input reference. All 444 answers verified. Parquet SQL through Arrow
 fell from 14.125529 s to 13.865002 s. The [tables](decimal-precision/timings.md)
 separate all 111 calls from the 109 matching competitor answers.
