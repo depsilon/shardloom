@@ -403,7 +403,8 @@ fn bind<'a>(
 ) -> Result<Binding<'a>> {
     match &node.kind {
         NodeKind::Join { left, right, spec }
-            if spec.admits_positions() && (terminal || !spec.outer()) =>
+            if spec.admits_positions()
+                && (terminal || (!spec.outer() && spec.condition.is_none())) =>
         {
             bind_join(node, left, right, spec, stages, context)
         }
@@ -466,6 +467,11 @@ fn bind_join<'a>(
     let Some((fact, origins)) = bind(left, stages, false, context)? else {
         return Ok(None);
     };
+    // A later stage has only a match frame. The ordinary ON evaluator
+    // requires the source batch and must run before any unmatched tail.
+    if spec.condition.is_some() && !stages.values.is_empty() {
+        return Ok(None);
+    }
     let mut probe = ReservedVec::new(context.memory())?;
     probe.reserve(spec.left_keys.len())?;
     for key in &spec.left_keys {

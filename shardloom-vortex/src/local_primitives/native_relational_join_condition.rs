@@ -200,7 +200,7 @@ impl Spec {
 }
 
 impl Condition {
-    fn can_batch_build(&self) -> bool {
+    pub(super) fn can_batch_build(&self) -> bool {
         // A single infallible field preserves candidate validation order.
         // Mixed sides, multiple fields and strict expressions keep their
         // per-probe boundary.

@@ -284,6 +284,30 @@ fn counts(fixture: &[Fixture; 2], kind: JoinKind, hidden: bool) -> VortexRelatio
 }
 
 #[test]
+fn direct_join_aggregate_outer_distinguishes_duplicate_null_payloads_from_missing_rows() {
+    let mut build = BUILD;
+    build[4].2 = None;
+    let fixture = inputs(&PROBES, &build);
+    for kind in [JoinKind::Left, JoinKind::Right, JoinKind::Full] {
+        let prepared = prepare_relational(&query(&fixture, kind), policy()).unwrap();
+        let result = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        let (expected, matched) = reference(kind, &PROBES, &build);
+        assert_eq!(json_rows(&result), expected);
+        assert_eq!(
+            result
+                .execution
+                .native_io_certificate
+                .join_work
+                .direct_aggregate
+                .aggregate_rows,
+            matched
+        );
+    }
+}
+
+#[test]
 fn direct_join_aggregate_outer_marks_matches_without_build_payload() {
     for (kind, right, rows, present, direct) in [
         (JoinKind::Left, 4, 6, 5, 6),
@@ -414,13 +438,26 @@ fn direct_join_aggregate_outer_refunds_state_and_rebuilds_match_bitmap_after_fai
 
 #[test]
 fn direct_join_aggregate_outer_keeps_earlier_outer_tail_and_remaps_an_inner_parent() {
-    let fixture = inputs(&PROBES, &BUILD[..4]);
-    for (first, second, key, rows, matched) in [
+    for (first, second, key, build, rows, present, priced, matched, aggregated) in [
         // The earlier join emits key 9 only when finishing its unmatched build.
-        (JoinKind::Full, JoinKind::Inner, "build", 4, 4),
+        (JoinKind::Full, JoinKind::Inner, "build", 4, 4, 3, 3, 4, 4),
         // The terminal join can use the first join's probe positions.
-        (JoinKind::Inner, JoinKind::Full, "probe", 5, 6),
+        (JoinKind::Inner, JoinKind::Full, "probe", 4, 5, 3, 4, 6, 3),
+        // Two duplicate probes each visit two first-stage matches, then
+        // both terminal matches. Only the last join emits a build tail.
+        (
+            JoinKind::Inner,
+            JoinKind::Full,
+            "probe",
+            5,
+            11,
+            9,
+            10,
+            14,
+            9,
+        ),
     ] {
+        let fixture = inputs(&PROBES, &BUILD[..build]);
         let join = |left, kind, key: &str, columns| {
             VortexRelationalPlan::Join(Box::new(VortexRelationalJoin {
                 left,
@@ -468,7 +505,7 @@ fn direct_join_aggregate_outer_keeps_earlier_outer_tail_and_remaps_an_inner_pare
         assert_eq!(
             json_rows(&output),
             vec![json!({
-                "rows": rows, "present": 3, "priced": if first == JoinKind::Full { 3 } else { 4 }
+                "rows": rows, "present": present, "priced": priced
             })]
         );
         let work = &output
@@ -477,9 +514,6 @@ fn direct_join_aggregate_outer_keeps_earlier_outer_tail_and_remaps_an_inner_pare
             .join_work
             .direct_aggregate;
         assert_eq!(work.match_rows, matched);
-        assert_eq!(
-            work.aggregate_rows,
-            if first == JoinKind::Full { 4 } else { 3 }
-        );
+        assert_eq!(work.aggregate_rows, aggregated);
     }
 }
