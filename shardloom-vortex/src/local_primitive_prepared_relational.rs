@@ -1176,6 +1176,46 @@ enum FileScanBatching {
     Output,
 }
 
+/// A build may consume signed witnesses immediately, hold fields from
+/// resident replay, or take the ordinary ownership and validation boundary.
+#[derive(Clone, Copy)]
+enum JoinBuildInput {
+    Consume,
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+    Replay(usize),
+    Ordinary,
+}
+
+impl JoinBuildInput {
+    fn receive(
+        self,
+        array: ArrayRef,
+        metrics: &Metrics<'_>,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<ArrayRef> {
+        match self {
+            Self::Consume => Ok(array),
+            #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+            Self::Replay(index)
+                if metrics
+                    .input
+                    .is_some_and(|input| input.delivering_resident_replay(index)) =>
+            {
+                // The source already holds these immutable buffers through
+                // execution completion. Charge the new projected record until
+                // its table segment is released, independently of the source.
+                context.check_cancelled()?;
+                let metadata =
+                    crate::native_payload_schema::reserve_schema(array.dtype(), context)?;
+                array
+                    .with_retained_owner(std::sync::Arc::new(metadata))
+                    .map_err(vortex_error)
+            }
+            _ => metrics.detach_join_build(array, context),
+        }
+    }
+}
+
 #[derive(Default)]
 struct Metrics<'a> {
     pipeline: native_pipeline::Evidence,
@@ -1348,8 +1388,8 @@ impl Metrics<'_> {
         )
     }
 
-    // A streamed input cannot lend its buffers beyond the callback. The
-    // complete detached build has passed native payload validation.
+    // A streamed build requires checked input. Unverified or short-lived
+    // batches must detach before a retaining consumer can keep them.
     fn detaches_join_build(&self) -> bool {
         self.input.is_some()
     }
@@ -2496,20 +2536,39 @@ impl PreparedVortexRelational {
         window.finish(context, batch_rows, consume)
     }
 
-    // Only our own typed readers can attest to a streamed signed payload.
-    // Keep external producers and unverified fields on the complete
-    // validation boundary, including in an aggregate over a join chain.
-    fn consumes_join_input(
+    // Check validation against the actual bound producer. A simple column
+    // projection can retain already admitted values while a consumer is
+    // inside resident replay. A copied tail still uses ordinary detachment.
+    fn join_build_input(
         &self,
         join: &native_relational_join::Join<'_>,
         right: &Node,
         metrics: &Metrics<'_>,
-    ) -> bool {
-        join.consumes_signed_build(&right.fields)
+    ) -> JoinBuildInput {
+        if join.consumes_signed_build(&right.fields)
             && (!metrics.detaches_join_build()
                 || matches!(source_path::fact_probe_filter_target(right),
                     source_path::FactProbeFilterTarget::ColumnarBatch(index)
                         if self.batch_sources.get(index).is_some_and(|source| !source.external())))
+        {
+            return JoinBuildInput::Consume;
+        }
+        #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+        if metrics.input.is_some()
+            && metrics.spill.is_none()
+            && let Some(index) = source_path::projected_batch(right)
+            && self
+                .batch_sources
+                .get(index)
+                .is_some_and(|source| !source.external() && source.usage.requires_replay())
+            && right
+                .fields
+                .iter()
+                .all(|(_, dtype)| join_probe::intake_validated(dtype))
+        {
+            return JoinBuildInput::Replay(index);
+        }
+        JoinBuildInput::Ordinary
     }
 
     #[inline(never)]
@@ -2619,7 +2678,7 @@ impl PreparedVortexRelational {
         #[cfg(test)]
         let setup_cost = cost.scope(JoinPhase::Setup);
         let mut join = native_relational_join::Join::bound(spec, &left.fields, context.memory())?;
-        let consumes_signed = self.consumes_join_input(&join, right, metrics);
+        let build_input = self.join_build_input(&join, right, metrics);
         let (inherited, build_filters) =
             join_probe::input_filters(self, metrics, left, right, spec, probe_filters);
         #[cfg(test)]
@@ -2642,11 +2701,7 @@ impl PreparedVortexRelational {
                     {
                         #[cfg(test)]
                         let _detach_cost = cost.scope(JoinPhase::BuildDetach);
-                        if consumes_signed {
-                            array
-                        } else {
-                            metrics.detach_join_build(array, context)?
-                        }
+                        build_input.receive(array, metrics, context)?
                     },
                     context,
                     batch_rows,

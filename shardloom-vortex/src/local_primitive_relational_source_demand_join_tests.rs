@@ -110,6 +110,117 @@ fn aggregate(input: VortexRelationalPlan, mixed: bool) -> VortexRelationalPlan {
     }))
 }
 
+fn decimal_replay_fixture(rows: usize) -> ParquetFixture {
+    use arrow_array::Decimal128Array;
+    let batch = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![
+            Field::new("n", DataType::Int64, false),
+            Field::new("price", DataType::Decimal128(15, 2), true),
+        ])),
+        vec![
+            Arc::new(Int64Array::from_iter_values(
+                0..i64::try_from(rows).unwrap(),
+            )),
+            Arc::new(
+                Decimal128Array::from_iter(
+                    (0..rows)
+                        .map(|row| (row % 7 != 0).then(|| i128::try_from(row).unwrap() * 11 - 123)),
+                )
+                .with_precision_and_scale(15, 2)
+                .unwrap(),
+            ),
+        ],
+    )
+    .unwrap();
+    ParquetFixture::with_batch_rows(batch, EnabledStatistics::Chunk, 8_192)
+}
+
+#[test]
+fn retained_replay_build_uses_the_owned_batches_only_during_their_handoff() {
+    const ROWS: usize = 16_389;
+    let source = decimal_replay_fixture(ROWS);
+    let key = ColumnRef::new("n").unwrap();
+    let join = VortexRelationalPlan::Join(Box::new(VortexRelationalJoin {
+        left: source.scan(&["n"], None),
+        right: source.scan(&["n", "price"], None),
+        kind: JoinKind::Inner,
+        keys: vec![VortexRelationalJoinKey {
+            left: key.clone(),
+            right: key.clone(),
+        }],
+        condition: None,
+        columns: vec![
+            VortexRelationalJoinColumn {
+                side: Side::Left,
+                column: key,
+                output_column: "n".into(),
+            },
+            VortexRelationalJoinColumn {
+                side: Side::Right,
+                column: ColumnRef::new("price").unwrap(),
+                output_column: "price".into(),
+            },
+        ],
+    }));
+    let plan = VortexRelationalPlan::Set(Box::new(VortexRelationalSet {
+        left: source.scan(&["n", "price"], None),
+        right: join.clone(),
+        kind: VortexRelationalSetKind::UnionAll,
+    }));
+    for workers in [1, 4] {
+        for (input, preloaded) in [(&join, false), (&plan, true)] {
+            let prepared = source.prepare_with_policy(
+                input,
+                super::track_a_tests::with_parallelism(workers, 128 << 20),
+            );
+            let initial = prepared.snapshot().memory.reserved_bytes;
+            for warm in [false, true] {
+                let result = prepared
+                    .collect_jsonl(&CancellationToken::default())
+                    .unwrap();
+                let values = json_rows(&result);
+                let copies = if preloaded { 2 } else { 1 };
+                assert_eq!(values.len(), ROWS * copies);
+                for (index, value) in values.iter().enumerate() {
+                    let n = index % ROWS;
+                    assert_eq!(value["n"], n);
+                    if n.is_multiple_of(7) {
+                        assert!(value["price"].is_null());
+                    } else {
+                        let amount = i128::try_from(n).unwrap() * 11 - 123;
+                        assert_eq!(value["price"], format!("decimal128(15,2):{amount}"));
+                    }
+                    if preloaded {
+                        assert_eq!(value, &values[n]);
+                    }
+                }
+                let report = result.execution.input.as_ref().unwrap();
+                assert_eq!(report.replay_sources, 1);
+                assert_eq!(report.replay_passes, copies as u64);
+                // This decimal field is eligible for query-local replay. The
+                // session does not retain it across independent executions.
+                assert_eq!(report.replay_rows_detached, 5);
+                assert_eq!(report.columnar_rows_decoded, ROWS as u64);
+                let detached = if preloaded {
+                    0
+                } else {
+                    report.replay_rows_detached
+                };
+                assert_eq!(
+                    report.join_build_rows_detached, detached,
+                    "workers={workers} preloaded={preloaded} warm={warm}"
+                );
+                assert!(report.end_of_input_observed && report.output_ownership_detached);
+            }
+            prepared
+                .session
+                .shared_memory_pool()
+                .reclaim_optional_memory();
+            assert_eq!(prepared.snapshot().memory.reserved_bytes, initial);
+        }
+    }
+}
+
 #[test]
 fn parquet_join_parent_projection_retains_hidden_keys_and_omits_unused_payload() {
     let left = ParquetFixture::new();

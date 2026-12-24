@@ -603,6 +603,9 @@ impl PreparedVortexRelational {
 pub(super) trait Input {
     fn require_usage(&self, index: usize, usage: Usage) -> Result<()>;
 
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+    fn delivering_resident_replay(&self, index: usize) -> bool;
+
     /// Complete an eligible owned source without opening its payload reader.
     /// A schema or producer row hint cannot supply this capability.
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
@@ -702,12 +705,30 @@ struct SourceState {
     usage: Cell<Usage>,
     replay: RefCell<Option<replay::Completed>>,
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+    resident_delivery: Cell<bool>,
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
     local_reader: RefCell<Option<crate::universal_format_io::demanded::ColumnarReader>>,
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
     directory_read: Cell<bool>,
 }
 
 impl SourceState {
+    // This proof belongs to a single source and callback scope. Restore
+    // it on all exits, including nested reads of an already completed replay.
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+    fn lending_replay(&self) -> impl Drop + '_ {
+        struct Restore<'a>(&'a Cell<bool>, bool);
+        impl Drop for Restore<'_> {
+            fn drop(&mut self) {
+                self.0.set(self.1);
+            }
+        }
+        Restore(
+            &self.resident_delivery,
+            self.resident_delivery.replace(true),
+        )
+    }
+
     fn advance(&self) -> Result<()> {
         self.next_batch.set(
             self.next_batch
@@ -740,6 +761,8 @@ impl<'p, 'i> Execution<'p, 'i> {
                 next_batch: Cell::new(0),
                 usage: Cell::new(source.usage),
                 replay: RefCell::new(None),
+                #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+                resident_delivery: Cell::new(false),
                 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
                 local_reader: RefCell::new(None),
                 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
@@ -1026,6 +1049,9 @@ impl<'p, 'i> Execution<'p, 'i> {
             .as_ref()
             .ok_or_else(|| failed("completed streaming replay is absent"))?;
         let mut rows = 0;
+        #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+        let _owner =
+            matches!(replay, replay::Completed::Resident(_)).then(|| state.lending_replay());
         replay.run(declaration.schema.dtype(), metrics, context, &mut |array| {
             consume(array)?;
             checked_add(&mut rows, array.len() as u64)
@@ -1298,6 +1324,7 @@ impl Execution<'_, '_> {
         {
             let array = recorder.record_local_batch(source, context)?;
             if consumption == Consumption::Query {
+                let _owner = state.lending_replay();
                 consume(filter_status, array)?;
             }
             drop(owner);
@@ -1408,6 +1435,14 @@ impl Input for Execution<'_, '_> {
         run: &mut dyn for<'e, 'p, 'i> FnMut(&'e Execution<'p, 'i>) -> Result<()>,
     ) -> Result<()> {
         run(self)
+    }
+
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+    fn delivering_resident_replay(&self, index: usize) -> bool {
+        self.states
+            .values
+            .get(index)
+            .is_some_and(|state| state.resident_delivery.get())
     }
 
     fn require_usage(&self, index: usize, usage: Usage) -> Result<()> {

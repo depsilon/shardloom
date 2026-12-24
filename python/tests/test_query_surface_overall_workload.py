@@ -538,6 +538,17 @@ if loaded:
         self.check_reader_pair("grouped-validation", "vortex", (
             (23_089_546_126, 23_597_784_749), (23_739_791_210, 24_258_268_591)))
 
+    def test_resident_join_input_replay_all_four_inputs(self):
+        root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
+        folder = root / "resident-join-input"
+        self.check_transition(root / "ordered-replay-workers", folder, 110, 0)
+        self.check_four_inputs(folder, "retain", {
+            "ShardLoom": (10_476_508_212, 10_880_347_456),
+            "Vortex": (18_821_290_370, 19_329_591_710),
+            "ORC": (14_955_882_045, 15_348_702_834),
+            "IPC": (10_080_733_125, 10_476_138_825),
+        })
+
     def test_ordered_replay_workers_replay_all_four_inputs(self):
         root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
         folder = root / "ordered-replay-workers"

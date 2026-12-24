@@ -583,6 +583,12 @@ records completed decisions. Preserve the per-request regressions.
         changing decoded row counts. Retain `dcf3c4204` at 10.884283 s
         for all 111 Parquet workflows. All 444 answers verified. Check
         the second copy between replay and retained join builds next.
+      - [x] [Borrow validated replay during join builds](../benchmarks/overall-workload-2026-12-22/resident-join-input/README.md).
+        On independent Parquet fixtures Q18 copied 96 rows for joins
+        instead of 4,881,156. Q02 avoided 664,005 copies. Retain
+        `8bd6ccb51` at 10.880347 s for the 111 Parquet workflows, a
+        3.935 ms difference. All 444 answers verified. The ORC and IPC
+        totals rose. Keep static input binding next in the shared queue.
     - [ ] 10. Carry masks, runs and validity into broad, nullable and wide
       scan reductions. Count decoded, validated and consumed rows separately.
       - [x] [Compare exact decimal bounds in packed predicates](../benchmarks/overall-workload-2026-12-22/decimal-predicates/README.md).
