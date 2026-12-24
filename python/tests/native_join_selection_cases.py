@@ -338,6 +338,59 @@ def check_ordered_witnesses(test):
                             test.assertEqual(result.to_pylist(), expected)
 
 
+def check_join_domains(test):
+    """Independent pair reference includes duplicate keys and nullable endpoints."""
+    import shardloom as sl
+    if __package__:
+        from .native_group_dictionary_cases import write_columnar_inputs
+        from .native_metadata_count_cases import region_decisions
+    else:
+        from native_group_dictionary_cases import write_columnar_inputs
+        from native_metadata_count_cases import region_decisions
+
+    pa, relation, expr = test.pa, test.native.Relation, test.native.Expression
+    labels = ["north", "south", "east", None, "west", "west", "north", "south"]
+    keys = [1, 1, 2, 1, 2, 2, 1, None]
+    rows = list(enumerate(zip(keys, labels)))
+    indexes = list(range(len(keys)))
+    probes = pa.table({"pk": keys, "origin": labels, "src": indexes})
+    builds = pa.table({"fk": keys, "target": labels, "dest": indexes})
+    expected = [{"src": i, "dest": j} for i, (key, a) in rows for j, (other, b) in rows
+                if key is not None and key == other and (a, b) in {("north", "south"), ("south", "north")}]
+    restriction = ("(origin = 'north' AND target = 'south') OR "
+                   "('south' = origin AND 'north' = target)")
+    with tempfile.TemporaryDirectory() as root, sl.context(
+        transport="native", memory_bytes=128 << 20, max_parallelism=2,
+    ) as ctx:
+        source, destination = Path(root, "probes"), Path(root, "builds")
+        source.mkdir()
+        destination.mkdir()
+        for (suffix, left), (other, right) in zip(
+            write_columnar_inputs(test, source, probes, parquet_group_rows=2),
+            write_columnar_inputs(test, destination, builds, parquet_group_rows=2),
+            strict=True,
+        ):
+            test.assertEqual(suffix, other)
+            with test.subTest(format=suffix):
+                order = ["src", "dest"]
+                frame = (ctx.read(left).join(ctx.read(right), condition="f.pk=d.fk", how="inner")
+                         .filter(restriction).select(*order).sort(*order, nulls="last"))
+                a, b = expr.column("origin"), expr.column("target")
+                n, s = expr.literal("north"), expr.literal("south")
+                columns = [("left", "src", "src"), ("right", "dest", "dest"),
+                           ("left", "origin", "origin"), ("right", "target", "target")]
+                typed = (relation.scan(str(left)).join(relation.scan(str(right)), [("pk", "fk")],
+                                                       columns, kind="inner")
+                         .filter(((a == n) & (b == s)) | ((s == a) & (n == b)))
+                         .project([(name, expr.column(name)) for name in order])
+                         .sort([(name, False, "last") for name in order]))
+                sql = (f"SELECT src, dest FROM '{left}' AS a, '{right}' AS b "
+                       f"WHERE a.pk=b.fk AND ({restriction}) ORDER BY src, dest")
+                checks = region_decisions(8, 4) if suffix == "parquet" else None
+                for output in test.all_surfaces(frame, typed, sql, checks):
+                    test.assertEqual(output.to_pylist(), expected)
+
+
 def check_residual_join(test):
     """An ON filter sees candidate rows before an outer join adds missing rows."""
     import shardloom as sl

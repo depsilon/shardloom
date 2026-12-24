@@ -16,6 +16,9 @@ use shardloom_plan::ProjectionRequest;
 use std::collections::{BTreeMap, BTreeSet};
 use vortex::array::dtype::Nullability;
 
+#[path = "local_primitive_relational_join_domains.rs"]
+mod join_domains;
+
 impl Binder<'_> {
     pub(super) fn narrow_source_demand<'name>(
         &mut self,
@@ -387,7 +390,18 @@ impl Binder<'_> {
                 .iter()
                 .any(|e| matches!(e.kind, Kind::Binary(_, BinaryOp::Or, _)))
         {
-            factor_common_predicates(&mut conjuncts);
+            let mut domains = Vec::new();
+            let infer = conjuncts
+                .iter()
+                .all(|part| part.is_infallible_for_join_pushdown(true))
+                && self.allows_join_domains(input);
+            factor_common_predicates(&mut conjuncts, |rows| {
+                if infer {
+                    self.derive_join_domains(spec, rows, &mut domains)?;
+                }
+                Ok(())
+            })?;
+            conjuncts.extend(domains);
         }
         self.bind_cross_keys(input, &mut conjuncts)?;
         let NodeKind::Join { left, right, spec } = &mut input.kind else {
@@ -687,7 +701,10 @@ pub(super) fn conjoin_bound_expressions(exprs: Vec<BoundExpression>) -> Option<B
 
 // Move subtrees instead of cloning codecs or literal payloads. Keep both
 // the search and the reconstructed tree bounded even on large IN lists.
-fn factor_common_predicates(conjuncts: &mut Vec<BoundExpression>) {
+fn factor_common_predicates(
+    conjuncts: &mut Vec<BoundExpression>,
+    mut derive: impl FnMut(&[Vec<BoundExpression>]) -> Result<()>,
+) -> Result<()> {
     const LIMIT: usize = 16;
     fn count(expr: &BoundExpression, op: BinaryOp, limit: usize) -> usize {
         if limit == 0 {
@@ -746,6 +763,7 @@ fn factor_common_predicates(conjuncts: &mut Vec<BoundExpression>) {
                     i += 1;
                 }
             }
+            derive(&rows)?;
         }
         // P OR (P AND Q) reduces to P, including when P is NULL.
         if rows.iter().all(|row| !row.is_empty()) {
@@ -757,6 +775,7 @@ fn factor_common_predicates(conjuncts: &mut Vec<BoundExpression>) {
         }
     }
     *conjuncts = output;
+    Ok(())
 }
 
 fn combine(exprs: Vec<BoundExpression>, op: BinaryOp) -> Option<BoundExpression> {

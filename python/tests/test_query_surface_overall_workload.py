@@ -538,6 +538,17 @@ if loaded:
         self.check_reader_pair("grouped-validation", "vortex", (
             (23_089_546_126, 23_597_784_749), (23_739_791_210, 24_258_268_591)))
 
+    def test_join_domains_replay_all_four_inputs(self):
+        root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
+        folder = root / "join-domains"
+        self.check_transition(root / "mixed-merge-positions", folder, 110, 0)
+        self.check_four_inputs(folder, "retain", {
+            "ShardLoom": (12_774_812_586, 13_171_429_620),
+            "Vortex": (19_359_215_204, 19_867_111_125),
+            "ORC": (16_763_038_998, 17_147_800_125),
+            "IPC": (11_536_277_708, 11_917_059_506),
+        })
+
     def test_mixed_group_merge_replays_all_four_inputs(self):
         root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
         folder = root / "mixed-merge-positions"

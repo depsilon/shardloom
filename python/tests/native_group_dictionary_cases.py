@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 
 
-def write_columnar_inputs(test, root, table):
+def write_columnar_inputs(test, root, table, *, parquet_group_rows=16384):
     """Use different page and group boundaries for one logical table."""
     import pyarrow.orc as orc
     import pyarrow.parquet as pq
@@ -13,7 +13,7 @@ def write_columnar_inputs(test, root, table):
     for suffix in ("parquet", "arrow", "orc", "vortex"):
         path = Path(root) / f"readings.{suffix}"
         if suffix == "parquet":
-            pq.write_table(table, path, row_group_size=16384, use_dictionary=True)
+            pq.write_table(table, path, row_group_size=parquet_group_rows, use_dictionary=True)
         elif suffix == "orc":
             orc.write_table(table, path, stripe_size=65536)
         elif suffix == "arrow":

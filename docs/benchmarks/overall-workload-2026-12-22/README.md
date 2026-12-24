@@ -1,6 +1,12 @@
 # Overall workload, December 22
 
-The [mixed group merge](mixed-merge-positions/README.md) is the current
+The [shared join filters](join-domains/README.md) are the current
+four-input reference. All 444 answers verified. The 111 Parquet
+workflows fell from 13.411855 to 13.171430 s. Q07 accounted for
+215.432 ms of the improvement. [Timing tables](join-domains/timings.md)
+include the 109 common answers with Polars, DuckDB and DataFusion.
+
+The [mixed group merge](mixed-merge-positions/README.md) was the prior
 four-input reference. All 444 answers verified. The 111 Parquet workflows
 fell from 13.520782 to 13.411855 s. The four mixed cases used 18–28%
 less engine time across inputs. [Timing tables](mixed-merge-positions/timings.md)
