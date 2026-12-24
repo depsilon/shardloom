@@ -436,44 +436,44 @@ records completed decisions. Preserve the per-request regressions.
     from 24.226393 s to 21.602023 s. Retain the reader in `c9ddc8c57`.
   - [ ] Revisit the remaining join, lookup and grouping differences by input.
   - **Shared trials by potential impact, December 24.** Start with the
-    largest remaining absolute gaps on the [retained build](../benchmarks/overall-workload-2026-12-22/resident-join-input/README.md).
+    largest remaining absolute gaps on the [retained build](../benchmarks/overall-workload-2026-12-22/grouped-input-demand/README.md).
     The [report](../../benchmarks/traditional_analytics/query_surface/overall_workload/README.md#prioritizing-shared-work)
     recomputes the ranking from receipts after each retained change.
-    Across 109 common answers the Parquet workflow took 10.199530 s
+    Across 109 common answers the Parquet workflow took 9.972430 s
     versus 2.293637 s for the fastest eligible rival on each request.
     The gaps below include wins. They measure whole statements and set
     investigation priority, without assigning those seconds to an operator.
     Keep the decision on the complete 111 verified Parquet workflows
-    (10.880347 s here). Check direct Vortex, ORC and IPC for changes to
+    (10.656180 s here). Check direct Vortex, ORC and IPC for changes to
     shared code. Leave CSV, TSV, Avro and result delivery out of this queue.
 
     1. **Repeated inputs and subqueries (5, 9, 12).** Nine cases account
-       for 2.543 s of the gap. Start with Q02, Q21 and Q18 (1.310 s).
+       for 2.349 s of the gap. Start with Q21, Q18 and Q02 (1.155 s).
        Check what repeated scans still send to the index, grouped state
        and probes after file reuse. Bind compatible key domains once or
        use a proven outer restriction before an inner reduction. Verify
        duplicates, NULLs, one-shot inputs and hidden field errors.
-    2. **Selective joins (5, 9, 11).** Eleven cases account for 2.200 s.
+    2. **Selective joins (5, 9, 11).** Eleven cases account for 2.221 s.
        Apply exact build restrictions before gathering wide payloads. Check
        rejected rows, repeated keys and the required validation order.
     3. **Direct joins, outer joins and fanout (5, 14).** Twenty-two cases
-       account for 0.886 s. Carry matches and multiplicities into reductions
+       account for 0.876 s. Carry matches and multiplicities into reductions
        without expanding payloads. Check misses and ordered float updates.
     4. **Grouping and DISTINCT (7).** Thirty common cases account for
-       0.866 s. Compare local state, high-cardinality remapping and merging
+       0.833 s. Compare local state, high-cardinality remapping and merging
        with direct ordinals. Validate domain changes and memory pressure.
     5. **Decimal and conditional reductions (7, 10).** Q06 and Q12
-       account for 0.269 s. Q01 adds a separate 0.562 s difference to
+       account for 0.270 s. Q01 adds a separate 0.564 s difference to
        DuckDB, which moves this above wide scans. DataFusion disagreed
        on Q01, so it stays outside all four-engine totals. Look for shared
        arithmetic over selected values beyond previously dropped trials.
-    6. **Wide scans (10).** Four cases account for 0.453 s. Test projected
+    6. **Wide scans (10).** Four cases account for 0.449 s. Test projected
        reductions over encoded spans before allocating row buffers.
-    7. **Top-K (8).** Nine cases account for 0.307 s. Verify sparse
+    7. **Top-K (8).** Nine cases account for 0.306 s. Verify sparse
        winner reads across source layouts, especially ORC and direct Vortex.
     8. **Lookups and filters (11).** Nineteen cases account for 0.234 s.
        Compare segment pruning with actual rows and values touched.
-    9. **Sets (12).** Two cases account for 0.114 s. Check repeated
+    9. **Sets (12).** Two cases account for 0.105 s. Check repeated
        membership probes while preserving first occurrence and NULLs.
     10. **Windows (13).** One case accounts for 0.036 s. Verify partition
         and peer reuse on broader independent fixtures before more trials.
@@ -618,6 +618,12 @@ records completed decisions. Preserve the per-request regressions.
         `8bd6ccb51` at 10.880347 s for the 111 Parquet workflows, a
         3.935 ms difference. All 444 answers verified. The ORC and IPC
         totals rose. The impact ranking above moves static input binding later.
+      - [x] [Preserve column demand above grouped inputs](../benchmarks/overall-workload-2026-12-22/grouped-input-demand/README.md).
+        Q02 requested 19 of 28 columns on a separate Parquet fixture.
+        The measured Q02 engine time fell 8.5–34.8% across all four
+        inputs. Retain `858d00042` at 10.656180 s for the 111 Parquet
+        workflows. All 444 answers verified. The complete ORC total rose.
+        The largest remaining comparable gaps are Q21 and Q18.
     - [ ] 10. Carry masks, runs and validity into broad, nullable and wide
       scan reductions. Count decoded, validated and consumed rows separately.
       - [x] [Compare exact decimal bounds in packed predicates](../benchmarks/overall-workload-2026-12-22/decimal-predicates/README.md).
