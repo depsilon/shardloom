@@ -193,6 +193,13 @@ impl Delivery<'_> {
             } else {
                 projection.execute_batch_array(source, range, context)?
             };
+            // Replayed input has no reader at which to apply an empty
+            // domain. Keep the original projection and its validation.
+            if !self.probes.is_empty()
+                && empty_probe(projected.dtype(), self.residual.is_some(), self.probes)
+            {
+                return Ok(());
+            }
             self.accept(&projected, context, counts, consume)
         };
         counts.scans_started = counts

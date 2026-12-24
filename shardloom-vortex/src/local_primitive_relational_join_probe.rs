@@ -98,7 +98,11 @@ pub(super) fn intake_validated(dtype: &DType) -> bool {
     safe_storage(dtype) || matches!(dtype, DType::Utf8(_) | DType::Decimal(..))
 }
 
-fn validated_input(prepared: &PreparedVortexRelational, node: &Node, probe: bool) -> bool {
+pub(super) fn validated_input(
+    prepared: &PreparedVortexRelational,
+    node: &Node,
+    probe: bool,
+) -> bool {
     let NodeKind::Scan {
         source,
         plan,

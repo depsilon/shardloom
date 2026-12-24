@@ -55,6 +55,8 @@ mod grouping;
 mod join_aggregate;
 #[path = "local_primitive_relational_join_probe.rs"]
 mod join_probe;
+#[path = "local_primitive_relational_join_reduction.rs"]
+mod join_reduction;
 #[path = "local_primitive_relational_batch_replay.rs"]
 mod replay;
 #[path = "local_primitive_relational_request_plan.rs"]
@@ -2009,16 +2011,20 @@ impl PreparedVortexRelational {
     ) -> Result<()> {
         context.check_cancelled()?;
         let input = source_path::Input::resolve(self, node, probe_filters, false);
-        self.run_input(&input, context, metrics, batch_rows, parameter, consume)
+        self.run_input(
+            &input, context, metrics, batch_rows, parameter, None, consume,
+        )
     }
 
-    fn run_input(
+    #[allow(clippy::too_many_arguments)]
+    fn run_input<'n>(
         &self,
-        input: &source_path::Input<'_, '_>,
+        input: &source_path::Input<'n, '_>,
         context: &NativeExecutionContext<'_>,
         metrics: &Metrics<'_>,
         batch_rows: usize,
         parameter: Option<&ArrayRef>,
+        pending: Option<join_reduction::Pending<'n>>,
         consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
     ) -> Result<()> {
         native_pipeline::record_operator(metrics)?;
@@ -2087,6 +2093,7 @@ impl PreparedVortexRelational {
                 batch_rows,
                 parameter,
                 probe_filters,
+                pending,
                 consume,
             ),
             NodeKind::Set { .. } => self.run_set(
@@ -2502,17 +2509,104 @@ impl PreparedVortexRelational {
     }
 
     #[inline(never)]
-    #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
-    fn run_join_node(
+    #[allow(clippy::too_many_arguments)]
+    fn build_join_index<'n>(
         &self,
         left: &Node,
-        right: &Node,
-        spec: &native_relational_join::Spec,
+        right: &'n Node,
+        spec: &'n native_relational_join::Spec,
+        context: &NativeExecutionContext<'_>,
+        metrics: &Metrics<'_>,
+        batch_rows: usize,
+        parameter: Option<&ArrayRef>,
+        build_filters: &[native_relational_probe_filter::ProbeRuntimeFilter],
+        pending: Option<join_reduction::Pending<'n>>,
+    ) -> Result<join_reduction::Built<'n>> {
+        #[cfg(test)]
+        let cost = {
+            use crate::relational_query::VortexRelationalJoinKind as Kind;
+            let kind = match spec.kind {
+                Kind::Inner => "inner",
+                Kind::Left => "left",
+                Kind::Right => "right",
+                Kind::Full => "full",
+                Kind::LeftSemi => "left_semi",
+                Kind::LeftAnti => "left_anti",
+                Kind::Cross => "cross",
+            };
+            join_cost::node(
+                kind,
+                spec.right_keys.len(),
+                matches!(spec.kind, Kind::LeftSemi | Kind::LeftAnti)
+                    && spec.condition.is_none()
+                    && !spec.right_keys.is_empty(),
+                spec.condition.is_some(),
+            )
+        };
+        #[cfg(test)]
+        let setup_cost = cost.scope(JoinPhase::Setup);
+        let mut join = native_relational_join::Join::bound(spec, &left.fields, context.memory())?;
+        let consumes_signed = self.consumes_join_input(&join, right, metrics);
+        #[cfg(test)]
+        drop(setup_cost);
+        #[cfg(test)]
+        let build_input_cost = cost.scope(JoinPhase::BuildInput);
+        context.check_cancelled()?;
+        let input = source_path::Input::resolve(self, right, build_filters, false);
+        self.run_input(
+            &input,
+            context,
+            metrics,
+            batch_rows,
+            parameter,
+            pending,
+            &mut |array| {
+                #[cfg(test)]
+                cost.input(true, array.len());
+                #[cfg(test)]
+                let _build_cost = cost.scope(JoinPhase::BuildState);
+                join.build(
+                    {
+                        #[cfg(test)]
+                        let _detach_cost = cost.scope(JoinPhase::BuildDetach);
+                        if consumes_signed {
+                            array
+                        } else {
+                            metrics.detach_join_build(array, context)?
+                        }
+                    },
+                    context,
+                    batch_rows,
+                )
+            },
+        )?;
+        #[cfg(test)]
+        drop(build_input_cost);
+        #[cfg(test)]
+        let seal_cost = cost.scope(JoinPhase::Seal);
+        join.finish_build(Some(&left.fields), context)?;
+        #[cfg(test)]
+        drop(seal_cost);
+        Ok(join_reduction::Built {
+            join,
+            #[cfg(test)]
+            cost,
+        })
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
+    fn run_join_node<'n>(
+        &self,
+        left: &'n Node,
+        right: &'n Node,
+        spec: &'n native_relational_join::Spec,
         context: &NativeExecutionContext<'_>,
         metrics: &Metrics<'_>,
         batch_rows: usize,
         parameter: Option<&ArrayRef>,
         probe_filters: &[native_relational_probe_filter::ProbeRuntimeFilter],
+        mut pending: Option<join_reduction::Pending<'n>>,
         consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
     ) -> Result<()> {
         #[cfg(feature = "vortex-write")]
@@ -2584,71 +2678,56 @@ impl PreparedVortexRelational {
             let _cost = join_cost::scope(JoinPhase::CyclicExcluded);
             return cyclic.run(self, context, metrics, batch_rows, parameter, consume);
         }
-        #[cfg(test)]
-        let cost = {
-            use crate::relational_query::VortexRelationalJoinKind as Kind;
-            let kind = match spec.kind {
-                Kind::Inner => "inner",
-                Kind::Left => "left",
-                Kind::Right => "right",
-                Kind::Full => "full",
-                Kind::LeftSemi => "left_semi",
-                Kind::LeftAnti => "left_anti",
-                Kind::Cross => "cross",
-            };
-            join_cost::node(
-                kind,
-                spec.right_keys.len(),
-                matches!(spec.kind, Kind::LeftSemi | Kind::LeftAnti)
-                    && spec.condition.is_none()
-                    && !spec.right_keys.is_empty(),
-                spec.condition.is_some(),
-            )
-        };
-        #[cfg(test)]
-        let setup_cost = cost.scope(JoinPhase::Setup);
-        let mut join = native_relational_join::Join::bound(spec, &left.fields, context.memory())?;
-        let consumes_signed = self.consumes_join_input(&join, right, metrics);
-        let (inherited, build_filters) =
+        let (inherited, mut build_filters) =
             join_probe::input_filters(self, metrics, left, right, spec, probe_filters);
-        #[cfg(test)]
-        drop(setup_cost);
-        #[cfg(test)]
-        let build_input_cost = cost.scope(JoinPhase::BuildInput);
-        self.run_with_probe_filters(
-            right,
-            context,
-            metrics,
-            batch_rows,
-            parameter,
-            &build_filters,
-            &mut |array| {
-                #[cfg(test)]
-                cost.input(true, array.len());
-                #[cfg(test)]
-                let _build_cost = cost.scope(JoinPhase::BuildState);
-                join.build(
-                    {
-                        #[cfg(test)]
-                        let _detach_cost = cost.scope(JoinPhase::BuildDetach);
-                        if consumes_signed {
-                            array
-                        } else {
-                            metrics.detach_join_build(array, context)?
-                        }
-                    },
-                    context,
-                    batch_rows,
-                )
-            },
-        )?;
-        #[cfg(test)]
-        drop(build_input_cost);
-        #[cfg(test)]
-        let seal_cost = cost.scope(JoinPhase::Seal);
-        join.finish_build(Some(&left.fields), context)?;
-        #[cfg(test)]
-        drop(seal_cost);
+        let staged = join_reduction::Pending::take(&mut pending, spec);
+        // The grouped side must run to completion even for a broad domain.
+        // If its summary is not selective, reuse the sealed index unchanged.
+        let mut probe_build = None;
+        if pending.is_none()
+            && staged.is_none()
+            && parameter.is_none()
+            && let Some(group) = join_reduction::admit(self, left, right, spec)
+        {
+            let built = self.build_join_index(
+                group.left,
+                group.right,
+                group.spec,
+                context,
+                metrics,
+                batch_rows,
+                None,
+                &[],
+                None,
+            )?;
+            let filters = built
+                .join
+                .probe_filters_for(spec.right_keys.iter(), true, context)?;
+            build_filters.extend(
+                filters.into_iter().filter(
+                    native_relational_probe_filter::ProbeRuntimeFilter::selective_for_build,
+                ),
+            );
+            probe_build = Some(join_reduction::Pending::new(group.spec, built, context)?);
+        }
+        let join_reduction::Built {
+            join,
+            #[cfg(test)]
+            cost,
+        } = match staged {
+            Some(built) => built,
+            None => self.build_join_index(
+                left,
+                right,
+                spec,
+                context,
+                metrics,
+                batch_rows,
+                parameter,
+                &build_filters,
+                pending,
+            )?,
+        };
         let mut left_filters = join.probe_runtime_filters(context)?;
         left_filters.extend(inherited);
         #[cfg(test)]
@@ -2676,6 +2755,7 @@ impl PreparedVortexRelational {
             metrics,
             batch_rows,
             parameter,
+            probe_build,
             &mut |array| {
                 #[cfg(test)]
                 cost.input(false, array.len());

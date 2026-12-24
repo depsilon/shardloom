@@ -792,6 +792,111 @@ fn held_membership_can_filter_a_validated_join_before_fanout_but_not_hide_invali
     }
 }
 
+fn grouped_build(
+    probe: VortexRelationalPlan,
+    source: &ParquetFixture,
+    build: &ParquetFixture,
+    kind: JoinKind,
+    minimum: i64,
+) -> VortexRelationalPlan {
+    use crate::relational_query::VortexRelationalFilter;
+    let grouped = VortexRelationalPlan::Aggregate(Box::new(VortexRelationalAggregate {
+        input: source.scan(&[], None),
+        group_by: vec![ColumnRef::new("n").unwrap()],
+        grouping_sets: None,
+        measures: vec![VortexSimpleAggregateMeasure::new(
+            "count",
+            None,
+            "rows".to_owned(),
+        )],
+    }));
+    let domain = VortexRelationalPlan::Filter(Box::new(VortexRelationalFilter {
+        input: grouped,
+        predicate: cmp_i64("rows", ComparisonOp::GtEq, minimum),
+    }));
+    let VortexRelationalPlan::Join(mut semi) = join_scans(probe, domain, JoinKind::LeftSemi) else {
+        unreachable!()
+    };
+    for column in &mut semi.columns {
+        column.output_column = column
+            .output_column
+            .strip_prefix("left_")
+            .unwrap()
+            .to_owned();
+    }
+    join_scans(
+        VortexRelationalPlan::Join(semi),
+        build.scan(&[], None),
+        kind,
+    )
+}
+
+#[test]
+fn grouped_membership_reduces_repeated_build_once_without_losing_duplicates() {
+    let probe = key_fixture(&[Some(-2), Some(6), None, Some(-2), Some(3)]);
+    let source = key_fixture(&[
+        Some(-2),
+        Some(6),
+        None,
+        Some(-2),
+        Some(3),
+        None,
+        Some(1),
+        Some(5),
+    ]);
+    let different = key_fixture(&[Some(-2), Some(6), None, Some(-2)]);
+    for (build, kind, minimum, admitted) in [
+        (&source, JoinKind::Inner, 2, true),
+        (&source, JoinKind::Inner, 5, true),
+        (&source, JoinKind::Left, 2, false),
+        (&different, JoinKind::Inner, 2, false),
+    ] {
+        let plan = grouped_build(probe.scan(&[], None), &source, build, kind, minimum);
+        let prepared = if build.path() == source.path() {
+            prepare(&[&probe, &source], &plan)
+        } else {
+            prepare(&[&probe, &source, &different], &plan)
+        };
+        let PreparedRoot::Bound(root) = &prepared.root else {
+            panic!("expected bound plan")
+        };
+        let NodeKind::Join { left, right, spec } = &root.kind else {
+            panic!("expected join")
+        };
+        assert_eq!(
+            join_reduction::admit(&prepared, left, right, spec).is_some(),
+            admitted
+        );
+        for _ in 0..2 {
+            let output = prepared
+                .collect_jsonl(&CancellationToken::default())
+                .unwrap();
+            let mut pairs = json_rows(&output)
+                .into_iter()
+                .map(|row| {
+                    (
+                        row["left_other"].as_i64().unwrap(),
+                        row["right_other"].as_i64().unwrap(),
+                    )
+                })
+                .collect::<Vec<_>>();
+            pairs.sort_unstable();
+            if minimum == 5 {
+                assert_eq!(pairs, []);
+            } else {
+                assert_eq!(pairs, [(0, 0), (0, 3), (3, 0), (3, 3)]);
+            }
+            if admitted {
+                let input = output.execution.input.as_ref().unwrap();
+                assert_eq!(
+                    input.join_build_rows_detached,
+                    if minimum == 5 { 0 } else { 4 }
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn parquet_join_applies_grouped_membership_to_equal_probe_key_before_expansion() {
     let a = key_fixture(&[Some(2), Some(2), Some(3), None]);
