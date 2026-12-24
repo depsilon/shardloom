@@ -1,0 +1,286 @@
+{
+  "schema_version": "shardloom.source_milestone_acceptance.v1",
+  "status": "local_acceptance_passed",
+  "source_version": "1.4.0",
+  "published_channel_version": "1.3.0",
+  "publication_attempted": false,
+  "runtime_source": "493f25942a8bbe2c4d7c512fd3159f179f23e112",
+  "build_input_sha256": {
+    "Cargo.toml": "9b7cfbc59c651c800982951f6907a74a85a0b5826384f14a48ccf9fc3eaa3ebf",
+    "Cargo.lock": "61883f57453b610f50b47bbb8bef04defc17917ab9ac725beacd2de97c1885bd",
+    "python/src/shardloom/_version.py": "fbe9f22efbc2613fed6a0464da4c469d158f8734ed1338df6f8d802d8e930e0a",
+    "website-src/package.json": "2fc7aa580e48d2b54b8b0eae67aea1597645229b4e37fb8bc18ab9963ecc3b76",
+    "website-src/package-lock.json": "8a9d0bc1244f3305c93694e47134480e4e324baa4ec10ce4b000bdb51ccb82ab",
+    "python/pyproject.toml": "52a9d63cd7779552c17ec8e501e23102b069acf8361a199d040d7f796174be71",
+    "python/PYPI.md": "69902c5a7f823eb23c04d8b42772c4fba0755cb54f6bc4f9387ad65853db4322",
+    "scripts/check_native_python_wheel.py": "9d8d1c189f8e54883b6d1559dde0e556c292811832071238b087d0eadd1db111"
+  },
+  "runtime_files": {
+    "shardloom": {
+      "bytes": 89161520,
+      "sha256": "d66809adc72a6a85a3d47a91336ad01c9d8937070eee0e26df1c1cfac526fa2a"
+    },
+    "_native.abi3.so": {
+      "bytes": 89196640,
+      "sha256": "b54ca4a4439ce2f11e7855162c57137d093cece2d67b7798fb6ae6b99103774f"
+    }
+  },
+  "workspace_members": [
+    "shardloom-cli",
+    "shardloom-contract-tests",
+    "shardloom-core",
+    "shardloom-exec",
+    "shardloom-plan",
+    "shardloom-python",
+    "shardloom-vortex"
+  ],
+  "wheel": {
+    "filename": "shardloom-1.4.0-cp310-abi3-macosx_27_0_arm64.whl",
+    "bytes": 62779386,
+    "sha256": "b20b2c791f641edd043cbccaca4eb60e3297ee8e6191188bc23dedca4b3a2db1"
+  },
+  "sdist": {
+    "filename": "shardloom-1.4.0.tar.gz",
+    "bytes": 1571782,
+    "sha256": "2d87fe849c4a7f021639117771e4397e69affb2015f2cab8de869edb58da4320"
+  },
+  "licenses": {
+    "status": "passed",
+    "registry_packages": 438,
+    "vendored_packages": 30,
+    "license_file_records": 875,
+    "unique_text_files": 255
+  },
+  "installed": {
+    "tests": 665,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "status": "passed"
+  },
+  "installed_version": "1.4.0",
+  "uninstall": "passed",
+  "workspace_tests": {
+    "suites": 108,
+    "passed": 3449,
+    "failed": 0,
+    "ignored": 0
+  },
+  "static_checks": 37,
+  "gates": {
+    "cargo-fmt": {
+      "command": [
+        "cargo",
+        "fmt",
+        "--all",
+        "--",
+        "--check"
+      ],
+      "status": "passed",
+      "returncode": 0
+    },
+    "cargo-clippy": {
+      "command": [
+        "cargo",
+        "clippy",
+        "--locked",
+        "--workspace",
+        "--all-targets",
+        "--",
+        "-D",
+        "warnings"
+      ],
+      "status": "passed",
+      "returncode": 0
+    },
+    "cargo-test": {
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "--workspace",
+        "--all-targets",
+        "--",
+        "--test-threads=4"
+      ],
+      "status": "passed",
+      "returncode": 0
+    },
+    "cli-release-build": {
+      "command": [
+        "cargo",
+        "build",
+        "--locked",
+        "--release",
+        "-p",
+        "shardloom-cli",
+        "--bin",
+        "shardloom",
+        "--features",
+        "release-user-surfaces"
+      ],
+      "status": "passed",
+      "returncode": 0
+    },
+    "native-python-build": {
+      "command": [
+        "<build-python>",
+        "-B",
+        "scripts/build_native_python.py",
+        "--repo-root",
+        ".",
+        "--output-dir",
+        "<local-release>/runtime",
+        "--release"
+      ],
+      "status": "passed",
+      "returncode": 0
+    },
+    "native-wheel-proof": {
+      "command": [
+        "<build-python>",
+        "-B",
+        "scripts/prove_native_python_wheel.py",
+        "--repo-root",
+        ".",
+        "--output-dir",
+        "<local-release>/wheel-proof",
+        "--native-library",
+        "<local-release>/runtime/_native.abi3.so",
+        "--cli-binary",
+        "<local-release>/runtime/shardloom",
+        "--wheelhouse",
+        "<local-release>/wheelhouse"
+      ],
+      "status": "passed",
+      "returncode": 0
+    },
+    "sdist-build": {
+      "command": [
+        "<build-python>",
+        "-IB",
+        "-m",
+        "build",
+        "--sdist",
+        "--no-isolation",
+        "--outdir",
+        "<local-release>/sdist",
+        "python"
+      ],
+      "status": "passed",
+      "returncode": 0
+    },
+    "package-examples": {
+      "status": "passed",
+      "returncode": 0,
+      "checks": {
+        "status": "passed",
+        "description_sha256": "69902c5a7f823eb23c04d8b42772c4fba0755cb54f6bc4f9387ad65853db4322",
+        "sdist_files": 577,
+        "examples": [
+          "default",
+          "native",
+          "subprocess",
+          "native_declaration",
+          "bound_action",
+          "registered_self_join"
+        ],
+        "fallback_attempted": false,
+        "external_engine_invoked": false
+      }
+    },
+    "api-reference-check": {
+      "command": [
+        "<build-python>",
+        "-B",
+        "scripts/write_public_api_reference.py",
+        "--check",
+        "--binary",
+        "<local-release>/runtime/shardloom"
+      ],
+      "status": "passed",
+      "returncode": 0
+    },
+    "website-dependencies": {
+      "command": [
+        "npm",
+        "--prefix",
+        "website-src",
+        "ci",
+        "--no-audit",
+        "--no-fund"
+      ],
+      "status": "passed",
+      "returncode": 0
+    },
+    "website-build": {
+      "command": [
+        "npm",
+        "--prefix",
+        "website-src",
+        "run",
+        "build"
+      ],
+      "status": "passed",
+      "returncode": 0
+    },
+    "website-check": {
+      "command": [
+        "npm",
+        "--prefix",
+        "website-src",
+        "run",
+        "check"
+      ],
+      "status": "passed",
+      "returncode": 0
+    },
+    "release-script-tests": {
+      "command": [
+        "<build-python>",
+        "-B",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "python/tests",
+        "-p",
+        "test_release_scripts.py"
+      ],
+      "status": "passed",
+      "returncode": 0,
+      "tests": 178
+    },
+    "wheel-integrity-tests": {
+      "command": [
+        "<build-python>",
+        "-B",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "scripts",
+        "-p",
+        "test_check_native_python_wheel.py",
+        "-v"
+      ],
+      "status": "passed",
+      "returncode": 0,
+      "tests": 5
+    },
+    "static-checks": {
+      "command": [
+        "<build-python>",
+        "-B",
+        "scripts/run_all_checks.py",
+        "--no-json"
+      ],
+      "status": "passed",
+      "returncode": 0,
+      "passed_count": 37
+    }
+  },
+  "new_benchmark_observations": 0,
+  "hosted_acceptance": "separate_gate",
+  "scope": "Local macOS ARM64 CLI, native Python extension, installed wheel and source distribution. The runtime source is the engine parent with the listed release inputs applied. Channel and cross-platform checks follow separately."
+}
