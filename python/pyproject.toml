@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "shardloom"
 dynamic = ["version"]
 description = "Python API for ShardLoom, a unified data processing engine (technical preview)."
-readme = "README.md"
+readme = "PYPI.md"
 requires-python = ">=3.10"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE", "THIRD_PARTY_LICENSES/manifest.json", "THIRD_PARTY_LICENSES/texts/*.txt"]

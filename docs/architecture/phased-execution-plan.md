@@ -2366,6 +2366,17 @@ with `CG-1` through `CG-23` open and `claim_gate_status=not_claim_grade`.
   - Claim boundary: `claim_gate_status=not_claim_grade`.
   - Fallback boundary: `fallback_attempted=false` and `external_engine_invoked=false`.
 
+- [x] **Version 1.4.0 source milestone**
+  - Scope covers local resource selection, native input inspection, Arrow IPC
+    snapshots, shared source demand and reusable join state since `v1.3.0`.
+    The [release notes](../release/v1.4.0-release-notes.md) describe the limits.
+  - [Local acceptance](../release/evidence/v1.4.0-source-milestone-2026-12-24/acceptance.json)
+    covers the workspace, CLI and packages. GitHub, TestPyPI, PyPI and Homebrew
+    verification follows the merge and is recorded separately.
+  - Existing CG-1 through CG-23 obligations remain in force. No new performance
+    or production claims. `claim_gate_status=not_claim_grade`,
+    `fallback_attempted=false` and `external_engine_invoked=false`.
+
 - [x] **Version 1.3.0 source milestone**
   Status: Complete — source milestone (`9c6b6f55e727a92f86490dd143f92f9425745c6e`), GitHub `v1.3.0` pre-release assets, TestPyPI, PyPI, and `depsilon/homebrew-tap` packages published and verified ([publication verification](../release/v1.3.0-publication-verification.md)).
   This source milestone PR does not itself publish packages.

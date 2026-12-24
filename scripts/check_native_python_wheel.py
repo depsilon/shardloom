@@ -98,6 +98,14 @@ def verify(root: Path, wheel: Path, library: Path, binary: Path, *,
         metadata = BytesParser().parsebytes(archive.read(f"{dist_info}/METADATA"))
         if metadata.get("Name") != "shardloom" or metadata.get("Version") != version:
             raise ValueError("native wheel package identity is inconsistent")
+        # The repository README follows verified channels and can lag a staged wheel.
+        # Bind the registry page to the package's own installation instructions.
+        description = (root / "python/PYPI.md").read_text(encoding="utf-8")
+        payload = metadata.get_payload(decode=True)
+        if (metadata.get("Description-Content-Type") != "text/markdown"
+                or not isinstance(payload, bytes)
+                or payload.decode("utf-8").replace("\r\n", "\n").rstrip() != description.rstrip()):
+            raise ValueError("native wheel description differs from python/PYPI.md")
         native_sha, _ = member_identity(archive, library_name)
         cli_sha, _ = member_identity(archive, binary_name)
         if native_sha != sha(library) or cli_sha != sha(binary):

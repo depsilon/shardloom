@@ -21,6 +21,9 @@ The active v1 queue and feasibility firewall is tracked in
 The selected local/source/package v1 release track is tracked in
 [`docs/release/v1-local-source-package-release.md`](v1-local-source-package-release.md).
 The four selected package channels provide 1.3.0 technical-preview installation.
+The [1.4.0 source milestone](v1.4.0-release-notes.md) covers local resource
+selection, native declaration inspection and shared execution. Installation
+instructions stay on the verified package until each channel has its own proof.
 The real production environment gates remain blocked.
 The scoped local SQL/Python/DataFrame front-door runtime boundary is defined in
 [`docs/architecture/v1-front-door-runtime-scope.md`](../architecture/v1-front-door-runtime-scope.md).

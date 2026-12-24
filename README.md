@@ -77,6 +77,13 @@ chooses a memory budget and a limit on parallel work when local execution starts
 Set either value to override it. The published 1.3.0 example above supplies both.
 See [local resource selection](docs/reference/python-api-migration.md#local-resource-selection).
 
+## 1.4.0 source preview
+
+Inspect bound inputs before opening a file, choose between a lazy Arrow IPC
+scan and a reusable snapshot, and let compatible joins share work. See the
+[1.4.0 release notes](docs/release/v1.4.0-release-notes.md) for examples
+and limits. The install command above follows the latest verified package.
+
 ## New in 1.3.0
 
 Published **1.3.0** packages add rich columns (float vectors, embeddings, tensors, sparse indices, quantized codes, inline binary and nested values), pure-AST `sqlparser` SQL binding with native hash joins, partitioned windows, materialized CTEs and subquery decorrelation, resident `LayoutReader` and byte-range prefetch caching, high-throughput Vortex spill (`16K`–`64K` blocks), optional AI/Foundry/portable-worker modules, and multi-table TPC-H/SSB parity suites. [Release notes](docs/release/v1.3.0-release-notes.md) · [Publication verification](docs/release/v1.3.0-publication-verification.md).

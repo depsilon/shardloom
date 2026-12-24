@@ -10,11 +10,19 @@ import unittest
 from unittest.mock import patch
 import zipfile
 
-from check_native_python_wheel import verify, verify_record
+from check_native_python_wheel import tomllib, verify, verify_record
 from release_dry_run_proof import bundled_cli_platform_tag
 
 
 class NativePythonWheelIntegrityTests(unittest.TestCase):
+    def test_registry_description_is_independent_of_the_last_published_release(self):
+        package = Path(__file__).resolve().parents[1] / "python"
+        project = tomllib.loads((package / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+        self.assertEqual(project["readme"], "PYPI.md")
+        description = (package / project["readme"]).read_text(encoding="utf-8")
+        self.assertIn("python -m pip install --upgrade shardloom", description.splitlines())
+        self.assertNotIn("shardloom==", description)
+
     def fixture(self, root, mutation=None):
         (root / "Cargo.toml").write_text('[workspace.package]\nversion = "0.5.1"\n')
         sources = root / "python/src/shardloom"
@@ -34,12 +42,15 @@ class NativePythonWheelIntegrityTests(unittest.TestCase):
                  "shardloom/_native.abi3.so": library.read_bytes(),
                  f"shardloom/bin/{bundled_cli_platform_tag()}/shardloom": binary.read_bytes(),
                  f"{dist}/WHEEL": b"Wheel-Version: 1.0\nRoot-Is-Purelib: false\nTag: cp310-abi3-linux_x86_64\n"}
+        description = "# ShardLoom\n\nRun a query.\n"
+        (root / "python/PYPI.md").write_text(description, encoding="utf-8")
         metadata = "Metadata-Version: 2.4\nName: shardloom\nVersion: 0.5.1\n"
+        metadata += "Description-Content-Type: text/markdown\n"
         for name in ("LICENSE", "NOTICE", "THIRD_PARTY_LICENSES/manifest.json",
                      "THIRD_PARTY_LICENSES/texts/fixture.txt"):
             files[f"{dist}/licenses/{name}"] = (root / "python" / name).read_bytes()
             metadata += f"License-File: {name}\n"
-        files[f"{dist}/METADATA"] = metadata.encode()
+        files[f"{dist}/METADATA"] = (metadata + "\n" + description).encode()
         if mutation is not None:
             mutation(files)
         record = f"{dist}/RECORD"
@@ -69,6 +80,17 @@ class NativePythonWheelIntegrityTests(unittest.TestCase):
             self.assertEqual(report["status"], "passed")
             self.assertFalse(report["load_verified"])
             self.assertFalse(report["published"])
+
+    def test_wheel_cannot_publish_install_instructions_from_an_older_release(self):
+        def stale_description(files):
+            key = "shardloom-0.5.1.dist-info/METADATA"
+            files[key] = files[key].replace(b"Run a query.", b"pip install shardloom==0.5.0")
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            artifacts = self.fixture(root, stale_description)
+            with self.assertRaisesRegex(ValueError, "description"):
+                self.check(root, artifacts)
 
     def test_valid_records_do_not_certify_stale_artifacts_sources_or_notices(self):
         paths = ("shardloom/_native.abi3.so",

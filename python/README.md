@@ -75,6 +75,13 @@ values when work begins. Use both settings with the published 1.3.0 package.
 - [Limitations](https://shardloom.io/field-guide/limitations)
 - [Development](https://shardloom.io/field-guide/development)
 
+## 1.4.0 source preview
+
+In a matching native source build, `frame.explain(check=True)` shows which
+inputs a query references before it opens files or consumes batches.
+See the [1.4.0 release notes](https://github.com/depsilon/shardloom/blob/main/docs/release/v1.4.0-release-notes.md)
+for local resource selection, Arrow IPC snapshots and execution changes.
+
 ## New in 1.3.0
 
 Pass named scalar parameters and query-local DataFrames to `ctx.sql(...)`

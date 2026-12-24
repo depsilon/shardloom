@@ -146,7 +146,11 @@ fn python_package_metadata_is_pypi_ready_and_apache_2() {
     let pyproject = read_repo_file("python/pyproject.toml");
     assert!(pyproject.contains("name = \"shardloom\""));
     assert!(pyproject.contains("description = "));
-    assert!(pyproject.contains("readme = \"README.md\""));
+    // The repository README follows verified releases and can lag a staged package.
+    assert!(pyproject.contains("readme = \"PYPI.md\""));
+    let registry_guide = read_repo_file("python/PYPI.md");
+    assert!(registry_guide.contains("python -m pip install --upgrade shardloom"));
+    assert!(!registry_guide.contains("shardloom=="));
     assert!(pyproject.contains("requires-python = \">=3.10\""));
     assert!(pyproject.contains("license = \"Apache-2.0\""));
     assert!(pyproject.contains(
