@@ -177,6 +177,39 @@ def expected_reductions(case, groups, mode, group_field=None):
     return case.pa.Table.from_pylist(rows,schema=case.pa.schema(fields))
 
 
+def check_decimal_bounds(case):
+    """Mixed scales, integer bounds, nulls and exact boundary ties across batches."""
+    import shardloom as sl
+    if __package__:
+        from .native_group_dictionary_cases import write_columnar_inputs
+    else:
+        from native_group_dictionary_cases import write_columnar_inputs
+
+    pa, expr = case.pa, case.native.Expression
+    coefficients = [None, -101, -100, -99, 0, 4, 5, 6, 7, 8, 9, 100, 101] * 11
+    amounts = [None if v is None else decimal(v, 2) for v in coefficients]
+    table = pa.table({"id": range(len(amounts)), "amount": pa.array(amounts, pa.decimal128(15, 2))})
+    expected = [{"id": i, "amount": amounts[i]} for i, v in enumerate(coefficients)
+                if v is not None and -100 <= v <= 7]
+    with tempfile.TemporaryDirectory() as root, sl.context(
+        transport="native", memory_bytes=128 << 20, max_parallelism=2,
+    ) as ctx:
+        for suffix, path in write_columnar_inputs(case, root, table, parquet_group_rows=19):
+            with case.subTest(format=suffix):
+                value = sl.col("amount")
+                frame = (ctx.read(path).filter((value >= -1) & (value <= Decimal("0.070")))
+                         .sort("id", nulls="last"))
+                amount = expr.column("amount")
+                relation = (case.native.Relation.scan(str(path))
+                            .filter((amount >= expr.literal(-1)) & (expr.decimal128(70, 3, 3) >= amount))
+                            .sort([("id", False, "last")]))
+                sql = (f"SELECT id, amount FROM '{path}' WHERE amount >= -1 AND 0.070 >= amount "
+                       "ORDER BY id NULLS LAST")
+                for output in case.all_surfaces(frame, relation, sql):
+                    case.assertEqual(output.schema.field("amount").type, pa.decimal128(15, 2))
+                    case.assertEqual(output.to_pylist(), expected)
+
+
 def check_selected_join(case):
     """Sparse positions, duplicate matches and missing keys across batch boundaries."""
     import shardloom as sl

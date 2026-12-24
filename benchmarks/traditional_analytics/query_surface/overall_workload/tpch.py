@@ -34,6 +34,11 @@ def lookup(keys, values):
     return out
 
 
+def scaled_sum(values, divisor):
+    """SQL SUM distinguishes an empty selection from a nonempty sum of zero."""
+    return values.sum() / divisor if len(values) else None
+
+
 def sums(keys, values):
     unique, loc = np.unique(keys, return_inverse=True)
     out = np.zeros(len(unique), dtype=np.int64)
@@ -151,7 +156,7 @@ def reference(folder, check):
     yield "q05", [[country[i], value / 10000] for i, value in zip(*sums(source[mask], net[mask]))]
     year94 = between(shipped, "1994-01-01", "1995-01-01")
     mask = year94 & (discount >= 5) & (discount <= 7) & (quantity < 2400)
-    yield "q06", [[(amount[mask] * discount[mask]).sum() / 10000]]
+    yield "q06", [[scaled_sum(amount[mask] * discount[mask], 10000)]]
     which = np.flatnonzero(np.isin(country, ["FRANCE", "GERMANY"]))
     mask = (np.isin(source, which) & np.isin(dest, which) & (source != dest)
             & between(shipped, "1995-01-01", "1997-01-01"))
@@ -205,7 +210,7 @@ def reference(folder, check):
     yield "q13", list(Counter(totals[customer_key]).items())
     promo = np.array([(s or "").startswith("PROMO") for s in types])
     mask = between(shipped, "1995-09-01", "1995-10-01")
-    yield "q14", [[100.0 * net[mask & promo[item]].sum() / net[mask].sum()]]
+    yield "q14", [[100.0 * net[mask & promo[item]].sum() / net[mask].sum() if mask.any() else None]]
     mask = between(shipped, "1996-01-01", "1996-04-01")
     k, rev = sums(supplier_id[mask], net[mask])
     yield "q15", [[s, supplier[s]["s_name"], supplier[s]["s_address"], supplier[s]["s_phone"],
@@ -224,7 +229,7 @@ def reference(folder, check):
     units = np.bincount(item[idx], weights=quantity[idx], minlength=len(chosen)).astype(np.int64)
     count = np.bincount(item[idx], minlength=len(chosen))
     cheap = quantity[idx] * 5 * count[item[idx]] < units[item[idx]]
-    yield "q17", [[amount[idx[cheap]].sum() / 700]]
+    yield "q17", [[scaled_sum(amount[idx[cheap]], 700)]]
     k, qty = sums(order_index, quantity)
     k, qty = k[qty > 30000], qty[qty > 30000]
     prices, names = vector(orders, "o_totalprice"), indexed(customers, "c_custkey", "c_name")
@@ -239,7 +244,7 @@ def reference(folder, check):
         allowed = ((brand == f"Brand#{number}") & (size >= 1) & (size <= maximum)
                    & np.isin(container, [f"{label} {form}" for form in forms]))
         eligible |= allowed[item] & (quantity >= low * 100) & (quantity <= high * 100)
-    yield "q19", [[net[mask & eligible].sum() / 10000]]
+    yield "q19", [[scaled_sum(net[mask & eligible], 10000)]]
     forest = np.array([(s or "").startswith("forest") for s in indexed(parts, "p_partkey", "p_name")])
     mask = year94 & forest[item]
     quantities = dict(zip(*sums(pairs(item[mask], supplier_id[mask]), quantity[mask])))
