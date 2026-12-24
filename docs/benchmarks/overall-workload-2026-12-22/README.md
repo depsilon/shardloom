@@ -1,6 +1,12 @@
 # Overall workload, December 22
 
-The [repeated demand build](repeated-file-demand/README.md) is the current
+The [ordered replay build](ordered-replay-workers/README.md) is the current
+four-input reference. All 444 answers verified. Parquet SQL through Arrow
+fell from 11.000273 to 10.884283 s. Direct Vortex rose by 238.675 ms.
+The [timing tables](ordered-replay-workers/timings.md) separate all 111
+calls from the 109 common competitor answers.
+
+The [repeated demand build](repeated-file-demand/README.md) was the prior
 four-input reference. All 444 answers verified. Parquet SQL through Arrow
 fell from 11.032639 to 11.000273 s. Direct Vortex Q21 used 6.6% less
 engine time. The [timing tables](repeated-file-demand/timings.md)

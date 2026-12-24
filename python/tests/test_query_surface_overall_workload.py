@@ -501,6 +501,17 @@ if loaded:
         self.check_reader_pair("grouped-validation", "vortex", (
             (23_089_546_126, 23_597_784_749), (23_739_791_210, 24_258_268_591)))
 
+    def test_ordered_replay_workers_replay_all_four_inputs(self):
+        root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
+        folder = root / "ordered-replay-workers"
+        self.check_transition(root / "repeated-file-demand", folder, 110, 0)
+        self.check_four_inputs(folder, "retain", {
+            "ShardLoom": (10_484_002_381, 10_884_282_506),
+            "Vortex": (19_044_942_751, 19_552_272_465),
+            "ORC": (14_831_528_543, 15_214_012_170),
+            "IPC": (9_874_744_914, 10_263_850_705),
+        })
+
     def test_repeated_file_demand_replay_all_four_inputs(self):
         root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
         folder = root / "repeated-file-demand"

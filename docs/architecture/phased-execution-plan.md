@@ -578,6 +578,11 @@ records completed decisions. Preserve the per-request regressions.
         1,202. The frozen Q18 still used 2.183 s in the engine. Retain
         `77a2aeab3` at 11.000273 s for all 111 Parquet workflows.
         Check how replay affects worker admission and retained memory.
+      - [x] [Schedule independent readers for ordered replay](../benchmarks/overall-workload-2026-12-22/ordered-replay-workers/README.md).
+        Q18 and Q21 each admitted eight more reader tasks without
+        changing decoded row counts. Retain `dcf3c4204` at 10.884283 s
+        for all 111 Parquet workflows. All 444 answers verified. Check
+        the second copy between replay and retained join builds next.
     - [ ] 10. Carry masks, runs and validity into broad, nullable and wide
       scan reductions. Count decoded, validated and consumed rows separately.
       - [x] [Compare exact decimal bounds in packed predicates](../benchmarks/overall-workload-2026-12-22/decimal-predicates/README.md).
