@@ -501,6 +501,17 @@ if loaded:
         self.check_reader_pair("grouped-validation", "vortex", (
             (23_089_546_126, 23_597_784_749), (23_739_791_210, 24_258_268_591)))
 
+    def test_mixed_group_ordinals_replay_all_four_inputs(self):
+        root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
+        folder = root / "mixed-group-ordinals"
+        self.check_transition(root / "signed-membership", folder, 110, 0)
+        self.check_four_inputs(folder, "retain", {
+            "ShardLoom": (14_140_586_870, 14_542_350_001),
+            "Vortex": (20_971_993_210, 21_487_741_500),
+            "ORC": (18_883_209_042, 19_272_348_254),
+            "IPC": (13_677_452_416, 14_062_612_040),
+        })
+
     def test_signed_membership_preserves_the_scored_drop_before_its_exception(self):
         root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
         folder = root / "signed-membership"

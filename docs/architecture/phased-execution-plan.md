@@ -474,6 +474,12 @@ records completed decisions. Preserve the per-request regressions.
         scored drop. Remaining demand work covers other join shapes.
     - [ ] 6. Check DISTINCT and mixed groups for repeated dictionary
       validation, hashing and remapping across batches and generations.
+      - [x] [Reuse exact mixed group positions](../benchmarks/overall-workload-2026-12-22/mixed-group-ordinals/README.md)
+        across reordered dictionaries. Verified 444 answers. The four
+        mixed Parquet cases fell from 1.309464 to 0.715165 engine seconds
+        and the full workflow from 15.451636 to 14.542350 s.
+      - [ ] Check plain or differently encoded labels and high-cardinality
+        DISTINCT. Verify which batches reach the shared directory.
     - [ ] 7. Compare local reduction with state growth and final merge work.
       Include high-cardinality pairs, nullable counts and overlapping keys.
     - [ ] 8. Delay wide Top-K payload reads behind a proven winner bound
