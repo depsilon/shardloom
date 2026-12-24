@@ -501,6 +501,17 @@ if loaded:
         self.check_reader_pair("grouped-validation", "vortex", (
             (23_089_546_126, 23_597_784_749), (23_739_791_210, 24_258_268_591)))
 
+    def test_build_filters_replay_all_four_inputs(self):
+        root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
+        folder = root / "build-filters"
+        self.check_transition(root / "ranked-values", folder, 110, 0)
+        self.check_four_inputs(folder, "retain", {
+            "ShardLoom": (12_059_885_876, 12_456_215_951),
+            "Vortex": (19_341_670_963, 19_851_430_746),
+            "ORC": (16_619_822_497, 17_009_540_249),
+            "IPC": (11_444_519_126, 11_824_464_623),
+        })
+
     def test_ranked_values_replay_all_four_inputs(self):
         root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
         folder = root / "ranked-values"
