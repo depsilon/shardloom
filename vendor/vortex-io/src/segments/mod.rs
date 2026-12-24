@@ -5,7 +5,10 @@
 
 mod file;
 mod read;
+mod slot;
+// ShardLoom shares live descriptor requests before physical file admission.
 mod shared;
+pub use shared::SharedSegmentSource;
 
 use std::fmt;
 use std::fmt::Display;
@@ -14,7 +17,6 @@ use std::sync::Arc;
 
 pub use file::*;
 use futures::future::BoxFuture;
-pub use shared::*;
 use vortex_array::buffer::BufferHandle;
 use vortex_buffer::Alignment;
 use vortex_error::VortexError;

@@ -18,14 +18,12 @@ use std::{
         atomic::{AtomicUsize, Ordering},
     },
 };
+use vortex::aggregates::{max::Max, min::Min, null_count::NullCount};
 use vortex::{
     VortexSessionDefault as _,
     array::{
         IntoArray as _, VortexSessionExecute as _,
-        aggregate_fn::{
-            AggregateFnVTableExt as _, NumericalAggregateOpts,
-            fns::{max::Max, min::Min, null_count::NullCount},
-        },
+        aggregate_fn::{AggregateFnVTableExt as _, NumericalAggregateOpts},
         arrays::{PrimitiveArray, StructArray, struct_::StructArrayExt as _},
         validity::Validity,
     },

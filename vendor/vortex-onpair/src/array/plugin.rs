@@ -103,6 +103,9 @@ impl ArrayPlugin for OnPair {
             if buffers.len() != 1 {
                 vortex_bail!("Expected 1 buffer, got {}", buffers.len());
             }
+            if !(4..=5).contains(&children.len()) {
+                vortex_bail!("Expected 4 or 5 children, got {}", children.len());
+            }
             let metadata = OnPairMetadata::decode(metadata)?;
             let uncompressed_ptype = metadata.get_uncompressed_lengths_ptype()?;
 

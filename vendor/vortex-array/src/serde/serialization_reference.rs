@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright the Vortex contributors
 
-//! Original 6d84c2749 recursive array serialization for shallow reference tests.
+//! Vortex 0.97.0 recursive array serialization adapted for shallow reference tests.
 
 use super::*;
 use crate::flatbuffers::FlatBuffer;
@@ -117,17 +117,44 @@ struct ArraySerializationTree {
 }
 
 impl ArraySerializationTree {
-    fn try_new(session: &VortexSession, source: &ArrayRef) -> VortexResult<Self> {
+    fn try_new(
+        ctx: &ArrayContext,
+        session: &VortexSession,
+        source: &ArrayRef,
+    ) -> VortexResult<Self> {
+        let Some(serialized_id) = session.array_serialized_id(source)? else {
+            vortex_bail!(
+                "Array {} does not support serialization",
+                source.encoding_id()
+            );
+        };
+
+        // Check edition permissions before calling `serialize` (which may compact or copy buffers)
+        // and before flatbuffer encoding interns any ancestor or sibling IDs into `ctx`.
+        if !ctx.permits(&serialized_id) {
+            vortex_bail!("Serialized array ID {serialized_id} not permitted by ctx");
+        }
+
         let Some(serialization) = session.array_serialize(source)? else {
             vortex_bail!(
                 "Array {} does not support serialization",
                 source.encoding_id()
             );
         };
+
+        vortex_ensure_eq!(
+            serialization.serialized_id,
+            serialized_id,
+            "array serializer {} reported wire ID {} from serialized_id, got {} from serialize",
+            source.encoding_id(),
+            serialized_id,
+            serialization.serialized_id,
+        );
+
         let children = serialization
             .children
             .iter()
-            .map(|child| Self::try_new(session, child))
+            .map(|child| Self::try_new(ctx, session, child))
             .collect::<VortexResult<Vec<_>>>()?;
 
         Ok(Self {
@@ -174,7 +201,7 @@ impl<'a> ArrayNodeFlatBuffer<'a> {
         session: &'a VortexSession,
         array: &ArrayRef,
     ) -> VortexResult<Self> {
-        let array = ArraySerializationTree::try_new(session, array)?;
+        let array = ArraySerializationTree::try_new(ctx, session, array)?;
         let n_buffers_recursive = array.nbuffers_recursive();
         if n_buffers_recursive > u16::MAX as usize {
             vortex_bail!(
@@ -205,7 +232,8 @@ impl<'a> ArrayNodeFlatBuffer<'a> {
             )
         })?;
 
-        let metadata = Some(fbb.create_vector(array.metadata.as_slice()));
+        let metadata =
+            (!array.metadata.is_empty()).then(|| fbb.create_vector(array.metadata.as_slice()));
 
         // Assign buffer indices for all child arrays.
         let nbuffers = u16::try_from(array.buffers.len())
@@ -227,10 +255,14 @@ impl<'a> ArrayNodeFlatBuffer<'a> {
                 Ok(msg)
             })
             .collect::<VortexResult<Vec<_>>>()?;
-        let children = Some(fbb.create_vector(&children));
+        let children = (!children.is_empty()).then(|| fbb.create_vector(&children));
 
-        let buffers = Some(fbb.create_vector_from_iter((0..nbuffers).map(|i| i + buffer_idx)));
-        let stats = Some(array.source.statistics().write_flatbuffer(fbb)?);
+        let buffers = (nbuffers > 0)
+            .then(|| fbb.create_vector_from_iter((0..nbuffers).map(|i| i + buffer_idx)));
+        let statistics = array.source.statistics();
+        let stats = (!statistics.with_typed_stats_set(|stats| stats.values.is_empty()))
+            .then(|| statistics.write_flatbuffer(fbb))
+            .transpose()?;
 
         Ok(fba::ArrayNode::create(
             fbb,

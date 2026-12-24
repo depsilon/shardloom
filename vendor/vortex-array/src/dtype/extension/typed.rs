@@ -17,6 +17,7 @@ use vortex_error::VortexExpect;
 use vortex_error::VortexResult;
 use vortex_error::vortex_bail;
 use vortex_error::vortex_ensure;
+use vortex_error::vortex_panic;
 
 use crate::dtype::Claims;
 use crate::dtype::DType;
@@ -24,6 +25,8 @@ use crate::dtype::Nullability;
 use crate::dtype::extension::ExtDTypeRef;
 use crate::dtype::extension::ExtId;
 use crate::dtype::extension::ExtVTable;
+use crate::dtype::extension::foreign::ForeignExtDType;
+use crate::dtype::extension::foreign::ForeignExtMetadata;
 use crate::scalar::ScalarValue;
 
 /// A typed extension data type, parameterized by a concrete [`ExtVTable`].
@@ -52,17 +55,6 @@ impl<V: ExtVTable + Default> ExtDType<V> {
     /// Reconstructs a dtype from stored metadata and its complete storage dtype.
     ///
     /// See [`try_from_storage_with_vtable`](Self::try_from_storage_with_vtable) for the checks.
-    ///
-    /// ```
-    /// use vortex_array::dtype::{DType, Nullability, PType};
-    /// use vortex_array::dtype::extension::ExtDType;
-    /// use vortex_array::extension::datetime::{Time, TimeUnit};
-    ///
-    /// let storage = DType::Primitive(PType::I32, Nullability::Nullable);
-    /// let dtype = ExtDType::<Time>::try_from_storage(TimeUnit::Seconds, storage.clone())?;
-    /// assert_eq!(dtype.storage_dtype(), &storage);
-    /// # Ok::<(), vortex_error::VortexError>(())
-    /// ```
     pub fn try_from_storage(
         stored_metadata: V::StoredMetadata,
         storage_dtype: DType,
@@ -86,9 +78,9 @@ impl<V: ExtVTable> ExtDType<V> {
     ///
     /// # Errors
     ///
-    /// Returns an error if reconstruction or metadata validation fails, or the declared storage
-    /// differs from the supplied dtype, including nested nullability. The declared storage must
-    /// also hold every claim of the extension dtype.
+    /// Returns an error if metadata cannot be reconstructed or validated, or if the supplied
+    /// storage dtype differs from the declaration or has disallowed nullability. The declared
+    /// storage must also hold every claim of the extension dtype.
     pub fn try_from_storage_with_vtable(
         vtable: V,
         stored_metadata: V::StoredMetadata,
@@ -103,8 +95,8 @@ impl<V: ExtVTable> ExtDType<V> {
         // Array reads decode storage children with the declaration. A different stored form,
         // including different nested nullability, would be misread instead of rejected.
         if declared != normalized {
-            // Null storage has no non-nullable form. Report a mismatch without requesting one.
-            let expected = if has_non_nullable_form(&declared) {
+            // Report a mismatch without trying to make nullable-only storage non-nullable.
+            let expected = if declared.has_non_nullable_form() {
                 declared.with_nullability(storage_dtype.nullability())
             } else {
                 declared
@@ -115,11 +107,7 @@ impl<V: ExtVTable> ExtDType<V> {
             );
         }
 
-        Self::try_from_validated_metadata(
-            vtable,
-            metadata,
-            declared.with_nullability(storage_dtype.nullability()),
-        )
+        Self::try_from_validated_metadata(vtable, metadata, storage_dtype)
     }
 
     /// Creates a new extension dtype with the given metadata and nullability.
@@ -130,9 +118,8 @@ impl<V: ExtVTable> ExtDType<V> {
     /// # Errors
     ///
     /// Returns an error if [`ExtVTable::validate_metadata`] rejects `metadata`, or if a
-    /// non-nullable result is requested for storage without a non-nullable form, such as
-    /// [`DType::Null`] or an extension dtype over it. The declared storage must also hold every
-    /// claim of the extension dtype.
+    /// non-nullable result is requested but either the metadata or storage only permits nullable
+    /// dtypes. The declared storage must also hold every claim of the extension dtype.
     pub fn try_with_vtable(
         vtable: V,
         metadata: V::Metadata,
@@ -141,7 +128,7 @@ impl<V: ExtVTable> ExtDType<V> {
         V::validate_metadata(&metadata)?;
         let storage_dtype = V::storage_dtype(&metadata);
 
-        if nullability == Nullability::NonNullable && !has_non_nullable_form(&storage_dtype) {
+        if nullability == Nullability::NonNullable && !storage_dtype.has_non_nullable_form() {
             vortex_bail!(
                 "{} storage must have a non-nullable form, got {storage_dtype}",
                 vtable.id()
@@ -155,12 +142,18 @@ impl<V: ExtVTable> ExtDType<V> {
         )
     }
 
-    /// Checks the claims once metadata is valid and storage matches the declaration.
+    /// Checks nullability and claims once metadata is valid and storage matches the declaration.
     fn try_from_validated_metadata(
         vtable: V,
         metadata: V::Metadata,
         storage_dtype: DType,
     ) -> VortexResult<Self> {
+        vortex_ensure!(
+            storage_dtype.is_nullable() || V::allows_non_nullable(&metadata),
+            "{} must be nullable with metadata [{metadata}], got {:#}",
+            vtable.id(),
+            storage_dtype.nullability()
+        );
         for claim in V::claims(&metadata).iter() {
             vortex_ensure!(
                 storage_dtype.holds(claim),
@@ -198,22 +191,27 @@ impl<V: ExtVTable> ExtDType<V> {
 
     /// Returns a new [`ExtDTypeRef`] with the given nullability.
     ///
-    /// Rebuilds storage from the declaration and applies `nullability` at the top level. Metadata
-    /// and claims are independent of top-level nullability, so validation runs only during initial
-    /// construction.
+    /// Changes only the outer level of the storage dtype. Metadata and claims are independent
+    /// of top-level nullability, so validation runs only during initial construction.
     ///
     /// # Panics
     ///
-    /// Panics if a non-nullable result is requested for storage without a non-nullable form, such
-    /// as [`DType::Null`] or an extension dtype over it.
+    /// Panics if a non-nullable result is requested but either the metadata or storage only
+    /// permits nullable dtypes.
     pub fn with_nullability(&self, nullability: Nullability) -> ExtDTypeRef {
-        // Clone outer metadata before visiting storage, just like the original
-        // typed constructor. The private draft cannot escape with Null storage.
-        let draft = NullabilityDraft::new(self);
-        // Re-evaluate the declaration using the original metadata, as
-        // required by the provider contract.
-        let declared = V::storage_dtype(&self.metadata);
-        draft.finish(storage_with_nullability(&declared, nullability))
+        if nullability == Nullability::NonNullable
+            && self.storage_dtype.is_nullable()
+            && !V::allows_non_nullable(&self.metadata)
+        {
+            vortex_panic!(
+                "{} must be nullable with metadata [{}], got {nullability:#}",
+                self.id(),
+                self.metadata
+            );
+        }
+
+        NullabilityDraft::new(self)
+            .finish(storage_with_nullability(&self.storage_dtype, nullability))
     }
 
     /// Serializes the metadata into a byte vector.
@@ -232,6 +230,22 @@ impl<V: ExtVTable> ExtDType<V> {
     }
 }
 
+impl ExtDType<ForeignExtDType> {
+    /// Keeps storage from the wire, even if it is already non-nullable. Only the owning
+    /// plugin can decide whether to accept that storage.
+    pub(super) fn from_foreign_storage(
+        vtable: ForeignExtDType,
+        metadata: ForeignExtMetadata,
+        storage_dtype: DType,
+    ) -> Self {
+        Self {
+            vtable,
+            metadata,
+            storage_dtype,
+        }
+    }
+}
+
 /// An object-safe, sealed trait for type-erased extension dtype dispatch.
 ///
 /// Methods that have a corresponding inherent method on [`ExtDType<V>`] are thin forwarders
@@ -245,6 +259,7 @@ pub(super) trait DynExtDType: 'static + Send + Sync + super::sealed::Sealed {
     fn id(&self) -> ExtId;
     fn storage_dtype(&self) -> &DType;
     fn claims(&self) -> Claims;
+    fn has_non_nullable_form(&self) -> bool;
     fn metadata_any(&self) -> &dyn Any;
     fn metadata_debug(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result;
     fn metadata_display(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result;
@@ -293,6 +308,12 @@ impl<V: ExtVTable> DynExtDType for ExtDType<V> {
 
     fn claims(&self) -> Claims {
         V::claims(&self.metadata)
+    }
+
+    fn has_non_nullable_form(&self) -> bool {
+        !self.storage_dtype.is_nullable()
+            || (V::allows_non_nullable(&self.metadata)
+                && self.storage_dtype.has_non_nullable_form())
     }
 
     fn metadata_any(&self) -> &dyn Any {
@@ -391,14 +412,4 @@ fn storage_with_nullability(mut storage: &DType, nullability: Nullability) -> DT
         converted = DType::Extension(draft.finish(converted));
     }
     converted
-}
-
-
-/// Returns whether `dtype` has a non-nullable form, without which [`DType::with_nullability`]
-/// panics. [`DType::Null`] has none, and neither has an extension dtype whose storage has none.
-fn has_non_nullable_form(mut dtype: &DType) -> bool {
-    while let DType::Extension(ext) = dtype {
-        dtype = ext.storage_dtype();
-    }
-    !matches!(dtype, DType::Null)
 }

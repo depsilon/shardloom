@@ -19,7 +19,6 @@ use vortex_session::registry::CachedId;
 use super::*;
 use crate::dtype::extension::ProbeMetadata;
 use crate::dtype::extension::{ExtDType, ExtId, ExtVTable, ForeignExtDType};
-use crate::dtype::session::DTypeSessionExt;
 use crate::flatbuffers::{FlatBuffer, WriteFlatBufferExt};
 use crate::scalar::ScalarValue;
 
@@ -82,6 +81,7 @@ fn fixtures() -> Vec<DType> {
             DType::Bool(nullable),
             DType::Utf8(nullable),
             DType::Binary(nullable),
+            DType::FixedSizeBinary(7, nullable),
             DType::Variant(nullable),
             DType::Decimal(DecimalDType::try_new(38, -4).unwrap(), nullable),
         ]);
@@ -152,9 +152,8 @@ fn compare(dtype: &DType) {
 
 #[test]
 fn display_preserves_recursive_reference_bytes_for_eager_lazy_and_wide_schemas() {
-    static ID: CachedId = CachedId::new("test.dtype_format");
     let session = VortexSession::empty();
-    session.dtypes().register(ForeignExtDType::new(*ID));
+    session.allow_unknown();
     for dtype in fixtures() {
         compare(&dtype);
         let lazy =
@@ -256,7 +255,10 @@ impl ExtVTable for Probe {
         stored: Self::StoredMetadata,
         storage: &DType,
     ) -> VortexResult<Self::Metadata> {
-        Ok(ProbeMetadata { stored, storage: storage.clone() })
+        Ok(ProbeMetadata {
+            stored,
+            storage: storage.clone(),
+        })
     }
     fn storage_dtype(metadata: &Self::Metadata) -> DType {
         metadata.storage.clone()
@@ -312,7 +314,7 @@ fn malformed_lazy_field(session: &VortexSession) -> FieldDType {
         },
     );
     builder.finish_minimal(root);
-    let dtype = DType::from_flatbuffer(
+    let dtype = DType::malformed_lazy_fixture(
         FlatBuffer::align_from(builder.finished_data().to_vec()),
         session,
     )

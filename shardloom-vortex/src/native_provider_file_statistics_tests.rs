@@ -555,7 +555,8 @@ fn native_file_statistics_writer_admits_before_table_production_and_retains_foot
                 .with_file_statistics(
                     [Stat::Min, Stat::Max, Stat::NullCount]
                         .iter()
-                        .filter_map(Stat::aggregate_fn)
+                        .copied()
+                        .filter_map(vortex::aggregates::stat_aggregate_fn)
                         .collect(),
                 )
                 .with_strategy(Arc::new(

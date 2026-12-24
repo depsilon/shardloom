@@ -9,8 +9,8 @@ use shardloom_exec::compute_pool::CancellationToken;
 use vortex::array::{
     arrays::{ConstantArray, DictArray, ExtensionArray},
     dtype::FieldNames,
-    extension::datetime::{TimeUnit, Timestamp},
 };
+use vortex::extension::datetime::{TimeUnit, Timestamp};
 
 const DOMAIN: [Option<i64>; 8] = [
     Some(i64::MIN),

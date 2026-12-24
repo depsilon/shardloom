@@ -178,7 +178,11 @@ fn frame_of_reference_provider_compares_full_signed_distance_domain() {
             let actual = array
                 .clone()
                 .into_array()
-                .compare(rhs, op)
+                .compare(
+                    rhs,
+                    op,
+                    vortex::array::scalar_fn::builtin::operators::CompareMode::TOTAL_ORDER,
+                )
                 .unwrap()
                 .execute::<BoolArray>(&mut ctx)
                 .unwrap();

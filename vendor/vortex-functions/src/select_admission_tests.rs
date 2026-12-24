@@ -9,14 +9,17 @@ use std::sync::Arc;
 use parking_lot::Mutex;
 use vortex_array::dtype::{DType, FieldName, FieldNames, Nullability, PType, StructFields};
 use vortex_array::flatbuffers::{FlatBuffer, WriteFlatBufferExt};
-use vortex_array::memory::{DefaultHostAllocator, HostAllocator, HostMemoryReservation, HostMemorySessionExt, WritableHostBuffer};
+use vortex_array::memory::{
+    DefaultHostAllocator, HostAllocator, HostMemoryReservation, HostMemorySessionExt,
+    WritableHostBuffer,
+};
 use vortex_array::scalar_fn::{ExpressionReduceNode, ScalarFnVTable};
 use vortex_buffer::Alignment;
 use vortex_error::{VortexResult, vortex_err};
 use vortex_expr::root;
 use vortex_session::VortexSession;
 
-use super::{Select, FieldSelection};
+use super::{FieldSelection, Select};
 use crate::expr::select;
 
 #[derive(Debug, Default)]
@@ -92,21 +95,20 @@ fn lazy_schema_expression_binding_propagates_admission_errors() -> VortexResult<
     let name = FieldName::from("payload");
     let included = FieldSelection::Include(FieldNames::from(["payload"]));
     let selected = select(vec![name], root()).bind(&dtype)?;
-    for error in [
+    // An ordinary root is neither a pack nor a mask. Simplification
+    // declines the rewrite without forcing any lazy field under pressure.
+    assert!(
         Select
-            .return_dtype(
-                &FieldSelection::Exclude(FieldNames::empty()),
-                std::slice::from_ref(&dtype),
-            )
-            .unwrap_err(),
-        Select
-            .simplify(&included, &ExpressionReduceNode::new(&selected))
-            .map(|_| ())
-            .unwrap_err(),
-    ] {
-        assert!(error.to_string().contains("test schema grant denied"));
-        assert_eq!(admission.0.lock().live, root_bytes);
-    }
+            .simplify(&included, &ExpressionReduceNode::new(&selected))?
+            .is_none()
+    );
+    assert_eq!(admission.0.lock().live, root_bytes);
+    let exclude = FieldSelection::Exclude(FieldNames::empty());
+    let error = Select
+        .return_dtype(&exclude, std::slice::from_ref(&dtype))
+        .unwrap_err();
+    assert!(error.to_string().contains("test schema grant denied"));
+    assert_eq!(admission.0.lock().live, root_bytes);
     assert!(
         dtype
             .as_struct_fields_opt()
@@ -115,7 +117,7 @@ fn lazy_schema_expression_binding_propagates_admission_errors() -> VortexResult<
             .is_none()
     );
     admission.0.lock().limit = 32 << 20;
-    Select.simplify(&included, &ExpressionReduceNode::new(&selected))?;
+    Select.return_dtype(&exclude, std::slice::from_ref(&dtype))?;
     drop((selected, dtype, session));
     assert_eq!(admission.0.lock().live, 0);
     Ok(())

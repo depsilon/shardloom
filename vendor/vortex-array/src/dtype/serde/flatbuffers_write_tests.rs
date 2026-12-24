@@ -97,6 +97,7 @@ fn iterative_schema_writer_matches_original_bytes_and_round_trips() {
             DType::Bool(nullability),
             DType::Utf8(nullability),
             DType::Binary(nullability),
+            DType::FixedSizeBinary(7,nullability),
             DType::Variant(nullability),
             DType::Decimal(DecimalDType::try_new(38, -4).unwrap(), nullability),
         ]);

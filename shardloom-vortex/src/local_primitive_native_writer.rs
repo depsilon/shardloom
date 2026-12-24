@@ -121,7 +121,8 @@ impl<'runtime, 'sink, B: BlockingRuntime> NativeWriter<'runtime, 'sink, B> {
                 Stat::NaNCount,
             ]
             .iter()
-            .filter_map(Stat::aggregate_fn)
+            .copied()
+            .filter_map(vortex::aggregates::stat_aggregate_fn)
             .collect()
         } else {
             Vec::new()

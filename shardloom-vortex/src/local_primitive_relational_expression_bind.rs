@@ -17,9 +17,9 @@ use shardloom_core::{
 };
 use vortex::array::{
     dtype::{DecimalDType, StructFields},
-    extension::datetime::{Date, TimeUnit, Timestamp},
     scalar::{DecimalValue, Scalar},
 };
+use vortex::extension::datetime::{Date, TimeUnit, Timestamp};
 
 #[path = "local_primitive_relational_temporal_bind.rs"]
 mod temporal_functions;

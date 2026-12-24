@@ -7,12 +7,31 @@
 use super::*;
 use shardloom_exec::live_memory::MemoryLease;
 use vortex::array::{
-    arrays::Decimal,
+    arrays::{Decimal, dict::DictSlots},
     builders::{ArrayBuilder, builder_with_capacity_in},
 };
 
 #[path = "native_provider_decoder_scratch.rs"]
 mod scratch;
+
+/// Attach finished integer codes without changing the dictionary statistics.
+fn with_codes(dict: ArrayView<'_, Dict>, codes: ArrayRef) -> VortexResult<ArrayRef> {
+    let parent = dict.array();
+    let complete = Array::<Dict>::try_from_parts(ArrayParts::new(
+        Dict,
+        parent.dtype().clone(),
+        parent.len(),
+        dict.data().clone(),
+        DictSlots {
+            codes,
+            values: dict.values().clone(),
+        }
+        .into_slots(),
+    ))?
+    .into_array();
+    complete.statistics().inherit_from(parent.statistics());
+    Ok(complete)
+}
 
 pub(super) fn decode(
     array: &ArrayRef,

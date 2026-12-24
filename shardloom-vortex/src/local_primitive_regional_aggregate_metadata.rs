@@ -7,10 +7,10 @@ use super::{
 use crate::local_primitives::{stat_value_cmp, vortex_scalar_to_stat_value};
 use shardloom_core::StatisticsExactness;
 use shardloom_exec::compute_pool::CancellationToken;
+use vortex::aggregates::{max::Max, min::Min, null_count::NullCount};
 use vortex::{
     array::{
         VortexSessionExecute as _,
-        aggregate_fn::fns::{max::Max, min::Min, null_count::NullCount},
         arrays::{PrimitiveArray, StructArray, struct_::StructArrayExt as _},
         dtype::{DType, Nullability, PType},
     },
@@ -22,12 +22,19 @@ use vortex::{
         layouts::{
             chunked::Chunked,
             struct_::Struct,
-            zoned::{Zoned, ZonedLayout},
+            zoned::{ZoneMapSpec, Zoned, ZonedLayout},
         },
         scan::scan_builder::ScanBuilder,
     },
     session::VortexSession,
 };
+
+#[derive(Clone, Copy)]
+struct Zones<'a> {
+    layout: &'a ZonedLayout,
+    map: &'a ZoneMapSpec,
+    count: usize,
+}
 
 pub(super) fn count(
     file: &VortexFile,
@@ -37,8 +44,8 @@ pub(super) fn count(
 ) -> Result<Option<usize>> {
     let mut count = 0_usize;
     let complete = walk(file.footer().layout(), Some(name), 0, 0, &mut |zoned, _| {
-        let zones = zoned.nzones();
-        let functions = zoned.aggregate_functions();
+        let zones = zoned.count;
+        let functions = zoned.map.aggregate_fns();
         if functions.len() > 16 {
             return Ok(false);
         }
@@ -62,7 +69,7 @@ fn walk(
     field: Option<&str>,
     start: u64,
     depth: usize,
-    visit: &mut impl FnMut(&ZonedLayout, u64) -> Result<bool>,
+    visit: &mut impl FnMut(Zones<'_>, u64) -> Result<bool>,
 ) -> Result<bool> {
     if depth > MAX_DEPTH {
         return Ok(false);
@@ -130,19 +137,36 @@ fn walk(
     let Some(zoned) = layout.as_opt::<Zoned>() else {
         return Ok(false);
     };
-    if zoned.zone_len() == 0 {
+    // Each map has an independent zone width and table. Only a single
+    // complete partition supplies the positional evidence consumed here.
+    let [map] = zoned.zone_maps() else {
         return Ok(false);
+    };
+    if map.zone_len() == 0 {
+        return Ok(false);
+    }
+    if zoned.nslots() != 2 || zoned.nchildren() != 2 {
+        return Err(failed(
+            "zoned layout requires a data child and a statistics child",
+        ));
     }
     let data = zoned
         .slot(0)
         .map_err(vortex_error)?
         .ok_or_else(|| failed("zoned layout has no data child"))?;
-    if data.row_count() != zoned.row_count()
-        || zoned.nzones() as u64 != zoned.row_count().div_ceil(zoned.zone_len() as u64)
-    {
+    let count = zoned.row_count().div_ceil(map.zone_len() as u64);
+    if data.row_count() != zoned.row_count() || zoned.children().child_row_count(1) != count {
         return Err(failed("zoned row coverage or zone count is inconsistent"));
     }
-    visit(zoned, start)
+    let count = usize::try_from(count).map_err(|_| failed("zone count overflow"))?;
+    visit(
+        Zones {
+            layout: zoned,
+            map,
+            count,
+        },
+        start,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -183,7 +207,7 @@ pub(super) fn read(
 fn read_table(
     file: &VortexFile,
     column: &mut Column<'_>,
-    zoned: &ZonedLayout,
+    zoned: Zones<'_>,
     start: u64,
     session: &VortexSession,
     runtime: &impl BlockingRuntime,
@@ -191,23 +215,24 @@ fn read_table(
     plan: &mut Plan,
 ) -> Result<()> {
     check(cancellation)?;
-    if zoned.dtype() != &column.dtype {
+    if zoned.layout.dtype() != &column.dtype {
         return Err(failed("zone dtype differs from bound input"));
     }
     let table = zoned
+        .layout
         .slot(1)
         .map_err(vortex_error)?
         .ok_or_else(|| failed("zoned layout has no statistics child"))?;
     let DType::Struct(fields, Nullability::NonNullable) = table.dtype() else {
         return Err(failed("zone statistics require a non-nullable struct"));
     };
-    if table.row_count() != zoned.nzones() as u64 {
+    if table.row_count() != zoned.count as u64 {
         return Err(failed("zone table cardinality differs"));
     }
     // At most three bounded scalar fields are selected. Typed declarations, not
     // aggregate display names, establish the exact semantic domain.
     let mut names: [Option<String>; 3] = std::array::from_fn(|_| None);
-    for function in zoned.aggregate_functions().iter() {
+    for function in zoned.map.aggregate_fns().iter() {
         let kind = if function.is::<NullCount>() {
             0
         } else if function.is::<Min>() {
@@ -235,7 +260,7 @@ fn read_table(
     }
     let mut index = 0_usize;
     if names.iter().all(Option::is_none) {
-        while index < zoned.nzones() {
+        while index < zoned.count {
             append(column, zoned, start, index, [None, None, None], plan)?;
             index += 1;
         }
@@ -286,7 +311,7 @@ fn read_table(
         }
         for row in 0..chunk.len() {
             check(cancellation)?;
-            if index >= zoned.nzones() {
+            if index >= zoned.count {
                 return Err(failed("zone table delivered extra rows"));
             }
             let mut values = [None, None, None];
@@ -306,7 +331,7 @@ fn read_table(
             plan.metadata_rows_read += 1;
         }
     }
-    if index != zoned.nzones() {
+    if index != zoned.count {
         return Err(failed("zone table omitted required rows"));
     }
     Ok(())
@@ -314,20 +339,21 @@ fn read_table(
 
 fn append(
     column: &mut Column<'_>,
-    zoned: &ZonedLayout,
+    zoned: Zones<'_>,
     start: u64,
     index: usize,
     [nulls, min, max]: [Option<super::StatValue>; 3],
     _plan: &Plan,
 ) -> Result<()> {
     let offset = (index as u64)
-        .checked_mul(zoned.zone_len() as u64)
+        .checked_mul(zoned.map.zone_len() as u64)
         .ok_or_else(|| failed("zone offset overflow"))?;
     let rows = zoned
+        .layout
         .row_count()
         .checked_sub(offset)
         .ok_or_else(|| failed("zone offset exceeds source"))?
-        .min(zoned.zone_len() as u64);
+        .min(zoned.map.zone_len() as u64);
     let start = start
         .checked_add(offset)
         .ok_or_else(|| failed("zone start overflow"))?;

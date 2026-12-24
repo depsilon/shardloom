@@ -56,7 +56,7 @@ pub(super) unsafe fn extract<V: VTable>(inner: Arc<ArrayInner<dyn DynArrayData>>
             },
     } = Arc::into_inner(typed)?;
     let frame = Frame {
-        slots: slots.into_iter(),
+        slots: slots.into_inner().into_iter(),
         retained_owner,
     };
     // All these owned fields are moved into one temporary. If one destructor

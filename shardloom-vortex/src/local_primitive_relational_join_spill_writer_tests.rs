@@ -5,8 +5,8 @@ use crate::local_primitives::VortexLocalPrimitiveRowExportFormat as Format;
 use vortex::array::{
     arrays::{DecimalArray, ExtensionArray, ListViewArray, VarBinArray},
     dtype::DecimalDType,
-    extension::datetime::{Date, TimeUnit, Timestamp},
 };
+use vortex::extension::datetime::{Date, TimeUnit, Timestamp};
 
 const ROWS: u32 = 16_385;
 

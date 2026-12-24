@@ -55,8 +55,8 @@ fn payload_sizing_continuations_match_original_arithmetic_and_limits() {
             reference::gather_scratch_per_row(&dtype).unwrap()
         );
     }
-    let extension = vortex::array::extension::datetime::Timestamp::new(
-        vortex::array::extension::datetime::TimeUnit::Nanoseconds,
+    let extension = vortex::extension::datetime::Timestamp::new(
+        vortex::extension::datetime::TimeUnit::Nanoseconds,
         Nullability::Nullable,
     )
     .erased();

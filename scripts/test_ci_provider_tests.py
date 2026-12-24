@@ -17,6 +17,7 @@ import ci_provider_tests as providers
 FROZEN_CRATES = ("vortex-array", "vortex-fsst", "vortex-runend", "vortex-layout",
                  "vortex-file", "vortex-io", "vortex-buffer", "vortex-zstd")
 NEW_PROVIDERS = (
+    "vortex-aggregates", "vortex-temporal",
     "vortex-functions", "vortex-scan", "vortex-compressor",
     "vortex-datetime-parts", "orc-rust", "arrow-avro", "arrow-ipc", "arrow-data",
     "arrow-array", "parquet", "vortex-arrow", "flatbuffers", "prost", "vortex-alp",
@@ -81,10 +82,10 @@ def normalize_ownership_command(command: list[str]) -> list[str]:
     added = []
     # Mirror only the additional local dependencies recorded in this
     # standalone graph. The frozen command list remains an independent witness.
-    for name in ("vortex-functions", "vortex-scan", "vortex-compressor"):
+    for name in ("vortex-functions", "vortex-scan", "vortex-compressor", "vortex-aggregates", "vortex-temporal"):
         if any(p["name"] == name and "source" not in p for p in packages):
             names.add(name)
-    for name in ("vortex-functions", "vortex-scan", "vortex-compressor",
+    for name in ("vortex-functions", "vortex-scan", "vortex-compressor", "vortex-aggregates", "vortex-temporal",
                  "arrow-schema", "arrow-array", "arrow-data", "arrow-json", "arrow-row"):
         value = f'patch.crates-io.{name}.path="vendor/{name}"'
         if name in names and name != crate and value not in command:
@@ -131,7 +132,7 @@ class ProviderCommandTests(unittest.TestCase):
                 covered.add(crate)
                 self.assertIn("vortex-array", providers.provider_patches(crate))
                 self.assertIn("vortex-datetime-parts", providers.provider_patches(crate))
-                self.assertEqual(datetime["version"], "0.95.0")
+                self.assertEqual(datetime["version"], "0.97.0")
                 self.assertNotIn("source", datetime)
                 self.assertNotIn("checksum", datetime)
         self.assertEqual(covered, {"vortex-layout", "vortex-file", "vortex-parquet-variant"})
@@ -159,7 +160,7 @@ class ProviderCommandTests(unittest.TestCase):
 
     def test_all_providers_are_assigned_once_to_four_groups(self) -> None:
         assigned = [crate for group in providers.GROUPS.values() for crate in group]
-        self.assertEqual(len(assigned), 33)
+        self.assertEqual(len(assigned), 35)
         self.assertEqual(set(assigned), CURRENT_PROVIDERS)
         self.assertEqual(len(set(assigned)), len(assigned))
         self.assertEqual(set(providers.CONFIGURATIONS), CURRENT_PROVIDERS)
@@ -167,7 +168,7 @@ class ProviderCommandTests(unittest.TestCase):
 
     def test_shared_expression_and_scan_dependencies_are_locked_to_the_local_providers(self) -> None:
         root = Path(__file__).resolve().parents[1]
-        names = {"vortex-functions", "vortex-compressor", "vortex-scan"}
+        names = {"vortex-functions", "vortex-compressor", "vortex-scan", "vortex-aggregates", "vortex-temporal"}
         for crate in CURRENT_PROVIDERS:
             with self.subTest(crate=crate):
                 packages = tomllib.loads((root / ".github/provider-locks" / f"{crate}.lock").read_text())["package"]
@@ -175,7 +176,7 @@ class ProviderCommandTests(unittest.TestCase):
                 for name in selected | ({crate} & names):
                     matches = [p for p in packages if p["name"] == name]
                     self.assertEqual(len(matches), 1)
-                    self.assertEqual(matches[0]["version"], "0.95.0")
+                    self.assertEqual(matches[0]["version"], "0.97.0")
                     self.assertNotIn("source", matches[0])
                     self.assertNotIn("checksum", matches[0])
         for name in names:
@@ -343,7 +344,7 @@ class ProviderCommandTests(unittest.TestCase):
         for crate, patches in expected.items():
             with self.subTest(crate=crate):
                 features = {
-                    "vortex-decimal-byte-parts": "vortex-array/_test-harness,vortex-array/table-display",
+                    "vortex-decimal-byte-parts": "vortex-array/_test-harness-hegel,vortex-array/table-display",
                     "vortex-fastlanes": "_test-harness,vortex-array/table-display",
                 }.get(crate, "vortex-array/table-display")
                 self.assertEqual(providers.CONFIGURATIONS[crate], {

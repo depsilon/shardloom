@@ -1,6 +1,10 @@
 # ShardLoom Vortex expression provider
 
-This directory contains the Apache-2.0 `vortex-functions` 0.95.0
+The December 24 tests distinguish projection of a demanded lazy field
+from simplification of a plain root. The latter can decline a rewrite
+without admitting any more field metadata.
+
+This directory contains the Apache-2.0 `vortex-functions` 0.97.0
 registry source. The selected-field implementation checks each declared
 field as it resolves it and propagates field errors. Tests cover failed
 selection and field order. Time zone and list operations borrow dtype

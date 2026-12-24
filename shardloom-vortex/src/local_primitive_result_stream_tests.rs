@@ -282,7 +282,11 @@ fn result_stream_chains_native_filter_projection_and_sink_without_nested_admissi
                 .and_then(|array| array.execute::<BoolArray>(&mut execution))
                 .map_err(runtime::vortex_error)?;
             let filtered = array
-                .filter(predicate.to_mask_fill_null_false(&mut execution))
+                .filter(
+                    predicate
+                        .to_mask_fill_null_false(&mut execution)
+                        .map_err(runtime::vortex_error)?,
+                )
                 .map_err(runtime::vortex_error)?;
             let projection = select(vec![KEY], root())
                 .bind(filtered.dtype())

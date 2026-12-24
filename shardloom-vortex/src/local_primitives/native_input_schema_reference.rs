@@ -5,13 +5,11 @@ use serde::{Deserialize as _, Deserializer as _};
 use serde_json::{Map, Value, value::RawValue};
 use shardloom_core::Result;
 use shardloom_exec::live_memory::{LiveMemoryPool, MemoryLease};
-use vortex::array::{
-    dtype::{
-        DType, DecimalDType, FieldNames, Nullability, PType, StructFields,
-        extension::{ExtDType, ExtVTable},
-    },
-    extension::datetime::{Date, Time, Timestamp},
+use vortex::array::dtype::{
+    DType, DecimalDType, FieldNames, Nullability, PType, StructFields,
+    extension::{ExtDType, ExtVTable},
 };
+use vortex::extension::datetime::{Date, Time, Timestamp};
 
 use super::{native_typed_input::failed, vortex_error};
 

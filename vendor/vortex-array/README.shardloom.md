@@ -1,11 +1,18 @@
 # Vortex timestamp, statistics and ownership patches
 
-## December 24 retained range inspection
+The December 24 port keeps iterative schema and array serialization.
+It interns equivalent FlatBuffer tables as the 0.97 encoder does and
+checks the physical fixed-size binary tag. Tests distinguish rejection
+of a malformed full schema from internal lazy child evaluation.
 
-ShardLoom added `ArrayRef::has_retained_owner` to detect an explicit owner on
-one array node without exposing or cloning it. Before reducing a retained range,
-ShardLoom checks the descendants too. A transferred subtree keeps its original
-view and lifetime. This method does not inspect buffer owners or change the wire format.
+## December 24 provider test and scalar updates
+
+Exercise fixed-size binary scalars through the native binary view and
+extend the independent shallow references for values, schemas and both
+wire formats. Extension traversal tests use local integer-backed extension
+storage since temporal providers now live outside the array crate. Property
+tests use the declared Hegel dependency at the original case counts as
+described in the [provider review](../../docs/dependencies/vortex-upstream-review.md).
 
 ## November 17 host allocator owner inspection
 
@@ -489,7 +496,7 @@ independently. Original payload ownership and full allocator credit are retained
 malformed framing and selected text fail explicitly. Canonical Vortex Zstd text
 uses this builder without changing compressed source bytes or serialization.
 
-This is the Apache-2.0 `vortex-array` 0.95.0 published source with a focused
+This is the Apache-2.0 `vortex-array` 0.97.0 published source with a focused
 correction for full-domain timestamp scalars. Vortex's timestamp
 extension uses Int64 storage, but the original scalar validator constructs a
 calendar span that can panic on valid storage values. Its display path repeats
@@ -651,3 +658,10 @@ Its all-kept append path avoids intermediate per-leaf tables. Legacy generic
 builders, deduplication and compaction scratch retain their separate boundary.
 The [ownership contract](../../docs/architecture/native-varbin-metadata-resources-2026-10-16.md)
 defines the exact scope and verification requirements.
+
+## December 24 retained range inspection
+
+ShardLoom added `ArrayRef::has_retained_owner` to detect an explicit owner on
+one array node without exposing or cloning it. Before reducing a retained range,
+ShardLoom checks the descendants too. A transferred subtree keeps its original
+view and lifetime. This method does not inspect buffer owners or change the wire format.

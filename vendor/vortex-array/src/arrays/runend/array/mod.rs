@@ -46,6 +46,8 @@ use crate::arrays::Primitive;
 use crate::arrays::PrimitiveArray;
 use crate::arrays::VarBinView;
 use crate::arrays::listview::ListViewArraySlotsExt;
+#[cfg(debug_assertions)]
+use crate::arrays::primitive::integer_is_strict_sorted;
 use crate::arrays::runend::compress::runend_decode_decimal;
 use crate::arrays::runend::compress::runend_decode_primitive;
 use crate::arrays::runend::compress::runend_decode_varbinview;
@@ -344,12 +346,9 @@ impl RunEndData {
             // Run ends must be strictly sorted for binary search to work correctly.
             let pre_validation = ends.statistics().to_owned();
 
-            let is_sorted = ends
-                .statistics()
-                .compute_is_strict_sorted(ctx)
-                .unwrap_or(false);
+            let is_sorted = integer_is_strict_sorted(ends, ctx)?;
 
-            // Preserve the original statistics since compute_is_strict_sorted may have mutated them.
+            // Preserve the original statistics since computing sortedness may have cached new ones.
             // We don't want to run with different stats in debug mode and outside.
             ends.statistics().inherit(pre_validation.iter());
             debug_assert!(is_sorted);
@@ -379,8 +378,8 @@ impl RunEndData {
     ) -> VortexResult<bool> {
         // DType validation
         vortex_ensure!(
-            ends.dtype().is_unsigned_int(),
-            "run ends must be unsigned integers, was {}",
+            ends.dtype().is_unsigned_int() && !ends.dtype().is_nullable(),
+            "run ends must be non-nullable unsigned integers, was {}",
             ends.dtype(),
         );
         vortex_ensure_eq!(ends.len(), values.len());
@@ -388,6 +387,7 @@ impl RunEndData {
         // Handle empty run-ends
         if ends.is_empty() {
             vortex_ensure_eq!(offset, 0, "non-zero offset provided for empty RunEndArray");
+            vortex_ensure_eq!(length, 0, "non-zero length provided for empty RunEndArray");
             return Ok(false);
         }
 
@@ -600,6 +600,7 @@ mod tests {
     use crate::arrays::DictArray;
     use crate::arrays::ListArray;
     use crate::arrays::ListViewArray;
+    use crate::arrays::PrimitiveArray;
     use crate::arrays::VarBinViewArray;
     use crate::arrays::listview::ListViewArraySlotsExt;
     use crate::arrays::runend::RunEnd;
@@ -1039,5 +1040,37 @@ mod tests {
                 && err.to_string().contains("exceeds usize range")
         }));
         Ok(())
+    }
+
+    #[test]
+    fn test_try_new_rejects_nullable_ends() {
+        let mut ctx = SESSION.create_execution_ctx();
+        let ends = PrimitiveArray::new(
+            buffer![1u32, 3, 6],
+            Validity::from_iter([false, true, true]),
+        )
+        .into_array();
+        let values = buffer![1i32, 5, 5].into_array();
+
+        let err = RunEnd::try_new_offset_length(ends, values, 0, 6, &mut ctx).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("run ends must be non-nullable unsigned integers"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn test_try_new_rejects_empty_ends_with_nonzero_length() {
+        let mut ctx = SESSION.create_execution_ctx();
+        let ends = PrimitiveArray::empty::<u32>(Nullability::NonNullable).into_array();
+        let values = PrimitiveArray::empty::<i32>(Nullability::NonNullable).into_array();
+
+        let err = RunEnd::try_new_offset_length(ends, values, 0, 1, &mut ctx).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("non-zero length provided for empty RunEndArray"),
+            "unexpected error: {err}"
+        );
     }
 }

@@ -4,10 +4,8 @@ use shardloom_core::{
     Result,
     temporal::{TemporalDType, TemporalKind, TemporalUnit, timezone},
 };
-use vortex::array::{
-    dtype::{DType, PType},
-    extension::datetime::{Date, Time, TimeUnit, Timestamp},
-};
+use vortex::array::dtype::{DType, PType};
+use vortex::extension::datetime::{Date, Time, TimeUnit, Timestamp};
 
 #[path = "native_duration.rs"]
 mod duration;
@@ -31,10 +29,10 @@ pub(crate) fn invalid_timestamp_for_test(
 ) -> DType {
     use vortex::array::{
         dtype::extension::{ExtDType, ExtId, ExtVTable},
-        extension::datetime::TimestampOptions,
         scalar::ScalarValue,
     };
     use vortex::error::VortexResult;
+    use vortex::extension::datetime::TimestampOptions;
 
     // A separate test vtable keeps malformed wire metadata opaque. It cannot
     // downcast to the real Timestamp provider or bypass its checked constructor.
@@ -318,9 +316,9 @@ mod tests {
             Nullability,
             extension::{ExtDType, ExtVTable},
         },
-        extension::datetime::TimestampOptions,
         scalar::{PValue, Scalar, ScalarValue},
     };
+    use vortex::extension::datetime::TimestampOptions;
 
     fn scalar(dtype: &DType, value: i64) -> Scalar {
         Scalar::try_new(
@@ -554,7 +552,7 @@ mod tests {
             VortexSessionDefault as _,
             array::{
                 IntoArray as _, VortexSessionExecute as _,
-                arrays::{BoolArray, ConstantArray, ExtensionArray, PrimitiveArray, TemporalArray},
+                arrays::{BoolArray, ConstantArray, ExtensionArray, PrimitiveArray},
                 builtins::ArrayBuiltins as _,
                 scalar_fn::builtin::operators::CompareOperator,
                 stats::Stat,
@@ -562,6 +560,7 @@ mod tests {
             compressor::BtrBlocksCompressorBuilder,
             encodings::datetime_parts::DateTimeParts,
             session::VortexSession,
+            temporal::arrays::TemporalArray,
         };
 
         let session = VortexSession::default();
@@ -688,9 +687,9 @@ mod tests {
                         .into_array();
                         for reversed in [false, true] {
                             let comparison = if reversed {
-                                rhs.compare(encoded.clone(), operator)
+                                rhs.compare(encoded.clone(), operator, vortex::array::scalar_fn::builtin::operators::CompareMode::TOTAL_ORDER)
                             } else {
-                                encoded.compare(rhs.clone(), operator)
+                                encoded.compare(rhs.clone(), operator, vortex::array::scalar_fn::builtin::operators::CompareMode::TOTAL_ORDER)
                             };
                             // Execute the whole encoded comparison. Scalar-at-a-time
                             // evaluation can bypass the encoding-specific kernel.

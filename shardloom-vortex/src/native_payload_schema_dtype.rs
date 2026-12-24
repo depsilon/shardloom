@@ -286,7 +286,7 @@ fn visit_dtype_node<'a>(
         }
         DType::Extension(extension) if temporal_storage(dtype).is_some() => {
             if let Some(metadata) =
-                extension.metadata_opt::<vortex::array::extension::datetime::Timestamp>()
+                extension.metadata_opt::<vortex::extension::datetime::Timestamp>()
                 && let Some(zone) = &metadata.tz
             {
                 budget.add((zone.len() as u64).saturating_mul(2))?;

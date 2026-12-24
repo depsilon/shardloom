@@ -17,6 +17,7 @@ use arrow_array::ArrayRef as ArrowArrayRef;
 use arrow_array::ArrowPrimitiveType;
 use arrow_array::BooleanArray as ArrowBooleanArray;
 use arrow_array::DictionaryArray;
+use arrow_array::FixedSizeBinaryArray as ArrowFixedSizeBinaryArray;
 use arrow_array::FixedSizeListArray as ArrowFixedSizeListArray;
 use arrow_array::GenericByteArray;
 use arrow_array::GenericByteViewArray;
@@ -78,6 +79,7 @@ use vortex_array::arrays::BoolArray;
 use vortex_array::arrays::DecimalArray;
 use vortex_array::arrays::DictArray;
 use vortex_array::arrays::ExtensionArray;
+use vortex_array::arrays::FixedSizeBinaryArray;
 use vortex_array::arrays::FixedSizeListArray;
 use vortex_array::arrays::ListArray;
 use vortex_array::arrays::ListViewArray;
@@ -86,7 +88,6 @@ use vortex_array::arrays::NullArray;
 use vortex_array::arrays::PrimitiveArray;
 use vortex_array::arrays::Struct;
 use vortex_array::arrays::StructArray;
-use vortex_array::arrays::TemporalArray;
 use vortex_array::arrays::VarBinArray;
 use vortex_array::arrays::VarBinViewArray;
 use vortex_array::arrays::decimal::check_precision;
@@ -103,13 +104,12 @@ use vortex_array::dtype::NativePType;
 use vortex_array::dtype::Nullability;
 use vortex_array::dtype::PType;
 use vortex_array::dtype::i256;
-use vortex_array::extension::datetime::TimeUnit;
-use vortex_array::extension::datetime::Timestamp;
 use vortex_array::validity::Validity;
 use vortex_buffer::Alignment;
 use vortex_buffer::BitBuffer;
 use vortex_buffer::Buffer;
 use vortex_buffer::ByteBuffer;
+use vortex_error::VortexExpect;
 use vortex_error::VortexResult;
 use vortex_error::vortex_bail;
 use vortex_error::vortex_ensure;
@@ -117,7 +117,11 @@ use vortex_error::vortex_ensure_eq;
 use vortex_error::vortex_err;
 use vortex_error::vortex_panic;
 use vortex_mask::Mask;
+use vortex_temporal::arrays::TemporalArray;
+use vortex_temporal::datetime::TimeUnit;
+use vortex_temporal::datetime::Timestamp;
 
+use crate::dtype::from_arrow_fixed_size_binary_width;
 use crate::dtype::from_arrow_time_unit;
 use crate::import_nullability::import_leaf;
 use crate::import_nullability::level_validity;
@@ -553,6 +557,32 @@ fn enter_list_view<O: OffsetSizeTrait + NativePType>(
         Arc::clone(array.values()),
         elements_are_nullable,
     ))
+}
+
+fn from_arrow_fixed_size_binary(
+    array: &ArrowFixedSizeBinaryArray,
+    nullable: bool,
+) -> VortexResult<ArrayRef> {
+    let byte_width = from_arrow_fixed_size_binary_width(array.value_length())?;
+    let bytes_per_row = array.value_size();
+    let row_count = array.len();
+    let byte_len = row_count.checked_mul(bytes_per_row).ok_or_else(|| {
+        vortex_err!(
+            "Arrow FixedSizeBinary byte length must fit in usize, got {row_count} rows of {byte_width} bytes"
+        )
+    })?;
+
+    // Arrow can hold trailing bytes past the end of the last row.
+    let values = ByteBuffer::from_arrow_buffer(
+        array.values().slice_with_length(0, byte_len),
+        Alignment::none(),
+    );
+
+    import_leaf(array.nulls(), nullable, |validity| {
+        FixedSizeBinaryArray::try_new(values, byte_width, validity, row_count)
+            .vortex_expect("Arrow FixedSizeBinary values and validity match row count")
+            .into_array()
+    })
 }
 
 fn enter_fixed_size_list(
@@ -1012,6 +1042,9 @@ fn from_arrow_leaf(array: &dyn ArrowArray, nullable: bool) -> VortexResult<Array
         DataType::LargeUtf8 => from_arrow_bytes(array.as_string::<i64>(), nullable),
         DataType::Binary => from_arrow_bytes(array.as_binary::<i32>(), nullable),
         DataType::LargeBinary => from_arrow_bytes(array.as_binary::<i64>(), nullable),
+        DataType::FixedSizeBinary(_) => {
+            from_arrow_fixed_size_binary(array.as_fixed_size_binary(), nullable)
+        }
         DataType::BinaryView => from_arrow_byte_view(array.as_binary_view(), nullable),
         DataType::Utf8View => from_arrow_byte_view(array.as_string_view(), nullable),
         DataType::Null => from_arrow_null(as_null_array(array), nullable),
@@ -1123,6 +1156,7 @@ mod tests {
     use arrow_array::Decimal128Array;
     use arrow_array::Decimal256Array;
     use arrow_array::DictionaryArray;
+    use arrow_array::FixedSizeBinaryArray as ArrowFixedSizeBinaryArray;
     use arrow_array::FixedSizeListArray as ArrowFixedSizeListArray;
     use arrow_array::Float32Array;
     use arrow_array::Float64Array;
@@ -1181,6 +1215,7 @@ mod tests {
     use vortex_array::arrays::BoolArray;
     use vortex_array::arrays::Decimal;
     use vortex_array::arrays::DecimalArray;
+    use vortex_array::arrays::FixedSizeBinaryArray;
     use vortex_array::arrays::FixedSizeList;
     use vortex_array::arrays::FixedSizeListArray as VortexFixedSizeListArray;
     use vortex_array::arrays::List;
@@ -1193,7 +1228,6 @@ mod tests {
     use vortex_array::arrays::PrimitiveArray;
     use vortex_array::arrays::Struct;
     use vortex_array::arrays::StructArray as VortexStructArray;
-    use vortex_array::arrays::TemporalArray;
     use vortex_array::arrays::VarBinArray;
     use vortex_array::arrays::VarBinView;
     use vortex_array::arrays::VarBinViewArray;
@@ -1210,13 +1244,14 @@ mod tests {
     use vortex_array::dtype::Nullability;
     use vortex_array::dtype::PType;
     use vortex_array::dtype::i256;
-    use vortex_array::extension::datetime::TimeUnit;
-    use vortex_array::extension::datetime::Timestamp;
     use vortex_array::scalar::Scalar;
     use vortex_array::validity::Validity;
     use vortex_buffer::buffer;
     use vortex_error::VortexResult;
     use vortex_session::VortexSession;
+    use vortex_temporal::arrays::TemporalArray;
+    use vortex_temporal::datetime::TimeUnit;
+    use vortex_temporal::datetime::Timestamp;
 
     use crate::ArrowSessionExt;
     use crate::IntoVortexArray as _;
@@ -1224,7 +1259,11 @@ mod tests {
     use crate::convert::from_arrow_dyn;
     use crate::convert::from_arrow_temporal;
 
-    static SESSION: LazyLock<VortexSession> = LazyLock::new(VortexSession::empty);
+    static SESSION: LazyLock<VortexSession> = LazyLock::new(|| {
+        let session = VortexSession::empty();
+        vortex_temporal::initialize(&session);
+        session
+    });
 
     #[derive(Clone, Copy)]
     enum ImportPath {
@@ -2770,6 +2809,14 @@ mod tests {
         Arc::new(BinaryArray::from(vec![Some(&b"left"[..]), None, Some(&b"right"[..])])),
         VarBinViewArray::from_iter_bin([&b"left"[..], b"", b"right"]).into_array(),
     )]
+    #[case::fixed_size_binary(
+        Arc::new(ArrowFixedSizeBinaryArray::new(
+            4,
+            b"leftXXXXrght".as_slice().into(),
+            Some(NullBuffer::from(vec![true, false, true])),
+        )),
+        FixedSizeBinaryArray::from_iter([b"left", &[0; 4], b"rght"], 4).into_array(),
+    )]
     #[case::timestamp(
         Arc::new(TimestampSecondArray::from(vec![Some(-1), None, Some(5)])),
         TemporalArray::new_timestamp(buffer![-1i64, 0, 5].into_array(), TimeUnit::Seconds, None)
@@ -2977,11 +3024,11 @@ mod tests {
         use std::thread;
 
         use arrow_array::ArrayRef as ArrowArrayRef;
-        use arrow_array::FixedSizeBinaryArray;
         use arrow_array::FixedSizeListArray as ArrowFixedSizeListArray;
         use arrow_array::GenericListArray;
         use arrow_array::GenericListViewArray;
         use arrow_array::Int32Array;
+        use arrow_array::IntervalYearMonthArray;
         use arrow_array::MapArray as ArrowMapArray;
         use arrow_array::StructArray as ArrowStructArray;
         use arrow_buffer::NullBuffer;
@@ -3003,12 +3050,15 @@ mod tests {
             unsupported_leaf: bool,
         ) -> (ArrowArrayRef, DataType) {
             let (mut array, mut field): (ArrowArrayRef, Field) = if unsupported_leaf {
-                let leaf =
-                    FixedSizeBinaryArray::try_from_iter([[1u8, 2, 3], [4u8, 5, 6]].into_iter())
-                        .expect("valid FixedSizeBinaryArray");
+                // Fixed-size binary is supported. Exercise rejection using
+                // a valid Arrow interval at the bottom of the same chain.
                 (
-                    Arc::new(leaf),
-                    Field::new("leaf", DataType::FixedSizeBinary(3), false),
+                    Arc::new(IntervalYearMonthArray::from(vec![1, 2])),
+                    Field::new(
+                        "leaf",
+                        DataType::Interval(arrow_schema::IntervalUnit::YearMonth),
+                        false,
+                    ),
                 )
             } else {
                 (

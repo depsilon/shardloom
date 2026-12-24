@@ -16,7 +16,8 @@ GROUPS = {
     "arrays": ("vortex-array", "vortex-functions", "vortex-fsst", "vortex-zstd",
                "vortex-compressor", "vortex-datetime-parts", "vortex-alp", "vortex-bytebool",
                "vortex-decimal-byte-parts", "vortex-fastlanes", "vortex-onpair",
-               "vortex-parquet-variant", "vortex-pco", "vortex-sparse", "vortex-zigzag"),
+               "vortex-parquet-variant", "vortex-pco", "vortex-sparse", "vortex-zigzag",
+               "vortex-aggregates", "vortex-temporal"),
     "io": ("vortex-scan", "vortex-layout", "vortex-file", "vortex-io", "vortex-arrow"),
     "buffer": ("vortex-buffer", "flatbuffers", "prost"),
     "formats": ("orc-rust", "arrow-avro", "arrow-ipc", "arrow-data", "arrow-array", "parquet", "parquet-variant",
@@ -26,6 +27,10 @@ CONFIGURATIONS = {
     "vortex-array": {"features": "_test-harness,table-display", "patches": ["flatbuffers", "prost"]},
     "vortex-compressor": {"features": "vortex-array/table-display",
                           "patches": ["vortex-array", "flatbuffers", "prost"], "clippy_tests": True},
+    "vortex-aggregates": {"features": "vortex-array/table-display",
+                          "patches": ["vortex-array", "flatbuffers", "prost"], "clippy_tests": True},
+    "vortex-temporal": {"features": "vortex-array/table-display",
+                        "patches": ["vortex-array", "flatbuffers", "prost"], "clippy_tests": True},
     "vortex-functions": {"features": "vortex-array/table-display",
                          "patches": ["vortex-array", "flatbuffers", "prost"], "clippy_tests": True},
     "vortex-scan": {"features": "vortex-array/table-display",
@@ -40,7 +45,7 @@ CONFIGURATIONS = {
     "vortex-bytebool": {"features": "vortex-array/table-display",
                         "patches": ["vortex-array", "flatbuffers", "prost"],
                         "clippy_tests": True},
-    "vortex-decimal-byte-parts": {"features": "vortex-array/_test-harness,vortex-array/table-display",
+    "vortex-decimal-byte-parts": {"features": "vortex-array/_test-harness-hegel,vortex-array/table-display",
                                   "patches": ["vortex-array", "flatbuffers", "prost"],
                                   "clippy_tests": True},
     "vortex-fastlanes": {"features": "_test-harness,vortex-array/table-display",
@@ -125,9 +130,19 @@ ARROW_OWNERSHIP_CONSUMERS = {
 FUNCTION_CONSUMERS = {
     "vortex-fastlanes", "vortex-alp", "vortex-datetime-parts", "vortex-decimal-byte-parts",
     "vortex-arrow", "vortex-scan", "vortex-parquet-variant", "vortex-fsst", "vortex-sparse",
-    "vortex-onpair", "vortex-layout", "vortex-file", "vortex-pco",
+    "vortex-onpair", "vortex-layout", "vortex-file", "vortex-pco", "vortex-zigzag",
 }
-SCAN_CONSUMERS = {"vortex-file", "vortex-arrow", "vortex-layout", "vortex-parquet-variant"}
+SCAN_CONSUMERS = {
+    "vortex-file", "vortex-arrow", "vortex-layout", "vortex-parquet-variant",
+    "vortex-pco", "vortex-sparse",
+}
+AGGREGATE_CONSUMERS = {
+    crate for crate in CONFIGURATIONS if crate.startswith("vortex-")
+} - {"vortex-aggregates", "vortex-array", "vortex-buffer", "vortex-io"}
+TEMPORAL_CONSUMERS = {
+    "vortex-arrow", "vortex-compressor", "vortex-datetime-parts", "vortex-file",
+    "vortex-functions", "vortex-layout", "vortex-parquet-variant", "vortex-pco", "vortex-sparse",
+}
 
 
 def provider_patches(crate: str) -> list[str]:
@@ -136,6 +151,8 @@ def provider_patches(crate: str) -> list[str]:
         *(["vortex-functions"] if crate in FUNCTION_CONSUMERS else []),
         *(["vortex-scan"] if crate in SCAN_CONSUMERS else []),
         *(["vortex-compressor"] if crate in {"vortex-layout", "vortex-file", "vortex-parquet-variant"} else []),
+        *(["vortex-aggregates"] if crate in AGGREGATE_CONSUMERS else []),
+        *(["vortex-temporal"] if crate in TEMPORAL_CONSUMERS else []),
         *(name for name, consumers in ARROW_OWNERSHIP_CONSUMERS.items() if crate in consumers),
     ]))
 

@@ -117,7 +117,13 @@ impl Fixture {
             let mut writer = session
                 .write_options()
                 .with_strategy(Arc::new(FlatLayoutStrategy::default()))
-                .with_file_statistics(statistics.iter().filter_map(Stat::aggregate_fn).collect())
+                .with_file_statistics(
+                    statistics
+                        .iter()
+                        .copied()
+                        .filter_map(vortex::aggregates::stat_aggregate_fn)
+                        .collect(),
+                )
                 .blocking(&runtime)
                 .writer(&mut file, array.dtype().clone());
             writer.push(array.clone()).unwrap();
@@ -764,7 +770,13 @@ fn write_multitype_fixture(tag: &str) -> (DirGuard, PathBuf, usize) {
         let mut writer = session
             .write_options()
             .with_strategy(Arc::new(FlatLayoutStrategy::default()))
-            .with_file_statistics(stats.iter().filter_map(Stat::aggregate_fn).collect())
+            .with_file_statistics(
+                stats
+                    .iter()
+                    .copied()
+                    .filter_map(vortex::aggregates::stat_aggregate_fn)
+                    .collect(),
+            )
             .blocking(&runtime)
             .writer(&mut file, array.dtype().clone());
         writer.push(array.clone()).unwrap();
@@ -905,7 +917,13 @@ fn footer_aggregate_native_wide_i64_cancellation_preserves_exact_sum_and_avg() {
         let mut writer = session
             .write_options()
             .with_strategy(Arc::new(FlatLayoutStrategy::default()))
-            .with_file_statistics(stats.iter().filter_map(Stat::aggregate_fn).collect())
+            .with_file_statistics(
+                stats
+                    .iter()
+                    .copied()
+                    .filter_map(vortex::aggregates::stat_aggregate_fn)
+                    .collect(),
+            )
             .blocking(&runtime)
             .writer(&mut file, array.dtype().clone());
         writer.push(array.clone()).unwrap();
@@ -1006,7 +1024,7 @@ fn footer_aggregate_native_partitioned_completion_handles_mixed_and_empty_partit
         Stat::NaNCount,
     ]
     .into_iter()
-    .filter_map(|stat| Stat::aggregate_fn(&stat))
+    .filter_map(vortex::aggregates::stat_aggregate_fn)
     .collect();
 
     let parts: [Vec<Option<i64>>; 3] = [

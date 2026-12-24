@@ -2,8 +2,8 @@ use super::*;
 use vortex::array::{
     arrays::{ChunkedArray, DecimalArray, DictArray, ExtensionArray},
     dtype::DecimalDType,
-    extension::datetime::{Date, TimeUnit, Timestamp},
 };
+use vortex::extension::datetime::{Date, TimeUnit, Timestamp};
 
 fn fixed(children: ArrayRef, width: u32, valid: &[bool]) -> ArrayRef {
     FixedSizeListArray::try_new(

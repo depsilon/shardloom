@@ -3,9 +3,9 @@ use vortex::array::{
     IntoArray as _, VortexSessionExecute as _,
     arrays::{DecimalArray, DictArray, ExtensionArray, VarBinArray},
     dtype::Nullability,
-    extension::datetime::{Date, TimeUnit, Timestamp},
     validity::Validity,
 };
+use vortex::extension::datetime::{Date, TimeUnit, Timestamp};
 
 fn key(array: &ArrayRef, memory: &LiveMemoryPool) -> KeyColumn {
     KeyColumn::new(

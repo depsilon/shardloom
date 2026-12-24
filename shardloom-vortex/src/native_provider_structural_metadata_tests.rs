@@ -855,23 +855,54 @@ fn native_structural_metadata_native_struct_reader_admits_metadata_vectors() {
 #[test]
 fn native_structural_metadata_native_zoned_reader_admits_metadata_vectors() {
     use std::num::NonZeroUsize;
+    use vortex::aggregates::null_count::NullCount;
+    use vortex::array::aggregate_fn::{AggregateFnVTableExt as _, EmptyOptions};
     use vortex::array::dtype::StructFields;
     use vortex::layout::layouts::zoned::ZonedLayout;
 
-    let zones = FlatLayout::new(
-        1,
-        DType::Struct(
-            StructFields::from_iter(std::iter::empty::<(String, DType)>()),
-            Nullability::NonNullable,
-        ),
-        SegmentId::from(1_u32),
-        ReadContext::new([]),
-    )
-    .into_layout();
-    let layout = ZonedLayout::try_new(flat(0), zones, NonZeroUsize::new(3).unwrap(), Arc::new([]))
+    for readable in [false, true] {
+        let aggregates = readable.then(|| NullCount.bind(EmptyOptions));
+        let fields = StructFields::from_iter(aggregates.iter().map(|function| {
+            (
+                function.to_string(),
+                DType::Primitive(PType::U64, Nullability::Nullable),
+            )
+        }));
+        let zones = FlatLayout::new(
+            1,
+            DType::Struct(fields, Nullability::NonNullable),
+            SegmentId::from(1_u32),
+            ReadContext::new([]),
+        )
+        .into_layout();
+        let layout = ZonedLayout::try_new(
+            flat(0),
+            zones,
+            NonZeroUsize::new(3).unwrap(),
+            aggregates.into_iter().collect(),
+        )
         .unwrap()
         .into_layout();
-    assert_native_reader_metadata_storage(&layout, true);
+        if readable {
+            assert_native_reader_metadata_storage(&layout, true);
+        } else {
+            // The provider bypasses an empty zone map and opens the data leaf directly.
+            let memory = LiveMemoryPool::new(1).unwrap();
+            let (consumer, requests) = recording_session(&memory);
+            let reader = layout
+                .new_reader(
+                    "no-statistics".into(),
+                    Arc::new(NoSegmentReads),
+                    &consumer,
+                    &LayoutReaderContext::new(),
+                )
+                .unwrap();
+            assert_eq!(reader.row_count(), layout.row_count());
+            assert_eq!(reader.dtype(), layout.dtype());
+            assert!(requests.lock().unwrap().is_empty());
+            assert_eq!(memory.snapshot().peak_reserved_bytes, 0);
+        }
+    }
 }
 
 #[test]

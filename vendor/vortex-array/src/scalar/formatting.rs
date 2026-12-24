@@ -195,7 +195,7 @@ impl fmt::Display for Leaf<'_> {
                     .ok()
                     .vortex_expect("Failed to convert scalar to utf8")
             ),
-            DType::Binary(_) => write!(
+            DType::Binary(_) | DType::FixedSizeBinary(..) => write!(
                 f,
                 "{}",
                 BinaryScalar::try_new(dtype, value)

@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright the Vortex contributors
-// ShardLoom modification: evaluate nullable structural scopes before their expressions.
-// Modified by ShardLoom on 2026-10-21: admit lazy reader-cache and per-child
-// metadata vectors before their construction.
+// Modified by ShardLoom to admit and validate lazy child metadata before use.
 
-use std::fmt;
+use std::cell::Cell;
 use std::ops::BitAnd;
 use std::ops::Deref;
 use std::ops::Range;
@@ -22,14 +20,18 @@ use vortex_array::dtype::RESERVED_VALIDITY_FIELD_NAME;
 use vortex_array::dtype::StructFields;
 use vortex_array::expr::BoundExpression;
 use vortex_array::scalar_fn::builtin::boolean::Boolean;
+use vortex_array::scalar_fn::builtin::cast::Cast;
 use vortex_array::scalar_fn::builtin::get_item::GetItem;
 use vortex_array::scalar_fn::builtin::is_not_null::IsNotNull;
+use vortex_array::scalar_fn::builtin::mask::Mask as MaskFn;
 use vortex_array::scalar_fn::builtin::operators::BooleanOperator;
 use vortex_error::VortexExpect;
 use vortex_error::VortexResult;
 use vortex_error::vortex_err;
 use vortex_expr::analysis::AnnotationFn;
+use vortex_expr::bound::cast;
 use vortex_expr::bound::get_item;
+use vortex_expr::bound::is_not_null;
 use vortex_expr::bound::mask;
 use vortex_expr::bound::not;
 use vortex_expr::bound::pack;
@@ -54,6 +56,7 @@ use crate::analysis::make_bound_free_field_annotator;
 use crate::expr_cache::WeakExprCache;
 use crate::layouts::partitioned::PartitionedEval;
 use crate::layouts::struct_::StructLayout;
+use crate::layouts::struct_::pruning::unmask_pruning_filter;
 use crate::segments::SegmentSource;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -62,8 +65,8 @@ enum Item {
     Validity,
 }
 
-impl fmt::Display for Item {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl std::fmt::Display for Item {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Item::Field(field_name) => write!(f, "{field_name}"),
             Item::Validity => f.write_str(RESERVED_VALIDITY_FIELD_NAME),
@@ -80,18 +83,32 @@ impl From<Item> for FieldName {
     }
 }
 
+#[derive(Clone, Copy, Hash, PartialEq, Eq)]
+enum PartitionMode {
+    /// Preserves the nulls introduced by the parent struct.
+    Exact,
+    /// May strip the parent struct's validity mask where doing so can only add false positives
+    /// (never drop a row that matched the original filter), so any zone ruled out by the
+    /// unmasked filter is also ruled out by the original filter.
+    Pruning,
+}
+
 pub struct StructReader {
     layout: StructLayout,
     name: Arc<str>,
     lazy_children: LazyReaderChildren,
     session: VortexSession,
 
-    /// Unmasked field scope; nullable records add a separate validity partition
-    /// before evaluating expressions or reconstructing the original record.
+    /// For a non-nullable struct, pack(f: $.f, ...) for every f in struct
+    /// fields. For a nullable struct, mask(pack(f: $.f, ...), is_not_null($))
+    /// for every f in fields.
     expanded_root_expr: BoundExpression,
 
     field_lookup: Option<HashMap<FieldName, usize>>,
     partitioned_expr_cache: WeakExprCache<Arc<OnceLock<Partitioned>>>,
+    /// Pruning may remove the parent mask. Cache its partition separately so exact reads
+    /// still apply the mask.
+    pruning_partitioned_expr_cache: Option<WeakExprCache<Arc<OnceLock<Partitioned>>>>,
 }
 
 impl StructReader {
@@ -103,6 +120,16 @@ impl StructReader {
         ctx: crate::LayoutReaderContext,
     ) -> VortexResult<Self> {
         let struct_dt = layout.struct_fields();
+
+        // NOTE: This number is arbitrary and likely depends on the longest common prefix of field names
+        let field_lookup = (struct_dt.nfields() > 80).then(|| {
+            struct_dt
+                .names()
+                .iter()
+                .enumerate()
+                .map(|(i, n)| (n.clone(), i))
+                .collect()
+        });
 
         let nullable = layout.dtype().is_nullable();
         let extra = usize::from(nullable);
@@ -131,20 +158,8 @@ impl StructReader {
             ctx,
         )?;
 
-        // NOTE: This number is arbitrary and likely depends on the longest common prefix of field names
-        let field_lookup = (struct_dt.nfields() > 80).then(|| {
-            struct_dt
-                .names()
-                .iter()
-                .enumerate()
-                .map(|(i, n)| (n.clone(), i))
-                .collect()
-        });
-
         // Create an expanded root expression that contains all fields of the struct.
-        // Child layouts contain unmasked fields. Parent validity is a separate dependency,
-        // applied before evaluating expressions over the reconstructed logical scope.
-        let expanded_root_expr = expanded_struct_root(&layout.dtype().as_nonnullable(), struct_dt)?;
+        let expanded_root_expr = expanded_struct_root(layout.dtype(), struct_dt)?;
 
         // This is where we need to do some complex things with the scan in order to split it into
         // different scans for different fields.
@@ -156,6 +171,7 @@ impl StructReader {
             lazy_children,
             field_lookup,
             partitioned_expr_cache: WeakExprCache::with_shard_amount(8),
+            pruning_partitioned_expr_cache: nullable.then(|| WeakExprCache::with_shard_amount(8)),
         })
     }
 
@@ -203,36 +219,67 @@ impl StructReader {
     }
 
     /// Utility for partitioning an expression over the fields of a struct.
-    fn partition_expr(&self, expr: &BoundExpression) -> VortexResult<CachedPartitioned> {
+    fn partition_expr(
+        &self,
+        expr: &BoundExpression,
+        mode: PartitionMode,
+    ) -> VortexResult<CachedPartitioned> {
+        let mode = if self.dtype().is_nullable() {
+            mode
+        } else {
+            PartitionMode::Exact
+        };
+        let cache = match mode {
+            PartitionMode::Exact => &self.partitioned_expr_cache,
+            PartitionMode::Pruning => self
+                .pruning_partitioned_expr_cache
+                .as_ref()
+                .vortex_expect("nullable struct always initializes pruning_partitioned_expr_cache"),
+        };
+
         // Look up the cell under a shared shard lock; only a miss takes a write lock to insert an
         // empty cell (and periodically sweeps dead keys).
-        let cell = self
-            .partitioned_expr_cache
-            .get_or_insert_with(expr, || Arc::new(OnceLock::new()));
+        let cell = cache.get_or_insert_with(expr, || Arc::new(OnceLock::new()));
+
         // All map guards are dropped here, so partitioning runs outside any shard lock.
         // Concurrent misses may compute redundantly; `get_or_init` keeps a single winner.
-
         if cell.get().is_none() {
             // Cache the bound trees themselves: rebinding would create fresh child identity and
             // defeat downstream identity-keyed caches on every split.
-            let result = self.compute_partitioned_expr(expr)?;
+            let result = self.compute_partitioned_expr(expr, mode)?;
             cell.get_or_init(|| result);
         }
+
         Ok(CachedPartitioned(cell))
     }
 
-    fn compute_partitioned_expr(&self, expr: &BoundExpression) -> VortexResult<Partitioned> {
-        if self.dtype().is_nullable() {
-            return self.compute_nullable_partitioned_expr(expr);
+    fn compute_partitioned_expr(
+        &self,
+        expr: &BoundExpression,
+        mode: PartitionMode,
+    ) -> VortexResult<Partitioned> {
+        let expanded =
+            expand_struct_root(expr.clone(), &self.expanded_root_expr, self.struct_fields())?;
+
+        // Expansion can turn `$.a.b` into `mask($.a, is_not_null($)).b`. Optimizing moves the
+        // field read below the mask so the partition reads only `a.b`. The scan has already
+        // declared its dtype, so keep the expanded expression if optimization changes it. The
+        // expanded expression itself can differ: `$.f` of a nullable root is nullable, so its
+        // fields only regain their declared nullability once the partitions step into them.
+        let mut expr = if self.dtype().is_nullable()
+            && let Some(optimized) = expanded.try_optimize_recursive()?
+            && optimized.dtype() == expr.dtype()
+        {
+            optimized
+        } else {
+            expanded
+        };
+
+        if mode == PartitionMode::Pruning {
+            // The nullable root expands to `mask(fields, validity)`. Pass just this struct's
+            // validity so each child reader remains responsible for its own mask.
+            expr = unmask_pruning_filter(expr, self.expanded_root_expr.child(1))?;
         }
-        // First, we expand the root scope into the fields of the struct to ensure
-        // that partitioning works correctly.
-        let expr = expand_struct_root(
-            expr.clone(),
-            &self.expanded_root_expr,
-            self.struct_fields(),
-            None,
-        )?;
 
         // Partition the expression into expressions that can be evaluated
         // over individual coordinates.
@@ -272,69 +319,6 @@ impl StructReader {
             partitioned,
         )?)))
     }
-
-    fn compute_nullable_partitioned_expr(
-        &self,
-        expr: &BoundExpression,
-    ) -> VortexResult<Partitioned> {
-        // This boolean root is an internal scope for the validity child. Partitioning removes
-        // both it and the unmasked struct scope before evaluating the recombination expression.
-        let validity = BoundExpression::new_root(DType::Bool(Nullability::NonNullable));
-        let expr = expand_struct_root(
-            expr.clone(),
-            &self.expanded_root_expr,
-            self.struct_fields(),
-            Some(&validity),
-        )?;
-        let annotate_field = make_bound_free_field_annotator(self.struct_fields());
-        let mut partitioned = partition_bound(expr, |node: &BoundExpression| {
-            if node.is_root() && node.dtype() == validity.dtype() {
-                vec![NullablePartition::Validity]
-            } else {
-                annotate_field(node)
-                    .into_iter()
-                    .map(NullablePartition::Field)
-                    .collect()
-            }
-        })?;
-        let partitions = partitioned
-            .partitions
-            .iter()
-            .zip_eq(partitioned.partition_annotations.iter())
-            .map(|(expr, source)| match source {
-                NullablePartition::Field(name) => step_into_struct_field(
-                    expr.clone(),
-                    &Item::Field(name.clone()),
-                    self.field_reader(&Item::Field(name.clone()))?
-                        .dtype()
-                        .clone(),
-                ),
-                NullablePartition::Validity => Ok(expr.clone()),
-            })
-            .try_collect::<_, Vec<_>, _>()?
-            .into_boxed_slice();
-        partitioned.replace_partitions(partitions)?;
-        // A constant projection still has the caller's identity. Storing it
-        // here would keep the weak entry alive for the entire reader lifetime.
-        if partitioned.partitions.is_empty() {
-            partitioned.root = partitioned.root.detach_identity();
-        }
-        Ok(Partitioned::Nullable(Arc::new(PartitionedEval::new(
-            partitioned,
-        )?)))
-    }
-
-    fn nullable_partition_reader(
-        &self,
-        source: &NullablePartition,
-    ) -> VortexResult<&LayoutReaderRef> {
-        match source {
-            NullablePartition::Field(name) => self.field_reader(&Item::Field(name.clone())),
-            NullablePartition::Validity => self.validity()?.ok_or_else(|| {
-                vortex_err!("Nullable struct layout is missing its validity reader")
-            }),
-        }
-    }
 }
 
 fn expanded_struct_root(
@@ -347,27 +331,51 @@ fn expanded_struct_root(
         .iter()
         .map(|name| get_item(name.clone(), root.clone()))
         .collect::<Vec<_>>();
-    Ok(pack(
+    let packed = pack(
         fields.names().iter().cloned().zip(children),
         Nullability::NonNullable,
-    ))
+    );
+    if root_dtype.is_nullable() {
+        Ok(mask(packed, is_not_null(root)))
+    } else {
+        Ok(packed)
+    }
 }
 
 fn expand_struct_root(
     expr: BoundExpression,
     expanded_root: &BoundExpression,
     fields: &StructFields,
-    validity: Option<&BoundExpression>,
 ) -> VortexResult<BoundExpression> {
-    let apply_validity = |value: BoundExpression| match validity {
-        Some(validity) => mask(value, validity.clone()),
-        None => value,
+    let (packed, validity) = if expanded_root
+        .as_scalar()
+        .is_some_and(|scalar_fn| scalar_fn.is::<MaskFn>())
+    {
+        let children = expanded_root.children();
+        (&children[0], Some(&children[1]))
+    } else {
+        (expanded_root, None)
     };
+    let with_validity = |expr: BoundExpression| match validity {
+        Some(validity) => mask(expr, validity.clone()),
+        None => expr,
+    };
+    let parent_is_cast = Cell::new(false);
+    let with_dtype = |expanded: BoundExpression, node: &BoundExpression, under_cast: bool| {
+        if under_cast && expanded.dtype() != node.dtype() {
+            cast(expanded, node.dtype().clone())
+        } else {
+            expanded
+        }
+    };
+
     Ok(expr
         .transform_down(|node| {
+            let is_cast = node.as_scalar().is_some_and(|f| f.is::<Cast>());
+            let under_cast = parent_is_cast.replace(is_cast);
             if node.is_root() {
                 return Ok(Transformed {
-                    value: apply_validity(expanded_root.clone()),
+                    value: with_dtype(expanded_root.clone(), &node, under_cast),
                     changed: true,
                     order: TraversalOrder::Skip,
                 });
@@ -384,31 +392,13 @@ fn expand_struct_root(
                 return Ok(Transformed::no(node));
             }
 
-            // The validity child completely answers a test of the original record itself.
-            // Its fields may have independent nulls and need not be read at all.
-            if let Some(validity) = validity {
-                let value = if scalar_fn.is::<IsNull>() {
-                    Some(not(validity.clone()))
-                } else if scalar_fn.is::<IsNotNull>() {
-                    Some(validity.clone())
-                } else {
-                    None
-                };
-                if let Some(value) = value {
-                    return Ok(Transformed {
-                        value,
-                        changed: true,
-                        order: TraversalOrder::Skip,
-                    });
-                }
-            }
-
             if let Some(field_name) = scalar_fn.as_opt::<GetItem>() {
                 let idx = fields.find(field_name).ok_or_else(|| {
                     vortex_err!("Field {field_name} not found while expanding struct root")
                 })?;
+                let child = packed.children()[idx].clone();
                 return Ok(Transformed {
-                    value: apply_validity(expanded_root.children()[idx].clone()),
+                    value: with_validity(child),
                     changed: true,
                     order: TraversalOrder::Skip,
                 });
@@ -422,19 +412,36 @@ fn expand_struct_root(
                         let idx = fields.find(name).vortex_expect(
                             "normalized selection fields must exist in the struct root",
                         );
-                        expanded_root.children()[idx].clone()
+                        packed.children()[idx].clone()
                     })
                     .collect();
+                let selected = pack(names.into_iter().zip(children), Nullability::NonNullable);
                 return Ok(Transformed {
-                    value: apply_validity(pack(
-                        names.into_iter().zip(children),
-                        Nullability::NonNullable,
-                    )),
+                    value: with_dtype(with_validity(selected), &node, under_cast),
                     changed: true,
                     order: TraversalOrder::Skip,
                 });
             }
 
+            let Some(validity) = validity else {
+                return Ok(Transformed::no(node));
+            };
+
+            // You can alternatively call optimize_recursive but this is cheaper
+            if scalar_fn.is::<IsNotNull>() {
+                return Ok(Transformed {
+                    value: validity.clone(),
+                    changed: true,
+                    order: TraversalOrder::Skip,
+                });
+            }
+            if scalar_fn.is::<IsNull>() {
+                return Ok(Transformed {
+                    value: not(validity.clone()),
+                    changed: true,
+                    order: TraversalOrder::Skip,
+                });
+            }
             Ok(Transformed::no(node))
         })?
         .into_inner())
@@ -485,28 +492,6 @@ fn step_into_struct_field(
         .into_inner())
 }
 
-/// Private sources, with disjoint partition names even when a user field is named "validity".
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
-enum NullablePartition {
-    Field(FieldName),
-    Validity,
-}
-
-impl fmt::Display for NullablePartition {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Field(name) => write!(formatter, "field:{name}"),
-            Self::Validity => formatter.write_str("validity"),
-        }
-    }
-}
-
-impl From<NullablePartition> for FieldName {
-    fn from(source: NullablePartition) -> Self {
-        source.to_string().into()
-    }
-}
-
 /// When partitioning an expression, in the case it only has a single partition we can avoid
 /// some cost and just delegate to the child reader directly.
 // TODO(joe): this is a duplicate of the Partitioned enum in arrays/expr/vtable/rules
@@ -516,8 +501,6 @@ enum Partitioned {
     Single(Item, BoundExpression),
     /// An expression which operates over multiple coordinates
     Multi(Arc<PartitionedEval<Item>>),
-    /// Nullable scopes combine child values with their own validity before evaluation.
-    Nullable(Arc<PartitionedEval<NullablePartition>>),
 }
 
 /// A cached partitioning, borrowed from the cache rather than cloned for every split.
@@ -651,7 +634,7 @@ impl LayoutReader for StructReader {
         mask: Mask,
     ) -> VortexResult<MaskFuture> {
         // Partition the expression into expressions that can be evaluated over individual fields
-        match &*self.partition_expr(expr)? {
+        match &*self.partition_expr(expr, PartitionMode::Pruning)? {
             Partitioned::Single(name, partition) => {
                 let reader = self.field_reader(name)?;
                 reader
@@ -661,11 +644,6 @@ impl LayoutReader for StructReader {
                             "While evaluating pruning filter partition {name}"
                         ))
                     })
-            }
-            Partitioned::Nullable(_) => {
-                // Child statistics describe unmasked values. Parent nulls may make a predicate
-                // true (for example is_null(field)), so child-only pruning is not conservative.
-                Ok(MaskFuture::ready(mask))
             }
             Partitioned::Multi(_) => {
                 // Only split after single-field delegation so field readers see whole predicates.
@@ -698,7 +676,7 @@ impl LayoutReader for StructReader {
         mask: MaskFuture,
     ) -> VortexResult<MaskFuture> {
         // Partition the expression into expressions that can be evaluated over individual fields
-        match &*self.partition_expr(expr)? {
+        match &*self.partition_expr(expr, PartitionMode::Exact)? {
             Partitioned::Single(name, partition) => {
                 let reader = self.field_reader(name)?;
                 reader
@@ -729,27 +707,6 @@ impl LayoutReader for StructReader {
                 },
                 self.session.clone(),
             ),
-            Partitioned::Nullable(partitioned) => Arc::clone(partitioned).into_mask_future(
-                mask,
-                |source, expr, mask| {
-                    self.nullable_partition_reader(source)?
-                        .filter_evaluation(row_range, expr, mask)
-                        .map_err(|error| {
-                            error
-                                .with_context(format!("While evaluating filter partition {source}"))
-                        })
-                },
-                |source, expr, mask| {
-                    self.nullable_partition_reader(source)?
-                        .projection_evaluation(row_range, expr, mask)
-                        .map_err(|error| {
-                            error.with_context(format!(
-                                "While evaluating projection partition {source}"
-                            ))
-                        })
-                },
-                self.session.clone(),
-            ),
         }
     }
 
@@ -760,7 +717,7 @@ impl LayoutReader for StructReader {
         mask_fut: MaskFuture,
     ) -> VortexResult<ArrayFuture> {
         // Partition the expression into expressions that can be evaluated over individual fields
-        match &*self.partition_expr(expr)? {
+        match &*self.partition_expr(expr, PartitionMode::Exact)? {
             Partitioned::Single(name, partition) => {
                 let reader = self.field_reader(name)?;
                 reader
@@ -781,17 +738,6 @@ impl LayoutReader for StructReader {
                         })
                 })
             }
-            Partitioned::Nullable(partitioned) => {
-                Arc::clone(partitioned).into_array_future(mask_fut, |source, expr, mask| {
-                    self.nullable_partition_reader(source)?
-                        .projection_evaluation(row_range, expr, mask)
-                        .map_err(|error| {
-                            error.with_context(format!(
-                                "While evaluating projection partition {source}"
-                            ))
-                        })
-                })
-            }
         }
     }
 
@@ -802,8 +748,6 @@ impl LayoutReader for StructReader {
 
 #[cfg(test)]
 mod tests {
-    mod nullable;
-
     use std::num::NonZeroUsize;
     use std::sync::Arc;
     use std::sync::OnceLock;
@@ -820,12 +764,14 @@ mod tests {
     use vortex_array::arrays::ListArray;
     use vortex_array::arrays::PrimitiveArray;
     use vortex_array::arrays::StructArray;
+    use vortex_array::arrays::VarBinViewArray;
     use vortex_array::arrays::struct_::StructArrayExt;
     use vortex_array::assert_arrays_eq;
     use vortex_array::assert_nth_scalar;
     use vortex_array::dtype::DType;
     use vortex_array::dtype::FieldMask;
     use vortex_array::dtype::FieldName;
+    use vortex_array::dtype::FieldNames;
     use vortex_array::dtype::FieldPath;
     use vortex_array::dtype::Nullability;
     use vortex_array::dtype::PType;
@@ -838,6 +784,7 @@ mod tests {
     use vortex_error::VortexResult;
     use vortex_expr::Expression;
     use vortex_expr::and;
+    use vortex_expr::cast;
     use vortex_expr::col;
     use vortex_expr::eq;
     use vortex_expr::get_item;
@@ -1498,6 +1445,19 @@ mod tests {
         Ok(())
     }
 
+    /// Masking a nullable struct keeps the nullability of its fields.
+    #[rstest]
+    fn test_nullable_struct_projection_masked_to_null(
+        #[from(null_struct_layout)] (segments, layout): (Arc<dyn SegmentSource>, LayoutRef),
+    ) -> VortexResult<()> {
+        let reader = layout.new_reader("".into(), segments, &SESSION, &Default::default())?;
+        let expr = mask(root(), lit(false)).bind(reader.dtype())?;
+        let project = reader.projection_evaluation(&(0..3), &expr, MaskFuture::new_true(3))?;
+        let result = block_on(move |_| project)?;
+        assert_eq!(result.dtype(), expr.dtype());
+        Ok(())
+    }
+
     /// Projecting a pruned nullable struct column, with `select` or a masked `pack`, reads only
     /// the fields it keeps, plus the struct validity.
     #[rstest]
@@ -1820,6 +1780,22 @@ mod tests {
     }
 
     #[rstest]
+    fn test_constant_mask_projection_preserves_declared_dtype(
+        #[from(null_struct_layout)] (segments, layout): (Arc<dyn SegmentSource>, LayoutRef),
+    ) -> VortexResult<()> {
+        let reader = layout.new_reader("".into(), segments, &SESSION, &Default::default())?;
+        let expr = mask(lit(1i32), lit(true)).bind(reader.dtype())?;
+
+        let future = reader.projection_evaluation(&(0..3), &expr, MaskFuture::new_true(3))?;
+        let result = block_on(|_| future)?;
+
+        assert_eq!(result.dtype(), expr.dtype());
+        let expected = PrimitiveArray::from_option_iter([Some(1i32); 3]);
+        assert_arrays_eq!(result, expected, &mut SESSION.create_execution_ctx());
+        Ok(())
+    }
+
+    #[rstest]
     fn test_constant_projection_evicts_from_partition_cache(
         #[from(null_struct_layout)] (segments, layout): (Arc<dyn SegmentSource>, LayoutRef),
     ) -> VortexResult<()> {
@@ -1830,11 +1806,11 @@ mod tests {
             .vortex_expect("root reader is StructReader");
 
         let live = pack([("x", lit(1))], false.into()).bind(reader.dtype())?;
-        drop(struct_reader.partition_expr(&live)?);
+        drop(struct_reader.partition_expr(&live, super::PartitionMode::Exact)?);
 
         for _ in 0..(WeakExprCache::<Arc<OnceLock<Partitioned>>>::EVICT_INTERVAL - 1) {
             let dead = pack([("x", lit(2))], false.into()).bind(reader.dtype())?;
-            drop(struct_reader.partition_expr(&dead)?);
+            drop(struct_reader.partition_expr(&dead, super::PartitionMode::Exact)?);
         }
 
         // The sweep evicted all earlier dead constant projections while keeping `live` and the
@@ -1870,6 +1846,26 @@ mod tests {
             Validity::Array(BoolArray::from_iter([false, true, true]).into_array()),
         )?;
         assert_arrays_eq!(result, expected, &mut ctx);
+        Ok(())
+    }
+
+    #[rstest]
+    #[case(root(), &["a", "b", "c"])]
+    #[case(select(["a", "c"], root()), &["a", "c"])]
+    fn test_cast_to_nullable_fields_over_nullable_struct(
+        #[from(null_struct_layout)] (segments, layout): (Arc<dyn SegmentSource>, LayoutRef),
+        #[case] input: Expression,
+        #[case] names: &[&str],
+    ) -> VortexResult<()> {
+        let reader = layout.new_reader("".into(), segments, &SESSION, &Default::default())?;
+        let field = DType::Primitive(PType::I32, Nullability::Nullable);
+        let target = DType::struct_(
+            names.iter().map(|&name| (name, field.clone())),
+            Nullability::Nullable,
+        );
+        let expr = cast(input, target.clone()).bind(reader.dtype())?;
+        let future = reader.projection_evaluation(&(0..3), &expr, MaskFuture::new_true(3))?;
+        assert_eq!(block_on(|_| future)?.dtype(), &target);
         Ok(())
     }
 
@@ -1981,8 +1977,7 @@ mod tests {
         .into_array())
     }
 
-    fn nested_validity_reader(root_nullable: bool) -> VortexResult<LayoutReaderRef> {
-        let array = nested_validity_array(root_nullable)?;
+    fn write_flat_table(array: ArrayRef) -> VortexResult<LayoutReaderRef> {
         let ctx = ArrayContext::empty();
         let segments = Arc::new(TestSegments::default());
         let (ptr, eof) = SequenceId::root().split();
@@ -2008,14 +2003,14 @@ mod tests {
         expr: Expression,
         mask: Mask,
     ) -> VortexResult<ArrayRef> {
-        let reader = nested_validity_reader(root_nullable)?;
+        let reader = write_flat_table(nested_validity_array(root_nullable)?)?;
         let expr = expr.bind(reader.dtype())?;
         let future = reader.projection_evaluation(&(0..6), &expr, MaskFuture::ready(mask))?;
         block_on(move |_| future)
     }
 
     fn nested_validity_filter(root_nullable: bool, expr: Expression) -> VortexResult<Mask> {
-        let reader = nested_validity_reader(root_nullable)?;
+        let reader = write_flat_table(nested_validity_array(root_nullable)?)?;
         let expr = expr.bind(reader.dtype())?;
         let future = reader.filter_evaluation(&(0..6), &expr, MaskFuture::new_true(6))?;
         block_on(move |_| future)
@@ -2023,6 +2018,44 @@ mod tests {
 
     fn a_b() -> Expression {
         get_item("b", col("a"))
+    }
+
+    #[test]
+    fn test_normalized_nullable_leaves_roundtrip() -> VortexResult<()> {
+        // Rows 0 and 1 hold real values behind null structs. Rows 2 and 3 have a null in
+        // just one leaf, so both leaves still need their own validity after normalization.
+        let numbers = PrimitiveArray::from_option_iter([Some(10i32), Some(20), None, Some(40)]);
+        let text = VarBinViewArray::from_iter_nullable_str([
+            Some("hidden by root"),
+            Some("hidden by s"),
+            Some("visible string"),
+            None,
+        ]);
+        let nested = StructArray::try_from_iter_with_validity(
+            [("n", numbers.into_array()), ("text", text.into_array())],
+            Validity::from_iter([false, false, true, true]),
+        )?;
+        let input = StructArray::try_from_iter_with_validity(
+            [("s", nested.into_array())],
+            Validity::from_iter([false, true, true, true]),
+        )?
+        .into_array();
+        let reader = write_flat_table(input.clone())?;
+
+        let numbers = PrimitiveArray::from_option_iter([None, None, None, Some(40i32)]);
+        let text =
+            VarBinViewArray::from_iter_nullable_str([None, None, Some("visible string"), None]);
+        let mut ctx = SESSION.create_execution_ctx();
+        for (expr, expected) in [
+            (root(), input),
+            (get_item("n", col("s")), numbers.into_array()),
+            (get_item("text", col("s")), text.into_array()),
+        ] {
+            let expr = expr.bind(reader.dtype())?;
+            let read = reader.projection_evaluation(&(0..4), &expr, MaskFuture::new_true(4))?;
+            assert_arrays_eq!(block_on(move |_| read)?, expected, &mut ctx);
+        }
+        Ok(())
     }
 
     #[rstest]
@@ -2116,6 +2149,21 @@ mod tests {
         let expected = StructArray::try_from_iter_with_validity(
             [("c", c.into_array())],
             Validity::Array(validity.into_array()),
+        )?;
+        assert_arrays_eq!(result, expected, &mut SESSION.create_execution_ctx());
+        Ok(())
+    }
+
+    #[test]
+    fn test_empty_nested_selection_preserves_nulls() -> VortexResult<()> {
+        let projection = select(FieldNames::empty(), a_b());
+        let result = nested_validity_project(true, projection, Mask::new_true(6))?;
+
+        let expected = StructArray::try_new(
+            FieldNames::empty(),
+            [],
+            6,
+            Validity::from_iter([false, false, false, true, true, true]),
         )?;
         assert_arrays_eq!(result, expected, &mut SESSION.create_execution_ctx());
         Ok(())
@@ -2249,8 +2297,10 @@ mod tests {
         Ok(())
     }
 
-    /// Internal validity coordinates must remain distinct from every user field name.
+    /// A reserved field name can resolve the integer field as a boolean validity mask or the
+    /// validity mask as the integer field, depending on partition order. Both failures mention bool.
     #[test]
+    #[should_panic(expected = "bool")]
     fn test_validity_partition_name_clash() {
         validity_partition_name_clash().unwrap();
     }

@@ -3,26 +3,36 @@
 ## December 24, 2026 native provider integration
 
 ```text
-Vortex manifest requirement: `=0.95.0`
+Vortex manifest requirement: `=0.97.0`
 ```
 
-`Cargo.lock` records the upstream Vortex crate family at `0.95.0`
-across 37 packages and pins 22 Arrow and Parquet packages to 60.2.0. This step
-ports the local execution and ownership changes before the remaining
-[0.97 review](https://github.com/depsilon/shardloom/pull/1726).
-It covers the [structured format updates](https://github.com/depsilon/shardloom/pull/1714).
-The dated entries below retain the identities for their original work.
+`Cargo.lock` records the upstream Vortex crate family at `0.97.0`
+across 40 packages and pins 22 Arrow and Parquet packages to 60.2.0.
+The [Vortex update](https://github.com/depsilon/shardloom/pull/1726)
+and [structured format updates](https://github.com/depsilon/shardloom/pull/1714)
+share these versions. The dated entries below retain the identities for their original work.
 
-The 21 patched Vortex crates each record an Apache-2.0 archive, original
+The 23 patched Vortex crates each record an Apache-2.0 archive, original
 member hashes, local changes, omissions and additions in
 `vendor/<crate>/upstream-provenance.json`. The published Vortex archives
-identify revision `7c61ab62bd0e286e9165b042062a1eabe220fc71` with a dirty
+identify revision `390302a43979701c9f59c015291237ea6e85da44` with a dirty
 flag. The archives and their checksums define the imported content.
+The 1,814 original file records include 23 omitted package lockfiles.
+The local inventory also includes the live request adapter from Vortex
+0.95.0. Its [origin and digest](../../vendor/vortex-io/README.shardloom.md)
+are recorded separately because Vortex 0.97 shares requests at the physical
+file layer, after ShardLoom admits the logical request.
 The [provider locks](../../.github/provider-locks/README.md) cover the
 standalone tests and keep local path ownership explicit. The
 [notice inventory](../../python/THIRD_PARTY_LICENSES/manifest.json)
-records 415 registry packages and 33 local patches with 820 legal file
-records and 245 distinct texts.
+records 411 registry packages and 35 local patches with 818 legal file
+records and 241 distinct texts.
+
+The published archives omit the upstream workspace's
+[`vortex-hegel` test macro](https://github.com/vortex-data/vortex/blob/390302a43979701c9f59c015291237ea6e85da44/vortex-hegel/src/lib.rs).
+The affected property tests invoke their declared Hegel dependency directly
+with each test's original settings. This preserves the default case counts.
+The workspace-only `VORTEX_HEGEL_SCALE` multiplier has no effect here.
 
 ### Native boundaries
 
@@ -37,6 +47,10 @@ records and 245 distinct texts.
   coefficients through selection, including masked and unobserved slots.
   Test invalid data through the storage fixture so construction cannot
   reject it before the consumer under test.
+- Use the session layout plugin for the native binary object directory.
+  Validate the serialized identity, header and table child before accepting
+  the directory. The regional aggregate requires a single zone map whose
+  table covers the data rows. Multiple maps retain the normal scan.
 - Native Vortex remains the persistence and read boundary. Arrow is used
   for compatibility and exchange. No external query engine or new
   execution surface was added.

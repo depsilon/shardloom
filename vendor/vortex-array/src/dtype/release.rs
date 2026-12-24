@@ -47,6 +47,7 @@ fn take(dtype: &mut DType) -> Option<Owned> {
             | DType::Decimal(_, _)
             | DType::Utf8(_)
             | DType::Binary(_)
+            | DType::FixedSizeBinary(..)
             | DType::Variant(_) => None,
         }
     }

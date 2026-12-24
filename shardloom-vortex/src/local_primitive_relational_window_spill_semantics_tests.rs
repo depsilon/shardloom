@@ -9,8 +9,8 @@ use crate::relational_query::{
 use vortex::array::{
     arrays::{DecimalArray, ExtensionArray, ListViewArray, VarBinArray},
     dtype::DecimalDType,
-    extension::datetime::{Date, TimeUnit, Timestamp},
 };
+use vortex::extension::datetime::{Date, TimeUnit, Timestamp};
 
 fn column(name: &str) -> ColumnRef {
     ColumnRef::new(name).unwrap()

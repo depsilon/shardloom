@@ -15,7 +15,7 @@ publish = false
 edition = "2024"
 rust-version = "1.95"
 name = "vortex-pco"
-version = "0.95.0"
+version = "0.97.0"
 authors = ["Vortex Authors <hello@vortex.dev>"]
 build = false
 include = [
@@ -53,23 +53,23 @@ version = "1.1.0"
 version = "0.14"
 
 [dependencies.vortex-array]
-version = "0.95.0"
+version = "0.97.0"
 default-features = false
 
 [dependencies.vortex-buffer]
-version = "0.95.0"
+version = "0.97.0"
 default-features = false
 
 [dependencies.vortex-error]
-version = "0.95.0"
+version = "0.97.0"
 default-features = false
 
 [dependencies.vortex-mask]
-version = "0.95.0"
+version = "0.97.0"
 default-features = false
 
 [dependencies.vortex-session]
-version = "0.95.0"
+version = "0.97.0"
 default-features = false
 
 [dev-dependencies.divan]
@@ -79,16 +79,27 @@ package = "codspeed-divan-compat"
 [dev-dependencies.mimalloc]
 version = "0.1.42"
 
+[dev-dependencies.rand]
+version = "0.10.3"
+
 [dev-dependencies.rstest]
 version = "0.26.1"
 
+[dev-dependencies.vortex-aggregates]
+version = "0.97.0"
+default-features = false
+
 [dev-dependencies.vortex-array]
-version = "0.95.0"
+version = "0.97.0"
 features = ["_test-harness"]
 default-features = false
 
 [dev-dependencies.vortex-arrow]
-version = "0.95.0"
+version = "0.97.0"
+default-features = false
+
+[dev-dependencies.vortex-zigzag]
+version = "0.97.0"
 default-features = false
 
 [lints.clippy]

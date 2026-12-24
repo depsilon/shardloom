@@ -77,6 +77,7 @@ fn initialize<const DEFAULT: bool>(mut dtype: &DType) -> Option<Option<ScalarVal
                 DType::Decimal(decimal, _) => ScalarValue::Decimal(DecimalValue::zero(decimal)),
                 DType::Utf8(_) => ScalarValue::Utf8(BufferString::empty()),
                 DType::Binary(_) => ScalarValue::Binary(ByteBuffer::empty()),
+                DType::FixedSizeBinary(size, _) => ScalarValue::Binary(ByteBuffer::zeroed(*size as usize)),
                 DType::List(..) | DType::Map(..) => ScalarValue::Tuple(Vec::new()),
                 DType::FixedSizeList(..) | DType::Struct(..) => {
                     let mut children = match dtype {

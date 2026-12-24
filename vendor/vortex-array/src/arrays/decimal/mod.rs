@@ -20,7 +20,6 @@ pub use array::DecimalDataParts;
 pub use array::DecimalSlots;
 
 pub(crate) mod compute;
-pub use compute::rules::DecimalMaskedValidityRule;
 
 mod vtable;
 pub use vtable::Decimal;

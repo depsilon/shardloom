@@ -9,7 +9,7 @@ policy changes. All 127 provider tests pass (one existing ignored test), with
 strict lint. This hook is not native deep-workflow or continuation-memory
 admission; see the [array-provider contract](../vortex-array/README.shardloom.md#november-17-ordered-logical-array-decoding).
 
-This is the Apache-2.0 `vortex-fsst` 0.95.0 published source. Its canonical
+This is the Apache-2.0 `vortex-fsst` 0.97.0 published source. Its canonical
 decoder calls the existing Vortex view-construction loops through their admitted
 table helper. Temporary buffer collections and final handle-table conversion
 overlap use the caller's allocator. FSST decompression, payloads, DTypes and

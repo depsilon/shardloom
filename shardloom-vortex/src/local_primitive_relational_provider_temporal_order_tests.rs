@@ -4,8 +4,8 @@ use super::*;
 use vortex::array::{
     arrays::{DictArray, ExtensionArray, VarBinViewArray},
     dtype::Nullability,
-    extension::datetime::{TimeUnit, Timestamp},
 };
+use vortex::extension::datetime::{TimeUnit, Timestamp};
 
 const ROWS: usize = 8192;
 const LABELS: [Option<&str>; 5] = [Some(""), None, Some("δ"), Some("東京"), Some("ordinary")];

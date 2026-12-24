@@ -388,6 +388,22 @@ impl BufferBacking {
             Self::Arrow(_) => &STATIC_ALLOCATOR,
         }
     }
+
+    pub(crate) fn capacity_bytes(&self) -> Option<usize> {
+        // A lifetime attachment adds no buffer capacity. Walk arbitrarily
+        // deep owner chains without growing the call stack.
+        let mut backing = self;
+        loop {
+            match backing {
+                Self::Owned(allocation) => return Some(allocation.size()),
+                Self::Bytes(bytes) => return Some(bytes.len()),
+                #[cfg(feature = "arrow")]
+                Self::Arrow(buffer) => return Some(buffer.capacity()),
+                Self::External { .. } => return None,
+                Self::Retained(retained) => backing = retained.backing.as_deref()?,
+            }
+        }
+    }
 }
 
 #[cfg(test)]

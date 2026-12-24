@@ -22,14 +22,12 @@ use std::{
         atomic::{AtomicU64, Ordering},
     },
 };
+use vortex::aggregates::{max::Max, min::Min, nan_count::NanCount, null_count::NullCount};
 use vortex::expr::ArrayExprExt as _;
 use vortex::{
     array::{
         ArrayRef, MaskFuture, VortexSessionExecute as _,
-        aggregate_fn::{
-            AggregateFnVTableExt as _, EmptyOptions, NumericalAggregateOpts,
-            fns::{max::Max, min::Min, nan_count::NanCount, null_count::NullCount},
-        },
+        aggregate_fn::{AggregateFnVTableExt as _, EmptyOptions, NumericalAggregateOpts},
         arrays::{StructArray, struct_::StructArrayExt as _},
         builtins::ArrayBuiltins as _,
         dtype::{DType, FieldMask, FieldName, Nullability, PType},
@@ -723,8 +721,10 @@ fn can_prune_split(expr: &BoundExpression, split_idx: usize, zones: &ZoneIndex) 
                 }
             };
         }
-        if let Some(&operator) = expr.as_opt::<Compare>() {
-            return can_prune_comparison(operator, left, right, split_idx, zones);
+        if let Some(operator) = expr.as_opt::<Compare>()
+            && operator.compare_mode().is_total_order()
+        {
+            return can_prune_comparison(operator.operator(), left, right, split_idx, zones);
         }
     }
     if expr.as_opt::<IsNull>().is_some()

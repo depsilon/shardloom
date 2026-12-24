@@ -19,7 +19,6 @@ use crate::dtype::half::f16;
 use crate::dtype::{
     DType, DecimalDType, MapDType, Nullability, PType, StructFields, UnionVariants, i256,
 };
-use crate::extension::datetime::{Date, TimeUnit};
 use crate::flatbuffers::FlatBuffer;
 use crate::scalar::{DecimalValue, ListScalar, PValue, Scalar, ScalarValue, UnionValue};
 
@@ -96,9 +95,10 @@ fn fixtures() -> Vec<Scalar> {
         Scalar::from(""),
         Scalar::from("λ🙂\n\"\\01234567890"),
         Scalar::binary(vec![0_u8, 255], NonNullable),
+        Scalar::fixed_size_binary(vec![0_u8, 255],NonNullable),
         Scalar::binary((0..32).collect::<Vec<u8>>(), NonNullable),
         Scalar::try_new(
-            DType::Extension(Date::new(TimeUnit::Days, NonNullable).erased()),
+            DType::Extension(ForeignExtDType::from_parts(ExtId::new("test.integer"), vec![], DType::Primitive(PType::I32, NonNullable)).unwrap()),
             Some(ScalarValue::Primitive(PValue::I32(0))),
         )
         .unwrap(),
@@ -461,7 +461,7 @@ fn display_preserves_legacy_child_conversion_and_lazy_failure_order() {
         },
     );
     builder.finish_minimal(root);
-    let dtype = DType::from_flatbuffer(
+    let dtype = DType::malformed_lazy_fixture(
         FlatBuffer::align_from(builder.finished_data().to_vec()),
         &VortexSession::empty(),
     )

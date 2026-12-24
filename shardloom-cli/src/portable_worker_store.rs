@@ -15,7 +15,7 @@ use std::{
 
 pub const DURABLE_PREPARED_SOURCE_SCHEMA_VERSION: &str = "shardloom.durable_prepared_source.v1";
 pub const DURABLE_RESULT_MANIFEST_SCHEMA_VERSION: &str = "shardloom.durable_result_manifest.v1";
-pub const PROVIDER_VORTEX_VERSION: &str = "0.95.0";
+pub const PROVIDER_VORTEX_VERSION: &str = "0.97.0";
 pub const PROVIDER_ARROW_VERSION: &str = "60.2.0";
 pub const RUNTIME_VERSION: &str = env!("CARGO_PKG_VERSION");
 

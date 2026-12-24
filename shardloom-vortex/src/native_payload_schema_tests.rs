@@ -175,7 +175,7 @@ fn wide_result_serialization_admits_scratch_separately_from_wire_size() {
 #[test]
 fn result_schema_walk_accounts_all_native_children_and_refunds_scratch() {
     use vortex::array::dtype::{MapDType, UnionVariants};
-    use vortex::array::extension::datetime::{TimeUnit, Timestamp};
+    use vortex::extension::datetime::{TimeUnit, Timestamp};
 
     let leaf = DType::Primitive(PType::I64, Nullability::NonNullable);
     let map = DType::Map(

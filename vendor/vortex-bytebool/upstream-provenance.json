@@ -1,55 +1,55 @@
 {
   "provider": "vortex-bytebool",
-  "version": "0.95.0",
+  "version": "0.97.0",
   "license": "Apache-2.0",
   "license_sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
-  "license_url": "https://github.com/vortex-data/vortex/blob/7c61ab62bd0e286e9165b042062a1eabe220fc71/LICENSE",
+  "license_url": "https://github.com/vortex-data/vortex/blob/390302a43979701c9f59c015291237ea6e85da44/LICENSE",
   "license_git_blob_sha1": "d645695673349e3947e8e5ae42332d0ac3164cd7",
-  "registry_archive_sha256": "9a0591705937019bfb3f7f104ac51635f83007a8f14a0e998e23b96a8a5c4150",
+  "registry_archive_sha256": "afaa974a95c43d46e8f601055788f6030d709030c8bfa3d77c24525f688fe712",
   "registry_archive_file_count": 12,
-  "registry_archive_uncompressed_bytes": 88984,
-  "source_of_truth": "https://static.crates.io/crates/vortex-bytebool/vortex-bytebool-0.95.0.crate",
+  "registry_archive_uncompressed_bytes": 91235,
+  "source_of_truth": "https://static.crates.io/crates/vortex-bytebool/vortex-bytebool-0.97.0.crate",
   "vcs_info": {
     "git": {
-      "sha1": "7c61ab62bd0e286e9165b042062a1eabe220fc71",
+      "sha1": "390302a43979701c9f59c015291237ea6e85da44",
       "dirty": true
     },
     "path_in_vcs": "encodings/bytebool"
   },
   "original_files_sha256": {
-    ".cargo_vcs_info.json": "052d78a51a53b03fedb7da8e6b21b78f6827b54dc72864627c066e5b783ba154",
-    "Cargo.lock": "8650bd82bed5ab127058a38a906fc41ace58c952e1e4f4ebcbc0079bc10e0fda",
-    "Cargo.toml": "cc38103207adedc88976ab2bea72832cdd9cc4d6b8be5c43f4a90586c7511468",
-    "Cargo.toml.orig": "8371ac8999c0eaff03bf251880f35078e1b80988e81b00b04b3648c813f7dec1",
-    "README.md": "3cc496ef0e28c3dc2b89ed4249bbee7a7856b0b611189175c084d37486b576a5",
-    "src/array/mod.rs": "7ff981096047fddfbca140ec3a9bd44568d3012e129a77b1fd17b18b2ef0e1bd",
+    ".cargo_vcs_info.json": "d753c9167d909e496c908b50db775cba5370d3b9cf7e452682bda6fffdd7279c",
+    "Cargo.lock": "ab7d81b69fdbd66d3de53a42dda3bd9364466b3a4d73dad16a3ec3014a9cfe5b",
+    "Cargo.toml": "bd1cf3ccad1ecf7f2a2738bd8e6dd3f7e28817b0eaecdaae0e8560d76ae91882",
+    "Cargo.toml.orig": "3fb8f855b302c7cb0e09dc077962707af66d12d2501a26a62791c43a8ad93b42",
+    "README.md": "de52daf589118b6dfdc1055aa050056dc6090b58908abbfbc6a6eff6d345b80e",
+    "src/array/mod.rs": "a7fd63606e4687de6056cd208832fdbe642df8ff35a1fc00e76b589789d63d23",
     "src/array/plugin.rs": "b2f3cd160c44df3b86a7f9e39567471e47e992b9a5545775474da4e8b2dca2d5",
-    "src/compute.rs": "b088325591fe905ca78e112ea68c9beb64f6dfed33ec6323dbf662e293f96416",
+    "src/compute.rs": "2da23c4cf630903a5e11eb5cd04b2e5278a94326aa53655970869cd41a1c728c",
     "src/kernel.rs": "3a46f252c751ceef3714a6d18620b8cdd9c5508e9a86d35b35bde1c9cfc943f0",
-    "src/lib.rs": "70939fc980a1bdaf15de9aace704c6240b30650d0aa8fa5e27670df83bf72d64",
+    "src/lib.rs": "7e81b4858bf4a6d402642b5f327a654c436f521d40120676e304fcc7be14b98e",
     "src/rules.rs": "913dc20f0d7c6f0c82ab55dc0461f5067d46dae2900370362fd08f005db023b1",
     "src/slice.rs": "b0c4f2fb2ebffe42838899f6edcb12c337b580fa706576e861aadd78cab9ddcf"
   },
   "modified_files_sha256": {
-    "Cargo.toml": "c5ecd0b2dcb4a158c457a6c10ce136a97a906cb534904cd7ae4e13b62f6135dd",
-    "src/array/mod.rs": "a76dd6f1d5e7ba88df646e8c935ad67e712c248cafbec54b21d8e5c80e2c65c4",
+    "Cargo.toml": "94767a837b3c35c5fcee71014c36ac03f34d623727df677eee9230245ca4ab28",
+    "src/array/mod.rs": "402346ee8dbd3cba1aebd8ee4fc1edf6af5a6a71b2708b40bf0aed7720b97685",
     "src/array/plugin.rs": "f036e2de02b25802c0754495f9c06874b1dfe899fbc983c0674c747a27a75d5f"
   },
   "added_files_sha256": {
     "LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
-    "README.shardloom.md": "5973f1cba5e8e07b32f945ddc12a0f17eb52fb0015a3ff567f4b5a4573d829f0"
+    "README.shardloom.md": "363e5975b57a264d5cad03b2db9ecb38fbfd71cacd1dc0c215af720347ff574f"
   },
   "omitted_files": {
     "Cargo.lock": "Workspace and standalone checked lockfiles own resolution"
   },
   "local_changes_documentation": {
     "path": "README.shardloom.md",
-    "sha256": "5973f1cba5e8e07b32f945ddc12a0f17eb52fb0015a3ff567f4b5a4573d829f0"
+    "sha256": "363e5975b57a264d5cad03b2db9ecb38fbfd71cacd1dc0c215af720347ff574f"
   },
   "predecessor": {
-    "source_commit": "137cf217436e753fc6cfdcce6568520c50a8f069",
-    "version": "0.93.0",
-    "registry_archive_sha256": "04524205b60eabdf3a382fa532d1179fe3b293b0a0ccca76b49b14e2017c8af0",
+    "source_commit": "c95215ba09c50081484c9cb76429a14c69241f0c",
+    "version": "0.95.0",
+    "registry_archive_sha256": "9a0591705937019bfb3f7f104ac51635f83007a8f14a0e998e23b96a8a5c4150",
     "provenance_path": "vendor/vortex-bytebool/upstream-provenance.json"
   },
   "migration_status": "retained_local_contract_port"

@@ -8,7 +8,7 @@
 use std::sync::LazyLock;
 
 use vortex::{
-    array::{ArrayId, ArrayRef, Canonical, ExecutionCtx},
+    array::{ArrayId, Canonical, ExecutionCtx},
     compressor::{
         BtrBlocksCompressor, BtrBlocksCompressorBuilder, CompressionSession,
         CompressionSessionExt as _, Scheme,
@@ -17,15 +17,14 @@ use vortex::{
     session::VortexSession,
 };
 use vortex_compressor::{
-    CascadingCompressor,
     scheme::{
-        AncestorExclusion, CompressionEstimate, CompressorContext, DescendantExclusion,
+        AncestorExclusion, CompressionEstimate, CompressorContext, DescendantExclusion, Encoded,
         SchemeExt as _,
     },
     stats::{ArrayAndStats, GenerateStatsOptions},
 };
 
-/// In 0.95 these two schemes can never produce a dictionary at the root.
+/// In 0.97 these two schemes can never produce a dictionary at the root.
 /// Sampling and child compression must remain real. They decide whether a
 /// dictionary wins, including the compressed size of its own values.
 #[derive(Debug)]
@@ -78,19 +77,18 @@ impl Scheme for ProbeText {
         self.0.expected_compression_ratio(data, context, exec)
     }
 
-    fn compress(
+    fn encode(
         &self,
-        compressor: &CascadingCompressor,
         data: &ArrayAndStats,
-        context: CompressorContext,
+        context: &CompressorContext,
         exec: &mut ExecutionCtx,
-    ) -> VortexResult<ArrayRef> {
+    ) -> VortexResult<Encoded> {
         if !context.is_sample() && context.cascade_history().is_empty() {
             // Both outcomes of the provider's actual-size check (original
             // canonical array or this codec) imply the same non-Dict layout.
-            return Ok(data.array().clone());
+            return Ok(Encoded::leaf(data.array().clone()));
         }
-        self.0.compress(compressor, data, context, exec)
+        self.0.encode(data, context, exec)
     }
 }
 

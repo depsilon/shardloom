@@ -40,7 +40,7 @@ impl ExpressionWork {
             return;
         }
         write!(certificate.source_pushdown_report.proof_basis,
-            " variant_provider=vortex_0.95.0_VariantGet_ParquetVariant variant_provider_batches={} variant_provider_rows={} variant_normalized_rows={} variant_format_bridge_rows={};variant_workspace_reserved_before_provider;variant_output_detached_before_workspace_release;provider_decoder_bytes_unmeasured;no_external_engine",
+            " variant_provider=vortex_0.97.0_VariantGet_ParquetVariant variant_provider_batches={} variant_provider_rows={} variant_normalized_rows={} variant_format_bridge_rows={};variant_workspace_reserved_before_provider;variant_output_detached_before_workspace_release;provider_decoder_bytes_unmeasured;no_external_engine",
             self.batches, self.rows, self.normalized_rows, self.format_bridge_rows).expect("String writes cannot fail");
         certificate
             .source_pushdown_report

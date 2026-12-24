@@ -38,24 +38,26 @@ fn suspended_only(
     child_idx: usize,
     ctx: &mut ExecutionCtx,
 ) -> VortexResult<Option<ArrayRef>> {
-    if child_idx != 0 || parent.slots()[0].is_some() {
-        return Ok(None);
-    }
+    vortex_ensure!(child_idx == 0, "expected the dictionary code slot");
+    vortex_ensure!(
+        ArrayRef::ptr_eq(parent.as_::<Dict>().codes(), child),
+        "dictionary codes must be attached on both probes"
+    );
     let prior = ctx
         .session()
         .get::<SuspendedCalls>()
         .0
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    vortex_ensure!(
-        prior == 0,
-        "dictionary re-entered the same suspended code child"
-    );
+    if prior == 0 {
+        // Decline the eager probe so the executor has to request the codes.
+        return Ok(None);
+    }
+    vortex_ensure!(prior == 1, "dictionary re-entered the same code child");
     chunked::execute_shared_dictionary(child, parent, child_idx, ctx)
 }
 
-/// Restrict the registry so eager take kernels cannot bypass `ExecuteSlot`.
-/// Vortex itself detaches the slot; the test never constructs an incomplete
-/// array or mutates the parent. The ordinary installed session is tested above.
+/// Exercise the resumed callback through the provider's own `ExecuteSlot` loop.
+/// The provider now restores the codes before calling the kernel a second time.
 fn suspended_session(memory: &LiveMemoryPool) -> VortexSession {
     let session = VortexSession::empty()
         .with_some(vortex::array::optimizer::kernels::KernelSession::empty())
@@ -173,7 +175,7 @@ fn native_dictionary_suspended_fixed_width_preserves_admission_and_last_owner() 
                             .get::<SuspendedCalls>()
                             .0
                             .load(std::sync::atomic::Ordering::Relaxed),
-                        1,
+                        2,
                     );
                     if limit < grant {
                         let error = result.unwrap_err();
@@ -232,7 +234,7 @@ fn native_dictionary_suspended_nullable_and_empty_preserve_values_and_release() 
                             .get::<SuspendedCalls>()
                             .0
                             .load(std::sync::atomic::Ordering::Relaxed),
-                        usize::from(rows != 0),
+                        1 + usize::from(rows != 0),
                     );
                     if rows != 0 && limit == 1 {
                         let error = result.unwrap_err();
@@ -290,7 +292,7 @@ fn native_dictionary_sparse_chunked_codes_make_progress_before_gather() {
                         .get::<SuspendedCalls>()
                         .0
                         .load(std::sync::atomic::Ordering::Relaxed),
-                    1
+                    2
                 );
                 if limit == 1 {
                     assert!(crate::owned_buffers::is_owned_reservation_denial(
@@ -317,7 +319,7 @@ fn native_dictionary_sparse_chunked_codes_make_progress_before_gather() {
 }
 
 #[test]
-fn native_dictionary_suspended_text_codes_execute_without_parent_slot_access() {
+fn native_dictionary_text_codes_execute_outside_fixed_width_decoder() {
     let source = VarBinArray::from_iter(
         [
             Some("first long dictionary value"),

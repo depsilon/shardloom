@@ -13315,6 +13315,7 @@ fn stat_values_from_vortex_array(
         DType::Null
         | DType::Decimal(_, _)
         | DType::Binary(_)
+        | DType::FixedSizeBinary(..)
         | DType::Struct(_, _)
         | DType::List(_, _)
         | DType::Map(_, _)
@@ -13897,6 +13898,7 @@ fn shardloom_logical_dtype_from_vortex_dtype(
         vortex::array::dtype::DType::Null
         | vortex::array::dtype::DType::Decimal(_, _)
         | vortex::array::dtype::DType::Binary(_)
+        | vortex::array::dtype::DType::FixedSizeBinary(..)
         | vortex::array::dtype::DType::Struct(_, _)
         | vortex::array::dtype::DType::List(_, _)
         | vortex::array::dtype::DType::Map(_, _)

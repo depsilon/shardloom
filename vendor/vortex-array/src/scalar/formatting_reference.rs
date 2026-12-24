@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright the Vortex contributors
+// Modified by ShardLoom for fixed-size binary reference coverage.
 
 //! Shallow recursive reference preserving the pre-c0b1a8c72 formatting algorithms.
 //!
@@ -33,7 +34,7 @@ impl fmt::Display for Typed<'_> {
             DType::Primitive(..) => write!(f, "{}", scalar.as_primitive()),
             DType::Decimal(..) => write!(f, "{}", scalar.as_decimal()),
             DType::Utf8(_) => write!(f, "{}", scalar.as_utf8()),
-            DType::Binary(_) => write!(f, "{}", scalar.as_binary()),
+            DType::Binary(_) | DType::FixedSizeBinary(..) => write!(f, "{}", scalar.as_binary()),
             DType::List(child, _) | DType::FixedSizeList(child, _, _) => {
                 let Some(values) = scalar.value().map(ScalarValue::as_list) else {
                     return write!(f, "null");

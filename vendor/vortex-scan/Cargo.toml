@@ -15,7 +15,7 @@ publish = false
 edition = "2024"
 rust-version = "1.95"
 name = "vortex-scan"
-version = "0.95.0"
+version = "0.97.0"
 authors = ["Vortex Authors <hello@vortex.dev>"]
 build = false
 include = [
@@ -88,40 +88,44 @@ version = "1.15.2"
 version = "0.1.41"
 default-features = false
 
+[dependencies.vortex-aggregates]
+version = "0.97.0"
+default-features = false
+
 [dependencies.vortex-array]
-version = "0.95.0"
+version = "0.97.0"
 default-features = false
 
 [dependencies.vortex-buffer]
-version = "0.95.0"
+version = "0.97.0"
 default-features = false
 
 [dependencies.vortex-error]
-version = "0.95.0"
+version = "0.97.0"
 default-features = false
 
 [dependencies.vortex-expr]
-version = "0.95.0"
+version = "0.97.0"
 default-features = false
 
 [dependencies.vortex-functions]
-version = "0.95.0"
+version = "0.97.0"
 default-features = false
 
 [dependencies.vortex-io]
-version = "0.95.0"
+version = "0.97.0"
 default-features = false
 
 [dependencies.vortex-mask]
-version = "0.95.0"
+version = "0.97.0"
 default-features = false
 
 [dependencies.vortex-session]
-version = "0.95.0"
+version = "0.97.0"
 default-features = false
 
 [dependencies.vortex-utils]
-version = "0.95.0"
+version = "0.97.0"
 default-features = false
 
 [dev-dependencies.insta]
@@ -140,12 +144,12 @@ features = [
 ]
 
 [dev-dependencies.vortex-array]
-version = "0.95.0"
+version = "0.97.0"
 features = ["_test-harness"]
 default-features = false
 
 [dev-dependencies.vortex-io]
-version = "0.95.0"
+version = "0.97.0"
 features = ["tokio"]
 default-features = false
 

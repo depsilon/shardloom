@@ -114,7 +114,7 @@
       "ctx.from_vortex_ipc",
       "Session.from_vortex_ipc"
     ],
-    "native_ipc_provider_version": "0.95.0",
+    "native_ipc_provider_version": "0.97.0",
     "native_ipc_max_combined_message_bytes": 67108864,
     "native_ipc_wire_statistics_trusted": false,
     "typed_plan_handles": true,
@@ -1467,10 +1467,10 @@
     "schema_version": "shardloom.application_reference.v1",
     "availability": "source_reference",
     "generator": "scripts/write_public_api_reference.py",
-    "source_identity": "ad4d02072cf25395f5ed51cc58083431cac6dd8e03adf16a190fb9970f1fab04",
+    "source_identity": "135289caeaf2133580d00c783e3008850309bbb31026778b3e97ec13960406eb",
     "source_inputs": {
-      "Cargo.lock": "dd26435a6288bc2dca95d49a9bbbe65e2147bb45f2d1ca1bd47e32ce423ccb9d",
-      "Cargo.toml": "a140dc30cd0c2f4ec0425d096adcd1a580a9af9fa4b0184cc1306e0c7deab2f2",
+      "Cargo.lock": "714519d36edaf6b205634063f3d5db0ed96be1dd464ef2e66d4c5239fcaad434",
+      "Cargo.toml": "9323d4e8288dda67abae31c7841ccb01a2b6f2a84a6e80104222f53cea913090",
       "docs/release/channel-proofs/pypi-v1.3.0-provenance.json": "a980a271792c8498900c75adfd4e7b1c315718e4fc36536db01fd63a09aaa9b7",
       "docs/release/package-channel-readiness-matrix.json": "c919d4d89c21d41d2754ff820bbfacee74dddf65341c2452048efad3fc98ea36",
       "python/src/shardloom/_aggregate_functions.py": "1e9b00151ff045deb9066a131b4bd5931b0ac38e9c052c64ee3708bbbc03daec",
@@ -1565,7 +1565,7 @@
       "python/src/shardloom/session.py": "a04d1de5ccc8613e054bb64ee7f927337d82fbff41e22e18c819b22a09bfb2e4",
       "python/src/shardloom/types.py": "6535c0b526cfa85c40165afd5077381ccd8a7f911e8b5564c5b3bb279f22a9b0",
       "shardloom-cli/src/command_registry.rs": "76b9c5f8c037362907750a9e03af48e34d162bd51fb7600bb97cfdbe30cfbba3",
-      "shardloom-vortex/Cargo.toml": "c03bfc87478d8d58962733d1d41a1ac1229ee2467975f6bce58c6bc00bc30857"
+      "shardloom-vortex/Cargo.toml": "0a88a061514c37ecf8473c36d9e4228a362e1b0320af229086650d7a8ac0521b"
     },
     "python_symbols": [
       {

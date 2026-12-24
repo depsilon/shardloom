@@ -64,7 +64,6 @@ use vortex_array::dtype::extension::ExtId;
 use vortex_array::dtype::session::DTypeSession;
 use vortex_array::dtype::session::DTypeSessionExt;
 use vortex_array::dtype::session::ExtDTypeRegistry;
-use vortex_array::extension::datetime::AnyTemporal;
 use vortex_array::validity::Validity;
 use vortex_error::VortexResult;
 use vortex_error::vortex_bail;
@@ -76,6 +75,7 @@ use vortex_session::SessionExt;
 use vortex_session::SessionGuard;
 use vortex_session::SessionVar;
 use vortex_session::registry::Id;
+use vortex_temporal::datetime::AnyTemporal;
 
 use crate::ArrowExportOptions;
 use crate::IntoVortexArray;
@@ -918,7 +918,8 @@ impl ArrowSession {
 
     /// Build the Vortex [`DType`] for an Arrow [`Field`].
     ///
-    /// A [`DataType::Dictionary`] field converts as its value field with the same metadata.
+    /// A [`DataType::Dictionary`] field converts as its value field with the same metadata. An
+    /// ordered dictionary fails, since no Vortex dtype keeps the order of its dictionary values.
     ///
     /// Plugins registered against the field's Arrow extension name are tried in
     /// registration order; the first plugin to return `Some(dtype)` wins. If no plugin is
@@ -989,6 +990,7 @@ impl ArrowSession {
     fn prepare_import_field(&self, field: Field) -> VortexResult<ImportFieldStep> {
         let mut current = field;
         while let DataType::Dictionary(_, value_type) = current.data_type() {
+            ensure_unordered_dictionary(&current)?;
             let next_dt = value_type.as_ref().clone();
             current = current.with_data_type(next_dt);
         }
@@ -1213,7 +1215,7 @@ impl ArrowSession {
     /// # Errors
     ///
     /// Returns an error for unsupported Arrow types, including Arrow `Null` with a non-nullable
-    /// request, or if an import plugin rejects the field or array.
+    /// request and ordered dictionaries, or if an import plugin rejects the field or array.
     pub fn from_arrow_array<'a>(
         &self,
         array: ArrowArrayRef,
@@ -1265,6 +1267,7 @@ impl ArrowSession {
 
         loop {
             while let DataType::Dictionary(_, values_type) = cur_field.data_type() {
+                ensure_unordered_dictionary(&cur_field)?;
                 let dict = cur_array.as_any_dictionary_opt().ok_or_else(|| {
                     vortex_err!(
                         "Arrow dictionary import requires a DictionaryArray, got {}",
@@ -1842,6 +1845,23 @@ fn start_import_run_end(
     })
 }
 
+/// Fails if `field` is an ordered Arrow dictionary.
+///
+/// An ordered dictionary orders its values by their position in the dictionary rather than by
+/// value, as a Polars `Enum` or an ordered pandas `Categorical` does. Vortex has no dtype that
+/// keeps that order, so importing one as its values would silently change how it sorts and
+/// compares.
+fn ensure_unordered_dictionary(field: &Field) -> VortexResult<()> {
+    vortex_ensure!(
+        field.dict_is_ordered() != Some(true),
+        "Arrow field {:?} is an ordered dictionary, which Vortex does not support: importing it \
+         as {} would lose the order of its dictionary values",
+        field.name(),
+        field.data_type()
+    );
+    Ok(())
+}
+
 /// The values field of an Arrow [`DataType::RunEndEncoded`], re-stamped with the run-end array's
 /// own nullability.
 fn run_end_values_field(values_field: &FieldRef, nullability: Nullability) -> Field {
@@ -2143,6 +2163,53 @@ mod tests {
             &mut SESSION.create_execution_ctx()
         );
         Ok(())
+    }
+
+    /// An ordered Arrow dictionary, the Arrow form of a Polars `Enum`.
+    fn ordered_dictionary() -> (ArrowArrayRef, Field) {
+        let dict: ArrowArrayRef = Arc::new(DictionaryArray::<Int32Type>::new(
+            Int32Array::from(vec![0, 1, 0]),
+            Arc::new(StringArray::from(vec!["d", "a"])),
+        ));
+        let field = Field::new("e", dict.data_type().clone(), true).with_dict_is_ordered(true);
+        (dict, field)
+    }
+
+    fn ordered_dictionary_in_list() -> (ArrowArrayRef, Field) {
+        let (dict, element) = ordered_dictionary();
+        let element = Arc::new(element);
+        let list = GenericListArray::<i32>::new(
+            Arc::clone(&element),
+            OffsetBuffer::from_lengths([3]),
+            dict,
+            None,
+        );
+        (Arc::new(list), Field::new_list("l", element, true))
+    }
+
+    fn ordered_dictionary_in_struct() -> (ArrowArrayRef, Field) {
+        let (dict, child) = ordered_dictionary();
+        let fields = Fields::from(vec![child]);
+        let rows = StructArray::new(fields.clone(), vec![dict], None);
+        (Arc::new(rows), Field::new_struct("s", fields, true))
+    }
+
+    /// Vortex has no dtype that orders values by their dictionary position, so importing an
+    /// ordered dictionary as its values would change how it sorts. Both schema and array import
+    /// reject it instead, wherever it is nested.
+    #[rstest]
+    #[case::top_level(ordered_dictionary())]
+    #[case::list_element(ordered_dictionary_in_list())]
+    #[case::struct_field(ordered_dictionary_in_struct())]
+    fn ordered_dictionary_import_fails(#[case] input: (ArrowArrayRef, Field)) {
+        let (array, field) = input;
+        let session = SESSION.arrow();
+
+        let err = session.from_arrow_field(&field).unwrap_err();
+        assert!(err.to_string().contains("ordered dictionary"), "{err}");
+
+        let err = session.from_arrow_array(array, &field).unwrap_err();
+        assert!(err.to_string().contains("ordered dictionary"), "{err}");
     }
 
     static TRUNCATE_ID: CachedId = CachedId::new("test.truncate");
@@ -2664,11 +2731,11 @@ mod tests {
         use arrow_array::Array as ArrowArray;
         use arrow_array::ArrayRef as ArrowArrayRef;
         use arrow_array::DictionaryArray;
-        use arrow_array::FixedSizeBinaryArray;
         use arrow_array::FixedSizeListArray as ArrowFixedSizeListArray;
         use arrow_array::GenericListArray;
         use arrow_array::GenericListViewArray;
         use arrow_array::Int32Array;
+        use arrow_array::IntervalYearMonthArray;
         use arrow_array::MapArray as ArrowMapArray;
         use arrow_array::RunArray;
         use arrow_array::StringArray;
@@ -2694,11 +2761,15 @@ mod tests {
             unsupported_leaf: bool,
         ) -> VortexResult<(ArrowArrayRef, Field)> {
             let (mut array, mut field): (ArrowArrayRef, Field) = if unsupported_leaf {
-                let leaf =
-                    FixedSizeBinaryArray::try_from_iter([[1u8, 2, 3], [4u8, 5, 6]].into_iter())?;
+                // Fixed-size binary is supported. Exercise rejection using
+                // a valid Arrow interval at the bottom of the same chain.
                 (
-                    Arc::new(leaf),
-                    Field::new("leaf", DataType::FixedSizeBinary(3), false),
+                    Arc::new(IntervalYearMonthArray::from(vec![1, 2])),
+                    Field::new(
+                        "leaf",
+                        DataType::Interval(arrow_schema::IntervalUnit::YearMonth),
+                        false,
+                    ),
                 )
             } else {
                 // Seed the leaf inside a DictionaryArray so dictionary import/export participates

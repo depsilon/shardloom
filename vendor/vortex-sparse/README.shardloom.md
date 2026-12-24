@@ -1,6 +1,6 @@
 # ShardLoom local vortex-sparse patch
 
-This is the existing Apache-2.0 vortex-sparse 0.95.0 provider, preserved from its
+This is the existing Apache-2.0 vortex-sparse 0.97.0 provider, preserved from its
 checksum-verified registry archive. `upstream-provenance.json` records every
 original member and the published source commit and dirty marker. The crate
 archive omits the workspace license; `LICENSE` preserves the verified Vortex

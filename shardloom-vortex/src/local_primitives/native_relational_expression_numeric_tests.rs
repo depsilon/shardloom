@@ -8,11 +8,11 @@ use vortex::array::{
     IntoArray as _, VortexSessionExecute as _,
     arrays::{ConstantArray, DecimalArray, DictArray, ExtensionArray, PrimitiveArray, StructArray},
     dtype::{DecimalDType, Nullability},
-    extension::datetime::{Date, TimeUnit},
     scalar::Scalar,
     validity::Validity,
 };
 use vortex::buffer::Buffer;
+use vortex::extension::datetime::{Date, TimeUnit};
 
 #[path = "native_relational_expression_scalar_operand_tests.rs"]
 mod scalar_operand_tests;

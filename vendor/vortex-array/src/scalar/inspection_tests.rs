@@ -38,6 +38,8 @@ fn inspection_matches_original_leaf_widths_nulls_and_nested_shapes() {
         Scalar::from("λ🙂abc"),
         Scalar::binary(Vec::<u8>::new(), NonNullable),
         Scalar::binary(vec![0_u8, 255, 1], NonNullable),
+        Scalar::fixed_size_binary(vec![0_u8,0,0],NonNullable),
+        Scalar::fixed_size_binary(vec![0_u8,255,1],NonNullable),
     ];
     let primitives = [
         PValue::U8(1),

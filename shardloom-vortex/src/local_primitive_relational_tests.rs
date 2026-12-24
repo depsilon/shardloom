@@ -167,7 +167,7 @@ impl Fixture {
             .with_file_statistics(
                 statistics
                     .into_iter()
-                    .filter_map(|stat| stat.aggregate_fn())
+                    .filter_map(vortex::aggregates::stat_aggregate_fn)
                     .collect(),
             )
             .blocking(&runtime)

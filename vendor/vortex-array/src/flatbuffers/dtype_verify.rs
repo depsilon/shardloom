@@ -192,6 +192,12 @@ fn dtype_union<'opts, 'buf>(
                         position,
                     );
                 }
+                fb::Type::FixedSizeBinary => {
+                    return verifier.verify_union_variant::<ForwardsUOffset<fb::FixedSizeBinary>>(
+                        "Type::FixedSizeBinary",
+                        position,
+                    );
+                }
                 fb::Type::Variant => {
                     return verifier.verify_union_variant::<ForwardsUOffset<fb::Variant>>(
                         "Type::Variant",

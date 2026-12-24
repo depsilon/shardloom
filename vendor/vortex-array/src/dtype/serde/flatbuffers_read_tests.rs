@@ -142,6 +142,7 @@ fn logical_reader_matches_recursive_reference_and_lazy_representation() {
         fixtures.extend([
             DType::Bool(nullable),
             DType::Binary(nullable),
+            DType::FixedSizeBinary(7,nullable),
             DType::Utf8(nullable),
             DType::Variant(nullable),
             DType::Decimal(DecimalDType::try_new(38, -4).unwrap(), nullable),

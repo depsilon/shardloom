@@ -616,6 +616,14 @@ impl LazyReaderChildren {
         })
     }
 
+    /// Reuse the same explicit budget for lazy child evaluation and its
+    /// retained storage. An implicit allocator stays implicit.
+    pub(crate) fn explicit_storage_allocator(
+        &self,
+    ) -> Option<&vortex_array::memory::HostAllocatorRef> {
+        self.ctx.explicit_storage_allocator()
+    }
+
     /// Return the child reader at `idx`, constructing it on first access.
     pub fn get(&self, idx: usize) -> VortexResult<&LayoutReaderRef> {
         self.get_with_segment_source(idx, Arc::clone(&self.segment_source))

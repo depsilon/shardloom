@@ -1,5 +1,10 @@
 # ShardLoom Vortex buffer provider candidate
 
+The December 24 port preserves an explicit empty owner when a typed
+view changes alignment. An ordinary cleared allocation can still detach.
+The typed empty view uses an aligned pointer and releases the owner only
+after the last alias.
+
 ## December 12 proof of a whole host allocation
 
 The local allocator can attach a typed owner and borrow it from the outermost
@@ -31,7 +36,7 @@ See the [ownership amendment](../../docs/rfcs/0044-resident-runtime-resource-own
 
 ## Provider source and preceding empty-owner contract
 
-This directory contains the Apache-2.0 `vortex-buffer` 0.95.0 published source,
+This directory contains the Apache-2.0 `vortex-buffer` 0.97.0 published source,
 with the Cargo registry archive and original member hashes recorded in
 `upstream-provenance.json`. The published archive is authoritative and its VCS
 record identifies the upstream revision and dirty checkout. The upstream

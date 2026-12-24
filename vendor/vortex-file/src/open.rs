@@ -28,7 +28,6 @@ use vortex_layout::segments::SegmentCache;
 use vortex_layout::segments::SegmentCacheSourceAdapter;
 use vortex_layout::segments::SegmentId;
 use vortex_layout::segments::SegmentSource;
-use vortex_layout::segments::SharedSegmentSource;
 use vortex_layout::session::LayoutSessionExt;
 use vortex_metrics::DefaultMetricsRegistry;
 use vortex_metrics::Label;
@@ -223,6 +222,11 @@ impl VortexOpenOptions {
         self
     }
 
+    /// Whether opening the file loads its user-defined metadata segments.
+    pub(crate) fn includes_metadata(&self) -> bool {
+        self.include_metadata
+    }
+
     /// Configure a custom [`MetricsRegistry`] implementation.
     pub fn with_metrics_registry(mut self, metrics: Arc<dyn MetricsRegistry>) -> Self {
         self.metrics_registry = Some(metrics);
@@ -364,14 +368,12 @@ impl VortexOpenOptions {
         let metrics = RequestMetrics::new(metrics_registry.as_ref(), self.labels);
 
         // Create a segment source backed by the VortexRead implementation.
-        let segment_source = Arc::new(SharedSegmentSource::new(
-            FileSegmentSource::open_source_segments(
+        let segment_source = Arc::new(FileSegmentSource::open_source_segments(
                 footer.segment_specs_with_metadata(),
                 reader,
                 self.session.handle(),
                 metrics,
                 self.coalescing_amplification_limit,
-            ),
         ));
 
         // Wrap up the segment source to first resolve segments from the initial read cache.

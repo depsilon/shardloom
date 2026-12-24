@@ -38,6 +38,13 @@ pub struct Binary {
     #[prost(bool, tag = "1")]
     pub nullable: bool,
 }
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct FixedSizeBinary {
+    #[prost(uint32, tag = "1")]
+    pub size: u32,
+    #[prost(bool, tag = "2")]
+    pub nullable: bool,
+}
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct Struct {
     #[prost(string, repeated, tag = "1")]
@@ -136,6 +143,8 @@ pub mod d_type {
         Union(super::Union),
         #[prost(message, tag = "13")]
         Map(::prost::alloc::boxed::Box<super::Map>),
+        #[prost(message, tag = "14")]
+        FixedSizeBinary(super::FixedSizeBinary),
     }
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]

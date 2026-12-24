@@ -646,7 +646,13 @@ impl Fixture {
             .with_strategy(native_flat_layout::SequentialNativeFlatLayout::strategy(
                 chunks.len(),
             ))
-            .with_file_statistics(statistics.iter().filter_map(Stat::aggregate_fn).collect())
+            .with_file_statistics(
+                statistics
+                    .iter()
+                    .copied()
+                    .filter_map(vortex::aggregates::stat_aggregate_fn)
+                    .collect(),
+            )
             .blocking(&runtime)
             .writer(&mut file, chunks[0].dtype().clone());
         for input in chunks {

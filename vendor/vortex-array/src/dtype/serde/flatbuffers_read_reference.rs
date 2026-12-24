@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright the Vortex contributors
+// Modified by ShardLoom for fixed-size binary reference coverage.
 // Shallow reference from the pre-iterative logical reader at 62cf249a5.
 // Map keys recurse explicitly here so the reference cannot enter the new parser.
 
@@ -46,6 +47,11 @@ pub(super) fn read_reference(vfdt: ViewedDType) -> Result<DType, VortexError> {
                 .nullable()
                 .into(),
         )),
+        fb::Type::FixedSizeBinary => {
+            let field = fb.type__as_fixed_size_binary()
+                .ok_or_else(|| vortex_err!("failed to parse fixed-size binary from flatbuffer"))?;
+            Ok(DType::FixedSizeBinary(field.size(), field.nullable().into()))
+        }
         fb::Type::Binary => Ok(DType::Binary(
             fb.type__as_binary()
                 .ok_or_else(|| vortex_err!("failed to parse binary from flatbuffer"))?

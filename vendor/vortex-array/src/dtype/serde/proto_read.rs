@@ -179,6 +179,7 @@ fn leaf(kind: &DtypeType) -> VortexResult<DType> {
         ),
         DtypeType::Utf8(value) => DType::Utf8(value.nullable.into()),
         DtypeType::Binary(value) => DType::Binary(value.nullable.into()),
+        DtypeType::FixedSizeBinary(value) => DType::FixedSizeBinary(value.size, value.nullable.into()),
         DtypeType::Variant(value) => DType::Variant(value.nullable.into()),
         DtypeType::List(_)
         | DtypeType::FixedSizeList(_)

@@ -8,7 +8,7 @@ use shardloom_exec::live_memory::LiveMemoryPool;
 use vortex::{
     VortexSessionDefault as _,
     array::{
-        ArrayContext, EmptyMetadata, IntoArray as _,
+        ArrayContext, IntoArray as _,
         arrays::PrimitiveArray,
         dtype::{DType, Nullability, PType},
         memory::HostMemorySessionExt as _,
@@ -21,8 +21,8 @@ use vortex::{
         session::RuntimeSessionExt as _,
     },
     layout::{
-        LayoutChildType, LayoutChildren, LayoutDeserializeArgs, LayoutParts, LayoutRef,
-        LayoutStrategy, LayoutWriterContext, VTable,
+        LayoutBuildContext, LayoutChildType, LayoutChildren, LayoutDeserialization, LayoutParts,
+        LayoutPlugin, LayoutRef, LayoutStrategy, LayoutWriterContext, VTable,
         layouts::{
             chunked::{Chunked, ChunkedData, ChunkedLayout, writer::ChunkedLayoutStrategy},
             flat::FlatLayout,
@@ -84,17 +84,22 @@ fn deserialize(
     rows: u64,
     consumer: &VortexSession,
 ) -> vortex::error::VortexResult<ChunkedData> {
-    Chunked.deserialize(
-        &LayoutDeserializeArgs {
-            session: consumer,
-            array_read_ctx: &ReadContext::new([]),
+    let layout = LayoutPlugin::deserialize(
+        &Chunked,
+        LayoutDeserialization {
+            serialized_id: VTable::id(&Chunked),
+            metadata: &[],
             dtype: &dtype(),
             row_count: rows,
             segment_ids: Vec::new(),
             children,
         },
-        &EmptyMetadata,
-    )
+        &LayoutBuildContext {
+            session: consumer,
+            array_read_ctx: &ReadContext::new([]),
+        },
+    )?;
+    Ok(layout.as_opt::<Chunked>().unwrap().data().clone())
 }
 
 #[test]

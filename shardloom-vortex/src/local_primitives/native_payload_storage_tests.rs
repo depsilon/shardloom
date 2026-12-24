@@ -154,10 +154,8 @@ fn native_payload_record_admission_preserves_wide_values_empty_children_and_nest
 
 #[test]
 fn empty_native_payload_children_retain_schema_after_parent_and_session_drop() {
-    use vortex::array::{
-        dtype::StructFields,
-        extension::datetime::{Date, TimeUnit, Timestamp},
-    };
+    use vortex::array::dtype::StructFields;
+    use vortex::extension::datetime::{Date, TimeUnit, Timestamp};
 
     fn paths(array: &ArrayRef, path: &[usize], output: &mut Vec<Vec<usize>>) {
         output.push(path.to_vec());

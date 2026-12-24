@@ -7,13 +7,13 @@ use std::fmt::Display;
 use std::fmt::Formatter;
 use std::sync::Arc;
 
+use vortex_aggregates::all_nan::AllNan;
+use vortex_aggregates::all_non_nan::AllNonNan;
+use vortex_aggregates::all_non_null::AllNonNull;
+use vortex_aggregates::all_null::AllNull;
 use vortex_array::aggregate_fn::AggregateFnRef;
 use vortex_array::aggregate_fn::AggregateFnVTableExt;
 use vortex_array::aggregate_fn::EmptyOptions as AggregateEmptyOptions;
-use vortex_array::aggregate_fn::fns::all_nan::AllNan;
-use vortex_array::aggregate_fn::fns::all_non_nan::AllNonNan;
-use vortex_array::aggregate_fn::fns::all_non_null::AllNonNull;
-use vortex_array::aggregate_fn::fns::all_null::AllNull;
 use vortex_array::dtype::DType;
 use vortex_array::dtype::FieldNames;
 use vortex_array::dtype::Nullability;
@@ -40,8 +40,8 @@ use crate::dynamic_expression::DynamicExpressionOptions;
 use crate::dynamic_expression::DynamicExpressionSource;
 use crate::dynamic_expression::input_field_name;
 
-/// Which stats proof a [`StatsProofSource`] builds.
-#[derive(Clone, Copy, Debug)]
+/// Which stats proof a rewrite builds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum StatsProof {
     Falsify,
     Satisfy,
@@ -94,7 +94,7 @@ pub(crate) fn dynamic_stats_proof(
 fn proof_aggregates() -> Vec<AggregateFnRef> {
     [Stat::Min, Stat::Max, Stat::NullCount, Stat::NaNCount]
         .into_iter()
-        .filter_map(|stat| stat.aggregate_fn())
+        .filter_map(vortex_aggregates::stat_aggregate_fn)
         .chain([
             AllNull.bind(AggregateEmptyOptions),
             AllNonNull.bind(AggregateEmptyOptions),
@@ -213,6 +213,10 @@ impl StatsRewriteRule for DynamicExpressionStatsRewrite {
         DynamicExpression.id()
     }
 
+    fn is_cacheable(&self) -> bool {
+        false
+    }
+
     fn falsify(
         &self,
         expr: &BoundExpression,
@@ -288,6 +292,29 @@ mod tests {
                 .bind(scope)
             }
         }
+    }
+
+    #[test]
+    fn session_does_not_keep_dynamic_predicates() -> VortexResult<()> {
+        let session = VortexSession::empty().with::<StatsSession>();
+        crate::initialize(&session);
+        let threshold = Arc::new(Threshold::default());
+        let dtype = DType::struct_(
+            [("a", DType::Primitive(PType::U64, Nullability::NonNullable))],
+            Nullability::NonNullable,
+        );
+
+        let predicate = dynamic_expression(
+            Arc::clone(&threshold) as Arc<dyn DynamicExpressionSource>,
+            [col("a")],
+        )
+        .bind(&dtype)?;
+        assert!(predicate.falsify(&session)?.is_some());
+        assert!(predicate.satisfy(&session)?.is_some());
+        drop(predicate);
+
+        assert_eq!(Arc::strong_count(&threshold), 1);
+        Ok(())
     }
 
     #[test]

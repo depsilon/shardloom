@@ -107,6 +107,7 @@ fn iterative_dtype_proto_matches_original_objects_bytes_and_lazy_fields() {
             DType::Bool(nullable),
             DType::Utf8(nullable),
             DType::Binary(nullable),
+            DType::FixedSizeBinary(7,nullable),
             DType::Variant(nullable),
             DType::Decimal(DecimalDType::try_new(38, -4).unwrap(), nullable),
         ]);
@@ -411,7 +412,7 @@ fn iterative_dtype_proto_preserves_metadata_and_lazy_failure_order() {
         let bytes = dtype.write_flatbuffer_bytes().unwrap();
         let mut snapshots = Vec::new();
         for original in [true, false] {
-            let lazy = DType::from_flatbuffer(FlatBuffer::from(bytes.clone()), &session).unwrap();
+            let lazy = DType::malformed_lazy_fixture(FlatBuffer::from(bytes.clone()), &session).unwrap();
             events();
             let result = catch_unwind(AssertUnwindSafe(|| {
                 if original {

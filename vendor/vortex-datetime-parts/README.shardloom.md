@@ -7,7 +7,7 @@ tests and strict lint pass. This hook does not grant continuation memory or
 complete deep-workflow support; see the
 [array-provider contract](../vortex-array/README.shardloom.md#november-17-ordered-logical-array-decoding).
 
-This directory contains the Apache-2.0 `vortex-datetime-parts` 0.95.0 published
+This directory contains the Apache-2.0 `vortex-datetime-parts` 0.97.0 published
 source. `upstream-provenance.json` records the registry archive and every
 original member hash. The archive is authoritative; its VCS metadata records
 the upstream revision and dirty checkout. The upstream generated `Cargo.lock`

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright the Vortex contributors
+// Modified by ShardLoom to use the published Hegel test attribute at its original case count.
 
 //! Generated Variant values for Arrow transport checks.
 //!

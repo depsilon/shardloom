@@ -244,6 +244,7 @@ fn row_bytes(dtype: &DType, depth: usize) -> Result<u64> {
         DType::Primitive(ptype, _) => ptype.byte_width() as u64,
         DType::Decimal(_, _) => 16,
         DType::Utf8(_) | DType::Binary(_) => 24,
+        DType::FixedSizeBinary(width, _) => u64::from(*width),
         DType::List(child, _) => 8_u64
             .checked_add(row_bytes(child, depth + 1)?)
             .ok_or_else(overflow)?,

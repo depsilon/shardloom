@@ -491,8 +491,8 @@ fn inspect_layout_geometry(file: &VortexFile) -> (Vec<Segment>, Value) {
             "path": visit.path, "column": visit.column, "auxiliary": visit.auxiliary,
             "row_offset": visit.row_offset, "rows": visit.layout.row_count(),
             "flat_segment_id": flat_id,
-            "zone_rows": zoned.map(vortex::layout::Layout::<Zoned>::zone_len),
-            "zone_count": zoned.map(vortex::layout::Layout::<Zoned>::nzones),
+            "zone_rows": zoned.map(|layout| layout.zone_maps()[0].zone_len()),
+            "zone_count": zoned.map(|layout| layout.children().child_row_count(1)),
         }));
         for slot in (0..visit.layout.nslots()).rev() {
             let Some(layout) = visit.layout.slot(slot).unwrap() else {

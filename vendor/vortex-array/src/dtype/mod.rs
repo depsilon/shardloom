@@ -96,6 +96,13 @@ pub enum DType {
     /// Logical binary data.
     Binary(Nullability),
 
+    /// Logical binary data where every value has the same number of bytes.
+    ///
+    /// The `u32` is the byte width of each value. Values are stored contiguously as
+    /// fixed-width records, which lets this type share the structural compute of the other
+    /// fixed-width types.
+    FixedSizeBinary(u32, Nullability),
+
     /// A logical variable-length list type.
     ///
     /// This is parameterized by a single `DType` that represents the element type of the inner
@@ -194,6 +201,9 @@ pub mod flatbuffers {
 
     pub use crate::flatbuffers::dtype::*;
 }
+
+#[cfg(test)]
+pub(crate) mod generate;
 
 #[cfg(test)]
 mod test {

@@ -30,8 +30,7 @@ use crate::dtype::UnionVariants;
 use crate::stats::Precision;
 use crate::stats::Stat;
 use crate::stats::StatsProviderExt;
-use crate::extension::datetime::TimeUnit;
-use crate::extension::datetime::Timestamp;
+use crate::dtype::extension::{ExtId, ForeignExtDType};
 use crate::scalar::Scalar;
 use crate::validity::Validity;
 
@@ -218,7 +217,7 @@ fn deep_2048_mixed_nested_compute_empty_and_scalar_on_128k_stack() {
 #[test]
 fn deep_2048_extension_union_empty_and_scalar_on_128k_stack() {
     small_stack("deep_2048_extension_union", || {
-        let mut dtype = DType::Extension(Timestamp::new(TimeUnit::Microseconds, Nullability::NonNullable).erased());
+        let mut dtype = DType::Extension(ForeignExtDType::from_parts(ExtId::new("test.storage"), vec![], DType::Primitive(PType::I64, Nullability::NonNullable)).unwrap());
         for level in 0..2_048 {
             if level % 2 == 0 {
                 let variants =

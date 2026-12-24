@@ -25,7 +25,8 @@ use vortex_buffer::ByteBuffer;
 fn selected(dtype: &DType, stats: &[Stat]) -> StatsAccumulator {
     let stats = stats
         .iter()
-        .filter_map(Stat::aggregate_fn)
+        .copied()
+        .filter_map(vortex_aggregates::stat_aggregate_fn)
         .collect::<Vec<_>>();
     StatsAccumulator::new(dtype, Some(&stats), &|_| true)
 }

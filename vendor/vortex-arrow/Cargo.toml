@@ -15,7 +15,7 @@ edition = "2024"
 publish = false
 rust-version = "1.95"
 name = "vortex-arrow"
-version = "0.95.0"
+version = "0.97.0"
 authors = ["Vortex Authors <hello@vortex.dev>"]
 build = false
 include = [
@@ -102,7 +102,7 @@ features = [
 optional = true
 
 [dependencies.hegeltest]
-version = "0.28.7"
+version = "0.54.3"
 optional = true
 
 [dependencies.itertools]
@@ -119,36 +119,40 @@ version = "0.1.41"
 default-features = false
 
 [dependencies.vortex-array]
-version = "0.95.0"
+version = "0.97.0"
 default-features = false
 
 [dependencies.vortex-buffer]
-version = "0.95.0"
+version = "0.97.0"
 features = ["arrow"]
 default-features = false
 
 [dependencies.vortex-error]
-version = "0.95.0"
+version = "0.97.0"
 default-features = false
 
 [dependencies.vortex-expr]
-version = "0.95.0"
+version = "0.97.0"
 default-features = false
 
 [dependencies.vortex-functions]
-version = "0.95.0"
+version = "0.97.0"
 default-features = false
 
 [dependencies.vortex-mask]
-version = "0.95.0"
+version = "0.97.0"
 default-features = false
 
 [dependencies.vortex-scan]
-version = "0.95.0"
+version = "0.97.0"
 default-features = false
 
 [dependencies.vortex-session]
-version = "0.95.0"
+version = "0.97.0"
+default-features = false
+
+[dependencies.vortex-temporal]
+version = "0.97.0"
 default-features = false
 
 [dev-dependencies.divan]
@@ -161,25 +165,29 @@ version = "0.1.42"
 [dev-dependencies.rstest]
 version = "0.26.1"
 
+[dev-dependencies.vortex-aggregates]
+version = "0.97.0"
+default-features = false
+
 [dev-dependencies.vortex-array]
-version = "0.95.0"
+version = "0.97.0"
 features = ["_test-harness"]
 default-features = false
 
 [dev-dependencies.vortex-decimal-byte-parts]
-version = "0.95.0"
+version = "0.97.0"
 default-features = false
 
 [dev-dependencies.vortex-fsst]
-version = "0.95.0"
+version = "0.97.0"
 default-features = false
 
 [dev-dependencies.vortex-onpair]
-version = "0.95.0"
+version = "0.97.0"
 default-features = false
 
 [dev-dependencies.vortex-zstd]
-version = "0.95.0"
+version = "0.97.0"
 default-features = false
 
 [lints.clippy]

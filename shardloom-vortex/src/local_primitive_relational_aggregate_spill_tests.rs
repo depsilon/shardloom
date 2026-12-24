@@ -6,8 +6,8 @@ use serde_json::{Value, json};
 use vortex::array::{
     arrays::{DecimalArray, ExtensionArray, FixedSizeListArray, ListViewArray, VarBinArray},
     dtype::DecimalDType,
-    extension::datetime::{Date, TimeUnit, Timestamp},
 };
+use vortex::extension::datetime::{Date, TimeUnit, Timestamp};
 
 #[cfg(feature = "universal-format-io")]
 #[path = "local_primitive_relational_aggregate_spill_writer_tests.rs"]

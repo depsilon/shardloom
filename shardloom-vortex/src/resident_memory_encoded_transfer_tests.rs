@@ -16,6 +16,7 @@ use crate::{
     resident_memory_source::ResidentMemorySource, resident_session::ResidentVortexSession,
 };
 use shardloom_exec::compute_pool::CancellationToken;
+use vortex::extension::datetime::{Date, TimeUnit, Timestamp};
 use vortex::layout::arrays::shared::{Shared, SharedArrayExt as _};
 use vortex::{
     VortexSessionDefault as _,
@@ -26,7 +27,6 @@ use vortex::{
             PrimitiveArray, StructArray, VarBinArray,
         },
         dtype::{Nullability, PType},
-        extension::datetime::{Date, TimeUnit, Timestamp},
         patches::Patches,
         scalar::Scalar,
         validity::Validity,

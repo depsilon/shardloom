@@ -7,10 +7,7 @@
 
 use super::*;
 use vortex::array::{
-    arrays::{
-        BoolArray, chunked::ChunkedArrayExt as _, dict::DictSlots,
-        varbinview::VarBinViewArrayExt as _,
-    },
+    arrays::{BoolArray, chunked::ChunkedArrayExt as _, varbinview::VarBinViewArrayExt as _},
     builders::{AdmittedVarBinViewBuilder, VarBinViewBuilder},
 };
 use vortex::encodings::zstd::Zstd;
@@ -28,10 +25,8 @@ pub(super) fn execute_shared_dictionary(
     child_idx: usize,
     ctx: &mut ExecutionCtx,
 ) -> VortexResult<Option<ArrayRef>> {
-    let Some(dict) = parent.as_opt::<Dict>() else {
-        return Ok(None);
-    };
     if child_idx != 0
+        || !parent.is::<Dict>()
         || !child.is::<Chunked>()
         || !matches!(
             parent.dtype(),
@@ -47,37 +42,9 @@ pub(super) fn execute_shared_dictionary(
     else {
         return Ok(None);
     };
-    // ExecuteSlot detaches codes before invoking a kernel against the suspended
-    // parent. The supplied child is authoritative; reading dict.codes() here
-    // would panic. Ordinary eager callbacks can keep the existing complete node.
-    if parent.slots()[DictSlots::CODES]
-        .as_ref()
-        .is_some_and(|codes| ArrayRef::ptr_eq(codes, child))
-    {
-        return fixed_width::decode(parent, ctx, &memory).map(Some);
-    }
-    let complete = with_codes(dict, child.clone())?;
-    fixed_width::decode(&complete, ctx, &memory).map(Some)
-}
-
-/// Both replacements describe the same logical codes, including their
-/// validity. Keep the dictionary metadata and statistics on the new owner.
-fn with_codes(dict: ArrayView<'_, Dict>, codes: ArrayRef) -> VortexResult<ArrayRef> {
-    let parent = dict.array();
-    let complete = Array::<Dict>::try_from_parts(ArrayParts::new(
-        Dict,
-        parent.dtype().clone(),
-        parent.len(),
-        dict.data().clone(),
-        DictSlots {
-            codes,
-            values: dict.values().clone(),
-        }
-        .into_slots(),
-    ))?
-    .into_array();
-    complete.statistics().inherit_from(parent.statistics());
-    Ok(complete)
+    // Vortex reattaches the child before both eager and resumed callbacks.
+    // Decode the complete dictionary directly, keeping its statistics and owner.
+    fixed_width::decode(parent, ctx, &memory).map(Some)
 }
 
 pub(super) fn execute(

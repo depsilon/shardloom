@@ -12,6 +12,7 @@ use vortex_error::vortex_ensure_eq;
 use vortex_error::vortex_err;
 use vortex_session::VortexSession;
 
+use super::validate_chunk_offsets;
 use crate::Array;
 use crate::ArrayDeserialization;
 use crate::ArrayId;
@@ -114,6 +115,8 @@ impl ArrayPlugin for Chunked {
                         .map_err(|_| vortex_err!("chunk offset {offset} exceeds usize range"))
                 })
                 .collect::<VortexResult<Vec<_>>>()?;
+            // Validate the complete offset table before deriving any child lengths.
+            validate_chunk_offsets(&chunk_offsets_usize, children.len(), len)?;
             let mut slots = SmallVec::with_capacity(children.len());
             slots.push(Some(chunk_offsets));
             for (idx, (start, end)) in chunk_offsets_usize

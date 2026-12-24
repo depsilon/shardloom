@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright the Vortex contributors
 
+// ShardLoom carries the Apache-2.0 vortex-io 0.95.0 live-future adapter.
+// The ShardLoom segment admission boundary defers creating a physical source
+// until poll. Sharing only at that later layer loses live unpolled requests.
+
 use std::sync::Arc;
 
 use futures::FutureExt;

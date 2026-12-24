@@ -498,11 +498,9 @@ fn sparse_gather_reads_selected_patches_or_reuses_the_matching_key() {
 
 #[test]
 fn date_gather_rewraps_the_selected_storage_with_its_original_unit() {
-    use vortex::array::{
-        arrays::{Extension, ExtensionArray, extension::ExtensionArrayExt as _},
-        extension::datetime::{Date, TimeUnit},
-    };
+    use vortex::array::arrays::{Extension, ExtensionArray, extension::ExtensionArrayExt as _};
     use vortex::encodings::fastlanes::{FoR, bitpack_compress::bitpack_encode};
+    use vortex::extension::datetime::{Date, TimeUnit};
     let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
     session
         .with_native_execution_context(&CancellationToken::default(), |context| {

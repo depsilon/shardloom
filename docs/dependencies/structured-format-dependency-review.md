@@ -3,7 +3,7 @@
 ## December 24, 2026 Arrow and Parquet 60.2 integration
 
 The [native provider review](vortex-upstream-review.md#december-24-2026-native-provider-integration)
-records the matching Vortex 0.95.0 graph and provenance. The three
+records the matching Vortex 0.97.0 graph and provenance. The three
 requested [Dependabot updates](https://github.com/depsilon/shardloom/pull/1714)
 cover Arrow Buffer, Flight and PyArrow. The root and local patches move
 the Arrow family together. A single 60.2.0 graph keeps data types and

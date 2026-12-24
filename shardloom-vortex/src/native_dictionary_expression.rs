@@ -79,7 +79,7 @@ impl Work {
             capacity_declines
         );
         proof.push_str(
-            " dictionary_text_contract=v1;vortex_0.95.0_DictArray;strict_prepared_utf8_kernels;complete_domain_validation;referenced_values_only;independent_code_and_value_ownership;exact_consumer_value_equality;counts_are_owner_invocations_not_unique_query_rows;decoder_bytes_and_process_rss_unobserved;no_external_engine",
+            " dictionary_text_contract=v1;vortex_0.97.0_DictArray;strict_prepared_utf8_kernels;complete_domain_validation;referenced_values_only;independent_code_and_value_ownership;exact_consumer_value_equality;counts_are_owner_invocations_not_unique_query_rows;decoder_bytes_and_process_rss_unobserved;no_external_engine",
         );
         if self.dictionary_batches > 0 {
             certificate

@@ -5,11 +5,11 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     sync::Arc,
 };
+use vortex::extension::datetime::{TimeUnit, Timestamp};
 use vortex::{
     VortexSessionDefault as _,
     array::{
         dtype::{Nullability, PType, StructFields, UnionVariants, extension::ExtDType},
-        extension::datetime::{TimeUnit, Timestamp},
         flatbuffers::{FlatBuffer, WriteFlatBufferExt as _},
         memory::HostMemorySessionExt as _,
     },

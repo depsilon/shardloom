@@ -319,7 +319,10 @@ impl ExtVTable for Probe {
         stored: Self::StoredMetadata,
         storage: &DType,
     ) -> VortexResult<Self::Metadata> {
-        Ok(ProbeMetadata { stored, storage: storage.clone() })
+        Ok(ProbeMetadata {
+            stored,
+            storage: storage.clone(),
+        })
     }
     fn storage_dtype(metadata: &Self::Metadata) -> DType {
         metadata.storage.clone()
@@ -346,7 +349,11 @@ impl ExtVTable for Probe {
 fn probe(id: u8, child: Scalar) -> Scalar {
     let (dtype, value) = child.into_parts();
     Scalar {
-        dtype: DType::Extension(ExtDType::<Probe>::try_from_storage(id, dtype).unwrap().erased()),
+        dtype: DType::Extension(
+            ExtDType::<Probe>::try_from_storage(id, dtype)
+                .unwrap()
+                .erased(),
+        ),
         value,
     }
 }
@@ -469,7 +476,8 @@ fn scalar_proto_preserves_callback_counts_order_and_lazy_failures() {
         let value = message(Kind::ListValue(pb::ListValue { values }));
         let mut reads = Vec::new();
         for original in [true, false] {
-            let lazy = DType::from_flatbuffer(FlatBuffer::from(bytes.clone()), &session).unwrap();
+            let lazy =
+                DType::malformed_lazy_fixture(FlatBuffer::from(bytes.clone()), &session).unwrap();
             events();
             let result = outcome(|| {
                 if original {

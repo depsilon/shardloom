@@ -372,7 +372,7 @@ fn lazy_fixture(kind: &str) -> DType {
         },
     );
     builder.finish_minimal(root);
-    DType::from_flatbuffer(
+    DType::malformed_lazy_fixture(
         FlatBuffer::align_from(builder.finished_data().to_vec()),
         &VortexSession::empty(),
     )

@@ -37,6 +37,7 @@ mod typed_view;
 mod validate;
 mod validate_walk;
 
+pub use cast::StructCastMode;
 pub use scalar_value::*;
 pub use truncation::*;
 pub use typed_view::*;

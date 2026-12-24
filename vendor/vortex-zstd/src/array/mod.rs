@@ -506,6 +506,80 @@ impl Zstd {
     ) -> VortexResult<VarBinViewArray> {
         selected::decompress(array, indices, ctx)
     }
+
+    /// Materializes a sliced [`ZstdArray`] into an unsliced [`ZstdArray`] containing only the
+    /// slice's logical rows and validity.
+    pub(crate) fn compact_slice(
+        array: ArrayView<'_, Self>,
+        ctx: &mut ExecutionCtx,
+    ) -> VortexResult<ZstdArray> {
+        let dtype = array.dtype();
+        let slice = array
+            .data()
+            .decompress_slice(dtype, &unsliced_validity(array), ctx)?
+            .freeze();
+        let slice_mask = slice.validity.execute_mask(slice.n_rows, ctx)?;
+        let validity = Validity::from_mask(slice_mask, dtype.nullability());
+        let n_values = slice.value_range()?.len();
+        let allocator = ctx.host_allocator();
+        if n_values == 0 {
+            let data = ZstdData::from_storage(FrameStorage::new_in(0, &allocator)?, slice.n_rows);
+            return Self::try_new(dtype.clone(), data, validity);
+        }
+
+        let values_per_frame = array
+            .frame_metadata()
+            .first()
+            .and_then(|frame| usize::try_from(frame.n_values).ok())
+            .filter(|&v| v > 0)
+            .map_or(n_values, |v| v.min(n_values));
+        let count = n_values.div_ceil(values_per_frame);
+        let (active_bytes, frame_byte_starts) = match dtype {
+            DType::Primitive(..) => {
+                let byte_range = slice.primitive_byte_range()?;
+                let bytes = &slice.bytes.as_slice()[byte_range];
+                let step = values_per_frame.checked_mul(slice.byte_width)
+                    .ok_or_else(|| vortex_err!("Native Zstd frame width overflow"))?;
+                let starts = compression_offsets(count, &allocator, |index| {
+                    index.checked_mul(step)
+                        .ok_or_else(|| vortex_err!("Native Zstd primitive frame offset overflow"))
+                })?;
+                (bytes, starts)
+            }
+            DType::Binary(_) | DType::Utf8(_) => {
+                let (bytes, _) = slice.value_bytes()?;
+                let mut remaining = n_values;
+                let mut offset = 0;
+                let starts = compression_offsets(count, &allocator, |_| {
+                    let start = offset;
+                    let values = values_per_frame.min(remaining);
+                    offset = zstd_value_offset(bytes, start, values)?;
+                    remaining -= values;
+                    Ok(start)
+                })?;
+                vortex_ensure_eq!(
+                    offset,
+                    bytes.len(),
+                    "Corrupt zstd values: length-prefixed values do not tile the frame buffer"
+                );
+                (bytes, starts)
+            }
+            _ => vortex_bail!("Unsupported dtype for Zstd array: {dtype}"),
+        };
+
+        // A short slice may not have enough values to train a dictionary.
+        let storage = ZstdData::compress_values(
+            active_bytes,
+            &frame_byte_starts,
+            0,
+            values_per_frame,
+            n_values,
+            false,
+            &allocator,
+        )?;
+        let data = ZstdData::from_storage(storage, slice.n_rows);
+        Self::try_new(dtype.clone(), data, validity)
+    }
 }
 
 #[array_slots(Zstd)]
@@ -1051,6 +1125,24 @@ impl<B> DecompressedSlice<B> {
 }
 
 impl DecompressedSlice {
+    /// Byte range within `bytes` holding this slice's fixed-width primitive values.
+    fn primitive_byte_range(&self) -> VortexResult<Range<usize>> {
+        let Range { start, end } = self.value_range()?;
+        start
+            .checked_mul(self.byte_width)
+            .zip(end.checked_mul(self.byte_width))
+            .filter(|(_, byte_stop)| *byte_stop <= self.bytes.len())
+            .map(|(byte_start, byte_stop)| byte_start..byte_stop)
+            .ok_or_else(|| {
+                vortex_err!(
+                    "Corrupt zstd metadata: values {start}..{end} of {} bytes each are out of \
+                     bounds of the {} byte frame buffer",
+                    self.byte_width,
+                    self.bytes.len()
+                )
+            })
+    }
+
     /// The bounds within `bytes` of the length-prefixed region that should hold exactly this
     /// slice's values.
     ///
@@ -1113,7 +1205,9 @@ impl DecompressedSlice {
 /// a check of its own.
 fn zstd_value_offset(buffer: &[u8], mut offset: usize, count: usize) -> VortexResult<usize> {
     for _ in 0..count {
-        offset += size_of::<ViewLen>() + zstd_value_len(buffer, offset)?;
+        let len = zstd_value_len(buffer, offset)?;
+        offset = offset.checked_add(size_of::<ViewLen>()).and_then(|start| start.checked_add(len))
+            .ok_or_else(|| vortex_err!("Corrupt zstd values: value offset overflow"))?;
     }
     vortex_ensure!(
         offset <= buffer.len(),
@@ -1333,7 +1427,7 @@ impl ZstdData {
     }
 
     fn compress_values(
-        value_bytes: &ByteBuffer,
+        value_bytes: &[u8],
         frame_byte_starts: &[usize],
         level: i32,
         values_per_frame: usize,
@@ -1481,6 +1575,18 @@ impl ZstdData {
         // We compress only the valid elements.
         let values = collect_valid_primitive(parray, ctx)?;
         let n_values = values.len();
+        if n_values == 0 {
+            return Ok(ZstdData::new(
+                None,
+                Vec::new(),
+                ZstdMetadata {
+                    dictionary_size: 0,
+                    frames: Vec::new(),
+                },
+                parray.len(),
+            ));
+        }
+
         let values_per_frame = if values_per_frame > 0 {
             values_per_frame.min(n_values.max(1))
         } else {
@@ -1488,17 +1594,14 @@ impl ZstdData {
         };
 
         let value_bytes = values.buffer_handle().try_to_host_sync()?;
-        // Align frames to buffer alignment. This is necessary for overaligned buffers.
-        let alignment = value_bytes.alignment().as_usize();
         let step_width = values_per_frame
             .checked_mul(byte_width)
-            .and_then(|bytes| bytes.checked_next_multiple_of(alignment))
             .ok_or_else(|| vortex_err!("Native Zstd primitive frame size overflow"))?;
         let value_bytes_len = n_values
             .checked_mul(byte_width)
             .ok_or_else(|| vortex_err!("Native Zstd primitive input size overflow"))?;
         vortex_ensure!(
-            value_bytes.len() == value_bytes_len,
+            value_bytes.len() >= value_bytes_len,
             "Native Zstd primitive buffer has incorrect length"
         );
         let allocator = ctx.host_allocator();
@@ -1509,7 +1612,7 @@ impl ZstdData {
                     .ok_or_else(|| vortex_err!("Native Zstd primitive frame offset overflow"))
             })?;
         let storage = Self::compress_values(
-            &value_bytes,
+            &value_bytes.as_slice()[..value_bytes_len],
             &frame_byte_starts,
             level,
             step_width / byte_width,
@@ -1666,6 +1769,24 @@ impl ZstdData {
         dtype: &DType,
         n_stored_values: usize,
     ) -> VortexResult<usize> {
+        if dtype.is_primitive() {
+            // Fixed-width primitive values make the uncompressed byte size an exact value count.
+            // Deriving it from `uncompressed_size` also handles legacy files where overaligned
+            // primitive frame splitting left `n_values` smaller than the actual values stored in
+            // each frame, as well as older metadata that left `n_values` at zero.
+            let uncompressed_size = frame_uncompressed_size(frame_meta)?;
+            let byte_width = Self::byte_width(dtype);
+            vortex_ensure_eq!(
+                uncompressed_size % byte_width,
+                0,
+                "Corrupt zstd metadata: primitive frame uncompressed size {} is not a multiple of \
+                 byte width {}",
+                uncompressed_size,
+                byte_width
+            );
+            return Ok(uncompressed_size / byte_width);
+        }
+
         if frame_meta.n_values != 0 {
             return usize::try_from(frame_meta.n_values).map_err(|_| {
                 vortex_err!(
@@ -1673,12 +1794,6 @@ impl ZstdData {
                     frame_meta.n_values
                 )
             });
-        }
-
-        if dtype.is_primitive() {
-            // Possibly older primitive-only metadata that just didn't store this. Fixed-width
-            // values make the byte count an exact value count.
-            return Ok(frame_uncompressed_size(frame_meta)? / Self::byte_width(dtype));
         }
 
         // The same fallback would read a byte count as a value count for variable-width
@@ -1915,21 +2030,7 @@ impl ZstdData {
         let slice = slice.freeze();
         match dtype {
             DType::Primitive(..) => {
-                let Range { start, end } = slice.value_range()?;
-                let byte_range = start
-                    .checked_mul(slice.byte_width)
-                    .zip(end.checked_mul(slice.byte_width))
-                    .filter(|(_, byte_stop)| *byte_stop <= slice.bytes.len())
-                    .map(|(byte_start, byte_stop)| byte_start..byte_stop)
-                    .ok_or_else(|| {
-                        vortex_err!(
-                            "Corrupt zstd metadata: values {start}..{end} of {} bytes each are \
-                             out of bounds of the {} byte frame buffer",
-                            slice.byte_width,
-                            slice.bytes.len()
-                        )
-                    })?;
-                let slice_values_buffer = slice.bytes.slice(byte_range);
+                let slice_values_buffer = slice.bytes.slice(slice.primitive_byte_range()?);
                 let mask = slice.validity.execute_mask(slice.n_rows, ctx)?;
                 let values =
                     if mask.all_true() {
@@ -2123,6 +2224,7 @@ mod tests {
 
     use super::DecompressedSlice;
     use super::ViewLen;
+    use super::ZstdData;
     use super::append_slice_to_varbin;
     use super::reconstruct_views;
     use super::try_reconstruct_views;
@@ -2442,6 +2544,41 @@ mod tests {
         let zstd = Zstd::from_primitive(&values, 0, 128, &mut ctx)?;
         let decoded = zstd.slice(10..20)?.execute::<PrimitiveArray>(&mut ctx)?;
         assert!(matches!(decoded.validity()?, Validity::AllInvalid));
+        Ok(())
+    }
+
+    #[test]
+    fn test_zstd_data_validate_slice_bounds() -> VortexResult<()> {
+        let mut ctx = SESSION.create_execution_ctx();
+        let values = PrimitiveArray::from_iter([1i32, 2, 3, 4]);
+        let dtype = values.dtype().clone();
+        let base = ZstdData::from_primitive(&values, 0, 0, &mut ctx)?;
+
+        // slice_start > slice_stop
+        let mut bad = base.clone();
+        bad.slice_start = 3;
+        bad.slice_stop = 2;
+        let err = bad
+            .validate(&dtype, 0, &Validity::NonNullable)
+            .expect_err("expected invalid slice range")
+            .to_string();
+        assert!(err.contains("Invalid slice range 3..2"), "got {err:?}");
+
+        // slice_stop > unsliced_n_rows
+        let mut bad = base;
+        bad.slice_stop = bad.unsliced_n_rows + 1;
+        let err = bad
+            .validate(
+                &dtype,
+                bad.slice_stop - bad.slice_start,
+                &Validity::NonNullable,
+            )
+            .expect_err("expected slice stop overflow")
+            .to_string();
+        assert!(
+            err.contains("Slice stop 5 exceeds unsliced row count 4"),
+            "got {err:?}"
+        );
         Ok(())
     }
 }

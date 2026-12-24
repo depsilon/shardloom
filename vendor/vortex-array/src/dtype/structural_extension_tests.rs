@@ -84,7 +84,10 @@ impl ExtVTable for Probe {
         stored: Self::StoredMetadata,
         storage: &DType,
     ) -> VortexResult<Self::Metadata> {
-        Ok(ProbeMetadata { stored, storage: storage.clone() })
+        Ok(ProbeMetadata {
+            stored,
+            storage: storage.clone(),
+        })
     }
     fn storage_dtype(metadata: &Self::Metadata) -> DType {
         metadata.storage.clone()
@@ -150,14 +153,14 @@ fn structural_extension_metadata_dispatch_and_clone_order() {
     assert_eq!(*events.lock(), ["hash1", "hash2"]);
     events.lock().clear();
     let converted = a.as_nullable();
-    // The declaration already owns the normalized nullable child.
-    assert_eq!(*events.lock(), ["clone1"]);
+    // A change of storage nullability drafts both extension layers.
+    assert_eq!(*events.lock(), ["clone1", "clone2"]);
     assert!(converted.is_nullable());
     assert!(!a.is_nullable());
     assert!(converted.eq_ignore_nullability(&a));
     events.lock().clear();
     drop(converted);
-    assert_eq!(*events.lock(), ["drop1"]);
+    assert_eq!(*events.lock(), ["drop1", "drop2"]);
 }
 
 #[test]
@@ -182,16 +185,15 @@ fn structural_extension_conversion_preserves_identity_and_unwind_order() {
         .with_nullability(Nullability::NonNullable)
         .downcast::<Probe>();
     assert!(!Arc::ptr_eq(&typed, &new_typed));
-    // The typed API asks the normalized declaration for non-nullable
-    // storage again. Both extension layers need a fresh value.
-    assert_eq!(*events.lock(), ["clone1", "clone2"]);
+    // The typed API drafts the root, reusing unchanged nested storage.
+    assert_eq!(*events.lock(), ["clone1"]);
     let (DType::Extension(before), DType::Extension(after)) =
         (typed.storage_dtype(), new_typed.storage_dtype())
     else {
         unreachable!()
     };
     assert_eq!(before, after);
-    assert!(!Arc::ptr_eq(
+    assert!(Arc::ptr_eq(
         &before.clone().downcast::<Probe>(),
         &after.clone().downcast::<Probe>()
     ));

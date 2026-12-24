@@ -3,6 +3,7 @@
 // Modified by ShardLoom on 2026-10-21: admit shared row-offset storage and
 // propagate reader-cache admission errors.
 
+mod plugin;
 pub(crate) mod reader;
 pub mod writer;
 
@@ -10,7 +11,6 @@ use std::alloc::Layout as AllocationLayout;
 use std::ops::Deref;
 use std::sync::Arc;
 
-use vortex_array::EmptyMetadata;
 use vortex_array::dtype::DType;
 use vortex_array::memory::HostAllocatorRef;
 use vortex_array::memory::HostMemoryReservation;
@@ -25,7 +25,6 @@ use vortex_session::registry::CachedId;
 use crate::Layout;
 use crate::LayoutChildType;
 use crate::LayoutChildren;
-use crate::LayoutDeserializeArgs;
 use crate::LayoutId;
 use crate::LayoutParts;
 use crate::LayoutReaderContext;
@@ -77,32 +76,22 @@ impl Deref for ChunkOffsets {
     }
 }
 
+/// The chunks are the layout's children, so there is nothing more to describe.
+impl std::fmt::Display for ChunkedData {
+    fn fmt(&self, _f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        Ok(())
+    }
+}
+
 /// A layout partitioned into independently readable row chunks.
 pub type ChunkedLayout = Layout<Chunked>;
 
 impl VTable for Chunked {
     type LayoutData = ChunkedData;
-    type Metadata = EmptyMetadata;
 
     fn id(&self) -> LayoutId {
         static ID: CachedId = CachedId::new("vortex.chunked");
         *ID
-    }
-
-    fn metadata(_layout: &Layout<Self>) -> Self::Metadata {
-        EmptyMetadata
-    }
-
-    fn deserialize(
-        &self,
-        args: &LayoutDeserializeArgs<'_>,
-        _metadata: &EmptyMetadata,
-    ) -> VortexResult<Self::LayoutData> {
-        let chunk_offsets = chunk_offsets(args.children, Some(args.session.host_allocator()))?;
-        if chunk_offsets.last().copied() != Some(args.row_count) {
-            vortex_bail!("Chunked child row counts do not add up to parent row count");
-        }
-        Ok(ChunkedData { chunk_offsets })
     }
 
     fn child_dtype(layout: &Layout<Self>, _idx: usize) -> VortexResult<DType> {

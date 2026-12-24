@@ -12,10 +12,10 @@ use vortex::array::{
         PrimitiveArray, StructArray,
     },
     dtype::{DType, DecimalDType, FieldNames, Nullability, PType},
-    extension::datetime::{Date, TimeUnit},
     scalar::Scalar,
     validity::Validity,
 };
+use vortex::extension::datetime::{Date, TimeUnit};
 
 fn measure(function: Function, dtype: &DType) -> Measure {
     Measure {

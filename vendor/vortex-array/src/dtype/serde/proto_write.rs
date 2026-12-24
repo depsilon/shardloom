@@ -150,6 +150,10 @@ fn leaf(dtype: &DType) -> DtypeType {
         DType::Utf8(nullable) => DtypeType::Utf8(pb::Utf8 {
             nullable: (*nullable).into(),
         }),
+        DType::FixedSizeBinary(size, nullable) => DtypeType::FixedSizeBinary(pb::FixedSizeBinary {
+            size: *size,
+            nullable: (*nullable).into(),
+        }),
         DType::Binary(nullable) => DtypeType::Binary(pb::Binary {
             nullable: (*nullable).into(),
         }),

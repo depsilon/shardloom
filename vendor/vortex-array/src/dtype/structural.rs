@@ -63,6 +63,11 @@ pub(super) fn equal(lhs: &DType, rhs: &DType, ignore_nullability: bool) -> bool 
                         return false;
                     }
                 }
+                (DType::FixedSizeBinary(a, na), DType::FixedSizeBinary(b, nb)) => {
+                    if a != b || (!ignore_nullability && na != nb) {
+                        return false;
+                    }
+                }
                 (DType::Primitive(a, na), DType::Primitive(b, nb)) => {
                     if a != b || (!ignore_nullability && na != nb) {
                         return false;
@@ -164,6 +169,7 @@ pub(super) fn equal(lhs: &DType, rhs: &DType, ignore_nullability: bool) -> bool 
                 | (DType::Decimal(..), _)
                 | (DType::Utf8(_), _)
                 | (DType::Binary(_), _)
+                | (DType::FixedSizeBinary(..), _)
                 | (DType::List(..), _)
                 | (DType::FixedSizeList(..), _)
                 | (DType::Map(..), _)
@@ -231,6 +237,12 @@ pub(super) fn hash<H: Hasher>(dtype: &DType, state: &mut H, ignore_nullability: 
                 match dtype {
                     DType::Null => {}
                     DType::Bool(n) | DType::Utf8(n) | DType::Binary(n) | DType::Variant(n) => {
+                        if !ignore_nullability {
+                            n.hash(state);
+                        }
+                    }
+                    DType::FixedSizeBinary(size, n) => {
+                        size.hash(state);
                         if !ignore_nullability {
                             n.hash(state);
                         }
