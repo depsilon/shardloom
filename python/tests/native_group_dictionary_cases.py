@@ -1,12 +1,65 @@
-"""Exercise mixed grouping through the same five public front doors."""
+"""Exercise shared grouping and distinct aggregation through the same five public front doors."""
 
 from pathlib import Path
 import tempfile
 
 
-def check_mixed_groups(test):
+def _write_inputs(test, root, table):
     import pyarrow.orc as orc
     import pyarrow.parquet as pq
+
+    pa, native = test.pa, test.native
+    for suffix in ("parquet", "arrow", "orc", "vortex"):
+        path = Path(root) / f"readings.{suffix}"
+        if suffix == "parquet":
+            pq.write_table(table, path, row_group_size=16384, use_dictionary=True)
+        elif suffix == "orc":
+            orc.write_table(table, path, stripe_size=65536)
+        elif suffix == "arrow":
+            with pa.OSFile(str(path), "wb") as output, pa.ipc.new_file(output, table.schema) as writer:
+                writer.write_table(table, max_chunksize=4096)
+        else:
+            source = "memory://readings"
+            test.session.plan(
+                native.Relation.scan(source),
+                sources=[(source, test.session.from_arrow(table))],
+            ).write(path, "write_vortex")
+        yield suffix, path
+
+
+def check_integer_distinct(test):
+    import shardloom as sl
+    from shardloom import functions as f
+
+    # A compact first range, overlapping pages, and outliers on both sides.
+    values = [None if i % 23 == 0 else (i * 73) % 8191 - 4095 for i in range(65559)]
+    values[40960:40964] = [-(1 << 60), 1 << 60, -(1 << 60), 0]
+    keep = [None if i % 31 == 0 else i % 3 == 0 for i in range(len(values))]
+    wanted = [dict(unique_count=len({v for v in values if v is not None}),
+                   accepted=len({v for v, k in zip(values, keep) if k and v is not None}))]
+    native = test.native
+    table = test.pa.table({"v": values, "keep": keep})
+    with tempfile.TemporaryDirectory() as root, \
+            sl.context(transport="native", memory_bytes=128 << 20, max_parallelism=2) as ctx:
+        for suffix, path in _write_inputs(test, root, table):
+            with test.subTest(suffix=suffix):
+                frame = ctx.read(path).agg(
+                    f.count_distinct("v").alias("unique_count"),
+                    f.count_distinct("v").filter(f.col("keep")).alias("accepted"),
+                )
+                typed = native.Relation.scan(str(path)).aggregate([], [
+                    native.AggregateMeasure("count_distinct", "v", "unique_count"),
+                    native.AggregateMeasure("count_distinct", "v", "accepted", filter_column="keep"),
+                ])
+                sql = ("SELECT COUNT(DISTINCT v) AS unique_count,"
+                       f"COUNT(DISTINCT v) FILTER (WHERE keep) AS accepted FROM '{path}'")
+                tables = test.all_surfaces(frame, typed, sql)
+                test.assertEqual(len(tables), 5)
+                for actual in tables:
+                    test.assertEqual(actual.to_pylist(), wanted)
+
+
+def check_mixed_groups(test):
     import shardloom as sl
     from shardloom import functions as f
 
@@ -33,21 +86,7 @@ def check_mixed_groups(test):
                            total=float(sum(present)) if present else None))
     with tempfile.TemporaryDirectory() as root, \
             sl.context(transport="native", memory_bytes=128 << 20, max_parallelism=2) as ctx:
-        for suffix in ("parquet", "arrow", "orc", "vortex"):
-            path = Path(root) / f"readings.{suffix}"
-            if suffix == "parquet":
-                pq.write_table(table, path, row_group_size=16384, use_dictionary=True)
-            elif suffix == "orc":
-                orc.write_table(table, path, stripe_size=65536)
-            elif suffix == "arrow":
-                with pa.OSFile(str(path), "wb") as output, pa.ipc.new_file(output, table.schema) as writer:
-                    writer.write_table(table, max_chunksize=4096)
-            else:
-                source = "memory://readings"
-                test.session.plan(
-                    native.Relation.scan(source),
-                    sources=[(source, test.session.from_arrow(table))],
-                ).write(path, "write_vortex")
+        for suffix, path in _write_inputs(test, root, table):
             for keys in (["area", "band"], ["band", "area"]):
                 with test.subTest(suffix=suffix, keys=keys):
                     order = ["area", "band"]

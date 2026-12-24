@@ -73,23 +73,86 @@ impl RowCoverage {
         }
     }
 
+    /// Exclusive access allows a worker to count first insertions without
+    /// an atomic read-modify-write on every input row.
+    #[inline]
+    pub(super) fn insert(&mut self, row: usize) -> bool {
+        let word = self.words.values[row / BITS].get_mut();
+        let bit = 1_u64 << (row % BITS);
+        let new = *word & bit == 0;
+        *word |= bit;
+        new
+    }
+
+    /// The caller has proved equal coordinate origins and extents. Count
+    /// only newly covered bits, including the final partial word.
+    pub(super) fn union(
+        &mut self,
+        other: &Self,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<u64> {
+        if self.words.values.len() != other.words.values.len() {
+            return Err(failed("coverage word counts differ"));
+        }
+        let mut added = 0;
+        for (i, (word, incoming)) in self
+            .words
+            .values
+            .iter_mut()
+            .zip(&other.words.values)
+            .enumerate()
+        {
+            if i.is_multiple_of(1024) {
+                context.check_cancelled()?;
+            }
+            let word = word.get_mut();
+            let bits = incoming.load(Ordering::Relaxed);
+            added += u64::from((bits & !*word).count_ones());
+            *word |= bits;
+        }
+        Ok(added)
+    }
+
     /// Called only after the last probe (including every range task) has
     /// completed. The task joins provide synchronization. Bits carry no payload.
     pub(super) fn for_each_unmatched(
         &self,
         rows: usize,
         context: &NativeExecutionContext<'_>,
+        visit: impl FnMut(usize) -> Result<()>,
+    ) -> Result<()> {
+        self.visit::<false>(rows, context, visit)
+    }
+
+    pub(super) fn for_each_marked(
+        &self,
+        rows: usize,
+        context: &NativeExecutionContext<'_>,
+        visit: impl FnMut(usize) -> Result<()>,
+    ) -> Result<()> {
+        self.visit::<true>(rows, context, visit)
+    }
+
+    fn visit<const MARKED: bool>(
+        &self,
+        rows: usize,
+        context: &NativeExecutionContext<'_>,
         mut visit: impl FnMut(usize) -> Result<()>,
     ) -> Result<()> {
         if self.words.values.len() != rows.div_ceil(BITS) {
-            return Err(failed("outer join match bitmap differs from build extent"));
+            return Err(failed(if MARKED {
+                "membership bitmap differs from domain extent"
+            } else {
+                "outer join match bitmap differs from build extent"
+            }));
         }
         for (word_index, word) in self.words.values.iter().enumerate() {
             if word_index.is_multiple_of(16) {
                 context.check_cancelled()?;
             }
             let start = word_index * BITS;
-            let mut remaining = !word.load(Ordering::Relaxed);
+            let bits = word.load(Ordering::Relaxed);
+            let mut remaining = if MARKED { bits } else { !bits };
             while remaining != 0 {
                 let row = start + remaining.trailing_zeros() as usize;
                 if row >= rows {

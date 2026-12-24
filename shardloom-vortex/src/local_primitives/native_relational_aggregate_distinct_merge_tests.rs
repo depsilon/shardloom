@@ -6,6 +6,9 @@ use shardloom_exec::compute_pool::CancellationToken;
 use std::ops::Range;
 use vortex::array::arrays::{BoolArray, DictArray, PrimitiveArray, VarBinViewArray};
 
+#[path = "native_relational_aggregate_integer_distinct_tests.rs"]
+mod integer_distinct_tests;
+
 fn measure(function: Function, column: Option<&str>, dtype: DType) -> Measure {
     let distinct = function == Function::CountDistinct;
     Measure {
