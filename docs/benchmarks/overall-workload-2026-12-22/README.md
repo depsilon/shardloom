@@ -1,6 +1,19 @@
 # Overall workload, December 22
 
-The [resident join build](resident-join-input/README.md) is the current
+The [ordered witness build](shared-witness-index/README.md) is the
+current four-input reference. All 444 answers verified. The Parquet
+workflow fell from 10.656180 to 10.555496 s. The
+[timing tables](shared-witness-index/timings.md) separate all 111 calls
+from the 109 common competitor answers.
+
+The [grouped partial trial](grouped-source-partials/README.md) avoided
+one pass over 4,881,060 rows on separate Parquet and Vortex fixtures.
+The full Parquet workflow rose to 10.945786 s, so the reference stands.
+
+The [grouped input build](grouped-input-demand/README.md) was the prior
+four-input reference. Its 111 Parquet workflows took 10.656180 s.
+
+The [resident join build](resident-join-input/README.md) was an earlier
 four-input reference. All 444 answers verified. Parquet SQL through Arrow
 fell from 10.884283 to 10.880347 s. ORC and IPC took longer. The
 [timing tables](resident-join-input/timings.md) separate all 111 calls
