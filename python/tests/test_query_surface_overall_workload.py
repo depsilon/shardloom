@@ -583,6 +583,17 @@ if loaded:
         self.check_reader_pair("grouped-validation", "vortex", (
             (23_089_546_126, 23_597_784_749), (23_739_791_210, 24_258_268_591)))
 
+    def test_shared_witness_index_replay_all_four_inputs(self):
+        root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
+        folder = root / "shared-witness-index"
+        self.check_transition(root / "grouped-input-demand", folder, 110, 0)
+        self.check_four_inputs(folder, "retain", {
+            "ShardLoom": (10_161_699_836, 10_555_495_697),
+            "Vortex": (18_798_974_540, 19_313_727_754),
+            "ORC": (14_508_987_928, 14_892_182_627),
+            "IPC": (9_659_887_915, 10_044_028_211),
+        })
+
     def test_grouped_input_demand_replay_all_four_inputs(self):
         root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
         folder = root / "grouped-input-demand"
