@@ -686,5 +686,17 @@ thread_local! {
 }
 
 #[cfg(all(test, feature = "vortex-write"))]
+fn assert_replaced_after_span(error: &str) {
+    assert!(AFTER_EQUAL_SPAN.with(|hook| hook.borrow().is_none()));
+    // A prefetched read may observe the replacement before the caller's
+    // final fence. Both observers must refuse the exact same generation.
+    assert!(
+        error.contains("prepared source changed; prepare the source again")
+            || error.contains("prepared source generation invalidated; prepare the source again"),
+        "{error}"
+    );
+}
+
+#[cfg(all(test, feature = "vortex-write"))]
 #[path = "native_artifact_comparison_tests.rs"]
 mod tests;

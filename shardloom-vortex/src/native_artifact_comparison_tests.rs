@@ -241,8 +241,7 @@ fn complete_comparison_rejects_replaced_source_after_equal_spans() {
         let error = compare_native_artifacts(&left, &right, limits())
             .unwrap_err()
             .to_string();
-        assert!(error.contains("prepared source changed"), "{error}");
-        assert!(AFTER_EQUAL_SPAN.with(|hook| hook.borrow().is_none()));
+        assert_replaced_after_span(&error);
     }
 }
 
