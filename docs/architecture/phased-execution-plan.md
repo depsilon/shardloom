@@ -466,6 +466,12 @@ records completed decisions. Preserve the per-request regressions.
     - [ ] 5. Carry exact field demand through star, fanout, outer and
       subquery joins. Keep explicit selections, wildcard semantics, keys,
       hidden validation obligations and deterministic failure order.
+      - [x] [Signed membership](../benchmarks/overall-workload-2026-12-22/signed-membership/README.md)
+        retains the exact shared index on eligible semi and anti joins.
+        The full Parquet workflow rose from 15.167200 to 15.451636 s.
+        All 444 answers verified. Q4 and Q22 improved on every input.
+        Retain `0b9008510` by maintainer exception and preserve the
+        scored drop. Remaining demand work covers other join shapes.
     - [ ] 6. Check DISTINCT and mixed groups for repeated dictionary
       validation, hashing and remapping across batches and generations.
     - [ ] 7. Compare local reduction with state growth and final merge work.
