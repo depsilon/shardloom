@@ -70,7 +70,7 @@ fn failed(reason: &str) -> ShardLoomError {
     ))
 }
 
-// Pinned hashbrown 0.17.1: at least twice the maximum entries, one control byte
+// Pinned hashbrown 0.17.2: at least twice the maximum entries, one control byte
 // per bucket and conservative control/alignment padding. No table growth occurs
 // after the single fallible reservation below.
 fn table_bytes(entries: usize, entry_bytes: usize) -> Result<usize> {
