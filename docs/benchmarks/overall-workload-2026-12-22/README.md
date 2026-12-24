@@ -1,10 +1,14 @@
 # Overall workload, December 22
 
-The [signed membership build](signed-membership/README.md) is the
-current four-input reference by maintainer exception. All 444 answers
-verified. Parquet SQL through Arrow rose from 15.167200 s to 15.451636 s.
-The [tables](signed-membership/timings.md) preserve the scored drop and
-separate all 111 calls from the 109 matching competitor answers.
+The [mixed group build](mixed-group-ordinals/README.md) is the current
+four-input reference. All 444 answers verified. Parquet SQL through Arrow
+fell from 15.451636 s to 14.542350 s. The
+[tables](mixed-group-ordinals/timings.md) separate all 111 calls from
+the 109 matching competitor answers.
+
+The [signed membership build](signed-membership/README.md) became the
+parent by maintainer exception. Its [tables](signed-membership/timings.md)
+preserve the scored drop from 15.167200 s to 15.451636 s.
 
 The [ordered witness index](ordered-witness-index/README.md) lowered
 Parquet SQL through Arrow from 16.236823 s to 15.167200 s.

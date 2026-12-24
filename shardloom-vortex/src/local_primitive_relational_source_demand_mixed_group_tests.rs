@@ -198,6 +198,80 @@ fn parquet_mixed_group_distinct_keeps_aliases_null_order_and_offset() {
     }
 }
 
+#[cfg(debug_assertions)]
+#[test]
+fn parquet_mixed_group_shares_positions_after_physical_code_rotation() {
+    use crate::local_primitives::native_relational_observation::Session;
+    // An occupied label can have a different physical code in every row group.
+    // Every page covers all pairs and uses integer keys on both sides of zero.
+    let counts = 4 * GROUP;
+    let labels = (0..257)
+        .map(|i| format!("different long label {i}"))
+        .collect::<Vec<_>>();
+    let label = |row: usize| (row % GROUP + 19 * (row / GROUP)) % labels.len();
+    let number = |row: usize| i64::try_from(row % GROUP / labels.len() % 13).unwrap() - 8;
+    let mut expected = std::collections::BTreeMap::new();
+    for row in 0..counts {
+        *expected
+            .entry((labels[label(row)].clone(), number(row)))
+            .or_insert(0_u64) += 1;
+    }
+    let batch = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![
+            Field::new("district", DataType::Utf8, false),
+            Field::new("sector", DataType::Int64, false),
+        ])),
+        vec![
+            Arc::new(StringArray::from_iter_values(
+                (0..counts).map(|row| &labels[label(row)]),
+            )),
+            Arc::new(Int64Array::from_iter_values((0..counts).map(number))),
+        ],
+    )
+    .unwrap();
+    let fixture = ParquetFixture::with_properties(
+        batch,
+        WriterProperties::builder()
+            .set_max_row_group_row_count(Some(GROUP))
+            .set_dictionary_enabled(true)
+            .build(),
+    );
+    for keys in [["district", "sector"], ["sector", "district"]] {
+        let plan = aggregate(
+            fixture.scan(&[], None),
+            &keys,
+            vec![measure("count", None, "hits")],
+        );
+        let prepared = prepare_with_policy(&fixture, with_parallelism(1, 128 << 20), &plan);
+        let pool = prepared.session.shared_memory_pool();
+        let observed = Session::start();
+        let result = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        let work = observed.finish();
+        assert_eq!(work.mixed_directory_builds, 1);
+        assert_eq!(work.mixed_directory_rows, counts as u64);
+        assert!(work.mixed_label_remaps >= (3 * labels.len()) as u64);
+        assert_eq!(work.key_exact_lookups, expected.len() as u64);
+        assert_eq!(work.key_cache_hits, (counts - expected.len()) as u64);
+        assert_eq!(work.variable_hash_on_demand_values, expected.len() as u64);
+        let rows = json_rows(&result);
+        assert_eq!(rows.len(), expected.len());
+        let mut remaining = expected.clone();
+        for row in rows {
+            let pair = (
+                row["district"].as_str().unwrap().to_owned(),
+                row["sector"].as_i64().unwrap(),
+            );
+            assert_eq!(row["hits"], remaining.remove(&pair).unwrap());
+        }
+        assert!(remaining.is_empty());
+        assert!(result.execution.native_io_certificate.is_certified());
+        drop((result, prepared));
+        assert_eq!(pool.snapshot().reserved_bytes, 0);
+    }
+}
+
 #[test]
 fn parquet_mixed_group_keeps_physical_codes_for_both_key_orders() {
     for dictionary in [true, false] {

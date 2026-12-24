@@ -16,14 +16,22 @@ use vortex::array::{ArrayRef, dtype::DType};
 mod dictionary;
 use dictionary::EpochDomainMap;
 
+#[path = "native_relational_set_mixed.rs"]
+mod mixed;
+
+#[cfg(test)]
+#[path = "native_relational_set_mixed_tests.rs"]
+mod mixed_tests;
+
 #[path = "native_relational_set_distinct.rs"]
 mod distinct;
 pub(super) use distinct::Contributions;
 
-// A set can retain one of these exact domains, never both. Neither
-// retains the batch or changes ownership of the full membership index.
+// A set retains at most one exact domain. None keeps the input batch
+// or takes ownership of the full membership index.
 enum Domain {
     Dictionary(EpochDomainMap),
+    Mixed(Box<mixed::Directory>),
     Contributions(Contributions),
 }
 
@@ -522,7 +530,9 @@ impl<'a> RowSet<'a> {
         if other.is_none()
             && self.fields.len() == 1
             && matches!(self.fields[0].1, DType::Utf8(_) | DType::Binary(_))
-            && let Some((domain, valid, codes, binary)) = batch.variable_dict_epoch()
+            && let Some((domain, valid, codes, binary)) = batch
+                .dictionary_input()
+                .and_then(Batch::variable_dict_epoch)
             && let Some(mut slots) = EpochDomainMap::admit(
                 match self.epoch_domain.take() {
                     Some(Domain::Dictionary(domain)) => Some(domain),
@@ -557,6 +567,28 @@ impl<'a> RowSet<'a> {
             )?;
             self.epoch_domain = next.map(Domain::Dictionary);
             return Ok(result);
+        }
+        if other.is_none()
+            && self.nulls_equal
+            && self.fields.len() == 2
+            && let Some(pair) = batch.dictionary_input().and_then(mixed::Pair::bind)
+            && let Some(mut directory) = pair.admit(self.epoch_domain.take(), context)?
+        {
+            pair.visit(
+                &mut directory,
+                context,
+                |row| self.intern_row(batch, row, &mut selected, None, None, context),
+                mapping,
+            )?;
+            let count = self.publish_selected_rows(
+                batch,
+                &selected.finish(),
+                context,
+                batch_rows,
+                consume,
+            )?;
+            self.epoch_domain = Some(Domain::Mixed(directory));
+            return Ok(count);
         }
         let previous = match self.epoch_domain.take() {
             Some(Domain::Contributions(coverage)) => Some(coverage),
