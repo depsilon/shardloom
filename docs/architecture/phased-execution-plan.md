@@ -536,6 +536,12 @@ records completed decisions. Preserve the per-request regressions.
       scan reductions. Count decoded, validated and consumed rows separately.
     - [ ] 11. Check lookup, range, membership and text predicates against
       clustered and scattered selections. Distinguish reads from probes.
+      - [x] [Shared join filters](../benchmarks/overall-workload-2026-12-22/join-domains/README.md)
+        keep the correlated predicate and exclude only impossible members.
+        All four inputs verified 111 answers. Retain `a1e2bb030` at
+        13.171430 s for Parquet SQL through Arrow. Q07 engine time fell
+        21.3% on Parquet and 20.9% on IPC. Direct Vortex stayed close
+        to its parent. Check held text obligations separately.
     - [ ] 12. Establish whether set operations or subqueries still repeat
       work on the same source. Preserve first occurrence, NULLs, later
       errors, one-shot sources and every occurrence owed by UNION ALL.
