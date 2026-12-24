@@ -511,6 +511,8 @@ impl MemoryBatchSourceBuilder {
             intake_columnar_allocation_bytes_transferred: 0,
             transfer_report: self.transfer_report,
             metadata: Some(credit),
+            #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+            local_batch_capacity: None,
             is_batch: self.is_batch,
             generated_range: None,
         })))

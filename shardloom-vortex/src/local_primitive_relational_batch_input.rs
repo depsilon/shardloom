@@ -702,6 +702,18 @@ struct SourceState {
     directory_read: Cell<bool>,
 }
 
+impl SourceState {
+    fn advance(&self) -> Result<()> {
+        self.next_batch.set(
+            self.next_batch
+                .get()
+                .checked_add(1)
+                .ok_or_else(|| failed("input batch ordinal overflow"))?,
+        );
+        Ok(())
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Consumption {
     Query,
@@ -1199,6 +1211,20 @@ impl Execution<'_, '_> {
             self.validate_input(declaration, &source, transport_bounds)?;
             let released = source.batch_release_witness()?;
             self.record_input(&source, context)?;
+            #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+            if !declaration.external()
+                && !usage.detach_before_consume
+                && let Some(recorder) = &mut recorder
+                && recorder.accepts_local_batch(&source)
+            {
+                let array = recorder.record_local_batch(source, context)?;
+                if consumption == Consumption::Query {
+                    consume(filter_status, array)?;
+                }
+                drop(owner);
+                state.advance()?;
+                continue;
+            }
             let array = source.batch_array(context)?;
             if let Some(recorder) = &mut recorder {
                 let mut copied = replay::CopyStats::default();
@@ -1239,13 +1265,7 @@ impl Execution<'_, '_> {
                 verify_released(&released)?;
                 drop(owner);
             }
-            state.next_batch.set(
-                state
-                    .next_batch
-                    .get()
-                    .checked_add(1)
-                    .ok_or_else(|| failed("input batch ordinal overflow"))?,
-            );
+            state.advance()?;
         }
     }
 }

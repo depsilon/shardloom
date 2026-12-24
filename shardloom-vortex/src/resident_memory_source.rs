@@ -64,7 +64,7 @@ mod arrow_intake;
 #[path = "resident_memory_columnar_coverage.rs"]
 mod columnar_coverage;
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io", unix))]
-pub(crate) use columnar_coverage::DetachedColumnarBatch;
+pub(crate) use columnar_coverage::{ColumnarIntake, DetachedColumnarBatch};
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io", unix))]
 pub(crate) use owned_intake::retain_metadata as retain_columnar_metadata;
 
@@ -129,6 +129,10 @@ struct MemorySourceOwner {
     // Every copied/transferred payload buffer also holds this credit, including
     // cloned/sliced child buffers. Generated ranges have their own compact owner.
     metadata: Option<Arc<MemoryLease>>,
+    // Complete intake capacity for a private local batch, including metadata.
+    // Caller-owned batches and arbitrary native views cannot provide this.
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+    local_batch_capacity: Option<u64>,
     is_batch: bool,
     generated_range: Option<generated_range::GeneratedInt64Range>,
 }
@@ -273,6 +277,8 @@ impl ResidentMemorySource {
             intake_columnar_allocation_bytes_transferred: 0,
             transfer_report: NativeTransferReport::default(),
             metadata: Some(metadata),
+            #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+            local_batch_capacity: None,
             is_batch: false,
             generated_range: None,
         })))
@@ -388,6 +394,8 @@ impl ResidentMemorySource {
             intake_columnar_allocation_bytes_transferred: 0,
             transfer_report: NativeTransferReport::default(),
             metadata: Some(metadata),
+            #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+            local_batch_capacity: None,
             is_batch,
             generated_range: None,
         })))
@@ -409,6 +417,38 @@ impl ResidentMemorySource {
         }
         context.check_cancelled()?;
         Ok(&self.0.array)
+    }
+
+    /// Only the complete allocation receipt from local intake can transfer to
+    /// resident replay. Reject slices pinning excess backing or disproportionate
+    /// wrapper storage. The grant already covers every retained allocation.
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+    pub(crate) fn replay_capacity(&self) -> Option<u64> {
+        if self.0.is_batch && Arc::strong_count(&self.0) == 1 {
+            self.0.local_batch_capacity
+        } else {
+            None
+        }
+    }
+
+    /// Consume the producer handle. Only the array, its owned buffers and
+    /// schema lease survive. Neither a session nor a source cursor moves with it.
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+    pub(crate) fn into_replay_array(self) -> Result<ArrayRef> {
+        if self.replay_capacity().is_none() {
+            return Err(memory_error(
+                "native replay requires a complete private local batch",
+            ));
+        }
+        let owner = Arc::try_unwrap(self.0)
+            .map_err(|_| memory_error("native replay input must have a single owner"))?;
+        let metadata = owner
+            .metadata
+            .ok_or_else(|| memory_error("native replay metadata is absent"))?;
+        owner
+            .array
+            .with_retained_owner(metadata)
+            .map_err(native_error)
     }
 
     pub(crate) fn batch_release_witness(&self) -> Result<std::sync::Weak<MemoryLease>> {
