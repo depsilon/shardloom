@@ -501,6 +501,17 @@ if loaded:
         self.check_reader_pair("grouped-validation", "vortex", (
             (23_089_546_126, 23_597_784_749), (23_739_791_210, 24_258_268_591)))
 
+    def test_ranked_values_replay_all_four_inputs(self):
+        root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
+        folder = root / "ranked-values"
+        self.check_transition(root / "join-domains", folder, 110, 0)
+        self.check_four_inputs(folder, "retain", {
+            "ShardLoom": (12_280_920_873, 12_678_325_999),
+            "Vortex": (19_552_553_371, 20_058_487_045),
+            "ORC": (16_681_461_707, 17_062_695_840),
+            "IPC": (11_510_204_415, 11_889_922_544),
+        })
+
     def test_join_domains_replay_all_four_inputs(self):
         root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
         folder = root / "join-domains"

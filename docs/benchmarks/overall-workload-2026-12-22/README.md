@@ -1,6 +1,12 @@
 # Overall workload, December 22
 
-The [shared join filters](join-domains/README.md) are the current
+The [ranked payload build](ranked-values/README.md) is the current
+four-input reference. All 444 answers verified. The 111 Parquet workflows
+fell from 13.171430 to 12.678326 s. The nine Parquet Top-K cases used
+49.45% less engine time. [Timing tables](ranked-values/timings.md) include
+109 common answers with Polars, DuckDB and DataFusion.
+
+The [shared join filters](join-domains/README.md) were the prior
 four-input reference. All 444 answers verified. The 111 Parquet
 workflows fell from 13.411855 to 13.171430 s. Q07 accounted for
 215.432 ms of the improvement. [Timing tables](join-domains/timings.md)
