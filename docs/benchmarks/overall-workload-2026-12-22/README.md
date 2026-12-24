@@ -7,8 +7,9 @@ workflow fell from 10.656180 to 10.555496 s. The
 from the 109 common competitor answers.
 
 The [decimal join trial](selected-decimal-reductions/README.md) passed
-all 444 result checks. The full Parquet workflow rose to 10.890456 s.
-The direct join chain lost an earlier restriction on its build inputs.
+all 444 result checks. **Its timings are inconclusive** because of
+possible concurrent work. Exclude them from performance decisions. A
+separate fixture showed a missing restriction on the build inputs.
 
 The [grouped partial trial](grouped-source-partials/README.md) avoided
 one pass over 4,881,060 rows on separate Parquet and Vortex fixtures.

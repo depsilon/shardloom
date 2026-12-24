@@ -636,10 +636,10 @@ records completed decisions. Preserve the per-request regressions.
         rose by 45.832 ms. All 444 answers verified. Drop `df8800072` at
         10.945786 s on all 111 Parquet workflows.
       - [x] [Reduce decimal values at join positions](../benchmarks/overall-workload-2026-12-22/selected-decimal-reductions/README.md).
-        Drop `5251eed7f` at 10.890456 s for all 111 Parquet workflows.
-        All 444 answers verified. Q02 slowed on all four inputs. The
-        separate Parquet fixture indexed 6,681 additional keys. Check
-        build restrictions before admitting more direct join chains.
+        Exclude the timings for `5251eed7f` from decisions due to
+        possible concurrent work. All 444 answers verified. A separate
+        Parquet fixture indexed 6,681 additional keys. Check build
+        restrictions before admitting more direct join chains.
     - [ ] 10. Carry masks, runs and validity into broad, nullable and wide
       scan reductions. Count decoded, validated and consumed rows separately.
       - [x] [Compare exact decimal bounds in packed predicates](../benchmarks/overall-workload-2026-12-22/decimal-predicates/README.md).

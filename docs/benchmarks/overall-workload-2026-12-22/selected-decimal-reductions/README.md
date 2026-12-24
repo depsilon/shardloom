@@ -4,11 +4,33 @@
 [Build and source identities](environment.json) ·
 [Replay instructions](../../../../benchmarks/traditional_analytics/query_surface/overall_workload/README.md)
 
-**Drop `5251eed7f`.** All 444 answers verified. The 111 Parquet workflows
-took 334.960 ms more than the [ordered witness build](../shared-witness-index/README.md).
-The direct Vortex workflow improved by 10.344 ms. Keep the ordered
-witness build as the reference. Each input ran once, with the existing
-competitor results and unchanged worker and memory limits.
+**Timing inconclusive for `5251eed7f`.** All 444 answers verified. The
+[ordered witness build](../shared-witness-index/README.md) remains the
+reference. Keep this trial out of performance decisions and rankings.
+
+On December 24 at 22:11:38 UTC, the maintainer reported concurrent
+work for at least the preceding 30 minutes. The Parquet run finished
+five seconds before 21:41:38. The start of the competing work is unknown.
+Treat all four columns as potentially affected. The supervisor reported
+no guard failures during those runs, but it checks a finite set of
+process names. Neither the direction nor the size of any effect is known.
+
+The [receipt review](timing-review.json) ties each interval to the original
+report by SHA-256. The automatic `drop` and the measurements below are
+preserved as recorded. The grouped partial run ended at 21:04:05 UTC,
+and the retained build ended at 18:01:35 UTC.
+
+| Input | Admission, UTC | Completion, UTC |
+| --- | ---: | ---: |
+| Parquet | 21:41:05 | 21:41:33 |
+| Direct Vortex | 21:41:35 | 21:42:13 |
+| ORC | 21:42:14 | 21:42:48 |
+| Arrow IPC | 21:42:51 | 21:43:22 |
+
+## Original observations
+
+Each input ran once, with the existing competitor results and unchanged
+worker and memory limits.
 
 | Input | Prior engine, s | Trial engine, s | Prior SQL through Arrow, s | Trial SQL through Arrow, s |
 | --- | ---: | ---: | ---: | ---: |
@@ -29,15 +51,14 @@ decimal slice lent its values and validity together.
 | Parent | 346.613 | 694.812 | 350.694 | 355.972 |
 | Trial | 464.926 | 718.962 | 441.989 | 453.486 |
 
-Q02 contributed 118.413 ms of the Parquet workflow increase. In a
-separate fixture on each format the reduction used 131,120 matched
+In a separate fixture on each format the reduction used 131,120 matched
 rows with zero batch declines. The direct chain built its indexes
 without passing the restriction from a later join to an earlier
 input. The Parquet fixture indexed 279,756 keys, up from 273,075. On
 direct Vortex the nation and supplier scans delivered 25 and 8,300 rows
 instead of 5 and 1,639. Those differences account for 6,681 additional
-rows. Parquet still replayed 672,330 rows. This identifies a lost
-optimization. It does not establish how much time the extra work cost.
+rows. Parquet still replayed 672,330 rows. Those counters establish that
+the trial lost a build restriction. The cost of that change remains open.
 
 Before another trial, preserve the validated build restrictions used by
 ordinary joins, check the number of rows presented to each stage, and
