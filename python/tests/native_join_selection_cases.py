@@ -338,6 +338,53 @@ def check_ordered_witnesses(test):
                             test.assertEqual(result.to_pylist(), expected)
 
 
+def check_downstream_build(test):
+    """The second dimension selects an attribute of the first dimension."""
+    import shardloom as sl
+    if __package__:
+        from .native_group_dictionary_cases import write_columnar_inputs
+    else:
+        from native_group_dictionary_cases import write_columnar_inputs
+
+    pa, relation = test.pa, test.native.Relation
+    probes = pa.table({"pk": range(16), "src": range(100, 116)})
+    builds = pa.table({"fk": range(16), "tag": range(200, 216)})
+    limits = pa.table({"target": [205, None, 205], "ordinal": [2, 3, 1]})
+    with tempfile.TemporaryDirectory() as root, sl.context(
+        transport="native", memory_bytes=128 << 20, max_parallelism=2,
+    ) as ctx:
+        def inputs(name, table):
+            directory = Path(root, name)
+            directory.mkdir()
+            return write_columnar_inputs(test, directory, table, parquet_group_rows=4)
+
+        for (suffix, left), (_, right), (_, keys) in zip(
+            inputs("a", probes), inputs("b", builds), inputs("c", limits), strict=True,
+        ):
+            with test.subTest(format=suffix):
+                frame = (ctx.read(left).join(ctx.read(right), condition="f.pk=d.fk", how="inner")
+                         .select("f.src AS src", "d.tag AS tag")
+                         .join(ctx.read(keys), condition="f.tag=d.target", how="inner")
+                         .select("f.src AS src", "d.ordinal AS ordinal").sort("ordinal", nulls="last"))
+                first = relation.scan(str(left)).join(
+                    relation.scan(str(right)), [("pk", "fk")],
+                    [("left", "src", "src"), ("right", "tag", "tag")], kind="inner",
+                )
+                typed = first.join(
+                    relation.scan(str(keys)), [("tag", "target")],
+                    [("left", "src", "src"), ("right", "ordinal", "ordinal")], kind="inner",
+                ).sort([("ordinal", False, "last")])
+                sql = (f"SELECT a.src, c.ordinal FROM '{left}' AS a JOIN '{right}' AS b ON a.pk=b.fk "
+                       f"JOIN '{keys}' AS c ON b.tag=c.target ORDER BY ordinal NULLS LAST")
+                # A resident session can reuse an already opened row group.
+                # Rejections and the rows handed to the builds stay invariant.
+                checks = {} if suffix == "vortex" else {"native_input_join_build_rows_detached": "4"}
+                if suffix == "parquet":
+                    checks["native_input_parquet_row_groups_pruned"] = "6"
+                for output in test.all_surfaces(frame, typed, sql, checks):
+                    test.assertEqual(output.to_pylist(), [{"src": 105, "ordinal": i} for i in (1, 2)])
+
+
 def check_join_domains(test):
     """Independent pair reference includes duplicate keys and nullable endpoints."""
     import shardloom as sl

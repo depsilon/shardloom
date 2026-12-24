@@ -466,6 +466,11 @@ records completed decisions. Preserve the per-request regressions.
     - [ ] 5. Carry exact field demand through star, fanout, outer and
       subquery joins. Keep explicit selections, wildcard semantics, keys,
       hidden validation obligations and deterministic failure order.
+      - [x] [Narrow inner builds](../benchmarks/overall-workload-2026-12-22/build-filters/README.md)
+        use downstream key filters after validating both input boundaries.
+        A three-table fixture read three of nine row groups. All 444 answers
+        verified. The 111 Parquet workflows fell from 12.678326 to
+        12.456216 s. Q07 and less selective joins remain open.
       - [x] [Signed membership](../benchmarks/overall-workload-2026-12-22/signed-membership/README.md)
         retains the exact shared index on eligible semi and anti joins.
         The full Parquet workflow rose from 15.167200 to 15.451636 s.

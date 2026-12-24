@@ -528,6 +528,8 @@ fn existence_membership_preserves_aliases_multiplicity_and_prefix_order() {
             .unwrap();
         assert_eq!(json_rows(&output), [json!({"rows":expected})]);
         if !prefix && op != ComparisonOp::Eq {
+            // Only the semi join can discard the null build key before
+            // forming the product. Anti joins preserve unmatched rows.
             assert_eq!(
                 output
                     .execution
@@ -535,7 +537,8 @@ fn existence_membership_preserves_aliases_multiplicity_and_prefix_order() {
                     .as_ref()
                     .unwrap()
                     .join_build_rows_detached,
-                3
+                if kind == LeftSemi { 2 } else { 3 },
+                "{kind:?}"
             );
         }
     }

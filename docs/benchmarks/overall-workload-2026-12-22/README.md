@@ -1,6 +1,11 @@
 # Overall workload, December 22
 
-The [ranked payload build](ranked-values/README.md) is the current
+The [inner build filters](build-filters/README.md) are the current
+four-input reference. All 444 answers verified. The 111 Parquet workflows
+fell from 12.678326 to 12.456216 s. The [timing tables](build-filters/timings.md)
+include 109 common answers with Polars, DuckDB and DataFusion.
+
+The [ranked payload build](ranked-values/README.md) was the prior
 four-input reference. All 444 answers verified. The 111 Parquet workflows
 fell from 13.171430 to 12.678326 s. The nine Parquet Top-K cases used
 49.45% less engine time. [Timing tables](ranked-values/timings.md) include
