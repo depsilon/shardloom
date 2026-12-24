@@ -10,14 +10,15 @@ use vortex::{
             scalar_fn::{ExactScalarFn, ScalarFnArrayView},
         },
         buffer::BufferHandle,
-        dtype::{DType, DecimalDType, DecimalType, NativeDecimalType},
+        dtype::{DType, DecimalDType, DecimalType, NativeDecimalType, i256},
         optimizer::{kernels::ArrayKernelsExt as _, rules::ArrayParentReduceRule},
+        scalar::DecimalValue,
         scalar_fn::builtin::mask::Mask,
         session::ArraySessionExt as _,
         validity::Validity,
     },
     buffer::Buffer,
-    error::VortexResult,
+    error::{VortexResult, vortex_err},
     session::VortexSession,
 };
 
@@ -176,6 +177,46 @@ impl Leaf {
         }
     }
 
+    /// Read a single, already selected coefficient without creating a typed
+    /// Buffer (which clones the allocation owner). Callers check validity and
+    /// precision at their own observation boundary, including hidden values.
+    #[inline]
+    pub(crate) fn coefficient_at(&self, row: usize) -> VortexResult<DecimalValue> {
+        let bytes = self
+            .buffer_handle()
+            .as_host_opt()
+            .ok_or_else(|| vortex_err!("decimal coefficient requires host storage"))?
+            .as_slice();
+        let invalid = || vortex_err!("decimal coefficient row {row} exceeds storage");
+        macro_rules! read {
+            ($ty:ty) => {{
+                let raw = bytes
+                    .as_chunks::<{ size_of::<$ty>() }>()
+                    .0
+                    .get(row)
+                    .ok_or_else(invalid)?;
+                DecimalValue::from(<$ty>::from_ne_bytes(*raw))
+            }};
+        }
+        Ok(match self.values_type() {
+            DecimalType::I8 => read!(i8),
+            DecimalType::I16 => read!(i16),
+            DecimalType::I32 => read!(i32),
+            DecimalType::I64 => read!(i64),
+            DecimalType::I128 => read!(i128),
+            DecimalType::I256 => {
+                // Inverse of the native payload writer. The repr(C) low and
+                // high limbs each use host byte order, including on big endian.
+                let raw = bytes.as_chunks::<32>().0.get(row).ok_or_else(invalid)?;
+                let limbs = raw.as_chunks::<16>().0;
+                DecimalValue::I256(i256::from_parts(
+                    u128::from_ne_bytes(limbs[0]),
+                    i128::from_ne_bytes(limbs[1]),
+                ))
+            }
+        })
+    }
+
     pub(crate) fn buffer<T: NativeDecimalType>(&self) -> Buffer<T> {
         match self {
             Self::Canonical(array) => array.data().buffer::<T>(),
@@ -223,4 +264,37 @@ pub(crate) fn fixture<T: NativeDecimalType>(
     validity: Validity,
 ) -> ArrayRef {
     from_buffer(values, dtype, validity).expect("decimal storage fixture")
+}
+
+#[cfg(test)]
+mod coefficient_tests {
+    use super::*;
+
+    #[test]
+    fn native_decimal_borrowed_coefficient_preserves_wire_width_and_sign() {
+        use vortex::buffer::buffer;
+
+        let dtype = DecimalDType::new(18, 2);
+        macro_rules! check {
+            ($lo:expr, $hi:expr) => {{
+                let values = [$lo, $hi];
+                let input = fixture(buffer![$lo, $hi], dtype, Validity::NonNullable);
+                let leaf = Leaf::bind(&input).unwrap();
+                for (index, value) in values.into_iter().enumerate() {
+                    let expected = DecimalValue::from(value);
+                    let actual = leaf.coefficient_at(index).unwrap();
+                    assert_eq!(expected.decimal_type(), actual.decimal_type());
+                    assert_eq!(expected.as_i256(), actual.as_i256());
+                }
+                assert!(leaf.coefficient_at(values.len()).is_err());
+                assert!(leaf.coefficient_at(usize::MAX).is_err());
+            }};
+        }
+        check!(i8::MIN, i8::MAX);
+        check!(i16::MIN, i16::MAX);
+        check!(i32::MIN, i32::MAX);
+        check!(i64::MIN, i64::MAX);
+        check!(i128::MIN, i128::MAX);
+        check!(i256::from_parts(7, -5), i256::from_parts(9, 3));
+    }
 }

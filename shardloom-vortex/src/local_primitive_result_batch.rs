@@ -169,7 +169,7 @@ pub(super) fn scalar(
 ) -> Result<vortex::array::scalar::Scalar> {
     use vortex::array::{
         arrays::{VarBinView, varbinview::VarBinViewArrayExt as _},
-        scalar::{DecimalValue, Scalar, ScalarValue},
+        scalar::{Scalar, ScalarValue},
     };
     if row >= array.len() {
         return Err(failed("selected scalar exceeds its source domain"));
@@ -218,10 +218,7 @@ pub(super) fn scalar(
             .execute_is_valid(row, context)
             .map_err(vortex_error)?
         {
-            Some(vortex::array::match_each_decimal_value_type!(
-                decimal.values_type(),
-                |D| { DecimalValue::from(decimal.buffer::<D>()[row]).into() }
-            ))
+            Some(decimal.coefficient_at(row).map_err(vortex_error)?.into())
         } else {
             None
         };

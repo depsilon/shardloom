@@ -660,10 +660,7 @@ fn decimal_value(
             {
                 return Ok(None);
             }
-            return Ok(Some(vortex::array::match_each_decimal_value_type!(
-                array.values_type(),
-                |D| { DecimalValue::from(array.buffer::<D>()[row]) }
-            )));
+            return array.coefficient_at(row).map(Some).map_err(vortex_error);
         }
         if let Some(array) = source.as_opt::<Chunked>() {
             let (chunk, offset) = array.find_chunk_idx(row).map_err(vortex_error)?;
