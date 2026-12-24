@@ -282,7 +282,11 @@ on its original revision. The December 23 addition admits direct Vortex
 as a same-build coverage check on the same 111 statements and the 17
 verified native files. Keep the five-second limit and all memory budgets.
 Report incomplete coverage explicitly without a full Vortex time.
-Keep other input formats paused.
+The December 23 extension includes ORC and Arrow IPC as same-build
+coverage checks. Use the [same runner](../../benchmarks/traditional_analytics/query_surface/overall_workload/README.md),
+independent readback and source proof for each input. Keep any incomplete
+input out of full timing columns. Preserve the existing Parquet decision
+and saved competitors. CSV, TSV and Avro remain paused.
 
 The December 22 clarification retains the [ordered build](../benchmarks/overall-workload-2026-12-22/ordered-ranges/README.md)
 on the sum of all 111 correct ShardLoom calls. This supersedes the

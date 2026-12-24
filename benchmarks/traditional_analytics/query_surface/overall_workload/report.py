@@ -17,7 +17,8 @@ sys.path[:0] = [str(HERE.parents[3] / "scripts"), str(HERE.parents[1])]
 from query_surface.overall_workload.boundary import same_measurement
 from query_surface.overall_workload.packet import ENGINES, IDENTITY, eligible, family, key, read, suite
 from query_surface.overall_workload.recheck import load_run, verified_answers
-from query_surface.overall_workload.score import CLOCKS, SETUP, PROTOCOL, VORTEX_PROTOCOL, decision
+from query_surface.overall_workload.score import CLOCKS, SETUP, PROTOCOL, decision, protocol_for
+from query_surface.overall_workload.inputs import LABELS
 
 HEAD = "| {} | ShardLoom | Polars | DuckDB | DataFusion |"
 RULE = "| --- | ---: | ---: | ---: | ---: |"
@@ -188,53 +189,67 @@ def checked_native(run):
     return dict(run, rows=rows)
 
 
-def supplemental(packet, runs, vortex, rows):
-    """Show the second input without changing the four-way comparison or decision."""
+def clock_table(title, columns, cohort):
+    header = "| " + " | ".join([title, *columns]) + " |"
+    times = [clocks(run, cohort) for run in columns.values()]
+    lines = [header, "| --- |" + " ---: |" * len(columns)]
+    lines.extend(line(label.replace("Parquet registration", "Registration"), (col[name] for col in times))
+                 for label, name in METRICS)
+    return lines
+
+
+def supplemental(packet, runs, controls, rows):
+    """Report each complete input independently. Never shrink the decision cohort."""
     parquet = runs["ShardLoom"]
-    source, other = parquet["comparison"], vortex["comparison"]
-    if (vortex["engine"] != "ShardLoom" or other["protocol"] != VORTEX_PROTOCOL
-            or source["protocol"] != PROTOCOL or not same_measurement(source, dict(other, protocol=PROTOCOL))
-            or any(vortex["build"][k] != parquet["build"][k]
-                   for k in ("source", "tree", "library_sha256", "cli_sha256", "package"))
-            or list(vortex["rows"]) != list(parquet["rows"])):
-        raise ValueError("direct Vortex requires the same host, ShardLoom build and statements")
-    left, right = checked_native(parquet), checked_native(vortex)
     cases = packet["cases"]
-    missing = [key(c) for c in cases if right["rows"][key(c)]["status"] != "pass"]
-    for item, c in zip(rows, cases, strict=True):
-        row = vortex["rows"][key(c)]
-        item["Vortex_status"] = row["status"]
-        item["Vortex_detail"] = row.get("detail", "").split("\n", 1)[0]
-        for metric in ALL:
-            item["Vortex_" + metric] = row.get(metric)
+    source = parquet["comparison"]
+    local = {"Parquet": checked_native(parquet)}
     lines = ["## ShardLoom by input on the same build", "",
-             "Direct Vortex uses persisted native files. Preparation is separate.",
-             "Only the full Parquet workflow determines whether to retain a change.", ""]
-    if missing:
-        lines.append(f"**Incomplete direct Vortex control.** {len(missing)} of {len(cases)} "
-                     "calls lack a verified result. No full timing is reported.")
-        lines += [f"- {k[1]} / {k[2]} MiB / {k[-1]} ({right['rows'][k]['status']})" for k in missing]
-    else:
-        columns = [clocks(run, [key(c) for c in cases]) for run in (left, right)]
-        lines += [f"| Clock in seconds, {len(cases)} calls | Parquet | Direct Vortex |",
-                  "| --- | ---: | ---: |"]
-        lines.extend(line(label.replace("Parquet registration", "Registration"), (col[name] for col in columns))
-                     for label, name in METRICS)
-        lines += ["", "| Family | Cases | Parquet engine, s | Vortex engine, s | Parquet SQL through Arrow, s "
-                  "| Vortex SQL through Arrow, s |", "| --- | ---: | ---: | ---: | ---: | ---: |"]
-        for label in dict.fromkeys(map(family, cases)):
-            keys = [key(c) for c in cases if family(c) == label]
-            a, b = (clocks(run, keys) for run in (left, right))
-            lines.append(line(f"{label} | {len(keys)}", (a["engine_ns"], b["engine_ns"],
-                                                       a["sql_to_arrow_ns"], b["sql_to_arrow_ns"])))
+             "File preparation is separate. Only the full Parquet workflow determines retention.", ""]
+    for name, run in controls.items():
+        other = run["comparison"]
+        if (run["engine"] != "ShardLoom" or other["protocol"] != protocol_for(name)
+                or source["protocol"] != PROTOCOL or not same_measurement(source, dict(other, protocol=PROTOCOL))
+                or any(run["build"][k] != parquet["build"][k]
+                       for k in ("source", "tree", "library_sha256", "cli_sha256", "package"))
+                or list(run["rows"]) != list(parquet["rows"])):
+            raise ValueError(f"{LABELS[name]} requires the same host, ShardLoom build and statements")
+        label = LABELS[name]
+        local[label] = checked_native(run)
+        prefix = {"vortex": "Vortex", "orc": "ORC", "ipc": "IPC"}[name]
+        for item, c in zip(rows, cases, strict=True):
+            row = run["rows"][key(c)]
+            item[prefix + "_status"] = row["status"]
+            item[prefix + "_detail"] = row.get("detail", "").split("\n", 1)[0]
+            for metric in ALL:
+                item[prefix + "_" + metric] = row.get(metric)
+
+    population = [key(c) for c in cases]
+    complete = {}
+    for label, run in local.items():
+        missing = [k for k in population if run["rows"][k]["status"] != "pass"]
+        if not missing:
+            complete[label] = run
+            continue
+        lines.append(f"**Incomplete {label}.** {len(missing)} of {len(cases)} "
+                     "calls lack a verified answer. This input has no full timing.")
+        lines += [f"- {k[1]} / {k[2]} MiB / {k[-1]} ({run['rows'][k]['status']})" for k in missing]
+        lines.append("")
+    if complete:
+        lines += clock_table(f"Clock in seconds, {len(cases)} calls", complete, population)
+        for metric, title in (("engine_ns", "Engine execution"), ("sql_to_arrow_ns", "SQL through Arrow")):
+            lines += ["", f"### {title} by family, seconds", "",
+                      "| Family | Cases | " + " | ".join(complete) + " |", "| --- | ---: |" + " ---: |" * len(complete)]
+            for label in dict.fromkeys(map(family, cases)):
+                keys = [key(c) for c in cases if family(c) == label]
+                lines.append(line(f"{label} | {len(keys)}", (clocks(r, keys)[metric] for r in complete.values())))
+
     common = [key(c) for c in comparison(packet, runs)]
-    if not set(missing).intersection(common):
-        cols = [clocks(run, common) for run in (parquet, vortex, *list(runs.values())[1:])]
-        lines += ["", f"## Matched answers across both ShardLoom inputs and the saved competitors ({len(common)})",
-                  "", "| Clock in seconds | ShardLoom Parquet | ShardLoom direct Vortex | "
-                  "Polars Parquet | DuckDB Parquet | DataFusion Parquet |", "| --- | ---: | ---: | ---: | ---: | ---: |"]
-        lines.extend(line(label.replace("Parquet registration", "Registration"), (col[name] for col in cols))
-                     for label, name in METRICS)
+    cols = {"ShardLoom " + label: run for label, run in local.items()
+            if all(run["rows"][k]["status"] == "pass" for k in common)}
+    cols.update({e + " Parquet": runs[e] for e in ENGINES if e != "ShardLoom"})
+    lines += ["", f"## Matched answers on local inputs and saved competitors ({len(common)})", ""]
+    lines += clock_table("Clock in seconds", cols, common)
     return "\n".join(lines) + "\n\n"
 
 
@@ -246,7 +261,8 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--shardloom", default="shardloom-base")
     parser.add_argument("--parent")
-    parser.add_argument("--vortex", help="Supplemental same-wheel direct Vortex receipt")
+    for name, label in LABELS.items():
+        parser.add_argument("--" + name, help=f"Supplemental same-wheel {label} receipt")
     args = parser.parse_args()
     packet = read(args.archive, args.results)
     answers = verified_answers(args.root)
@@ -257,13 +273,15 @@ def main():
     rows = list(details(packet, runs))
     metadata = {"comparison": runs["ShardLoom"]["comparison"],
                 "engines": {e: {k: r[k] for k in ("build", "receipt_sha256", "sessions")} for e, r in runs.items()}}
-    if args.vortex:
-        vortex = load_run(workers / args.vortex, packet, answers)
-        report = supplemental(packet, runs, vortex, rows) + report
-        metadata["vortex"] = {k: vortex[k] for k in (
-            "build", "receipt_sha256", "sessions", "comparison", "manifest_sha256")}
-        if "verified_cast" in vortex:
-            metadata["vortex"]["verified_cast"] = vortex["verified_cast"]
+    controls = {name: load_run(workers / getattr(args, name), packet, answers)
+                for name in LABELS if getattr(args, name)}
+    if controls:
+        report = supplemental(packet, runs, controls, rows) + report
+        for name, run in controls.items():
+            metadata[name] = {k: run[k] for k in (
+                "build", "receipt_sha256", "sessions", "comparison", "manifest_sha256")}
+            if "verified_cast" in run:
+                metadata[name]["verified_cast"] = run["verified_cast"]
     if args.parent:
         parent = load_run(workers / args.parent, packet, answers)
         metadata["decision"] = full_decision(parent, runs["ShardLoom"])

@@ -1,4 +1,8 @@
-# Overall Parquet workload, December 22
+# Overall workload, December 22
+
+The [four-input comparison](columnar-inputs/README.md) adds ORC and
+Arrow IPC on the same retained build. ORC verified all 111 answers.
+Three IPC requests reached the unchanged five-second deadline.
 
 [Timing and coverage tables](timings.md) · [All 111 requests](cases.csv) ·
 [Environment and receipts](environment.json) ·

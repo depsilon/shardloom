@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""One supervised pass over the frozen workload, with an optional direct Vortex input."""
+"""One supervised pass over the frozen workload, with supplemental ShardLoom inputs."""
 
 from __future__ import annotations
 
@@ -27,8 +27,8 @@ from query_surface.arrow_comparison.run import dist_hash
 from query_surface.evidence import identity
 from query_surface.overall_workload.packet import ANSWERS, ENGINES, digest, read
 from query_surface.overall_workload.prepare import verify
-from query_surface.overall_workload.score import PROTOCOL, VORTEX_PROTOCOL, replay, summarize
-from query_surface.overall_workload import vortex_inputs
+from query_surface.overall_workload.score import PROTOCOL, protocol_for, replay, summarize
+from query_surface.overall_workload import inputs
 from query_surface.run import BenchmarkGuard, write_json
 from run_clickbench_query_uat import stop_process
 
@@ -41,9 +41,9 @@ def git(*args):
     return subprocess.check_output(["git", *args], cwd=ROOT, text=True).strip()
 
 
-def admission(root, packet, revision, library_sha, cli_sha, engine, vortex_sha=None):
-    if vortex_sha is not None and engine != "ShardLoom":
-        raise ValueError("only ShardLoom can run the direct Vortex control")
+def admission(root, packet, revision, library_sha, cli_sha, engine, control=None, manifest_sha=None):
+    if (control is None) != (manifest_sha is None) or (control and engine != "ShardLoom"):
+        raise ValueError("supplemental runs require ShardLoom and a verified input manifest")
     if git("status", "--porcelain") or not re.fullmatch("[0-9a-f]{40}", revision):
         raise ValueError("commit the harness and identify the source revision before timing")
     if any(os.environ.get(k) != v for k, v in THREADS.items()):
@@ -69,9 +69,9 @@ def admission(root, packet, revision, library_sha, cli_sha, engine, vortex_sha=N
             raise ValueError("wrong competitor version")
         build = dict(packages=packages)
     build["harness"] = git("rev-parse", "HEAD")
-    boundary = ("worker.py", "run.py", "packet.py", "score.py", "answers.py", "vortex_inputs.py")
+    boundary = ("worker.py", "run.py", "packet.py", "score.py", "answers.py", "inputs.py")
     programs = {str((HERE / name).relative_to(ROOT)): digest(HERE / name) for name in boundary}
-    for path in (HERE.parents[1] / "resources.py", HERE.parent / "evidence.py",
+    for path in (HERE.parents[1] / "resources.py", HERE.parent / "evidence.py", HERE.parent / "format_inputs.py",
                  ROOT / "scripts" / "query_timing_report.py"):
         programs[str(path.relative_to(ROOT))] = digest(path)
     for file in ("worker.py", "report.py", "fixture.py", "run.py"):
@@ -83,9 +83,9 @@ def admission(root, packet, revision, library_sha, cli_sha, engine, vortex_sha=N
         verify(path, record)
         files[name] = identity(path)
     supplemental = {}
-    if vortex_sha is not None:
-        manifest, files = vortex_inputs.admit(root, packet, vortex_sha)
-        supplemental = dict(vortex=manifest, manifest_sha256=vortex_sha)
+    if control:
+        manifest, files = inputs.admit(root, packet, control, manifest_sha)
+        supplemental = {control: manifest, "manifest_sha256": manifest_sha}
     if digest(root / "answers.json") != ANSWERS:
         raise ValueError("answers changed")
     packages = {name: dist_hash(name) for name in ("numpy", "pyarrow")}
@@ -93,7 +93,9 @@ def admission(root, packet, revision, library_sha, cli_sha, engine, vortex_sha=N
         raise ValueError("wrong fixture reader versions")
     cpu = (subprocess.check_output(["sysctl", "-n", "machdep.cpu.brand_string"], text=True).strip()
            if sys.platform == "darwin" else platform.processor())
-    protocol = VORTEX_PROTOCOL if vortex_sha is not None else PROTOCOL
+    protocol = protocol_for(control)
+    if control in {"ipc", "orc"} and manifest["writer_package"] != packages["pyarrow"]:
+        raise ValueError("input writer differs from verified PyArrow package")
     comparison = dict(protocol=protocol, python=sys.version, platform=platform.platform(), cpu=cpu,
                       affinity=sorted(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else None,
                       machine=platform.machine(), threads=THREADS, packages=packages, programs=programs)
@@ -159,8 +161,8 @@ class Session:
             raise ValueError("worker log exceeded limit")
 
 
-def execute(root, output, packet, answers, guard, engine, *, vortex=False):
-    folder = vortex_inputs.folder(root) if vortex else root / "inputs"
+def execute(root, output, packet, answers, guard, engine, *, control=None):
+    folder = inputs.folder(root, control) if control else root / "inputs"
     records, sessions = [], []
     session = active = None
     try:
@@ -173,7 +175,7 @@ def execute(root, output, packet, answers, guard, engine, *, vortex=False):
                         session.close()
                     active = profile
                     job = dict(engine=engine, profile=profile[0], budget_mib=profile[1],
-                               folder=str(folder), vortex=vortex)
+                               folder=str(folder), control=control)
                     session = Session(job, output / f"session-{len(sessions)}.log", guard)
                     setup = session.receive(25)
                     if Path(setup.pop("installed")).resolve() != Path(find_spec(engine.lower()).origin).resolve():
@@ -197,7 +199,7 @@ def completed(output, packet, answers):
         if digest(output / name) != finish["files"][name]:
             raise ValueError("modified replay receipt")
     seal = strict_json((output / "admission.json").read_bytes())
-    vortex_inputs.check_seal(packet, seal)
+    inputs.check_seal(packet, seal)
     records = [strict_json(line) for line in (output / "records.jsonl").read_bytes().splitlines()]
     return replay(packet, answers, dict(**seal, **finish, records=records))
 
@@ -211,7 +213,8 @@ def main():
     parser.add_argument("--revision", default=git("rev-parse", "HEAD"))
     parser.add_argument("--library-sha256")
     parser.add_argument("--cli-sha256")
-    parser.add_argument("--vortex-manifest-sha256", help="Use the verified Vortex generation for ShardLoom")
+    parser.add_argument("--format", choices=inputs.KINDS, help="Select a supplemental ShardLoom input")
+    parser.add_argument("--manifest-sha256", help="Digest of the selected format's verified generation")
     parser.add_argument("--check", action="store_true", help="Verify inputs and binaries without executing queries")
     args = parser.parse_args()
     if not re.fullmatch("[a-z0-9][a-z0-9_-]*", args.name):
@@ -222,7 +225,7 @@ def main():
     with BenchmarkGuard(root, binary=Path(native.__file__), memory_gb=2) as guard:
         def state():
             return admission(root, packet, args.revision, args.library_sha256, args.cli_sha256,
-                             args.engine, args.vortex_manifest_sha256)
+                             args.engine, args.format, args.manifest_sha256)
 
         seal = state()
         guard.check()
@@ -234,7 +237,7 @@ def main():
             raise ValueError("linked output directory")
         output.mkdir(parents=True)
         write_json(output / "admission.json", seal)
-        sessions, records = execute(root, output, packet, answers, guard, args.engine, vortex="vortex" in seal)
+        sessions, records = execute(root, output, packet, answers, guard, args.engine, control=args.format)
         guard.check()
         if state() != seal:
             raise ValueError("inputs, source, binaries or environment changed during run")

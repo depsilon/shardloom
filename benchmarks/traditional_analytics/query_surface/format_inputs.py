@@ -13,6 +13,9 @@ from pathlib import Path
 
 
 FORMATS = ("csv", "orc", "avro", "direct-vortex")
+# Arrow IPC is already a base format in the original grid. The 111-query
+# packet can also derive it from its frozen Parquet inputs.
+PHYSICAL_INPUTS = (*FORMATS, "arrow-ipc")
 
 
 def csv_declaration(table):
@@ -27,7 +30,7 @@ def representation(schema, kind):
     """Specify the exact stream schema before inspecting any decoded data."""
     import pyarrow as pa
 
-    if kind not in FORMATS:
+    if kind not in PHYSICAL_INPUTS:
         raise ValueError(f"unknown comparison input {kind}")
     fields = []
     for field in schema:
@@ -135,11 +138,24 @@ def write_compatibility(src: Path, dst: Path, kind: str):
     """Create only a fresh fixture. The writer is never imported by a request."""
     import pyarrow as pa
 
-    with pa.OSFile(str(src), "rb") as file, ExitStack() as stack:
-        reader = pa.ipc.open_file(file)
-        schema = representation(reader.schema, kind)
-        batches = (reader.get_batch(i) for i in range(reader.num_record_batches))
-        if kind == "csv":
+    with ExitStack() as stack:
+        if src.suffix.lower() == ".parquet" and kind in {"orc", "arrow-ipc"}:
+            import pyarrow.parquet as pq
+
+            reader = stack.enter_context(pq.ParquetFile(src))
+            schema = representation(reader.schema_arrow, kind)
+            batches = reader.iter_batches(batch_size=65_536, use_threads=False)
+        else:
+            file = stack.enter_context(pa.OSFile(str(src), "rb"))
+            reader = pa.ipc.open_file(file)
+            schema = representation(reader.schema, kind)
+            batches = (reader.get_batch(i) for i in range(reader.num_record_batches))
+        if kind == "arrow-ipc":
+            out = stack.enter_context(dst.open("xb"))
+            writer = stack.enter_context(pa.ipc.new_file(out, schema))
+            for batch in batches:
+                writer.write_batch(batch)
+        elif kind == "csv":
             from pyarrow.csv import CSVWriter
 
             out = stack.enter_context(dst.open("xb"))
@@ -164,7 +180,7 @@ def write_compatibility(src: Path, dst: Path, kind: str):
                 writer(out, _avro_record("Source", schema), _avro_rows(batches, schema),
                        codec="snappy", sync_interval=256 << 10, sync_marker=b"ShardLoomFixture")
         else:
-            raise ValueError("compatibility writer requires csv, orc or avro")
+            raise ValueError("invalid compatibility writer")
 
 
 def original_values(observed, schema, kind):
@@ -210,7 +226,7 @@ def check_source(fields, kind):
     from .evidence import no_fallback
 
     no_fallback(fields)
-    if kind not in FORMATS:
+    if kind not in PHYSICAL_INPUTS:
         raise ValueError("unknown format in read proof")
     if kind == "direct-vortex":
         if (fields.get("native_source_demand_prepared_input_bytes_written", "0") != "0"
@@ -233,7 +249,7 @@ def prepare_input(job, native):
     kind = job["comparison_input"]
     (path,) = job["source_paths"]
     src, dst = Path(path), Path(job["native_path"])
-    if (kind not in FORMATS or dst.suffix != suffix(kind)
+    if (kind not in PHYSICAL_INPUTS or dst.suffix != suffix(kind)
             or require_local_path(dst, Path.home(), sys.platform) != dst):
         raise ValueError("invalid comparison input destination")
     if file_hash(src) != job["original_sha256"]:
@@ -251,4 +267,4 @@ def prepare_input(job, native):
 
 
 def suffix(kind):
-    return ".vortex" if kind == "direct-vortex" else "." + kind
+    return {"direct-vortex": ".vortex", "arrow-ipc": ".ipc"}.get(kind, "." + kind)

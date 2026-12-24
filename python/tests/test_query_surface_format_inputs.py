@@ -245,6 +245,14 @@ class FormatReadbackTests(unittest.TestCase):
         self.check_input("avro")
 
     def test_direct_vortex_from_parquet_checks_late_rows_and_types(self):
+        self.check_parquet_generation("direct-vortex")
+
+    def test_columnar_controls_from_parquet_check_late_rows_and_types(self):
+        for kind in ("orc", "arrow-ipc"):
+            with self.subTest(kind=kind):
+                self.check_parquet_generation(kind)
+
+    def check_parquet_generation(self, kind):
         from datetime import date
         from decimal import Decimal
         import pyarrow.parquet as pq
@@ -257,17 +265,17 @@ class FormatReadbackTests(unittest.TestCase):
             [Decimal("-123.45")] * 1003, [date(2024, 2, 29)] * 1003,
         ], schema=schema)
         with tempfile.TemporaryDirectory() as folder:
-            src, dst = Path(folder) / "fact.parquet", Path(folder) / "fact.vortex"
+            src, dst = Path(folder) / "fact.parquet", Path(folder) / ("fact" + suffix(kind))
             pq.write_table(table, src, row_group_size=96)
-            job = dict(memory_bytes=256 << 20, parallelism=2, comparison_input="direct-vortex",
+            job = dict(memory_bytes=256 << 20, parallelism=2, comparison_input=kind,
                        source_paths=[str(src)], native_path=str(dst))
-            write_input(src, dst, "direct-vortex", self.native, job["memory_bytes"], 2)
+            write_input(src, dst, kind, self.native, job["memory_bytes"], 2)
             with self.assertRaises(FileExistsError):
-                write_input(src, dst, "direct-vortex", self.native, job["memory_bytes"], 2)
+                write_input(src, dst, kind, self.native, job["memory_bytes"], 2)
             proof = readback(job, self.native)
             self.assertEqual(proof["checked_rows"], len(table))
             self.assertIn("Parquet", proof["method"])
-            check_source(proof["native_report"], "direct-vortex")
+            check_source(proof["native_report"], kind)
             corrupted = table.set_column(0, schema.field("id"), pa.array([*range(1002), 12]))
             pq.write_table(corrupted, src)
             with self.assertRaisesRegex(ResultMismatch, "changed id"):

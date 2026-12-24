@@ -1,4 +1,4 @@
-# Overall workload on Parquet and direct Vortex
+# Overall workload on Parquet, direct Vortex, ORC and Arrow IPC
 
 The [December 22 baseline](../../../../docs/benchmarks/overall-workload-2026-12-22/README.md)
 uses one local execution per case, no warmup, and a separate worker for each
@@ -36,25 +36,27 @@ the TPC-H computations. The TPC-H check uses row multisets, ignores output
 labels and compares fractional values at relative 1e-9 or absolute 1e-7.
 Both known integer-cast variants have exact controls. A third result fails.
 
-## Direct Vortex control
+## Supplemental ShardLoom inputs
 
-Build an independent generation once from those same 17 frozen Parquet
-files. Use the library installed in the accepted ShardLoom wheel. The
-shared input writer persists a normal Vortex file for each table. A new
-process reopens it through the native reader and checks every batch
-against PyArrow's Parquet decoder, including schema, order and nulls.
-Preparation uses the existing supervised writer policy of two workers
-and 2 GiB. It happens outside all query clocks.
+Set `FORMAT` to `vortex`, `orc` or `ipc`. Generate one file per frozen
+Parquet table, outside the query clocks. Use the verified installed
+ShardLoom wheel. It writes direct Vortex files. The pinned PyArrow
+writer produces ORC (Zstandard, 8 MiB stripe target) and Arrow IPC
+(file format, no compression, up to 65,536 rows per batch). No query
+results or operator-specific layouts enter preparation.
 
 ```sh
-"$SHARDLOOM_PYTHON" -IB "$tools/vortex_inputs.py" "$ARCHIVE" "$PROFILE" \
-  --library-sha256 "$LIBRARY_SHA"
+"$SHARDLOOM_PYTHON" -IB "$tools/inputs.py" "$ARCHIVE" "$PROFILE" \
+  --format "$FORMAT" --library-sha256 "$LIBRARY_SHA"
 ```
 
-Preserve the printed manifest digest as `VORTEX_SHA`. Supply it explicitly
-to use these files. Each query run checks the original input hashes and
-all Vortex hashes before and after execution. Use a new generation and
-an explicit comparison if the writer changes.
+A separate supervised reader streams each output through ShardLoom.
+Every column, row, null and type must agree with PyArrow's independent
+decode of the original. The input jobs use two workers and 2 GiB. Save
+each printed digest separately. The manifest binds the source, output,
+readback, supervised job receipts and writer identity. Input admission
+checks every file before and after execution. A changed writer needs
+its own generation and explicit comparison.
 
 ## One authorized execution
 
@@ -69,20 +71,18 @@ again after measurement. Keep all other jobs idle during timing.
   --revision "$SOURCE" --library-sha256 "$LIBRARY_SHA" --cli-sha256 "$CLI_SHA"
 ```
 
-When the second input is requested, run the same command separately with
-a fresh name and `--vortex-manifest-sha256 "$VORTEX_SHA"`. Only the
-ShardLoom source registration changes. The same six worker sessions,
-statements, budgets, deadlines, public API calls and Arrow comparison
-apply. Add `--vortex NAME` to the report command for the same ShardLoom
-build. Keep the Parquet decision and rival columns independent. A Vortex
-failure gets an explicit entry and prevents a complete Vortex total.
-Record coverage decisions separately from the timing result. The
-[December 23 combined build](../../../../docs/benchmarks/overall-workload-2026-12-22/shared-ranges/README.md)
-was retained for restoring seven Vortex answers. Use that receipt as
-the parent for the next trial. Keep the original report intact.
+For each requested supplement use a new run name and append
+`--format "$FORMAT" --manifest-sha256 "$MANIFEST_SHA"` for its generation.
+Only the input registration changes. All four inputs use the same six
+sessions, statements, budgets, deadlines, collect calls and Arrow checks.
+Pass the completed run names as `--vortex NAME`, `--orc NAME` and `--ipc NAME`
+to the report. A failed input retains its own failed observations and
+gets no complete total. Other input totals and the 109-answer competitor
+comparison keep their original populations. Only the 111-call Parquet
+workflow determines retention.
 
-The [measurement check](boundary.py) admits the original Parquet runner
-and the input-aware revision only at their exact reviewed program hashes.
+The [measurement check](boundary.py) accepts the reviewed revisions as
+whole sets of program digests and rejects mixed versions.
 The [timed function](../arrow_comparison/worker.py) and other hashes must
 match. The reports retain the observed program identities. The separate
 Q19 correction remains restricted to its original receipts.
