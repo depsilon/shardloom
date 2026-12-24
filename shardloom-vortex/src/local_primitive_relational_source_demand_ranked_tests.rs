@@ -338,6 +338,129 @@ fn ranked_demand_stable_rich_values_offsets_and_zero_prefix_reduce_actual_chunk_
     }
 }
 
+fn wide_integers(score: impl Fn(i64) -> Option<i64> + Copy) -> ParquetFixture {
+    let rows = 0..2048_i64;
+    ParquetFixture::with_batch_rows(
+        RecordBatch::try_from_iter(vec![
+            (
+                "id",
+                Arc::new(Int64Array::from_iter_values(rows.clone())) as arrow_array::ArrayRef,
+            ),
+            (
+                "score",
+                Arc::new(Int64Array::from_iter(rows.clone().map(score))),
+            ),
+            (
+                "a",
+                Arc::new(Int64Array::from_iter(
+                    rows.clone().map(|id| (id % 3 != 0).then_some(id * 19)),
+                )),
+            ),
+            (
+                "b",
+                Arc::new(UInt64Array::from_iter_values(
+                    rows.clone().map(|id| u64::MAX - id.unsigned_abs()),
+                )),
+            ),
+        ])
+        .unwrap(),
+        EnabledStatistics::Chunk,
+        512,
+    )
+}
+
+#[test]
+fn ranked_demand_disjoint_keys_and_selected_integer_payload_preserve_every_winner() {
+    // Adjacent winners, gaps, ties, nulls and the final physical row.
+    // Each group contributes even though the requested prefix exceeds
+    // the group count. Sorting and reading use different orders.
+    let score = |id: i64| match id % 512 {
+        0 | 1 => Some(3_i64),
+        93 => None,
+        511 => Some(7),
+        _ => Some(-id),
+    };
+    let fixture = wide_integers(score);
+    let projected = project(
+        fixture.scan(&[], None),
+        &[
+            ("a", "a"),
+            ("score", "s"),
+            ("id", "i"),
+            ("score", "alias"),
+            ("b", "b"),
+        ],
+    );
+    let plan = limit(
+        sorted(projected, vec![key("s", true, NullOrder::First)]),
+        2,
+        14,
+    );
+    let mut order = (0..2048_i64).collect::<Vec<_>>();
+    order.sort_by_key(|&id| score(id).map(std::cmp::Reverse));
+    let expected = order[2..16]
+        .iter()
+        .map(|&id| {
+            json!({
+                "a":(id%3 != 0).then_some(id * 19),
+                "s":score(id),"alias":score(id),"i":id,
+                "b":u64::MAX-id.unsigned_abs(),
+            })
+        })
+        .collect::<Vec<_>>();
+    let prepared = fixture.prepare(&plan);
+    let pool = prepared.session.shared_memory_pool();
+    let token = CancellationToken::default();
+    let reader =
+        ParquetRecordBatchReaderBuilder::try_new(fs::File::open(fixture.path()).unwrap()).unwrap();
+    let all_bytes = reader
+        .metadata()
+        .row_groups()
+        .iter()
+        .flat_map(parquet::file::metadata::RowGroupMetaData::columns)
+        .map(|col| u64::try_from(col.compressed_size()).unwrap())
+        .sum::<u64>();
+    for pass in 0..3 {
+        let result = prepared.collect_jsonl(&token).unwrap();
+        assert_eq!(json_rows(&result), expected);
+        let input = result.execution.input.as_ref().unwrap();
+        assert_eq!((input.ranked_sources, input.ranked_selected_rows), (1, 16));
+        assert_eq!(
+            (
+                input.columnar_projected_columns,
+                input.columnar_physical_leaf_columns
+            ),
+            (4, 4)
+        );
+        assert_eq!(input.ranked_rank_columns, 1);
+        assert_eq!(input.ranked_rank_rows, if pass == 0 { 2048 } else { 0 });
+        assert_eq!(input.ranked_payload_rows, if pass == 2 { 0 } else { 16 });
+        assert_eq!(
+            input.columnar_row_groups_read,
+            if pass == 2 { 0 } else { 4 }
+        );
+        if pass == 0 {
+            assert_eq!(
+                input.ranked_rank_read_bytes + input.ranked_payload_read_bytes,
+                all_bytes
+            );
+        }
+        if pass == 1 {
+            // No partial region was published by either sparse operation.
+            let local = prepared.batch_sources[0].local.as_ref().unwrap();
+            let names = ["id", "a", "b"].map(|s| ColumnRef::new(s).unwrap());
+            let seed = local
+                .source
+                .realize_native_columns(&prepared.session, &names, &token)
+                .unwrap();
+            assert_eq!((seed.rows_decoded, seed.row_groups_read), (2048, 4));
+        }
+        assert!(result.execution.native_io_certificate.is_certified());
+    }
+    drop(prepared);
+    assert_eq!(pool.snapshot().reserved_bytes, 0);
+}
+
 #[test]
 fn ranked_demand_counts_actual_physical_groups_when_only_the_rank_is_covered() {
     let fixture = ParquetFixture::new();

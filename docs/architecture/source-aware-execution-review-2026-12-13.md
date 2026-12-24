@@ -1760,13 +1760,25 @@ the same generation for the winning groups. The
 [ranked source](../../shardloom-vortex/src/universal_format_io/demanded/ranked.rs)
 binds the two projections' physical roots once per file. It considers the
 largest possible payload groups, including key rereads, before admission.
-The full input remains available if ranking cannot prove a read saving.
+When a winner can occur in every group, the same ranking operator can
+instead retain the ordered keys and request disjoint payload columns at
+exact positions. This requires an unfiltered projection of plain integer
+leaves, a source with exact row selection, at most one winner per 64
+source rows on average, and at least a halving of projected field rows
+at the decoder boundary. Each physical chunk is requested at most once.
+Page decoding and compressed transfers may still cover the whole chunk.
+The ordinary scan remains available when neither proof holds.
 
 When the key reader closes, the [same source owner](../../shardloom-vortex/src/local_primitive_relational_batch_ranked.rs)
-compacts its group list to the strictly increasing winners and restores
-the complete projection in the original grant. It still validates all
-ranking inputs before any payload, and every decoded row in a winning
-group. A zero-winner selection completes without another metadata grant.
+compacts its group list to the strictly increasing winners. Full-group
+reads restore the complete projection in the original grant. Selected
+reads reuse the original grant for just the non-key fields. A complete
+region can supply its payload from the session. Sparse reads never
+publish whole fields. The operator verifies each batch against the
+winning positions and aligns the retained keys in physical order before
+the final native sort. Both modes validate all ranking inputs before
+any payload and every decoded row in a winning group. A zero-winner
+selection completes without another metadata grant.
 
 The input report adds the compressed chunks and field rows delivered in
 both phases. A physical group read twice counts once in the source total.

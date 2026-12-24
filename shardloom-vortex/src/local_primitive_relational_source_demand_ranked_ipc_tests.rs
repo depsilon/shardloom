@@ -258,13 +258,13 @@ fn ranked_ipc_refuses_unfunded_directories_and_revalidates_the_held_generation()
             let mut bytes = u64::MAX;
             assert!(
                 source
-                    .prepare_ranking(&["id".into()], 1, context, &mut bytes)?
+                    .prepare_ranking(&["id".into()], 1, false, context, &mut bytes)?
                     .is_none()
             );
             assert_eq!(bytes, 0);
             drop(pressure);
             let mut ranking = source
-                .prepare_ranking(&["id".into()], 1, context, &mut bytes)?
+                .prepare_ranking(&["id".into()], 1, false, context, &mut bytes)?
                 .unwrap();
             assert_eq!(bytes, headers);
             fs::rename(files.0.join("held.arrow"), files.0.join("previous.arrow")).unwrap();

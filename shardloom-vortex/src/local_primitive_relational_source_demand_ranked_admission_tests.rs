@@ -123,10 +123,10 @@ fn ranked_admission_adapter_budget_refusal_preserves_validation_and_cancellation
                 .reserve(memory.limit_bytes - memory.reserved_bytes)?;
             assert!(
                 source
-                    .prepare_ranking(&["id".into()], 2, context, &mut 0)?
+                    .prepare_ranking(&["id".into()], 2, false, context, &mut 0)?
                     .is_none()
             );
-            let invalid = source.prepare_ranking(&["missing".into()], 2, context, &mut 0);
+            let invalid = source.prepare_ranking(&["missing".into()], 2, false, context, &mut 0);
             assert!(
                 invalid
                     .err()
@@ -137,7 +137,7 @@ fn ranked_admission_adapter_budget_refusal_preserves_validation_and_cancellation
             token.cancel();
             assert!(
                 source
-                    .prepare_ranking(&["id".into()], 2, context, &mut 0)
+                    .prepare_ranking(&["id".into()], 2, false, context, &mut 0)
                     .is_err()
             );
             drop(pressure);
@@ -151,7 +151,7 @@ fn ranked_admission_adapter_budget_refusal_preserves_validation_and_cancellation
         .with_native_execution_context(&CancellationToken::default(), |context| {
             assert!(
                 source
-                    .prepare_ranking(&["id".into()], 2, context, &mut 0)?
+                    .prepare_ranking(&["id".into()], 2, false, context, &mut 0)?
                     .is_some()
             );
             Ok(())

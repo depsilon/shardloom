@@ -1,6 +1,7 @@
 //! Shared native ranking chooses bounded positions before demanding wide payload.
 //! Source adapters own generation and read granularity, never ordering semantics.
 
+use super::super::native_relational_batch::{Batch, Table};
 use super::super::{logical_field_from_native_array as column, native_payload, result_batch};
 use super::batch_input::{RankedConsumer, Source};
 use super::{
@@ -117,6 +118,7 @@ impl PreparedVortexRelational {
             predicate: predicate.as_ref(),
             filter: None,
             positions: ReservedVec::new(context.memory())?,
+            winners: None,
             selected: false,
             delivered: 0,
             metrics,
@@ -207,6 +209,13 @@ fn predicate_uses_column(predicate: &PredicateExpr, name: &str) -> bool {
         || matches!(predicate, PredicateExpr::And(children) if children.iter().any(|child| predicate_uses_column(child, name)))
 }
 
+/// The prefix already owns the exact key values. A source-order
+/// permutation aligns them to independently decoded, non-key payload.
+struct WinningKeys {
+    table: Table,
+    order: ReservedVec<usize>,
+}
+
 struct Consumer<'a, 'm> {
     rank: Option<native_relational_sort::StreamingPrefix<'a>>,
     result: native_relational_sort::Sort<'a>,
@@ -217,12 +226,18 @@ struct Consumer<'a, 'm> {
     predicate: Option<&'a PredicateExpr>,
     filter: Option<vortex::expr::BoundExpression>,
     positions: ReservedVec<u64>,
+    winners: Option<WinningKeys>,
     selected: bool,
     delivered: usize,
     metrics: &'a Metrics<'m>,
 }
 
 impl RankedConsumer for Consumer<'_, '_> {
+    fn can_reuse_keys(&self) -> bool {
+        // Predicate-only fields are absent from the winning key record.
+        self.predicate.is_none()
+    }
+
     fn rank(
         &mut self,
         array: &ArrayRef,
@@ -310,7 +325,7 @@ impl RankedConsumer for Consumer<'_, '_> {
         add(&self.metrics.scan_rows, rows)
     }
 
-    fn select(&mut self, context: &NativeExecutionContext<'_>) -> Result<&[u64]> {
+    fn select(&mut self, context: &NativeExecutionContext<'_>, reuse_keys: bool) -> Result<&[u64]> {
         if self.selected {
             return Err(failed("ranking selection was requested twice"));
         }
@@ -318,6 +333,12 @@ impl RankedConsumer for Consumer<'_, '_> {
             .rank
             .take()
             .ok_or_else(|| failed("ranking state is absent"))?;
+        if reuse_keys {
+            self.winners = Some(WinningKeys {
+                table: Table::new(context.memory())?,
+                order: ReservedVec::new(context.memory())?,
+            });
+        }
         rank.finish(context, 8192, &mut |array| {
             let positions =
                 native_relational_expression::keys(&column(&array, self.position_name)?, context)?;
@@ -332,8 +353,17 @@ impl RankedConsumer for Consumer<'_, '_> {
                 };
                 self.positions.push(position)?;
             }
+            if let Some(winners) = &mut self.winners {
+                winners.table.push(Batch::new(array, &[], context)?)?;
+            }
             Ok(())
         })?;
+        if let Some(winners) = &mut self.winners {
+            let positions = &self.positions.values;
+            winners.order.reserve(positions.len())?;
+            winners.order.values.extend(0..positions.len());
+            winners.order.values.sort_unstable_by_key(|&i| positions[i]);
+        }
         self.positions.values.sort_unstable();
         if self
             .positions
@@ -352,50 +382,86 @@ impl RankedConsumer for Consumer<'_, '_> {
         &mut self,
         array: &ArrayRef,
         first_row: u64,
+        selected_only: bool,
         context: &NativeExecutionContext<'_>,
     ) -> Result<()> {
         if !self.selected {
             return Err(failed("payload arrived before ranking completed"));
         }
-        let end = first_row
-            .checked_add(array.len() as u64)
-            .ok_or_else(|| failed("payload extent overflow"))?;
         let start_index = self
             .positions
             .values
             .partition_point(|row| *row < first_row);
-        let end_index = self.positions.values.partition_point(|row| *row < end);
-        if start_index == end_index {
-            return Ok(());
-        }
-        // Adapter batches and winner positions both arrive in source order.
+        let (end_index, selection) = if selected_only {
+            let end = start_index
+                .checked_add(array.len())
+                .filter(|&n| {
+                    n <= self.positions.values.len()
+                        && self.positions.values.get(start_index) == Some(&first_row)
+                        && self.winners.is_some()
+                })
+                .ok_or_else(|| failed("selected payload does not begin at a winning position"))?;
+            (end, super::LocalSelection::all(array.len()))
+        } else {
+            let end = first_row
+                .checked_add(array.len() as u64)
+                .ok_or_else(|| failed("payload extent overflow"))?;
+            let last = self.positions.values.partition_point(|row| *row < end);
+            if start_index == last {
+                return Ok(());
+            }
+            (
+                last,
+                super::LocalSelection::from_source_positions(
+                    array.len(),
+                    first_row,
+                    &self.positions.values[start_index..last],
+                    context,
+                )?,
+            )
+        };
         if start_index != self.delivered {
             return Err(failed("ranked payload skipped or repeated a selected row"));
         }
-        let selection = super::LocalSelection::from_source_positions(
-            array.len(),
-            first_row,
-            &self.positions.values[start_index..end_index],
-            context,
-        )?;
-        let columns = self
-            .mapping
-            .iter()
-            .map(|name| column(array, name))
-            .collect::<Result<Vec<_>>>()?;
-        let projected = record(&self.output_spec.fields, columns, array.len())?;
-        selection.for_each_batch(
-            &projected,
-            &self.output_spec.fields,
-            array.len().max(1),
-            context,
-            &mut |selected| {
-                let retained = native_payload::detach(&selected, context)?;
-                self.metrics
-                    .record_ordering_copy(retained.len(), retained.nbytes())?;
-                self.result.build(retained, context)
-            },
-        )?;
+        let selected = if let Some(winners) = &self.winners {
+            let gather = winners.table.gather(
+                &winners.order.values[start_index..end_index],
+                false,
+                context,
+            )?;
+            let mut columns = Vec::with_capacity(self.mapping.len());
+            for name in self.mapping {
+                // Multiple output aliases may refer to one physical key.
+                let key = self.output_spec.fields.iter().zip(self.mapping).find(
+                    |((field, _), source)| {
+                        *source == name && self.output_spec.names.contains(field)
+                    },
+                );
+                columns.push(if let Some(((key, dtype), _)) = key {
+                    gather.column(key, dtype, context)?
+                } else {
+                    selection.select(&column(array, name)?, context)?
+                });
+            }
+            record(&self.output_spec.fields, columns, selection.len())?
+        } else {
+            let columns = self
+                .mapping
+                .iter()
+                .map(|name| column(array, name))
+                .collect::<Result<Vec<_>>>()?;
+            let projected = record(&self.output_spec.fields, columns, array.len())?;
+            super::super::native_local_selection::project_selected_batch(
+                &projected,
+                &self.output_spec.fields,
+                selection.rows(),
+                context,
+            )?
+        };
+        let retained = native_payload::detach(&selected, context)?;
+        self.metrics
+            .record_ordering_copy(retained.len(), retained.nbytes())?;
+        self.result.build(retained, context)?;
         self.delivered = end_index;
         add(&self.metrics.scan_batches, 1)?;
         add(&self.metrics.scan_rows, (end_index - start_index) as u64)
