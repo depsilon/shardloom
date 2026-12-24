@@ -19,11 +19,11 @@ use std::io::Read;
 
 use bytes::{BufMut, BytesMut};
 use num::Signed;
-use snafu::OptionExt;
+use snafu::{OptionExt, ResultExt};
 
 use crate::{
     encoding::util::read_u8,
-    error::{Result, VarintTooLargeSnafu},
+    error::{IoSnafu, OutOfSpecSnafu, Result, VarintTooLargeSnafu},
 };
 
 use super::{EncodingSign, NInt, VarintSerde};
@@ -39,182 +39,98 @@ pub fn extract_run_length_from_header(first_byte: u8, second_byte: u8) -> usize 
     (length + 1) as usize
 }
 
-/// Read bitpacked integers into provided buffer. `bit_size` can be any value from 1 to 64,
-/// inclusive.
+// ShardLoom modification: read packed RLEv2 values in bounded blocks.
+// Each full block ends at a byte boundary for every width. A partial
+// final block consumes exactly the run's padded byte extent.
+pub(super) const PACKED_SCRATCH: usize = 1024;
+
 pub fn read_ints<N: NInt>(
     buffer: &mut Vec<N>,
-    expected_no_of_ints: usize,
-    bit_size: usize,
-    r: &mut impl Read,
-) -> Result<()> {
-    debug_assert!(
-        (1..=64).contains(&bit_size),
-        "bit_size must be in range [1, 64]"
-    );
-    match bit_size {
-        1 => unrolled_unpack_1(buffer, expected_no_of_ints, r),
-        2 => unrolled_unpack_2(buffer, expected_no_of_ints, r),
-        4 => unrolled_unpack_4(buffer, expected_no_of_ints, r),
-        n if n % 8 == 0 => unrolled_unpack_byte_aligned(buffer, expected_no_of_ints, r, n / 8),
-        n => unrolled_unpack_unaligned(buffer, expected_no_of_ints, r, n),
-    }
-}
-
-/// Decode numbers with bit width of 1 from read stream
-fn unrolled_unpack_1<N: NInt>(
-    buffer: &mut Vec<N>,
-    expected_num_of_ints: usize,
+    mut count: usize,
+    width: usize,
     reader: &mut impl Read,
 ) -> Result<()> {
-    for _ in 0..(expected_num_of_ints / 8) {
-        let byte = read_u8(reader)?;
-        let nums = [
-            (byte >> 7) & 1,
-            (byte >> 6) & 1,
-            (byte >> 5) & 1,
-            (byte >> 4) & 1,
-            (byte >> 3) & 1,
-            (byte >> 2) & 1,
-            (byte >> 1) & 1,
-            byte & 1,
-        ];
-        buffer.extend(nums.map(N::from_u8));
-    }
-
-    // Less than full byte at end, extract these trailing numbers
-    let remainder = expected_num_of_ints % 8;
-    if remainder > 0 {
-        let byte = read_u8(reader)?;
-        for i in 0..remainder {
-            let shift = 7 - i;
-            let n = N::from_u8((byte >> shift) & 1);
-            buffer.push(n);
+    if !(1..=64).contains(&width) || width > N::BYTE_SIZE * 8 {
+        return OutOfSpecSnafu {
+            msg: "invalid packed integer width for destination",
         }
+        .fail();
     }
 
+    // A run has at most 512 values. Keep full blocks a multiple of eight
+    // so no partial byte has to be carried into the following block.
+    let block_values = match width {
+        1..=16 => 512,
+        17..=32 => 256,
+        _ => 128,
+    };
+    let mut bytes = [0u8; PACKED_SCRATCH];
+    while count != 0 {
+        let n = count.min(block_values);
+        let block = &mut bytes[..(n * width).div_ceil(8)];
+        reader.read_exact(block).context(IoSnafu)?;
+        match width {
+            1 => unpack_subbyte::<8, N>(block, n, buffer),
+            2 => unpack_subbyte::<4, N>(block, n, buffer),
+            4 => unpack_subbyte::<2, N>(block, n, buffer),
+            8 => buffer.extend(block.iter().copied().map(N::from_u8)),
+            16 => unpack_words::<2, N>(block, buffer),
+            24 => unpack_words::<3, N>(block, buffer),
+            32 => unpack_words::<4, N>(block, buffer),
+            40 => unpack_words::<5, N>(block, buffer),
+            48 => unpack_words::<6, N>(block, buffer),
+            56 => unpack_words::<7, N>(block, buffer),
+            64 => unpack_words::<8, N>(block, buffer),
+            _ => unpack_bits(block, n, width, buffer),
+        }
+        count -= n;
+    }
     Ok(())
 }
 
-/// Decode numbers with bit width of 2 from read stream
-fn unrolled_unpack_2<N: NInt>(
-    buffer: &mut Vec<N>,
-    expected_num_of_ints: usize,
-    reader: &mut impl Read,
-) -> Result<()> {
-    for _ in 0..(expected_num_of_ints / 4) {
-        let byte = read_u8(reader)?;
-        let nums = [(byte >> 6) & 3, (byte >> 4) & 3, (byte >> 2) & 3, byte & 3];
-        buffer.extend(nums.map(N::from_u8));
-    }
-
-    // Less than full byte at end, extract these trailing numbers
-    let remainder = expected_num_of_ints % 4;
-    if remainder > 0 {
-        let byte = read_u8(reader)?;
-        for i in 0..remainder {
-            let shift = 6 - (i * 2);
-            let n = N::from_u8((byte >> shift) & 3);
-            buffer.push(n);
-        }
-    }
-
-    Ok(())
-}
-
-/// Decode numbers with bit width of 4 from read stream
-fn unrolled_unpack_4<N: NInt>(
-    buffer: &mut Vec<N>,
-    expected_num_of_ints: usize,
-    reader: &mut impl Read,
-) -> Result<()> {
-    for _ in 0..(expected_num_of_ints / 2) {
-        let byte = read_u8(reader)?;
-        let nums = [(byte >> 4) & 15, byte & 15];
-        buffer.extend(nums.map(N::from_u8));
-    }
-
-    // At worst have 1 trailing 4-bit number
-    let remainder = expected_num_of_ints % 2;
-    if remainder > 0 {
-        let byte = read_u8(reader)?;
-        let n = N::from_u8((byte >> 4) & 15);
-        buffer.push(n);
-    }
-
-    Ok(())
-}
-
-/// When the bitpacked integers have a width that isn't byte aligned
-fn unrolled_unpack_unaligned<N: NInt>(
-    buffer: &mut Vec<N>,
-    expected_num_of_ints: usize,
-    reader: &mut impl Read,
-    bit_size: usize,
-) -> Result<()> {
-    debug_assert!(
-        bit_size <= (N::BYTE_SIZE * 8),
-        "bit_size cannot exceed size of N"
-    );
-
-    let mut bits_left = 0;
-    let mut current_bits = N::zero();
-    for _ in 0..expected_num_of_ints {
-        let mut result = N::zero();
-        let mut bits_left_to_read = bit_size;
-
-        // No bounds check as we rely on caller doing this check
-        // (since we know bit_size in advance)
-
-        // bits_left_to_read and bits_left can never exceed 8
-        // So safe to convert either to N
-        while bits_left_to_read > bits_left {
-            // TODO: explain this logic a bit
-            result <<= bits_left;
-            let mask = ((1_u16 << bits_left) - 1) as u8;
-            let mask = N::from_u8(mask);
-            result |= current_bits & mask;
-            bits_left_to_read -= bits_left;
-
-            let byte = read_u8(reader)?;
-            current_bits = N::from_u8(byte);
-
-            bits_left = 8;
-        }
-
-        if bits_left_to_read > 0 {
-            result <<= bits_left_to_read;
-            bits_left -= bits_left_to_read;
-            let bits = current_bits >> bits_left;
-            let mask = ((1_u16 << bits_left_to_read) - 1) as u8;
-            let mask = N::from_u8(mask);
-            result |= bits & mask;
-        }
-
-        buffer.push(result);
-    }
-
-    Ok(())
-}
-
-/// Decode bitpacked integers which are byte aligned
 #[inline]
-fn unrolled_unpack_byte_aligned<N: NInt>(
-    buffer: &mut Vec<N>,
-    expected_num_of_ints: usize,
-    r: &mut impl Read,
-    num_bytes: usize,
-) -> Result<()> {
-    debug_assert!(
-        num_bytes <= N::BYTE_SIZE,
-        "num_bytes cannot exceed size of integer being decoded into"
-    );
-    // TODO: can probably read direct into buffer? read_big_endian() decodes
-    //       into an intermediary buffer.
-    for _ in 0..expected_num_of_ints {
-        let num = N::read_big_endian(r, num_bytes)?;
-        buffer.push(num);
+fn unpack_subbyte<const PER_BYTE: usize, N: NInt>(bytes: &[u8], count: usize, buffer: &mut Vec<N>) {
+    let width = 8 / PER_BYTE;
+    let mask = (1u8 << width) - 1;
+    for (i, &byte) in bytes.iter().enumerate() {
+        for lane in 0..PER_BYTE.min(count - i * PER_BYTE) {
+            buffer.push(N::from_u8((byte >> (8 - (lane + 1) * width)) & mask));
+        }
     }
-    Ok(())
+}
+
+/// Constant widths let the compiler emit the native endian conversion.
+/// Widen by zero extension, including for widths other than powers of two.
+#[inline]
+fn unpack_words<const WIDTH: usize, N: NInt>(bytes: &[u8], buffer: &mut Vec<N>) {
+    buffer.extend(bytes.chunks_exact(WIDTH).map(|word| {
+        let mut value = [0u8; 8];
+        value[8 - WIDTH..].copy_from_slice(word);
+        N::from_i64(i64::from_be_bytes(value))
+    }));
+}
+
+/// A width that does not divide into bytes can straddle a 64-bit word.
+/// Keep the tail in a wide unsigned accumulator so the high bit is data,
+/// even for negative ZigZag values and the last padded byte of a run.
+#[inline]
+fn unpack_bits<N: NInt>(bytes: &[u8], n: usize, width: usize, buffer: &mut Vec<N>) {
+    let mut pending = 0u128;
+    let mut available = 0usize;
+    let mask = (1u128 << width) - 1;
+    let mut remaining = n;
+    for chunk in bytes.chunks(8) {
+        let mut word = [0u8; 8];
+        word[..chunk.len()].copy_from_slice(chunk);
+        pending = (pending << 64) | u128::from(u64::from_be_bytes(word));
+        available += 64;
+        while available >= width && remaining > 0 {
+            available -= width;
+            buffer.push(N::from_i64(((pending >> available) & mask) as i64));
+            remaining -= 1;
+        }
+    }
+    debug_assert_eq!(remaining, 0);
 }
 
 /// Write bit packed integers, where we expect the `bit_width` to be aligned
@@ -618,6 +534,102 @@ mod tests {
     };
     use proptest::prelude::*;
     use std::io::Cursor;
+
+    struct Fragmented<'a> {
+        bytes: &'a [u8],
+        max_read: usize,
+        calls: usize,
+    }
+
+    impl Read for Fragmented<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.calls += 1;
+            let len = self.max_read.min(buf.len());
+            self.bytes.read(&mut buf[..len])
+        }
+    }
+
+    // Deliberately independent of the writer. Include arbitrary padding,
+    // signed high bits and a following header which must remain unread.
+    fn check_packed<N: NInt>(width: usize, count: usize, max_read: usize) -> Result<()> {
+        let extent = (width * count).div_ceil(8);
+        let mut bytes = (0..extent)
+            .map(|i| (i as u8).wrapping_mul(157).wrapping_add(233))
+            .collect::<Vec<_>>();
+        bytes.push(0xa3);
+        let mut reader = Fragmented {
+            bytes: &bytes,
+            max_read,
+            calls: 0,
+        };
+        let mut values = Vec::with_capacity(count + 1);
+        values.push(N::one());
+        read_ints(&mut values, count, width, &mut reader)?;
+        assert_eq!(reader.bytes, &[0xa3]);
+        assert_eq!(values.len(), count + 1);
+        assert_eq!(values[0], N::one());
+        for (i, &value) in values[1..].iter().enumerate() {
+            let mut expected = 0u64;
+            for pos in (i * width)..((i + 1) * width) {
+                let bit = (bytes[pos / 8] >> (7 - pos % 8)) & 1;
+                expected = (expected << 1) | u64::from(bit);
+            }
+            assert_eq!(
+                value,
+                N::from_i64(expected as i64),
+                "width {width}, index {i}"
+            );
+        }
+        if max_read >= PACKED_SCRATCH {
+            assert!(reader.calls <= count.div_ceil(128));
+        }
+        if extent > 0 {
+            let mut short = &bytes[..extent - 1];
+            values.clear();
+            assert!(matches!(
+                read_ints(&mut values, count, width, &mut short),
+                Err(crate::error::OrcError::IoError { source, .. })
+                    if source.kind() == std::io::ErrorKind::UnexpectedEof
+            ));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn packed_reads_cover_all_widths_and_block_boundaries() -> Result<()> {
+        for width in 1..=64 {
+            for count in [0, 1, 7, 8, 15, 127, 128, 129, 255, 256, 257, 511, 512] {
+                check_packed::<i64>(width, count, PACKED_SCRATCH)?;
+                if width <= 32 {
+                    check_packed::<i32>(width, count, 3)?;
+                }
+                if width <= 16 {
+                    check_packed::<i16>(width, count, 1)?;
+                }
+            }
+            check_packed::<i64>(width, 511, 2)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn packed_reads_are_bounded_and_reject_invalid_widths_before_reading() -> Result<()> {
+        let mut reader = Fragmented {
+            bytes: &[0xff; 4096],
+            max_read: usize::MAX,
+            calls: 0,
+        };
+        for width in [0, 17, 64, usize::MAX] {
+            assert!(read_ints(&mut Vec::<i16>::new(), 1, width, &mut reader).is_err());
+        }
+        assert_eq!(reader.calls, 0);
+        let mut values = Vec::with_capacity(512);
+        read_ints::<i64>(&mut values, 512, 64, &mut reader)?;
+        assert_eq!(values, [-1; 512]);
+        assert_eq!(reader.calls, 4);
+        assert!(reader.bytes.is_empty());
+        Ok(())
+    }
 
     #[test]
     fn test_zigzag_decode() {
