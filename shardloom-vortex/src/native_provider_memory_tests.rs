@@ -27,6 +27,104 @@ fn session(memory: &LiveMemoryPool) -> VortexSession {
 }
 
 #[test]
+fn native_fsst_runend_validity_follows_the_bitmap_owner() {
+    use vortex::array::arrays::BoolArray;
+
+    let mut values = [Some("an encoded value with 東京"); 43];
+    values[0] = None;
+    let encoded = fixture(&values);
+    let validity = RunEnd::try_new(
+        PrimitiveArray::from_iter([1_u8, 43]).into_array(),
+        BoolArray::new([false, true].into_iter().collect(), Validity::NonNullable).into_array(),
+        &mut VortexSession::default().create_execution_ctx(),
+    )
+    .unwrap()
+    .into_array();
+    let input = Array::<FSST>::try_from_parts(ArrayParts::new(
+        FSST,
+        encoded.dtype().clone(),
+        encoded.len(),
+        encoded.data().clone(),
+        FSSTSlots {
+            uncompressed_lengths: encoded.uncompressed_lengths().clone(),
+            codes_offsets: encoded.codes_offsets().clone(),
+            codes_validity: Some(validity),
+        }
+        .into_slots(),
+    ))
+    .unwrap()
+    .into_array();
+
+    let memory = LiveMemoryPool::new(1 << 20).unwrap();
+    let mut ctx = session(&memory).create_execution_ctx();
+    let output = input.clone().execute::<VarBinViewArray>(&mut ctx).unwrap();
+    let bitmap = output.validity().unwrap();
+    let valid = bitmap.execute_mask(values.len(), &mut ctx).unwrap();
+    for (row, expected) in values.iter().enumerate() {
+        assert_eq!(valid.value(row), expected.is_some());
+        if let Some(value) = expected {
+            assert_eq!(output.bytes_at(row).as_slice(), value.as_bytes());
+        }
+    }
+    drop(valid);
+    let Validity::Array(bits) = bitmap else {
+        panic!("expected a mixed validity mask")
+    };
+    let escaped = bits.buffers()[0].clone();
+    drop(bits);
+    drop(output);
+    drop(ctx);
+    assert_eq!(memory.snapshot().reserved_bytes, capacity(6).unwrap());
+    drop(escaped);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+
+    let denied = LiveMemoryPool::new(memory.snapshot().peak_reserved_bytes - 1).unwrap();
+    let mut ctx = session(&denied).create_execution_ctx();
+    let error = input.execute::<VarBinViewArray>(&mut ctx).unwrap_err();
+    assert!(error.to_string().contains("memory"), "{error}");
+    assert_eq!(denied.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn native_fsst_dictionary_validity_owns_whole_words_and_rejects_wrong_shape() {
+    use vortex::array::arrays::{BoolArray, DictArray};
+
+    let values =
+        BoolArray::new([false, true].into_iter().collect(), Validity::NonNullable).into_array();
+    let rows = 65;
+    let input = DictArray::try_new(
+        PrimitiveArray::from_iter((0..rows).map(|row| u8::from(row % 3 == 1))).into_array(),
+        values.clone(),
+    )
+    .unwrap()
+    .into_array();
+    let memory = LiveMemoryPool::new(1 << 20).unwrap();
+    let mut ctx = session(&memory).create_execution_ctx();
+    let mut finish =
+        |array, len| chunked::fixed_width::finish_validity(array, len, &mut ctx, &memory);
+    let error = finish(&values, rows).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("one non-nullable boolean per row"),
+        "{error}"
+    );
+    let borrowed = finish(&values, 2).unwrap();
+    assert_eq!(values.buffers()[0].as_ptr(), borrowed.buffers()[0].as_ptr());
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+    let bitmap = finish(&input, rows).unwrap();
+    assert_eq!(memory.snapshot().reserved_bytes, capacity(16).unwrap());
+    let mask = Validity::Array(bitmap)
+        .execute_mask(rows, &mut ctx)
+        .unwrap();
+    for row in 0..rows {
+        assert_eq!(mask.value(row), row % 3 == 1);
+    }
+    drop(mask);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn native_fsst_sparse_small_array_gathers_before_admitted_decode() {
     let values = (0..32)
         .map(|row| (row != 0).then(|| format!("{}row={row}", "caption ".repeat(2048))))

@@ -312,6 +312,10 @@ fn borrowed_validity(array: &ArrayRef) -> VortexResult<bool> {
     })
 }
 
+pub(super) fn dictionary_bitmap_capacity(rows: usize) -> VortexResult<u64> {
+    capacity(mul(rows.div_ceil(64), 8)?)
+}
+
 fn dictionary(
     array: &ArrayRef,
     codes: &ArrayRef,
@@ -343,7 +347,7 @@ fn dictionary(
     // charged a second time. Other encoded code trees remain explicit exclusions.
     if values.is::<Bool>() {
         // collect_bool allocates u64 words, then retains the truncated buffer.
-        result.allocate(capacity(mul(array.len().div_ceil(64), 8)?)?)?;
+        result.allocate(dictionary_bitmap_capacity(array.len())?)?;
         if !values.is_empty() && values.len() <= 4096 {
             // BitIterator is exact-size but not TrustedLen; Rust's Vec<bool>
             // (byte-per-bool) starts at max(lower + 1, MIN_NON_ZERO_CAP=8).

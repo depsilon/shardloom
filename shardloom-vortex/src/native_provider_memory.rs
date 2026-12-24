@@ -235,7 +235,7 @@ fn decode_fsst(
         "native FSST decoding requires host code bytes"
     );
     // Admit both integer trees before executing either. Their decoded owners
-    // remain local to this call; FSST retains only its original validity child.
+    // remain local to this call. A decoded validity mask can outlive the call.
     let scratch = add(
         integer_workspace(array.uncompressed_lengths(), 0)?.bytes,
         integer_workspace(array.codes_offsets(), 0)?.bytes,
@@ -269,7 +269,10 @@ fn decode_fsst(
     let slots = FSSTSlots {
         uncompressed_lengths: lengths.into_array(),
         codes_offsets: offsets.into_array(),
-        codes_validity: array.codes_validity().cloned(),
+        codes_validity: array
+            .codes_validity()
+            .map(|bits| chunked::fixed_width::finish_validity(bits, array.len(), ctx, memory))
+            .transpose()?,
     };
     let input = Array::<FSST>::try_from_parts(ArrayParts::new(
         FSST,

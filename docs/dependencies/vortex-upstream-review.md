@@ -42,7 +42,9 @@ The workspace-only `VORTEX_HEGEL_SCALE` multiplier has no effect here.
   credit on the resulting codes and check each requested code in order.
 - Use the existing segment offsets to reach sliced FSST and OnPair text.
   Validate lengths, offsets and UTF-8 only in the same live positions
-  required by the native consumer.
+  required by the native consumer. FSST borrows constant and canonical null
+  masks. Other masks need a bounded fixed-width decoder. Reserve scratch
+  before execution and retain the bitmap credit through its last clone.
 - Distinguish stored decimal widths from canonical values. Preserve raw
   coefficients through selection, including masked and unobserved slots.
   Test invalid data through the storage fixture so construction cannot

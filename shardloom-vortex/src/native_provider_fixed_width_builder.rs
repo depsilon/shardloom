@@ -144,6 +144,51 @@ fn allocation_capacity(bytes: u64) -> VortexResult<u64> {
     Ok(bytes)
 }
 
+/// FSST keeps its validity in the output after the integer decode scratch
+/// is released. Borrow ready masks and give a newly decoded bitmap its own
+/// credit, using the same physical tree admission as fixed-width appends.
+pub(in crate::native_provider_memory) fn finish_validity(
+    array: &ArrayRef,
+    rows: usize,
+    ctx: &mut ExecutionCtx,
+    memory: &LiveMemoryPool,
+) -> VortexResult<ArrayRef> {
+    vortex_ensure!(
+        array.dtype() == &Validity::DTYPE && array.len() == rows,
+        "native validity requires one non-nullable boolean per row"
+    );
+    if array.is::<Bool>() || array.is::<Constant>() {
+        return Ok(array.clone());
+    }
+    let workspace = scratch::workspace(array, scratch::Mode::Canonical, 0)?.ok_or_else(|| {
+        vortex_err!(
+            "native validity has no bounded decoder for {}",
+            array.encoding_id()
+        )
+    })?;
+    // A dictionary gather truncates its logical bitmap after packing
+    // complete words. Keep the backing allocation charged after the gather.
+    let retained = if array.is::<Dict>() {
+        scratch::dictionary_bitmap_capacity(rows)?
+    } else {
+        bitmap_capacity(rows)?
+    };
+    vortex_ensure!(
+        retained <= workspace.bytes,
+        "native validity decoder has no output reservation"
+    );
+    let mut credit = crate::owned_buffers::reserve(memory, workspace.bytes)?;
+    let output = array.clone().execute::<BoolArray>(ctx)?.into_array();
+    vortex_ensure!(
+        output.dtype() == array.dtype() && output.len() == array.len(),
+        "native validity decoder changed dtype or row count"
+    );
+    credit
+        .resize(retained)
+        .map_err(|error| vortex_err!("{error}"))?;
+    retain(&Bool, &output, credit, None)
+}
+
 fn retained_validity(array: &ArrayRef, credit: MemoryLease) -> VortexResult<Option<ArrayRef>> {
     match array.validity()? {
         Validity::Array(bitmap) => {

@@ -13,7 +13,7 @@ use vortex::array::{
 use vortex::encodings::zstd::Zstd;
 
 #[path = "native_provider_fixed_width_builder.rs"]
-mod fixed_width;
+pub(super) mod fixed_width;
 
 /// The provider can rewrite a root Chunked dictionary into Dict<Chunked codes>.
 /// Preserve the same output owner and decoder admission even when the Chunked
