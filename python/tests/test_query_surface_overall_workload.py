@@ -16,7 +16,7 @@ sys.path[:0] = [str(ROOT / "python" / "src"), str(ROOT / "benchmarks" / "traditi
 
 from query_timing_report import TIMING_BOUNDARY, TIMING_CLOCK
 from query_surface.overall_workload import (
-    answers, boundary, packet, reader_report, recheck, report, score, inputs as generations, worker,
+    answers, boundary, impact, packet, reader_report, recheck, report, score, inputs as generations, worker,
 )
 
 
@@ -234,6 +234,51 @@ if loaded:
                     self.assertEqual(row["status"], "pass")
                 else:
                     self.assertEqual(row, dict(status=status, detail="interrupted"))
+
+    def test_investigation_order_preserves_wins_budget_rules_and_whole_answers(self):
+        standard = dict(case(), case="inner_10")
+        capped = dict(standard, budget_mib=256)
+        repeated = dict(case(), profile="tpch", case="q02")
+        common = [standard, capped, repeated]
+        runs = {engine: {"rows": {packet.key(c): dict(status="pass", sql_to_arrow_ns=t)
+                                  for c, t in zip(common, times, strict=True)}}
+                for engine, times in zip(packet.ENGINES, (
+                    (120, 50, 55), (20, 1, 30), (40, 60, 20), (50, 70, 40)
+                ), strict=True)}
+        self.assertEqual(impact.ranked(common, runs), [
+            (impact.DIRECT, 2, 170, 80, 90), (impact.REPEATED, 1, 55, 20, 35),
+        ])
+        rows = runs["ShardLoom"]["rows"]
+        rows[packet.key(standard)]["sql_to_arrow_ns"] = 5
+        self.assertEqual(impact.ranked(common, runs)[-1], (impact.DIRECT, 2, 55, 80, -25))
+        rows[packet.key(repeated)]["sql_to_arrow_ns"] = 45
+        self.assertTrue(impact.breakdown(common, runs)[-1].endswith("| — |"))
+        with self.assertRaisesRegex(ValueError, "duplicate workflow"):
+            impact.ranked([*common, standard], runs)
+        rows[packet.key(standard)]["status"] = "error"
+        with self.assertRaisesRegex(ValueError, "common correct answers"):
+            impact.ranked(common, runs)
+
+    def test_investigation_groups_reconcile_the_retained_comparison(self):
+        path = ROOT / "docs/benchmarks/overall-workload-2026-12-22/resident-join-input/cases.csv"
+        with path.open(newline="") as stream:
+            cases = [dict(row, budget_mib=int(row["budget_mib"])) for row in csv.DictReader(stream)]
+        self.assertEqual(len(cases), 111)
+        self.assertEqual(sorted(n for group in impact.TPC_H.values() for n in group), list(range(1, 23)))
+        self.assertTrue(all(impact.focus(row) for row in cases))
+        common = [c for c in cases if c["common"] == "True"]
+        runs = {engine: {"rows": {packet.key(c): dict(status=c[engine + "_status"],
+                                                      sql_to_arrow_ns=int(c[engine + "_sql_to_arrow_ns"]))
+                                  for c in common}} for engine in packet.ENGINES}
+        groups = impact.ranked(common, runs)
+        self.assertEqual(sum(row[1] for row in groups), 109)
+        self.assertEqual(sum(row[-1] for row in groups), 7_905_892_542)
+        self.assertEqual([(row[0], row[1]) for row in groups[:2]],
+                         [(impact.REPEATED, 9), (impact.SELECTIVE, 11)])
+        for c in common:
+            rows = {name: run["rows"][packet.key(c)] for name, run in runs.items()}
+            self.assertEqual(impact.fastest(c, rows)[1], c["local_fastest_eligible"])
+        self.assertEqual({c["case"] for c in cases if c["common"] != "True"}, {"q01", "monthly_like"})
 
     def test_engine_breakdown_charges_whole_queries_once_and_excludes_other_rows(self):
         common = [dict(case(), case="inner_10"), dict(case(), case="inner_10", budget_mib=256),
