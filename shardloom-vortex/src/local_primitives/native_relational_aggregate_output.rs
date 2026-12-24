@@ -2,9 +2,9 @@
 //! Grouped and scalar output share the same result buffers and consumer.
 
 use super::{
-    Aggregate, ArrayRef, DType, FieldNames, Function, Measure, NativeExecutionContext, Nullability,
-    PType, ReservedVec, Result, RowSet, StructArray, Validity, Value, failed, final_value,
-    native_payload, result_batch, vortex_error,
+    Aggregate, ArrayRef, DType, DecimalDType, FieldNames, Function, Measure,
+    NativeExecutionContext, Nullability, PType, ReservedVec, Result, RowSet, StructArray, Validity,
+    Value, failed, final_value, native_payload, result_batch, vortex_error,
 };
 use crate::local_primitives::native_relational_order::Rows;
 use std::ops::Range;
@@ -136,13 +136,14 @@ impl Aggregate<'_> {
                     )?);
                     continue;
                 }
-                columns.values.push(self.finish_scalar_column(
-                    index,
-                    measure,
-                    batch,
-                    &mut decimal_index,
-                    context,
-                )?);
+                let decimal = measure.decimal_source.map(|source| {
+                    let index = decimal_index;
+                    decimal_index += 1;
+                    (index, source)
+                });
+                columns
+                    .values
+                    .push(self.finish_scalar_column(index, measure, batch, decimal, context)?);
             }
             let (columns, _ownership) = columns.into_parts();
             let output = StructArray::try_new(
@@ -174,20 +175,10 @@ impl Aggregate<'_> {
         index: usize,
         measure: &Measure,
         groups: Rows<'_>,
-        next_decimal: &mut usize,
+        decimal: Option<(usize, DecimalDType)>,
         context: &NativeExecutionContext<'_>,
     ) -> Result<ArrayRef> {
         let slot = self.canonical_slot(index);
-        let decimal = measure.decimal_source.map(|source| {
-            let rank = if slot == index {
-                let rank = *next_decimal;
-                *next_decimal += 1;
-                rank
-            } else {
-                self.decimal_rank(slot)
-            };
-            (rank, source)
-        });
         if decimal.is_none()
             && matches!(measure.function, Function::Count | Function::CountDistinct)
             && measure.dtype == DType::Primitive(PType::U64, Nullability::NonNullable)

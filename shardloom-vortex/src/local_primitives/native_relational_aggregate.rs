@@ -6,10 +6,6 @@
 #[path = "native_relational_aggregate_reuse_tests.rs"]
 mod reuse_tests;
 
-#[cfg(all(test, feature = "vortex-write", feature = "universal-format-io"))]
-#[path = "native_relational_aggregate_decimal_sharing_tests.rs"]
-mod decimal_sharing_tests;
-
 #[cfg(test)]
 #[path = "native_relational_aggregate_numeric_tests.rs"]
 mod numeric_tests;
@@ -319,19 +315,13 @@ fn compute_canonical_slots(measures: &[Measure]) -> Option<Arc<[usize]>> {
     let is_shared_additive = |measure: &Measure| {
         matches!(measure.function, Function::Sum | Function::Avg)
             && measure.column.is_some()
+            && measure.decimal_source.is_none()
+            && measure.decimal_output.is_none()
             && measure.secondary_column.is_none()
             && measure.quantile_level.is_none()
             && measure.separator.is_none()
             && measure.selection.is_none()
-            && match (&measure.dtype, measure.decimal_source) {
-                (DType::Primitive(PType::F64, Nullability::Nullable), None) => {
-                    measure.decimal_output.is_none()
-                }
-                // Both reductions accumulate the exact sum and non-null count.
-                // Scale, rounding and overflow belong to each output separately.
-                (DType::Decimal(_, Nullability::Nullable), Some(_)) => true,
-                _ => false,
-            }
+            && measure.dtype == DType::Primitive(PType::F64, Nullability::Nullable)
     };
     let is_shared_count_distinct = |measure: &Measure| {
         measure.function == Function::CountDistinct
@@ -352,7 +342,6 @@ fn compute_canonical_slots(measures: &[Measure]) -> Option<Arc<[usize]>> {
                     && measures[prev].column == current.column
                     && measures[prev].filter_column == current.filter_column
                     && measures[prev].input_ptype == current.input_ptype
-                    && measures[prev].decimal_source == current.decimal_source
             }) {
                 slots.get_or_insert_with(|| (0..measures.len()).collect())[idx] = canonical;
             }
@@ -434,16 +423,6 @@ impl<'a> Aggregate<'a> {
         self.canonical_slot(index) != index
     }
 
-    // Decimal totals are packed by leader, unlike the general state table
-    // indexed by measure. Only aliases and ordered DISTINCT need a lookup.
-    fn decimal_rank(&self, index: usize) -> usize {
-        self.spec.measures[..index]
-            .iter()
-            .enumerate()
-            .filter(|(i, m)| m.decimal_source.is_some() && !self.is_canonical_follower(*i))
-            .count()
-    }
-
     fn with_distinct_sets(
         spec: SharedRef<'a, Spec>,
         memory: &LiveMemoryPool,
@@ -467,14 +446,10 @@ impl<'a> Aggregate<'a> {
         };
         let mut distinct = ReservedVec::new(memory)?;
         distinct.reserve(spec.measures.len())?;
-        let mut decimal_width = 0;
         for (measure_index, measure) in spec.measures.iter().enumerate() {
             let is_leader = canonical_slots
                 .as_ref()
                 .is_none_or(|slots| slots[measure_index] == measure_index);
-            if is_leader && measure.decimal_source.is_some() {
-                decimal_width += 1;
-            }
             distinct.values.push(
                 if track_distinct && measure.function.is_distinct() && is_leader {
                     Some(RowSet::new_shared(
@@ -498,6 +473,11 @@ impl<'a> Aggregate<'a> {
         } else {
             None
         };
+        let decimal_width = spec
+            .measures
+            .iter()
+            .filter(|measure| measure.decimal_source.is_some())
+            .count();
         let decimal_totals = if decimal_width == 0 {
             None
         } else {
@@ -1062,7 +1042,10 @@ impl<'a> Aggregate<'a> {
         {
             return Err(failed("ordered distinct values have incompatible state"));
         }
-        let decimal_index = self.decimal_rank(measure);
+        let decimal_index = self.spec.measures[..measure]
+            .iter()
+            .filter(|measure| measure.decimal_source.is_some())
+            .count();
         for (offset, &row) in rows.iter().enumerate() {
             if offset.is_multiple_of(1024) {
                 context.check_cancelled()?;
@@ -1146,10 +1129,7 @@ impl<'a> Aggregate<'a> {
                 continue;
             }
             if self.is_canonical_follower(measure_index) {
-                if measure.decimal_source.is_none()
-                    && matches!(measure.function, Function::Sum | Function::Avg)
-                    && !array.is_empty()
-                {
+                if matches!(measure.function, Function::Sum | Function::Avg) && !array.is_empty() {
                     numeric_reuse::record_copy(array.len(), context)?;
                 }
                 continue;
@@ -2161,7 +2141,7 @@ mod track_a_merge_tests {
     };
     use vortex::buffer::Buffer;
 
-    pub(super) fn collect_scalars(
+    fn collect_scalars(
         aggregate: &Aggregate<'_>,
         context: &NativeExecutionContext<'_>,
         column: usize,
@@ -2348,7 +2328,7 @@ mod track_a_merge_tests {
         session
             .with_native_execution_context(&CancellationToken::default(), |context| {
                 // Grouped: empty <- b0 <- empty <- b1 vs serial(b0, b1).
-                let mut serial = Aggregate::new(&grouped_spec, context.memory())?;
+                let mut serial = grouped_spec.start(context.memory())?;
                 serial.consume(&b0, context, 1024)?;
                 serial.consume(&b1, context, 1024)?;
 
@@ -2362,9 +2342,6 @@ mod track_a_merge_tests {
                 par.merge_from(w_empty, context, 1024)?;
                 par.merge_from(w1, context, 1024)?;
 
-                assert_eq!(serial.decimal_width, 2);
-                assert_eq!(par.decimal_width, 1);
-                assert_eq!(par.decimal_totals.as_ref().unwrap().values.len(), 3);
                 for col in 0..3 {
                     assert_eq!(
                         collect_scalars(&par, context, col),
@@ -2373,7 +2350,7 @@ mod track_a_merge_tests {
                 }
 
                 // Scalar: b0 <- b1 vs serial(b0, b1).
-                let mut scalar_serial = Aggregate::new(&scalar_spec, context.memory())?;
+                let mut scalar_serial = scalar_spec.start(context.memory())?;
                 scalar_serial.consume(&b0, context, 1024)?;
                 scalar_serial.consume(&b1, context, 1024)?;
                 let mut s0 = scalar_spec.start(context.memory())?;
@@ -2383,9 +2360,6 @@ mod track_a_merge_tests {
                 let s_empty = scalar_spec.start(context.memory())?;
                 s0.merge_from(s1, context, 1024)?;
                 s0.merge_from(s_empty, context, 1024)?;
-                assert_eq!(scalar_serial.decimal_width, 2);
-                assert_eq!(s0.decimal_width, 1);
-                assert_eq!(s0.decimal_totals.as_ref().unwrap().values.len(), 1);
                 for col in 0..2 {
                     assert_eq!(
                         collect_scalars(&s0, context, col),
