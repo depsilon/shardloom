@@ -2,6 +2,116 @@
 use super::*;
 use crate::local_primitives::native_relational_aggregate::{Program, count_weights::Origin};
 
+fn mixed_count_spec() -> Spec {
+    let mut spec = binding(&DType::Utf8(Nullability::Nullable), false);
+    spec.fields.insert(
+        1,
+        (
+            "v".into(),
+            DType::Primitive(PType::I64, Nullability::NonNullable),
+        ),
+    );
+    spec.groups = spec.fields[..2].to_vec().into();
+    spec.group_names = vec!["g".into(), "v".into()].into();
+    spec
+}
+
+#[test]
+fn mixed_partial_groups_reuse_aligned_pairs_and_publish_missing_groups_in_order() {
+    use vortex::array::arrays::VarBinViewArray;
+    let session = ResidentVortexSession::new(32 << 20, 1).unwrap();
+    let program = Program::new(mixed_count_spec());
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let mut first = program.start(context.memory())?;
+            let mut expected = Vec::new();
+            let mut positions = BTreeMap::new();
+            for worker in 0..3 {
+                let mut labels = (0..257)
+                    .map(|n| match n {
+                        0 => None,
+                        1 => Some(String::new()),
+                        256 if worker != 0 => Some("new label".to_owned()),
+                        _ => Some(format!("group {n}")),
+                    })
+                    .collect::<Vec<_>>();
+                if worker == 1 {
+                    labels.reverse();
+                }
+                let mut codes = Vec::new();
+                let mut numbers = Vec::new();
+                for number in 0..5_i64 {
+                    for (code, label) in labels.iter().enumerate() {
+                        let key = (label.clone(), number);
+                        let index = *positions.entry(key.clone()).or_insert_with(|| {
+                            expected.push((key, 0_u64));
+                            expected.len() - 1
+                        });
+                        for _ in 0..=(code + worker) % 3 {
+                            expected[index].1 += 1;
+                            codes.push(u16::try_from(code).unwrap());
+                            numbers.push(number);
+                        }
+                    }
+                }
+                let domain =
+                    VarBinViewArray::from_iter_nullable_str(labels.iter().map(Option::as_deref));
+                let text = DictArray::try_new(
+                    PrimitiveArray::from_iter(codes).into_array(),
+                    domain.into_array(),
+                )
+                .unwrap();
+                let len = numbers.len();
+                let input = StructArray::new(
+                    FieldNames::from(["g", "v"]),
+                    vec![
+                        text.into_array(),
+                        PrimitiveArray::from_iter(numbers).into_array(),
+                    ],
+                    len,
+                    Validity::NonNullable,
+                )
+                .into_array();
+                if worker == 0 {
+                    first.consume(&input, context, 83)?;
+                } else {
+                    let mut partial = program.start(context.memory())?;
+                    partial.consume(&input, context, 113)?;
+                    #[cfg(debug_assertions)]
+                    let observation =
+                        crate::local_primitives::native_relational_observation::Session::start();
+                    assert_eq!(first.merge_from(partial, context, 73)?, 1285);
+                    #[cfg(debug_assertions)]
+                    assert_eq!(observation.finish().key_merged_hash_reuses, 5);
+                }
+            }
+            let mut actual = Vec::new();
+            first.finish(context, 71, &mut |array| {
+                let column = |name| keys(&logical_field_from_native_array(&array, name)?, context);
+                let (labels, numbers, counts) = (column("g")?, column("v")?, column("n")?);
+                for row in 0..array.len() {
+                    let label = match labels.raw_cell(row)? {
+                        Cell::Null => None,
+                        Cell::Utf8(bytes) => Some(String::from_utf8(bytes.to_vec()).unwrap()),
+                        _ => panic!("text label"),
+                    };
+                    let Cell::NonnegativeInteger(number) = numbers.raw_cell(row)? else {
+                        panic!("number")
+                    };
+                    let Cell::NonnegativeInteger(count) = counts.raw_cell(row)? else {
+                        panic!("count")
+                    };
+                    actual.push(((label, i64::try_from(number).unwrap()), count));
+                }
+                Ok(())
+            })?;
+            assert_eq!(actual, expected);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+}
+
 fn filtered(groups: &[i64], pass: i64) -> ArrayRef {
     StructArray::new(
         FieldNames::from(["g", "v", "keep"]),

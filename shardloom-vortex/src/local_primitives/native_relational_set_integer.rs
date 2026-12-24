@@ -144,7 +144,7 @@ impl Bounds {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Axis {
     minimum: i128,
     pub(super) slots: usize,

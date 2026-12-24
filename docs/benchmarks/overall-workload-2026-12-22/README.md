@@ -1,6 +1,12 @@
 # Overall workload, December 22
 
-The [integer ordering build](integer-ordering/README.md) is the current
+The [mixed group merge](mixed-merge-positions/README.md) is the current
+four-input reference. All 444 answers verified. The 111 Parquet workflows
+fell from 13.520782 to 13.411855 s. The four mixed cases used 18–28%
+less engine time across inputs. [Timing tables](mixed-merge-positions/timings.md)
+include the 109 common answers with Polars, DuckDB and DataFusion.
+
+The [integer ordering build](integer-ordering/README.md) was the prior
 four-input reference. All 444 answers verified. The 111 Parquet workflows
 fell from 13.536111 to 13.520782 s. The nine Top-K queries used less
 engine time on every input. The full direct Vortex, ORC and IPC totals

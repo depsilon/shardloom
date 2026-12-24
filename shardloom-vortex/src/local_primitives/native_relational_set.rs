@@ -388,6 +388,61 @@ impl<'a> RowSet<'a> {
         }))
     }
 
+    /// Share only exact, stable ordinals with another null-equal partial.
+    /// No references to the worker or its dictionary escape the comparison.
+    pub(super) fn match_partial_groups(
+        &self,
+        source: &Self,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Option<ReservedVec<usize>>> {
+        let (Some(Domain::Mixed(target)), Some(Domain::Mixed(other))) =
+            (&self.epoch_domain, &source.epoch_domain)
+        else {
+            return Ok(None);
+        };
+        if !self.nulls_equal
+            || !source.nulls_equal
+            || *self.fields != *source.fields
+            || *self.names != *source.names
+            || source.rows() != source.index.unique_rows()
+            || self.rows() != self.index.unique_rows()
+        {
+            return Ok(None);
+        }
+        target.match_groups(other, source.rows(), context)
+    }
+
+    /// Fill only the unproven positions, in the same first-occurrence order as
+    /// a full merge. Publishing more rows cannot change an existing ordinal.
+    pub(super) fn complete_partial_groups(
+        &mut self,
+        source: IndexedBatch<'_>,
+        mapping: &mut [usize],
+        context: &NativeExecutionContext<'_>,
+        batch_rows: usize,
+    ) -> Result<()> {
+        self.index.ensure_building()?;
+        if batch_rows == 0 {
+            return Err(failed("set output batch rows must be positive"));
+        }
+        let Some(first) = mapping.iter().position(|&group| group == usize::MAX) else {
+            return Ok(());
+        };
+        let mut selected = OrderedSelection::admitted(source.len(), context)?;
+        for (row, group) in mapping.iter_mut().enumerate().skip(first) {
+            if row.is_multiple_of(1024) {
+                context.check_cancelled()?;
+            }
+            if *group == usize::MAX {
+                *group = self
+                    .intern_row(&source, row, &mut selected, None, None, context)?
+                    .ok_or_else(|| failed("null-equal group has no ordinal"))?;
+            }
+        }
+        self.publish_selected_rows(&source, &selected.finish(), context, batch_rows, None)?;
+        Ok(())
+    }
+
     /// Append to a caller-owned ordinal map only when later operations need it.
     pub(super) fn intern_merged_batch(
         &mut self,

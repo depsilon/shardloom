@@ -477,7 +477,7 @@ records completed decisions. Preserve the per-request regressions.
         hidden validation. All 444 answers verified. Join engine time
         fell slightly on Parquet and IPC. Drop `97599e8df` at 13.912746 s
         for the full Parquet workflow.
-    - [ ] 6. Check DISTINCT and mixed groups for repeated dictionary
+    - [x] 6. Check DISTINCT and mixed groups for repeated dictionary
       validation, hashing and remapping across batches and generations.
       - [x] [Reuse exact mixed group positions](../benchmarks/overall-workload-2026-12-22/mixed-group-ordinals/README.md)
         across reordered dictionaries. Verified 444 answers. The four
@@ -495,8 +495,13 @@ records completed decisions. Preserve the per-request regressions.
         130.969 engine ms. Direct Vortex rose 5.75% on those counts.
         All 444 answers verified. Retain `38dba2554` at 13.536111 s
         for the 111 Parquet workflows.
-      - [ ] Check reuse of mixed group positions during worker merges.
+      - [x] Check reuse of mixed group positions during worker merges.
         Verify exact fallback-free membership as label domains change.
+        [Worker merge](../benchmarks/overall-workload-2026-12-22/mixed-merge-positions/README.md)
+        reuses exact label and integer pairs. The four mixed groups
+        used 18–28% less engine time across inputs. All 444 answers
+        verified. Retain `39f3398c7` at 13.411855 s for Parquet SQL
+        through Arrow across all 111 calls.
     - [ ] 7. Compare local reduction with state growth and final merge work.
       Include high-cardinality pairs, nullable counts and overlapping keys.
       - [x] [Share exact decimal bounds](../benchmarks/overall-workload-2026-12-22/decimal-precision/README.md)

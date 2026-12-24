@@ -36,6 +36,48 @@ fn input(domain: ArrayRef, codes: ArrayRef, numbers: ArrayRef, reverse: bool) ->
     record(fields)
 }
 
+fn label_domain(labels: &[Option<String>], binary: bool) -> ArrayRef {
+    if binary {
+        VarBinArray::from(
+            labels
+                .iter()
+                .map(|s| s.as_deref().map(str::as_bytes))
+                .collect::<Vec<_>>(),
+        )
+        .into_array()
+    } else {
+        VarBinViewArray::from_iter_nullable_str(labels.iter().map(Option::as_deref)).into_array()
+    }
+}
+
+fn verify_partial(
+    set: &RowSet<'_>,
+    batch: ArrayRef,
+    expected: &[usize],
+    aligned: bool,
+    ctx: &NativeExecutionContext<'_>,
+) -> Result<()> {
+    let mut partial = RowSet::new(&set.fields, &set.names, ctx.memory())?;
+    partial.intern_batch(batch, ctx, 97)?;
+    let matched = set.match_partial_groups(&partial, ctx)?;
+    if aligned {
+        let matched = matched.expect("reordered labels and aligned numbers");
+        let mut seen = std::collections::BTreeSet::new();
+        let ordinals = expected.iter().copied().filter(|&group| seen.insert(group));
+        assert!(matched.values.iter().copied().eq(ordinals));
+        let prior = ctx.memory().snapshot();
+        let pressure = ctx
+            .memory()
+            .reserve(prior.limit_bytes - prior.reserved_bytes - 1024)?;
+        assert!(set.match_partial_groups(&partial, ctx)?.is_none());
+        drop(pressure);
+        assert_eq!(ctx.memory().snapshot().reserved_bytes, prior.reserved_bytes);
+    } else {
+        assert!(matched.is_none(), "integer coordinates moved");
+    }
+    Ok(())
+}
+
 #[test]
 fn reordered_labels_keep_prior_ordinals_in_both_key_orders() {
     use std::collections::BTreeMap;
@@ -81,20 +123,7 @@ fn reordered_labels_keep_prior_ordinals_in_both_key_orders() {
                                 *first.entry(key).or_insert(next)
                             })
                             .collect::<Vec<_>>();
-                        let domain = if binary {
-                            VarBinArray::from(
-                                labels
-                                    .iter()
-                                    .map(|s| s.as_deref().map(str::as_bytes))
-                                    .collect::<Vec<_>>(),
-                            )
-                            .into_array()
-                        } else {
-                            VarBinViewArray::from_iter_nullable_str(
-                                labels.iter().map(Option::as_deref),
-                            )
-                            .into_array()
-                        };
+                        let domain = label_domain(&labels, binary);
                         let codes = if epoch == 1 {
                             PrimitiveArray::from_option_iter(
                                 (0..rows).map(|i| code(i).map(u64::from)),
@@ -109,6 +138,9 @@ fn reordered_labels_keep_prior_ordinals_in_both_key_orders() {
                             PrimitiveArray::from_option_iter((0..rows).map(number)).into_array(),
                             reverse,
                         );
+                        if epoch != 0 {
+                            verify_partial(&set, batch.clone(), &expected, epoch == 1, ctx)?;
+                        }
                         #[cfg(debug_assertions)]
                         let observation =
                             super::super::native_relational_observation::Session::start();
