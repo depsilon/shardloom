@@ -36,6 +36,15 @@ impl From<usize> for BatchDirectory {
 }
 
 impl PreparedColumnarSource {
+    /// Ordered replay needs complete coordinates, including a global
+    /// origin for every batch. A sample or a table snapshot cannot supply
+    /// the same completion evidence as an unrestricted physical source.
+    pub(crate) fn supports_ordered_replay(&self) -> bool {
+        self.max_rows.is_none()
+            && self.source.table.is_none()
+            && (self.has_bound_regions() || self.indexed_group_count().is_some())
+    }
+
     pub(super) fn independent_group_count(&self) -> Option<usize> {
         if self.max_rows.is_some() || self.indexed_file_batches.is_some() {
             return None;

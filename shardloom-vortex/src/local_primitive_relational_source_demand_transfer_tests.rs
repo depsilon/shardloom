@@ -305,6 +305,207 @@ fn repeated_scan(fixture: &ParquetFixture, names: &[&str]) -> VortexRelationalPl
 }
 
 #[test]
+fn ordered_replay_rejects_nested_start_before_opening_or_consuming_source() {
+    use crate::local_primitives::prepared_relational::batch_input::{Execution, Input};
+    const ROWS: usize = 24_581;
+    let outer = numeric_fixture(13, 13, false);
+    let inner = numeric_fixture(ROWS, 8_192, false);
+    let plan = VortexRelationalPlan::Set(Box::new(VortexRelationalSet {
+        left: outer.scan(&["n"], None),
+        right: repeated_scan(&inner, &["n"]),
+        kind: VortexRelationalSetKind::UnionAll,
+    }));
+    let prepared = prepare_relational_with_schema(
+        super::track_a_tests::with_parallelism(4, 128 << 20),
+        |preparation| {
+            for fixture in [&outer, &inner] {
+                let source = LocalColumnarSource::admit(
+                    &fixture.path(),
+                    "parquet",
+                    &preparation.shared_memory_pool(),
+                    &preparation.cancellation_token(),
+                )?;
+                preparation.register_local_source(
+                    DatasetUri::new(fixture.path().display().to_string())?,
+                    source,
+                )?;
+            }
+            Ok(plan)
+        },
+    )
+    .unwrap();
+    prepared
+        .session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let input = Execution::new(&prepared, None)?;
+            let metrics = Metrics {
+                input: Some(&input),
+                ..Metrics::default()
+            };
+            let outer_index = prepared
+                .batch_sources
+                .iter()
+                .position(|source| !source.usage.requires_replay())
+                .unwrap();
+            let inner_index = 1 - outer_index;
+            let mut outer_rows = 0;
+            input.run(outer_index, context, &metrics, &mut |batch| {
+                outer_rows += batch.len();
+                let error = input
+                    .run(inner_index, context, &metrics, &mut |_| {
+                        panic!("nested producer delivered an original batch")
+                    })
+                    .unwrap_err();
+                assert!(error.to_string().contains("nested input demand"));
+                Ok(())
+            })?;
+            assert_eq!(outer_rows, 13);
+            for _ in 0..2 {
+                let mut delivered = 0;
+                input.run(inner_index, context, &metrics, &mut |batch| {
+                    delivered += batch.len();
+                    Ok(())
+                })?;
+                assert_eq!(delivered, ROWS);
+            }
+            let report = input.completed(context, &metrics)?;
+            assert_eq!(report.columnar_rows_decoded, (ROWS + 13) as u64);
+            assert_eq!(report.parallel_range_tasks, 4);
+            assert_eq!(report.replay_passes, 1);
+            assert_eq!(report.replay_rows, ROWS as u64);
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn ordered_replay_declines_concurrent_capture_under_pressure() {
+    let rows = 16_384;
+    let fixture = numeric_fixture(rows, 4_096, false);
+    let plan = repeated_scan(&fixture, &["n", "value"]);
+    let prepared =
+        fixture.prepare_with_policy(&plan, super::track_a_tests::with_parallelism(4, 2 << 20));
+    let mut delivered = 0;
+    let report = prepared
+        .for_each_batch(&CancellationToken::default(), |batch, _| {
+            delivered += batch.len();
+            Ok(())
+        })
+        .unwrap();
+    let input = report.input.unwrap();
+    assert_eq!(delivered, 2 * rows);
+    assert_eq!(input.parallel_range_tasks, 0);
+    assert_eq!(input.parallel_range_declined_sources, 1);
+    assert_eq!((input.replay_passes, input.replay_rows), (1, rows as u64));
+    assert_eq!(input.columnar_rows_decoded, rows as u64);
+    assert!(report.native_io_certificate.is_certified());
+}
+
+#[test]
+fn ordered_replay_keeps_predicates_and_offsets_local_to_each_consumer() {
+    const ROWS: usize = 24_576;
+    let fixture = numeric_fixture(ROWS, 4_096, true);
+    let plan = VortexRelationalPlan::Set(Box::new(VortexRelationalSet {
+        left: VortexRelationalPlan::Limit(Box::new(
+            crate::relational_query::VortexRelationalLimit {
+                input: fixture.scan(&["n"], None),
+                offset: 4_095,
+                count: 3,
+            },
+        )),
+        right: fixture.scan(&["n"], Some(equal("n", 391_045))),
+        kind: VortexRelationalSetKind::UnionAll,
+    }));
+    let expected = [4_095, 4096, 4097, 23_008]
+        .into_iter()
+        .map(|n| json!({"n":n*17-91}))
+        .collect::<Vec<_>>();
+    for workers in [1, 4] {
+        let prepared = fixture.prepare_with_policy(
+            &plan,
+            super::track_a_tests::with_parallelism(workers, 64 << 20),
+        );
+        let collected = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        assert_eq!(json_rows(&collected), expected);
+        let input = collected.execution.input.as_ref().unwrap();
+        assert_eq!(input.columnar_rows_decoded, ROWS as u64);
+        assert_eq!(input.parallel_range_tasks, if workers == 1 { 0 } else { 6 });
+        assert_eq!((input.replay_passes, input.replay_rows), (1, ROWS as u64));
+    }
+}
+
+#[test]
+fn ordered_replay_preserves_rows_coverage_and_reader_limits() {
+    const ROWS: usize = 24_581;
+    let fixture = numeric_fixture(ROWS, 8_192, false);
+    let plan = repeated_scan(&fixture, &["n", "value"]);
+    let prepare = |workers| {
+        fixture.prepare_with_policy(
+            &plan,
+            super::track_a_tests::with_parallelism(workers, 128 << 20),
+        )
+    };
+    let serial = prepare(1)
+        .collect_jsonl(&CancellationToken::default())
+        .unwrap();
+    let expected = json_rows(&serial);
+    assert_eq!(expected.len(), ROWS * 2);
+    assert_eq!(expected[..ROWS], expected[ROWS..]);
+    assert_eq!(expected[3], json!({"n": -40, "value": null}));
+    assert_eq!(
+        serial
+            .execution
+            .input
+            .as_ref()
+            .unwrap()
+            .parallel_range_tasks,
+        0
+    );
+
+    for throttled in [false, true] {
+        let prepared = prepare(4);
+        let pool = prepared.session.shared_compute_pool(4).unwrap().unwrap();
+        let _limit = throttled.then(|| pool.scope_active_worker_limit(1));
+        let initial = prepared.snapshot().memory.reserved_bytes;
+        for warm in [false, true] {
+            let collected = prepared
+                .collect_jsonl(&CancellationToken::default())
+                .unwrap();
+            let input = collected.execution.input.as_ref().unwrap();
+            assert_eq!(
+                (input.replay_sources, input.replay_passes, input.replay_rows),
+                (1, 1, ROWS as u64)
+            );
+            assert_eq!(input.parallel_range_tasks, 4);
+            assert_eq!(input.parallel_range_workers, if throttled { 2 } else { 4 });
+            assert_eq!(input.persistent_aggregate_states, 0);
+            assert_eq!(
+                input.columnar_rows_decoded,
+                if warm { 0 } else { ROWS as u64 }
+            );
+            assert_eq!(
+                input.columnar_native_coverage_field_rows,
+                if warm { (ROWS * 2) as u64 } else { 0 }
+            );
+            assert_eq!(
+                input.replay_rows_detached,
+                if warm { ROWS as u64 } else { 5 }
+            );
+            assert!(input.output_ownership_detached && input.end_of_input_observed);
+            assert!(collected.execution.native_io_certificate.is_certified());
+            assert_eq!(json_rows(&collected), expected);
+        }
+        prepared
+            .session
+            .shared_memory_pool()
+            .reclaim_optional_memory();
+        assert_eq!(prepared.snapshot().memory.reserved_bytes, initial);
+    }
+}
+
+#[test]
 fn replay_shares_cold_batches_but_compacts_short_tails_and_prior_coverage() {
     const ROWS: usize = 16_389;
     let fixture = numeric_fixture(ROWS, 8_192, false);
@@ -348,49 +549,53 @@ fn replay_shares_cold_batches_but_compacts_short_tails_and_prior_coverage() {
 
 #[test]
 fn replay_partial_coverage_cannot_use_the_new_column_as_a_capacity_bound() {
-    let fixture = numeric_fixture(8192, 8192, false);
-    let session = ResidentVortexSession::new(
-        policy().resource_envelope.memory_budget_bytes,
-        policy().max_parallelism,
-    )
-    .unwrap();
-    let pool = session.shared_memory_pool();
-    let initial = pool.snapshot().reserved_bytes;
-    for names in [&["n"][..], &["n", "value"][..]] {
-        let prepared = prepare_relational_with_schema_in_session(policy(), &session, |p| {
-            let source = LocalColumnarSource::admit(
-                &fixture.path(),
-                "parquet",
-                &p.shared_memory_pool(),
-                &p.cancellation_token(),
-            )?;
-            p.register_local_source(
-                DatasetUri::new(fixture.path().display().to_string())?,
-                source,
-            )?;
-            Ok(repeated_scan(&fixture, names))
-        })
+    for (workers, rows, group_rows) in [(1, 8_192, 8_192), (4, 32_768, 8_192)] {
+        let fixture = numeric_fixture(rows, group_rows, false);
+        let alloc = || super::track_a_tests::with_parallelism(workers, 128 << 20);
+        let session = ResidentVortexSession::new(
+            alloc().resource_envelope.memory_budget_bytes,
+            alloc().max_parallelism,
+        )
         .unwrap();
-        let result = prepared
-            .collect_jsonl(&CancellationToken::default())
+        let pool = session.shared_memory_pool();
+        let initial = pool.snapshot().reserved_bytes;
+        for names in [&["n"][..], &["n", "value"][..]] {
+            let prepared = prepare_relational_with_schema_in_session(alloc(), &session, |p| {
+                let source = LocalColumnarSource::admit(
+                    &fixture.path(),
+                    "parquet",
+                    &p.shared_memory_pool(),
+                    &p.cancellation_token(),
+                )?;
+                p.register_local_source(
+                    DatasetUri::new(fixture.path().display().to_string())?,
+                    source,
+                )?;
+                Ok(repeated_scan(&fixture, names))
+            })
             .unwrap();
-        let input = result.execution.input.as_ref().unwrap();
-        assert_eq!(input.columnar_rows_decoded, 8192);
-        assert_eq!(input.replay_rows, 8192);
-        if names.len() == 1 {
-            assert_eq!(input.replay_rows_detached, 0);
-        } else {
-            assert_eq!(input.columnar_native_coverage_field_rows, 8192);
-            assert_eq!(input.replay_rows_detached, 8192);
-            assert!(input.replay_buffer_bytes_copied >= 8192 * 16);
-            let rows = json_rows(&result);
-            assert_eq!(rows.len(), 16384);
-            assert_eq!(rows[8192 + 3], json!({"n":-40,"value":null}));
-            assert_eq!(rows[8192 + 4], json!({"n":-23,"value":0.5}));
+            let result = prepared
+                .collect_jsonl(&CancellationToken::default())
+                .unwrap();
+            let input = result.execution.input.as_ref().unwrap();
+            assert_eq!(input.parallel_range_tasks, if workers == 1 { 0 } else { 4 });
+            assert_eq!(input.columnar_rows_decoded, rows as u64);
+            assert_eq!(input.replay_rows, rows as u64);
+            if names.len() == 1 {
+                assert_eq!(input.replay_rows_detached, 0);
+            } else {
+                assert_eq!(input.columnar_native_coverage_field_rows, rows as u64);
+                assert_eq!(input.replay_rows_detached, rows as u64);
+                assert!(input.replay_buffer_bytes_copied >= rows as u64 * 16);
+                let result_rows = json_rows(&result);
+                assert_eq!(result_rows.len(), 2 * rows);
+                assert_eq!(result_rows[rows + 3], json!({"n":-40,"value":null}));
+                assert_eq!(result_rows[rows + 4], json!({"n":-23,"value":0.5}));
+            }
         }
+        pool.reclaim_optional_memory();
+        assert_eq!(pool.snapshot().reserved_bytes, initial);
     }
-    pool.reclaim_optional_memory();
-    assert_eq!(pool.snapshot().reserved_bytes, initial);
 }
 
 #[test]
@@ -555,15 +760,21 @@ fn parquet_reader_transfer_child_outlives_reader_source_and_session() {
 
 #[test]
 fn parquet_query_transfer_failure_paths_release_every_owner_and_allow_fresh_retry() {
-    for (n, replay) in [(128, false), (8_192, true)] {
+    for (n, replay, workers) in [(128, false, 1), (8_192, true, 1), (16_384, true, 4)] {
         for failure in ["cancel", "consumer", "pressure", "generation"] {
-            let fixture = numeric_fixture(n, n, false);
+            let fixture = numeric_fixture(n, n.min(8192), false);
             let plan = if replay {
                 repeated_scan(&fixture, &["n"])
             } else {
                 fixture.scan(&["n"], None)
             };
-            let prepared = fixture.prepare(&plan);
+            let prepare = || {
+                fixture.prepare_with_policy(
+                    &plan,
+                    super::track_a_tests::with_parallelism(workers, 128 << 20),
+                )
+            };
+            let prepared = prepare();
             let initial = prepared.snapshot().memory.reserved_bytes;
             let token = CancellationToken::default();
             let mut calls = 0;
@@ -617,7 +828,7 @@ fn parquet_query_transfer_failure_paths_release_every_owner_and_allow_fresh_retr
                         .is_err()
                 );
             }
-            let fresh = fixture.prepare(&plan);
+            let fresh = prepare();
             let result = fresh.collect_jsonl(&CancellationToken::default()).unwrap();
             assert_eq!(
                 json_rows(&result),
@@ -629,6 +840,7 @@ fn parquet_query_transfer_failure_paths_release_every_owner_and_allow_fresh_retr
             );
             let input = result.execution.input.as_ref().unwrap();
             assert!(input.intake_columnar_buffer_bytes_transferred > 0);
+            assert_eq!(input.parallel_range_tasks, if workers == 1 { 0 } else { 2 });
             assert_eq!(input.replay_passes, u64::from(replay));
             assert_eq!(input.replay_rows_detached, 0);
             drop(result);

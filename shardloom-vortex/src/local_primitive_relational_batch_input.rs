@@ -73,16 +73,21 @@ impl Usage {
         self.replay != ReplayRequirement::None
     }
 
+    /// A complete first pass can be recorded in order. Multiple consumers
+    /// still require separate application of their predicates and limits.
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+    fn records_complete_read(self) -> bool {
+        self.uses == 2
+            && self.replay == ReplayRequirement::Record
+            && !self.detach_before_consume
+            && !self.validate_if_unread
+    }
+
     /// Only for an engine-owned descriptor whose entire pair of direct
     /// scans became one physical scan under a complete static consumer.
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
     pub(super) fn shared_read(self) -> Option<Self> {
-        let pair = Self {
-            uses: 2,
-            replay: ReplayRequirement::Record,
-            ..Self::default()
-        };
-        (self == pair).then_some(Self {
+        self.records_complete_read().then_some(Self {
             uses: 1,
             ..Self::default()
         })
@@ -1134,21 +1139,45 @@ impl Execution<'_, '_> {
             .get(index)
             .ok_or_else(|| failed("streaming input declaration is absent"))?;
         context.check_cancelled()?;
+        // This execution and its lease stay on the caller. Reject nested
+        // demand before changing the state, opening a reader or starting
+        // range workers. Each delivery still takes its own lease so detached
+        // consumers can run their nested inputs after releasing the batch.
+        drop(self.acquire_batch()?);
         if state.started.replace(true) {
             return Err(failed("a streaming producer cannot be opened twice"));
         }
+        let usage = state.usage.get();
+        let schema = (usage.requires_replay() && consumption != Consumption::Validate)
+            .then(|| replay::Schema::new(declaration.schema.dtype(), context))
+            .transpose()?;
+        let mut recorder = schema
+            .as_ref()
+            .map(|schema| replay::Recorder::new(schema, metrics, context))
+            .transpose()?;
         #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
         if state.local_reader.borrow().is_none()
             && let Some(prepared_input) = &declaration.local
         {
+            let recording = schema.as_ref().filter(|_| {
+                metrics.spill.is_none()
+                    && mandatory_predicate.is_none()
+                    && runtime_predicate.is_none()
+                    && probe_filters.is_empty()
+                    && !residual_present
+            });
             if !empty_short_circuit
-                && let Some((admission, reader)) =
-                    parallel::admit_ranges(self, state, prepared_input, consumption, 2, context)?
-            {
-                return parallel::run_streaming_ranges(
+                && consumption == Consumption::Query
+                && let Some((admission, reader)) = parallel::admit_ranges(
                     self,
-                    declaration,
                     state,
+                    prepared_input,
+                    parallel::Consumer::Ordered(recording),
+                    context,
+                )?
+            {
+                parallel::run_streaming_ranges(
+                    self,
                     &reader,
                     admission,
                     mandatory_predicate,
@@ -1156,8 +1185,23 @@ impl Execution<'_, '_> {
                     probe_filters,
                     residual_present,
                     context,
-                    consume,
-                );
+                    &mut |source, filter_status| {
+                        let owner = self.acquire_batch()?;
+                        self.deliver_input(
+                            declaration,
+                            state,
+                            source,
+                            filter_status,
+                            false,
+                            owner,
+                            &mut recorder,
+                            consumption,
+                            context,
+                            consume,
+                        )
+                    },
+                )?;
+                return self.complete_delivery(state, recorder, consumption, context);
             }
             if !empty_short_circuit
                 && prepared_input.has_bound_regions()
@@ -1185,88 +1229,121 @@ impl Execution<'_, '_> {
                 )?);
             }
         }
-        let usage = state.usage.get();
-        let schema = (usage.requires_replay() && consumption != Consumption::Validate)
-            .then(|| replay::Schema::new(declaration.schema.dtype(), context))
-            .transpose()?;
-        let mut recorder = schema
-            .as_ref()
-            .map(|schema| replay::Recorder::new(schema, metrics, context))
-            .transpose()?;
         loop {
             context.check_cancelled()?;
-            let owner = self.original_owner.try_borrow_mut().map_err(|_| {
-                failed("nested input demand requires releasing the original source batch first")
-            })?;
+            let owner = self.acquire_batch()?;
             let (next, transport_bounds) = self.next_input(declaration, state, context, metrics)?;
             context.check_cancelled()?;
             let Some((source, filter_status)) = next else {
-                let replay = recorder
-                    .take()
-                    .map(|value| value.finish(context))
-                    .transpose()?;
-                context.check_cancelled()?;
-                return self.finish_producer(state, replay, consumption);
+                return self.complete_delivery(state, recorder, consumption, context);
             };
-            self.validate_input(declaration, &source, transport_bounds)?;
-            let released = source.batch_release_witness()?;
-            self.record_input(&source, context)?;
-            #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-            if !declaration.external()
-                && !usage.detach_before_consume
-                && let Some(recorder) = &mut recorder
-                && recorder.accepts_local_batch(&source)
-            {
-                let array = recorder.record_local_batch(source, context)?;
-                if consumption == Consumption::Query {
-                    consume(filter_status, array)?;
-                }
-                drop(owner);
-                state.advance()?;
-                continue;
-            }
-            let array = source.batch_array(context)?;
-            if let Some(recorder) = &mut recorder {
-                let mut copied = replay::CopyStats::default();
-                recorder.build(array, &mut copied, context)?;
-                record_replay_capture(&copied, context)?;
-                let mut report = self.report.borrow_mut();
-                checked_add(&mut report.replay_batches_detached, copied.batches)?;
-                checked_add(&mut report.replay_rows_detached, copied.rows)?;
-                checked_add(&mut report.replay_buffer_bytes_copied, copied.buffer_bytes)?;
-            }
-            if consumption == Consumption::Query && usage.detach_before_consume {
-                let detached = super::super::native_payload::detach_with_policy(
-                    array,
-                    super::super::native_payload::CopyPolicy::PreserveUnobserved,
-                    context,
-                )?;
-                {
-                    let mut report = self.report.borrow_mut();
-                    checked_add(&mut report.subquery_outer_batches_detached, 1)?;
-                    checked_add(&mut report.subquery_outer_rows_detached, array.len() as u64)?;
-                }
-                drop(source);
-                verify_released(&released)?;
-                drop(owner);
-                consume(SourceFilterSatisfaction::default(), &detached)?;
-            } else {
-                let result = match consumption {
-                    Consumption::Query => consume(filter_status, array),
-                    Consumption::Prefill => Ok(()),
-                    Consumption::Validate => {
-                        let mut report = self.report.borrow_mut();
-                        checked_add(&mut report.subquery_validation_batches, 1)?;
-                        checked_add(&mut report.subquery_validation_rows, array.len() as u64)
-                    }
-                };
-                drop(source);
-                result?;
-                verify_released(&released)?;
-                drop(owner);
-            }
-            state.advance()?;
+            self.deliver_input(
+                declaration,
+                state,
+                source,
+                filter_status,
+                transport_bounds,
+                owner,
+                &mut recorder,
+                consumption,
+                context,
+                consume,
+            )?;
         }
+    }
+
+    fn acquire_batch(&self) -> Result<std::cell::RefMut<'_, ()>> {
+        self.original_owner.try_borrow_mut().map_err(|_| {
+            failed("nested input demand requires releasing the original source batch first")
+        })
+    }
+
+    fn complete_delivery(
+        &self,
+        state: &SourceState,
+        recorder: Option<replay::Recorder<'_, '_>>,
+        consumption: Consumption,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<()> {
+        let replay = recorder.map(|value| value.finish(context)).transpose()?;
+        context.check_cancelled()?;
+        self.finish_producer(state, replay, consumption)
+    }
+
+    /// The caller owns the next ordinal, replay and cancellation boundary.
+    /// Readers can run ahead but never publish replay or run a consumer.
+    #[allow(clippy::too_many_arguments)]
+    fn deliver_input(
+        &self,
+        declaration: &Source,
+        state: &SourceState,
+        source: ResidentMemorySource,
+        filter_status: SourceFilterSatisfaction,
+        transport_bounds: bool,
+        owner: std::cell::RefMut<'_, ()>,
+        recorder: &mut Option<replay::Recorder<'_, '_>>,
+        consumption: Consumption,
+        context: &NativeExecutionContext<'_>,
+        consume: &mut dyn FnMut(SourceFilterSatisfaction, &ArrayRef) -> Result<()>,
+    ) -> Result<()> {
+        let usage = state.usage.get();
+        self.validate_input(declaration, &source, transport_bounds)?;
+        let released = source.batch_release_witness()?;
+        self.record_input(&source, context)?;
+        #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+        if !declaration.external()
+            && !usage.detach_before_consume
+            && let Some(recorder) = recorder.as_mut()
+            && recorder.accepts_local_batch(&source)
+        {
+            let array = recorder.record_local_batch(source, context)?;
+            if consumption == Consumption::Query {
+                consume(filter_status, array)?;
+            }
+            drop(owner);
+            return state.advance();
+        }
+        let array = source.batch_array(context)?;
+        if let Some(recorder) = recorder.as_mut() {
+            let mut copied = replay::CopyStats::default();
+            recorder.build(array, &mut copied, context)?;
+            record_replay_capture(&copied, context)?;
+            let mut report = self.report.borrow_mut();
+            checked_add(&mut report.replay_batches_detached, copied.batches)?;
+            checked_add(&mut report.replay_rows_detached, copied.rows)?;
+            checked_add(&mut report.replay_buffer_bytes_copied, copied.buffer_bytes)?;
+        }
+        if consumption == Consumption::Query && usage.detach_before_consume {
+            let detached = super::super::native_payload::detach_with_policy(
+                array,
+                super::super::native_payload::CopyPolicy::PreserveUnobserved,
+                context,
+            )?;
+            {
+                let mut report = self.report.borrow_mut();
+                checked_add(&mut report.subquery_outer_batches_detached, 1)?;
+                checked_add(&mut report.subquery_outer_rows_detached, array.len() as u64)?;
+            }
+            drop(source);
+            verify_released(&released)?;
+            drop(owner);
+            consume(SourceFilterSatisfaction::default(), &detached)?;
+        } else {
+            let result = match consumption {
+                Consumption::Query => consume(filter_status, array),
+                Consumption::Prefill => Ok(()),
+                Consumption::Validate => {
+                    let mut report = self.report.borrow_mut();
+                    checked_add(&mut report.subquery_validation_batches, 1)?;
+                    checked_add(&mut report.subquery_validation_rows, array.len() as u64)
+                }
+            };
+            drop(source);
+            result?;
+            verify_released(&released)?;
+            drop(owner);
+        }
+        state.advance()
     }
 }
 

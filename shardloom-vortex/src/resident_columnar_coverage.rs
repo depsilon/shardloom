@@ -157,7 +157,10 @@ impl Store {
     }
 
     /// Caller validates the current held generation before and after use.
-    /// Contention/admission refusal declines optional reuse before any decoding.
+    /// Serialize the bounded directory operations. A worker finishing one
+    /// region must not silently cancel another worker's ticket. Keep decoding,
+    /// consumer work and field matching outside the directory lock. Budget
+    /// refusal still declines optional reuse before decoding.
     pub(crate) fn acquire(
         &self,
         source: &SourceIdentity,
@@ -171,7 +174,7 @@ impl Store {
         let bytes = 4096_u64.checked_add((fields.len() as u64).checked_mul(128)?)?;
         let limit = self.metadata_limit(bytes)?;
         let credit = self.memory.try_reserve(bytes).ok()??;
-        let mut state = self.state.try_lock().ok()?;
+        let mut state = self.state.lock().ok()?;
         if state.disabled {
             return None;
         }
@@ -265,7 +268,7 @@ impl Store {
             return None;
         }
 
-        let mut state = self.state.try_lock().ok()?;
+        let mut state = self.state.lock().ok()?;
         if state.disabled {
             return None;
         }
@@ -318,7 +321,7 @@ impl Store {
         batch: DetachedColumnarBatch,
     ) -> bool {
         let limit = (self.memory.snapshot().limit_bytes / 16).min(MAX_BYTES);
-        let Ok(mut state) = self.state.try_lock() else {
+        let Ok(mut state) = self.state.lock() else {
             return false;
         };
         if state.disabled || state.epoch != ticket.epoch {
@@ -367,7 +370,7 @@ impl Store {
 
     /// Decoder EOF/extent and current source generation must already be checked.
     pub(crate) fn validate(&self, ticket: Ticket) {
-        let Ok(mut state) = self.state.try_lock() else {
+        let Ok(mut state) = self.state.lock() else {
             return;
         };
         if state.epoch != ticket.epoch {
@@ -389,7 +392,7 @@ impl Store {
     }
 
     pub(crate) fn discard(&self, ticket: Ticket) {
-        if let Ok(mut state) = self.state.try_lock()
+        if let Ok(mut state) = self.state.lock()
             && state.epoch == ticket.epoch
         {
             state.remove(ticket.id);
@@ -397,7 +400,7 @@ impl Store {
     }
 
     pub(super) fn complete_operation(&self, operation: u64) {
-        if let Ok(mut state) = self.state.try_lock() {
+        if let Ok(mut state) = self.state.lock() {
             state
                 .entries
                 .retain(|entry| entry.operation != operation || entry.data.validated);
@@ -413,7 +416,7 @@ impl Store {
     }
 
     pub(super) fn discard_uncompleted_operation(&self, operation: u64) {
-        if let Ok(mut state) = self.state.try_lock() {
+        if let Ok(mut state) = self.state.lock() {
             state
                 .entries
                 .retain(|entry| entry.completed || entry.operation != operation);
@@ -424,7 +427,7 @@ impl Store {
     }
 
     pub(crate) fn invalidate(&self, source: &SourceIdentity) {
-        if let Ok(mut state) = self.state.try_lock() {
+        if let Ok(mut state) = self.state.lock() {
             state
                 .entries
                 .retain(|entry| entry.data.path != source.path());
@@ -434,6 +437,8 @@ impl Store {
         }
     }
 
+    // The memory pool may call us while reserving under its configuration
+    // lock. Reclamation must never wait for the directory or a borrower.
     pub(super) fn reclaim(&self) {
         if let Ok(mut state) = self.state.try_lock() {
             state.clear();

@@ -296,10 +296,12 @@ fn filtered_set_reuses_large_ipc_directories_across_lanes_and_memory_refusal() {
             assert_eq!(report.columnar_row_groups_read, 2);
             assert_eq!(report.columnar_projected_columns, 3);
             assert_eq!(report.replay_passes, u64::from(replay));
-            assert_eq!(
-                report.parallel_range_workers,
-                if lanes == 2 && !replay { 2 } else { 0 }
-            );
+            // Refusing the fused grouping under a smaller grant still
+            // leaves room to record the one ordered read of both messages.
+            let parallel = if lanes == 2 { 2 } else { 0 };
+            assert_eq!(report.parallel_range_workers, parallel);
+            assert_eq!(report.parallel_range_tasks, parallel);
+            assert_eq!(report.replay_rows, if replay { 20_000 } else { 0 });
             assert_eq!(
                 result.execution.scan_rows_delivered,
                 if replay { 28_000 } else { 20_000 }
