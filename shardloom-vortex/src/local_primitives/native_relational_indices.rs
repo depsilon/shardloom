@@ -3,12 +3,10 @@
 
 use super::{
     ArrayRef, DType, NativeExecutionContext, NativeNumericOwner, PType, Result, failed,
-    result_batch, vortex_error,
+    native_payload::resident_slice, result_batch, vortex_error,
 };
 use vortex::array::{
-    VortexSessionExecute as _,
-    arrays::{Primitive, slice::SliceReduce},
-    dtype::Nullability,
+    VortexSessionExecute as _, arrays::Primitive, dtype::Nullability,
     memory::HostMemorySessionExt as _,
 };
 
@@ -70,11 +68,7 @@ impl TakeIndices {
     // The checked owner is already a primitive. Keep a physical view over
     // its buffer and validity instead of a deferred expression at this boundary.
     fn primitive_prefix(&self, rows: usize) -> Result<ArrayRef> {
-        if rows == self.owner.len() {
-            return Ok(self.array().clone());
-        }
-        <Primitive as SliceReduce>::slice(self.owner.primitive().as_view(), 0..rows)
-            .map_err(vortex_error)?
+        resident_slice(self.owner.primitive().as_view(), 0..rows)?
             .ok_or_else(|| failed("provider declined a checked primitive prefix"))
     }
 

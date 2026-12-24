@@ -12,7 +12,7 @@ use super::{
 };
 use crate::{
     local_primitives::{
-        native_payload::{resident_leaf, resident_validity},
+        native_payload::{resident_leaf, resident_slice, resident_validity},
         result_batch::Value,
     },
     resident_session::NativeExecutionContext,
@@ -25,7 +25,6 @@ use vortex::array::{
     arrays::{
         Bool, Dict, Primitive, VarBin, VarBinView,
         dict::DictArraySlotsExt as _,
-        slice::SliceReduce,
         varbin::{VarBinArrayExt as _, VarBinArraySlotsExt as _},
         varbinview::VarBinViewArrayExt as _,
     },
@@ -191,8 +190,7 @@ impl KeyColumn {
                 {
                     return Ok(None);
                 }
-                let selected = <Primitive as SliceReduce>::slice(values, range)
-                    .map_err(vortex_error)?
+                let selected = resident_slice(values, range)?
                     .ok_or_else(|| failed("resident primitive slice declined"))?;
                 Self::Numeric(NativeNumericOwner::new_with_float_policy(
                     selected
@@ -211,8 +209,7 @@ impl KeyColumn {
                 if !resident_validity(&validity) {
                     return Ok(None);
                 }
-                let selected = <Bool as SliceReduce>::slice(values, range)
-                    .map_err(vortex_error)?
+                let selected = resident_slice(values, range)?
                     .ok_or_else(|| failed("resident boolean slice declined"))?;
                 let values = selected
                     .as_opt::<Bool>()
@@ -322,8 +319,7 @@ fn variable_domain(
         {
             return Ok(None);
         }
-        let selected = <VarBinView as SliceReduce>::slice(values, range)
-            .map_err(vortex_error)?
+        let selected = resident_slice(values, range)?
             .ok_or_else(|| failed("resident variable slice declined"))?;
         let values = selected
             .as_opt::<VarBinView>()
@@ -402,8 +398,7 @@ fn compact_identity(
     if !crate::local_primitives::native_capacity::has_headroom(context.memory(), size) {
         return Ok(None);
     }
-    let Some(selected) = <BitPacked as SliceReduce>::slice(bits, range).map_err(vortex_error)?
-    else {
+    let Some(selected) = resident_slice(bits, range)? else {
         return Ok(None);
     };
     let Some(packed) = selected.as_opt::<BitPacked>() else {

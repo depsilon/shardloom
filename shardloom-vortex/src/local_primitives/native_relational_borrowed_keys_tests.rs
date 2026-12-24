@@ -52,6 +52,55 @@ fn direct_join_aggregate_borrowed_offsets_reserve_refund_and_decline() {
 }
 
 #[test]
+fn resident_slice_preserves_empty_key_types_and_whole_leaf_ownership() {
+    use vortex::array::{
+        arrays::{BoolArray, SliceArray},
+        memory::HostMemorySessionExt as _,
+    };
+    let session = ResidentVortexSession::new(1 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let numbers =
+                PrimitiveArray::from_option_iter([Some(9_i32), None, Some(17)]).into_array();
+            let leaf = numbers.as_::<Primitive>();
+            let whole = resident_slice(leaf, 0..3)?.unwrap();
+            assert!(std::ptr::eq(whole.as_::<Primitive>().data(), leaf.data()));
+            assert!(resident_slice(leaf, 4..4).is_err());
+            assert!(resident_slice(leaf, 2..4).is_err());
+            let flags = BoolArray::new(
+                [false, true, true].into_iter().collect(),
+                Validity::NonNullable,
+            )
+            .into_array();
+            let views = VarBinViewArray::from_iter_str(["a", "b", "c"]);
+            let text = VarBinViewArray::try_new_handle_in(
+                views.views_handle().clone(),
+                views.data_buffers().iter().cloned(),
+                views.dtype().clone(),
+                views.varbinview_validity(),
+                &context.native_session().host_allocator(),
+            )
+            .unwrap()
+            .into_array();
+            for source in [numbers, flags, text] {
+                for at in 0..=source.len() {
+                    let empty = SliceArray::try_new(source.clone(), at..at)
+                        .unwrap()
+                        .into_array();
+                    let key = KeyColumn::try_borrow(&empty, context)?
+                        .unwrap_or_else(|| panic!("empty {} at {at}", source.dtype()));
+                    assert_eq!(key.len(), 0);
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn direct_join_aggregate_borrowed_dictionary_keeps_cross_codebook_value_identity() {
     let session = ResidentVortexSession::new(1 << 20, 1).unwrap();
     let memory = session.memory().clone();

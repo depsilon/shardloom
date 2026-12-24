@@ -16,7 +16,7 @@ use vortex::{
             decimal::{StoredDecimal, StoredDecimalArray},
             dict::DictArraySlotsExt as _,
             masked::{MaskedArrayExt as _, MaskedArraySlotsExt as _},
-            slice::{SliceArraySlotsExt as _, SliceReduce},
+            slice::SliceArraySlotsExt as _,
         },
         dtype::{DecimalDType, DecimalType, PType, i256},
         matcher::Matcher,
@@ -493,8 +493,7 @@ fn slice_parts(source: &ArrayRef, range: std::ops::Range<usize>) -> Result<Array
     let parts = source
         .as_opt::<DecimalByteParts>()
         .ok_or_else(|| failed("decimal range lost byte parts"))?;
-    DecimalByteParts::slice(parts, range)
-        .map_err(vortex_error)?
+    super::resident_slice(parts, range)?
         .ok_or_else(|| failed("decimal range could not slice byte parts"))
 }
 

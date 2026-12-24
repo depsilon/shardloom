@@ -56,6 +56,28 @@ pub(in crate::local_primitives) fn resident_validity(validity: &Validity) -> boo
     }
 }
 
+/// Match the Vortex slice adaptor before calling a physical reducer directly.
+/// Reducers require an in-bounds nonempty range. Keep whole leaves as-is
+/// and give empty selections their logical type without pinning a data page.
+pub(in crate::local_primitives) fn resident_slice<V: vortex::array::arrays::slice::SliceReduce>(
+    leaf: vortex::array::ArrayView<'_, V>,
+    range: Range<usize>,
+) -> Result<Option<ArrayRef>> {
+    let array = leaf.array();
+    if range.start > range.end || range.end > array.len() {
+        return Err(failed("resident slice exceeds its source extent"));
+    }
+    if range.is_empty() {
+        return vortex::array::Canonical::try_empty(array.dtype())
+            .map(|empty| Some(empty.into_array()))
+            .map_err(vortex_error);
+    }
+    if range.start == 0 && range.end == array.len() {
+        return Ok(Some(array.clone()));
+    }
+    V::slice(leaf, range).map_err(vortex_error)
+}
+
 /// Resolve one checked interval within one physical child of a sliced or
 /// chunked input. This only reads layout metadata and never runs a provider.
 pub(in crate::local_primitives) fn resident_leaf(
