@@ -30,36 +30,48 @@ fn compare(name: &str, value: i64) -> Expression {
 
 #[test]
 fn parquet_demand_residual_filter_keeps_hidden_dependencies_and_drops_unrelated_columns() {
-    let fixture = ParquetFixture::new();
-    fixture.corrupt_chunk(1, 1);
-    let filtered = VortexRelationalPlan::Filter(Box::new(VortexRelationalFilter {
-        input: fixture.scan(&[], None),
-        predicate: Expression::new(
-            ExprId::new("or").unwrap(),
-            ExpressionKind::Binary {
-                left: Box::new(compare("n", 5)),
-                op: BinaryOp::Or,
-                right: Box::new(compare("n", 13)),
-            },
-        ),
-    }));
-    let prepared = fixture.prepare(&project(filtered, &[("text", "label")]));
-    let result = prepared
-        .collect_jsonl(&CancellationToken::default())
-        .unwrap();
-    assert_eq!(
-        json_rows(&result),
-        vec![json!({"label":"row-5-λ"}), json!({"label":"row-13-λ"})]
-    );
-    let input = result.execution.input.as_ref().unwrap();
-    assert_eq!(
-        (
-            input.columnar_projected_columns,
-            input.columnar_rows_decoded
-        ),
-        (2, 16)
-    );
-    assert_eq!(input.columnar_prefix_sources, 0);
+    for (statistics, read) in [(EnabledStatistics::Chunk, 2), (EnabledStatistics::None, 4)] {
+        let fixture = ParquetFixture::with_batch(ParquetFixture::batch(), statistics);
+        // The filter needs n from both matching groups. A bad unrelated
+        // column in a matching group must remain unread even without stats.
+        fixture.corrupt_chunk(1, 1);
+        if read == 2 {
+            // Neither of these groups can contain 5 or 13. A hidden key or
+            // payload read in an excluded group would now fail the query.
+            fixture.corrupt_chunk(0, 0);
+            fixture.corrupt_chunk(2, 2);
+        }
+        let filtered = VortexRelationalPlan::Filter(Box::new(VortexRelationalFilter {
+            input: fixture.scan(&[], None),
+            predicate: Expression::new(
+                ExprId::new("or").unwrap(),
+                ExpressionKind::Binary {
+                    left: Box::new(compare("n", 5)),
+                    op: BinaryOp::Or,
+                    right: Box::new(compare("n", 13)),
+                },
+            ),
+        }));
+        let prepared = fixture.prepare(&project(filtered, &[("text", "label")]));
+        let result = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        assert_eq!(
+            json_rows(&result),
+            vec![json!({"label":"row-5-λ"}), json!({"label":"row-13-λ"})]
+        );
+        let input = result.execution.input.as_ref().unwrap();
+        assert_eq!(input.columnar_projected_columns, 2);
+        assert_eq!(input.columnar_row_groups_read, read);
+        assert_eq!(input.columnar_rows_decoded, 4 * read);
+        assert_eq!(input.columnar_prefix_sources, 0);
+        super::decisions_tests::assert_regions(
+            &result,
+            4,
+            4 - read,
+            shardloom_core::native_io_decisions::NativeIoDecisionReason::ExclusionNotProved,
+        );
+    }
 }
 
 #[test]
