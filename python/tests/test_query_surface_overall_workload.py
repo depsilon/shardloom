@@ -501,6 +501,17 @@ if loaded:
         self.check_reader_pair("grouped-validation", "vortex", (
             (23_089_546_126, 23_597_784_749), (23_739_791_210, 24_258_268_591)))
 
+    def test_decimal_operand_batches_replay_all_four_inputs(self):
+        root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
+        folder = root / "decimal-operand-batches"
+        self.check_transition(root / "decimal-precision", folder, 110, 0)
+        self.check_four_inputs(folder, "drop", {
+            "ShardLoom": (13_493_781_790, 13_894_573_005),
+            "Vortex": (19_789_812_498, 20_300_440_083),
+            "ORC": (17_712_948_132, 18_104_557_955),
+            "IPC": (12_306_751_705, 12_686_278_996),
+        })
+
     def test_lazy_expression_owners_replay_all_four_inputs(self):
         root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
         folder = root / "lazy-expression-owners"
