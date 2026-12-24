@@ -501,6 +501,17 @@ if loaded:
         self.check_reader_pair("grouped-validation", "vortex", (
             (23_089_546_126, 23_597_784_749), (23_739_791_210, 24_258_268_591)))
 
+    def test_mixed_group_merge_replays_all_four_inputs(self):
+        root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
+        folder = root / "mixed-merge-positions"
+        self.check_transition(root / "integer-ordering", folder, 110, 0)
+        self.check_four_inputs(folder, "retain", {
+            "ShardLoom": (13_009_786_753, 13_411_854_583),
+            "Vortex": (19_507_577_246, 20_016_892_457),
+            "ORC": (16_962_165_040, 17_343_102_630),
+            "IPC": (11_763_381_659, 12_142_649_694),
+        })
+
     def test_integer_ordering_replays_all_four_inputs(self):
         root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
         folder = root / "integer-ordering"
