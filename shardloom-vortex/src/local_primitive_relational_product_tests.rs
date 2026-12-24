@@ -210,6 +210,124 @@ fn held_files_without_row_counts_bind_connected_products_in_written_and_aggregat
     assert_eq!(json_rows(&output), [json!({"rows": 4})]);
 }
 
+fn either_pair(first: &str, second: &str, a: i64, b: i64) -> Expression {
+    let pair = |left, right| {
+        and_expr(
+            cmp_i64(first, ComparisonOp::Eq, left),
+            cmp_i64(second, ComparisonOp::Eq, right),
+        )
+    };
+    or(pair(a, b), pair(b, a))
+}
+
+#[test]
+fn join_domains_prune_both_inputs_but_keep_the_correlated_residual() {
+    use crate::relational_query::VortexRelationalFilter;
+    let keys = [
+        Some(1),
+        Some(1),
+        None,
+        Some(3),
+        Some(3),
+        Some(3),
+        Some(1),
+        Some(1),
+    ];
+    let left = key_fixture(&keys);
+    let right = key_fixture(&keys);
+    for kind in [JoinKind::Inner, JoinKind::Cross] {
+        let restriction = either_pair("left_other", "right_other", 0, 7);
+        let predicate = if kind == JoinKind::Cross {
+            and_expr(eq("left_n", "right_n"), restriction)
+        } else {
+            restriction
+        };
+        let input = joined(&left, &right, kind);
+        let plan =
+            VortexRelationalPlan::Filter(Box::new(VortexRelationalFilter { input, predicate }));
+        let prepared = prepare(&[&left, &right], &plan);
+        let output = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        let pairs = json_rows(&output)
+            .into_iter()
+            .map(|r| {
+                (
+                    r["left_other"].as_u64().unwrap(),
+                    r["right_other"].as_u64().unwrap(),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(pairs, [(0, 7), (7, 0)]);
+        let report = output.execution.input.as_ref().unwrap();
+        assert_eq!(report.columnar_row_groups_total, 8);
+        assert_eq!(report.columnar_row_groups_read, 4);
+        // Both inputs exclude the middle two groups during preparation.
+        // Runtime probe pruning should have nothing left to do.
+        assert_eq!(report.columnar_row_groups_pruned, 0);
+        super::super::decisions_tests::assert_regions(
+            &output,
+            8,
+            4,
+            shardloom_core::native_io_decisions::NativeIoDecisionReason::ExclusionNotProved,
+        );
+    }
+}
+
+#[test]
+fn join_domains_require_every_arm_and_respect_preserved_rows() {
+    use crate::relational_query::VortexRelationalFilter;
+    let keys = [
+        Some(1),
+        None,
+        Some(2),
+        Some(3),
+        Some(4),
+        Some(5),
+        Some(6),
+        Some(7),
+    ];
+    let left = key_fixture(&keys);
+    let right = key_fixture(&keys);
+    let from_other = |side: &str, value| cmp_i64(side, ComparisonOp::Eq, value);
+    let condition = either_pair("left_other", "right_other", 0, 7);
+    for (kind, predicate, expected) in [
+        (
+            JoinKind::Inner,
+            or(condition.clone(), from_other("left_other", 4)),
+            vec![4],
+        ),
+        (
+            JoinKind::Left,
+            or(condition.clone(), from_other("left_other", 1)),
+            vec![1],
+        ),
+        (
+            JoinKind::Full,
+            or(condition.clone(), from_other("right_other", 6)),
+            vec![6],
+        ),
+        (JoinKind::Left, condition.clone(), vec![]),
+        (JoinKind::Full, condition, vec![]),
+    ] {
+        let plan = VortexRelationalPlan::Filter(Box::new(VortexRelationalFilter {
+            input: joined(&left, &right, kind),
+            predicate,
+        }));
+        let prepared = prepare(&[&left, &right], &plan);
+        let output = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        let actual = json_rows(&output)
+            .into_iter()
+            .map(|r| r["left_other"].as_u64().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(actual, expected);
+        let report = output.execution.input.as_ref().unwrap();
+        assert_eq!(report.columnar_row_groups_read, 8);
+    }
+}
+
 #[test]
 fn product_does_not_absorb_disjuncts_that_can_raise_an_error() {
     use crate::relational_query::VortexRelationalFilter;
@@ -234,6 +352,16 @@ fn product_does_not_absorb_disjuncts_that_can_raise_an_error() {
             right: Box::new(int(0)),
         },
     );
+    let restriction = either_pair("left_other", "right_other", 4, 5);
+    let guarded = VortexRelationalPlan::Filter(Box::new(VortexRelationalFilter {
+        input: joined(&left, &right, JoinKind::Inner),
+        predicate: and_expr(overflow.clone(), restriction),
+    }));
+    let failed = prepare(&[&left, &right], &guarded)
+        .collect_jsonl(&CancellationToken::default())
+        .err()
+        .unwrap();
+    assert!(failed.to_string().contains("overflow"), "{failed}");
     let key = eq("left_n", "right_n");
     let plan = VortexRelationalPlan::Filter(Box::new(VortexRelationalFilter {
         input: joined(&left, &right, JoinKind::Cross),

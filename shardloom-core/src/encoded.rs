@@ -941,11 +941,34 @@ pub fn prove_predicate_from_stats(
         PredicateExpr::InList { values, negated: false, .. } if values.is_empty() => PredicateProof::AlwaysFalse {
             reason: "empty IN list cannot match".to_string(),
         },
+        PredicateExpr::InList { values, negated: false, .. } if excludes_all_members(stats, values) => PredicateProof::AlwaysFalse {
+            reason: "every IN value is outside exact segment bounds".to_string(),
+        },
         PredicateExpr::InList { .. } => PredicateProof::MayMatch {
             reason: "IN list predicates require encoded-value or materialized row evaluation"
                 .to_string(),
         },
     }
+}
+
+// Prove exclusion only. An in-range member need not occur, and neither
+// negation nor an incomparable value is evidence to skip a segment.
+fn excludes_all_members(stats: &SegmentStats, values: &[StatValue]) -> bool {
+    // Bound the per-segment search to small domains (including probe filters).
+    if values.len() > 64
+        || stats.exactness != StatisticsExactness::Exact
+        || matches!((stats.row_count, stats.null_count), (Some(rows), Some(nulls)) if nulls > rows)
+    {
+        return false;
+    }
+    let (Some(min), Some(max)) = (&stats.min_value, &stats.max_value) else {
+        return false;
+    };
+    matches!(cmp_stat_values(min, max), Some(order) if order <= 0)
+        && values.iter().all(|value| {
+            matches!((cmp_stat_values(value, min), cmp_stat_values(value, max)),
+                     (Some(lo), Some(hi)) if lo < 0 || hi > 0)
+        })
 }
 
 fn prove_conjunction_from_stats(
@@ -2591,6 +2614,66 @@ mod tests {
                 PredicateProof::Unknown { .. }
             ));
         }
+    }
+
+    #[test]
+    fn small_positive_memberships_require_disjoint_exact_bounds() {
+        use StatValue::{Int64, UInt64, Utf8};
+        let pruned = |stats: &SegmentStats, values, negated| {
+            let predicate = PredicateExpr::InList {
+                column: ColumnRef::new("key").unwrap(),
+                values,
+                negated,
+            };
+            matches!(
+                prove_predicate_from_stats(&predicate, stats),
+                PredicateProof::AlwaysFalse { .. }
+            )
+        };
+        let mut stats = SegmentStats::with_row_count(4);
+        stats.exactness = StatisticsExactness::Exact;
+        stats.min_value = Some(UInt64(0));
+        stats.max_value = Some(UInt64(3));
+        stats.null_count = Some(1);
+        let outside = || vec![Int64(-1), UInt64(u64::MAX)];
+        assert!(pruned(&stats, outside(), false));
+        assert!(!pruned(&stats, outside(), true));
+        for member in [
+            Int64(0),
+            UInt64(1),
+            Int64(3),
+            StatValue::Null,
+            Utf8("5".into()),
+        ] {
+            assert!(!pruned(&stats, vec![Int64(-1), member, UInt64(5)], false));
+        }
+        stats.null_count = Some(5);
+        assert!(!pruned(&stats, outside(), false));
+        stats.null_count = None;
+        for mode in [
+            StatisticsExactness::Approximate,
+            StatisticsExactness::Unknown,
+        ] {
+            stats.exactness = mode;
+            assert!(!pruned(&stats, outside(), false));
+        }
+        stats.exactness = StatisticsExactness::Exact;
+        stats.min_value = Some(UInt64(4));
+        assert!(!pruned(&stats, outside(), false));
+        stats.min_value = None;
+        assert!(!pruned(&stats, outside(), false));
+        stats.min_value = Some(Utf8("e".into()));
+        stats.max_value = Some(Utf8("g".into()));
+        assert!(pruned(
+            &stats,
+            vec![Utf8("d".into()), Utf8("h".into())],
+            false
+        ));
+        assert!(!pruned(
+            &stats,
+            vec![Utf8("e".into()), Utf8("h".into())],
+            false
+        ));
     }
 
     #[test]
