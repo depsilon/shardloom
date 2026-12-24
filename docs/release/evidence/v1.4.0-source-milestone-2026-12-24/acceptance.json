@@ -13,7 +13,8 @@
     "website-src/package-lock.json": "8a9d0bc1244f3305c93694e47134480e4e324baa4ec10ce4b000bdb51ccb82ab",
     "python/pyproject.toml": "52a9d63cd7779552c17ec8e501e23102b069acf8361a199d040d7f796174be71",
     "python/PYPI.md": "69902c5a7f823eb23c04d8b42772c4fba0755cb54f6bc4f9387ad65853db4322",
-    "scripts/check_native_python_wheel.py": "9d8d1c189f8e54883b6d1559dde0e556c292811832071238b087d0eadd1db111"
+    "scripts/check_native_python_wheel.py": "9d8d1c189f8e54883b6d1559dde0e556c292811832071238b087d0eadd1db111",
+    "shardloom-contract-tests/tests/license_metadata.rs": "cfc880190eb4dabafeeb39f683b25c6ee49514b4dc414aa238c17189f8b502fa"
   },
   "runtime_files": {
     "shardloom": {
@@ -279,6 +280,12 @@
       "returncode": 0,
       "passed_count": 37
     }
+  },
+  "metadata_contract_recheck": {
+    "original_head": "33a826cdaffccd1b5c9e565829ea4565a320be34",
+    "failed_test": "license_metadata::python_package_metadata_is_pypi_ready_and_apache_2",
+    "original_check": "https://github.com/depsilon/shardloom/actions/runs/51642939916/job/159629832331",
+    "resolution": "Changed the contract to check the packaged guide, then reran formatting, Clippy and the entire workspace. No binary or package inputs changed."
   },
   "new_benchmark_observations": 0,
   "hosted_acceptance": "separate_gate",
