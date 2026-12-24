@@ -96,6 +96,14 @@ A later ShardLoom-only run uses a fresh name and retains every prior receipt.
 A failed case never receives an estimated time. A failed supervisor or
 incomplete run cannot produce a decision.
 
+Before acting on a computed verdict, check for reported disturbances.
+The supervisor can detect specific competing jobs, but a clean check
+cannot prove the host was idle. If an interval may overlap other work,
+keep the original reports and link a timing review to the affected
+receipt digests. Set the timings aside, keep the last accepted parent,
+and preserve independent answer and plan checks. A new measurement
+needs its own authorization and output directory.
+
 ## Report and trial decision
 
 ```sh
