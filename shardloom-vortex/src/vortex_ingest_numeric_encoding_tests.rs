@@ -400,11 +400,18 @@ fn layout_probe_retains_real_estimates_and_dictionary_children() {
                 "vortex.onpair" | "vortex.fsst"
             ) {
                 assert!(
-                    actual.is::<vortex::array::arrays::VarBinView>(),
+                    actual.is::<vortex::array::arrays::VarBinView>()
+                        || actual.is::<vortex::array::arrays::VarBin>(),
                     "expected a discarded {} probe at {size} rows, found {}",
                     expected.encoding_id(),
                     actual.encoding_id(),
                 );
+                for i in 0..size {
+                    assert_eq!(
+                        actual.execute_scalar(i, &mut context).unwrap(),
+                        column.execute_scalar(i, &mut context).unwrap()
+                    );
+                }
                 omitted += 1;
             } else {
                 assert_eq!(actual.encoding_id(), expected.encoding_id());

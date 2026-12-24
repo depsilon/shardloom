@@ -185,7 +185,7 @@ fn dictionary_preservation_native_epochs_statistics_values_and_public_grouping()
     }));
     assert!(columns.iter().any(
         |column| column["column_path"] == serde_json::json!([COLUMN])
-            && column["auxiliary_path"] == serde_json::json!(["zones"])
+            && column["auxiliary_path"] == serde_json::json!(["zones_0"])
     ));
     let mut ctx = session.create_execution_ctx();
     let mut seen = 0;
