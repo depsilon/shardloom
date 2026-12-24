@@ -453,8 +453,12 @@ records completed decisions. Preserve the per-request regressions.
     - [x] 4. [Signed measures on matched rows](../benchmarks/overall-workload-2026-12-22/matched-arithmetic/README.md)
       preserve duplicate fanout, nullable misses, overflow and encounter
       order. Retain `c9fe8810a` at 16.676712 s for the full Parquet workflow.
-      All four inputs verified 111 answers. Check the increased cost of
-      both star joins in the next field-demand trial.
+      All four inputs verified 111 answers.
+    - [x] [Shared worker ranges](../benchmarks/overall-workload-2026-12-22/shared-match-ranges/README.md)
+      reuse sealed build state across duplicate and chained matches. Retain
+      `67e7f6445` at 16.236823 s for Parquet SQL through Arrow. All 444
+      answers verified. Both star joins recovered on Parquet and direct
+      Vortex. Mixed text and integer grouping and TPC-H rose on all inputs.
     - [ ] 5. Carry exact field demand through star, fanout, outer and
       subquery joins. Keep explicit selections, wildcard semantics, keys,
       hidden validation obligations and deterministic failure order.

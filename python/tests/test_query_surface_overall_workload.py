@@ -501,6 +501,17 @@ if loaded:
         self.check_reader_pair("grouped-validation", "vortex", (
             (23_089_546_126, 23_597_784_749), (23_739_791_210, 24_258_268_591)))
 
+    def test_shared_match_ranges_replay_all_four_inputs(self):
+        root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
+        folder = root / "shared-match-ranges"
+        self.check_transition(root / "matched-arithmetic", folder, 110, 0)
+        self.check_four_inputs(folder, "retain", {
+            "ShardLoom": (15_834_497_092, 16_236_823_161),
+            "Vortex": (22_056_958_280, 22_575_237_708),
+            "ORC": (20_039_308_329, 20_430_942_622),
+            "IPC": (14_833_318_299, 15_222_879_628),
+        })
+
     def test_matched_arithmetic_replays_the_retained_four_inputs(self):
         root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
         folder = root / "matched-arithmetic"
