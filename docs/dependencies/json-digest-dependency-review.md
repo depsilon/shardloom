@@ -6,6 +6,13 @@ This document records ShardLoom's current JSON and digest dependency posture for
 `shardloom-vortex` features. It is a dependency-review ledger only; it does not authorize new
 runtime behavior, package publication, performance claims, or fallback execution.
 
+## December 23, 2026 digest update
+
+[Dependabot PR #1729](https://github.com/depsilon/shardloom/pull/1729)
+moves the lock to `sha2 = 0.11.3` under `MIT OR Apache-2.0`. The digest algorithm,
+input bytes, API and feature selection stay the same. No execution provider
+or external service is involved.
+
 ## December 11, 2026 CI dependency review
 
 The application lock now records `serde_json = 1.0.157`. The CLI and

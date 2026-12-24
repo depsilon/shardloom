@@ -15,7 +15,7 @@ use std::{
 
 use rusqlite::{
     Connection, OpenFlags, params_from_iter,
-    types::{ToSql, ToSqlOutput, ValueRef},
+    types::{Assign, ToSql, ValueRef},
 };
 use shardloom_core::{
     CommandStatus, ExecutionResources, OutputFormat, ShardLoomError, WorkspaceSafeLocalWritePlan,
@@ -60,13 +60,14 @@ enum SqliteCell {
 }
 
 impl ToSql for SqliteCell {
-    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
-        Ok(ToSqlOutput::Borrowed(match self {
+    fn to_sql(&self, target: Assign<'_>) -> rusqlite::Result<()> {
+        match self {
             Self::Null => ValueRef::Null,
             Self::Integer(value) => ValueRef::Integer(*value),
             Self::Real(value) => ValueRef::Real(*value),
             Self::Text(value) => ValueRef::Text(value.as_bytes()),
-        }))
+        }
+        .to_sql(target)
     }
 }
 
@@ -1242,6 +1243,27 @@ mod tests {
             declared_type: declared_type.to_string(),
             not_null: false,
             primary_key_position: 0,
+        }
+    }
+
+    #[test]
+    fn borrowed_cell_parameters_preserve_storage_types_and_text_bytes() {
+        let conn = Connection::open_in_memory().unwrap();
+        let text = "é\0'𐀀";
+        let cells = [
+            SqliteCell::Null,
+            SqliteCell::Integer(i64::MIN),
+            SqliteCell::Real(8.5),
+            SqliteCell::Text(text.to_owned()),
+        ];
+        let mut statement = conn.prepare("SELECT ?1, ?2, ?3, ?4").unwrap();
+        for _ in 0..2 {
+            let mut rows = statement.query(params_from_iter(cells.iter())).unwrap();
+            let row = rows.next().unwrap().unwrap();
+            assert_eq!(row.get_ref(0).unwrap(), ValueRef::Null);
+            assert_eq!(row.get_ref(1).unwrap(), ValueRef::Integer(i64::MIN));
+            assert_eq!(row.get_ref(2).unwrap(), ValueRef::Real(8.5));
+            assert_eq!(row.get_ref(3).unwrap(), ValueRef::Text(text.as_bytes()));
         }
     }
 
