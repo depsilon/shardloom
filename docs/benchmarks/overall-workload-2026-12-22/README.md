@@ -1,6 +1,12 @@
 # Overall workload, December 22
 
-The [ordered replay build](ordered-replay-workers/README.md) is the current
+The [resident join build](resident-join-input/README.md) is the current
+four-input reference. All 444 answers verified. Parquet SQL through Arrow
+fell from 10.884283 to 10.880347 s. ORC and IPC took longer. The
+[timing tables](resident-join-input/timings.md) separate all 111 calls
+from the 109 common competitor answers.
+
+The [ordered replay build](ordered-replay-workers/README.md) was the prior
 four-input reference. All 444 answers verified. Parquet SQL through Arrow
 fell from 11.000273 to 10.884283 s. Direct Vortex rose by 238.675 ms.
 The [timing tables](ordered-replay-workers/timings.md) separate all 111
