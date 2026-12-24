@@ -3,7 +3,7 @@
 
 use super::{NativeExecutionContext, ReservedVec, Result, failed};
 use crate::local_primitives::{
-    native_capacity::bytes,
+    native_capacity::{bytes, has_headroom},
     native_numeric_owner::NativeNumericOwner,
     native_relational_keys::{VariableDomain, dictionary_position},
 };
@@ -26,7 +26,7 @@ fn mask_word(valid: &Mask, domain_len: usize, word_idx: usize) -> u64 {
 
 /// Owned snapshot of a small dictionary domain under the operator memory pool;
 /// retains zero input `ArrayRef`, `BufferHandle`, or `MemoryLease` aliases.
-struct Snapshot {
+pub(super) struct Snapshot {
     offsets: ReservedVec<u32>,
     bytes: ReservedVec<u8>,
     valid_words: ReservedVec<u64>,
@@ -35,6 +35,94 @@ struct Snapshot {
 }
 
 impl Snapshot {
+    pub(super) fn capture(
+        domain: &VariableDomain,
+        valid: &Mask,
+        binary: bool,
+        additional: u64,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Option<Self>> {
+        let domain_len = domain.len();
+        let word_len = domain_len.div_ceil(64);
+        let Some(offsets_len) = domain_len.checked_add(1) else {
+            return Ok(None);
+        };
+        let mut total_bytes = 0_usize;
+        for idx in 0..domain_len {
+            if idx.is_multiple_of(1024) {
+                context.check_cancelled()?;
+            }
+            if valid.value(idx) {
+                let Some(next) = total_bytes.checked_add(domain.borrowed_bytes(idx)?.len()) else {
+                    return Ok(None);
+                };
+                total_bytes = next;
+            }
+        }
+        if u32::try_from(total_bytes).is_err() {
+            return Ok(None);
+        }
+        let offsets_bytes = bytes::<u32>(offsets_len)?;
+        let payload_bytes = bytes::<u8>(total_bytes)?;
+        let valid_bytes = bytes::<u64>(word_len)?;
+        let needed = offsets_bytes
+            .checked_add(payload_bytes)
+            .and_then(|total| total.checked_add(valid_bytes))
+            .and_then(|total| total.checked_add(additional));
+        if needed.is_none_or(|total| !has_headroom(context.memory(), total)) {
+            return Ok(None);
+        }
+        let Some(mut offsets) = ReservedVec::try_with_capacity(context.memory(), offsets_len)?
+        else {
+            return Ok(None);
+        };
+        let Some(mut bytes_buf) = ReservedVec::try_with_capacity(context.memory(), total_bytes)?
+        else {
+            return Ok(None);
+        };
+        let Some(mut valid_words) = ReservedVec::try_with_capacity(context.memory(), word_len)?
+        else {
+            return Ok(None);
+        };
+        for word_idx in 0..word_len {
+            valid_words
+                .values
+                .push(mask_word(valid, domain_len, word_idx));
+        }
+        offsets.values.push(0);
+        for idx in 0..domain_len {
+            if idx.is_multiple_of(1024) {
+                context.check_cancelled()?;
+            }
+            if valid.value(idx) {
+                bytes_buf
+                    .values
+                    .extend_from_slice(domain.borrowed_bytes(idx)?);
+            }
+            let end = u32::try_from(bytes_buf.values.len())
+                .map_err(|_| failed("epoch domain bytes overflow"))?;
+            offsets.values.push(end);
+        }
+        Ok(Some(Self {
+            offsets,
+            bytes: bytes_buf,
+            valid_words,
+            domain_len,
+            binary,
+        }))
+    }
+
+    pub(super) fn value(&self, index: usize) -> Option<&[u8]> {
+        if index >= self.domain_len
+            || (self.valid_words.values[index >> 6] >> (index & 63)) & 1 == 0
+        {
+            return None;
+        }
+        let start = self.offsets.values[index] as usize;
+        let end = self.offsets.values[index + 1] as usize;
+        Some(&self.bytes.values[start..end])
+    }
+
     fn matches(
         &self,
         domain: &VariableDomain,
@@ -93,24 +181,30 @@ impl EpochDomainMap {
             return Ok(Some(old));
         }
         // Release a changed epoch before checking headroom for its successor.
-        if len <= MAX_EPOCH_DOMAIN_COMPARE_LEN {
-            return Self::with_snapshot(domain, valid, binary, context);
-        }
-        let memory = context.memory().snapshot();
-        let available = memory.limit_bytes.saturating_sub(memory.reserved_bytes);
-        if len > rows || bytes::<u32>(len)? > available / 16 {
+        let snapshot = if len <= MAX_EPOCH_DOMAIN_COMPARE_LEN {
+            let Some(snapshot) =
+                Snapshot::capture(domain, valid, binary, bytes::<u32>(len)?, context)?
+            else {
+                return Ok(None);
+            };
+            Some(snapshot)
+        } else if len > rows || !has_headroom(context.memory(), bytes::<u32>(len)?) {
             return Ok(None);
-        }
+        } else {
+            None
+        };
         let Some(mut slots) = ReservedVec::try_with_capacity(context.memory(), len)? else {
             return Ok(None);
         };
         slots.values.resize(len, u32::MAX);
         #[cfg(all(test, debug_assertions))]
         super::super::native_relational_observation::record(|counts| {
-            counts.key_transient_domain_slots += len as u64;
+            if snapshot.is_none() {
+                counts.key_transient_domain_slots += len as u64;
+            }
         });
         Ok(Some(Self {
-            snapshot: None,
+            snapshot,
             slots,
             null_group: None,
         }))
@@ -118,93 +212,6 @@ impl EpochDomainMap {
 
     pub(super) fn into_reusable(self) -> Option<Self> {
         self.snapshot.is_some().then_some(self)
-    }
-
-    fn with_snapshot(
-        domain: &VariableDomain,
-        valid: &Mask,
-        binary: bool,
-        context: &NativeExecutionContext<'_>,
-    ) -> Result<Option<Self>> {
-        let domain_len = domain.len();
-        let word_len = domain_len.div_ceil(64);
-        let Some(offsets_len) = domain_len.checked_add(1) else {
-            return Ok(None);
-        };
-        let mut total_bytes = 0_usize;
-        for idx in 0..domain_len {
-            if idx.is_multiple_of(1024) {
-                context.check_cancelled()?;
-            }
-            if valid.value(idx) {
-                let Some(next) = total_bytes.checked_add(domain.borrowed_bytes(idx)?.len()) else {
-                    return Ok(None);
-                };
-                total_bytes = next;
-            }
-        }
-        if u32::try_from(total_bytes).is_err() {
-            return Ok(None);
-        }
-        let offsets_bytes = bytes::<u32>(offsets_len)?;
-        let payload_bytes = bytes::<u8>(total_bytes)?;
-        let valid_bytes = bytes::<u64>(word_len)?;
-        let slot_bytes = bytes::<u32>(domain_len)?;
-        let needed = offsets_bytes
-            .checked_add(payload_bytes)
-            .and_then(|total| total.checked_add(valid_bytes))
-            .and_then(|total| total.checked_add(slot_bytes));
-        let snapshot = context.memory().snapshot();
-        let available = snapshot.limit_bytes.saturating_sub(snapshot.reserved_bytes);
-        if needed.is_none_or(|total| total > available / 16) {
-            return Ok(None);
-        }
-        let Some(mut offsets) = ReservedVec::try_with_capacity(context.memory(), offsets_len)?
-        else {
-            return Ok(None);
-        };
-        let Some(mut bytes_buf) = ReservedVec::try_with_capacity(context.memory(), total_bytes)?
-        else {
-            return Ok(None);
-        };
-        let Some(mut valid_words) = ReservedVec::try_with_capacity(context.memory(), word_len)?
-        else {
-            return Ok(None);
-        };
-        let Some(mut slots) = ReservedVec::try_with_capacity(context.memory(), domain_len)? else {
-            return Ok(None);
-        };
-        for word_idx in 0..word_len {
-            valid_words
-                .values
-                .push(mask_word(valid, domain_len, word_idx));
-        }
-        offsets.values.push(0);
-        for idx in 0..domain_len {
-            if idx.is_multiple_of(1024) {
-                context.check_cancelled()?;
-            }
-            if valid.value(idx) {
-                bytes_buf
-                    .values
-                    .extend_from_slice(domain.borrowed_bytes(idx)?);
-            }
-            let end = u32::try_from(bytes_buf.values.len())
-                .map_err(|_| failed("epoch domain bytes overflow"))?;
-            offsets.values.push(end);
-        }
-        slots.values.resize(domain_len, u32::MAX);
-        Ok(Some(Self {
-            snapshot: Some(Snapshot {
-                offsets,
-                bytes: bytes_buf,
-                valid_words,
-                domain_len,
-                binary,
-            }),
-            slots,
-            null_group: None,
-        }))
     }
 
     /// Probe distinct codes through the original-width owner. Resolve a miss by

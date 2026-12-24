@@ -3,10 +3,9 @@
 
 use super::{
     native_local_selection::view_rows,
-    native_numeric_owner::NativeNumericOwner,
     native_payload::CopyPolicy,
     native_relational_batch::{Batch, copy_batch, failed, index_array, take_column},
-    native_relational_keys::{Cell, KeyColumn, KeyLookupCache, VariableDomain},
+    native_relational_keys::{Cell, KeyColumn, KeyLookupCache},
     native_relational_order::Rows as Positions,
     native_relational_set::{Contributions, IndexedBatch},
     vortex_error,
@@ -14,14 +13,11 @@ use super::{
 use crate::resident_session::NativeExecutionContext;
 use shardloom_core::Result;
 use std::hash::Hasher as _;
-use vortex::{
-    array::{
-        ArrayRef,
-        arrays::StructArray,
-        dtype::{DType, FieldNames},
-        validity::Validity,
-    },
-    mask::Mask,
+use vortex::array::{
+    ArrayRef,
+    arrays::StructArray,
+    dtype::{DType, FieldNames},
+    validity::Validity,
 };
 
 pub(super) trait Rows {
@@ -59,7 +55,9 @@ pub(super) trait Rows {
         rows: Positions<'_>,
         context: &NativeExecutionContext<'_>,
     ) -> Result<ArrayRef>;
-    fn variable_dict_epoch(&self) -> Option<(&VariableDomain, &Mask, &NativeNumericOwner, bool)> {
+    /// Only fresh input owns a dictionary whose codes may recur in a later
+    /// batch. A merged partial already carries unique rows and retained hashes.
+    fn dictionary_input(&self) -> Option<&Batch> {
         None
     }
 }
@@ -108,8 +106,8 @@ impl Rows for Batch {
             context,
         )
     }
-    fn variable_dict_epoch(&self) -> Option<(&VariableDomain, &Mask, &NativeNumericOwner, bool)> {
-        self.variable_dict_epoch()
+    fn dictionary_input(&self) -> Option<&Batch> {
+        Some(self)
     }
 }
 

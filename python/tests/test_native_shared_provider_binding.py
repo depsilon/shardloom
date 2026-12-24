@@ -456,6 +456,13 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
             from native_lazy_expression_cases import check_lazy_selection
         check_lazy_selection(self)
 
+    def test_mixed_groups_use_the_same_ordinals_across_all_inputs_and_surfaces(self):
+        if __package__:
+            from .native_group_dictionary_cases import check_mixed_groups
+        else:
+            from native_group_dictionary_cases import check_mixed_groups
+        check_mixed_groups(self)
+
     def test_compact_grouped_additive_state_preserves_all_five_surfaces(self):
         import shardloom as sl
         from shardloom import functions as f

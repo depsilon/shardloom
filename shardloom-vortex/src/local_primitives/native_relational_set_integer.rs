@@ -145,12 +145,30 @@ impl Bounds {
 }
 
 #[derive(Clone, Copy)]
-struct Axis {
+pub(super) struct Axis {
     minimum: i128,
-    slots: usize,
+    pub(super) slots: usize,
 }
 
 impl Axis {
+    /// Exactly one position per integer and one for NULL. The caller
+    /// bounds the entire product before reserving any slot storage.
+    pub(super) fn bounded(
+        values: &NativeNumericOwner,
+        limit: usize,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Option<Self>> {
+        let Some(max_span) = limit.checked_sub(1) else {
+            return Ok(None);
+        };
+        Ok(values
+            .bounded_integer_range(max_span, context.cancellation())?
+            .map(|(minimum, span)| Self {
+                minimum,
+                slots: span + 1,
+            }))
+    }
+
     fn covers(
         &self,
         values: &NativeNumericOwner,
@@ -166,7 +184,7 @@ impl Axis {
     }
 
     #[inline]
-    fn position(&self, value: Option<i128>) -> Option<usize> {
+    pub(super) fn position(&self, value: Option<i128>) -> Option<usize> {
         // NULL has a separate slot, including at the signed and unsigned limits.
         let Some(value) = value else { return Some(0) };
         let offset = usize::try_from(value - self.minimum).ok()?;
