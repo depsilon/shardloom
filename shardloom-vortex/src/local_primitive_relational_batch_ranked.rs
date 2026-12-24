@@ -38,7 +38,13 @@ impl Execution<'_, '_> {
         // A directory probe is real metadata work even when the resulting
         // bound prevents the second read. Charge it to this producer once.
         let mut directory_bytes = 0;
-        let candidate = source.prepare_ranking(columns, prefix, context, &mut directory_bytes)?;
+        let candidate = source.prepare_ranking(
+            columns,
+            prefix,
+            consume.can_reuse_keys(),
+            context,
+            &mut directory_bytes,
+        )?;
         self.record_directory(state, directory_bytes)?;
         let Some(mut rank) = candidate else {
             return Ok(false);
@@ -47,20 +53,21 @@ impl Execution<'_, '_> {
         if state.started.replace(true) {
             return Err(failed("a ranked producer cannot be opened twice"));
         }
-        let ranked = self.rank_phase(&mut rank, context, &mut |array, first| {
+        let ranked = self.rank_phase(&mut rank, context, &mut |array, first, _| {
             consume.rank(array, first, context)
         })?;
         // The previous reader and every original batch are closed before the
         // same held generation admits any selected-payload read.
-        let positions = consume.select(context)?;
+        let positions = consume.select(context, rank.reuse_keys)?;
         if positions.len() > prefix {
             return Err(failed("ranked selection exceeds its admitted prefix"));
         }
         let selected_rows = positions.len() as u64;
         rank.select(positions, context)?;
-        let selected = self.rank_phase(&mut rank, context, &mut |array, first| {
-            consume.payload(array, first, context)
-        })?;
+        let selected =
+            self.rank_phase(&mut rank, context, &mut |array, first, selected_only| {
+                consume.payload(array, first, selected_only, context)
+            })?;
         consume.complete()?;
         context.check_cancelled()?;
         source
@@ -99,9 +106,9 @@ impl Execution<'_, '_> {
         &self,
         source: &mut Ranking<'_>,
         context: &NativeExecutionContext<'_>,
-        consume: &mut dyn FnMut(&super::ArrayRef, u64) -> Result<()>,
+        consume: &mut dyn FnMut(&super::ArrayRef, u64, bool) -> Result<()>,
     ) -> Result<ColumnarReadReport> {
-        let mut reader = source.phase.open(context)?;
+        let mut reader = source.open(context)?;
         loop {
             context.check_cancelled()?;
             let owner = self
@@ -119,7 +126,7 @@ impl Execution<'_, '_> {
             }
             let released = batch.batch_release_witness()?;
             self.record_input(&batch, context)?;
-            let result = consume(batch.batch_array(context)?, first);
+            let result = consume(batch.batch_array(context)?, first, reader.selected_only());
             drop(batch);
             result?;
             verify_released(&released)?;

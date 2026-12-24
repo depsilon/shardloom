@@ -524,6 +524,12 @@ records completed decisions. Preserve the per-request regressions.
         at 13.970958 s for the 111 Parquet workflows.
     - [ ] 8. Delay wide Top-K payload reads behind a proven winner bound
       where legal. Test offsets, ties, late winners and malformed losers.
+      - [x] [Retain keys through selected reads](../benchmarks/overall-workload-2026-12-22/ranked-values/README.md)
+        and release the original groups before demanding payload. All 444
+        answers verified. Retain `ed88c3a6c` at 12.678326 s across 111
+        Parquet workflows. The nine Parquet Top-K cases used 49.45% less
+        engine time. Check other physical readers for exact selection
+        without duplicate reads or weakened validation.
       - [x] [Integer order bounds](../benchmarks/overall-workload-2026-12-22/integer-ordering/README.md)
         reuse validated batches and resolve sparse ties before copying.
         All 444 answers verified. The nine Top-K cases used less engine

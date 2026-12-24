@@ -546,6 +546,16 @@ impl ColumnarReader {
                 .max_rows
                 .map_or(u64::MAX, |limit| limit.saturating_sub(self.served_rows));
             let mut coverage = ReaderCoverage::acquire(&self.prepared, group, remaining, context);
+            // A complete earlier region can serve the selected rows without
+            // I/O. Partial and cold regions use the same sparse decoder. A
+            // sparse batch must never publish as a complete field.
+            if self.ranked_positions.is_some()
+                && coverage
+                    .as_ref()
+                    .is_some_and(|c| !c.acquired.missing.is_empty())
+            {
+                coverage = None;
+            }
             let hit_fields = coverage.as_ref().map_or(0, ReaderCoverage::hit_fields);
             let all_covered = coverage
                 .as_ref()

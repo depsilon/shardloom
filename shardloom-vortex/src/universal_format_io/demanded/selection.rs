@@ -191,6 +191,43 @@ pub(super) struct GroupSelection {
 }
 
 impl GroupSelection {
+    /// The rank owner has already checked strict global order and membership.
+    /// Keep only the runs for this group under the same bounded grant.
+    pub(super) fn winners(
+        positions: &[u64],
+        base: u64,
+        rows: u64,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Self> {
+        let end = base
+            .checked_add(rows)
+            .ok_or_else(|| failed("ranked group extent overflow"))?;
+        let first = positions.partition_point(|&row| row < base);
+        let last = positions.partition_point(|&row| row < end);
+        let selected = last - first;
+        if selected == 0 {
+            return Err(failed("ranked payload group has no winners"));
+        }
+        let extent = usize::try_from(rows).map_err(failed)?;
+        let mut runs = ReservedVec::<Range<usize>>::new(context.memory())?;
+        runs.reserve(selected)?;
+        for &row in &positions[first..last] {
+            let local = usize::try_from(row - base).map_err(failed)?;
+            if let Some(run) = runs.values.last_mut()
+                && run.end == local
+            {
+                run.end += 1;
+            } else {
+                runs.values.push(local..local + 1);
+            }
+        }
+        Ok(Self {
+            positions: Positions::Runs(Arc::new(runs)),
+            extent,
+            selected,
+        })
+    }
+
     pub(super) fn count(&self) -> u64 {
         self.selected as u64
     }
@@ -325,6 +362,43 @@ impl BatchRowSelection {
                 ..
             } => base + (runs.values[indices.start].start + skip) as u64,
         }
+    }
+
+    /// A sparse payload must match the actual winners, including interior
+    /// gaps. The operator checks the next expected start and final count.
+    pub(super) fn match_winners(&self, winners: &[u64]) -> Result<u64> {
+        let first = self.first_row();
+        let start = winners.partition_point(|&row| row < first);
+        let expected = &winners[start..];
+        let matches = match self {
+            Self::Contiguous { rows, .. } => expected.get(..*rows).is_some_and(|rows| {
+                rows.iter()
+                    .copied()
+                    .eq((0..rows.len()).map(|i| first + i as u64))
+            }),
+            Self::Runs {
+                base,
+                runs,
+                indices,
+                skip,
+                rows,
+                ..
+            } => expected.get(..*rows).is_some_and(|expected| {
+                runs.values[indices.clone()]
+                    .iter()
+                    .cloned()
+                    .flatten()
+                    .skip(*skip)
+                    .take(*rows)
+                    .map(|i| base + i as u64)
+                    .eq(expected.iter().copied())
+            }),
+            Self::Bits { .. } => false,
+        };
+        if !matches {
+            return Err(failed("ranked payload did not preserve winning positions"));
+        }
+        Ok(first)
     }
 
     pub(super) fn contiguous_first(&self) -> Result<u64> {

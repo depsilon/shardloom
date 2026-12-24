@@ -659,17 +659,22 @@ pub(super) trait Input {
 
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 pub(super) trait RankedConsumer {
+    fn can_reuse_keys(&self) -> bool {
+        false
+    }
+
     fn rank(
         &mut self,
         array: &ArrayRef,
         first_row: u64,
         context: &NativeExecutionContext<'_>,
     ) -> Result<()>;
-    fn select(&mut self, context: &NativeExecutionContext<'_>) -> Result<&[u64]>;
+    fn select(&mut self, context: &NativeExecutionContext<'_>, reuse_keys: bool) -> Result<&[u64]>;
     fn payload(
         &mut self,
         array: &ArrayRef,
         first_row: u64,
+        selected_only: bool,
         context: &NativeExecutionContext<'_>,
     ) -> Result<()>;
     fn complete(&self) -> Result<()>;

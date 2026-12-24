@@ -25,7 +25,8 @@ impl RankedConsumer for Hook<'_> {
         Ok(())
     }
 
-    fn select(&mut self, context: &NativeExecutionContext<'_>) -> Result<&[u64]> {
+    fn select(&mut self, context: &NativeExecutionContext<'_>, reuse_keys: bool) -> Result<&[u64]> {
+        assert!(!reuse_keys);
         match self.failure {
             "generation" => {
                 let path = self.fixture.0.join("replacement.parquet");
@@ -49,7 +50,13 @@ impl RankedConsumer for Hook<'_> {
         Ok(&self.positions)
     }
 
-    fn payload(&mut self, _: &ArrayRef, _: u64, _: &NativeExecutionContext<'_>) -> Result<()> {
+    fn payload(
+        &mut self,
+        _: &ArrayRef,
+        _: u64,
+        _: bool,
+        _: &NativeExecutionContext<'_>,
+    ) -> Result<()> {
         self.payload_calls += 1;
         if self.failure == "consumer" {
             return Err(failed("ranked payload consumer sentinel"));

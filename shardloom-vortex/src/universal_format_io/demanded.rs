@@ -338,6 +338,7 @@ impl PreparedColumnarSource {
         let metrics = Arc::new(LocalReadMetrics::default());
         Ok(ColumnarReader {
             prepared: Arc::clone(self),
+            ranked_positions: None,
             input: None,
             metrics,
             next_group: start,
@@ -517,6 +518,7 @@ impl OwnedSourceBatch {
 
 #[allow(clippy::struct_excessive_bools)]
 pub(crate) struct ColumnarReader {
+    ranked_positions: Option<Arc<crate::local_primitives::native_capacity::ReservedVec<u64>>>,
     prepared: Arc<PreparedColumnarSource>,
     input: Option<(usize, OwnedLocalRead)>,
     metrics: Arc<LocalReadMetrics>,
@@ -572,13 +574,26 @@ impl ColumnarReader {
             .map(|next| next.map(|batch| batch.source))
     }
 
+    pub(crate) fn selected_only(&self) -> bool {
+        self.ranked_positions.is_some() && self.coverage.is_none()
+    }
+
     pub(crate) fn next_native_located(
         &mut self,
         session: &ResidentVortexSession,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Option<(ResidentMemorySource, u64)>> {
         self.next_native_batch(session, context)?
-            .map(|batch| Ok((batch.source, batch.selection.contiguous_first()?)))
+            .map(|batch| {
+                let first = if let Some(winners) = &self.ranked_positions
+                    && self.coverage.is_none()
+                {
+                    batch.selection.match_winners(&winners.values)?
+                } else {
+                    batch.selection.contiguous_first()?
+                };
+                Ok((batch.source, first))
+            })
             .transpose()
     }
 

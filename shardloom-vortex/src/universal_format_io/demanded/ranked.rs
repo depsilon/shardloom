@@ -1,10 +1,12 @@
-//! The adapter supplies generation-bound positions and whole-group selections.
+//! The adapter supplies generation-bound positions, groups and exact row selections.
 //! Native relational operators, never this decoder, choose ranking winners.
 
 use super::{
     Arc, ColumnarReadReport, ColumnarReader, NativeExecutionContext, PreparedColumnarSource,
     Result, failed,
 };
+
+use crate::local_primitives::native_capacity::ReservedVec;
 
 #[path = "ranked_admission.rs"]
 mod admission;
@@ -15,6 +17,8 @@ mod admission;
 pub(crate) struct Ranking<'a> {
     demand: &'a PreparedColumnarSource,
     pub(crate) phase: Arc<PreparedColumnarSource>,
+    pub(crate) reuse_keys: bool,
+    winners: Option<Arc<ReservedVec<u64>>>,
     visits: Vec<Visit>,
     next_group: usize,
     shared_reads: usize,
@@ -28,6 +32,12 @@ struct Visit {
 }
 
 impl Ranking<'_> {
+    pub(crate) fn open(&self, context: &NativeExecutionContext<'_>) -> Result<ColumnarReader> {
+        let mut reader = self.phase.open(context)?;
+        reader.ranked_positions.clone_from(&self.winners);
+        Ok(reader)
+    }
+
     /// Observe one group, irrespective of how many batches it yields.
     /// Prior coverage can make a key visit entirely free of physical reads.
     pub(crate) fn observe(&mut self, reader: &ColumnarReader) -> Result<()> {
@@ -109,8 +119,24 @@ impl Ranking<'_> {
         )?);
         groups.truncate(kept);
         self.visits.truncate(kept);
-        phase.projection.clear();
-        phase.projection.extend_from_slice(&self.demand.projection);
+        if self.reuse_keys {
+            let mut winners = ReservedVec::new(context.memory())?;
+            winners.reserve(positions.len())?;
+            winners.values.extend_from_slice(positions);
+            self.winners = Some(Arc::new(winners));
+            // Keep the key indices at the front until the complement has
+            // been formed. The original grant holds both disjoint sets.
+            let keys = phase.projection.len();
+            for &index in &self.demand.projection {
+                if !phase.projection[..keys].contains(&index) {
+                    phase.projection.push(index);
+                }
+            }
+            phase.projection.drain(..keys);
+        } else {
+            phase.projection.clear();
+            phase.projection.extend_from_slice(&self.demand.projection);
+        }
         self.next_group = 0;
         Ok(())
     }
@@ -124,6 +150,15 @@ impl Ranking<'_> {
         mut payload: ColumnarReadReport,
     ) -> Result<ColumnarReadReport> {
         payload.merge_range(rank)?;
+        if self.reuse_keys {
+            // Both projections consist of disjoint primitive leaves.
+            payload.projected_columns = self.demand.projection.len();
+            payload.physical_leaf_columns = payload
+                .physical_leaf_columns
+                .checked_add(rank.physical_leaf_columns)
+                .filter(|&n| n == payload.projected_columns)
+                .ok_or_else(|| failed("ranked projection changed its physical leaves"))?;
+        }
         payload.row_groups_read = payload
             .row_groups_read
             .checked_sub(self.shared_reads)

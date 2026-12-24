@@ -47,7 +47,16 @@ impl Decoder {
         let mut staged = None;
         let projection = match read {
             Read::Demand => {
-                rows = Rows::for_limit(source.prepared.max_rows, source.served_rows);
+                rows = if let Some(winners) = &source.ranked_positions {
+                    Rows::Sparse(super::selection::GroupSelection::winners(
+                        &winners.values,
+                        group.first_row,
+                        group.rows,
+                        context,
+                    )?)
+                } else {
+                    Rows::for_limit(source.prepared.max_rows, source.served_rows)
+                };
                 let requested = source.coverage.as_ref().map_or(
                     source.prepared.projection.as_slice(),
                     super::coverage::ReaderCoverage::missing,

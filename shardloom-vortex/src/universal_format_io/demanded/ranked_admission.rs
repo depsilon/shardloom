@@ -121,10 +121,52 @@ impl PreparedColumnarSource {
         add(bytes, u64::try_from(extra).map_err(failed)?)
     }
 
+    /// A reader with exact row selection can fetch only the non-key fields.
+    /// Even when winners span every group, the two disjoint projections read
+    /// each column chunk at most once. Require at least a halving of integer
+    /// field rows at the decoder boundary. Rich fields still need validation
+    /// of every decoded row, including the losers.
+    fn admits_selected_payload(&self, keys: usize, prefix: usize) -> bool {
+        if !self.source.physical_parquet
+            || prefix > 16_384
+            || !self
+                .projection
+                .iter()
+                .all(|&index| self.source.schema.field(index).data_type().is_integer())
+        {
+            return false;
+        }
+        let rows: u128 = self.row_groups.iter().map(|g| u128::from(g.rows)).sum();
+        let width = self.projection.len() as u128;
+        let keys = keys as u128;
+        let winners = prefix as u128;
+        // Bound the number of seeks and the retained permutation relative
+        // to a scan even for a very wide payload.
+        winners * 64 <= rows
+            && keys < width
+            && 2 * (keys * rows + winners * (width - keys)) <= width * rows
+    }
+
+    fn validate_rank_columns(&self, columns: &[String]) -> Result<()> {
+        let fields = self.source.schema.fields();
+        if columns.iter().any(|name| {
+            !self
+                .projection
+                .iter()
+                .any(|&index| fields[index].name() == name)
+        }) {
+            return Err(failed(
+                "ranking demand references an unadmitted source column",
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) fn prepare_ranking(
         &self,
         columns: &[String],
         prefix: usize,
+        can_reuse_keys: bool,
         context: &NativeExecutionContext<'_>,
         directory_bytes: &mut u64,
     ) -> Result<Option<Ranking<'_>>> {
@@ -137,17 +179,11 @@ impl PreparedColumnarSource {
             return Ok(None);
         }
         let fields = self.source.schema.fields();
-        if columns.iter().any(|name| {
-            !self
-                .projection
-                .iter()
-                .any(|&index| fields[index].name() == name)
-        }) {
-            return Err(failed(
-                "ranking demand references an unadmitted source column",
-            ));
-        }
-        if prefix >= count
+        self.validate_rank_columns(columns)?;
+        let reuse_keys = prefix >= count
+            && can_reuse_keys
+            && self.admits_selected_payload(columns.len(), prefix);
+        if (prefix >= count && !reuse_keys)
             || self
                 .projection
                 .iter()
@@ -175,34 +211,38 @@ impl PreparedColumnarSource {
                 .copied()
                 .filter(|&index| columns.iter().any(|name| fields[index].name() == name)),
         );
-        let mut cost = ReadCost::new(count)?;
         let indexed = !self.source.physical_parquet;
-        let indexed_groups = if indexed {
-            let width = self.source.schema.fields().len();
-            let mut sizes = Vec::new();
-            sizes.try_reserve_exact(width).map_err(failed)?;
-            sizes.resize(width, 0);
-            Some(self.indexed_groups(
-                count,
-                ipc::Directory::Costs(&mut sizes),
-                context,
-                |block, sizes| {
-                    cost.group(
-                        ipc::projected_bytes(block, sizes, &projection)?,
-                        ipc::projected_bytes(block, sizes, &self.projection)?,
-                    )
-                },
-                directory_bytes,
-            )?)
-        } else {
-            self.parquet_cost(&projection, context, &mut cost)?;
+        let indexed_groups = if reuse_keys {
             None
+        } else {
+            let mut cost = ReadCost::new(count)?;
+            let groups = if indexed {
+                let width = self.source.schema.fields().len();
+                let mut sizes = Vec::new();
+                sizes.try_reserve_exact(width).map_err(failed)?;
+                sizes.resize(width, 0);
+                Some(self.indexed_groups(
+                    count,
+                    ipc::Directory::Costs(&mut sizes),
+                    context,
+                    |block, sizes| {
+                        cost.group(
+                            ipc::projected_bytes(block, sizes, &projection)?,
+                            ipc::projected_bytes(block, sizes, &self.projection)?,
+                        )
+                    },
+                    directory_bytes,
+                )?)
+            } else {
+                self.parquet_cost(&projection, context, &mut cost)?;
+                None
+            };
+            if !cost.saves_bytes(prefix, *directory_bytes)? {
+                return Ok(None);
+            }
+            groups
         };
-        let saves_bytes = cost.saves_bytes(prefix, *directory_bytes)?;
         context.check_cancelled()?;
-        if !saves_bytes {
-            return Ok(None);
-        }
         self.source
             .validate_generation_controlled(context.cancellation())?;
         // Keep the full projection capacity for the later payload transition.
@@ -211,6 +251,8 @@ impl PreparedColumnarSource {
         visits.resize(count, Visit::default());
         Ok(Some(Ranking {
             demand: self,
+            reuse_keys,
+            winners: None,
             phase: Arc::new(Self {
                 source: Arc::clone(&self.source),
                 projection,

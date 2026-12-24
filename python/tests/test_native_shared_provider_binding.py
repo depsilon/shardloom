@@ -1236,7 +1236,18 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
                     typed = source.sort([("priority", True, "first"), ("subrank", True, "first")])
                     sql = (f"SELECT * FROM '{path}' ORDER BY priority DESC NULLS FIRST, "
                            "subrank DESC NULLS FIRST LIMIT 37 OFFSET 3")
-                    tables = self.all_surfaces(frame.limit(37, offset=3), typed.limit(37, offset=3), sql)
+                    checks = None
+                    if suffix == "parquet":
+                        # More winners than row groups. Keys stay with the
+                        # shared prefix, only winning payload rows cross back.
+                        checks = {
+                            "native_source_ranked_sources": "1",
+                            "native_source_ranked_rank_columns": "2",
+                            "native_source_ranked_payload_rows": "40",
+                            "native_source_ranked_selected_rows": "40",
+                        }
+                    tables = self.all_surfaces(frame.limit(37, offset=3), typed.limit(37, offset=3),
+                                               sql, report_checks=checks)
                     self.assertEqual(len(tables), 5)
                     for result in tables:
                         self.assertEqual(result.to_pylist(), wanted)
