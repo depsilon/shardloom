@@ -258,27 +258,91 @@ impl Directory {
             return Ok(0);
         }
         let value = pair.labels.borrowed_bytes(index)?;
-        let table = &mut self.buckets.values;
+        let Some(slot) = self.label_slot(value) else {
+            return Ok(u32::MAX);
+        };
+        let position = self.buckets.values[slot];
+        if position != 0 {
+            return Ok(position);
+        }
+        let Some(new) = self.labels.append(value) else {
+            return Ok(u32::MAX);
+        };
+        self.buckets.values[slot] = new;
+        #[cfg(all(test, debug_assertions))]
+        super::super::native_relational_observation::record(|counts| {
+            counts.mixed_stored_labels += 1;
+        });
+        Ok(new)
+    }
+
+    fn label_slot(&self, value: &[u8]) -> Option<usize> {
+        let table = &self.buckets.values;
         let mut slot = bucket(string_hash(value), table.len());
         for _ in 0..32 {
             let position = table[slot];
-            if position == 0 {
-                let Some(new) = self.labels.append(value) else {
-                    break;
-                };
-                table[slot] = new;
-                #[cfg(all(test, debug_assertions))]
-                super::super::native_relational_observation::record(|counts| {
-                    counts.mixed_stored_labels += 1;
-                });
-                return Ok(new);
-            }
-            if self.labels.value(position) == value {
-                return Ok(position);
+            if position == 0 || self.labels.value(position) == value {
+                return Some(slot);
             }
             slot = (slot + 1) & (table.len() - 1);
         }
-        Ok(u32::MAX)
+        None
+    }
+
+    /// Match bytes once per label. Aligned integer axes then identify pairs
+    /// exactly, including the independent NULL row and NULL column. A hole in
+    /// either directory proves nothing and needs the ordinary membership index.
+    pub(super) fn match_groups(
+        &self,
+        source: &Self,
+        rows: usize,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Option<ReservedVec<usize>>> {
+        let width = self.axis.slots;
+        if self.binary != source.binary
+            || self.axis != source.axis
+            || rows < 512
+            || (source.labels.len() + 1) * width > rows.saturating_mul(4)
+            || !has_headroom(context.memory(), bytes::<usize>(rows)?)
+        {
+            return Ok(None);
+        }
+        let Some(mut mapping) = ReservedVec::try_with_capacity(context.memory(), rows)? else {
+            return Ok(None);
+        };
+        mapping.values.resize(rows, usize::MAX);
+        let mut hits = 0;
+        for label in 0..=source.labels.len() {
+            if label.is_multiple_of(256) {
+                context.check_cancelled()?;
+            }
+            let target = if label == 0 {
+                0
+            } else {
+                let position =
+                    u32::try_from(label).map_err(|_| failed("mixed label position overflow"))?;
+                let Some(slot) = self.label_slot(source.labels.value(position)) else {
+                    continue;
+                };
+                let position = self.buckets.values[slot];
+                if position == 0 {
+                    continue;
+                }
+                position as usize
+            };
+            let from = &source.groups.values[label * width..][..width];
+            let to = &self.groups.values[target * width..][..width];
+            for (offset, (&local, &global)) in from.iter().zip(to).enumerate() {
+                if offset.is_multiple_of(1024) {
+                    context.check_cancelled()?;
+                }
+                if local != 0 && global != 0 {
+                    mapping.values[(local - 1) as usize] = (global - 1) as usize;
+                    hits += 1;
+                }
+            }
+        }
+        Ok((hits > 0).then_some(mapping))
     }
 
     fn translate_codes(

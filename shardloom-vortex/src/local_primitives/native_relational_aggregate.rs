@@ -613,7 +613,13 @@ impl<'a> Aggregate<'a> {
             .as_ref()
             .ok_or_else(|| failed("grouped source rows absent during merge"))?;
         let spec = self.spec.clone();
-        if let Some(groups) = self.groups.as_mut() {
+        let groups = self
+            .groups
+            .as_mut()
+            .ok_or_else(|| failed("grouped target rows absent during merge"))?;
+        let partial = groups.match_partial_groups(other_groups, context)?;
+        let matched = partial.is_some();
+        if !matched {
             groups.release_transient_caches();
         }
         // Distinct state keys embed worker-local group ordinals. Retain one
@@ -623,29 +629,39 @@ impl<'a> Aggregate<'a> {
             .measures
             .iter()
             .any(|measure| measure.function == Function::CountDistinct);
-        let mut mapped = ReservedVec::new(context.memory())?;
+        let mut mapped = match partial {
+            Some(map) => map,
+            None => ReservedVec::new(context.memory())?,
+        };
         for batch in other_groups.indexed_batches()? {
             let batch_start = batch.start();
             context.check_cancelled()?;
-            if !keep_mapping {
-                mapped.values.clear();
-            }
-            let prior = mapped.values.len();
-            self.groups
+            let groups = self
+                .groups
                 .as_mut()
-                .ok_or_else(|| failed("grouped target rows absent during merge"))?
-                .intern_merged_batch(
+                .ok_or_else(|| failed("grouped target rows absent during merge"))?;
+            let targets = if matched {
+                let targets = &mut mapped.values[batch_start..][..batch.batch().array.len()];
+                groups.complete_partial_groups(batch, targets, context, batch_rows)?;
+                &*targets
+            } else {
+                if !keep_mapping {
+                    mapped.values.clear();
+                }
+                let prior = mapped.values.len();
+                groups.intern_merged_batch(
                     batch,
                     context,
                     batch_rows,
                     (!spec.measures.is_empty()).then_some(&mut mapped),
                 )?;
+                &mapped.values[prior..]
+            };
             if spec.measures.is_empty() {
                 continue;
             }
-            let total_groups = self.groups.as_ref().map_or(0, RowSet::rows);
+            let total_groups = groups.rows();
             self.reserve_states_for_merged(total_groups, context)?;
-            let targets = &mapped.values[prior..];
             if single_count {
                 self.merge_count_range(&other, batch_start, targets, context)?;
                 continue;

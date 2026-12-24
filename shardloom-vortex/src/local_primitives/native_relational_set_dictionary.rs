@@ -94,6 +94,10 @@ impl Labels {
         Some(position)
     }
 
+    pub(super) fn len(&self) -> usize {
+        self.offsets.values.len() - 1
+    }
+
     pub(super) fn value(&self, position: u32) -> &[u8] {
         let end = position as usize;
         let offsets = &self.offsets.values;
