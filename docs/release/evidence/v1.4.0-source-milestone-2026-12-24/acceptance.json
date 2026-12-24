@@ -14,7 +14,8 @@
     "python/pyproject.toml": "52a9d63cd7779552c17ec8e501e23102b069acf8361a199d040d7f796174be71",
     "python/PYPI.md": "69902c5a7f823eb23c04d8b42772c4fba0755cb54f6bc4f9387ad65853db4322",
     "scripts/check_native_python_wheel.py": "9d8d1c189f8e54883b6d1559dde0e556c292811832071238b087d0eadd1db111",
-    "shardloom-contract-tests/tests/license_metadata.rs": "cfc880190eb4dabafeeb39f683b25c6ee49514b4dc414aa238c17189f8b502fa"
+    "shardloom-contract-tests/tests/license_metadata.rs": "cfc880190eb4dabafeeb39f683b25c6ee49514b4dc414aa238c17189f8b502fa",
+    "shardloom-vortex/src/local_primitive_relational_source_demand_transfer_tests.rs": "10e1afc8666d0d8e9c040f33ecc17a1dd084898b7cf048321d9e658b84f598bf"
   },
   "runtime_files": {
     "shardloom": {
@@ -286,6 +287,16 @@
     "failed_test": "license_metadata::python_package_metadata_is_pypi_ready_and_apache_2",
     "original_check": "https://github.com/depsilon/shardloom/actions/runs/51642939916/job/159629832331",
     "resolution": "Changed the contract to check the packaged guide, then reran formatting, Clippy and the entire workspace. No binary or package inputs changed."
+  },
+  "transfer_contract_recheck": {
+    "original_head": "fc9f63708832e6ec799b7349a309b9d31bf33963",
+    "failed_test": "parquet_query_transfer_failure_paths_release_every_owner_and_allow_fresh_retry",
+    "original_check": "https://github.com/depsilon/shardloom/actions/runs/51644050319/job/159642639869",
+    "reproduction": "With a four-worker grant, readers could release reader allocations after the test sampled the available budget. In a local reproduction, reserved bytes fell from 577935 to 500757 before the test took its lease. The one-byte probe then succeeded.",
+    "resolution": "Request the full grant with a live batch and check the denial counter, cleanup, completion count and fresh retry. The change affects the test only.",
+    "feature": "release-user-surfaces",
+    "transfer_tests": 15,
+    "repeated_failure_tests": 100
   },
   "new_benchmark_observations": 0,
   "hosted_acceptance": "separate_gate",

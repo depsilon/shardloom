@@ -775,10 +775,9 @@ fn parquet_query_transfer_failure_paths_release_every_owner_and_allow_fresh_retr
                 )
             };
             let prepared = prepare();
-            let initial = prepared.snapshot().memory.reserved_bytes;
+            let initial = prepared.snapshot().memory;
             let token = CancellationToken::default();
             let mut calls = 0;
-            let mut pressure = None;
             let error = prepared
                 .for_each_batch(&token, |_, context| {
                     calls += 1;
@@ -786,16 +785,11 @@ fn parquet_query_transfer_failure_paths_release_every_owner_and_allow_fresh_retr
                         "cancel" => token.cancel(),
                         "consumer" => return Err(failed("reader transfer consumer sentinel")),
                         "pressure" if calls == 1 => {
-                            context.memory().reclaim_optional_memory();
-                            let snapshot = context.memory().snapshot();
-                            pressure = Some(
-                                context
-                                    .memory()
-                                    .reserve(snapshot.limit_bytes - snapshot.reserved_bytes)?,
-                            );
-                            // A consumer's own denied allocation must unwind the live
-                            // transferred input without certifying partial completion.
-                            context.memory().reserve(1)?;
+                            // A worker can release its scratch space between a snapshot
+                            // and a reservation. The live batch itself must still be
+                            // charged, so the full grant cannot fit alongside it.
+                            let memory = context.memory();
+                            let _denied = memory.reserve(memory.snapshot().limit_bytes)?;
                         }
                         "generation" if calls == 1 => {
                             let replacement = fixture.0.join("new-generation.parquet");
@@ -807,7 +801,12 @@ fn parquet_query_transfer_failure_paths_release_every_owner_and_allow_fresh_retr
                     Ok(())
                 })
                 .err()
-                .expect("failure cannot produce a completion certificate");
+                .unwrap_or_else(|| {
+                    panic!(
+                        "{failure} produced a completion certificate with {n} rows, \
+                         replay={replay}, workers={workers}, calls={calls}"
+                    )
+                });
             assert!(calls > 0);
             if failure == "consumer" {
                 assert!(error.to_string().contains("consumer sentinel"));
@@ -817,10 +816,15 @@ fn parquet_query_transfer_failure_paths_release_every_owner_and_allow_fresh_retr
             }
             if failure == "pressure" {
                 assert!(error.to_string().contains("memory reservation denied"));
+                assert!(
+                    prepared.snapshot().memory.denied_reservations > initial.denied_reservations
+                );
             }
-            drop(pressure);
             assert_eq!(prepared.snapshot().completed_executions, 0);
-            assert_eq!(prepared.snapshot().memory.reserved_bytes, initial);
+            assert_eq!(
+                prepared.snapshot().memory.reserved_bytes,
+                initial.reserved_bytes
+            );
             if failure == "generation" {
                 assert!(
                     prepared
@@ -844,7 +848,10 @@ fn parquet_query_transfer_failure_paths_release_every_owner_and_allow_fresh_retr
             assert_eq!(input.replay_passes, u64::from(replay));
             assert_eq!(input.replay_rows_detached, 0);
             drop(result);
-            assert_eq!(prepared.snapshot().memory.reserved_bytes, initial);
+            assert_eq!(
+                prepared.snapshot().memory.reserved_bytes,
+                initial.reserved_bytes
+            );
         }
     }
 }
