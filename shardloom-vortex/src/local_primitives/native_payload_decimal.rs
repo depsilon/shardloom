@@ -13,9 +13,9 @@ use crate::{
 use vortex::{
     array::{
         arrays::{
-            Chunked, Decimal, DecimalArray, Dict, Filter, Primitive, chunked::ChunkedArrayExt as _,
+            Chunked, Decimal, DecimalArray, Dict, Filter, chunked::ChunkedArrayExt as _,
             decimal::DecimalArrayExt as _, dict::DictArraySlotsExt as _,
-            filter::FilterArraySlotsExt as _, primitive::PrimitiveArrayExt,
+            filter::FilterArraySlotsExt as _,
         },
         dtype::{DecimalType, PrecisionScale},
         match_each_integer_ptype,
@@ -196,19 +196,10 @@ impl DecimalCopy<'_> {
             return Ok(Some(array));
         }
         if let Some(dict) = leaf.as_opt::<Dict>() {
-            let codes = dict.codes();
-            let Some(plain) = codes.as_opt::<Primitive>() else {
+            let Some(plain) = super::resident_codes(dict.codes(), leaf.len()) else {
                 return Ok(None);
             };
-            if codes.len() != leaf.len()
-                || !plain.ptype().is_int()
-                || plain.ptype() != codes.dtype().as_ptype()
-                || !matches!(PrimitiveArrayExt::validity(&plain), Validity::NonNullable)
-                || plain.buffer_handle().as_host_opt().is_none_or(|buffer| {
-                    codes.len().checked_mul(plain.ptype().byte_width()) != Some(buffer.len())
-                })
-                || dict.values().dtype() != dtype
-            {
+            if dict.values().dtype() != dtype {
                 return Ok(None);
             }
             let Some(values) = span(dict.values()) else {

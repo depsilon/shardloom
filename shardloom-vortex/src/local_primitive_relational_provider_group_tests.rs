@@ -232,6 +232,63 @@ fn grouped_nullable_count_keeps_session_owned_state_and_empty_groups() {
 }
 
 #[test]
+fn compound_counts_share_the_group_owner_and_reconcile_null_and_text_keys() {
+    use serde_json::json;
+    use vortex::array::{IntoArray as _, arrays::VarBinViewArray};
+    let input = Fixture::new(
+        StructArray::new(
+            ["label", "bucket"].into(),
+            vec![
+                VarBinViewArray::from_iter_nullable_str([
+                    Some("東京"),
+                    None,
+                    Some("r"),
+                    Some("東京"),
+                    Some("r"),
+                    None,
+                    Some("r"),
+                ])
+                .into_array(),
+                PrimitiveArray::from_option_iter([
+                    Some(-4_i32),
+                    Some(1),
+                    Some(2),
+                    Some(-4),
+                    None,
+                    Some(1),
+                    Some(2),
+                ])
+                .into_array(),
+            ],
+            7,
+            Validity::NonNullable,
+        )
+        .into_array(),
+        3,
+    );
+    for keys in [["label", "bucket"], ["bucket", "label"]] {
+        let grouped = aggregate(input.scan(), &keys, vec![measure("count", None, "n")]);
+        let VortexRelationalPlan::Sort(mut sorted) = sort(grouped, "label") else {
+            unreachable!()
+        };
+        sorted.keys.push(VortexRelationalOrderKey {
+            column: ColumnRef::new("bucket").unwrap(),
+            descending: false,
+            nulls: Some(crate::relational_query::VortexRelationalNullOrder::First),
+        });
+        let plan = range(VortexRelationalPlan::Sort(sorted), 3, 1);
+        assert_group_rows(
+            &plan,
+            &[
+                json!({"label":"r","bucket":null,"n":1}),
+                json!({"label":"r","bucket":2,"n":2}),
+                json!({"label":"東京","bucket":-4,"n":2}),
+            ],
+        );
+    }
+}
+
+#[test]
 fn sparse_group_counts_refund_credit_on_pressure_cancel_and_retry() {
     const ROWS: u64 = 32_771;
     let fixture = Fixture::new(

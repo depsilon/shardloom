@@ -395,6 +395,229 @@ fn retained_coordinates_keep_missing_distinct_and_poll_during_an_all_missing_sca
 }
 
 #[test]
+fn sparse_gather_reads_selected_patches_or_reuses_the_matching_key() {
+    use vortex::{
+        array::arrays::SliceArray, encodings::fastlanes::bitpack_compress::bitpack_encode,
+    };
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let mut execution = context.native_session().create_execution_ctx();
+            let names = [String::from("other"), String::from("value")];
+            let mut table = Table::new(context.memory())?;
+            for (index, codes) in [vec![0u16, 2, 1], vec![1], vec![2, 1, 0, 2]]
+                .into_iter()
+                .enumerate()
+            {
+                let base = i64::try_from(index).unwrap() * 10;
+                let values = PrimitiveArray::from_iter((0..2048).map(|i| match i {
+                    1023 => base + 1,
+                    1024 => 100_000 + base,
+                    1025 => base + 3,
+                    _ => 7,
+                }));
+                let packed = bitpack_encode(&values, 5, None, &mut execution)
+                    .unwrap()
+                    .into_array();
+                let frame = |owner, base: i64| {
+                    vortex::encodings::fastlanes::FoR::try_new(owner, base.into())
+                        .unwrap()
+                        .into_array()
+                };
+                let slice = |owner| SliceArray::try_new(owner, 1023..1026).unwrap().into_array();
+                // Patch at 1024 becomes position 1 on both sides of a frame.
+                let sliced = match index {
+                    1 => slice(frame(packed, 1_000)),
+                    2 => frame(slice(packed), -500),
+                    _ => slice(packed),
+                };
+                let len = codes.len();
+                let column =
+                    DictArray::try_new(PrimitiveArray::from_iter(codes).into_array(), sliced)
+                        .unwrap()
+                        .into_array();
+                let other =
+                    PrimitiveArray::from_iter(std::iter::repeat_n(99_i64, len)).into_array();
+                let record = StructArray::new(
+                    FieldNames::from(["other", "value"]),
+                    vec![other, column],
+                    len,
+                    Validity::NonNullable,
+                )
+                .into_array();
+                table.push(Batch::new(record, &names, context)?)?;
+            }
+            let dtype = DType::Primitive(PType::I64, Nullability::Nullable);
+            for positions in [
+                vec![Some(4), None, Some(6), Some(0), Some(5), Some(2), Some(5)],
+                vec![Some(4), Some(3), Some(5), None, Some(2), Some(1), Some(0)],
+            ] {
+                let gather = table.gather(&positions, true, context)?;
+                let before = memory.snapshot().reserved_bytes;
+                for keyed in [false, true] {
+                    #[cfg(debug_assertions)]
+                    let work =
+                        crate::local_primitives::native_relational_observation::Session::start();
+                    let column = if keyed {
+                        gather.build_column("value", &dtype, &names, context)?
+                    } else {
+                        gather.column("value", &dtype, context)?
+                    };
+                    #[cfg(debug_assertions)]
+                    {
+                        let counts = work.finish();
+                        assert_eq!(counts.numeric_gather_key_rows, if keyed { 6 } else { 0 });
+                        assert_eq!(
+                            counts.numeric_gather_encoded_rows,
+                            if keyed { 0 } else { 6 }
+                        );
+                    }
+                    let mask = column
+                        .validity()
+                        .unwrap()
+                        .execute_mask(positions.len(), &mut execution)
+                        .unwrap();
+                    let data = column.as_::<Primitive>();
+                    let values = data.as_slice::<i64>();
+                    let expected = [1_i64, 3, 100_000, 101_010, -477, 99_520, -479, -477];
+                    for (row, position) in positions.iter().enumerate() {
+                        assert_eq!(
+                            mask.value(row).then(|| values[row]),
+                            position.map(|i| expected[i])
+                        );
+                    }
+                }
+                assert_eq!(memory.snapshot().reserved_bytes, before);
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn date_gather_rewraps_the_selected_storage_with_its_original_unit() {
+    use vortex::array::{
+        arrays::{Extension, ExtensionArray, extension::ExtensionArrayExt as _},
+        extension::datetime::{Date, TimeUnit},
+    };
+    use vortex::encodings::fastlanes::{FoR, bitpack_compress::bitpack_encode};
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let mut execution = context.native_session().create_execution_ctx();
+            let mut table = Table::new(context.memory())?;
+            let date = Date::new(TimeUnit::Days, Nullability::NonNullable).erased();
+            for base in [-20_000_i32, 10_000] {
+                let input = PrimitiveArray::from_iter(0..2048_i32);
+                let packed = bitpack_encode(&input, 11, None, &mut execution)
+                    .unwrap()
+                    .into_array();
+                let storage = FoR::try_new(packed, base.into()).unwrap().into_array();
+                push(
+                    &mut table,
+                    ExtensionArray::try_new(date.clone(), storage)
+                        .unwrap()
+                        .into_array(),
+                    context,
+                )?;
+            }
+            let dtype = DType::Extension(Date::new(TimeUnit::Days, Nullability::Nullable).erased());
+            let gather = table.gather(
+                &[Some(4095), None, Some(1024), Some(2048), Some(4095)],
+                true,
+                context,
+            )?;
+            #[cfg(debug_assertions)]
+            let work = crate::local_primitives::native_relational_observation::Session::start();
+            let output = gather.column("value", &dtype, context)?;
+            #[cfg(debug_assertions)]
+            assert_eq!(work.finish().numeric_gather_encoded_rows, 4);
+            assert_eq!(output.dtype(), &dtype);
+            let storage = output.as_::<Extension>().storage_array().clone();
+            for (row, expected) in [
+                Some(12_047),
+                None,
+                Some(-18_976),
+                Some(10_000),
+                Some(12_047),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                assert_eq!(
+                    storage
+                        .execute_scalar(row, &mut execution)
+                        .unwrap()
+                        .as_primitive()
+                        .as_::<i32>(),
+                    expected
+                );
+            }
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn packed_code_must_be_inside_the_selected_slice_and_is_checked_on_demand() {
+    use vortex::{
+        array::arrays::SliceArray, encodings::fastlanes::bitpack_compress::bitpack_encode,
+    };
+    let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    let cancellation = CancellationToken::default();
+    let result = session.with_native_execution_context(&cancellation, |context| {
+        let mut execution = context.native_session().create_execution_ctx();
+        let values = PrimitiveArray::from_iter(0u32..1024);
+        let packed = bitpack_encode(&values, 10, None, &mut execution)
+            .unwrap()
+            .into_array();
+        let mut table = Table::new(context.memory())?;
+        for start in [126, 732] {
+            let slice = SliceArray::try_new(packed.clone(), start..start + 2)
+                .unwrap()
+                .into_array();
+            let codes = PrimitiveArray::from_iter([0u16, 2, 1]).into_array();
+            push(
+                &mut table,
+                DictArray::try_new(codes, slice).unwrap().into_array(),
+                context,
+            )?;
+        }
+        let dtype = DType::Primitive(PType::U32, Nullability::NonNullable);
+        let gather = table.gather(&[Some(5), Some(0)], false, context)?;
+        let before = memory.snapshot().reserved_bytes;
+        let selected = gather.column("value", &dtype, context)?;
+        assert_eq!(selected.as_::<Primitive>().as_slice::<u32>(), &[733, 126]);
+        drop(selected);
+        {
+            let invalid = table.gather(&[Some(3), Some(1)], false, context)?;
+            let error = invalid.column("value", &dtype, context).unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("gather code exceeds its dictionary"),
+                "{error}"
+            );
+        }
+        assert_eq!(memory.snapshot().reserved_bytes, before);
+        cancellation.cancel();
+        assert!(matches!(
+            gather.column("value", &dtype, context),
+            Err(shardloom_core::ShardLoomError::Cancelled(_))
+        ));
+        Ok(())
+    });
+    assert!(matches!(
+        result,
+        Err(shardloom_core::ShardLoomError::Cancelled(_))
+    ));
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn indexed_segment_copy_keeps_float_policy_extent_and_sparse_order() {
     let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
     let memory = session.memory().clone();

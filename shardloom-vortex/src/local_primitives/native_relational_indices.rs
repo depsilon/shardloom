@@ -248,7 +248,7 @@ pub(crate) fn take_indices(
         source_len,
         rows,
         nullable,
-        context,
+        context.cancellation(),
         &context.native_session().host_allocator(),
         |row| {
             let position = value(row)?;
@@ -264,7 +264,7 @@ pub(in crate::local_primitives) fn take_indices_in(
     source_len: usize,
     rows: usize,
     nullable: bool,
-    context: &NativeExecutionContext<'_>,
+    cancellation: &shardloom_exec::compute_pool::CancellationToken,
     allocator: &vortex::array::memory::HostAllocatorRef,
     mut value: impl FnMut(usize) -> Result<Option<usize>>,
 ) -> Result<ArrayRef> {
@@ -272,7 +272,7 @@ pub(in crate::local_primitives) fn take_indices_in(
         index_type(source_len),
         rows,
         nullable,
-        context,
+        cancellation,
         allocator,
         |row| {
             let coordinate = value(row)?;
@@ -295,7 +295,7 @@ pub(crate) fn index_array(
         PType::U64,
         rows,
         nullable,
-        context,
+        context.cancellation(),
         &context.native_session().host_allocator(),
         value,
     )
@@ -305,7 +305,7 @@ fn index_column(
     ptype: PType,
     rows: usize,
     nullable: bool,
-    context: &NativeExecutionContext<'_>,
+    cancellation: &shardloom_exec::compute_pool::CancellationToken,
     allocator: &vortex::array::memory::HostAllocatorRef,
     mut value: impl FnMut(usize) -> Result<Option<usize>>,
 ) -> Result<ArrayRef> {
@@ -325,12 +325,12 @@ fn index_column(
     );
     // Choose the physical width once. Write directly into the credited
     // primitive and validity buffers in the original visitation order.
-    context.check_cancelled()?;
+    cancellation.check()?;
     macro_rules! build {
         ($t:ty) => {
             result_batch::build_numeric_column::<$t>(&dtype, rows, allocator, |row| {
                 if row.is_multiple_of(1024) {
-                    context.check_cancelled()?;
+                    cancellation.check()?;
                 }
                 value(row)?
                     .map(<$t>::try_from)

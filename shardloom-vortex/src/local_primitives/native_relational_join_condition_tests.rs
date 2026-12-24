@@ -34,6 +34,71 @@ fn flagged(rows: &[(Option<u64>, u32, Option<bool>)]) -> ArrayRef {
 }
 
 #[test]
+fn build_guard_batches_only_matches_and_extends_once_across_batch_boundaries() {
+    let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    let spec = guarded(Kind::Left, Side::Right);
+    let right = [
+        (Some(3), 1, Some(true)),
+        (Some(1), 2, Some(false)),
+        (Some(2), 3, None),
+        (Some(3), 4, None),
+        (Some(4), 5, Some(false)), // Never reached.
+        (Some(3), 6, Some(false)),
+        (Some(3), 7, Some(false)),
+    ];
+    for limit in [2, 3, 7, 16] {
+        session
+            .with_native_execution_context(&CancellationToken::default(), |context| {
+                let mut join = Join::new(&spec, context.memory())?;
+                for rows in right.chunks(2) {
+                    join.build(flagged(rows), context, limit)?;
+                }
+                join.finish_build(None, context)?;
+                let keys = [None, Some(3), Some(2), Some(1), Some(3), Some(2), None];
+                let left = Batch::new(
+                    input(&keys, &[1, 2, 3, 4, 5, 6, 7]),
+                    &spec.left_keys,
+                    context,
+                )?;
+                let mut output = vec![];
+                #[cfg(debug_assertions)]
+                let work = Observation::start();
+                join.consume_condition(&left, context, limit, &mut |row, build| {
+                    output.push((row, build));
+                    Ok(())
+                })?;
+                assert_eq!(
+                    output,
+                    [
+                        (0, None),
+                        (1, Some(5)),
+                        (1, Some(6)),
+                        (2, None),
+                        (3, Some(1)),
+                        (4, Some(5)),
+                        (4, Some(6)),
+                        (5, None),
+                        (6, None)
+                    ]
+                );
+                #[cfg(debug_assertions)]
+                {
+                    let work = work.finish();
+                    assert_eq!(work.join_condition_rows, 11);
+                    assert_eq!(
+                        work.join_condition_batches,
+                        11_u64.div_ceil(limit.min(7) as u64)
+                    );
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(memory.snapshot().reserved_bytes, 0);
+    }
+}
+
+#[test]
 fn on_selection_uses_contiguous_right_fields_without_building_either_index() {
     let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
     let memory = session.memory().clone();

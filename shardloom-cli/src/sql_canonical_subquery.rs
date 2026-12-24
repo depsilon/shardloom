@@ -1,10 +1,9 @@
 //! Canonical subquery inspection, semi/anti/scalar-aggregate decorrelation, and native lowering.
 
 use super::{
-    Aggregate, CanonicalLowering, ColumnRef, ExprId, Expression, ExpressionKind, Filter,
-    InspectState, Join, JoinColumn, JoinKind, NativeResult, Plan, Project, ScopeColumn,
-    ScopedRelation, Side, Subquery, SubqueryKind, column, fresh_col_names, inspect_relation,
-    unsupported_sql_error,
+    CanonicalLowering, ColumnRef, ExprId, Expression, ExpressionKind, Filter, InspectState, Join,
+    JoinColumn, JoinKind, NativeResult, Plan, Project, ScopeColumn, ScopedRelation, Side, Subquery,
+    SubqueryKind, column, fresh_col_names, inspect_relation, unsupported_sql_error,
 };
 use shardloom_core::{BinaryOp, ComparisonOp, ScalarValue, UnaryOp};
 use shardloom_plan::sql_binder::{LogicalExpr, LogicalProjectionItem, LogicalRelation};
@@ -721,7 +720,7 @@ fn build_decorrelated_scalar_cmp(
     }
 
     let agg_scope =
-        build_grouped_corr_agg(inner_scope, &pre_proj, &inner_corr_cols, measures, &agg_map)?;
+        build_grouped_corr_agg(inner_scope, pre_proj, &inner_corr_cols, measures, &agg_map)?;
     join_decorrelated_scalar_agg(
         ctx,
         left_scope,
@@ -739,34 +738,12 @@ fn build_decorrelated_scalar_cmp(
 
 fn build_grouped_corr_agg(
     inner_scope: ScopedRelation,
-    pre_proj: &[(String, shardloom_core::Expression)],
+    pre_proj: Vec<(String, shardloom_core::Expression)>,
     inner_corr_cols: &[String],
     measures: Vec<shardloom_vortex::query_primitive::VortexSimpleAggregateMeasure>,
     agg_map: &[(LogicalExpr, String)],
 ) -> NativeResult<ScopedRelation> {
-    let mut inner_plan = inner_scope.plan;
-    if !pre_proj.is_empty() {
-        let mut full_pre = inner_scope
-            .entries
-            .iter()
-            .map(|e| Ok((e.internal.clone(), column(&e.internal)?)))
-            .collect::<NativeResult<Vec<_>>>()?;
-        full_pre.extend(pre_proj.iter().cloned());
-        inner_plan = Plan::Project(Box::new(Project {
-            input: inner_plan,
-            expressions: full_pre,
-        }));
-    }
-    let group_refs = inner_corr_cols
-        .iter()
-        .map(|c| ColumnRef::new(c.clone()))
-        .collect::<NativeResult<Vec<_>>>()?;
-    inner_plan = Plan::Aggregate(Box::new(Aggregate {
-        grouping_sets: None,
-        input: inner_plan,
-        group_by: group_refs,
-        measures,
-    }));
+    let inner_plan = super::grouped_plan(inner_scope, inner_corr_cols, measures, pre_proj)?;
     let agg_entries = inner_corr_cols
         .iter()
         .chain(agg_map.iter().map(|(_, a)| a))

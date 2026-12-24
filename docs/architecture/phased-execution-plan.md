@@ -387,7 +387,7 @@ records completed decisions. Preserve the per-request regressions.
     on the retained build. Reuse the same 17 independently checked native
     files alongside Parquet. Keep the complete 111 Parquet workflow as
     the decision. The first Vortex run verified 99 answers.
-  - [ ] Recover the missing Vortex answers through shared ordering,
+  - [x] Recover the missing Vortex answers through shared ordering,
     aggregate and value handling. Preserve error order, the 256 MiB
     constraint and five-second query limit.
     The [bounded input trial](../benchmarks/overall-workload-2026-12-22/bounded-inputs/README.md)
@@ -396,7 +396,22 @@ records completed decisions. Preserve the per-request regressions.
     also recovered TPC-H 6. Keep `44939d55d` by the December 23 decision
     for coverage. The workflow rose to 19.796647 s on the 111 Parquet
     calls. Preserve its timing verdict. Direct Vortex verified 106 calls.
-    Recover TPC-H 1, 5, 13, 18 and 21 without relaxing the deadline.
+    [Shared join and value handling](../benchmarks/overall-workload-2026-12-22/encoded-demand/README.md)
+    recovered TPC-H 1, 5, 13 and 18, reaching 110 verified Vortex
+    answers. Retain `e20bb0158` as the next parent. The complete
+    Parquet workflow decreased to 19.392202 s.
+    [Sliced frame storage](../benchmarks/overall-workload-2026-12-22/sliced-frames/README.md)
+    recovered TPC-H 21 under the same five-second limit. All 111 answers
+    passed on both inputs. The Parquet workflow increased to 19.655882 s.
+    Preserve the drop verdict and compare subsequent integrations to
+    `e20bb0158`. [Narrower aggregate demand and held join inputs](../benchmarks/overall-workload-2026-12-22/held-owners/README.md)
+    retained the complete coverage and lowered the Parquet workflow to
+    18.993151 s. Use `305e42082` as the new decision reference. The paired
+    engine gap fell from 24.970317 s to 9.487442 s.
+  - [ ] Check the identical statements on ORC and Arrow IPC with verified
+    readback and the same installed build. Treat these as coverage controls.
+    Investigate residual text predicates, packed probes and decimal gathers
+    across held sources before specializing any reader.
   - **Shared trials in order.** The first three targets come from the
     internal trace. The other twelve carry forward or extend earlier work.
     The numbers below give the order within this checklist only. Recheck

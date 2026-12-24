@@ -108,11 +108,13 @@ pub(super) struct Table {
 }
 
 impl Spec {
-    /// Share the state admission rule with file planning. A plain COUNT(*)
-    /// can still use a count-only file kernel without loading a measure.
+    /// Compound keys and typed measures use one credited group owner
+    /// across input formats. A single-key COUNT(*) can still use an
+    /// encoded count-only file kernel without loading a measure.
     pub(in crate::local_primitives) fn owns_typed_group_values(&self, policy: FloatPolicy) -> bool {
         !self.groups.is_empty()
-            && self.measures.iter().any(|measure| measure.column.is_some())
+            && (self.groups.len() > 1
+                || self.measures.iter().any(|measure| measure.column.is_some()))
             && self
                 .measures
                 .iter()

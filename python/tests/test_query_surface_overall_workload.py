@@ -297,6 +297,35 @@ class OverallWorkloadTests(unittest.TestCase):
                 self.assertFalse(r["Vortex_engine_ns"])
             self.assertIn(f"{len(missing)} of 111 calls lack a verified result", (folder / "timings.md").read_text())
 
+    def test_full_input_pairs_use_the_last_retained_parent_and_restore_the_cast(self):
+        root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
+        parent = root / "encoded-demand"
+        baseline = json.loads((parent / "environment.json").read_text())
+        for name, verdict, parquet_ns, vortex_ns in (
+            ("sliced-frames", "drop", 19_259_847_787, 44_230_165_125),
+            ("held-owners", "retain", 18_609_080_582, 28_096_522_706),
+        ):
+            folder = root / name
+            self.check_transition(parent, folder, 110, 0)
+            env = json.loads((folder / "environment.json").read_text())
+            self.assertEqual(env["decision"]["decision"], verdict)
+            self.assertEqual(env["vortex"]["manifest_sha256"], baseline["vortex"]["manifest_sha256"])
+            self.assertEqual(env["vortex"]["build"], env["engines"]["ShardLoom"]["build"])
+            with (folder / "cases.csv").open(newline="") as stream:
+                rows = list(csv.DictReader(stream))
+            clocks = (("ShardLoom", env["decision"]["candidate_cast"], parquet_ns),
+                      ("Vortex", env["vortex"]["verified_cast"], vortex_ns))
+            for label, cast, engine_ns in clocks:
+                passed = [r for r in rows if r[label + "_status"] == "pass"]
+                self.assertEqual(len(passed), 110)
+                special, = [r for r in rows if r[label + "_status"] != "pass"]
+                self.assertEqual((special["case"], special[label + "_detail"]),
+                                 ("monthly_like", "verified truncating cast"))
+                self.assertFalse(special[label + "_engine_ns"])
+                total = sum(int(r[label + "_engine_ns"]) for r in passed) + cast["engine_ns"]
+                self.assertEqual(total, engine_ns)
+                self.assertIn(f"{total / 1e9:.6f}", (folder / "timings.md").read_text())
+
     def test_full_decision_requires_the_same_exact_cast_and_can_reverse_the_110(self):
         data, expected, run = fixture()
         parent = score.replay(data, expected, run)

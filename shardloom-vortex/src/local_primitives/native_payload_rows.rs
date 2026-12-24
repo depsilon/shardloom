@@ -14,6 +14,28 @@ use vortex::array::{
     validity::Validity,
 };
 
+/// Both narrow and wide dictionaries may borrow only complete, resident
+/// integer codes. Validity and value-domain checks stay with the owner.
+pub(in crate::local_primitives) fn resident_codes(
+    codes: &ArrayRef,
+    rows: usize,
+) -> Option<vortex::array::ArrayView<'_, Primitive>> {
+    let plain = codes.as_opt::<Primitive>()?;
+    if codes.len() != rows
+        || !plain.ptype().is_int()
+        || plain.ptype() != codes.dtype().as_ptype()
+        || !matches!(
+            vortex::array::arrays::primitive::PrimitiveArrayExt::validity(&plain),
+            Validity::NonNullable
+        )
+        || codes.len().checked_mul(plain.ptype().byte_width())?
+            != plain.buffer_handle().as_host_opt()?.len()
+    {
+        return None;
+    }
+    Some(plain)
+}
+
 /// A raw provider coordinate can be signed, null or wider than the host.
 /// Reject a malformed or unrepresentable index without truncation. The
 /// caller decides how nulls and the particular source extent are handled.
@@ -367,7 +389,7 @@ impl Rows<'_> {
             source.len(),
             self.len(),
             !self.all_present(),
-            context,
+            context.cancellation(),
             allocator,
             |row| Ok(self.at(row)),
         )?;

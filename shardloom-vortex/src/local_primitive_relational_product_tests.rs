@@ -255,6 +255,240 @@ fn product_order_demand_flows_through_a_keyed_left_join_and_stops_at_a_limit() {
     }
 }
 
+fn grouped_membership(
+    input: VortexRelationalPlan,
+    c: &super::super::super::Fixture,
+) -> VortexRelationalPlan {
+    let VortexRelationalPlan::Join(product) = &input else {
+        unreachable!()
+    };
+    let columns = product
+        .columns
+        .iter()
+        .map(|col| VortexRelationalJoinColumn {
+            side: Side::Left,
+            column: ColumnRef::new(col.output_column.clone()).unwrap(),
+            output_column: col.output_column.clone(),
+        })
+        .collect();
+    let right = VortexRelationalPlan::Aggregate(Box::new(VortexRelationalAggregate {
+        input: c.scan(),
+        group_by: vec![ColumnRef::new("entity").unwrap()],
+        grouping_sets: None,
+        measures: vec![VortexSimpleAggregateMeasure::new(
+            "count",
+            None,
+            "rows".to_owned(),
+        )],
+    }));
+    VortexRelationalPlan::Join(Box::new(VortexRelationalJoin {
+        left: input,
+        right,
+        kind: JoinKind::LeftSemi,
+        condition: None,
+        columns,
+        keys: vec![VortexRelationalJoinKey {
+            left: ColumnRef::new("k").unwrap(),
+            right: ColumnRef::new("entity").unwrap(),
+        }],
+    }))
+}
+#[test]
+fn held_membership_moves_across_proven_inputs_and_stops_at_unchecked_values() {
+    use super::super::super::{Fixture, join, keyed, policy};
+    use vortex::array::{IntoArray as _, arrays::VarBinViewArray};
+
+    let a = Fixture::new(keyed(&[Some(2), Some(2), Some(3), None], &[1, 2, 3, 4]), 2);
+    let b = Fixture::new(keyed(&[Some(3), Some(2), None, Some(2)], &[4, 3, 2, 1]), 2);
+    let c = Fixture::new(keyed(&[Some(2), Some(2), None], &[7, 8, 9]), 2);
+    let text = Fixture::new(
+        StructArray::new(
+            FieldNames::from(["entity", "amount"]),
+            vec![
+                PrimitiveArray::from_iter([3_u64, 2, 1, 2]).into_array(),
+                VarBinViewArray::from_iter_str(["no", "red", "no", "blue"]).into_array(),
+            ],
+            4,
+            Validity::NonNullable,
+        )
+        .into_array(),
+        2,
+    );
+    for (right, pushed) in [(&b, true), (&text, false)] {
+        let VortexRelationalPlan::Join(mut product) = join(&a, right, JoinKind::Inner) else {
+            unreachable!()
+        };
+        product.columns.push(VortexRelationalJoinColumn {
+            side: Side::Right,
+            column: ColumnRef::new("entity").unwrap(),
+            output_column: "k".to_owned(),
+        });
+        let semi = grouped_membership(VortexRelationalPlan::Join(product), &c);
+        let prepared = prepare_relational(&semi, policy()).unwrap();
+        let PreparedRoot::Bound(root) = &prepared.root else {
+            panic!("expected bound plan")
+        };
+        let NodeKind::Join { left, spec, .. } = &root.kind else {
+            panic!("expected join")
+        };
+        let NodeKind::Join { spec: inner, .. } = &left.kind else {
+            panic!("expected nested join")
+        };
+        if pushed {
+            assert_eq!(spec.kind, JoinKind::Inner);
+            assert_eq!(inner.kind, JoinKind::LeftSemi);
+            assert_eq!(inner.left_keys, ["entity"]);
+        } else {
+            assert_eq!(spec.kind, JoinKind::LeftSemi);
+            assert_eq!(inner.kind, JoinKind::Inner);
+        }
+        let output = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        let rows = json_rows(&output);
+        assert_eq!(rows.len(), 4);
+        assert!(rows.iter().all(|row| row["k"] == 2));
+        let mut pairs = rows
+            .iter()
+            .map(|row| (row["debit"].as_u64().unwrap(), row["credit"].to_string()))
+            .collect::<Vec<_>>();
+        pairs.sort_unstable();
+        let expected = if pushed {
+            ["1", "3"]
+        } else {
+            ["\"blue\"", "\"red\""]
+        };
+        assert_eq!(
+            pairs,
+            [1, 2]
+                .into_iter()
+                .flat_map(|key| expected.map(|value| (key, value.to_owned())))
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
+fn decimal_build(proven: bool, last: i128) -> super::super::super::Fixture {
+    use super::super::super::Fixture;
+    use vortex::array::{
+        IntoArray as _, arrays::DecimalArray, dtype::DecimalDType, expr::stats::Stat,
+    };
+
+    let amounts = StructArray::new(
+        FieldNames::from(["entity", "amount"]),
+        vec![
+            PrimitiveArray::from_iter([2_u64, 1, 2, 3]).into_array(),
+            DecimalArray::from_option_iter(
+                [Some(270_i128), None, Some(-900), Some(last)],
+                DecimalDType::new(4, 2),
+            )
+            .into_array(),
+        ],
+        4,
+        Validity::NonNullable,
+    )
+    .into_array();
+    Fixture::with_strategy_statistics(
+        amounts,
+        4,
+        vec![],
+        crate::local_primitives::native_flat_layout::SequentialNativeFlatLayout::strategy(1),
+        if proven {
+            vec![Stat::Min, Stat::Max, Stat::NullCount]
+        } else {
+            vec![]
+        },
+    )
+}
+
+#[test]
+fn held_membership_can_filter_a_validated_join_before_fanout_but_not_hide_invalid_decimals() {
+    use super::super::super::{Fixture, join, keyed, policy};
+    use vortex::array::{IntoArray as _, arrays::VarBinViewArray};
+
+    let a = Fixture::new(keyed(&[Some(1), Some(2), Some(3)], &[30, 20, 10]), 3);
+    let b = Fixture::new(
+        StructArray::new(
+            FieldNames::from(["entity", "amount"]),
+            vec![
+                PrimitiveArray::from_iter([1_u64, 2, 3]).into_array(),
+                VarBinViewArray::from_iter_str(["red", "blue", "green"]).into_array(),
+            ],
+            3,
+            Validity::NonNullable,
+        )
+        .into_array(),
+        3,
+    );
+    let c = Fixture::new(keyed(&[Some(2), Some(2), None], &[7, 8, 9]), 2);
+    for (proven, last) in [(true, 9999_i128), (false, 9999), (false, 10000)] {
+        let d = decimal_build(proven, last);
+        let VortexRelationalPlan::Join(mut first) = join(&a, &b, JoinKind::Inner) else {
+            unreachable!()
+        };
+        first.columns.push(VortexRelationalJoinColumn {
+            side: Side::Left,
+            column: ColumnRef::new("entity").unwrap(),
+            output_column: "id".to_owned(),
+        });
+        let second = VortexRelationalPlan::Join(Box::new(VortexRelationalJoin {
+            left: VortexRelationalPlan::Join(first),
+            right: d.scan(),
+            kind: JoinKind::Inner,
+            keys: vec![VortexRelationalJoinKey {
+                left: ColumnRef::new("id").unwrap(),
+                right: ColumnRef::new("entity").unwrap(),
+            }],
+            columns: [
+                (Side::Left, "credit", "label"),
+                (Side::Right, "entity", "k"),
+                (Side::Right, "amount", "price"),
+            ]
+            .into_iter()
+            .map(|(side, source, alias)| VortexRelationalJoinColumn {
+                side,
+                column: ColumnRef::new(source).unwrap(),
+                output_column: alias.to_owned(),
+            })
+            .collect(),
+            condition: None,
+        }));
+        let prepared = prepare_relational(&grouped_membership(second, &c), policy()).unwrap();
+        let PreparedRoot::Bound(root) = &prepared.root else {
+            panic!("expected bound plan")
+        };
+        let NodeKind::Join { left, spec, .. } = &root.kind else {
+            panic!("expected join")
+        };
+        if proven {
+            assert_eq!(spec.kind, JoinKind::Inner);
+            let NodeKind::Join { left, spec, .. } = &left.kind else {
+                panic!("expected grouped membership")
+            };
+            assert_eq!(spec.kind, JoinKind::LeftSemi);
+            assert_eq!(spec.left_keys, ["id"]);
+            assert!(matches!(left.kind, NodeKind::Join { .. }));
+        } else {
+            assert_eq!(spec.kind, JoinKind::LeftSemi);
+        }
+        let result = prepared.collect_jsonl(&CancellationToken::default());
+        if last == 10000 {
+            let error = result
+                .err()
+                .expect("membership must preserve the prior precision error");
+            assert!(error.to_string().contains("precision"), "{error}");
+        } else {
+            let rows = json_rows(&result.unwrap());
+            assert_eq!(rows.len(), 2);
+            assert!(
+                rows.iter()
+                    .all(|row| row["label"] == "blue" && row["k"] == 2)
+            );
+            assert_ne!(rows[0]["price"], rows[1]["price"]);
+        }
+    }
+}
+
 #[test]
 fn parquet_join_applies_grouped_membership_to_equal_probe_key_before_expansion() {
     let a = key_fixture(&[Some(2), Some(2), Some(3), None]);

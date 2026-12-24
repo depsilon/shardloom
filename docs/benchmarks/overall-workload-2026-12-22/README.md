@@ -4,7 +4,15 @@
 [Environment and receipts](environment.json) ·
 [Replay procedure](../../../benchmarks/traditional_analytics/query_surface/overall_workload/README.md)
 
-The [retained build](shared-ranges/README.md) verified all 111 Parquet
+The [current retained build](held-owners/README.md) verified all 111
+answers on Parquet and direct Vortex. SQL through Arrow took 18.993151 s
+and 28.597067 s, respectively. See the [timing table](held-owners/timings.md)
+for the full clocks and the 109 answers shared with all three competitors.
+The [first complete pair](sliced-frames/README.md) recovered the final
+Vortex answer. Its Parquet performance verdict remains a drop against
+the [previous retained parent](encoded-demand/README.md).
+
+The [earlier coverage exception](shared-ranges/README.md) verified all 111 Parquet
 answers in 19.796647 s from SQL declaration through Arrow return. Direct
 Vortex verified 106 of 111, up from 99. The maintainer kept this coverage
 gain despite a 295.549 ms increase on Parquet. The [four-engine table](shared-ranges/timings.md)

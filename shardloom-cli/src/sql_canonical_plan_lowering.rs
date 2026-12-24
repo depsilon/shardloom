@@ -60,6 +60,45 @@ fn implicit_leaf(item: &LogicalProjectionItem, output: &str) -> Option<String> {
     }
 }
 
+/// Keep only identity columns read by the aggregate. A computed argument
+/// reads its own dependencies from the projection input, without publishing
+/// them or unrelated fields as selected join payloads. User expressions
+/// and the order in which they were declared stay intact.
+fn grouped_plan(
+    scope: ScopedRelation,
+    groups: &[String],
+    measures: Vec<VortexSimpleAggregateMeasure>,
+    computed: Vec<(String, Expression)>,
+) -> NativeResult<Plan> {
+    let mut aggregate = Aggregate {
+        grouping_sets: None,
+        input: scope.plan,
+        group_by: groups
+            .iter()
+            .cloned()
+            .map(ColumnRef::new)
+            .collect::<NativeResult<_>>()?,
+        measures,
+    };
+    if !computed.is_empty() {
+        let needed = super::pruning::aggregate_inputs(&aggregate)
+            .map(ColumnRef::as_str)
+            .collect::<BTreeSet<_>>();
+        let mut expressions = scope
+            .entries
+            .into_iter()
+            .filter(|entry| needed.contains(entry.internal.as_str()))
+            .map(|entry| Ok((entry.internal.clone(), column(&entry.internal)?)))
+            .collect::<NativeResult<Vec<_>>>()?;
+        expressions.extend(computed);
+        aggregate.input = Plan::Project(Box::new(Project {
+            input: aggregate.input,
+            expressions,
+        }));
+    }
+    Ok(Plan::Aggregate(Box::new(aggregate)))
+}
+
 struct ExpandedProjection<'a> {
     expressions: Vec<(String, Expression)>,
     visible: Vec<ScopeColumn>,
@@ -2141,29 +2180,7 @@ impl CanonicalLowering<'_, '_, '_> {
             &mut pre_projections,
         )?;
 
-        let mut plan = raw_scope.plan;
-        if !pre_projections.is_empty() {
-            let mut full_pre = raw_scope
-                .entries
-                .iter()
-                .map(|entry| Ok((entry.internal.clone(), column(&entry.internal)?)))
-                .collect::<NativeResult<Vec<_>>>()?;
-            full_pre.extend(pre_projections);
-            plan = Plan::Project(Box::new(Project {
-                input: plan,
-                expressions: full_pre,
-            }));
-        }
-        let group_by_refs = group_cols
-            .iter()
-            .map(|c| ColumnRef::new(c.clone()))
-            .collect::<NativeResult<Vec<_>>>()?;
-        plan = Plan::Aggregate(Box::new(Aggregate {
-            grouping_sets: None,
-            input: plan,
-            group_by: group_by_refs,
-            measures,
-        }));
+        let plan = grouped_plan(raw_scope, &group_cols, measures, pre_projections)?;
 
         let post_entries = group_cols
             .iter()
