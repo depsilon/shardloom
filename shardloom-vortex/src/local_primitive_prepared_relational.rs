@@ -2609,16 +2609,19 @@ impl PreparedVortexRelational {
         let setup_cost = cost.scope(JoinPhase::Setup);
         let mut join = native_relational_join::Join::bound(spec, &left.fields, context.memory())?;
         let consumes_signed = self.consumes_join_input(&join, right, metrics);
+        let (inherited, build_filters) =
+            join_probe::input_filters(self, metrics, left, right, spec, probe_filters);
         #[cfg(test)]
         drop(setup_cost);
         #[cfg(test)]
         let build_input_cost = cost.scope(JoinPhase::BuildInput);
-        self.run(
+        self.run_with_probe_filters(
             right,
             context,
             metrics,
             batch_rows,
             parameter,
+            &build_filters,
             &mut |array| {
                 #[cfg(test)]
                 cost.input(true, array.len());
@@ -2647,15 +2650,7 @@ impl PreparedVortexRelational {
         #[cfg(test)]
         drop(seal_cost);
         let mut left_filters = join.probe_runtime_filters(context)?;
-        join_probe::extend_probe_filters(
-            self,
-            metrics,
-            left,
-            right,
-            spec,
-            probe_filters,
-            &mut left_filters,
-        );
+        left_filters.extend(inherited);
         #[cfg(test)]
         let join_cost_active = join_cost::is_active();
         #[cfg(not(test))]

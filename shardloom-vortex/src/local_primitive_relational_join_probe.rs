@@ -83,15 +83,88 @@ impl<'a> ProbeValidation<'a> {
     }
 }
 
-pub(super) fn extend_probe_filters(
+/// Private batch readers validate these fields before the join sees them.
+/// Floating point and restricted temporal values need stronger evidence.
+pub(super) fn intake_validated(dtype: &DType) -> bool {
+    match dtype {
+        DType::Bool(_) | DType::Utf8(_) | DType::Binary(_) | DType::Decimal(..) => true,
+        DType::Primitive(p, _) => p.is_int(),
+        DType::Extension(_) => crate::native_temporal::accepts_all_storage_values(dtype),
+        _ => false,
+    }
+}
+
+fn validated_input(prepared: &PreparedVortexRelational, node: &Node, probe: bool) -> bool {
+    let NodeKind::Scan {
+        source,
+        plan,
+        columns,
+        residual: None,
+        ..
+    } = node.semantic_kind()
+    else {
+        // A previous join still validates its own input in declaration order.
+        // Build filters are limited to direct scans.
+        return probe
+            && matches!(node.semantic_kind(), NodeKind::Join { .. })
+            && node.fields.iter().all(|(_, dtype)| intake_validated(dtype));
+    };
+    if plan.source_order_limit.is_some()
+        || plan.residual_predicate.is_some()
+        || !plan.embedded_derived_column_rewrites.is_empty()
+    {
+        return false;
+    }
+    match source {
+        ScanSource::Batch { index, .. } => {
+            prepared
+                .batch_sources
+                .get(*index)
+                .is_some_and(|source| !source.external())
+                && node.fields.iter().all(|(_, dtype)| intake_validated(dtype))
+        }
+        ScanSource::File(index) => {
+            let Some(file) = prepared.sources.get(*index) else {
+                return false;
+            };
+            let file = file.file();
+            node.fields.iter().enumerate().all(|(i, (name, dtype))| {
+                columns.get(i) == Some(name)
+                    && (is_infallible_payload_dtype(dtype)
+                        || crate::native_temporal::accepts_all_storage_values(dtype)
+                        || matches!(dtype, DType::Decimal(..))
+                            && file
+                                .dtype()
+                                .as_struct_fields_opt()
+                                .and_then(|fields| fields.field(name))
+                                .as_ref()
+                                == Some(dtype)
+                            && provider::validated_payload(file, name, dtype))
+            })
+        }
+        _ => false,
+    }
+}
+
+fn remap(filter: &ProbeRuntimeFilter, spec: &Spec, target: Side) -> Option<ProbeRuntimeFilter> {
+    filter.remap(|name| {
+        spec.visible_columns().find_map(|(output, side, input)| {
+            (side == target && output == name).then(|| input.to_owned())
+        })
+    })
+}
+
+/// A later join can constrain a build column that is unrelated to this
+/// join's key. Build the earlier index from the remaining rows, then let
+/// that index generate its own probe filters. Both joins still check matches.
+pub(super) fn input_filters(
     prepared: &PreparedVortexRelational,
     metrics: &Metrics<'_>,
     left: &Node,
     right: &Node,
     spec: &Spec,
     downstream: &[ProbeRuntimeFilter],
-    filters: &mut Vec<ProbeRuntimeFilter>,
-) {
+) -> (Vec<ProbeRuntimeFilter>, Vec<ProbeRuntimeFilter>) {
     if downstream.is_empty()
         || spec.condition.is_some()
         || spec.asof.is_some()
@@ -100,35 +173,38 @@ pub(super) fn extend_probe_filters(
             Kind::Inner | Kind::LeftSemi | Kind::Left | Kind::LeftAnti
         )
     {
-        return;
+        return Default::default();
     }
     let mut proof = ProbeValidation::new(prepared, left, fact_probe_filter_target(left), metrics);
     // Hidden keys and validation-only fields still belong to this join.
-    if !spec.left_keys.iter().all(|name| proof.probe_name(name)) {
-        return;
-    }
-    for (side, name) in &spec.columns {
-        let safe = match side {
+    let can_probe = spec.left_keys.iter().all(|name| proof.probe_name(name))
+        && spec.columns.iter().all(|(side, name)| match side {
             Side::Left => proof.probe_name(name),
             Side::Right => right
                 .fields
                 .iter()
                 .find(|(field, _)| field == name)
                 .is_some_and(|(_, dtype)| proof.build(dtype)),
-        };
-        if !safe {
-            return;
+        });
+    let mut probe = Vec::new();
+    let mut build = Vec::new();
+    let mut can_build = None;
+    for filter in downstream {
+        if can_probe && let Some(mapped) = remap(filter, spec, Side::Left) {
+            probe.push(mapped);
+        } else if spec.kind == Kind::Inner
+            && !spec.right_keys.is_empty()
+            && filter.small_key_domain()
+            && *can_build.get_or_insert_with(|| {
+                validated_input(prepared, right, false) && validated_input(prepared, left, true)
+            })
+            && let Some(mapped) = remap(filter, spec, Side::Right)
+        {
+            build.push(mapped);
         }
     }
-    let previous = filters.len();
-    filters.extend(downstream.iter().filter_map(|filter| {
-        filter.remap(|name| {
-            spec.visible_columns().find_map(|(output, side, input)| {
-                (side == Side::Left && output == name).then(|| input.to_owned())
-            })
-        })
-    }));
-    if filters.len() > previous {
+    if !probe.is_empty() {
         proof.record(metrics);
     }
+    (probe, build)
 }

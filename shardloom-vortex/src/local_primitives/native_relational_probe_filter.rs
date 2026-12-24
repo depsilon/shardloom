@@ -59,6 +59,40 @@ pub(crate) struct ProbeRuntimeFilter {
 }
 
 impl ProbeRuntimeFilter {
+    /// Prefer narrow domains when filtering a second build. Applying a
+    /// broad Bloom filter here can repeat the cost of the final probe.
+    pub(crate) fn small_key_domain(&self) -> bool {
+        if self.empty_build {
+            return true;
+        }
+        match &self.key_predicate {
+            Some(
+                PredicateExpr::Compare {
+                    op: ComparisonOp::Eq,
+                    ..
+                }
+                | PredicateExpr::InList { negated: false, .. },
+            ) => true,
+            Some(PredicateExpr::And(terms)) => match terms.as_slice() {
+                [_, _, PredicateExpr::InList { negated: false, .. }] => true,
+                [
+                    PredicateExpr::Compare {
+                        op: ComparisonOp::GtEq,
+                        value: StatValue::Int64(lo),
+                        ..
+                    },
+                    PredicateExpr::Compare {
+                        op: ComparisonOp::LtEq,
+                        value: StatValue::Int64(hi),
+                        ..
+                    },
+                ] => lo.abs_diff(*hi) < IN_LIST_LIMIT as u64,
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
     pub(crate) fn admitted_membership(&self, dtype: &DType) -> Option<&ProbeMembership> {
         let membership = self.membership.as_deref()?;
         let fields = dtype.as_struct_fields_opt()?;

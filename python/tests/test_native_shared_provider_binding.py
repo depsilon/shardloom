@@ -2667,6 +2667,13 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
             from native_join_selection_cases import check_residual_join
         check_residual_join(self)
 
+    def test_downstream_build_key_narrows_both_inputs_on_all_five_surfaces(self):
+        if __package__:
+            from .native_join_selection_cases import check_downstream_build
+        else:
+            from native_join_selection_cases import check_downstream_build
+        check_downstream_build(self)
+
     def test_join_domains_retain_original_pairs_across_all_inputs_and_surfaces(self):
         if __package__:
             from .native_join_selection_cases import check_join_domains

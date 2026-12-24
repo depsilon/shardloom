@@ -55,15 +55,10 @@ impl Binder<'_> {
                 !self.batch_sources.values[*index].external()
                     && plan.source_order_limit.is_none()
                     && plan.embedded_derived_column_rewrites.is_empty()
-                    && node.fields.iter().all(|(_, dtype)| match dtype {
-                        DType::Bool(_) | DType::Utf8(_) | DType::Binary(_) | DType::Decimal(..) => {
-                            true
-                        }
-                        DType::Primitive(p, _) => p.is_int(),
-                        DType::Extension(_) => {
-                            crate::native_temporal::accepts_all_storage_values(dtype)
-                        }
-                        _ => false,
+                    && node.fields.iter().all(|(_, dtype)| {
+                        crate::local_primitives::prepared_relational::join_probe::intake_validated(
+                            dtype,
+                        )
                     })
             }
             NodeKind::Scan {

@@ -683,6 +683,105 @@ fn and_expr(
     )
 }
 
+fn join_build_domain(
+    a: &ParquetFixture,
+    b: &ParquetFixture,
+    c: &ParquetFixture,
+    kind: JoinKind,
+) -> VortexRelationalPlan {
+    VortexRelationalPlan::Join(Box::new(VortexRelationalJoin {
+        left: joined(a, b, kind),
+        right: c.scan(&["n", "other"], None),
+        kind: JoinKind::Inner,
+        keys: vec![VortexRelationalJoinKey {
+            left: ColumnRef::new("right_other").unwrap(),
+            right: ColumnRef::new("n").unwrap(),
+        }],
+        condition: None,
+        columns: [
+            (Side::Left, "left_n", "id"),
+            (Side::Left, "right_other", "value"),
+            (Side::Right, "other", "ordinal"),
+        ]
+        .into_iter()
+        .map(|(side, name, alias)| VortexRelationalJoinColumn {
+            side,
+            column: ColumnRef::new(name).unwrap(),
+            output_column: alias.into(),
+        })
+        .collect(),
+    }))
+}
+
+#[test]
+fn downstream_build_key_prunes_both_inner_inputs_without_deduplicating_matches() {
+    let a = ParquetFixture::new();
+    let b = ParquetFixture::new();
+    let c = grouped_key_fixture(&[Some(105), None, Some(105)], 4);
+    for (kind, reads) in [(JoinKind::Inner, 3), (JoinKind::Left, 9)] {
+        let plan = join_build_domain(&a, &b, &c, kind);
+        let result = prepare(&[&a, &b, &c], &plan)
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        assert_eq!(
+            json_rows(&result),
+            vec![
+                json!({"id": 5, "value": 105, "ordinal": 0}),
+                json!({"id": 5, "value": 105, "ordinal": 2}),
+            ]
+        );
+        let report = result.execution.input.as_ref().unwrap();
+        assert_eq!(report.columnar_row_groups_total, 9);
+        // Filtering b.other narrows b.n, which then limits a.n. A left
+        // join must retain its original build and null extension.
+        assert_eq!(report.columnar_row_groups_read, reads, "{kind:?}");
+    }
+}
+
+#[test]
+fn downstream_build_key_cannot_hide_an_earlier_non_finite_payload() {
+    let a = ParquetFixture::new();
+    let b = ParquetFixture::new();
+    let c = key_fixture(&[Some(105)]);
+    let base = ParquetFixture::batch();
+    let bad = ParquetFixture::with_batch(
+        RecordBatch::try_from_iter([
+            ("n", base.column(0).clone()),
+            ("other", base.column(1).clone()),
+            (
+                "text",
+                Arc::new(arrow_array::Float64Array::from_iter_values(
+                    (0..16).map(|n| if n == 0 { f64::NAN } else { f64::from(n) }),
+                )) as arrow_array::ArrayRef,
+            ),
+        ])
+        .unwrap(),
+        EnabledStatistics::Chunk,
+    );
+    for (probe, build, field) in [(&bad, &b, "left_text"), (&a, &bad, "right_text")] {
+        let mut plan = join_build_domain(probe, build, &c, JoinKind::Inner);
+        let VortexRelationalPlan::Join(join) = &mut plan else {
+            unreachable!()
+        };
+        join.columns.push(VortexRelationalJoinColumn {
+            side: Side::Left,
+            column: ColumnRef::new(field).unwrap(),
+            output_column: "payload".into(),
+        });
+        let prepared = prepare(&[probe, build, &c], &plan);
+        let before = prepared.snapshot().reserved_without_source_segment_cache();
+        let error = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .err()
+            .expect("invalid earlier match");
+        assert!(error.to_string().contains("finite"), "{field}: {error}");
+        assert_eq!(
+            prepared.snapshot().reserved_without_source_segment_cache(),
+            before
+        );
+    }
+}
+
 #[test]
 fn parquet_post_join_filter_pushdown_prunes_row_groups_on_inner_and_three_way_joins() {
     use shardloom_core::ComparisonOp;
