@@ -1467,10 +1467,10 @@
     "schema_version": "shardloom.application_reference.v1",
     "availability": "source_reference",
     "generator": "scripts/write_public_api_reference.py",
-    "source_identity": "ffb1a5bdfb756f13595ea592d3f7cb95c2508c30d477630528864006bcbf5e58",
+    "source_identity": "d79a4fbcd425c28da3f21adc46ab036448714fb8f4de2c96e60b93d6703731d6",
     "source_inputs": {
-      "Cargo.lock": "7f36fd9f5ca336e4ae1881ca5e5b380c214b455d7943c25ba637487d7989052c",
-      "Cargo.toml": "f3f78b64da69f729223844a61880363cb35e4b01cee6eb0d6c2cbc650dd57bcb",
+      "Cargo.lock": "63c00202aae49248bad9c5b72a2067569a9c7c3a684eab3f77c54b1609d9ebb4",
+      "Cargo.toml": "e55d7c429b3c376edf42231698a34f261982cc58a95e4f59e4a158b04c6284b6",
       "docs/release/channel-proofs/pypi-v1.3.0-provenance.json": "a980a271792c8498900c75adfd4e7b1c315718e4fc36536db01fd63a09aaa9b7",
       "docs/release/package-channel-readiness-matrix.json": "c919d4d89c21d41d2754ff820bbfacee74dddf65341c2452048efad3fc98ea36",
       "python/src/shardloom/_aggregate_functions.py": "1e9b00151ff045deb9066a131b4bd5931b0ac38e9c052c64ee3708bbbc03daec",

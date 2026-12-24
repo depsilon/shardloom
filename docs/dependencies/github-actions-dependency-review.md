@@ -6,6 +6,16 @@ This document records CI action-version dependency posture for ShardLoom release
 does not authorize package publication, benchmark publication, secrets usage, or fallback
 execution.
 
+## 2026-12-23 CI action pins
+
+[PR #1839](https://github.com/depsilon/shardloom/pull/1839) updates five action
+references at three immutable commits. The workflow events, permissions, secrets
+and job commands are unchanged.
+
+- [Node setup](https://github.com/actions/setup-node/tree/8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce)
+- [Rust cache](https://github.com/Swatinem/rust-cache/tree/df37377b3192c40600c03a34012e0a8131f55926)
+- [CodeQL initialization, analysis and SARIF upload](https://github.com/github/codeql-action/tree/536ab0cf61cdc964bbc218ac93b5274e7c297b2c)
+
 ## 2026-11-22 Scorecard Action Pin Update
 
 - Merged Dependabot PR <https://github.com/depsilon/shardloom/pull/1712> (`649ef0cb3`) updated
