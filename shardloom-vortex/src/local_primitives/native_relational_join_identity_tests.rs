@@ -48,6 +48,165 @@ fn dense() -> Vec<Option<i64>> {
 }
 
 #[test]
+fn complete_probe_positions_survive_build_payloads_and_left_misses() {
+    for (kind, source_keys) in [
+        (Kind::Inner, [Some(5), Some(1), Some(5), Some(9)]),
+        (Kind::Left, [Some(5), None, Some(7), Some(9)]),
+    ] {
+        for sealed in [false, true] {
+            let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+            let memory = session.memory().clone();
+            let build_keys = [Some(9), Some(1), None, Some(5)];
+            let expected = reference(&source_keys, &build_keys, kind)
+                .into_iter()
+                .map(|(left, right)| (left.map(|v| v + 7), right.map(|v| v + 31)))
+                .collect::<Vec<_>>();
+            let mut retained = None;
+            let mut allocation = 0;
+            session
+                .with_native_execution_context(&CancellationToken::default(), |context| {
+                    let binding = signed_spec(kind);
+                    let mut join = Join::new(&binding, context.memory())?;
+                    join.build(signed_input(&build_keys, 31, 1), context, 4)?;
+                    let before = memory.snapshot().reserved_bytes;
+                    let values = ids(context, source_keys.len());
+                    allocation = memory.snapshot().reserved_bytes - before;
+                    let address_before = address(&values);
+                    let input = probe(&source_keys, values);
+                    let mut consume = |batch: ArrayRef| {
+                        assert_eq!(pairs(&batch), expected);
+                        let output = logical_field_from_native_array(&batch, "left_id")?;
+                        assert_eq!(address(&output), address_before);
+                        retained = Some(output);
+                        Ok(())
+                    };
+                    #[cfg(debug_assertions)]
+                    let work = native_relational_observation::Session::start();
+                    let rows = if sealed {
+                        let fields = [(
+                            "key".to_owned(),
+                            DType::Primitive(PType::I64, Nullability::Nullable),
+                        )];
+                        join.into_shared(&fields, context)?.consume_shared(
+                            input,
+                            context,
+                            8,
+                            &mut consume,
+                        )?
+                    } else {
+                        join.consume(input, context, 4, &mut consume)?
+                    };
+                    assert_eq!(rows, 4);
+                    #[cfg(debug_assertions)]
+                    {
+                        let work = work.finish();
+                        assert_eq!(work.join_build_ordinal_writes, 4);
+                        assert_eq!(work.join_probe_ordinal_writes, 0);
+                        assert_eq!(work.join_forwarded_capacity, allocation);
+                        assert_eq!(work.join_forwarded_columns, 1);
+                    }
+                    Ok(())
+                })
+                .unwrap();
+            drop(session);
+            assert!(allocation > 0);
+            assert_eq!(memory.snapshot().reserved_bytes, allocation);
+            drop(retained);
+            assert_eq!(memory.snapshot().reserved_bytes, 0);
+        }
+    }
+}
+
+#[test]
+fn partial_and_repeated_probe_positions_preserve_every_pair_and_outer_tail() {
+    let build = [Some(1), Some(2), None, Some(5), Some(5)];
+    for kind in [
+        Kind::Inner,
+        Kind::Left,
+        Kind::Right,
+        Kind::Full,
+        Kind::LeftSemi,
+        Kind::LeftAnti,
+    ] {
+        for limit in [1, 2, 4, 7] {
+            // Left 5 has two matches while left 6 has none. The inner join
+            // has the original row count but it has no identity mapping.
+            let left = [Some(1), Some(2), Some(5), Some(6)];
+            let expected = reference(&left, &build, kind)
+                .into_iter()
+                .map(|(l, r)| (l.map(|v| v + 7), r.map(|v| v + 31)))
+                .collect::<Vec<_>>();
+            let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+            session
+                .with_native_execution_context(&CancellationToken::default(), |context| {
+                    let binding = signed_spec(kind);
+                    let mut join = Join::new(&binding, context.memory())?;
+                    join.build(signed_input(&build, 31, 2), context, limit)?;
+                    let values = ids(context, left.len());
+                    let before = address(&values);
+                    let input = probe(&left, values.clone());
+                    let mut actual = Vec::new();
+                    let mut consume = |batch: ArrayRef| {
+                        assert!(batch.len() <= limit);
+                        if !matches!(kind, Kind::Right | Kind::Full) {
+                            assert_ne!(
+                                address(&logical_field_from_native_array(&batch, "left_id")?),
+                                before
+                            );
+                        }
+                        actual.extend(pairs(&batch));
+                        Ok(())
+                    };
+                    join.consume(input, context, limit, &mut consume)?;
+                    join.finish(context, limit, &mut consume)?;
+                    assert_eq!(actual, expected, "{kind:?}, limit {limit}");
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+        }
+    }
+}
+
+#[test]
+fn probe_prefix_needs_no_second_allocation_and_declines_a_denied_tail_atomically() {
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let memory = context.memory();
+            let capacity = memory.snapshot().reserved_bytes;
+            let mut batch = Pairs::new(1024, memory)?;
+            assert_eq!(
+                memory.snapshot().reserved_bytes - capacity,
+                1024 * size_of::<SourceRow>() as u64
+            );
+            let pressure =
+                memory.reserve(memory.snapshot().limit_bytes - memory.snapshot().reserved_bytes)?;
+            for row in 0..1023 {
+                batch.push(Some(row), Some(1023 - row), context)?;
+            }
+            assert!(batch.push(Some(3), None, context).is_err());
+            assert_eq!((batch.len(), batch.right.values.len()), (1023, 1023));
+            assert!(batch.left.values.is_empty());
+            batch.push(Some(1023), None, context)?;
+            assert!(batch.left_indices(1024, false, context)?.is_none());
+            drop(pressure);
+            assert!(batch.left_indices(1024, true, context)?.is_some());
+            let mut partial = Pairs::new(1024, memory)?;
+            for row in 0..1023 {
+                partial.push(Some(row), Some(row), context)?;
+            }
+            partial.push(Some(1022), Some(1023), context)?;
+            assert_eq!(partial.left.values.len(), 1);
+            assert_eq!(partial.len(), 1024);
+            assert!(partial.left_indices(1024, false, context)?.is_some());
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn exact_dense_membership_forwards_the_whole_credited_column_until_last_use() {
     for sealed in [false, true] {
         let binding = left_only();
