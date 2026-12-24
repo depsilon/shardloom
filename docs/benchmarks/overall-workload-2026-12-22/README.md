@@ -5,6 +5,10 @@ four-input reference. All 444 answers verified. Parquet SQL through Arrow
 fell from 14.125529 s to 13.865002 s. The [tables](decimal-precision/timings.md)
 separate all 111 calls from the 109 matching competitor answers.
 
+The [shared decimal totals trial](shared-decimal-totals/README.md) improved
+Q01 across inputs but raised the Parquet total to 13.938162 s. The change
+was dropped.
+
 The [shared declaration build](declaration-owners/README.md) reduced Parquet
 SQL through Arrow from 14.446875 s to 14.125529 s with identical native
 binaries. Its engine clock varied between observations.
