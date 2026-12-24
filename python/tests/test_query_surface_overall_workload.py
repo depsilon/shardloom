@@ -501,6 +501,17 @@ if loaded:
         self.check_reader_pair("grouped-validation", "vortex", (
             (23_089_546_126, 23_597_784_749), (23_739_791_210, 24_258_268_591)))
 
+    def test_outer_match_positions_replay_all_four_inputs(self):
+        root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
+        folder = root / "outer-match-positions"
+        self.check_transition(root / "sparse-join-filters", folder, 110, 0)
+        self.check_four_inputs(folder, "retain", {
+            "ShardLoom": (11_152_019_501, 11_548_547_289),
+            "Vortex": (19_357_425_409, 19_867_429_128),
+            "ORC": (15_682_912_917, 16_063_279_329),
+            "IPC": (10_468_476_838, 10_848_361_711),
+        })
+
     def test_grouped_join_filters_replay_all_four_inputs(self):
         root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
         folder = root / "grouped-join-filters"
