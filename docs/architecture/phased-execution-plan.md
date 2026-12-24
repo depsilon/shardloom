@@ -524,6 +524,11 @@ records completed decisions. Preserve the per-request regressions.
         SQL declaration fell by 0.576 ms and setup rose by 3.494 ms.
         The native binaries were unchanged. Keep context imports and
         native session admission separate from this result.
+      - [x] [Deferring Python expression and schema imports](../benchmarks/overall-workload-2026-12-22/lazy-expression-owners/README.md)
+        cut setup by 18–21 ms per input across six contexts. Drop
+        `c2b4bbcd2` at 13.999291 s for Parquet SQL through Arrow.
+        All 444 answers verified. Keep the byte-identical native control.
+        Check session initialization separately from Python module loading.
   - **Conditions for every trial.** Start from the last retained build.
     Validate ordinary and renamed cases, adverse inputs, five equivalent
     public surfaces, memory pressure, cancellation and error order. Show

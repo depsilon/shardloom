@@ -9,6 +9,10 @@ The [shared decimal totals trial](shared-decimal-totals/README.md) improved
 Q01 across inputs but raised the Parquet total to 13.938162 s. The change
 was dropped.
 
+The [deferred Python imports trial](lazy-expression-owners/README.md)
+reduced setup across inputs. Parquet SQL through Arrow rose to 13.999291 s
+and the total with setup also increased. The change was dropped.
+
 The [shared declaration build](declaration-owners/README.md) reduced Parquet
 SQL through Arrow from 14.446875 s to 14.125529 s with identical native
 binaries. Its engine clock varied between observations.
