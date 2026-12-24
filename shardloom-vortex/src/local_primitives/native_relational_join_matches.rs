@@ -151,16 +151,17 @@ impl Spec {
 }
 
 impl Join<'_> {
+    /// Each row of an accepted join contributes one position per match.
+    /// Outer joins can repeat either side. Their missing positions and
+    /// unmatched build rows retain the ordinary outer join contract.
     pub(in crate::local_primitives) fn supplies_positions(&self) -> bool {
-        self.at_most_one_position()
-            || (self.build_finished
-                && self.spec.kind == Kind::Inner
-                && self.spec.admits_positions()
-                && self.existence.is_none())
+        self.build_finished
+            && self.spec.admits_positions()
+            && (self.spec.short_circuit() == self.existence.is_some())
     }
 
-    /// A duplicate-preserving inner join must keep its complete match
-    /// enumeration even when no build field is requested.
+    /// Only a unique index allows eliding the duplicate iterator or
+    /// assuming a one-to-one upper bound on a probe range.
     pub(in crate::local_primitives) fn at_most_one_position(&self) -> bool {
         self.build_finished
             && self.spec.admits_positions()

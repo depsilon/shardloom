@@ -187,7 +187,17 @@ fn reference(kind: JoinKind, probes: &[Probe], build: &[Build]) -> (Vec<Value>, 
 
 #[test]
 fn direct_join_aggregate_outer_matches_and_build_tail_preserve_group_order() {
-    for (left, right) in [(6, 4), (6, 5), (6, 0), (0, 4), (0, 0), (2, 4), (4, 1)] {
+    for (left, right) in [
+        (6, 4),
+        (6, 5),
+        (6, 0),
+        (0, 4),
+        (0, 5),
+        (0, 0),
+        (2, 4),
+        (2, 5),
+        (4, 1),
+    ] {
         let fixture = inputs(&PROBES[..left], &BUILD[..right]);
         for kind in [JoinKind::Left, JoinKind::Right, JoinKind::Full] {
             let plan = query(&fixture, kind);
@@ -219,10 +229,9 @@ fn direct_join_aggregate_outer_matches_and_build_tail_preserve_group_order() {
                     assert!(certificate.is_certified());
                     assert!(!certificate.fallback_attempted);
                     let work = &certificate.join_work.direct_aggregate;
-                    let duplicate = right == BUILD.len();
-                    let direct = if duplicate { 0 } else { matched };
+                    let direct = matched;
                     assert_eq!(work.chains_considered, 1, "{kind:?} {left} {right}");
-                    assert_eq!(work.chains_declined_duplicates, u64::from(duplicate));
+                    assert_eq!(work.chains_declined_duplicates, 0);
                     assert_eq!(work.chains_declined_representation, 0);
                     assert_eq!(work.aggregate_rows, direct, "{kind:?} {left} {right}");
                     assert_eq!(work.match_rows, direct);
@@ -276,12 +285,15 @@ fn counts(fixture: &[Fixture; 2], kind: JoinKind, hidden: bool) -> VortexRelatio
 
 #[test]
 fn direct_join_aggregate_outer_marks_matches_without_build_payload() {
-    let fixture = inputs(&PROBES, &BUILD[..4]);
-    for (kind, rows, present, direct) in [
-        (JoinKind::Left, 6, 5, 6),
-        (JoinKind::Right, 5, 3, 3),
-        (JoinKind::Full, 8, 5, 6),
+    for (kind, right, rows, present, direct) in [
+        (JoinKind::Left, 4, 6, 5, 6),
+        (JoinKind::Right, 4, 5, 3, 3),
+        (JoinKind::Full, 4, 8, 5, 6),
+        (JoinKind::Left, 5, 8, 7, 8),
+        (JoinKind::Right, 5, 7, 5, 5),
+        (JoinKind::Full, 5, 10, 7, 8),
     ] {
+        let fixture = inputs(&PROBES, &BUILD[..right]);
         let plan = counts(&fixture, kind, false);
         for request in [plan.clone(), plan.compact_streaming()] {
             let output = prepare_relational(&request, policy())
@@ -305,16 +317,15 @@ fn direct_join_aggregate_outer_marks_matches_without_build_payload() {
 
 #[test]
 fn direct_join_aggregate_outer_checks_only_emitted_hidden_values_including_the_tail() {
-    for bad in [0, 1, 2, 3] {
-        let mut prices = [1.0; 4];
+    for bad in 0..BUILD.len() {
+        let mut prices = [1.0; BUILD.len()];
         prices[bad] = f64::INFINITY;
-        let mut fixture = inputs(&PROBES, &BUILD[..4]);
+        let mut fixture = inputs(&PROBES, &BUILD);
         fixture[1] = Fixture::new(
             StructArray::from_fields(&[
                 (
                     "key",
-                    PrimitiveArray::from_option_iter(BUILD[..4].iter().map(|row| row.0))
-                        .into_array(),
+                    PrimitiveArray::from_option_iter(BUILD.iter().map(|row| row.0)).into_array(),
                 ),
                 ("price", PrimitiveArray::from_iter(prices).into_array()),
             ])
@@ -327,16 +338,16 @@ fn direct_join_aggregate_outer_checks_only_emitted_hidden_values_including_the_t
             let prepared = prepare_relational(&plan, policy()).unwrap();
             let before = prepared.snapshot().reserved_without_source_segment_cache();
             let result = prepared.collect_jsonl(&CancellationToken::default());
-            if kind == JoinKind::Left && bad >= 2 {
+            if kind == JoinKind::Left && matches!(bad, 2 | 3) {
                 let output = result.unwrap();
-                assert_eq!(json_rows(&output), vec![json!({"rows": 6, "present": 5})]);
+                assert_eq!(json_rows(&output), vec![json!({"rows": 8, "present": 7})]);
                 let work = &output
                     .execution
                     .native_io_certificate
                     .join_work
                     .direct_aggregate;
-                assert_eq!(work.aggregate_rows, 6);
-                assert_eq!(work.validated_cells, 12);
+                assert_eq!(work.aggregate_rows, 8);
+                assert_eq!(work.validated_cells, 16);
             } else {
                 assert_eq!(
                     result.err().unwrap().to_string(),
@@ -354,7 +365,7 @@ fn direct_join_aggregate_outer_checks_only_emitted_hidden_values_including_the_t
 
 #[test]
 fn direct_join_aggregate_outer_refunds_state_and_rebuilds_match_bitmap_after_failure() {
-    let fixture = inputs(&PROBES, &BUILD[..4]);
+    let fixture = inputs(&PROBES, &BUILD);
     let plan = query(&fixture, JoinKind::Full);
     let prepared = prepare_relational(&plan, policy()).unwrap();
     let before = prepared.snapshot().reserved_without_source_segment_cache();
@@ -392,7 +403,7 @@ fn direct_join_aggregate_outer_refunds_state_and_rebuilds_match_bitmap_after_fai
         .unwrap();
     assert_eq!(
         json_rows(&output),
-        reference(JoinKind::Full, &PROBES, &BUILD[..4]).0
+        reference(JoinKind::Full, &PROBES, &BUILD).0
     );
     drop(output);
     assert_eq!(

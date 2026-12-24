@@ -435,11 +435,31 @@ records completed decisions. Preserve the per-request regressions.
     passed truncation and partial-read checks and reduced the ORC workflow
     from 24.226393 s to 21.602023 s. Retain the reader in `c9ddc8c57`.
   - [ ] Revisit the remaining join, lookup and grouping differences by input.
-  - **Shared trials in order.** The first three targets come from the
-    internal trace. The other twelve carry forward or extend earlier work.
-    The numbers below give the order within this checklist only. Recheck
-    exposure after each retained change. A missing precondition is a reason
-    to record a stop, never to restore a historical route.
+  - **Shared trials, December 24 priority.** Finish the outer join position
+    trial, then work through the four shared concerns below before resuming
+    operator trials. Checklist numbers remain stable references. Recheck
+    actual work avoided on each new baseline. A missing precondition is a
+    reason to record a stop, never to restore a historical route.
+    1. **Source-aware execution (9).** Trace demand from ordinary requests
+       through FileKernel and Chrysalis into the same operators. Verify
+       selection, generation, coverage, dictionary identity and validation
+       before removing a read, conversion or copy. Compare first use with
+       reuse and partial hits with misses.
+    2. **Workers (14).** Measure work left per worker after pruning and
+       actual use of the assignment. Check skew, queue waits, merge order
+       and cancellation with the existing PulseWeave pool and fixed grant.
+    3. **Memory (14).** Follow Capillary credit and buffer lifetimes through
+       handoff, held inputs and the last consumer. Exercise tight budgets,
+       slow consumers, failed reads and abandoned output.
+    4. **Shared request overhead (15).** Separate first use and repeated
+       calls. Check context and session setup, registration, declaration and
+       binding across SQL, DataFrame, CLI and API entry points. Keep common
+       decisions in one owner and keep result delivery out of scope.
+
+    Resume joins and repeated build work (5), grouped state (7), wide Top-K
+    (8), masks and nullable scans (10), lookups and text predicates (11),
+    sets and subqueries (12), then windows (13). The first three historical
+    items came from the internal trace. Preserve their evidence below.
     - [x] 1. [Binding the decimal buffer once per typed input](../benchmarks/overall-workload-2026-12-22/bound-decimals-isolated/README.md)
       passed correctness. The isolated 111 took 21.071174 s against
       19.501098 s. Drop this change and preserve both observations.
@@ -574,6 +594,10 @@ records completed decisions. Preserve the per-request regressions.
         The independent Parquet fixture still replayed 4,881,060 rows.
         Q18 regressed on all four inputs. Drop at 11.713278 s for all
         111 Parquet workflows. All 444 answers verified.
+      - [x] [Group from repeated outer join positions](../benchmarks/overall-workload-2026-12-22/outer-match-positions/README.md).
+        All 444 answers verified. Retain `8692b4379` at 11.548547 s
+        for all 111 Parquet workflows. The held Vortex fixture still
+        required a match-time predicate. Check the source evidence next.
     - [ ] 11. Check lookup, range, membership and text predicates against
       clustered and scattered selections. Distinguish reads from probes.
       - [x] [Shared join filters](../benchmarks/overall-workload-2026-12-22/join-domains/README.md)

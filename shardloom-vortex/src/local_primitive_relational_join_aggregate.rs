@@ -1,7 +1,6 @@
-//! A chain of exact matches can feed its existing aggregate. Inner joins
-//! preserve multiplicity. A unique outer build lends nullable positions.
-//! A semi or anti join lends only probe rows.
-//! Physical or uniqueness declines reuse every completed build.
+//! A chain of exact matches can feed its existing aggregate. Inner and
+//! terminal outer joins preserve multiplicity. A semi or anti join lends
+//! only probe rows. Representation declines reuse every completed build.
 
 use super::join_probe::ProbeValidation;
 use super::source_path::{self, FactProbeFilterTarget, fact_probe_filter_target};
