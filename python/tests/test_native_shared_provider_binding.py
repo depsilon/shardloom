@@ -1205,6 +1205,42 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
                         self.assertTrue(result.schema.equals(schema, check_metadata=False))
                         self.assertEqual(result.to_pylist(), expected)
 
+    def test_stable_wide_integer_prefix_with_late_winners_across_all_inputs_and_surfaces(self):
+        import shardloom as sl
+        if __package__:
+            from .native_group_dictionary_cases import write_columnar_inputs
+        else:
+            from native_group_dictionary_cases import write_columnar_inputs
+
+        size = 49171
+        ids = list(range(size))
+        primary = [i % 211 for i in ids]
+        secondary = [None if i % 29 == 0 else (19 * i) % 23 for i in ids]
+        # Only the final, short page introduces a larger leading key. The
+        # first ties straddle multiple batches and duplicate complete keys.
+        primary[-9:] = [211] * 9
+        narrow = {"seq": ids, "priority": primary, "subrank": secondary}
+        payload = {f"amount{i}": [None if (r + i) % 13 == 0 else r - 7 * i for r in ids]
+                   for i in range(12)}
+        table = self.pa.table({**narrow, **payload})
+        expected = sorted(ids, key=lambda row: (-primary[row], secondary[row] is not None,
+                                                 -(secondary[row] or 0)))[3:40]
+        wanted = table.take(self.pa.array(expected)).to_pylist()
+        with tempfile.TemporaryDirectory() as root, sl.context(
+            transport="native", memory_bytes=128 << 20, max_parallelism=2,
+        ) as ctx:
+            for suffix, path in write_columnar_inputs(self, root, table):
+                with self.subTest(format=suffix):
+                    source = self.native.Relation.scan(str(path))
+                    frame = ctx.read(path).sort("priority", "subrank", descending=True, nulls="first")
+                    typed = source.sort([("priority", True, "first"), ("subrank", True, "first")])
+                    sql = (f"SELECT * FROM '{path}' ORDER BY priority DESC NULLS FIRST, "
+                           "subrank DESC NULLS FIRST LIMIT 37 OFFSET 3")
+                    tables = self.all_surfaces(frame.limit(37, offset=3), typed.limit(37, offset=3), sql)
+                    self.assertEqual(len(tables), 5)
+                    for result in tables:
+                        self.assertEqual(result.to_pylist(), wanted)
+
     def test_unchanged_ordered_prefix_reuses_owned_rows_on_all_five_surfaces(self):
         import shardloom as sl
         import pyarrow.parquet as parquet

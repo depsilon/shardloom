@@ -4,7 +4,8 @@ from pathlib import Path
 import tempfile
 
 
-def _write_inputs(test, root, table):
+def write_columnar_inputs(test, root, table):
+    """Use different page and group boundaries for one logical table."""
     import pyarrow.orc as orc
     import pyarrow.parquet as pq
 
@@ -41,7 +42,7 @@ def check_integer_distinct(test):
     table = test.pa.table({"v": values, "keep": keep})
     with tempfile.TemporaryDirectory() as root, \
             sl.context(transport="native", memory_bytes=128 << 20, max_parallelism=2) as ctx:
-        for suffix, path in _write_inputs(test, root, table):
+        for suffix, path in write_columnar_inputs(test, root, table):
             with test.subTest(suffix=suffix):
                 frame = ctx.read(path).agg(
                     f.count_distinct("v").alias("unique_count"),
@@ -86,7 +87,7 @@ def check_mixed_groups(test):
                            total=float(sum(present)) if present else None))
     with tempfile.TemporaryDirectory() as root, \
             sl.context(transport="native", memory_bytes=128 << 20, max_parallelism=2) as ctx:
-        for suffix, path in _write_inputs(test, root, table):
+        for suffix, path in write_columnar_inputs(test, root, table):
             for keys in (["area", "band"], ["band", "area"]):
                 with test.subTest(suffix=suffix, keys=keys):
                     order = ["area", "band"]

@@ -89,6 +89,44 @@ fn complete_leaf(column: &ArrayRef, rows: usize) -> Result<bool> {
     Ok(storage && admitted(column, &column.validity().map_err(vortex_error)?))
 }
 
+/// A fully resident integer record has no fallible payload conversions.
+/// Reuse the same leaf and validity proof as nested selection. Requiring an
+/// exact physical projection keeps masks, aliases and lazy providers with
+/// the caller's ordered traversal whenever the record does not match.
+pub(in crate::local_primitives) fn prove_integer_record(
+    array: &ArrayRef,
+    fields: &[(String, DType)],
+    context: &NativeExecutionContext<'_>,
+) -> Result<bool> {
+    context.check_cancelled()?;
+    let Some(record) = array.as_opt::<Struct>() else {
+        return Ok(false);
+    };
+    let schema = array.dtype().as_struct_fields();
+    let children = record.iter_unmasked_fields();
+    if array.dtype().is_nullable()
+        || !matches!(record.struct_validity(), Validity::NonNullable)
+        || schema.nfields() != fields.len()
+        || children.len() != fields.len()
+    {
+        return Ok(false);
+    }
+    for (i, ((name, dtype), child)) in fields.iter().zip(children).enumerate() {
+        check(i, context)?;
+        if !matches!(dtype, DType::Primitive(ptype, _) if ptype.is_int())
+            || schema.names()[i].as_ref() != name.as_str()
+            || schema.field_by_index(i).as_ref() != Some(dtype)
+            || child.dtype() != dtype
+            || child.len() != array.len()
+            || !complete_leaf(child, array.len())?
+        {
+            return Ok(false);
+        }
+    }
+    check_blocks(array.len(), context)?;
+    Ok(true)
+}
+
 /// Visit only valid selected values. An optional bitmap remembers a proved
 /// source ordinal for this immutable domain only. Keep the first failing
 /// value with the ordinary traversal and its selected output coordinates.

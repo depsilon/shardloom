@@ -7,6 +7,7 @@ use crate::local_primitives::{
     native_capacity::bytes,
     native_numeric_owner::{BoundNumericColumn, NativeNumericOwner},
     native_order,
+    native_relational_batch::RowPair,
     native_relational_keys::KeyColumn,
     native_relational_order,
 };
@@ -14,7 +15,8 @@ use vortex::array::match_each_integer_ptype;
 
 /// The first batch is an already sorted, independently held prefix. Its
 /// worst key is a safe bound even if intervening pages have better candidates.
-/// A later tie can only lose unconditionally for a single ordering key.
+/// For ties on the leading key compare the remaining keys at their
+/// original coordinates. Complete ties lose by stable encounter order.
 pub(super) fn outside_prefix(
     sort: &Sort<'_>,
     page: &Batch,
@@ -44,24 +46,62 @@ pub(super) fn outside_prefix(
             return Ok(false);
         }
     }
-    let ties_matter = sort.spec.keys.len() > 1;
+    let later_keys = &sort.spec.keys[1..];
+    // Bound secondary work. Conditional text, float and nested comparisons
+    // retain the original heap order, as do tie-heavy integer blocks.
+    let exact = (1..sort.spec.keys.len()).all(|index| {
+        matches!(page.key_column(index), Some(KeyColumn::Numeric(column)) if column.is_integer())
+    });
     match_each_integer_ptype!(values.ptype(), |T| {
         let Some(&bound) = held.primitive().as_slice::<T>().last() else {
             return Ok(false);
         };
-        for block in values.primitive().as_slice::<T>().chunks(1024) {
+        for (block_index, block) in values.primitive().as_slice::<T>().chunks(1024).enumerate() {
             context.check_cancelled()?;
             let best = if order.descending {
                 block.iter().max().map(|v| bound.cmp(v))
             } else {
                 block.iter().min().map(|v| v.cmp(&bound))
             };
-            if best == Some(Ordering::Less) || ties_matter && best == Some(Ordering::Equal) {
+            if best == Some(Ordering::Less) {
                 return Ok(false);
+            }
+            if best == Some(Ordering::Equal) && !later_keys.is_empty() {
+                let mut ties = 0;
+                for (at, &value) in block.iter().enumerate() {
+                    if value == bound {
+                        if !exact || ties == 16 {
+                            return Ok(false);
+                        }
+                        ties += 1;
+                        let pair =
+                            RowPair::new(page, block_index * 1024 + at, prefix, held.len() - 1);
+                        if beats_boundary(&pair, later_keys)? {
+                            return Ok(false);
+                        }
+                    }
+                }
             }
         }
     });
     Ok(true)
+}
+
+fn beats_boundary(
+    pair: &RowPair<'_>,
+    later: &[crate::relational_query::VortexRelationalOrderKey],
+) -> Result<bool> {
+    #[cfg(all(test, debug_assertions))]
+    crate::local_primitives::native_relational_observation::record(|counts| {
+        counts.sort_boundary_ties_checked += 1;
+    });
+    for (offset, key) in later.iter().enumerate() {
+        let order = pair.ordered(offset + 1, key.descending, key.nulls)?;
+        if order != Ordering::Equal {
+            return Ok(order.is_lt());
+        }
+    }
+    Ok(false)
 }
 
 #[derive(Clone, Copy)]
