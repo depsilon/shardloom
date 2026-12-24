@@ -27,28 +27,23 @@ class DataFrameAggregateBindingTests(unittest.TestCase):
         self.addCleanup(self.ctx.close)
 
     def test_one_chain_retains_typed_keys_measures_and_source_owner(self):
-        from shardloom import _native_backend, _relational_sql
+        from shardloom import _relational_sql
 
         f = self.f
         source = self.ctx.from_rows([
             {"g": 1, "v": 3}, {"g": 2, "v": None},
             {"g": 1, "v": 3}, {"g": 1, "v": 7}, {"g": 3, "v": 0},
         ])
-        calls = []
-        checked = _native_backend._checked_native_call
-
-        def record(function, *args, **kwargs):
-            if getattr(function, "__name__", "") in {"plan", "sql"}:
-                calls.append((function.__name__, len(kwargs.get("inputs", []))))
-            return checked(function, *args, **kwargs)
-
+        backend = self.ctx.client._native_backend_for()
+        owner = backend.declaration(source)
         grouped = (source.filter(f.col("g") < 3).group_by([f.col("g")]).aggregate(
             [f.sum("v").alias("total"), f.count("*").alias("rows")],
             valid=f.count("v"), unique=f.count_distinct("v"), distinct_total=f.sum_distinct("v"))
             .with_column("plus", f.col("rows").cast("int64") + 1).sort("g"))
         with (
             patch.object(_relational_sql, "_render_group", side_effect=AssertionError("typed SQL")),
-            patch.object(_native_backend, "_checked_native_call", record),
+            # Observe the actual session even when the stage module was imported earlier.
+            patch.object(backend, "session", wraps=backend.session) as calls,
         ):
             names = ("g", "total", "rows", "valid", "unique", "distinct_total", "plus")
             self.assertEqual(tuple(name for name, _ in grouped.schema()), names)
@@ -60,7 +55,9 @@ class DataFrameAggregateBindingTests(unittest.TestCase):
                     dict(zip(names, (1, 13.0, 3, 3, 2, 10.0, 4))),
                     dict(zip(names, (2, None, 1, 0, 0, None, 2))),
                 ))
-            self.assertEqual(calls, [("plan", 1)])
+            calls.plan.assert_called_once()
+            calls.sql.assert_not_called()
+            self.assertEqual(calls.plan.call_args.kwargs["inputs"], [owner])
             self.assertEqual(source.group_by("g").count().sort("g").collect().to_rows(), (
                 {"g": 1, "rows": 3}, {"g": 2, "rows": 1}, {"g": 3, "rows": 1},
             ))
