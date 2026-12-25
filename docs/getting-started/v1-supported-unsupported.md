@@ -4,7 +4,7 @@
 # Capabilities and support
 
 <a id="v1-supported-and-unsupported-surface"></a>
-The public guide defaults to **v1.3.0**; sections marked current source describe later additions. Start with
+The public guide covers **v1.4.0**. Start with
 [installation and the first data workflow](https://shardloom.io/field-guide/start-local-proof).
 Use [version-scoped capabilities and known issues](https://shardloom.io/field-guide/limitations)
 for operations, types, package/platform requirements and remaining restrictions.
@@ -12,7 +12,7 @@ for operations, types, package/platform requirements and remaining restrictions.
 For exact contracts, see the [application reference](https://shardloom.io/field-guide/reference).
 Feature availability, operational support and comparative performance are separate facts.
 See [current source capabilities](https://shardloom.io/field-guide/development#current-source-capabilities)
-for the development checkout; those additions do not change the published artifacts.
+for features available in the development checkout.
 
 ## Maintainer inventories
 

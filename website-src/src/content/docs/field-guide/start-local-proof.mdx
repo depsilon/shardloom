@@ -1,6 +1,6 @@
 ---
 title: "Install and query your first data"
-description: "Install ShardLoom, set memory and parallelism, query paid orders, and write a Vortex file."
+description: "Install ShardLoom, query paid orders, and write a Vortex file."
 sidebar: {label: "Install and run"}
 ---
 
@@ -37,10 +37,9 @@ On Windows PowerShell, activate with `.venv\Scripts\Activate.ps1` instead.
 
 <PackagePlatforms />
 
-The Linux and macOS registry wheels select `transport="native"` by default.
-On Windows x86_64 with CPython 3.13, select `transport="subprocess"` to run
-the wheel's bundled CLI. For a source installation, follow the tagged build
-instructions for your platform.
+With the registry wheels, `sl.context()` uses the native extension on Linux and
+macOS. On Windows x86_64 with CPython 3.13 it runs the bundled CLI. A source
+installation needs a matching runtime.
 [Source build instructions](https://github.com/depsilon/shardloom/blob/main/docs/getting-started/source-checkout-install.md).
 
 <a id="2-bring-a-local-file"></a>
@@ -49,8 +48,8 @@ instructions for your platform.
 
 Save this as `quickstart.py` and run `python quickstart.py`. It creates the CSV
 in a new temporary directory, so it needs no pre-existing file or working directory.
-The **256 MiB and two lanes** are small example allocations selected by the caller,
-not defaults or machine sizing advice.
+ShardLoom chooses a memory budget and a parallelism limit when the query runs.
+You can [set either limit or both](/field-guide/resources#choose-memory-and-parallelism).
 
 <Code code={pythonExample} lang="python" title="quickstart.py" />
 
@@ -67,7 +66,7 @@ for larger output.
 ## Express the same work in SQL
 
 Insert this before the two cleanup lines in `quickstart.py`. It uses the same
-input and resources and returns the same complete values shown above.
+orders and context and returns the same two rows.
 
 <Code code={snippets.sql} lang="python" />
 

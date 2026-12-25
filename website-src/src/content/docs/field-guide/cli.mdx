@@ -43,9 +43,8 @@ request through the same engine; neither label selects another execution backend
 Use `--format json` for automation and inspect the success/error envelope rather
 than scraping human text.
 
-The 1.3.0 example sets both resource flags. In current source builds,
-local `run` and `prepare` commands can omit either or both. See
-[local defaults](/field-guide/resources#local-defaults-in-current-source-builds).
+The example sets both resource flags. Local `run` and `prepare` commands
+also accept one flag or neither. See [local defaults](/field-guide/resources#local-defaults).
 
 ## Find an operation
 
@@ -69,11 +68,12 @@ for callable signatures and contributor tooling.
 Plan/capability inspection is not query execution. Writers require explicit
 destinations and follow the [format and write contract](/field-guide/runtime-and-io#write-results).
 
-## Local table bindings in 1.3.0
+<span id="local-table-bindings-in-130"></span>
+## Local table bindings
 
 Use `run sql --source-bindings` to bind an explicit Iceberg, Delta or Hudi table
 and its optional snapshot selector. A table root is not an inferred file format.
 The [table query example](/field-guide/local-tables#query-through-the-cli) shows
 the complete command and admitted reader profiles. The installed
 `capabilities --format json` command reports their availability. Published
-1.3.0 CLI packages include these local table readers within the documented profiles.
+1.4.0 CLI packages include these local table readers within the documented profiles.

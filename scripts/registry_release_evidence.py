@@ -34,12 +34,12 @@ import zipfile
 from local_uat_storage import available_bytes, require_local_path
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "1.3.0"
-RELEASE_SOURCE = "9c6b6f55e727a92f86490dd143f92f9425745c6e"
+VERSION = "1.4.0"
+RELEASE_SOURCE = "c8ee9e8fa26d0110a2096367df0172dd51f22a01"
 WORKFLOW = ".github/workflows/pypi-publish-draft.yml"
 CHANNELS = {
-    "testpypi": (45579727951, RELEASE_SOURCE, "https://test.pypi.org"),
-    "pypi": (45610688982, "5b4b3087d251db274b7f1beb6d71e8c39a59a84b", "https://pypi.org"),
+    "testpypi": (51674764433, RELEASE_SOURCE, "https://test.pypi.org"),
+    "pypi": (51682720710, "85d2687fa46c5247da777735510f5ae9eacb635a", "https://pypi.org"),
 }
 KINDS = {
     "python-dist-macos": (f"shardloom-{VERSION}-cp310-abi3-macosx_26_0_arm64.whl", "macos-aarch64", "shardloom"),
@@ -63,6 +63,7 @@ NATIVE_PROOF_EXPECTATIONS = {
     "1.0.0": {"tests": 140, "linux_payloads": 280},
     "1.1.0": {"tests": 303, "linux_payloads": 290},
     "1.3.0": {"tests": 492, "linux_payloads": 302},
+    "1.4.0": {"tests": 665, "linux_payloads": 382},
 }
 
 
@@ -537,7 +538,7 @@ def observe_channel(observer, channel):
     live, live_path = observer.registry_json(registry + f"/pypi/shardloom/{VERSION}/json", channel + "-registry")
     distributions = validate_inventory(proof, live, channel)
     workflow, workflow_path = observer.gh_json(f"repos/depsilon/shardloom/actions/runs/{run_id}", channel + "-workflow")
-    expected_branch = "v1.3.0" if channel == "testpypi" else "codex/release-130-channel-proofs"
+    expected_branch = f"v{VERSION}" if channel == "testpypi" else "codex/release-140-channel-proofs"
     require(workflow["id"] == run_id and workflow["head_sha"] == source and
             workflow["head_branch"] == expected_branch and workflow["event"] == "workflow_dispatch" and
             workflow["path"] == WORKFLOW and workflow["status"] == "completed" and

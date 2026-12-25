@@ -189,7 +189,7 @@ const readmeBlocks = {
     `Published **${release.version}**. [Install and platform requirements](https://shardloom.io/field-guide/start-local-proof).`,
     `\`\`\`sh\n${release.installCommand}\n\`\`\``,
     ...release.platforms.map((row) => `- ${row.platform}; ${row.python}; ${row.backends.join(" or ")}.`),
-    'The example selects native execution. Use `transport="subprocess"` for the Windows CLI-backed package.',
+    'The example uses the native extension on Linux and macOS and the bundled CLI on Windows.',
   ].join("\n\n"),
   QUICKSTART: `\`\`\`python\n${pythonExample}\n\`\`\`\n\nExpected values:\n\n\`\`\`python\n${expectedRows}\n\`\`\``,
 };

@@ -1,0 +1,219 @@
+{
+  "bomFormat": "CycloneDX",
+  "components": [
+    {
+      "bom-ref": "sha256:7859fb0b648c7ca7b72458a5041f0e539c5ef14cf82a3697ac9b7b0554739850",
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://files.pythonhosted.org/packages/f3/bd/cc68f947005bb468768848ac3bef7290f6d446c0dc279e8be92454e28171/shardloom-1.4.0-cp310-abi3-manylinux_2_39_x86_64.whl"
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "7859fb0b648c7ca7b72458a5041f0e539c5ef14cf82a3697ac9b7b0554739850"
+        }
+      ],
+      "name": "shardloom-1.4.0-cp310-abi3-manylinux_2_39_x86_64.whl",
+      "type": "file"
+    },
+    {
+      "bom-ref": "sha256:7859fb0b648c7ca7b72458a5041f0e539c5ef14cf82a3697ac9b7b0554739850:bundled-cli",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "ecae11a6b8e8c485ebd1ae0644b61f66b01a40688354087ef303caa856c958a7"
+        }
+      ],
+      "name": "shardloom-1.4.0-cp310-abi3-manylinux_2_39_x86_64.whl!/shardloom/bin/linux-x86_64/shardloom",
+      "properties": [
+        {
+          "name": "shardloom:inventory-scope",
+          "value": "observed bundled executable bytes;not complete compiled dependencies"
+        }
+      ],
+      "type": "file"
+    },
+    {
+      "bom-ref": "sha256:7859fb0b648c7ca7b72458a5041f0e539c5ef14cf82a3697ac9b7b0554739850:native-library",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "ad8182e9a3998e05b219d6a3b8f7f2d9102c499274e6032dbfaf0f2bda3db225"
+        }
+      ],
+      "name": "shardloom-1.4.0-cp310-abi3-manylinux_2_39_x86_64.whl!/shardloom/_native.abi3.so",
+      "properties": [
+        {
+          "name": "shardloom:inventory-scope",
+          "value": "observed bundled native Python module bytes;not complete compiled dependencies"
+        }
+      ],
+      "type": "file"
+    },
+    {
+      "bom-ref": "sha256:9962d9efe544952fc3527671f8e80207d94aa9cd8e1eb739fde9b122ab3843a4",
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://files.pythonhosted.org/packages/24/a5/4c2807a31b495b66e5a0cd43d4c369ebcd34c4a2ac0044507d20fc098546/shardloom-1.4.0-cp310-abi3-macosx_26_0_arm64.whl"
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "9962d9efe544952fc3527671f8e80207d94aa9cd8e1eb739fde9b122ab3843a4"
+        }
+      ],
+      "name": "shardloom-1.4.0-cp310-abi3-macosx_26_0_arm64.whl",
+      "type": "file"
+    },
+    {
+      "bom-ref": "sha256:9962d9efe544952fc3527671f8e80207d94aa9cd8e1eb739fde9b122ab3843a4:bundled-cli",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "67dee649e6cf933c5e12b3dd79b4fd3eb15c79a041ffe56e62fdb29488750153"
+        }
+      ],
+      "name": "shardloom-1.4.0-cp310-abi3-macosx_26_0_arm64.whl!/shardloom/bin/macos-aarch64/shardloom",
+      "properties": [
+        {
+          "name": "shardloom:inventory-scope",
+          "value": "observed bundled executable bytes;not complete compiled dependencies"
+        }
+      ],
+      "type": "file"
+    },
+    {
+      "bom-ref": "sha256:9962d9efe544952fc3527671f8e80207d94aa9cd8e1eb739fde9b122ab3843a4:native-library",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "730bc25f8aba6d463f36caea6c9209a0ff120a7088ec46cf0ba7d0aa66d8f673"
+        }
+      ],
+      "name": "shardloom-1.4.0-cp310-abi3-macosx_26_0_arm64.whl!/shardloom/_native.abi3.so",
+      "properties": [
+        {
+          "name": "shardloom:inventory-scope",
+          "value": "observed bundled native Python module bytes;not complete compiled dependencies"
+        }
+      ],
+      "type": "file"
+    },
+    {
+      "bom-ref": "sha256:3d1e39d5e097aaa74483c71e0a7d1bee687a71b91af8e5e5d659d322f13ade3e",
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://files.pythonhosted.org/packages/a0/de/60b41abb8baa6d72d9b13f54840dd0f46c447e28153047a2532a7d0b1096/shardloom-1.4.0.tar.gz"
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "3d1e39d5e097aaa74483c71e0a7d1bee687a71b91af8e5e5d659d322f13ade3e"
+        }
+      ],
+      "name": "shardloom-1.4.0.tar.gz",
+      "type": "file"
+    },
+    {
+      "bom-ref": "sha256:d1f7ee53fe637dd7de045d8161ef567c1b3b98058ca4b31dbc3f77a5031426b8",
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://files.pythonhosted.org/packages/d0/12/fcee23089472890649c28c3ac77899848fdbe94f826ca6c88ecd8f3e9998/shardloom-1.4.0-cp313-cp313-win_amd64.whl"
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "d1f7ee53fe637dd7de045d8161ef567c1b3b98058ca4b31dbc3f77a5031426b8"
+        }
+      ],
+      "name": "shardloom-1.4.0-cp313-cp313-win_amd64.whl",
+      "type": "file"
+    },
+    {
+      "bom-ref": "sha256:d1f7ee53fe637dd7de045d8161ef567c1b3b98058ca4b31dbc3f77a5031426b8:bundled-cli",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "7688c3bdbb8da88c8283d29a86b5df28aea1b4b78877a37d0f3cdebf689e56da"
+        }
+      ],
+      "name": "shardloom-1.4.0-cp313-cp313-win_amd64.whl!/shardloom-1.4.0.data/purelib/shardloom/bin/windows-x86_64/shardloom.exe",
+      "properties": [
+        {
+          "name": "shardloom:inventory-scope",
+          "value": "observed bundled executable bytes;not complete compiled dependencies"
+        }
+      ],
+      "type": "file"
+    }
+  ],
+  "dependencies": [
+    {
+      "dependsOn": [
+        "sha256:7859fb0b648c7ca7b72458a5041f0e539c5ef14cf82a3697ac9b7b0554739850:bundled-cli",
+        "sha256:7859fb0b648c7ca7b72458a5041f0e539c5ef14cf82a3697ac9b7b0554739850:native-library"
+      ],
+      "ref": "sha256:7859fb0b648c7ca7b72458a5041f0e539c5ef14cf82a3697ac9b7b0554739850"
+    },
+    {
+      "dependsOn": [
+        "sha256:9962d9efe544952fc3527671f8e80207d94aa9cd8e1eb739fde9b122ab3843a4:bundled-cli",
+        "sha256:9962d9efe544952fc3527671f8e80207d94aa9cd8e1eb739fde9b122ab3843a4:native-library"
+      ],
+      "ref": "sha256:9962d9efe544952fc3527671f8e80207d94aa9cd8e1eb739fde9b122ab3843a4"
+    },
+    {
+      "dependsOn": [
+        "sha256:d1f7ee53fe637dd7de045d8161ef567c1b3b98058ca4b31dbc3f77a5031426b8:bundled-cli"
+      ],
+      "ref": "sha256:d1f7ee53fe637dd7de045d8161ef567c1b3b98058ca4b31dbc3f77a5031426b8"
+    }
+  ],
+  "metadata": {
+    "component": {
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0"
+          }
+        }
+      ],
+      "name": "shardloom",
+      "purl": "pkg:pypi/shardloom@1.4.0",
+      "type": "application",
+      "version": "1.4.0"
+    },
+    "properties": [
+      {
+        "name": "shardloom:channel",
+        "value": "pypi"
+      },
+      {
+        "name": "shardloom:inventory-scope",
+        "value": "post-publication distribution files and observed bundled CLI/native module bytes;not a build attestation or complete compiled dependency SBOM"
+      },
+      {
+        "name": "shardloom:source-inputs",
+        "value": "[{\"path\": \"Cargo.lock\", \"sha256\": \"61883f57453b610f50b47bbb8bef04defc17917ab9ac725beacd2de97c1885bd\", \"source_commit\": \"85d2687fa46c5247da777735510f5ae9eacb635a\"}, {\"path\": \"python/pyproject.toml\", \"sha256\": \"52a9d63cd7779552c17ec8e501e23102b069acf8361a199d040d7f796174be71\", \"source_commit\": \"85d2687fa46c5247da777735510f5ae9eacb635a\"}, {\"path\": \".github/workflows/pypi-publish-draft.yml\", \"sha256\": \"f558e4f97b761b2ad97fb8ed4d4d543c7902e67b9a97741b505fae85c55e2051\", \"source_commit\": \"85d2687fa46c5247da777735510f5ae9eacb635a\"}, {\"path\": \"scripts/prove_native_python_wheel.py\", \"sha256\": \"a75f2fcbd0277b380bba69be84b2c789aff2b31c01c156e9b5580bac8ad19974\", \"source_commit\": \"85d2687fa46c5247da777735510f5ae9eacb635a\"}]"
+      }
+    ],
+    "timestamp": "2026-12-25T00:13:45.130045Z",
+    "tools": [
+      {
+        "name": "registry_release_evidence.py",
+        "vendor": "ShardLoom",
+        "version": "1"
+      }
+    ]
+  },
+  "specVersion": "1.5",
+  "version": 1
+}

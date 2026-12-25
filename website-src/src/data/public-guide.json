@@ -1,9 +1,9 @@
 {
   "release": {
-    "release_tag": "v1.3.0",
-    "source_revision": "9c6b6f55e727a92f86490dd143f92f9425745c6e",
+    "release_tag": "v1.4.0",
+    "source_revision": "c8ee9e8fa26d0110a2096367df0172dd51f22a01",
     "artifact_channel": "pypi",
-    "evidence_ref": "docs/release/v1.3.0-publication-verification.md",
+    "evidence_ref": "docs/release/v1.4.0-publication-verification.md",
     "platforms": [
       {
         "wheel_tag": "cp310-abi3-macosx_26_0_arm64",
@@ -14,13 +14,13 @@
           "subprocess"
         ],
         "artifact": {
-          "filename": "shardloom-1.3.0-cp310-abi3-macosx_26_0_arm64.whl",
+          "filename": "shardloom-1.4.0-cp310-abi3-macosx_26_0_arm64.whl",
           "packagetype": "bdist_wheel",
           "python_version": "cp310",
-          "sha256": "f4a1b52b753754251de9255146f10b0211fb86cdfba5d2e81f3dea8d7338520f",
-          "size": 60903296,
-          "upload_time_iso_8601": "2026-11-25T13:19:39.459421Z",
-          "url": "https://files.pythonhosted.org/packages/6f/50/ef3cabd7cb0d7757d365080c1600d1afc2d3eced580d8b97378172a2a606/shardloom-1.3.0-cp310-abi3-macosx_26_0_arm64.whl"
+          "sha256": "9962d9efe544952fc3527671f8e80207d94aa9cd8e1eb739fde9b122ab3843a4",
+          "size": 62701294,
+          "upload_time_iso_8601": "2026-12-25T00:08:52.713822Z",
+          "url": "https://files.pythonhosted.org/packages/24/a5/4c2807a31b495b66e5a0cd43d4c369ebcd34c4a2ac0044507d20fc098546/shardloom-1.4.0-cp310-abi3-macosx_26_0_arm64.whl"
         }
       },
       {
@@ -32,13 +32,13 @@
           "subprocess"
         ],
         "artifact": {
-          "filename": "shardloom-1.3.0-cp310-abi3-manylinux_2_39_x86_64.whl",
+          "filename": "shardloom-1.4.0-cp310-abi3-manylinux_2_39_x86_64.whl",
           "packagetype": "bdist_wheel",
           "python_version": "cp310",
-          "sha256": "6701fb584a96fff2a29341d04c3531302679cccb844d46b38119fe5a144937f1",
-          "size": 67952829,
-          "upload_time_iso_8601": "2026-11-25T13:19:44.817869Z",
-          "url": "https://files.pythonhosted.org/packages/e9/4b/b551ec4bba639d259a9a52663f96cbbb4e2d3bc93493b292b9b4b2acd0dc/shardloom-1.3.0-cp310-abi3-manylinux_2_39_x86_64.whl"
+          "sha256": "7859fb0b648c7ca7b72458a5041f0e539c5ef14cf82a3697ac9b7b0554739850",
+          "size": 69663720,
+          "upload_time_iso_8601": "2026-12-25T00:08:56.230230Z",
+          "url": "https://files.pythonhosted.org/packages/f3/bd/cc68f947005bb468768848ac3bef7290f6d446c0dc279e8be92454e28171/shardloom-1.4.0-cp310-abi3-manylinux_2_39_x86_64.whl"
         }
       },
       {
@@ -49,13 +49,13 @@
           "subprocess"
         ],
         "artifact": {
-          "filename": "shardloom-1.3.0-cp313-cp313-win_amd64.whl",
+          "filename": "shardloom-1.4.0-cp313-cp313-win_amd64.whl",
           "packagetype": "bdist_wheel",
           "python_version": "cp313",
-          "sha256": "a8c1a66675d6b8ce7fce019b37be04f99d881943384839d1eea0d633f4f7c359",
-          "size": 27918159,
-          "upload_time_iso_8601": "2026-11-25T13:19:48.827598Z",
-          "url": "https://files.pythonhosted.org/packages/63/c7/cebc6d2876416219f14dba1ae5aa97be53067f552bc5b9e3cb05745b1761/shardloom-1.3.0-cp313-cp313-win_amd64.whl"
+          "sha256": "d1f7ee53fe637dd7de045d8161ef567c1b3b98058ca4b31dbc3f77a5031426b8",
+          "size": 26964062,
+          "upload_time_iso_8601": "2026-12-25T00:08:59.388039Z",
+          "url": "https://files.pythonhosted.org/packages/d0/12/fcee23089472890649c28c3ac77899848fdbe94f826ca6c88ecd8f3e9998/shardloom-1.4.0-cp313-cp313-win_amd64.whl"
         }
       }
     ],
@@ -72,7 +72,7 @@
         "id": "local-tables",
         "operation": "Read a local table snapshot",
         "types_formats": "Iceberg v1/v2, supported Delta profiles and Hudi Copy-on-Write v8/v9",
-        "artifact_requirement": "1.3.0 CLI or Python wheel with local table readers",
+        "artifact_requirement": "1.4.0 CLI or Python wheel with local table readers",
         "restriction": "Select the table format and a supported snapshot of local Parquet data. The reader applies table-specific visibility and schema rules before execution.",
         "reference": "/field-guide/local-tables#select-a-table-version"
       },
@@ -80,7 +80,7 @@
         "id": "query",
         "operation": "Filter, project, aggregate, join, compute windows and order",
         "types_formats": "Admitted typed scalar, rich, spatial, Variant, and static nested inputs",
-        "artifact_requirement": "1.3.0 CLI or Python wheel",
+        "artifact_requirement": "1.4.0 CLI or Python wheel",
         "restriction": "SQL and DataFrame operations compose within the supported type and operator contracts. Named SQL parameters bind scalar values. Query-local relations bind DataFrames.",
         "reference": "/field-guide/runtime-and-io#native-execution"
       },
@@ -88,7 +88,7 @@
         "id": "rich-columns",
         "operation": "Work with vectors, embeddings, tensors, binary objects, UUIDs, geometries, and Variants",
         "types_formats": "Float16, UUID, dense/sparse/quantized vectors, fixed/variable tensors, GeoArrow 2D Point/LineString/Polygon, managed binary objects, and Variant columns",
-        "artifact_requirement": "1.3.0 CLI or Linux/macOS native Python wheel",
+        "artifact_requirement": "1.4.0 CLI or Linux/macOS native Python wheel",
         "restriction": "Use Vortex for full extension fidelity; Parquet/Arrow IPC retain supported extensions, while text/Avro/ORC reject restricted extensions and Variant keys remain excluded.",
         "reference": "/field-guide/runtime-and-io#local-formats"
       },
@@ -125,21 +125,21 @@
         "reference": "/field-guide/python-surface#keep-results-native"
       }
     ],
-    "version": "1.3.0",
-    "installCommand": "python -m pip install shardloom==1.3.0",
-    "sourceUrl": "https://github.com/depsilon/shardloom/tree/9c6b6f55e727a92f86490dd143f92f9425745c6e",
-    "evidenceUrl": "https://github.com/depsilon/shardloom/blob/main/docs/release/v1.3.0-publication-verification.md"
+    "version": "1.4.0",
+    "installCommand": "python -m pip install shardloom==1.4.0",
+    "sourceUrl": "https://github.com/depsilon/shardloom/tree/c8ee9e8fa26d0110a2096367df0172dd51f22a01",
+    "evidenceUrl": "https://github.com/depsilon/shardloom/blob/main/docs/release/v1.4.0-publication-verification.md"
   },
   "examples": {
     "snippets": {
-      "setup": "from pathlib import Path\nfrom tempfile import TemporaryDirectory\nimport shardloom as sl\n\nworkspace = TemporaryDirectory(prefix=\"shardloom-orders-\")\norders = Path(workspace.name) / \"orders.csv\"\norders.write_text(\"order_id,status\\n1,paid\\n2,pending\\n3,paid\\n\", encoding=\"utf-8\")\n\n# Illustrative caller choices: 256 MiB and two execution lanes.\nctx = sl.context(transport=\"native\", memory_bytes=256 << 20, max_parallelism=2)",
+      "setup": "from pathlib import Path\nfrom tempfile import TemporaryDirectory\nimport shardloom as sl\n\nworkspace = TemporaryDirectory(prefix=\"shardloom-orders-\")\norders = Path(workspace.name) / \"orders.csv\"\norders.write_text(\"order_id,status\\n1,paid\\n2,pending\\n3,paid\\n\", encoding=\"utf-8\")\n\nctx = sl.context()",
       "dataframe": "paid = ctx.read_csv(orders).filter(sl.col(\"status\") == \"paid\").sort(\"order_id\")\nresult = paid.collect(check=True)\nprint(result.to_rows())",
       "sql": "sql_result = ctx.sql(\n    f\"SELECT order_id, status FROM '{orders}' \"\n    \"WHERE status = 'paid' ORDER BY order_id\"\n).collect(check=True)\nprint(sql_result.to_rows())",
       "write": "output = Path(workspace.name) / \"paid.vortex\"\nwritten = paid.write_vortex(output)\nreopened = ctx.read_vortex(output).sort(\"order_id\").collect(check=True)\nprint(reopened.to_rows())",
       "cleanup": "ctx.close()\nworkspace.cleanup()"
     },
-    "pythonExample": "from pathlib import Path\nfrom tempfile import TemporaryDirectory\nimport shardloom as sl\n\nworkspace = TemporaryDirectory(prefix=\"shardloom-orders-\")\norders = Path(workspace.name) / \"orders.csv\"\norders.write_text(\"order_id,status\\n1,paid\\n2,pending\\n3,paid\\n\", encoding=\"utf-8\")\n\n# Illustrative caller choices: 256 MiB and two execution lanes.\nctx = sl.context(transport=\"native\", memory_bytes=256 << 20, max_parallelism=2)\n\npaid = ctx.read_csv(orders).filter(sl.col(\"status\") == \"paid\").sort(\"order_id\")\nresult = paid.collect(check=True)\nprint(result.to_rows())\n\nctx.close()\nworkspace.cleanup()",
-    "sqlExample": "from pathlib import Path\nfrom tempfile import TemporaryDirectory\nimport shardloom as sl\n\nworkspace = TemporaryDirectory(prefix=\"shardloom-orders-\")\norders = Path(workspace.name) / \"orders.csv\"\norders.write_text(\"order_id,status\\n1,paid\\n2,pending\\n3,paid\\n\", encoding=\"utf-8\")\n\n# Illustrative caller choices: 256 MiB and two execution lanes.\nctx = sl.context(transport=\"native\", memory_bytes=256 << 20, max_parallelism=2)\n\nsql_result = ctx.sql(\n    f\"SELECT order_id, status FROM '{orders}' \"\n    \"WHERE status = 'paid' ORDER BY order_id\"\n).collect(check=True)\nprint(sql_result.to_rows())\n\nctx.close()\nworkspace.cleanup()",
+    "pythonExample": "from pathlib import Path\nfrom tempfile import TemporaryDirectory\nimport shardloom as sl\n\nworkspace = TemporaryDirectory(prefix=\"shardloom-orders-\")\norders = Path(workspace.name) / \"orders.csv\"\norders.write_text(\"order_id,status\\n1,paid\\n2,pending\\n3,paid\\n\", encoding=\"utf-8\")\n\nctx = sl.context()\n\npaid = ctx.read_csv(orders).filter(sl.col(\"status\") == \"paid\").sort(\"order_id\")\nresult = paid.collect(check=True)\nprint(result.to_rows())\n\nctx.close()\nworkspace.cleanup()",
+    "sqlExample": "from pathlib import Path\nfrom tempfile import TemporaryDirectory\nimport shardloom as sl\n\nworkspace = TemporaryDirectory(prefix=\"shardloom-orders-\")\norders = Path(workspace.name) / \"orders.csv\"\norders.write_text(\"order_id,status\\n1,paid\\n2,pending\\n3,paid\\n\", encoding=\"utf-8\")\n\nctx = sl.context()\n\nsql_result = ctx.sql(\n    f\"SELECT order_id, status FROM '{orders}' \"\n    \"WHERE status = 'paid' ORDER BY order_id\"\n).collect(check=True)\nprint(sql_result.to_rows())\n\nctx.close()\nworkspace.cleanup()",
     "expectedRows": "({'order_id': 1, 'status': 'paid'}, {'order_id': 3, 'status': 'paid'})",
     "csvFixture": "order_id,status\n1,paid\n2,pending\n3,paid\n",
     "cliExample": "workspace=\"$(mktemp -d)\"\ntrap 'rm -rf \"$workspace\"' EXIT\nprintf '%s' 'order_id,status\n1,paid\n2,pending\n3,paid\n' > \"$workspace/orders.csv\"\nshardloom run sql --input \"$workspace/orders.csv\" \\\n  --sql \"SELECT order_id, status FROM '$workspace/orders.csv' WHERE status = 'paid' ORDER BY order_id\" \\\n  --request collect --bounded true --memory-bytes 268435456 --max-parallelism 2 --format json",

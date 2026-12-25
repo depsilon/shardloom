@@ -10,8 +10,7 @@ workspace = TemporaryDirectory(prefix="shardloom-orders-")
 orders = Path(workspace.name) / "orders.csv"
 orders.write_text("order_id,status\n1,paid\n2,pending\n3,paid\n", encoding="utf-8")
 
-# Illustrative caller choices: 256 MiB and two execution lanes.
-ctx = sl.context(transport="native", memory_bytes=256 << 20, max_parallelism=2)
+ctx = sl.context()
 # snippet: dataframe
 paid = ctx.read_csv(orders).filter(sl.col("status") == "paid").sort("order_id")
 result = paid.collect(check=True)

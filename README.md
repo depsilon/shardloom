@@ -24,10 +24,10 @@ specific local analytical workflows; broader capabilities remain under developme
 ## First query
 
 <!-- BEGIN SHARDLOOM RELEASE -->
-Published **1.3.0**. [Install and platform requirements](https://shardloom.io/field-guide/start-local-proof).
+Published **1.4.0**. [Install and platform requirements](https://shardloom.io/field-guide/start-local-proof).
 
 ```sh
-python -m pip install shardloom==1.3.0
+python -m pip install shardloom==1.4.0
 ```
 
 - macOS 26 or newer, Apple silicon; CPython 3.10 or newer; native or subprocess.
@@ -36,7 +36,7 @@ python -m pip install shardloom==1.3.0
 
 - Windows x86_64; CPython 3.13; subprocess.
 
-The example selects native execution. Use `transport="subprocess"` for the Windows CLI-backed package.
+The example uses the native extension on Linux and macOS and the bundled CLI on Windows.
 <!-- END SHARDLOOM RELEASE -->
 
 <!-- BEGIN SHARDLOOM QUICKSTART -->
@@ -49,8 +49,7 @@ workspace = TemporaryDirectory(prefix="shardloom-orders-")
 orders = Path(workspace.name) / "orders.csv"
 orders.write_text("order_id,status\n1,paid\n2,pending\n3,paid\n", encoding="utf-8")
 
-# Illustrative caller choices: 256 MiB and two execution lanes.
-ctx = sl.context(transport="native", memory_bytes=256 << 20, max_parallelism=2)
+ctx = sl.context()
 
 paid = ctx.read_csv(orders).filter(sl.col("status") == "paid").sort("order_id")
 result = paid.collect(check=True)
@@ -67,24 +66,19 @@ Expected values:
 ```
 <!-- END SHARDLOOM QUICKSTART -->
 
-The DataFrame is lazy: reading, filtering, and sorting describe the work; `collect()`
-executes it. The example creates its own input and cleans its temporary directory.
-Memory and parallelism are illustrative caller choices. Continue with
-[SQL and writing results](https://shardloom.io/field-guide/start-local-proof).
+The DataFrame describes the query. `collect()` runs it. ShardLoom chooses a
+memory budget and a parallelism limit when execution begins. To set one or both
+yourself, see [local resource selection](docs/reference/python-api-migration.md#local-resource-selection).
+Continue with [SQL and writing results](https://shardloom.io/field-guide/start-local-proof).
 
-**Current source builds** let you start with `ctx = sl.context()`. The engine
-chooses a memory budget and a limit on parallel work when local execution starts.
-Set either value to override it. The published 1.3.0 example above supplies both.
-See [local resource selection](docs/reference/python-api-migration.md#local-resource-selection).
-
-## 1.4.0 source preview
+## New in 1.4.0
 
 Inspect bound inputs before opening a file, choose between a lazy Arrow IPC
-scan and a reusable snapshot, and let compatible joins share work. See the
-[1.4.0 release notes](docs/release/v1.4.0-release-notes.md) for examples
-and limits. The install command above follows the latest verified package.
+scan and a reusable snapshot, and let compatible joins share work.
+[Release notes](docs/release/v1.4.0-release-notes.md) ·
+[Publication verification](docs/release/v1.4.0-publication-verification.md)
 
-## New in 1.3.0
+## Features introduced in 1.3.0
 
 Published **1.3.0** packages add rich columns (float vectors, embeddings, tensors, sparse indices, quantized codes, inline binary and nested values), pure-AST `sqlparser` SQL binding with native hash joins, partitioned windows, materialized CTEs and subquery decorrelation, resident `LayoutReader` and byte-range prefetch caching, high-throughput Vortex spill (`16K`–`64K` blocks), optional AI/Foundry/portable-worker modules, and multi-table TPC-H/SSB parity suites. [Release notes](docs/release/v1.3.0-release-notes.md) · [Publication verification](docs/release/v1.3.0-publication-verification.md).
 
@@ -272,7 +266,7 @@ small units, or holding work for memory or downstream capacity. Application is s
 supported local routes; reports distinguish applied controls from advisory decisions and
 blocked capabilities. See the [control model](docs/architecture/pulseweave-runtime-control.md).
 
-Published 1.3.0 applies the next admitted batch, conversion window, queue task or
+ShardLoom 1.4.0 sizes the next admitted batch, conversion window, queue task or
 spill block using shared headroom. It preserves the caller's memory and lane
 ceilings. Complete IPC messages, Avro blocks, metadata and operator state can
 require a minimum allocation even when the requested batch is small.
@@ -311,7 +305,7 @@ This keeps shared computation independent of the source and destination format.
 | Text files | CSV and the TSV/delimited family; JSON, JSONL, and NDJSON, with explicit schemas, quoting, framing, and rich-value representations. |
 | Dataset organization | Directories, globs, manifests, partitions, and multi-file collections, with membership, schema, ordering, and generation identity. |
 | Enterprise format extensions | Workbook contracts such as XLSX, including worksheet selection, cached formula values, dates, precision, and format limits. |
-| Local table snapshots in 1.3.0 | Iceberg v1/v2, admitted Delta reader profiles and Hudi Copy-on-Write v8/v9 resolve table state and visibility before native computation. Catalogs, remote reads and table writes remain outside these read-only profiles. |
+| Local table snapshots | Iceberg v1/v2, admitted Delta reader profiles and Hudi Copy-on-Write v8/v9 resolve table state and visibility before native computation. Catalogs, remote reads and table writes remain outside these read-only profiles. |
 | Transport integration contracts | S3, ADLS/Azure Blob, GCS, and HTTP own authentication, selected-range access, retries, and publication while reusing file adapters and native computation. |
 
 The [I/O contract](docs/architecture/native-universal-io-performance-coverage-2026-10-24.md)
@@ -352,7 +346,7 @@ These are [extension](docs/rfcs/0011-modular-extensibility-sql-udf-unstructured-
 [AI-data](docs/architecture/native-ai-data-workflows-2026-10-24.md) contracts; a type declaration
 or available upstream provider alone does not grant executable support.
 
-The 1.3.0 native Python API admits the scoped
+The 1.4.0 native Python API admits the scoped
 [application batch-function API](docs/reference/application-batch-functions.md)
 for trusted, deterministic, row-preserving Rust/Python code inside native plans.
 It validates declared schemas and output ownership, exposes conversions, and

@@ -1,15 +1,15 @@
 # Python API migration: context, results and discovery
 
 This reference describes the context, result and discovery contracts in published
-**v1.3.0**, introduced in v0.7.0 and retained through 1.0.0, 1.1.0, and 1.3.0. The
-[publication verification](../release/v1.3.0-publication-verification.md)
+**v1.4.0**. The
+[publication verification](../release/v1.4.0-publication-verification.md)
 records the four selected channel proofs, and the
-[release notes](../release/v1.3.0-release-notes.md) describe included changes
+[release notes](../release/v1.4.0-release-notes.md) describe included changes
 and limits. Exact source inputs and callable signatures are recorded in the generated
 [application reference](shardloom-user-surface-index.json).
 The [0.7.0 release notes](../release/v0.7.0-release-notes.md) and
 [1.0.0 release notes](../release/v1.0.0-release-notes.md) retain the earlier
-migration history; these interfaces carry forward unchanged into v1.3.0.
+migration history. Version 1.4.0 adds local resource defaults and Arrow IPC snapshots.
 
 ## What changes
 
@@ -42,8 +42,7 @@ performance through a context.
 
 ## Local resource selection
 
-With the published 1.3.0 package, set memory and `max_parallelism` together.
-In current source builds, local SQL and DataFrame queries can use
+In 1.4.0, local SQL and DataFrame queries can use
 `ctx = sl.context()`. A call such as `ctx.sql("SELECT 7 AS id").collect()`
 resolves missing values at execution. Creating a lazy plan or importing
 ShardLoom does not sample the machine.
@@ -127,7 +126,8 @@ reports actual publication; it is not collected data and cannot be passed to
 non-overwrite restrictions and multi-destination failure semantics still apply.
 No multi-file atomic publication guarantee is introduced.
 
-### Arrow inputs in the development tree
+<a id="arrow-inputs-in-the-development-tree"></a>
+### Arrow input ownership
 
 Use `ctx.read_arrow_ipc(path)` to plan a lazy file scan. Use
 `ctx.from_arrow_ipc(source)` to take a reusable snapshot of a file, stream or
@@ -143,9 +143,8 @@ type or an invalid later batch fails the import.
 
 Process transport uses the existing bounded row declaration for both inputs.
 It takes the types from the supplied Arrow schema before converting values.
-The limits of 65,536 rows and 8 MiB per declaration still apply. The producer
-and PyArrow decoding allocations are outside the native memory grant. These
-source changes are separate from the published 1.3.0 package.
+The limits of 65,536 rows and 8 MiB per declaration still apply. Producer and
+PyArrow decoding allocations are outside the native memory grant.
 
 ## Shared lifetime and errors
 
@@ -184,7 +183,7 @@ republishing every maintainer name into application completion.
 
 The legacy result alias and named root lookup remain for the next minor
 release cycle. Removal requires a later announced compatibility change and
-cannot occur in a patch release. Both remain available in v1.3.0; no removal
+cannot occur in a patch release. Both remain available in v1.4.0; no removal
 version is scheduled. The repository uses the canonical result name;
 compatibility tests explicitly exercise the aliases.
 

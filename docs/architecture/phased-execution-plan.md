@@ -2371,8 +2371,8 @@ with `CG-1` through `CG-23` open and `claim_gate_status=not_claim_grade`.
     snapshots, shared source demand and reusable join state since `v1.3.0`.
     The [release notes](../release/v1.4.0-release-notes.md) describe the limits.
   - [Local acceptance](../release/evidence/v1.4.0-source-milestone-2026-12-24/acceptance.json)
-    covers the workspace, CLI and packages. GitHub, TestPyPI, PyPI and Homebrew
-    verification follows the merge and is recorded separately.
+    covers the workspace, CLI and packages. [Publication verification](../release/v1.4.0-publication-verification.md)
+    records the GitHub, TestPyPI, PyPI and Homebrew installs and checks.
   - Existing CG-1 through CG-23 obligations remain in force. No new performance
     or production claims. `claim_gate_status=not_claim_grade`,
     `fallback_attempted=false` and `external_engine_invoked=false`.

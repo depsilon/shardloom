@@ -12,7 +12,7 @@ import GuideVersion from '../../../components/GuideVersion.astro';
 | pip cannot find a compatible distribution | Compare Python, OS and architecture with the [exact wheel requirements](/field-guide/limitations#platforms-and-packages). Use a matching environment or a source build. |
 | Native module unavailable | Install a native Linux/macOS wheel, or explicitly select supported process transport and a compatible CLI. Do not retry a failed execution through a different backend. |
 | CLI binary unavailable | Use the bundled CLI from a matching wheel, Homebrew, or explicitly configure `SHARDLOOM_BIN`. Source distributions have no bundled executable. |
-| Missing or malformed execution resources | Supply both values in 1.3.0 and for explicit environment loading. In current source builds, check overrides and deployment ceilings or supply memory if detection failed. See [resources](/field-guide/resources). |
+| Missing or malformed execution resources | Local defaults apply in 1.4.0. Supply memory if detection fails. Check explicit values against deployment ceilings and set both values when loading from the environment. See [resources](/field-guide/resources). |
 | Unsupported type or expression | Inspect the diagnostic and the relevant [operation contract](/field-guide/runtime-and-io); capability inspection does not grant support for arbitrary shapes. |
 | Result exceeds collection limits | Consume batches or use a writer when supported. Do not treat a successful prefix as a complete result. |
 | Destination exists or writer rejects a type | Choose a new destination and a writer that preserves the required schema. Check the publication report before consuming output. |
