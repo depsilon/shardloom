@@ -151,7 +151,10 @@ fn retained_result_json_and_prepared_sink_share_admission_after_projection() {
     // The projection has completed: holding the gate now must stop the prepared
     // JSON stage itself, not merely block that operation's preceding scan.
     scan_reached.recv_timeout(Duration::from_secs(5)).unwrap();
-    let admission = runtime.admission.lock().unwrap();
+    let admission = runtime
+        .admission
+        .enter(&shardloom_exec::compute_pool::CancellationToken::default())
+        .unwrap();
     resume.send(()).unwrap();
     let retained_thread = std::thread::spawn(move || {
         let result = arrays.to_bounded_json(&["metric".into(), "value".into()], 4096);

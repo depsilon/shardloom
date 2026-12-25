@@ -467,13 +467,15 @@ fn serving_queued_public_projection_cancels_before_provider_work_and_remains_reu
                 .prepare_projection(&["renamed_exact_key"], 4096, 1 << 20)
                 .unwrap()
                 .execute_with_cancellation(&token);
-            done.send(r.is_err()).unwrap();
+            done.send(r.err().map(|error| error.to_diagnostic().code))
+                .unwrap();
         });
         wait_for(|| session.admission_snapshot().unwrap().queued_calls == 1);
         cancellation.cancel();
-        assert!(receive(&result));
-        assert_eq!(session.io_snapshot().unwrap(), before);
+        let stopped = result.recv_timeout(DEADLINE);
         drop(held);
+        assert_eq!(stopped.unwrap().unwrap().as_str(), "SL_CANCELLED");
+        assert_eq!(session.io_snapshot().unwrap(), before);
     });
     exact(
         &source
@@ -722,6 +724,9 @@ fn serving_foreign_context_and_queued_source_generation_change_fail_before_reads
     assert_eq!(session.io_snapshot().unwrap(), before);
     assert!(source.prepare_count().execute().is_err());
 }
+
+#[path = "resident_mixed_admission_tests.rs"]
+mod mixed_admission_tests;
 
 #[path = "resident_serving_load_harness.rs"]
 mod load_harness;

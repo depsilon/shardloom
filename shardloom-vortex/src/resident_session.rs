@@ -50,6 +50,8 @@ pub(crate) use crate::source_identity::SourceIdentity;
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io", unix))]
 #[path = "resident_columnar_coverage.rs"]
 pub(crate) mod columnar_coverage;
+#[path = "resident_exclusive_admission.rs"]
+mod exclusive_admission;
 #[path = "resident_execution_context.rs"]
 mod execution_context;
 #[cfg(unix)]
@@ -144,7 +146,7 @@ struct RuntimeOwner {
     recursion_limit: RecursionLimit,
     runtime: CurrentThreadRuntime,
     _workers: ResidentWorkerGroup,
-    admission: Mutex<()>,
+    admission: exclusive_admission::ExclusiveAdmission,
     serving: Option<Arc<serving_admission::Admission>>,
     io_budget: Option<Arc<io_ownership::IoBudget>>,
     memory: LiveMemoryPool,
@@ -882,7 +884,7 @@ impl ResidentVortexSession {
             recursion_limit,
             runtime,
             _workers: workers,
-            admission: Mutex::new(()),
+            admission: exclusive_admission::ExclusiveAdmission::default(),
             serving: None,
             io_budget: None,
             #[cfg(unix)]
@@ -1939,8 +1941,8 @@ impl PreparedVortexCount {
         self.execute_with_cancellation(&CancellationToken::default())
     }
 
-    /// Execute a generation-validated footer count. In a serving session,
-    /// cancellation while queued is observed without waiting for bulk work.
+    /// Execute a generation-validated footer count. Both batch and serving
+    /// calls check cancellation and deadlines while waiting for admission.
     /// # Errors
     /// Rejects cancellation, source changes, or closed/full serving admission.
     pub fn execute_with_cancellation(&self, cancellation: &CancellationToken) -> Result<u64> {
@@ -2210,7 +2212,7 @@ impl PreparedVortexProjection {
     }
 
     /// Complete this projection with the supplied operation cancellation flag.
-    /// Queued serving calls cancel before provider work. Active calls check at
+    /// Queued calls can cancel before provider work. Active calls check at
     /// native array boundaries, then drain admitted I/O before releasing grants.
     /// # Errors
     /// Rejects cancellation, source changes, provider failures and resource bounds.

@@ -1,6 +1,10 @@
 //! Serialized complete-operation configuration over one retained native owner.
 
-use super::{ResidentVortexSession, resident_error};
+use super::{
+    ResidentVortexSession,
+    exclusive_admission::{ExclusiveAdmission, ExclusivePermit},
+    resident_error,
+};
 use shardloom_core::{
     ExecutionResourceRequest, ExecutionResources, FloatPolicy, RecursionLimit, Result,
 };
@@ -10,19 +14,17 @@ use shardloom_exec::{
 };
 use std::cell::Cell;
 use std::sync::{
-    Arc, Mutex, MutexGuard, TryLockError,
-    atomic::{AtomicBool, AtomicUsize, Ordering},
+    Arc,
+    atomic::{AtomicUsize, Ordering},
 };
 
 struct Owner {
     session: ResidentVortexSession,
     configured: ExecutionResources,
-    operations: Mutex<()>,
-    operation_thread: Mutex<Option<std::thread::ThreadId>>,
-    waiting_for_consumer: AtomicBool,
+    operations: ExclusiveAdmission,
 }
 
-struct OperationThread<'a>(&'a Mutex<Option<std::thread::ThreadId>>);
+struct OperationThread;
 
 thread_local! {
     // Lock ordering only: never stores data, resource grants or session owners.
@@ -67,20 +69,8 @@ impl ResidentOperationDependency {
     }
 }
 
-struct ConsumerWait<'a>(&'a AtomicBool);
-
-impl Drop for ConsumerWait<'_> {
+impl Drop for OperationThread {
     fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
-    }
-}
-
-impl Drop for OperationThread<'_> {
-    fn drop(&mut self) {
-        *self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         OPERATION_DEPTH.with(|depth| depth.set(depth.get() - 1));
     }
 }
@@ -101,8 +91,8 @@ pub struct ConfigurableResidentSession(Arc<Owner>);
 /// Retained arrays keep their memory ownership after the guard is released.
 pub struct ResidentOperationAdmission<'a> {
     // Clear recursion/lock-order tracking before releasing exclusive admission.
-    _thread: OperationThread<'a>,
-    _operation: MutexGuard<'a, ()>,
+    _thread: OperationThread,
+    _operation: ExclusivePermit<'a>,
     session: &'a ResidentVortexSession,
     resources: ExecutionResources,
 }
@@ -162,9 +152,7 @@ impl ConfigurableResidentSession {
         Ok(Self(Arc::new(Owner {
             session,
             configured,
-            operations: Mutex::new(()),
-            operation_thread: Mutex::new(None),
-            waiting_for_consumer: AtomicBool::new(false),
+            operations: ExclusiveAdmission::default(),
         })))
     }
 
@@ -239,55 +227,15 @@ impl ConfigurableResidentSession {
     ) -> Result<ResidentOperationAdmission<'_>> {
         crate::application_batch::check_application_callback_reentry()?;
         let resources = self.authorized(resources)?;
-        let thread = std::thread::current().id();
-        if self
-            .0
-            .operation_thread
-            .lock()
-            .map_err(|_| resident_error("operation thread ownership poisoned"))?
-            .as_ref()
-            == Some(&thread)
-        {
-            return Err(resident_error(
-                "recursive calls on the same operation controller are not admitted; retain a native source before entering a producer callback",
-            ));
-        }
-        let operation = loop {
-            cancellation.check()?;
-            match self.0.operations.try_lock() {
-                Ok(guard) => break guard,
-                Err(TryLockError::WouldBlock) => {
-                    if OPERATION_DEPTH.with(|depth| depth.get() != 0) {
-                        return Err(resident_error(
-                            "a nested operation cannot wait for another busy session; finish the other operation before transferring its columnar data",
-                        ));
-                    }
-                    if self.0.waiting_for_consumer.load(Ordering::Acquire) {
-                        return Err(resident_error(
-                            "another operation is waiting for its incremental consumer; continue or close that stream before starting another operation on this session",
-                        ));
-                    }
-                    std::thread::park_timeout(std::time::Duration::from_millis(5));
-                }
-                Err(TryLockError::Poisoned(_)) => {
-                    return Err(resident_error("operation resource admission poisoned"));
-                }
-            }
-        };
-        *self
-            .0
-            .operation_thread
-            .lock()
-            .map_err(|_| resident_error("operation thread ownership poisoned"))? = Some(thread);
+        let nested = ResidentOperationDependency::capture().nested;
+        let operation = self.0.operations.acquire(cancellation, nested)?;
         OPERATION_DEPTH.with(|depth| depth.set(depth.get() + 1));
-        let thread = OperationThread(&self.0.operation_thread);
+        let thread = OperationThread;
         cancellation.check()?;
         {
             // Also exclude any already-entered native operation while changing
             // the pool and CPU limits. Retained array drops need no admission.
-            let _native = self.0.session.0.admission.lock().map_err(|_| {
-                resident_error("session admission poisoned during resource configuration")
-            })?;
+            let _native = self.0.session.0.admission.acquire(cancellation, nested)?;
             cancellation.check()?;
             self.0
                 .session
@@ -322,21 +270,7 @@ impl ConfigurableResidentSession {
     /// # Errors
     /// Requires this thread to hold the controller's admitted operation.
     pub fn with_consumer_wait<T>(&self, wait: impl FnOnce() -> Result<T>) -> Result<T> {
-        if self
-            .0
-            .operation_thread
-            .lock()
-            .map_err(|_| resident_error("operation thread ownership poisoned"))?
-            .as_ref()
-            != Some(&std::thread::current().id())
-        {
-            return Err(resident_error(
-                "consumer waiting requires an admitted operation",
-            ));
-        }
-        self.0.waiting_for_consumer.store(true, Ordering::Release);
-        let _waiting = ConsumerWait(&self.0.waiting_for_consumer);
-        wait()
+        self.0.operations.with_consumer_wait(wait)
     }
 
     fn authorized(&self, resources: ExecutionResources) -> Result<ExecutionResources> {
@@ -549,11 +483,186 @@ mod tests {
     }
 
     #[test]
+    fn mixed_admission_deadline_waiting_for_native_access_preserves_the_current_grant() {
+        use std::time::{Duration, Instant};
+
+        let configured = resources(1 << 20, 1);
+        let controller = ConfigurableResidentSession::new(configured).unwrap();
+        let token = CancellationToken::default();
+        let session = controller
+            .with_resources(configured, &token, |session, _| Ok(session.clone()))
+            .unwrap();
+        let held = session
+            .0
+            .enter(super::super::CallClass::General, token.clone())
+            .unwrap();
+        let (done, completed) = std::sync::mpsc::channel();
+        let smaller = resources(1 << 19, 1);
+        let first = std::thread::scope(|scope| {
+            let attempt = scope.spawn(|| {
+                let deadline = token.with_deadline(Instant::now() + Duration::from_millis(150));
+                done.send(controller.with_resources(smaller, &deadline, |_, _| Ok(())))
+                    .unwrap();
+            });
+            let outcome = completed.recv_timeout(Duration::from_secs(5));
+            drop(held);
+            attempt.join().unwrap();
+            outcome
+        });
+        let error = first
+            .expect("deadline must finish before native grant release")
+            .unwrap_err();
+        assert_eq!(error.to_diagnostic().code.as_str(), "SL_TIMEOUT");
+        assert_eq!(
+            controller.snapshot().memory.limit_bytes,
+            configured.memory_bytes()
+        );
+        controller
+            .with_resources(smaller, &token, |session, grant| {
+                assert_eq!(grant, smaller);
+                assert_eq!(
+                    session.snapshot().memory.limit_bytes,
+                    smaller.memory_bytes()
+                );
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn mixed_admission_nested_worker_cannot_wait_to_reconfigure_a_busy_native_session() {
+        let configured = resources(1 << 20, 1);
+        let controller = ConfigurableResidentSession::new(configured).unwrap();
+        let other = ConfigurableResidentSession::new(configured).unwrap();
+        let token = CancellationToken::default();
+        let session = controller
+            .with_resources(configured, &token, |session, _| Ok(session.clone()))
+            .unwrap();
+        let held = session
+            .0
+            .enter(super::super::CallClass::General, token.clone())
+            .unwrap();
+        let outer = other.admit(configured, &token).unwrap();
+        let dependency = ResidentOperationDependency::capture();
+        let smaller = resources(1 << 19, 1);
+        std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    let bounded = token.with_deadline(
+                        std::time::Instant::now() + std::time::Duration::from_secs(5),
+                    );
+                    let attempt = dependency
+                        .run(|| controller.with_resources(smaller, &bounded, |_, _| Ok(())));
+                    assert!(
+                        attempt
+                            .unwrap_err()
+                            .to_string()
+                            .contains("nested operation cannot wait")
+                    );
+                    assert!(!ResidentOperationDependency::capture().nested);
+                })
+                .join()
+                .unwrap();
+        });
+        assert_eq!(
+            controller.snapshot().memory.limit_bytes,
+            configured.memory_bytes()
+        );
+        drop((outer, held));
+        controller
+            .with_resources(smaller, &token, |_, _| Ok(()))
+            .unwrap();
+    }
+
+    #[test]
+    fn mixed_admission_controller_waiters_notice_consumer_demand_and_leave_the_grant_intact() {
+        let configured = resources(1 << 20, 1);
+        let controller = ConfigurableResidentSession::new(configured).unwrap();
+        let token = CancellationToken::default();
+        let held = controller.admit(configured, &token).unwrap();
+        let (sent, received) = std::sync::mpsc::channel();
+        let before = controller.snapshot().memory;
+        std::thread::scope(|scope| {
+            let worker = scope.spawn(|| {
+                let result =
+                    controller.with_resources(resources(1 << 19, 1), &token, |_, _| Ok(()));
+                sent.send(result).unwrap();
+            });
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while controller.0.operations.waiting() == 0 && std::time::Instant::now() < end {
+                std::thread::yield_now();
+            }
+            let queued = controller.0.operations.waiting();
+            let refused = controller.with_consumer_wait(|| {
+                controller.with_consumer_wait(|| Ok(()))?;
+                // The inner guard must restore the outer wait. A caller
+                // arriving now also has to get an immediate refusal.
+                scope
+                    .spawn(|| {
+                        let bounded = token.with_deadline(
+                            std::time::Instant::now() + std::time::Duration::from_secs(5),
+                        );
+                        let later = controller.with_resources(configured, &bounded, |_, _| Ok(()));
+                        assert!(
+                            later
+                                .unwrap_err()
+                                .to_string()
+                                .contains("incremental consumer")
+                        );
+                    })
+                    .join()
+                    .unwrap();
+                Ok(received.recv_timeout(std::time::Duration::from_secs(5)))
+            });
+            let during = controller.snapshot().memory;
+            drop(held);
+            worker.join().unwrap();
+            assert_eq!(queued, 1);
+            let error = refused.unwrap().unwrap().unwrap_err();
+            assert!(error.to_string().contains("incremental consumer"));
+            assert_eq!(during, before);
+        });
+        assert_eq!(controller.0.operations.waiting(), 0);
+        assert!(!ResidentOperationDependency::capture().nested);
+        controller
+            .with_resources(configured, &token, |_, _| Ok(()))
+            .unwrap();
+    }
+
+    #[test]
+    fn mixed_admission_controller_unwind_does_not_leave_thread_state_or_admit_more_work() {
+        let configured = resources(4096, 1);
+        let controller = ConfigurableResidentSession::new(configured).unwrap();
+        let token = CancellationToken::default();
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _running = controller.admit(configured, &token).unwrap();
+            panic!("operation fixture unwind");
+        }));
+        assert!(unwound.is_err());
+        assert!(!ResidentOperationDependency::capture().nested);
+        assert!(
+            controller
+                .admit(configured, &token)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("admission poisoned")
+        );
+        let next = ConfigurableResidentSession::new(configured).unwrap();
+        next.with_resources(configured, &token, |_, _| Ok(()))
+            .unwrap();
+    }
+
+    #[test]
     fn queued_operation_cancels_without_waiting_for_the_running_call() {
         let configured = resources(1024, 1);
         let controller = ConfigurableResidentSession::new(configured).unwrap();
         let cancellation = CancellationToken::default();
-        let _running = controller.0.operations.lock().unwrap();
+        let _running = controller
+            .0
+            .operations
+            .enter(&CancellationToken::default())
+            .unwrap();
         std::thread::scope(|scope| {
             let (started, waiting) = std::sync::mpsc::channel();
             let (done, completed) = std::sync::mpsc::channel();

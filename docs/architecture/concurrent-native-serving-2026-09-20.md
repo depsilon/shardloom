@@ -1,5 +1,11 @@
 # Concurrent native serving
 
+This note records the September implementation and the provider version at
+that time. For current behavior, see [Concurrent Rust Sessions](../reference/resident-native-results.md#concurrent-rust-sessions).
+Both exclusive and serving calls now check cancellation and deadlines while
+queued. Only the explicit serving policy reserves separate lanes and bounds
+the ticket queue. The original load observations below have not been rerun.
+
 The bounded Rust admission and ownership implementation merged in PR #1455 under
 RFC 0044 and the maintainer's explicit native runtime completion priority. Native
 tests, bounded fixed-arrival load receipts and all remote checks pass. Production

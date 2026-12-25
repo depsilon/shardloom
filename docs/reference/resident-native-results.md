@@ -412,8 +412,14 @@ outside the native allocator and process RSS remain outside the reservation clai
 
 ## Concurrent Rust Sessions
 
-Ordinary sessions keep exclusive batch admission. Choose bounded concurrency
-explicitly when multiple callers share a session:
+Ordinary sessions run one call at a time. A queued call with a cancellation
+token can return `SL_CANCELLED` or `SL_TIMEOUT` while the earlier call is still
+running. The same applies when a resource override waits for native access.
+An expired waiter leaves the current CPU and memory grants intact. A nested
+operator should borrow the admitted context. Reentering the same session on
+its owning thread fails immediately.
+
+Choose bounded concurrency explicitly when multiple callers share a session.
 
 ```rust
 use shardloom_vortex::resident_session::{ResidentServingPolicy, ResidentVortexSession};
@@ -439,7 +445,9 @@ prepared count/projection returns separate queue and native service durations;
 complete delivery also includes the chosen result sink. I/O limits reject excess
 work explicitly. Cancellation is cooperative and drains already running reads.
 `admission_snapshot()` and `io_snapshot()` expose the corresponding counters.
-`close_admission()` rejects new/queued calls while active calls finish and drain.
+`close_admission()` cancels queued calls, returns their ticket credits and
+rejects subsequent calls. Active calls finish and drain. A caller can still
+read a previously returned result after the producing session is dropped.
 
 This policy is currently an explicit Rust surface; the broader public serving
 rollout and production-scale acceptance remain in the
@@ -590,10 +598,17 @@ not fabricate a row-execution report or independent correctness certificate.
 
 ### Shared-session serving scope
 
-The default exclusive batch session serializes admission. A short
-metadata count submitted while a scan holds admission waits for that scan to
-finish or return an error. Explicit serving sessions use the bounded policy
-described above. The earlier exclusive-session
+The default exclusive batch session serializes admission. A metadata count
+submitted during a scan waits for the scan unless the count is cancelled or
+its own deadline expires. The [mixed admission tests](../../shardloom-vortex/src/resident_mixed_admission_tests.rs)
+hold an actual scan open, cancel one waiter under memory pressure and let
+another finish. They also check serving ticket refunds and exact retained
+values after teardown. The [resource controller tests](../../shardloom-vortex/src/resident_operation_resources.rs)
+cover configuration waits and incremental consumers. These checks establish
+progress under controlled contention. They provide no latency or fairness
+guarantee for exclusive access.
+
+Explicit serving sessions use the bounded policy described above. The earlier exclusive-session
 [file-backed serving tests](../../shardloom-vortex/src/resident_file_serving_tests.rs)
 cover contended arrivals at P1/P4, complete ordered scan values, complete counts,
 cooperative scan cancellation after a native read returns, and recovery under

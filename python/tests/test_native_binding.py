@@ -1249,6 +1249,59 @@ assert later.row_count == 2
         rows, _ = plan.collect().row_export()
         self.assertEqual(rows, [{"id": 1}, {"id": 2}, {"id": 3}])
 
+    def test_queued_sql_deadline_leaves_running_row_import_and_retained_values_intact(self):
+        import threading
+        from collections.abc import Sequence
+
+        session = self.session(64 << 20, 2)
+        self.addCleanup(session.close)
+        retained = session.from_range("id", 0, 1, 3)
+        plan = session.sql("SELECT id FROM 'memory://ids'", sources=[("memory://ids", retained)])
+        expected = [{"id": 0}, {"id": 1}, {"id": 2}]
+        previous = plan.collect()
+        entered, release = threading.Event(), threading.Event()
+        results, errors = [], []
+
+        class Rows(Sequence):
+            def __len__(self):
+                return 1
+
+            def __getitem__(self, index):
+                if index != 0:
+                    raise IndexError(index)
+                entered.set()
+                if not release.wait(10):
+                    raise AssertionError("admission did not return while the producer was active")
+                return {"id": 42}
+
+        def import_rows():
+            try:
+                results.append(session.from_rows(Rows()))
+            except BaseException as error:
+                errors.append(error)
+
+        worker = threading.Thread(target=import_rows)
+        worker.start()
+        try:
+            self.assertTrue(entered.wait(5), "producer was not opened")
+            before = session.snapshot()
+            with self.assertRaisesRegex(RuntimeError, "deadline exceeded"):
+                plan.collect(resources=self.resources(32 << 20, 1), timeout=0.1)
+            self.assertTrue(worker.is_alive())
+            now = session.snapshot()
+            for key in ("completed_executions", "prepared_source_opens", "reserved_bytes"):
+                self.assertEqual(now[key], before[key], key)
+        finally:
+            release.set()
+            worker.join(10)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(errors, [])
+        self.assertEqual(len(results), 1)
+        imported = session.sql("SELECT id FROM 'memory://rows'", sources=[("memory://rows", results[0])])
+        self.assertEqual(imported.collect().row_export()[0], [{"id": 42}])
+        self.assertEqual(previous.row_export()[0], expected)
+        self.assertEqual(plan.collect().row_export()[0], expected)
+
     def test_native_stream_deadline_starts_on_demand_and_expires_during_consumer_wait(self):
         import time
 
