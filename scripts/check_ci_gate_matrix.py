@@ -90,7 +90,7 @@ REQUIRED_LANES: tuple[CiLane, ...] = (
             "cargo check --workspace --no-default-features",
             "cargo check -p shardloom-vortex --features upstream-vortex",
             "cargo check -p shardloom-vortex --features vortex-file-io",
-            "cargo check -p shardloom-vortex --features vortex-local-primitives",
+            "cargo clippy -p shardloom-vortex --lib --features vortex-local-primitives -- -D warnings",
             "cargo check -p shardloom-vortex --features vortex-encoded-read-spike",
             "cargo check -p shardloom-vortex --features release-user-surfaces",
             "cargo test --locked -p shardloom-vortex --lib --features release-user-surfaces,output-window-observation,native-plan-observation -- output_window_observation::tests credit_window::tests",

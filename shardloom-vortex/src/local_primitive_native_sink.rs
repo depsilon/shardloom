@@ -603,7 +603,7 @@ impl NativeSinkPlan {
             return SCAN_ROWS;
         }
         #[cfg(not(all(feature = "vortex-write", feature = "universal-format-io")))]
-        let _ = format;
+        let _ = (self, format);
         result_rows
     }
 

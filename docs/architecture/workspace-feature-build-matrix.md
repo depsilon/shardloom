@@ -25,7 +25,7 @@ plan_workspace_feature_build_matrix()
 | `no_default_features` | `cargo check --workspace --no-default-features` | Ensure default-free report surfaces still compile. |
 | `upstream_vortex` | `cargo check -p shardloom-vortex --features upstream-vortex` | Validate upstream Vortex dependency linkage posture. |
 | `vortex_file_io` | `cargo check -p shardloom-vortex --features vortex-file-io` | Validate Vortex file-I/O feature-gated surfaces compile. |
-| `vortex_local_primitives` | `cargo check -p shardloom-vortex --features vortex-local-primitives` | Validate local primitive feature-gated surfaces compile. |
+| `vortex_local_primitives` | `cargo clippy -p shardloom-vortex --lib --features vortex-local-primitives -- -D warnings` | Compile and lint the local primitive library without requiring writes or compatibility readers. |
 | `vortex_encoded_read_spike` | `cargo check -p shardloom-vortex --features vortex-encoded-read-spike` | Validate encoded-read spike feature-gated surfaces compile. |
 | `packaging_deployment` | `cargo test -p shardloom-contract-tests --test conda_packaging_recipes` | Validate current packaging/deployment recipe contracts. |
 | `release_user_surfaces` | `cargo check -p shardloom-vortex --features release-user-surfaces` | Validate the shared native engine with local adapters and requested outputs. |

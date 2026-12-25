@@ -2280,7 +2280,7 @@ fn workspace_feature_build_matrix_rows() -> Vec<WorkspaceFeatureBuildMatrixRow> 
         WorkspaceFeatureBuildMatrixRow::required(
             "shardloom-vortex",
             WorkspaceFeatureBuildMatrixFeatureSet::VortexLocalPrimitives,
-            "cargo check -p shardloom-vortex --features vortex-local-primitives",
+            "cargo clippy -p shardloom-vortex --lib --features vortex-local-primitives -- -D warnings",
             true,
         ),
         WorkspaceFeatureBuildMatrixRow::required(
@@ -3288,6 +3288,11 @@ mod tests {
         assert!(report.rows.iter().any(|row| {
             row.feature_set == WorkspaceFeatureBuildMatrixFeatureSet::AllFeatures
                 && row.command == "cargo check --workspace --all-features"
+        }));
+        assert!(report.rows.iter().any(|row| {
+            row.feature_set == WorkspaceFeatureBuildMatrixFeatureSet::VortexLocalPrimitives
+                && row.command
+                    == "cargo clippy -p shardloom-vortex --lib --features vortex-local-primitives -- -D warnings"
         }));
         assert!(report.rows.iter().any(|row| {
             row.feature_set == WorkspaceFeatureBuildMatrixFeatureSet::FutureFoundryOptional

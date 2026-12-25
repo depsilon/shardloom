@@ -145,7 +145,9 @@ fn validated_input(prepared: &PreparedVortexRelational, node: &Node, probe: bool
                             && provider::validated_payload(file, name, dtype))
             })
         }
-        _ => false,
+        ScanSource::Memory(_) => false,
+        #[cfg(feature = "vortex-write")]
+        ScanSource::OwnedArray { .. } => false,
     }
 }
 
