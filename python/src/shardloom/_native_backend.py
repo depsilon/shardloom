@@ -152,25 +152,32 @@ def _spill_argument(spill):
 class NativePlanState:
     """One declaration per immutable owner. All access holds the state lock."""
 
-    __slots__ = ("lock", "registry", "key", "plan", "__weakref__")
+    __slots__ = ("lock", "registry", "key", "plan", "spill", "__weakref__")
 
     def __init__(self):
         self.lock = threading.Lock()
-        self.registry = self.key = self.plan = None
+        self.registry = self.key = self.plan = self.spill = None
 
-    def lookup(self, backend, key):
-        if self.registry is backend._plans and self.key == key:
+    def lookup(self, backend, key, spill, inspect_only=False):
+        if self.registry is not backend._plans or self.plan is None or self.key != key:
+            return None
+        if self.spill == spill:
             return self.plan
-        return None
+        # Spill policy belongs to execution. Keep one active binding per
+        # owner and never evict a prepared action just to inspect a graph.
+        plan = _checked_native_call(self.plan.with_spill, spill)
+        if not inspect_only:
+            self.plan, self.spill = plan, spill
+        return plan
 
-    def publish(self, backend, key, plan):
+    def publish(self, backend, key, plan, spill):
         # A registry holds weak references only. Its identity outlives a
         # recycled backend address without keeping the client itself alive.
         if self.registry is not backend._plans:
             with backend._plans_lock:
                 backend._plans.add(self)
             self.registry = backend._plans
-        self.key, self.plan = key, plan
+        self.key, self.plan, self.spill = key, plan, spill
 
 
 def execution_envelope(fields, *, result=None, operation="collect"):
@@ -275,7 +282,7 @@ class NativeBackend(_NativeMethods):
                 # different client since this registry saw it.
                 if state.registry is self._plans and state.plan is not None:
                     _checked_native_call(state.plan.release_prepared)
-                    state.key, state.plan = None, None
+                    state.key, state.plan, state.spill = None, None, None
 
     def _plan(self, request, allocation, *, resources=None, inspect_only=False):
         if request.get("fanout_outputs") and request.get("requested_output", "collect") == "collect":

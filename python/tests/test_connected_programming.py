@@ -96,6 +96,51 @@ class ConnectedProgrammingTests(unittest.TestCase):
             self.assertEqual(renamed.collect().to_rows(), ({"id": 13},))
             self.assertEqual(leaf.collect().to_rows(), ({"ticket": 13},))
 
+    def test_changing_spill_shares_declarations_and_owners_but_never_prepared_work(self):
+        from shardloom._native_backend import NativePlanState
+
+        ctx = self.context()
+        backend = ctx.client._native_backend_for()
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(backend, "session", wraps=backend.session) as session:
+            queries = ctx.sql(
+                "SELECT v FROM items WHERE v > :floor ORDER BY v",
+                relations={"items": ctx.from_rows([{"v": 7}, {"v": 3}])}, parameters={"floor": 1},
+            )
+            options = {"workspace": directory, "quota_bytes": 8 << 20, "buffer_bytes": 1 << 20}
+            first = backend.declaration(queries)
+            self.assertEqual(queries.collect().to_rows(), ({"v": 3}, {"v": 7}))
+            with self.assertRaises(self.sl.ShardLoomCommandError):
+                queries.collect(spill="bad-json", check=True)
+            result = queries.collect(spill=options, check=True)
+            self.assertTrue(result.envelope.field_bool("relational_spill_requested"))
+            self.assertEqual(result.envelope.field_int("relational_spill_quota_bytes"), 8 << 20)
+            self.assertEqual(result.to_rows(), ({"v": 3}, {"v": 7}))
+            spilled = backend.declaration(queries, spill=dict(reversed(list(options.items()))))
+            self.assertIsNot(first, spilled)
+            self.assertIs(queries._native_plan.plan, spilled)
+            self.assertEqual(queries.explain(check=True).field("data_read"), "false")
+            self.assertIs(queries._native_plan.plan, spilled)
+            unspilled = queries.collect(check=True)
+            self.assertFalse(unspilled.envelope.field_bool("relational_spill_requested"))
+            self.assertEqual(unspilled.to_rows(), result.to_rows())
+            self.assertIsNot(queries._native_plan.plan, spilled)
+            self.assertEqual(list(Path(directory).iterdir()), [])
+            self.assertEqual(session.sql.call_count, 1)
+
+            state = NativePlanState()
+            request = dict(sql_statement="SELECT 1 AS k", _native_plan=state)
+            original = backend._plan(request, None)
+            changed = backend._plan(dict(request, spill=options), None)
+            self.assertIsNot(changed, original)
+            self.assertIs(changed, backend._plan(dict(request, spill=options), None))
+            self.assertEqual(session.sql.call_count, 2)
+            self.assertIsNot(backend._plan(dict(request, sql_statement="SELECT 2 AS k"), None), original)
+            self.assertEqual(session.sql.call_count, 3)
+            ctx.client.release_prepared()
+            self.assertIsNone(state.plan)
+            self.assertIsNone(queries._native_plan.plan)
+
     def test_mapping_uses_the_same_client_release_boundary(self):
         from shardloom._native_backend import NativePlanState
 

@@ -37,13 +37,25 @@ conda build "${options[@]}" packaging/conda/shardloom-python
 conda build -c "file://$channel" "${options[@]}" packaging/conda/shardloom
 ```
 
-The [installed native test](shardloom-native/run_test.py) verifies the
-extension and CLI inside the test prefix. It executes a grouped transform
-against a declared Arrow handle, checks the native spill grant and scratch
-cleanup, publishes one Parquet directory and checks
-every returned row with PyArrow. The test host supplies local handles.
-Use an authorized Foundry enrollment to verify real transaction semantics,
-the build and execution environments, CPU, Python, libc and Arrow exchange.
+The [installed native test](shardloom-native/run_test.py) runs in the Conda
+test prefix and in each CI wheel environment. To check a separate installed
+environment that includes PyArrow, run this from the repository root.
+
+```sh
+python -I packaging/conda/shardloom-native/run_test.py
+```
+
+The check loads the extension and CLI from the installed package. A local
+host supplies a pinned two-file sales view and an Arrow lookup. One native
+join and grouping combines matching keys across the parts. PyArrow reads
+every output row independently. A second, declined handoff must withdraw
+only its own file, preserve the accepted rows and leave no job scratch.
+
+The JSON record includes both installed binary hashes, OS, architecture,
+Linux libc, Python and PyArrow. The [wheel jobs](../../scripts/ci_native_package.py)
+compare each interpreter's record with the sealed artifacts. This check
+does not access Foundry. Run it in the actual build and execution environments
+before testing managed inputs and transactions there.
 
 `shardloom release-plan --format json` exposes the
 `shardloom.conda_build_install_certification.v1` report. Public distribution

@@ -13,6 +13,7 @@ from typing import Any
 from ._ai_contract import AIWorkflowBoundaryError
 from ._compat import dataclass
 from .errors import ShardLoomCommandError
+from ._native_generation import generation_matches, local_generation
 
 
 def _changed(message):
@@ -20,22 +21,6 @@ def _changed(message):
         "SL_AI_SOURCE_GENERATION_CHANGED", message,
         suggested_next_step="Re-open the dataset on the new committed source generation.",
     )
-
-
-def _operation(owner):
-    from ._native_backend import native_resources
-    from .execution_resources import local_resources
-
-    budget = local_resources(inherited=owner.resources, limits=owner.resource_limits)
-    backend = owner.client._native_backend_for(budget)
-    return backend, dict(resources=native_resources(backend.module, budget), timeout=backend.timeout)
-
-
-def _capture(sources, owner, destination=None):
-    from ._native_backend import _checked_native_call
-
-    backend, options = _operation(owner)
-    return _checked_native_call(sources.capture, backend.session, destination=destination, **options)
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,14 +70,10 @@ class SourceGenerationToken:
 
     def _verify(self, owner, destination=None):
         try:
-            if self._sources is not None:
-                if owner is None:
-                    from ._native_backend import _checked_native_call
-                    digest = _checked_native_call(self._sources.current_generation, timeout=self._timeout)
-                else:
-                    digest, _ = _capture(self._sources, owner, destination)
-                if digest != self._digest:
-                    raise _changed("local input files or membership changed")
+            if self._sources is not None and not generation_matches(
+                self._sources, self._digest, self._timeout, owner, destination,
+            ):
+                raise _changed("local input files or membership changed")
             if self.snapshots:
                 current = SourceGenerationToken.from_paths([s[0] for s in self.snapshots])
                 if current.snapshots != self.snapshots:
@@ -122,17 +103,13 @@ def generation_id(token, ctx, *, destination=None):
 
 def bound_generation(frame, supplied, *, inspect_only=False):
     """Bind actual used file leaves without retaining plans, results or producers."""
-    from ._native_backend import _checked_native_call
-
-    backend, options = _operation(frame)
-    plan = backend.declaration(frame, inspect_only=inspect_only)
-    sources = _checked_native_call(plan.local_sources, **options)
-    if sources is None:
+    current = local_generation(frame, inspect_only=inspect_only)
+    if current is None:
         generation_id(supplied, frame)
         return supplied
     if supplied is not None and not isinstance(supplied, SourceGenerationToken):
         raise _changed("expected a source generation token")
-    digest, collection = _capture(sources, frame)
+    sources, digest, collection, timeout = current
     if supplied is not None:
         if supplied._sources is None:
             generation_id(supplied, frame)
@@ -144,7 +121,7 @@ def bound_generation(frame, supplied, *, inspect_only=False):
         # Rebind checks to this session even when the original context closed.
         if supplied.snapshots or digest != supplied._digest:
             raise _changed("generation differs from the sources used by the plan")
-    return SourceGenerationToken((), sources, digest, backend.timeout)
+    return SourceGenerationToken((), sources, digest, timeout)
 
 
 def dataset_generation(source, token):

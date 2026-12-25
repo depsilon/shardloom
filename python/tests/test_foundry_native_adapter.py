@@ -453,6 +453,121 @@ class FoundryNativeAdapterIntegrationTests(unittest.TestCase):
         self.assertEqual(list(target.iterdir()), [])
         self.assertEqual(list((self.root / "job_spill").iterdir()), [])
 
+    def test_pinned_views_require_host_evidence_before_any_data_read(self) -> None:
+        reads = []
+
+        class Unpinned:
+            def arrow(inner, mode="current"):
+                reads.append(mode)
+                return self.pa.table({"k": [1]})
+
+        for field, wanted in (("snapshot_id", "snap9"), ("transaction_rid", "tx9"),
+                              ("branch", "dev"), ("rid", "ri.missing")):
+            source = Unpinned()
+            out = _MockArrowOutput(self.root / "unused.parquet")
+            with self.subTest(field=field), self.assertRaises(FoundryBoundaryError) as refused:
+                execute_foundry_transform(
+                    inputs=[FoundryInputSpec("a", source), FoundryInputSpec("b", source, **{field: wanted})],
+                    output=FoundryOutputSpec(out), resources=self.resources,
+                    sql="SELECT a.k FROM a JOIN b ON a.k = b.k",
+                )
+            self.assertEqual(refused.exception.code, "SL_FOUNDRY_RESOURCE_MISMATCH")
+            self.assertEqual(reads, [])
+            self.assertEqual(out.write_calls, 0)
+
+        for snapshot in (True, 1.0, "", "  ", object()):
+            handle = Unpinned()
+            handle.snapshot_id = snapshot
+            with self.subTest(snapshot=snapshot), self.assertRaises(FoundryBoundaryError):
+                execute_foundry_transform(
+                    inputs=[FoundryInputSpec("a", handle, snapshot_id=str(snapshot))],
+                    output=FoundryOutputSpec(out), resources=self.resources, sql="SELECT * FROM a",
+                )
+        self.assertEqual(reads, [])
+
+    def test_previous_managed_view_uses_its_own_pin_and_declared_empty_schema(self) -> None:
+        calls = []
+
+        class Managed:
+            rid = "ri.managed"
+            branch = "master"
+            snapshot_id = 45
+
+            def arrow(inner, *, mode="added", schema=None):
+                calls.append((mode, schema))
+                if mode == "previous":
+                    if schema is None:
+                        raise ValueError("the first previous view requires a schema")
+                    return self.pa.Table.from_batches([], schema=schema)
+                return self.pa.table({"k": [3]})
+
+        source = Managed()
+        out = _MockArrowOutput(self.root / "previous.parquet")
+
+        def read(pin):
+            return execute_foundry_transform(
+                inputs=[FoundryInputSpec("src", source, resource_kind="foundry_managed_iceberg",
+                                         read_mode="previous", schema={"k": "int64"}, snapshot_id=pin)],
+                output=FoundryOutputSpec(out), resources=self.resources, sql="SELECT * FROM src",
+            )
+
+        with self.assertRaises(FoundryBoundaryError) as missing:
+            read(45)
+        self.assertEqual(missing.exception.code, "SL_FOUNDRY_RESOURCE_MISMATCH")
+        self.assertEqual(calls, [])
+        initial = read(None)
+        self.assertIsNone(initial.inputs[0]["snapshot_id"])
+        self.assertEqual(out.last_table.num_rows, 0)
+        self.assertEqual(out.last_table.schema.field("k").type, self.pa.int64())
+        source.previous_snapshot_id = 44
+        replay = read(44)
+        self.assertEqual(replay.inputs[0]["snapshot_id"], 44)
+        self.assertEqual([mode for mode, _ in calls], ["previous", "previous"])
+        for _, schema in calls:
+            self.assertEqual(schema.names, ["k"])
+            self.assertEqual(schema.field("k").type, self.pa.int64())
+
+    def test_pinned_managed_aliases_share_only_one_mode_and_reject_lost_generation(self) -> None:
+        calls = []
+
+        class Managed:
+            rid = "ri.managed"
+            branch = "master"
+            snapshot_id = 44
+            previous_snapshot_id = 43
+
+            def arrow(inner, mode, /):
+                calls.append(mode)
+                return self.pa.table({"k": [{"current": 4, "previous": 3, "added": 1}[mode]]})
+
+        source = Managed()
+        def request(alias, mode, pin):
+            return FoundryInputSpec(alias, source, read_mode=mode, snapshot_id=pin,
+                                    resource_kind="foundry_managed_iceberg")
+
+        out = _MockArrowOutput(self.root / "four.parquet")
+        views = [request("a", "current", 44), request("b", "current", 44),
+                 request("p", "previous", 43), request("c", "added", 44)]
+        report = execute_foundry_transform(
+            inputs=views, output=FoundryOutputSpec(out), resources=self.resources,
+            sql="SELECT a.k+b.k+p.k+c.k AS n FROM a CROSS JOIN b CROSS JOIN p CROSS JOIN c",
+        )
+        self.assertEqual([v["snapshot_id"] for v in report.inputs], [44, 44, 43, 44])
+        self.assertEqual(calls, ["current", "previous", "added"])
+        self.assertEqual(out.last_table.to_pydict(), {"n": [12]})
+
+        def lose_pin(_ctx, relations):
+            source.snapshot_id = None
+            return relations["a"]
+
+        with self.assertRaises(FoundryBoundaryError) as missing:
+            execute_foundry_transform(
+                inputs=[views[0]], output=FoundryOutputSpec(out), resources=self.resources, transform=lose_pin,
+            )
+        self.assertEqual(missing.exception.code, "SL_FOUNDRY_RESOURCE_MISMATCH")
+        self.assertEqual(out.write_calls, 1)
+        self.assertEqual(self.pq.read_table(out.dest_file).to_pydict(), {"n": [12]})
+
     def test_managed_table_uses_declared_view_and_publishes_through_arrow(self) -> None:
         input_table = self.pa.table({"k": ["a", "a", "b"], "n": [1, 3, 2]})
         modes = []
@@ -517,13 +632,14 @@ class FoundryNativeAdapterIntegrationTests(unittest.TestCase):
 
     def test_declared_local_file_cannot_expand_into_a_glob_or_manifest(self) -> None:
         self.pq.write_table(self.pa.table({"a": [10]}), self.root / "other.parquet")
-        for name in ("*.parquet", "input.manifest", "input.vortex-manifest"):
+        for name in ("*.parquet", "input.manifest", "input.vortex-manifest", "input.json"):
             with self.subTest(name=name):
                 path = self.root / name
+                fmt = "vortex" if name.endswith(".json") else "parquet"
                 path.write_bytes(b"{}")
                 with self.assertRaises(FoundryBoundaryError) as error:
                     execute_foundry_transform(
-                        inputs=[FoundryInputSpec("raw", _MockPathInput(path), input_format="parquet")],
+                        inputs=[FoundryInputSpec("raw", _MockPathInput(path), input_format=fmt)],
                         output=FoundryOutputSpec(_MockArrowOutput(self.root / "unsafe.parquet")),
                         sql="SELECT * FROM raw", resources=self.resources,
                     )
@@ -726,6 +842,510 @@ class FoundryNativeAdapterIntegrationTests(unittest.TestCase):
                 )
         self.assertEqual(reads, [])
 
+    def test_repeated_declared_arrow_view_uses_one_read_and_one_exchange_charge(self) -> None:
+        calls = []
+        table = self.pa.table({"k": range(400)})
+
+        class Declared(_MockArrowInput):
+            def arrow(inner):
+                calls.append(True)
+                return super().arrow()
+
+        source = Declared(table)
+        profile = map_foundry_resources(
+            container_memory_bytes=64 << 20, max_parallelism=1, python_headroom_bytes=5000,
+        )
+        out = _MockArrowOutput(self.root / "declared.parquet")
+        report = execute_foundry_transform(
+            inputs=[FoundryInputSpec(alias, source, schema={"k": "int64"}) for alias in ("a", "b")],
+            output=FoundryOutputSpec(out), resources=profile,
+            sql="SELECT COUNT(*) AS n FROM a JOIN b ON a.k = b.k",
+        )
+        self.assertEqual(calls, [True])
+        self.assertEqual(out.last_table.to_pydict(), {"n": [400]})
+        self.assertEqual(report.resource_allocation["arrow_exchange_bytes"],
+                         table.get_total_buffer_size() + out.last_table.get_total_buffer_size())
+
+    def test_managed_file_view_must_remain_resolved_through_publication(self) -> None:
+        part = self.root / "managed.parquet"
+        self.pq.write_table(self.pa.table({"k": [42]}), part)
+        for stage in ("acquire", "declare", "staging"):
+            with self.subTest(stage=stage):
+                class Managed(_MockPathInput):
+                    provides_resolved_snapshot = True
+
+                    def path(inner):
+                        if stage == "acquire":
+                            inner.provides_resolved_snapshot = False
+                        return super().path()
+
+                handle = Managed(part)
+
+                def transform(_ctx, frames):
+                    if stage == "declare":
+                        handle.provides_resolved_snapshot = False
+                    return frames["t"]
+
+                class Output(_MockPathContextOutput):
+                    @contextmanager
+                    def path_for_write_table(inner):
+                        with super().path_for_write_table() as path:
+                            yield path
+                            if stage == "staging":
+                                handle.provides_resolved_snapshot = False
+
+                output = Output(self.root / stage)
+                with self.assertRaises(FoundryBoundaryError) as changed:
+                    execute_foundry_transform(
+                        inputs=[FoundryInputSpec("t", handle, resource_kind="foundry_managed_iceberg")],
+                        output=FoundryOutputSpec(output), transform=transform, resources=self.resources,
+                    )
+                self.assertEqual(changed.exception.code, "SL_FOUNDRY_RESOURCE_MISMATCH")
+                self.assertEqual(output.committed, 0)
+                self.assertFalse(output.dest_dir.exists())
+                if stage == "staging":
+                    self.assertEqual(list(output._pending_dir.iterdir()), [])
+                else:
+                    self.assertEqual(output.modes, [])
+
+    def test_file_aliases_share_only_a_matching_immutable_declaration(self) -> None:
+        part = self.root / "source.parquet"
+        self.pq.write_table(self.pa.table({"k": [7]}), part)
+        reads = []
+
+        class Input(_MockPathInput):
+            def path(inner):
+                reads.append(True)
+                return super().path()
+
+        handle = Input(part)
+        schema = {"k": "int64"}
+        first = FoundryInputSpec("a", handle, schema=schema)
+        schema["k"] = "utf8"
+        with self.assertRaises(TypeError):
+            first.schema["k"] = "utf8"
+        specs = [first, FoundryInputSpec("b", handle, schema={"k": "int64"}),
+                 FoundryInputSpec("c", handle, schema=schema)]
+        out = _MockArrowOutput(self.root / "aliased.parquet")
+        execute_foundry_transform(
+            inputs=specs, output=FoundryOutputSpec(out), resources=self.resources, sql="SELECT k FROM a",
+        )
+        self.assertEqual(reads, [True, True])
+        self.assertEqual(out.last_table.to_pydict(), {"k": [7]})
+
+    def test_declared_previous_schemas_cannot_change_during_host_reads_or_cross_aliases(self) -> None:
+        fields = {"k": {"type": "int64", "nullable": True}}
+        collected = []
+
+        class Previous:
+            rid = "ri.previous"
+            branch = "master"
+            previous_snapshot_id = 3
+
+            def arrow(inner, *, mode, schema):
+                self.assertEqual(mode, "previous")
+                collected.append(schema.field("k").type)
+                fields["k"]["type"] = "utf8"
+                return self.pa.Table.from_batches([], schema=schema)
+
+        source = Previous()
+        inputs = [
+            FoundryInputSpec(name, source, schema=schema, read_mode="previous")
+            for name, schema in (("a", fields), ("b", {"k": "int64"}), ("c", {"k": "utf8"}))
+        ]
+        out = _MockArrowOutput(self.root / "empty.parquet")
+        execute_foundry_transform(
+            inputs=inputs, output=FoundryOutputSpec(out),
+            resources=self.resources, sql="SELECT * FROM a",
+        )
+        self.assertEqual(collected, [self.pa.int64(), self.pa.string()])
+        self.assertEqual(out.last_table.num_rows, 0)
+        self.assertEqual(out.last_table.schema.field("k").type, self.pa.int64())
+
+    def test_injected_pending_record_at_install_preserves_owner_without_an_orphan(self) -> None:
+        store = IncrementalCheckpointStore(self.root / "checkpoint.json")
+        first = self.pa.table({"k": ["x"], "v": [5]})
+        self._maintain(first, store=store)
+        parent = store.path.read_bytes()
+        prior_state = next(self.root.rglob("groups.vortex"))
+        original = os.link
+
+        def competing_writer(src, dst, *args, **kwargs):
+            if Path(dst) == store._pending:
+                store._pending.write_bytes(parent)
+            return original(src, dst, *args, **kwargs)
+
+        output = _MockPathContextOutput(self.root / "target")
+        with patch("os.link", side_effect=competing_writer), self.assertRaises(FoundryBoundaryError) as error:
+            self._maintain(
+                first, tx="tx-2", previous="tx-1", store=store, output=FoundryOutputSpec(output),
+            )
+        self.assertEqual(error.exception.code, "SL_INCREMENTAL_CORRUPT_CHECKPOINT")
+        self.assertEqual(output.committed, 0)
+        self.assertEqual(store.path.read_bytes(), parent)
+        self.assertEqual(store._pending.read_bytes(), parent)
+        self.assertEqual(list(self.root.rglob("groups.vortex")), [prior_state])
+        self.assertEqual(list(self.root.glob(".ckpt-*")), [])
+
+    def test_pending_confirmation_checks_the_last_directory_sync_before_commit(self) -> None:
+        from shardloom import _foundry_checkpoint as checkpoint
+
+        original = checkpoint._sync_directory
+        for what in ("destination", "slot"):
+            with self.subTest(what=what):
+                store = IncrementalCheckpointStore(self.root / f"{what}.json")
+                out = _MockPathContextOutput(self.root / what)
+                first = self.pa.table({"k": ["x"], "v": [3]})
+                changed = []
+
+                def change_after_install(directory):
+                    original(directory)
+                    if directory == self.root and not changed and store._pending.exists():
+                        changed.append(True)
+                        if what == "destination":
+                            out.branch = "other"
+                        else:
+                            store._pending.write_bytes(b"unexpected record")
+
+                with patch.object(checkpoint, "_sync_directory", change_after_install), \
+                        self.assertRaises(FoundryBoundaryError) as error:
+                    self._maintain(first, store=store, output=FoundryOutputSpec(out))
+                self.assertEqual(changed, [True])
+                self.assertEqual(out.committed, 0)
+                self.assertFalse(out.dest_dir.exists())
+                self.assertFalse(store.path.exists())
+                if what == "destination":
+                    self.assertEqual(error.exception.code, "SL_FOUNDRY_RESOURCE_MISMATCH")
+                    self.assertFalse(store._pending.exists())
+                    self.assertFalse(list(self.root.rglob("groups.vortex")))
+                else:
+                    self.assertEqual(error.exception.code, "SL_INCREMENTAL_CORRUPT_CHECKPOINT")
+                    self.assertEqual(store._pending.read_bytes(), b"unexpected record")
+
+    def test_staged_input_mutations_during_checkpoint_io_cannot_reach_commit(self) -> None:
+        from shardloom import _foundry_checkpoint as checkpoint
+
+        store = IncrementalCheckpointStore(self.root / "checkpoint.json")
+        first = self.pa.table({"k": ["x"], "v": [5]})
+        out = _MockPathContextOutput(self.root / "target")
+        original = checkpoint._payload_checksum
+
+        def change_part(file):
+            digest = original(file)
+            part, = out._pending_dir.glob("*.parquet")
+            part.write_bytes(b"host edited the output")
+            return digest
+
+        with patch.object(checkpoint, "_payload_checksum", change_part), self.assertRaises(FoundryBoundaryError) as bad:
+            self._maintain(first, store=store, output=FoundryOutputSpec(out))
+        self.assertEqual(bad.exception.code, "SL_FOUNDRY_PUBLICATION_FAILED")
+        self.assertEqual(out.committed, 0)
+        self.assertFalse(store.path.exists())
+        self.assertFalse(store._pending.exists())
+        self.assertEqual(list(self.root.rglob("groups.vortex")), [])
+        self.assertEqual((out._pending_dir / "part-00000.parquet").read_bytes(), b"host edited the output")
+
+    def test_checkpoint_rechecks_both_slots_before_publishing_or_replaying(self) -> None:
+        for phase in ("parent", "pending", "replay"):
+            with self.subTest(phase=phase):
+                store = IncrementalCheckpointStore(self.root / f"{phase}.json")
+                target = self.root / phase
+                first = self.pa.table({"k": ["x"], "v": [5]})
+                self._maintain(first, store=store, output=FoundryOutputSpec(_MockPathContextOutput(target)))
+                prior = store.path.read_bytes()
+                delta = self.pa.table({"k": ["x"], "v": [2], "op": ["insert"]})
+                if phase == "replay":
+                    rejected = _MockPathContextOutput(target)
+                    with patch.object(rejected, "commit", return_value=False), self.assertRaises(FoundryBoundaryError):
+                        self._maintain(None, tx="tx-2", previous="tx-1", delta=delta, store=store,
+                                       output=FoundryOutputSpec(rejected))
+                    self.assertTrue(store._pending.exists())
+
+                class Output(_MockPathContextOutput):
+                    @contextmanager
+                    def path_for_write_table(inner):
+                        with super().path_for_write_table() as path:
+                            yield path
+                            if phase == "parent":
+                                store.path.unlink()
+                            else:
+                                store._pending.write_bytes(prior)
+
+                out = Output(target)
+                with self.assertRaises(FoundryBoundaryError) as error:
+                    self._maintain(None, tx="tx-2", previous="tx-1", delta=delta, store=store,
+                                   output=FoundryOutputSpec(out))
+                self.assertEqual(error.exception.code, "SL_INCREMENTAL_CORRUPT_CHECKPOINT")
+                self.assertEqual(out.committed, 0)
+                self.assertEqual(self.pq.read_table(target)["sum_v"].to_pylist(), [5])
+                if phase == "parent":
+                    self.assertFalse(store._pending.exists())
+                else:
+                    self.assertEqual(store._pending.read_bytes(), prior)
+
+    def test_only_a_bound_interval_can_share_prior_or_added_aliases(self) -> None:
+        calls = []
+
+        class View:
+            rid = "ri.view"
+            branch = "master"
+            end_transaction_rid = "tx-2"
+            snapshot_id = 44
+
+            def arrow(inner, mode):
+                calls.append(mode)
+                return self.pa.table({"k": [len(calls)]})
+
+        for mode in ("previous", "added"):
+            for pinned in (False, True):
+                calls.clear()
+                source = View()
+                if pinned:
+                    source.start_transaction_rid = "tx-1"
+                with self.subTest(mode=mode, pinned=pinned):
+                    out = _MockArrowOutput(self.root / "range.parquet")
+                    execute_foundry_transform(
+                        inputs=[FoundryInputSpec(name, source, read_mode=mode) for name in ("a", "b")],
+                        output=FoundryOutputSpec(out), resources=self.resources,
+                        sql="SELECT a.k + b.k AS n FROM a CROSS JOIN b",
+                    )
+                    self.assertEqual(calls, [mode] * (1 if pinned else 2))
+                    self.assertEqual(out.last_table.to_pydict(), {"n": [2 if pinned else 3]})
+
+    def test_changing_another_handle_during_binding_cannot_open_its_new_view(self) -> None:
+        calls = []
+
+        class Source:
+            end_transaction_rid = "tx-1"
+
+            def arrow(inner, mode):
+                calls.append(inner)
+                other.end_transaction_rid = "tx-2"
+                return self.pa.table({"k": [3]})
+
+        first, other = Source(), Source()
+        with self.assertRaises(FoundryBoundaryError) as changed:
+            execute_foundry_transform(
+                inputs=[FoundryInputSpec("a", first), FoundryInputSpec("b", other)],
+                output=FoundryOutputSpec(_MockArrowOutput(self.root / "unpublished.parquet")),
+                resources=self.resources, sql="SELECT * FROM b",
+            )
+        self.assertEqual(changed.exception.code, "SL_FOUNDRY_RESOURCE_MISMATCH")
+        self.assertEqual(calls, [first])
+
+    def test_single_part_directory_keeps_its_membership_through_a_sql_declaration(self) -> None:
+        root = self.root / "parts"
+        root.mkdir()
+        (root / "a.jsonl").write_text('{"k":3}\n', encoding="utf-8")
+        out = _MockArrowOutput(self.root / "unpublished.parquet")
+
+        def plan(ctx, frames):
+            result = ctx.sql("SELECT k FROM src", relations=frames)
+            (root / "b.jsonl").write_text('{"k":9}\n', encoding="utf-8")
+            return result
+
+        with self.assertRaises(FoundryBoundaryError) as changed:
+            execute_foundry_transform(
+                inputs=[FoundryInputSpec("src", _MockPathInput(root), schema={"k": "int64"})],
+                output=FoundryOutputSpec(out), resources=self.resources, transform=plan,
+            )
+        self.assertEqual(changed.exception.code, "SL_FOUNDRY_RESOURCE_MISMATCH")
+        self.assertEqual(out.write_calls, 0)
+
+    def test_transform_rejects_transport_without_a_resident_source_owner_before_reading(self) -> None:
+        reads = []
+
+        class Source:
+            def path(inner):
+                reads.append(True)
+                return self.root / "other.parquet"
+
+        with self.assertRaises(FoundryBoundaryError) as refused:
+            execute_foundry_transform(
+                inputs=[FoundryInputSpec("src", Source())],
+                output=FoundryOutputSpec(_MockArrowOutput(self.root / "unpublished.parquet")),
+                resources=self.resources, sql="SELECT * FROM src", transport="subprocess",
+            )
+        self.assertEqual(refused.exception.code, "SL_FOUNDRY_INVALID_TRANSPORT")
+        self.assertEqual(reads, [])
+
+    def test_plan_checks_share_one_native_declaration_for_each_input_and_result(self) -> None:
+        from shardloom import _connected
+
+        path = self.root / "one.parquet"
+        self.pq.write_table(self.pa.table({"k": [1, 2, 3]}), path)
+        spill = map_foundry_resources(
+            container_memory_bytes=128 << 20, max_parallelism=2,
+            spill_dir=self.root / "spill", spill_quota_bytes=64 << 20, spill_buffer_bytes=1 << 20,
+        )
+        for profile in (self.resources, spill):
+            calls = []
+            original = _connected._source_plan
+
+            def count(backend, source, *args):
+                calls.append("file" if source.relation is None else "SQL")
+                return original(backend, source, *args)
+
+            with self.subTest(spill=profile is spill), patch.object(_connected, "_source_plan", count):
+                out = _MockArrowOutput(self.root / "one-output.parquet")
+                execute_foundry_transform(
+                    inputs=[FoundryInputSpec("src", _MockPathInput(path))],
+                    output=FoundryOutputSpec(out), resources=profile,
+                    sql="SELECT k FROM src ORDER BY k DESC",
+                )
+                self.assertEqual(out.last_table.to_pydict(), {"k": [3, 2, 1]})
+                self.assertEqual(calls, ["file", "SQL"])
+
+    def test_result_plan_cannot_introduce_files_outside_the_host_inputs(self) -> None:
+        path = self.root / "unlisted.parquet"
+        self.pq.write_table(self.pa.table({"k": [3]}), path)
+        authorized = self.root / "allowed.parquet"
+        self.pq.write_table(self.pa.table({"k": [1]}), authorized)
+        out = _MockArrowOutput(self.root / "unpublished.parquet")
+
+        def join(ctx, frames):
+            return ctx.sql("SELECT a.k + b.k AS n FROM a CROSS JOIN b",
+                           relations={"a": frames["a"], "b": ctx.read_parquet(path)})
+
+        for label, request in (
+            ("other", {"transform": lambda ctx, _inputs: ctx.read_parquet(path)}),
+            ("join", {"transform": join}),
+            ("quoted", {"sql": f"SELECT k FROM '{path}'"}),
+            ("cte", {"sql": f"WITH more AS (SELECT k FROM '{path}') SELECT k FROM more"}),
+            ("missing", {"transform": lambda ctx, _inputs: ctx.read_parquet(self.root / "missing.parquet")}),
+            ("different reader", {"transform": lambda ctx, _inputs: ctx.read_vortex(authorized)}),
+        ):
+            with self.subTest(label=label):
+                with self.assertRaises(FoundryBoundaryError) as denied:
+                    execute_foundry_transform(
+                        inputs=[FoundryInputSpec("a", _MockPathInput(authorized))],
+                        output=FoundryOutputSpec(out), resources=self.resources, **request,
+                    )
+                self.assertEqual(denied.exception.code, "SL_FOUNDRY_UNDECLARED_SOURCE")
+        self.assertEqual(out.mode_history, [])
+        self.assertEqual(out.write_calls, 0)
+
+    def test_result_plan_admits_declared_files_and_ignores_unused_relations(self) -> None:
+        path = self.root / "input.jsonl"
+        path.write_text('{"k":1}\n', encoding="utf-8")
+        out = _MockArrowOutput(self.root / "published.parquet")
+
+        def plan(ctx, frames):
+            return ctx.sql("WITH live AS (SELECT k FROM a) SELECT k FROM live",
+                           relations={"a": frames["a"], "more": ctx.read_parquet(self.root / "unused.parquet")})
+
+        spec = FoundryInputSpec("a", _MockPathInput(path), schema={"k": "int64"})
+        execute_foundry_transform(
+            inputs=[spec], output=FoundryOutputSpec(out), resources=self.resources, transform=plan,
+        )
+        self.assertEqual(out.last_table.to_pydict(), {"k": [1]})
+        with self.assertRaises(FoundryBoundaryError) as denied:
+            execute_foundry_transform(
+                inputs=[spec], output=FoundryOutputSpec(out), resources=self.resources,
+                transform=lambda ctx, _inputs: ctx.read(path, input_format="jsonl", schema={"k": "float64"}),
+            )
+        self.assertEqual(denied.exception.code, "SL_FOUNDRY_UNDECLARED_SOURCE")
+        self.assertEqual(out.write_calls, 1)
+
+    def test_set_mode_cannot_replace_the_source_before_a_table_handoff(self) -> None:
+        path = self.root / "part.parquet"
+        self.pq.write_table(self.pa.table({"k": [1]}), path)
+
+        class Output(_MockArrowOutput):
+            def set_mode(inner, mode):
+                super().set_mode(mode)
+                self.pq.write_table(self.pa.table({"k": [2]}), path)
+
+        out = Output(self.root / "unused.parquet")
+        with self.assertRaises(FoundryBoundaryError) as changed:
+            execute_foundry_transform(
+                inputs=[FoundryInputSpec("src", _MockPathInput(path))],
+                output=FoundryOutputSpec(out), resources=self.resources, sql="SELECT * FROM src",
+            )
+        self.assertEqual(changed.exception.code, "SL_FOUNDRY_RESOURCE_MISMATCH")
+        self.assertEqual(out.write_calls, 0)
+        self.assertFalse(out.dest_file.exists())
+
+    def test_staged_generation_change_is_rejected_before_publication_or_commit(self) -> None:
+        for phase in ("plan", "commit"):
+            with self.subTest(phase=phase):
+                folder = self.root / phase
+                folder.mkdir()
+                table = self.pa.table({"k": [1, 2]})
+                for name in ("first", "second"):
+                    self.pq.write_table(table, folder / f"{name}.parquet")
+                source = _MockModeAwareIcebergInput(current_dir=folder)
+                source.snapshot_id = 42
+                staged = []
+
+                class Output(_MockPathContextOutput):
+                    @contextmanager
+                    def path_for_write_table(inner):
+                        with super().path_for_write_table() as path:
+                            staged.append(path)
+                            yield path
+                            if phase == "commit":
+                                self.pq.write_table(table, folder / "added.parquet")
+
+                def change(_ctx, frames):
+                    if phase == "plan":
+                        replacement = self.root / "replacement.parquet"
+                        self.pq.write_table(self.pa.table({"k": [8, 9]}), replacement)
+                        replacement.replace(folder / "first.parquet")
+                    return frames["src"]
+
+                out = Output(self.root / "stable")
+                with self.assertRaises(FoundryBoundaryError) as changed:
+                    execute_foundry_transform(
+                        inputs=[FoundryInputSpec("src", source, snapshot_id=42,
+                                                 resource_kind="foundry_managed_iceberg")],
+                        output=FoundryOutputSpec(out), resources=self.resources, transform=change,
+                    )
+                self.assertEqual(changed.exception.code, "SL_FOUNDRY_RESOURCE_MISMATCH")
+                self.assertEqual(len(staged), int(phase == "commit"))
+                self.assertEqual(out.committed, 0)
+                self.assertFalse(out.dest_dir.exists())
+                self.assertFalse(any(path.is_file() for d in staged if d.exists() for path in d.iterdir()))
+
+    def test_changed_generation_during_incremental_staging_cannot_advance_checkpoint(self) -> None:
+        source = self.root / "input.parquet"
+        table = self.pa.table({"k": ["a", "b"], "v": [3, 4]})
+        self.pq.write_table(table, source)
+
+        class Output(_MockPathContextOutput):
+            @contextmanager
+            def path_for_write_table(inner):
+                with super().path_for_write_table() as pending:
+                    yield pending
+                    replacement = self.root / "new-input.parquet"
+                    self.pq.write_table(table, replacement)
+                    replacement.replace(source)
+
+        handle = _MockPathInput(source)
+        out = Output(self.root / "stable")
+        checkpoint = IncrementalCheckpointStore(self.root / "state.json")
+        with self.assertRaises(FoundryBoundaryError) as changed:
+            execute_incremental_aggregate_transform(
+                current_input=FoundryInputSpec("src", handle), output=FoundryOutputSpec(out),
+                spec=IncrementalAggregateSpec(source_rid=handle.rid, group_by=("k",), sum_columns=("v",)),
+                checkpoint_store=checkpoint, resources=self.resources, current_transaction_rid="tx-1",
+            )
+        self.assertEqual(changed.exception.code, "SL_FOUNDRY_RESOURCE_MISMATCH")
+        self.assertEqual(out.committed, 0)
+        self.assertFalse(checkpoint.path.exists())
+        self.assertFalse(checkpoint._pending.exists())
+        self.assertEqual(list(self.root.rglob("groups.vortex")), [])
+        self.pq.write_table(self.pa.table({"k": ["c"], "v": [8]}), source)
+        retry = _MockPathContextOutput(out.dest_dir)
+        result = execute_incremental_aggregate_transform(
+            current_input=FoundryInputSpec("src", handle), output=FoundryOutputSpec(retry),
+            spec=IncrementalAggregateSpec(source_rid=handle.rid, group_by=("k",), sum_columns=("v",)),
+            checkpoint_store=checkpoint, resources=self.resources, current_transaction_rid="tx-1",
+        )
+        self.assertEqual(result.incremental["action"], "initial_snapshot")
+        self.assertEqual(self.pq.read_table(retry.dest_dir).to_pydict(),
+                         {"k": ["c"], "row_count": [1], "sum_v": [8]})
+
     def test_no_second_view_after_host_error_or_generation_change(self) -> None:
         calls = []
         class Unstable:
@@ -808,6 +1428,397 @@ class FoundryNativeAdapterIntegrationTests(unittest.TestCase):
             )
         self.assertEqual(bad.exception.code, "SL_FOUNDRY_PUBLICATION_FAILED")
         self.assertEqual(next(folder.glob("*.parquet")).read_bytes(), b"host owned")
+
+    def test_filtered_local_views_share_original_files_without_linking_or_copying(self) -> None:
+        import pyarrow.orc as orc
+        import shardloom as sl
+
+        with sl.context(transport="native", memory_bytes=64 << 20, max_parallelism=1) as writer:
+            for kind, ext in (("parquet", "parquet"), ("arrow-ipc", "ipc"), ("vortex", "vtx"),
+                              ("orc", "orc"), ("jsonl", "ndjson")):
+                folder = self.root / kind
+                (folder / "nested").mkdir(parents=True)
+                (folder / "_SUCCESS").write_bytes(b"")
+                (folder / f".backup.{ext}").write_bytes(b"ignored")
+                for i in (1, 2):
+                    path = folder / "nested" / f"δ-{i}.{ext}"
+                    table = self.pa.table({"k": [i]})
+                    if kind == "parquet":
+                        self.pq.write_table(table, path)
+                    elif kind == "arrow-ipc":
+                        with self.pa.ipc.new_file(str(path), table.schema) as stream:
+                            stream.write_table(table)
+                    elif kind == "vortex":
+                        writer.from_arrow_table(table).write_vortex(path, check=True)
+                    elif kind == "orc":
+                        orc.write_table(table, str(path))
+                    else:
+                        path.write_text(json.dumps({"k": i}) + "\n", encoding="utf-8")
+                with self.subTest(kind=kind), patch("os.link", wraps=os.link) as link, \
+                        patch("shutil.copyfile", wraps=shutil.copyfile) as copy:
+                    out = _MockArrowOutput(self.root / "filtered.parquet")
+                    report = execute_foundry_transform(
+                        inputs=[FoundryInputSpec(alias, _MockPathInput(folder)) for alias in ("a", "b")],
+                        output=FoundryOutputSpec(out), resources=self.resources,
+                        sql="SELECT SUM(a.k + b.k) AS total FROM a JOIN b ON a.k=b.k",
+                    )
+                    self.assertEqual([source["physical_file_count"] for source in report.inputs], [2, 2])
+                    self.assertEqual(out.last_table.to_pylist(), [{"total": 6}])
+                    link.assert_not_called()
+                    copy.assert_not_called()
+                    self.assertTrue(report.scratch_cleaned)
+
+    def test_private_manifest_guards_final_membership_across_native_formats(self) -> None:
+        import shardloom as sl
+
+        with sl.context(transport="native", memory_bytes=64 << 20, max_parallelism=1) as writer:
+            for label, fmt, phase in (
+                ("added", "parquet", "plan"), ("added", "vortex", "commit"),
+                ("table", "parquet", "commit"), ("link", "parquet", "plan"),
+                ("reparent", "parquet", "commit"), ("mixed", "parquet", "plan"),
+            ):
+                with self.subTest(change=label, format=fmt, phase=phase):
+                    folder = self.root / f"{fmt}-{label}"
+                    nested = folder / "parts"
+                    nested.mkdir(parents=True)
+                    part = nested / f"one.{fmt}"
+                    table = self.pa.table({"k": [2]})
+                    if fmt == "parquet":
+                        self.pq.write_table(table, part)
+                    else:
+                        writer.from_arrow_table(table).write_vortex(part, check=True)
+
+                    def change():
+                        if label == "added":
+                            (nested / f"two.{fmt}").write_bytes(part.read_bytes())
+                        elif label == "table":
+                            (folder / "_delta_log").mkdir()
+                        elif label == "link":
+                            (nested / "other.parquet").symlink_to(part)
+                        elif label == "reparent":
+                            moved = self.root / "moved"
+                            nested.rename(moved)
+                            nested.symlink_to(moved, target_is_directory=True)
+                        else:
+                            (nested / "extra.csv").write_text("k\n3\n")
+
+                    def plan(ctx, frames):
+                        result = ctx.sql("SELECT SUM(k) AS s FROM src", relations=frames)
+                        if phase == "plan":
+                            change()
+                        return result
+
+                    class Output(_MockPathContextOutput):
+                        @contextmanager
+                        def path_for_write_table(inner):
+                            with super().path_for_write_table() as path:
+                                yield path
+                                if phase == "commit":
+                                    change()
+
+                    out = Output(self.root / (folder.name + "-output"))
+                    with self.assertRaises(FoundryBoundaryError) as error:
+                        execute_foundry_transform(
+                            inputs=[FoundryInputSpec("src", _MockPathInput(folder))],
+                            output=FoundryOutputSpec(out), resources=self.resources, transform=plan,
+                        )
+                    self.assertEqual(error.exception.code, "SL_FOUNDRY_RESOURCE_MISMATCH")
+                    self.assertEqual(out.committed, 0)
+                    self.assertFalse(out.dest_dir.exists())
+                    if phase == "plan":
+                        self.assertEqual(out.modes, [])
+                    else:
+                        self.assertEqual(list(out._pending_dir.iterdir()), [])
+
+    def test_filtered_view_ignores_unselected_changes_but_keeps_tracking_new_directories(self) -> None:
+        for change in (False, True):
+            with self.subTest(change=change):
+                folder = self.root / f"parts-{change}"
+                folder.mkdir()
+                first = folder / "one.parquet"
+                self.pq.write_table(self.pa.table({"k": [4]}), first)
+                (folder / "ignored.jsonl").write_text("{}")
+
+                def plan(_ctx, frames):
+                    (folder / ".ignore.parquet").write_bytes(b"ignored")
+                    (folder / "extra.tsv").write_text("k")
+                    (folder / "nested").mkdir()
+                    return frames["src"]
+
+                class Output(_MockArrowOutput):
+                    def set_mode(inner, mode):
+                        super().set_mode(mode)
+                        if change:
+                            (folder / "nested/two.parquet").write_bytes(first.read_bytes())
+
+                out = Output(self.root / f"filtered-{change}.parquet")
+
+                def run():
+                    execute_foundry_transform(
+                        inputs=[FoundryInputSpec("src", _MockPathInput(folder), input_format="parquet")],
+                        output=FoundryOutputSpec(out), resources=self.resources, transform=plan,
+                    )
+
+                if change:
+                    with self.assertRaises(FoundryBoundaryError) as error:
+                        run()
+                    self.assertEqual(error.exception.code, "SL_FOUNDRY_RESOURCE_MISMATCH")
+                    self.assertEqual(out.write_calls, 0)
+                else:
+                    run()
+                    self.assertEqual(out.last_table.to_pydict(), {"k": [4]})
+
+    def test_resolving_upload_directory_must_not_change_the_view_before_handoff(self) -> None:
+        source = _MockArrowInput(self.pa.table({"k": [8]}))
+        folder = self.root / "upload"
+        handed = []
+
+        class Output:
+            @property
+            def path_for_write_table(inner):
+                source.branch = "different"
+                return folder
+
+            def write_table(inner, path):
+                handed.append(path)
+
+        with self.assertRaises(FoundryBoundaryError) as error:
+            execute_foundry_transform(
+                inputs=[FoundryInputSpec("src", source)], output=FoundryOutputSpec(Output()),
+                resources=self.resources, sql="SELECT * FROM src",
+            )
+        self.assertEqual(error.exception.code, "SL_FOUNDRY_RESOURCE_MISMATCH")
+        self.assertEqual(handed, [])
+        self.assertFalse(folder.exists())
+
+    def test_native_part_is_still_the_certified_file_at_the_host_boundary(self) -> None:
+        for fmt in ("parquet", "vortex"):
+            for phase in ("mode", "property"):
+                with self.subTest(fmt=fmt, phase=phase):
+                    delivered = []
+
+                    def replace():
+                        file, = self.resources.spill_dir.glob(f"shardloom-foundry-job-*/publish-*/*.{fmt}")
+                        changed = file.with_suffix(".changed")
+                        changed.write_bytes(b"X" * file.stat().st_size)
+                        changed.replace(file)
+
+                    class Output:
+                        def set_mode(inner, mode):
+                            if phase == "mode":
+                                replace()
+
+                        @property
+                        def write_table_from_path(inner):
+                            if phase == "property" and any(self.resources.spill_dir.glob("*/publish-*/*.parquet")):
+                                replace()
+                            return delivered.append
+
+                        @property
+                        def write_vortex_file(inner):
+                            if phase == "property":
+                                replace()
+                            return delivered.append
+
+                    with self.assertRaises(FoundryBoundaryError) as error:
+                        execute_foundry_transform(
+                            inputs=[FoundryInputSpec("src", _MockArrowInput(self.pa.table({"k": [8]})))],
+                            output=FoundryOutputSpec(Output(), output_format=fmt),
+                            resources=self.resources, sql="SELECT * FROM src",
+                        )
+                    self.assertEqual(error.exception.code, "SL_FOUNDRY_STAGED_OUTPUT_INVALID")
+                    self.assertEqual(delivered, [])
+                    self.assertEqual(list(self.resources.spill_dir.iterdir()), [])
+
+    def test_replaced_groups_are_rejected_before_checkpoint_reads(self) -> None:
+        from shardloom import _foundry_checkpoint as checkpoint
+
+        class Output(_MockPathContextOutput):
+            @contextmanager
+            def path_for_write_table(inner):
+                with super().path_for_write_table() as directory:
+                    yield directory
+                    payload, = self.root.rglob("groups.vortex")
+                    payload.unlink()
+                    payload.write_bytes(b"unexpected")
+
+        out = Output(self.root / "replaced-state")
+        with patch.object(checkpoint, "_payload_checksum", side_effect=AssertionError("read replaced state")) as read:
+            with self.assertRaises(FoundryBoundaryError) as error:
+                self._maintain(self.pa.table({"k": ["x"], "v": [5]}), output=FoundryOutputSpec(out))
+        self.assertEqual(error.exception.code, "SL_FOUNDRY_RESOURCE_MISMATCH")
+        read.assert_not_called()
+        self.assertEqual(out.committed, 0)
+        replacement, = self.root.rglob("groups.vortex")
+        self.assertEqual(replacement.read_bytes(), b"unexpected")
+
+    @unittest.skipUnless(os.name == "posix", "redirecting a state directory requires symbolic links")
+    def test_failed_handoff_does_not_follow_an_exchanged_state_directory(self) -> None:
+        outside = self.root / "unrelated"
+        outside.mkdir()
+        target = outside / "groups.vortex"
+        target.write_bytes(b"unrelated state")
+        store = IncrementalCheckpointStore(self.root / "redirect.json")
+
+        class Output(_MockPathContextOutput):
+            @contextmanager
+            def path_for_write_table(inner):
+                with super().path_for_write_table() as path:
+                    yield path
+                    directory, = self.root.glob(".redirect.json.state-*")
+                    directory.rename(self.root / "moved")
+                    directory.symlink_to(outside, target_is_directory=True)
+
+        out = Output(self.root / "target")
+        with self.assertRaises(FoundryBoundaryError) as error:
+            self._maintain(self.pa.table({"k": ["x"], "v": [7]}), output=FoundryOutputSpec(out), store=store)
+        self.assertEqual(error.exception.code, "SL_FOUNDRY_RESOURCE_MISMATCH")
+        self.assertEqual(out.committed, 0)
+        self.assertFalse(store.path.exists())
+        self.assertFalse(store._pending.exists())
+        self.assertEqual(target.read_bytes(), b"unrelated state")
+        self.assertTrue((self.root / "moved" / "groups.vortex").is_file())
+
+    def test_checkpoint_never_publishes_or_deletes_an_exchanged_manifest_draft(self) -> None:
+        for change in ("replace", "edit"):
+            with self.subTest(change=change):
+                store = IncrementalCheckpointStore(self.root / f"{change}.json")
+                drafts = []
+
+                class Output(_MockPathContextOutput):
+                    @property
+                    def branch(inner):
+                        if not drafts:
+                            for draft in self.root.glob(".ckpt-*.json"):
+                                if draft not in previous:
+                                    drafts.append(draft)
+                                    if change == "replace":
+                                        other = draft.with_suffix(".new")
+                                        other.write_bytes(b"unrelated")
+                                        other.replace(draft)
+                                    else:
+                                        draft.write_bytes(b"unrelated")
+                        return inner._branch
+
+                    @branch.setter
+                    def branch(inner, value):
+                        inner._branch = value
+
+                previous = set(self.root.glob(".ckpt-*.json"))
+                output = Output(self.root / change)
+                with self.assertRaises(FoundryBoundaryError) as error:
+                    self._maintain(self.pa.table({"k": ["x"], "v": [7]}), store=store, output=FoundryOutputSpec(output))
+                self.assertEqual(error.exception.code, "SL_INCREMENTAL_CORRUPT_CHECKPOINT")
+                self.assertEqual(len(drafts), 1)
+                self.assertEqual(drafts[0].read_bytes(), b"unrelated")
+                self.assertEqual(output.committed, 0)
+                self.assertFalse(store._pending.exists())
+                self.assertFalse(store.path.exists())
+                self.assertFalse(list(self.root.rglob("groups.vortex")))
+
+    def test_cleanup_preserves_replaced_parent_and_foreign_files_after_commit(self) -> None:
+        for change in ("swap", "edit", "extra", "moved"):
+            with self.subTest(change=change):
+                store = IncrementalCheckpointStore(self.root / f"{change}.json")
+                table = self.pa.table({"k": ["x"], "v": [3]})
+                self._maintain(table, store=store)
+                prior = store._payload(store.load())
+                target = prior.parent / "note" if change == "extra" else prior
+                original = prior.parent.with_suffix(".previous")
+
+                class Output(_MockPathContextOutput):
+                    def commit(inner):
+                        super().commit()
+                        if change == "swap":
+                            part = target.with_suffix(".tmp")
+                            part.write_bytes(b"other owner")
+                            part.replace(target)
+                        elif change == "moved":
+                            prior.parent.rename(original)
+                            prior.parent.mkdir()
+                            target.write_bytes(b"other owner")
+                        else:
+                            target.write_bytes(b"other owner")
+
+                output = Output(self.root / change)
+                self._maintain(table, store=store, tx="tx-2", previous="tx-1",
+                               output=FoundryOutputSpec(output))
+                self.assertEqual(output.committed, 1)
+                self.assertEqual(store.load()["last_transaction_rid"], "tx-2")
+                self.assertEqual(target.read_bytes(), b"other owner")
+                self.assertFalse(store._pending.exists())
+                if change == "extra":
+                    self.assertFalse(prior.exists())
+                if change == "moved":
+                    self.assertTrue((original / "groups.vortex").is_file())
+
+    def test_changed_part_cannot_commit_or_create_replayable_incremental_state(self) -> None:
+        for change in ("replace", "remove", "edit", "append", "link"):
+            with self.subTest(change=change):
+                store = IncrementalCheckpointStore(self.root / f"{change}.json")
+
+                class Output(_MockPathContextOutput):
+                    @contextmanager
+                    def path_for_write_table(inner):
+                        with super().path_for_write_table() as directory:
+                            yield directory
+                            part, = directory.glob("*.parquet")
+                            if change == "replace":
+                                part.unlink()
+                                part.write_bytes(b"other")
+                            elif change == "remove":
+                                part.unlink()
+                            elif change == "edit":
+                                part.write_bytes(b"overwritten")
+                            elif change == "append":
+                                (directory / "host.parquet").write_bytes(b"other")
+                            else:
+                                moved = self.root / "other.parquet"
+                                part.rename(moved)
+                                part.symlink_to(moved)
+
+                out = Output(self.root / change)
+                with self.assertRaises(FoundryBoundaryError) as error:
+                    self._maintain(self.pa.table({"k": ["a"], "v": [5]}), store=store,
+                                   output=FoundryOutputSpec(out))
+                self.assertEqual(error.exception.code, "SL_FOUNDRY_PUBLICATION_FAILED")
+                self.assertEqual(out.committed, 0)
+                self.assertFalse(store.path.exists())
+                self.assertFalse(store._pending.exists())
+                self.assertFalse(out.dest_dir.exists())
+                part = out._pending_dir / "part-00000.parquet"
+                if change in ("edit", "replace"):
+                    self.assertEqual(part.read_bytes(), b"overwritten" if change == "edit" else b"other")
+                elif change == "link":
+                    self.assertTrue(part.is_symlink())
+                else:
+                    self.assertFalse(part.exists())
+                    if change == "append":
+                        self.assertEqual((out._pending_dir / "host.parquet").read_bytes(), b"other")
+
+    def test_replacing_a_selected_nested_part_rejects_the_view_without_a_host_handoff(self) -> None:
+        root = self.root / "filtered"
+        (root / "keep").mkdir(parents=True)
+        part = root / "keep" / "a.parquet"
+        self.pq.write_table(self.pa.table({"k": [1]}), part)
+        self.pq.write_table(self.pa.table({"k": [2]}), root / "b.parquet")
+        (root / "_SUCCESS").write_bytes(b"")
+
+        def change(_ctx, frames):
+            replacement = self.root / "replacement.parquet"
+            replacement.write_bytes(part.read_bytes())
+            replacement.replace(part)
+            return frames["a"]
+
+        out = _MockArrowOutput(self.root / "filtered.parquet")
+        with self.assertRaises(FoundryBoundaryError) as changed:
+            execute_foundry_transform(
+                inputs=[FoundryInputSpec("a", _MockPathInput(root))],
+                output=FoundryOutputSpec(out), resources=self.resources, transform=change,
+            )
+        self.assertEqual(changed.exception.code, "SL_FOUNDRY_RESOURCE_MISMATCH")
+        self.assertEqual(out.write_calls, 0)
+        self.assertEqual(list(self.resources.spill_dir.iterdir()), [])
 
     def test_mixed_ipc_suffixes_use_the_same_declared_input_set(self) -> None:
         folder = self.root / "snap"
@@ -1086,6 +2097,7 @@ class FoundryNativeAdapterIntegrationTests(unittest.TestCase):
         ice_in = _MockModeAwareIcebergInput(
             current_dir=cur_dir, added_dir=add_dir, rid="ri.iceberg.main.table.sales",
         )
+        ice_in.end_transaction_rid = "tx-001"
         r1 = execute_incremental_aggregate_transform(
             current_input=FoundryInputSpec(alias="cur", handle=ice_in, transaction_rid="tx-001", resource_kind="foundry_managed_iceberg", read_mode="current"),
             output=FoundryOutputSpec(handle=out_handle, resource_kind="foundry_managed_iceberg", write_mode="replace"),
@@ -1104,6 +2116,7 @@ class FoundryNativeAdapterIntegrationTests(unittest.TestCase):
         ]
         tx2_rows = tx1_rows + add2_rows
         write_dir(add_dir, add2_rows)
+        ice_in.end_transaction_rid = "tx-002"
         r2 = execute_incremental_aggregate_transform(
             current_input=FoundryInputSpec(alias="cur", handle=ice_in, transaction_rid="tx-002", resource_kind="foundry_managed_iceberg", read_mode="current"),
             added_input=FoundryInputSpec(alias="add", handle=ice_in, transaction_rid="tx-002", resource_kind="foundry_managed_iceberg", read_mode="added"),
@@ -1118,6 +2131,7 @@ class FoundryNativeAdapterIntegrationTests(unittest.TestCase):
         self.assertEqual(self.pq.read_table(out_dir / "part-00000.parquet").to_pylist(), full_recompute_truth(tx2_rows))
 
         # Duplicate tx-002 skipped idempotently
+        ice_in.end_transaction_rid = "tx-002"
         r_dup = execute_incremental_aggregate_transform(
             current_input=FoundryInputSpec(alias="cur", handle=ice_in, transaction_rid="tx-002", resource_kind="foundry_managed_iceberg", read_mode="current"),
             added_input=FoundryInputSpec(alias="add", handle=ice_in, transaction_rid="tx-002", resource_kind="foundry_managed_iceberg", read_mode="added"),
@@ -1133,6 +2147,7 @@ class FoundryNativeAdapterIntegrationTests(unittest.TestCase):
 
         # Gap fails explicitly without mutating state
         with self.assertRaises(FoundryBoundaryError) as gap_err:
+            ice_in.end_transaction_rid = "tx-009"
             execute_incremental_aggregate_transform(
                 current_input=FoundryInputSpec(alias="cur", handle=ice_in, transaction_rid="tx-009", resource_kind="foundry_managed_iceberg", read_mode="current"),
                 added_input=FoundryInputSpec(alias="add", handle=ice_in, transaction_rid="tx-009", resource_kind="foundry_managed_iceberg", read_mode="added"),
@@ -1158,6 +2173,7 @@ class FoundryNativeAdapterIntegrationTests(unittest.TestCase):
             {"region": "eu", "amount": None, "_op": "insert"},
         ]
         write_dir(add_dir, add3_rows)
+        ice_in.end_transaction_rid = "tx-003"
         r3 = execute_incremental_aggregate_transform(
             current_input=FoundryInputSpec(alias="cur", handle=ice_in, transaction_rid="tx-003", resource_kind="foundry_managed_iceberg", read_mode="current"),
             added_input=FoundryInputSpec(alias="add", handle=ice_in, transaction_rid="tx-003", resource_kind="foundry_managed_iceberg", read_mode="added"),
@@ -1185,6 +2201,7 @@ class FoundryNativeAdapterIntegrationTests(unittest.TestCase):
                 raise IOError("injected transaction commit abort")
 
         with self.assertRaises(FoundryBoundaryError):
+            ice_in.end_transaction_rid = "tx-004"
             execute_incremental_aggregate_transform(
                 current_input=FoundryInputSpec(alias="cur", handle=ice_in, transaction_rid="tx-004", resource_kind="foundry_managed_iceberg", read_mode="current"),
                 added_input=FoundryInputSpec(alias="add", handle=ice_in, transaction_rid="tx-004", resource_kind="foundry_managed_iceberg", read_mode="added"),
@@ -1200,6 +2217,7 @@ class FoundryNativeAdapterIntegrationTests(unittest.TestCase):
 
         # Clean retry of tx-004 succeeds and matches full recomputation
         tx4_rows = tx3_rows + add4_rows
+        ice_in.end_transaction_rid = "tx-004"
         execute_incremental_aggregate_transform(
             current_input=FoundryInputSpec(alias="cur", handle=ice_in, transaction_rid="tx-004", resource_kind="foundry_managed_iceberg", read_mode="current"),
             added_input=FoundryInputSpec(alias="add", handle=ice_in, transaction_rid="tx-004", resource_kind="foundry_managed_iceberg", read_mode="added"),
@@ -1215,6 +2233,7 @@ class FoundryNativeAdapterIntegrationTests(unittest.TestCase):
         # Upstream snapshot replacement (tx-005) recomputes from current
         tx5_rows = [{"region": "ca", "amount": 88, "_op": "insert"}]
         write_dir(cur_dir, tx5_rows)
+        ice_in.end_transaction_rid = "tx-005"
         r5 = execute_incremental_aggregate_transform(
             current_input=FoundryInputSpec(alias="cur", handle=ice_in, transaction_rid="tx-005", resource_kind="foundry_managed_iceberg", read_mode="current"),
             added_input=FoundryInputSpec(alias="add", handle=ice_in, transaction_rid="tx-005", resource_kind="foundry_managed_iceberg", read_mode="added"),
@@ -1748,6 +2767,109 @@ class FoundryNativeAdapterIntegrationTests(unittest.TestCase):
         self.assertEqual(self.views, ["current"])
         self.assertFalse((self.root / "bad").exists())
 
+    def test_staged_groups_are_bound_through_handoff_and_commit(self) -> None:
+        def change():
+            payload, = self.root.rglob("groups.vortex")
+            replacement = payload.with_suffix(".replacement")
+            replacement.write_bytes(b"unvalidated")
+            replacement.replace(payload)
+
+        class Output(_MockPathContextOutput):
+            @contextmanager
+            def path_for_write_table(inner):
+                with super().path_for_write_table() as path:
+                    yield path
+                    if phase == "handoff":
+                        change()
+
+            def commit(inner):
+                super().commit()
+                if phase == "commit":
+                    change()
+
+        store = IncrementalCheckpointStore(self.root / "checkpoint.json")
+        for phase in ("handoff", "commit"):
+            with self.subTest(phase=phase):
+                output = Output(self.root / phase)
+                with self.assertRaises(FoundryBoundaryError) as changed:
+                    self._maintain(self.pa.table({"k": ["x"], "v": [5]}), output=FoundryOutputSpec(output))
+                self.assertEqual(changed.exception.code, "SL_FOUNDRY_RESOURCE_MISMATCH")
+                self.assertEqual(output.committed, int(phase == "commit"))
+                self.assertFalse(store.path.exists())
+                self.assertEqual(store._pending.exists(), phase == "commit")
+                if phase == "handoff":
+                    replaced, = self.root.rglob("groups.vortex")
+                    self.assertEqual(replaced.read_bytes(), b"unvalidated")
+                    replaced.unlink()
+                if phase == "commit":
+                    with self.assertRaises(FoundryBoundaryError) as corrupt:
+                        self._maintain(None, output=FoundryOutputSpec(output))
+                    self.assertEqual(corrupt.exception.code, "SL_INCREMENTAL_CORRUPT_CHECKPOINT")
+                    self.assertEqual(output.committed, 1)
+
+    def test_changed_confirmed_state_is_rejected_before_the_next_reduction(self) -> None:
+        from shardloom.query import LazyFrame
+
+        store = IncrementalCheckpointStore(self.root / "checkpoint.json")
+        self._maintain(self.pa.table({"k": ["x"], "v": [3]}))
+        first = store.path.read_bytes()
+        file = store._payload(store.load())
+        original = LazyFrame.schema
+
+        def replace_state(frame, *args, **kwargs):
+            result = original(frame, *args, **kwargs)
+            replacement = file.with_suffix(".new")
+            replacement.write_bytes(file.read_bytes())
+            replacement.replace(file)
+            return result
+
+        delta = self.pa.table({"k": ["x"], "v": [2], "op": ["insert"]})
+        with patch.object(LazyFrame, "schema", replace_state), \
+                patch.object(LazyFrame, "write", side_effect=AssertionError("read a changed parent")), \
+                self.assertRaises(FoundryBoundaryError) as denied:
+            self._maintain(None, previous="tx-1", tx="tx-2", delta=delta)
+        self.assertEqual(denied.exception.code, "SL_FOUNDRY_RESOURCE_MISMATCH")
+        self.assertEqual(store.path.read_bytes(), first)
+        self.assertFalse(store._pending.exists())
+
+    def test_oversize_checkpoint_is_never_committed_or_replayed(self) -> None:
+        store = IncrementalCheckpointStore(self.root / "checkpoint.json")
+        host = _MockPathContextOutput(self.root / "target")
+        with patch("shardloom._foundry_checkpoint._MAX_MANIFEST_BYTES", 256), \
+                self.assertRaises(FoundryBoundaryError) as error:
+            self._maintain(self.pa.table({"k": ["x"], "v": [3]}), output=FoundryOutputSpec(host))
+        self.assertEqual(error.exception.code, "SL_INCREMENTAL_CHECKPOINT_TOO_LARGE")
+        self.assertEqual(host.committed, 0)
+        self.assertFalse(store.path.exists())
+        self.assertFalse(store._pending.exists())
+        self.assertFalse(list(self.root.rglob("groups.vortex")))
+
+    def test_bounded_checkpoint_reads_and_tampered_confirmation_leave_the_parent_in_place(self) -> None:
+        store = IncrementalCheckpointStore(self.root / "checkpoint.json")
+        self._maintain(self.pa.table({"k": ["x"], "v": [3]}))
+        first = store.path.read_bytes()
+
+        class Output(_MockPathContextOutput):
+            def commit(inner):
+                super().commit()
+                store._pending.write_bytes(first)
+
+        out = Output(self.root / "target")
+        with self.assertRaises(FoundryBoundaryError) as corrupt:
+            self._maintain(self.pa.table({"k": ["x"], "v": [6]}), previous="tx-1", tx="tx-2",
+                           output=FoundryOutputSpec(out))
+        self.assertEqual(corrupt.exception.code, "SL_INCREMENTAL_CORRUPT_CHECKPOINT")
+        self.assertEqual(out.committed, 1)
+        self.assertEqual(store.path.read_bytes(), first)
+        self.assertEqual(store.load()["last_transaction_rid"], "tx-1")
+        # A checksum alone cannot bound JSON parsing. Legal trailing whitespace
+        # beyond the envelope size must fail before deserialization.
+        store.path.write_bytes(first + b" " * (1 << 20))
+        with patch("json.loads", side_effect=AssertionError("parsed an oversized manifest")):
+            with self.assertRaises(FoundryBoundaryError) as oversized:
+                store.load()
+        self.assertEqual(oversized.exception.code, "SL_INCREMENTAL_CORRUPT_CHECKPOINT")
+
     def test_recover_after_host_commit_before_checkpoint_advances(self) -> None:
         table = self.pa.table({"k": ["x"], "v": [5]})
         delta = self.pa.table({"k": ["x"], "v": [2], "op": ["insert"]})
@@ -1812,6 +2934,9 @@ class FoundryNativeAdapterIntegrationTests(unittest.TestCase):
             (("identity", "operator"), "group_by", None),
             (("delivery", "views", 0), "transaction_rid", "different"),
             (("delivery", "views", 0), "read_mode", "previous"),
+            (("delivery", "views", 0), "snapshot_id", "  "),
+            (("delivery", "views", 0), "start_transaction_rid", False),
+            (("delivery", "views", 0), "input_format", "iceberg"),
         ):
             data = json.loads(original)
             part = data["content"]
@@ -1989,6 +3114,7 @@ class FoundryNativeAdapterIntegrationTests(unittest.TestCase):
         )
         ckpt = IncrementalCheckpointStore(ckpt_path)
         out_h = _MockPathContextOutput(out_dir)
+        ice_in.end_transaction_rid = "tx-1"
         execute_incremental_aggregate_transform(
             current_input=FoundryInputSpec(alias="cur", handle=ice_in, transaction_rid="tx-1", resource_kind="foundry_managed_iceberg"),
             output=FoundryOutputSpec(handle=out_h, resource_kind="foundry_managed_iceberg"),
@@ -1999,6 +3125,7 @@ class FoundryNativeAdapterIntegrationTests(unittest.TestCase):
         )
         cur_rows_v2 = [{"region": "us", "amount": 100, "_op": "insert"}, {"region": "apac", "amount": 40, "_op": "insert"}]
         self.pq.write_table(self.pa.Table.from_pylist(cur_rows_v2, schema=schema), cur_dir / "p0.parquet")
+        ice_in.end_transaction_rid = "tx-10"
         gap_rep = execute_incremental_aggregate_transform(
             current_input=FoundryInputSpec(alias="cur", handle=ice_in, transaction_rid="tx-10", resource_kind="foundry_managed_iceberg"),
             added_input=FoundryInputSpec(alias="add", handle=ice_in, transaction_rid="tx-10", resource_kind="foundry_managed_iceberg", read_mode="added"),
@@ -2022,6 +3149,7 @@ class FoundryNativeAdapterIntegrationTests(unittest.TestCase):
         )
         prior_ckpt = ckpt_path.read_text(encoding="utf-8")
         with self.assertRaises(FoundryBoundaryError) as neg_err:
+            ice_in.end_transaction_rid = "tx-11"
             execute_incremental_aggregate_transform(
                 current_input=FoundryInputSpec(alias="cur", handle=ice_in, transaction_rid="tx-11", resource_kind="foundry_managed_iceberg"),
                 added_input=FoundryInputSpec(alias="add", handle=ice_in, transaction_rid="tx-11", resource_kind="foundry_managed_iceberg", read_mode="added"),
@@ -2048,6 +3176,7 @@ class FoundryNativeAdapterIntegrationTests(unittest.TestCase):
             sum_columns=("amount",),
             delta_op_column="_op",
         )
+        ice_in.end_transaction_rid = "tx-12"
         schema_rep = execute_incremental_aggregate_transform(
             current_input=FoundryInputSpec(alias="cur", handle=ice_in, transaction_rid="tx-12", resource_kind="foundry_managed_iceberg"),
             added_input=FoundryInputSpec(alias="add", handle=ice_in, transaction_rid="tx-12", resource_kind="foundry_managed_iceberg", read_mode="added"),

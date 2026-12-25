@@ -25,6 +25,7 @@ class NativePackageTests(unittest.TestCase):
         self.root = Path(self.temporary.name) / "checkout"
         self.root.mkdir()
         (self.root / "Cargo.lock").write_text("fixture lock\n")
+        (self.root / "Cargo.toml").write_text('[workspace.package]\nversion = "1.2.3"\n')
         self.system = platform.system()
         self.architecture = platform.machine()
         self.identity = {
@@ -40,6 +41,18 @@ class NativePackageTests(unittest.TestCase):
         self.last_consumer_output: Path | None = None
         self.sources = self.root / "sources"
         self.sources.mkdir()
+
+    def transform(self, *, extension: str, cli: str, system=None, machine=None, python=None) -> dict:
+        system = system or self.system
+        return {
+            "schema_version": "shardloom.installed_transform_check.v1", "status": "passed",
+            "version": "1.2.3", "native_library_sha256": extension, "cli_sha256": cli,
+            "os": system, "architecture": machine or self.architecture,
+            "python": python or platform.python_version(), "pyarrow": "25.0.1",
+            "libc": "glibc 2.39" if system == "Linux" else None,
+            "parquet_files": 2, "readback_rows": 2, "declined_write_withdrawn": True,
+            "live_foundry_enrollment_proved": False,
+        }
 
     def current_command(self, command: list[str], root: Path = artifact.ROOT) -> str:
         if command[:3] == ["git", "rev-parse", "HEAD"]:
@@ -168,6 +181,7 @@ class NativePackageTests(unittest.TestCase):
             return {"status": "passed", "installation_performed": True,
                     "uninstall_status": "passed",
                     "integrity": {"wheel_sha256": artifact.sha(wheel)},
+                    "installed_transform": self.transform(extension=artifact.sha(library), cli=artifact.sha(binary)),
                     "integration": {"status": "passed", "tests": 4, "failures": 0,
                                     "errors": 0, "skipped": 0}}
 
@@ -195,6 +209,9 @@ class NativePackageTests(unittest.TestCase):
         self.assertEqual(result["observation_extension_sha256"],
                          artifact.sha(package_root / "observation/_native.abi3.so"))
         self.assertEqual(result["source_revision"], self.revision)
+        self.assertEqual(result["cli_sha256"], artifact.sha(package_root / "cli/shardloom"))
+        self.assertEqual(result["installed_transform"], self.transform(
+            extension=result["ordinary_extension_sha256"], cli=result["cli_sha256"]))
 
     def run_consumer(self, mutate: object | None = None, *, preexisting_output: bool = False,
                      prove_result: dict | None = None, observation: dict | None = None) -> None:
@@ -221,6 +238,7 @@ class NativePackageTests(unittest.TestCase):
                 "uninstall_status": "passed", "integrity": {"wheel_sha256": artifact.sha(wheel)},
                 "integration": {"status": "passed", "tests": 4, "failures": 0, "errors": 0,
                                 "skipped": 0},
+                "installed_transform": self.transform(extension=artifact.sha(library), cli=artifact.sha(binary)),
                 **(prove_result or {}),
             }
 
@@ -326,6 +344,11 @@ class NativePackageTests(unittest.TestCase):
                     self.assertRaisesRegex(ValueError, "observation feature coverage incomplete"):
                 self.run_consumer(observation=result)
 
+    def test_consumer_requires_observed_installed_transform(self) -> None:
+        with self.fixture_patches(), self.assertRaisesRegex(ValueError, "installed transform"):
+            self.run_consumer(prove_result={"installed_transform": None})
+        self.assertFalse((self.last_consumer_output / "ci-package-proof.json").exists())
+
     def proof_row(self, lane: str, *, os_name: str | None = None,
                   python_version: str | None = None) -> dict:
         expected_os, expected_python = {
@@ -340,7 +363,12 @@ class NativePackageTests(unittest.TestCase):
             "python_version": python_version or expected_python,
             "wheel_sha256": "wheel-linux" if expected_os == "Linux" else "wheel-mac",
             "package_manifest_sha256": "manifest-linux" if expected_os == "Linux" else "manifest-mac",
-            "ordinary_extension_sha256": "ordinary-linux" if expected_os == "Linux" else "ordinary-mac",
+            "ordinary_extension_sha256": "a" * 64 if expected_os == "Linux" else "b" * 64,
+            "cli_sha256": "c" * 64 if expected_os == "Linux" else "d" * 64,
+            "installed_transform": self.transform(
+                system=expected_os, machine="x86_64" if expected_os == "Linux" else "arm64",
+                python=expected_python + ".4", extension="a" * 64 if expected_os == "Linux" else "b" * 64,
+                cli="c" * 64 if expected_os == "Linux" else "d" * 64),
             "observation_extension_sha256": "observation-linux" if expected_os == "Linux" else "observation-mac",
             "architecture": "x86_64" if expected_os == "Linux" else "arm64",
             "binding_tests": {"status": "passed", "tests": 5, "failures": 0, "errors": 0, "skipped": 0},
@@ -370,7 +398,6 @@ class NativePackageTests(unittest.TestCase):
         rows["native-python-wheel-py313_macos"].update({
             "wheel_sha256": "different-macos-wheel",
             "package_manifest_sha256": "different-macos-manifest",
-            "ordinary_extension_sha256": "different-macos-extension",
             "observation_extension_sha256": "different-macos-observation",
             "architecture": "arm64",
         })
@@ -442,8 +469,25 @@ class NativePackageTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "test coverage failed or was skipped"):
                     self.run_aggregate(reports)
 
+    def test_aggregate_checks_exact_installed_products_and_local_transform(self) -> None:
+        for key, value in (
+            ("native_library_sha256", "5" * 64), ("cli_sha256", "4" * 64), ("version", "1.2.4"),
+            ("python", "3.13.7"), ("python", "3.100.1"), ("libc", ""), ("pyarrow", None),
+            ("architecture", "other"), ("os", "Darwin"), ("status", "failed"),
+            ("declined_write_withdrawn", 1), ("declined_write_withdrawn", False),
+            ("readback_rows", 2.0), ("parquet_files", 1), ("live_foundry_enrollment_proved", True),
+        ):
+            with self.subTest(key=key, value=value):
+                reports = self.root / f"transform-{key}-{value}"
+                rows = self.write_reports(reports)
+                lane = "native-python-wheel-py310_ubuntu"
+                rows[lane]["installed_transform"][key] = value
+                (reports / lane / "ci-package-proof.json").write_text(json.dumps(rows[lane]))
+                with self.assertRaisesRegex(ValueError, "installed transform"):
+                    self.run_aggregate(reports)
+
     def test_aggregate_rejects_each_linux_artifact_identity_mismatch(self) -> None:
-        for key in ("wheel_sha256", "package_manifest_sha256", "ordinary_extension_sha256",
+        for key in ("wheel_sha256", "package_manifest_sha256", "cli_sha256", "ordinary_extension_sha256",
                     "observation_extension_sha256", "architecture"):
             with self.subTest(key=key):
                 reports = self.root / f"reports-{key}"

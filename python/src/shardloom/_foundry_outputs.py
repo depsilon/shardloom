@@ -14,6 +14,7 @@ import tempfile
 import time
 from typing import Any
 
+from ._foundry_files import LocalFile
 from .errors import ShardLoomError
 from ._foundry_resources import JobResources
 from .foundry import (
@@ -34,42 +35,48 @@ def _next_part_index(existing_names: Iterable[str], ext: str) -> int:
     return max_idx + 1
 
 
-def _publish_part(source: Path, target: Path, owners: ExitStack) -> tuple[Path, os.stat_result]:
+def _verify_part(part: LocalFile) -> None:
+    if part.unchanged() and (
+        not part.exclusive or all(entry == part.path for entry in part.path.parent.iterdir())
+    ):
+        return
+    raise FoundryBoundaryError(
+        "SL_FOUNDRY_PUBLICATION_FAILED", "staged Parquet output changed before the host commit"
+    )
+
+
+def _publish_part(
+    source: Path, target: Path, owners: ExitStack, *, exclusive: bool,
+) -> LocalFile:
     """Install complete bytes without replacing any existing host file."""
-    def install(prepared: Path) -> os.stat_result:
-        # Pin a private link's inode through host acknowledgement, including
-        # after removal of the private copy on a separate staging volume.
+    def install(prepared: Path):
+        # Pin the inode through host acknowledgement, including after the
+        # temporary name on a separate staging volume has been removed.
         owner = owners.enter_context(prepared.open("rb")) if os.name == "posix" else None
         os.link(prepared, target)
-        return os.fstat(owner.fileno()) if owner is not None else prepared.stat()
+        return owner
 
     target.parent.mkdir(parents=True, exist_ok=True)
+    parent = target.parent.lstat()
+    if target.parent.is_symlink():
+        raise FoundryBoundaryError("SL_FOUNDRY_INVALID_PATH", "output directory cannot be a symbolic link")
     try:
         try:
-            installed = install(source)
+            owner = install(source)
         except OSError as error:
             if error.errno != errno.EXDEV:
                 raise
             with tempfile.TemporaryDirectory(dir=target.parent, prefix=".publish-") as temp:
                 local = Path(temp) / "part"
                 shutil.copyfile(source, local)
-                installed = install(local)
+                owner = install(local)
     except FileExistsError:
         raise FoundryBoundaryError(
             "SL_FOUNDRY_FILE_EXISTS", "host transaction needs a new output path"
         ) from None
-    return target, installed
-
-
-def _withdraw_part(part: tuple[Path, os.stat_result]) -> None:
-    path, installed = part
-    try:
-        current = path.lstat()
-        if (os.path.samestat(current, installed)
-                and current.st_size == installed.st_size and current.st_mtime_ns == installed.st_mtime_ns):
-            path.unlink()
-    except FileNotFoundError:
-        pass
+    # Removing the temporary hard link can update ctime.
+    installed = os.fstat(owner.fileno()) if owner is not None else target.lstat()
+    return LocalFile(target, installed, parent, exclusive)
 
 
 def _acknowledge(result: Any) -> None:
@@ -100,29 +107,37 @@ def _dataset_part(directory: Path, spec: FoundryOutputSpec, *, fresh: bool) -> P
 
 
 def _write_parquet(
-    handle: Any, spec: FoundryOutputSpec, file: Path, owners: ExitStack,
-) -> tuple[Path, os.stat_result] | None:
-    if callable(getattr(handle, "write_table_from_path", None)):
-        _acknowledge(handle.write_table_from_path(file))
-        return None
-    if getattr(handle, "accepts_staged_path", False):
-        _acknowledge(handle.write_table(file))
+    handle: Any, spec: FoundryOutputSpec, file: Path, owners: ExitStack, check_bindings: Callable[[], None],
+) -> LocalFile | None:
+    write = getattr(handle, "write_table_from_path", None)
+    if not callable(write) and getattr(handle, "accepts_staged_path", False):
+        write = handle.write_table
+    if callable(write):
+        check_bindings()
+        _acknowledge(write(file))
         return None
 
     # LightweightOutput exposes a path property. The host must receive the
     # directory once, after all Parquet bytes and metadata are complete.
-    upload = handle.path_for_write_table
+    upload = getattr(handle, "path_for_write_table", None)
+    if upload is None:
+        raise FoundryBoundaryError(
+            "SL_FOUNDRY_UNSUPPORTED_OUTPUT_HANDLE", "the host did not supply a Parquet destination"
+        )
     if not callable(upload):
-        if not callable(getattr(handle, "write_table", None)):
+        write = getattr(handle, "write_table", None)
+        if not callable(write):
             raise FoundryBoundaryError(
                 "SL_FOUNDRY_UNSUPPORTED_OUTPUT_HANDLE", "path_for_write_table requires write_table(path)"
             )
-        part = _dataset_part(Path(upload), spec, fresh=True)
-        installed = _publish_part(file, part, owners)
+        directory = Path(upload)
+        check_bindings()
+        part = _dataset_part(directory, spec, fresh=True)
+        installed = _publish_part(file, part, owners, exclusive=True)
         try:
-            _acknowledge(handle.write_table(upload))
+            _acknowledge(write(upload))
         except BaseException:
-            _withdraw_part(installed)
+            installed.withdraw()
             raise
         return installed
 
@@ -132,33 +147,42 @@ def _write_parquet(
     try:
         with target if hasattr(target, "__enter__") else nullcontext(target) as dest:
             path = Path(dest)
-            if path.suffix.lower() != ".parquet" or path.is_dir():
+            check_bindings()
+            directory = path.suffix.lower() != ".parquet" or path.is_dir()
+            if directory:
                 path = _dataset_part(path, spec, fresh=False)
             elif spec.target_filename is not None and spec.target_filename != path.name:
                 raise FoundryBoundaryError(
                     "SL_FOUNDRY_INVALID_PATH", "fixed host path conflicts with the declared filename"
                 )
-            installed = _publish_part(file, path, owners)
+            installed = _publish_part(
+                file, path, owners, exclusive=directory and spec.write_mode != "append",
+            )
     except BaseException:
         if installed is not None:
-            _withdraw_part(installed)
+            installed.withdraw()
         raise
     if installed is None:
         raise FoundryBoundaryError("SL_FOUNDRY_PUBLICATION_FAILED", "transaction did not stage a file")
     return installed
 
 
-def _write_vortex(handle: Any, spec: FoundryOutputSpec, file: Path) -> None:
-    if callable(getattr(handle, "write_vortex_file", None)):
-        _acknowledge(handle.write_vortex_file(file))
+def _write_vortex(
+    handle: Any, spec: FoundryOutputSpec, file: Path, check_bindings: Callable[[], None],
+) -> None:
+    write = getattr(handle, "write_vortex_file", None)
+    if callable(write):
+        check_bindings()
+        _acknowledge(write(file))
         return
-    if not callable(getattr(handle, "filesystem", None)):
+    filesystem = getattr(handle, "filesystem", None)
+    if not callable(filesystem):
         raise FoundryBoundaryError(
             "SL_FOUNDRY_UNSUPPORTED_OUTPUT_HANDLE", "Vortex requires a governed file output"
         )
     from ._foundry_inputs import filesystem_files
 
-    fs = handle.filesystem()
+    fs = filesystem()
     name = spec.target_filename or "part-00000.vortex"
     if spec.write_mode == "append":
         names = filesystem_files(fs)
@@ -173,7 +197,9 @@ def _write_vortex(handle: Any, spec: FoundryOutputSpec, file: Path) -> None:
     # A filesystem handle must be scoped to this output transaction. The
     # host discards the transaction on failure. Never assume an existing
     # committed namespace or a shared bucket is safe to overwrite.
-    with fs.open(name, "wb") as dest, file.open("rb") as src:
+    check_bindings()
+    with file.open("rb") as src, fs.open(name, "wb") as dest:
+        check_bindings()
         for chunk in iter(lambda: src.read(1024 * 1024), b""):
             written = dest.write(chunk)
             if written is not None and written != len(chunk):
@@ -207,12 +233,13 @@ def _validate_result(result: Any, *, file: Path | None) -> int:
 def publish(
     frame: Any, spec: FoundryOutputSpec, scratch: Path, check: bool, expected_rows: int | None,
     *, job: JobResources | None = None, verify_views: Callable[[], None] | None = None,
+    before_commit: Callable[[Callable[[], None]], None] | None = None,
 ) -> FoundryPublishedOutput:
     handle = spec.handle
     fmt = spec.output_format
     # Inspect without invoking a host property before the result is ready.
     file_output = fmt == "vortex" or (
-        callable(getattr(handle, "write_table_from_path", None))
+        inspect.getattr_static(handle, "write_table_from_path", None) is not None
         or getattr(handle, "accepts_staged_path", False)
         or inspect.getattr_static(handle, "path_for_write_table", None) is not None
     )
@@ -220,7 +247,8 @@ def publish(
         raise FoundryBoundaryError(
             "SL_FOUNDRY_INVALID_PATH", "a table-only output has no file name"
         )
-    if not file_output and not callable(getattr(handle, "write_table", None)):
+    write_table = None if file_output else getattr(handle, "write_table", None)
+    if not file_output and not callable(write_table):
         raise FoundryBoundaryError(
             "SL_FOUNDRY_UNSUPPORTED_OUTPUT_HANDLE", "output must accept a file or write_table()"
         )
@@ -234,6 +262,10 @@ def publish(
     identity = _resource_identity(spec)
     with tempfile.TemporaryDirectory(prefix="publish-", dir=scratch) as directory, ExitStack() as owners:
         start = time.monotonic_ns()
+        if job is not None:
+            job.check_plan(frame)
+        if verify_views is not None:
+            verify_views()
         file = None
         spill = job.spill if job is not None else None
         if file_output:
@@ -243,6 +275,9 @@ def publish(
             result = frame.collect(check=check, spill=spill)
         action_nanos = time.monotonic_ns() - start
         rows = _validate_result(result, file=file)
+        # Host callbacks may change the view or replace the private result
+        # before delivery. Keep the writer's generation until handoff.
+        staged = None if file is None else LocalFile(file, file.lstat(), file.parent.lstat())
         if job is not None:
             job.verify(result)
         # Both native file sinks reopened and validated the completed bytes
@@ -265,24 +300,46 @@ def publish(
             if verify_views is not None:
                 verify_views()
 
+        def check_handoff() -> None:
+            check_bindings()
+            if staged is not None and not staged.unchanged():
+                raise FoundryBoundaryError(
+                    "SL_FOUNDRY_STAGED_OUTPUT_INVALID", "completed native file changed before handoff"
+                )
+
         check_bindings()
         handed_to_host = None
         try:
             if callable(set_mode):
                 _acknowledge(set_mode("replace" if spec.write_mode == "snapshot" else spec.write_mode))
             if file is None:
-                _acknowledge(handle.write_table(table))
+                if callable(set_mode):
+                    check_bindings()
+                _acknowledge(write_table(table))
             elif fmt == "parquet":
-                handed_to_host = _write_parquet(handle, spec, file, owners)
+                handed_to_host = _write_parquet(handle, spec, file, owners, check_handoff)
             else:
-                _write_vortex(handle, spec, file)
-            committed = callable(getattr(handle, "commit", None))
+                _write_vortex(handle, spec, file, check_handoff)
+            commit = getattr(handle, "commit", None)
+            committed = callable(commit)
             if committed:
-                check_bindings()
-                _acknowledge(handle.commit())
+                def verify_delivery() -> None:
+                    check_bindings()
+                    if handed_to_host is not None:
+                        _verify_part(handed_to_host)
+
+                if before_commit is None:
+                    verify_delivery()
+                else:
+                    before_commit(verify_delivery)
+                _acknowledge(commit())
+            elif before_commit is not None:
+                raise FoundryBoundaryError(
+                    "SL_INCREMENTAL_UNCONFIRMED_OUTPUT", "the host's commit operation is unavailable"
+                )
         except BaseException as error:
             if handed_to_host is not None:
-                _withdraw_part(handed_to_host)
+                handed_to_host.withdraw()
             if not isinstance(error, Exception) or isinstance(error, ShardLoomError):
                 raise
             if isinstance(error, PermissionError):

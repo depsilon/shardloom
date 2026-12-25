@@ -171,8 +171,12 @@ The [Foundry integration plan](../architecture/native-foundry-integration-2026-1
 defines the local contract and the remaining enrollment checks.
 
 - The [native Conda recipe](../../packaging/conda/shardloom-native/meta.yaml)
-  builds the extension and release CLI. Its installed test imports the native
-  module, executes one transform and verifies all output rows independently.
+  builds the extension and release CLI. The recipe and CI wheel jobs exercise
+  the [same local transform](../../packaging/conda/shardloom-native/run_test.py).
+  A grouped join spans two Parquet parts and an Arrow handle. The test checks
+  a successful handoff, a declined write and independent output readback.
+  CI requires the installed binary hashes and interpreter to match the intended
+  wheel and test environment.
 - The [optional Python adapter](../../python/src/shardloom/foundry.py)
   binds a resolved host view to ordinary ShardLoom SQL or DataFrame execution.
   `shardloom.foundry_native_transform_report.v1` records the selected view,

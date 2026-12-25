@@ -85,10 +85,15 @@ library APIs in the target enrollment before implementing the adapter.
 The [local Conda recipes](../../packaging/conda/README.md) track the Cargo
 workspace version. The platform-specific `shardloom-native` package ships
 the extension, the bundled release CLI and the optional transform adapter.
-Its [installed test](../../packaging/conda/shardloom-native/run_test.py)
-checks both binaries from the isolated test prefix and verifies the complete
-Parquet transform output. The separate `shardloom-python` client can use a
-standalone CLI. It cannot supply in-process native execution.
+The [installed check](../../packaging/conda/shardloom-native/run_test.py)
+runs in the recipe test prefix and each CI wheel environment. A grouped join
+combines two Parquet parts and an Arrow lookup. The check verifies the
+complete result before and after a declined handoff, including scratch
+cleanup. The [wheel jobs](../../scripts/ci_native_package.py) require both
+binary hashes and a matching interpreter and platform. Their local fixtures
+do not establish enrollment compatibility or a managed commit. The separate
+`shardloom-python` client can call a standalone CLI. It cannot supply
+in-process native execution.
 
 Use a supported wheel or the native package in the target environment.
 Check the actual CPU, Python, libc, native dependencies and PyArrow on
@@ -237,21 +242,55 @@ optimization, finite batch streaming and independent Full43 queries.
 
 ## Local integration and recovery
 
-The [transform adapter](../../python/src/shardloom/foundry.py) resolves a
-declared input view once. Repeated references can share the same authorized
-handle within a job when its branch, generation and read settings match.
-The platform must resolve managed Iceberg snapshots and deletes. The adapter
-rejects table storage roots. A file-only managed handle must explicitly supply
-a resolved snapshot. Filesystem staging preserves the selected file set, and
-the ordinary SQL or DataFrame plan consumes the resulting logical relation.
+The [transform adapter](../../python/src/shardloom/foundry.py) uses one native
+session through publication. The transform entry points require
+`transport="native"` so a resident owner can check the same file declarations
+across host calls. This requirement is specific to the transform adapter.
+The platform resolves managed Iceberg snapshots and deletes. A file-only
+managed handle must explicitly supply a resolved view. Raw table storage
+roots and caller-provided manifests cannot stand in for the declared view.
+
+Explicit RID, branch, transaction and snapshot pins require matching evidence
+from the handle. A host can supply an unpinned view. A previous snapshot pin
+requires the adapter's `previous_snapshot_id` attribute. For a typed empty
+previous Arrow view the adapter passes the schema when the method accepts it.
+Aliases can share one acquisition and memory charge within a job when the
+handle, identity, view and declaration match. File hints retain their exact
+text and field order. Arrow declarations use the same typed schema as the
+native reader. A change to a caller's schema mapping cannot change a declared
+view. Sharing an added view requires both ends of the interval. A managed
+file handle must keep attesting that it supplies the resolved view through
+publication.
+
+Intact local directories retain their native membership checks. For selected
+or nested sets, the adapter writes only an exact private file list and the
+native readers open the original parts. The adapter also records a digest
+of the selected names. It repeats the same local selection before handoff
+and commit to catch new parts outside the original list. Unrelated file
+types outside an explicit selection do not enter this digest. Filesystem
+handles without a local path stage the selected bytes once per acquired
+view. The native declaration
+checks each file input in the resulting SQL or DataFrame plan against the
+job's authorized roots, formats and schema hints before execution. File
+generations and host identities are checked again before delivery and commit.
+This covers files used by the returned plan. The platform still controls
+permissions for arbitrary Python code in a transform.
+
+The native plan retains its immutable declaration and input owners across
+changes to spill policy. Each change starts with fresh preparation and
+resource checks. Inspecting a plan leaves the active action untouched.
 
 Parquet and governed Vortex file delivery use the shared writer, including
 its validated row count, schema and source generation. The path property on
 `LightweightOutput` receives one completed Parquet directory through
 `write_table`. A table-only handle receives one Arrow table. A handoff
 does not certify a host commit. A scope that supplies `commit()` must acknowledge
-publication. On failure the adapter removes its own unchanged staging files.
-The host owns transaction rollback, including rollback of filesystem uploads.
+publication. The adapter checks the native file again after host callbacks
+and before handoff. A Parquet staging path must retain the installed file
+until explicit commit. A fresh replacement directory must also contain
+only that part. On failure the adapter removes its own unchanged staging
+file and preserves host edits. The host owns transaction rollback,
+including rollback of filesystem uploads.
 
 The transform entry points cap engine memory and worker count at the declared
 job allocation. For Arrow handles, they charge the referenced buffers of each
@@ -285,10 +324,23 @@ Native relations merge signed counts, non-null counts and exact decimal sums
 with the previous Vortex state. Complete snapshots remain authoritative when
 the operator or selected types change. Invalid transitions fail before handoff.
 
-Use a dedicated private directory on one local filesystem. The v2 checkpoint
-stores the typed Vortex groups separately from a checksummed manifest. A single
-writer stages the next manifest with the confirmed parent's digest, delivers
-a full replacement and confirms the checkpoint after host acknowledgement.
+Use a dedicated private directory on a local filesystem that supports hard
+links and atomic replacement. The v2 checkpoint stores typed Vortex groups
+separately from a checksummed manifest of at most 1 MiB. The writer hands
+the complete replacement to the host for staging and checks the bound
+state before computing its checksum. It then installs the pending manifest
+without replacing another delivery. After the directory sync it checks the
+inputs, staged output and both manifest slots before calling the host's
+commit method. After acknowledgement it checks the Vortex generation and
+both manifest slots before confirmation.
+
+When an attempt fails, cleanup can withdraw the staged part, draft manifest
+and unconfirmed groups only while their files and directories still match
+the writer's records. A confirmed replacement retires the old Vortex file
+under the same rule. Moved directories, changed files and unrelated entries
+stay in place. Inspect those entries separately before removing them.
+The writer lock serializes cooperating writers in this private directory.
+
 If confirmation is interrupted, retry the same delivery against the same
 replayable replacement target. A second handoff of that complete snapshot
 can occur. The delta is applied only once. A different transaction, missing

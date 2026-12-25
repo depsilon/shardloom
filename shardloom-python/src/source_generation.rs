@@ -30,6 +30,17 @@ impl NativeLocalSources {
         self.0.paths().map(std::path::Path::to_path_buf).collect()
     }
 
+    /// The session is part of the grant. Never transfer authority across jobs.
+    #[allow(clippy::needless_pass_by_value)] // PyO3 extracts an owned sequence of borrowed handles.
+    fn covered_by(&self, allowed: Vec<PyRef<'_, Self>>) -> bool {
+        self.0.covered_by(
+            &allowed
+                .iter()
+                .filter(|candidate| Weak::ptr_eq(&candidate.1, &self.1))
+                .map(|candidate| &candidate.0),
+        )
+    }
+
     #[pyo3(signature = (session, *, destination=None, resources=None, timeout=None))]
     #[allow(clippy::needless_pass_by_value)] // PyO3 extracts an owned path for the detached native call.
     fn capture(

@@ -76,7 +76,8 @@ class WheelReuseTests(unittest.TestCase):
             return proof.prove(self.root, self.root / "output", self.library, self.binary,
                                self.wheelhouse, **kwargs)
 
-    def simulate_step_work(self, slow_step: str = "", seconds: int = 0, *, fail=(), integration=None):
+    def simulate_step_work(self, slow_step: str = "", seconds: int = 0, *, fail=(), integration=None,
+                           transform=None):
         """Exercise real proof control flow with deterministic subprocess work."""
         def run(command, **kwargs):
             name = Path(kwargs["stdout"].name).stem
@@ -85,7 +86,19 @@ class WheelReuseTests(unittest.TestCase):
                 raise subprocess.TimeoutExpired(command, kwargs["timeout"])
             if name == "load" and name not in fail:
                 kwargs["stdout"].write(json.dumps({"native_library": str(self.library),
-                    "cli": str(self.binary), "isolated_install": True}).encode())
+                    "cli": str(self.binary), "version": "0.5.1", "isolated_install": True}).encode())
+            elif name == "installed_transform":
+                self.assertEqual(list(map(str, command[1:])),
+                                 ["-I", str(self.root.resolve() / "packaging/conda/shardloom-native/run_test.py")])
+                kwargs["stdout"].write(json.dumps({
+                    "schema_version": "shardloom.installed_transform_check.v1", "status": "passed",
+                    "version": "0.5.1", "native_library_sha256": proof.sha(self.library),
+                    "cli_sha256": proof.sha(self.binary), "python": proof.platform.python_version(),
+                    "os": proof.platform.system(), "architecture": proof.platform.machine(),
+                    "libc": "glibc 2.39" if sys.platform == "linux" else None, "pyarrow": "25.0.1",
+                    "declined_write_withdrawn": True, "live_foundry_enrollment_proved": False,
+                    "parquet_files": 2, "readback_rows": 2, **(transform or {}),
+                }).encode())
             elif name == "integration":
                 counts = {"tests": 1, "failures": int(name in fail), "errors": 0,
                           "skipped": 0, "status": "failed" if name in fail else "passed"}
@@ -101,7 +114,28 @@ class WheelReuseTests(unittest.TestCase):
         self.assertEqual(result["uninstall_status"], "passed")
         self.assertEqual({row["name"]: row["timeout_seconds"] for row in result["steps"]}, {
             "create_environment": 600, "install_optional_consumer": 600, "install": 600,
-            "load": 600, "integration": 1200, "uninstall": 600, "verify_uninstalled": 600})
+            "load": 600, "installed_transform": 600, "integration": 1200,
+            "uninstall": 600, "verify_uninstalled": 600})
+        self.assertEqual(result["installed_transform"]["native_library_sha256"], proof.sha(self.library))
+
+    def test_installed_transform_refusal_retains_log_and_uninstalls_once(self) -> None:
+        with self.assertRaisesRegex(RuntimeError, "^installed_transform failed"):
+            self.simulate_step_work(fail={"installed_transform"})
+        saved = json.loads((self.root / "output/report.json").read_text())
+        self.assertEqual(saved["status"], "failed")
+        self.assertEqual(saved["uninstall_status"], "passed")
+        self.assertEqual([step["name"] for step in saved["steps"]][-3:],
+                         ["installed_transform", "uninstall", "verify_uninstalled"])
+        self.assertEqual(saved["steps"][-3]["returncode"], 1)
+        self.assertNotIn("integration", saved)
+
+    def test_transform_rejects_wrong_runtime_before_integration(self) -> None:
+        with self.assertRaisesRegex(ValueError, "installed transform"):
+            self.simulate_step_work(transform={"native_library_sha256": proof.sha(self.binary)})
+        saved = json.loads((self.root / "output/report.json").read_text())
+        self.assertEqual(saved["status"], "failed")
+        self.assertEqual(saved["uninstall_status"], "passed")
+        self.assertNotIn("integration", saved)
 
     def test_integration_still_times_out_and_preserves_the_failed_observation(self) -> None:
         with self.assertRaises(subprocess.TimeoutExpired) as failure:

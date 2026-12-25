@@ -3,13 +3,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from contextlib import ExitStack
 from pathlib import Path
 import time
 from typing import Any
 
 from . import __version__ as shardloom_version
-from ._foundry_inputs import bind as bind_view
+from ._foundry_checkpoint import _Candidate
+from ._foundry_inputs import bind as bind_view, schema_digest
 from ._foundry_resources import JobResources
 from ._foundry_outputs import _validate_result, publish
 from ._incremental_aggregate import group_checks, project_groups, reduce_groups
@@ -63,18 +64,9 @@ def _contracts(
             raise FoundryBoundaryError(
                 "SL_INCREMENTAL_SOURCE_MISMATCH", "the added view starts at a different transaction"
             )
-        declaration = None
-        if source.schema is not None:
-            from ._input_schema import normalize_schema, wire_schema
-
-            # Use the same canonical type declaration as the native reader.
-            # Store a digest so a retry never depends on repr() or a live object.
-            from ._foundry_checkpoint import _checksum
-
-            declaration = _checksum({"fields": wire_schema(normalize_schema(source.schema))})
         views.append({
             **metadata, "read_mode": source.read_mode, "read_strategy": source.read_strategy,
-            "input_format": source.input_format, "schema_sha256": declaration,
+            "input_format": source.input_format, "schema_sha256": schema_digest(source),
         })
     snapshots = [view["snapshot_id"] for view in views]
     if len(snapshots) == 2 and None not in snapshots and snapshots[0] != snapshots[1]:
@@ -185,24 +177,28 @@ def _validate_state(ctx: Any, frame: Any, spec: IncrementalAggregateSpec, job: J
     return summary["groups_kept"]
 
 
-def _stage_state(
+def _compute_state(
     ctx: Any, store: IncrementalCheckpointStore, prior: dict[str, Any] | None, scratch: Path,
     identity: dict[str, Any], delivery: dict[str, Any], action: str,
     current: FoundryInputSpec, added: FoundryInputSpec | None, spec: IncrementalAggregateSpec,
-    verify_views: Callable[[], None], job: JobResources,
+    candidate: _Candidate, job: JobResources,
 ) -> tuple[Any, dict[str, Any], tuple[dict[str, Any], ...], int]:
     delta = action in {"incremental_append", "incremental_retraction_and_append"}
+
     def bind(use_delta: bool):
         selected = added if use_delta else current
         assert selected is not None
-        bound = bind_view(ctx, selected, scratch, job)
-        expected = delivery["views"][int(use_delta)]
-        if any(expected[key] != getattr(bound, key) for key in (
-            "rid", "branch", "transaction_rid", "start_transaction_rid", "snapshot_id",
-        )):
-            raise FoundryBoundaryError("SL_INCREMENTAL_SOURCE_MISMATCH", "input identity changed before binding")
-        return bound
+        return bind_view(
+            ctx, selected, scratch, job, expected=delivery["views"][int(use_delta)],
+            mismatch_code="SL_INCREMENTAL_SOURCE_MISMATCH",
+        )
 
+    # Bind the confirmed Vortex parent before asking a host for the next
+    # view. A callback must not silently switch the state being reduced.
+    previous = None
+    if delta and prior is not None:
+        previous = ctx.read_vortex(store._payload(prior))
+        job.retain_files(previous)
     bound = bind(delta)
     inputs = [bound.metadata_dict()]
     types = _types(bound.frame, spec, delta=delta)
@@ -210,29 +206,28 @@ def _stage_state(
         # Never cast a new group key domain into the previous state. A complete
         # current view is the only authority after a schema change.
         action = "schema_change_full_recompute"
-        delta = False
+        previous = None
         bound = bind(False)
         inputs.append(bound.metadata_dict())
         types = _types(bound.frame, spec, delta=False)
     started = time.monotonic_ns()
-    previous = ctx.read_vortex(store._payload(prior)) if delta and prior is not None else None
+    job.verify_files()
     change = reduce_groups(
         ctx, bound.frame, previous, group_by=spec.group_by, sum_columns=spec.sum_columns,
-        operation=spec.delta_op_column if delta else None,
+        operation=spec.delta_op_column if previous is not None else None,
     )
-    with store._candidate() as path:
-        written = change.write(path, output_format="vortex", check=True, spill=job.spill)
-        _validate_result(written, file=path)
-        job.verify(written)
-        state = ctx.read_vortex(path)
-        groups = _validate_state(ctx, state, spec, job)
-        record = {
-            "last_transaction_rid": delivery["transaction"], "identity": identity,
-            "delivery": delivery, "column_types": types, "group_count": groups, "action": action,
-        }
-        verify_views()
-        store._stage(path, record, prior)
-        return state, record, tuple(inputs), started
+    path = candidate.file
+    written = change.write(path, output_format="vortex", check=True, spill=job.spill)
+    candidate.written()
+    _validate_result(written, file=path)
+    job.verify(written)
+    state = ctx.read_vortex(path)
+    groups = _validate_state(ctx, state, spec, job)
+    record = {
+        "last_transaction_rid": delivery["transaction"], "identity": identity,
+        "delivery": delivery, "column_types": types, "group_count": groups, "action": action,
+    }
+    return state, record, tuple(inputs), started
 
 
 def run(
@@ -257,13 +252,8 @@ def run(
     }
     with store._exclusive():
         identity, delivery = _contracts(current, added, output, spec, tx, previous, replacement)
-        def verify_views() -> None:
-            if _contracts(current, added, output, spec, tx, previous, replacement) != (identity, delivery):
-                raise FoundryBoundaryError(
-                    "SL_INCREMENTAL_SOURCE_MISMATCH", "input or destination changed during maintenance"
-                )
 
-        prior = store._read(store.path)
+        prior, old_groups = store._read(store.path)
         pending = store._outstanding(prior)
         if pending is not None and (pending["identity"] != identity or pending["delivery"] != delivery):
             raise FoundryBoundaryError(
@@ -289,12 +279,22 @@ def run(
         scratch, cleanup = _create_scratch_root(resources)
         try:
             job = JobResources(resources, scratch)
-            with context(
+
+            def verify_views() -> None:
+                if _contracts(current, added, output, spec, tx, previous, replacement) != (identity, delivery):
+                    raise FoundryBoundaryError(
+                        "SL_INCREMENTAL_SOURCE_MISMATCH", "input or destination changed during maintenance"
+                    )
+                job.verify_files()
+
+            with ExitStack() as owners, context(
                 transport=transport, binary=binary, repo_root=repo_root, resources=resources.execution_resources,
             ) as ctx:
+                candidate = None
                 if pending is None:
-                    state, pending, inputs, action_start = _stage_state(
-                        ctx, store, prior, scratch, identity, delivery, action, current, added, spec, verify_views, job,
+                    candidate = owners.enter_context(store._candidate())
+                    state, pending, inputs, action_start = _compute_state(
+                        ctx, store, prior, scratch, identity, delivery, action, current, added, spec, candidate, job,
                     )
                     action = pending["action"]
                 else:
@@ -304,19 +304,37 @@ def run(
                     action = "pending_snapshot_replayed"
                     action_start = time.monotonic_ns()
                     state = ctx.read_vortex(store._payload(pending))
+                # Keep the exact published groups bound across callbacks,
+                # including a replay that has no live input view.
+                state_generation = job.retain_files(state)
+
+                def before_commit(verify):
+                    if candidate is None:
+                        verify()
+                        store._verify_slots(prior, pending)
+                    else:
+                        # Refuse a swapped payload before opening it for the
+                        # checksum, then check the entire view after syncing.
+                        job.verify_generation(state_generation)
+                        store._stage(candidate, pending, prior, verify)
+
                 snapshot = project_groups(
                     ctx, state, group_by=spec.group_by, count_name=spec.count_column,
                     sum_names=tuple(spec.output_sum_name(c) for c in spec.sum_columns),
                 )
                 reduction_ns = time.monotonic_ns() - action_start
                 published = publish(
-                    snapshot, output, scratch, check, pending["group_count"], job=job, verify_views=verify_views,
+                    snapshot, output, scratch, check, pending["group_count"], job=job,
+                    verify_views=verify_views, before_commit=before_commit,
                 )
                 if published.commit_status != "committed":
                     raise FoundryBoundaryError(
                         "SL_INCREMENTAL_UNCONFIRMED_OUTPUT", "host did not confirm the complete snapshot"
                     )
-            store._confirm(prior)
+                # A successful commit may advance the host's own transaction.
+                # Only our private checkpoint must still be unchanged.
+                job.verify_generation(state_generation)
+            store._confirm(prior, pending, old_groups)
         finally:
             cleanup()
 

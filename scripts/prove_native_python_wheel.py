@@ -25,6 +25,7 @@ import time
 from check_native_python_wheel import verify
 from audit_native_python_wheel import audit
 from local_uat_storage import require_local_path
+from release_report_utils import workspace_package_version
 from stage_native_python_package import sha, stage
 
 
@@ -87,6 +88,31 @@ def complete_test_coverage(counts: object, *, expected: int | None = None) -> bo
     return (type(tests) is int and tests > 0 and (expected is None or tests == expected)
             and all(type(counts.get(key)) is int and counts[key] == 0
                     for key in ("failures", "errors", "skipped")))
+
+
+def validate_installed_transform(observed: object, *, library: str, cli: str, package_version: str,
+                                 system: str, architecture: str, python_version: str) -> None:
+    """Match the local transform to the installed products and the consuming interpreter."""
+    expected = {
+        "schema_version": "shardloom.installed_transform_check.v1", "status": "passed",
+        "version": package_version, "native_library_sha256": library, "cli_sha256": cli,
+        "os": system, "architecture": architecture, "parquet_files": 2, "readback_rows": 2,
+        "declined_write_withdrawn": True, "live_foundry_enrollment_proved": False,
+    }
+    if not isinstance(observed, dict) or any(
+        type(observed.get(key)) is not type(value) or observed[key] != value
+        for key, value in expected.items()
+    ):
+        raise ValueError("installed transform did not verify the admitted build and readback")
+    python = observed.get("python")
+    arrow = observed.get("pyarrow")
+    libc = observed.get("libc")
+    if (not isinstance(python, str) or not python.startswith(python_version + ".")
+            or not python[len(python_version) + 1:].isdigit()
+            or not isinstance(arrow, str) or not arrow.strip()
+            or (system == "Linux" and (not isinstance(libc, str) or not libc.strip()))
+            or (system == "Darwin" and ("libc" not in observed or libc is not None))):
+        raise ValueError("installed transform environment is incomplete or inconsistent")
 
 
 def prove(root: Path, output: Path, library: Path, binary: Path, wheelhouse: Path, *,
@@ -216,6 +242,18 @@ def prove(root: Path, output: Path, library: Path, binary: Path, wheelhouse: Pat
                 or not all(isinstance(loaded.get(key), str) and loaded[key] for key in ("native_library", "cli"))):
             raise ValueError("native wheel load evidence is incomplete")
         report["installed_load"] = loaded
+        if existing_wheel is not None:
+            # CI consumes the sealed artifact on every target interpreter.
+            # Keep registry builds on their independently pinned proof steps.
+            run("installed_transform", [python, "-I", root / "packaging/conda/shardloom-native/run_test.py"])
+            transform = json.loads((output / "installed_transform.log").read_text())
+            validate_installed_transform(
+                transform, library=report["integrity"]["native_library_sha256"],
+                cli=report["integrity"]["cli_sha256"], package_version=workspace_package_version(root),
+                system=platform.system(), architecture=platform.machine(),
+                python_version=f"{sys.version_info.major}.{sys.version_info.minor}",
+            )
+            report["installed_transform"] = transform
         outcome = output / "integration.json"
         try:
             run("integration", [python, "-I", "-c", RUN_TESTS, root / "python/tests", outcome])

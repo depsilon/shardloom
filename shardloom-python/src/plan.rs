@@ -273,6 +273,21 @@ impl PlanCore {
 
 #[pymethods]
 impl NativePlan {
+    /// Change only the execution policy. The immutable declaration and
+    /// original source owners survive, while prepared state, reservations
+    /// and spill files remain with the old execution.
+    #[pyo3(signature = (spill=None))]
+    fn with_spill(&self, spill: Option<String>) -> PyResult<Self> {
+        Self::relation(
+            Arc::clone(&self.session),
+            self.declaration(&self.session)?,
+            Vec::new(),
+            Vec::new(),
+            &[self],
+            spill,
+        )
+    }
+
     /// Inspect the immutable binding only. Do not enter preparation, resolve
     /// schemas, acquire readers or invoke a batch producer.
     fn declaration_fields(&self) -> PyResult<std::collections::BTreeMap<&'static str, String>> {
