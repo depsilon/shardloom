@@ -74,6 +74,24 @@ in the executed set. Verify that a failed waiter leaves the active grant and
 retained results intact, the source is reusable, and native credits return
 after the last owner drops. Record ignored load probes separately.
 
+For retained-state changes, exercise the scheduler, state owners and worker
+pool together with the preceding controls.
+
+```sh
+cargo test -p shardloom-exec --lib adaptive_work:: -- --nocapture > "$SHARDLOOM_ROADMAP_EVIDENCE_ROOT/perf-03-admission.log" 2>&1
+cargo test -p shardloom-vortex --features release-user-surfaces --lib -- compact_denials_ typed_grouped_state_sizes_ scalar_distinct_partitions_full_hash_ aggregate_dense_pages:: columnar_adaptive_decoder_denial_ numeric_prefix_optional_memory_decline_ compound_entry_and_byte_pressure_replay_ byte_pressure_keeps_committed_table_ retained_output_survives_worker_denial_ --test-threads=3 --nocapture > "$SHARDLOOM_ROADMAP_EVIDENCE_ROOT/perf-03-state.log" 2>&1
+```
+
+Check for the worker thread ID in the retained-output test. A single-lane
+host cannot establish worker reuse. Check both the task-size rejection before
+reservation and the pool's denial during growth. Only the latter increments
+the pool counter. After cancellation or denial, require no partial merge,
+drained task credits and an exact retry. Run all three
+[installed SQL controls](../../python/tests/test_native_retained_pressure_binding.py)
+for groups, joins and windows. Preserve the previous result through the
+failure, release it, and compare every row of a new execution at the same
+limit. Keep the Python and native owners separate.
+
 Deliver `perf-03-acceptance.json` with the concrete new owner inventory, simultaneous/serial controls, allocation/release/denial counters, bounded queues, cancellation/drain and actual operator progress. Region work needs complete coverage and skew/ordered-handoff evidence. Native credits do not establish a process-RSS ceiling.
 
 The [October 19 codec-preparation decision](native-codec-preparation-2026-10-19.md)

@@ -544,6 +544,23 @@ fn typed_grouped_state_sizes_growth_restoration_and_denials_are_credited() {
                 sum: crate::local_primitives::CompactI128::from_i128(1_000_000_000_000_000_001),
             };
             let expected = table.state(1, 0);
+            // Once a typed table holds values, further pages are mandatory.
+            // A denial must preserve its old values and group boundary.
+            let before = memory.snapshot().reserved_bytes;
+            let held = memory.reserve((8 << 20) - before)?;
+            let error = table.reserve_groups(5121, context).unwrap_err();
+            assert!(matches!(
+                error,
+                shardloom_core::ShardLoomError::MemoryReservationDenied(_)
+            ));
+            assert!(error.to_string().contains("requested="));
+            assert_eq!(table.groups, 4097);
+            assert_state(&table.state(1, 0), &expected);
+            drop(held);
+            assert_eq!(memory.snapshot().reserved_bytes, before);
+            table.reserve_groups(5121, context)?;
+            assert_eq!(table.groups, 5121);
+            assert_state(&table.state(1, 0), &expected);
             let mut restored = ReservedVec::new(&memory)?;
             let deny = memory.reserve((8 << 20) - memory.snapshot().reserved_bytes - 64)?;
             let before = memory.snapshot().reserved_bytes;

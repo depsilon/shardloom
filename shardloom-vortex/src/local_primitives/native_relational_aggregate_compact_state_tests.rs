@@ -148,7 +148,12 @@ fn compact_denials_preserve_old_owners_and_partial_page_growth_is_retryable() {
             let mut table = Table::promote(&spec, &old.values, 8192, context)?.unwrap();
             drop(old);
             let held = memory.reserve((8 << 20) - memory.snapshot().reserved_bytes - 12_000)?;
-            assert!(table.reserve_groups(8193, context).is_err());
+            let error = table.reserve_groups(8193, context).unwrap_err();
+            assert!(matches!(
+                error,
+                shardloom_core::ShardLoomError::MemoryReservationDenied(_)
+            ));
+            assert!(error.to_string().contains("requested="));
             assert_eq!(table.groups, 8192);
             assert_eq!(
                 table.counts.len(),
@@ -162,7 +167,11 @@ fn compact_denials_preserve_old_owners_and_partial_page_growth_is_retryable() {
             assert_eq!(table.groups, 8193);
             assert_eq!(table.counts[8192], 0);
             assert_eq!(table.numbers.len(), 8193 * 2);
-            assert!(table.reserve_groups(8192, context).is_err());
+            let error = table.reserve_groups(8192, context).unwrap_err();
+            assert!(matches!(
+                error,
+                shardloom_core::ShardLoomError::InvalidOperation(_)
+            ));
             Ok(())
         })
         .unwrap();

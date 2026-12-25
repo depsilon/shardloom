@@ -7,9 +7,10 @@ use super::super::{
     Cell, CountValidity, Function, GroupOrdinals, Measure, NativeExecutionContext,
     NumericAggregateSum, Spec, State, Value, failed, numeric_reuse,
 };
-use super::{DensePages, ReservedVec, try_grow};
+use super::{DensePages, ReservedVec, grow};
 use crate::local_primitives::{
-    aggregate_dense_pages::allocate, native_float_total::Specials,
+    aggregate_dense_pages::{optional, try_allocate},
+    native_float_total::Specials,
     native_relational_keys::KeyColumn,
 };
 use shardloom_core::{FloatPolicy, Result};
@@ -238,7 +239,8 @@ impl Table {
         // Optional state allocation has not observed a measure. Decline only
         // allocation refusal, retaining the ordinary owner's admission path;
         // cancellation and checked-cardinality errors remain explicit.
-        let Some((mut slots, slot_lease)) = allocate::<Slot>(spec.measures.len(), memory, failed)?
+        let Some((mut slots, slot_lease)) =
+            try_allocate::<Slot>(spec.measures.len(), memory, failed)?
         else {
             context.check_cancelled()?;
             return Ok(None);
@@ -267,7 +269,7 @@ impl Table {
             unsigned_extrema: DensePages::new(memory)?,
             float_extrema: DensePages::new(memory)?,
         };
-        if !table.try_reserve_groups(groups, context)? {
+        if optional(table.reserve_groups(groups, context))?.is_none() {
             context.check_cancelled()?;
             return Ok(None);
         }
@@ -292,62 +294,53 @@ impl Table {
         groups: usize,
         context: &NativeExecutionContext<'_>,
     ) -> Result<()> {
-        if !self.try_reserve_groups(groups, context)? {
-            return Err(failed(
-                "compact grouped aggregate state capacity could not be admitted",
-            ));
-        }
-        Ok(())
-    }
-
-    fn try_reserve_groups(
-        &mut self,
-        groups: usize,
-        context: &NativeExecutionContext<'_>,
-    ) -> Result<bool> {
         if groups < self.groups {
             return Err(failed("compact aggregate group count decreased"));
         }
-        if !try_grow(
+        grow(
             &mut self.counts,
             groups,
             self.widths[Kind::Count as usize],
             context,
-        )? || !try_grow(
+        )?;
+        grow(
             &mut self.integers,
             groups,
             self.widths[Kind::Integer as usize],
             context,
-        )? || !try_grow(
+        )?;
+        grow(
             &mut self.strict,
             groups,
             self.widths[Kind::StrictFloat as usize],
             context,
-        )? || !try_grow(
+        )?;
+        grow(
             &mut self.extended,
             groups,
             self.widths[Kind::ExtendedFloat as usize],
             context,
-        )? || !try_grow(
+        )?;
+        grow(
             &mut self.signed_extrema,
             groups,
             self.widths[Kind::SignedExtreme as usize],
             context,
-        )? || !try_grow(
+        )?;
+        grow(
             &mut self.unsigned_extrema,
             groups,
             self.widths[Kind::UnsignedExtreme as usize],
             context,
-        )? || !try_grow(
+        )?;
+        grow(
             &mut self.float_extrema,
             groups,
             self.widths[Kind::FloatExtreme as usize],
             context,
-        )? {
-            return Ok(false);
-        }
+        )?;
         self.groups = groups;
-        Ok(true)
+        Ok(())
     }
 
     fn state(&self, index: usize, group: usize) -> State {

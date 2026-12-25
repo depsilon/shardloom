@@ -2,12 +2,42 @@ use super::super::compound_count_partial::failed;
 use super::*;
 
 #[test]
+fn optional_dense_state_declines_only_budget_denial() {
+    let memory = LiveMemoryPool::new(8).unwrap();
+    assert!(try_allocate::<u64>(2, &memory, failed).unwrap().is_none());
+    assert_eq!(memory.snapshot().denied_reservations, 1);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+    let error = allocate::<u64>(2, &memory, failed).unwrap_err();
+    assert_eq!(error, memory.reserve(16).unwrap_err());
+    assert_eq!(
+        error.to_diagnostic().code.as_str(),
+        "SL_RESOURCE_BUDGET_EXCEEDED"
+    );
+    assert!(matches!(
+        try_allocate::<u64>(usize::MAX, &memory, failed),
+        Err(ShardLoomError::InvalidOperation(_))
+    ));
+    for error in [
+        ShardLoomError::Cancelled("cancelled".into()),
+        ShardLoomError::Timeout("deadline".into()),
+        failed("poisoned allocation policy"),
+    ] {
+        assert_eq!(optional::<()>(Err(error.clone())).unwrap_err(), error);
+    }
+    let (values, lease) = try_allocate::<u64>(1, &memory, failed).unwrap().unwrap();
+    assert_eq!(values.capacity(), 1);
+    assert_eq!(memory.snapshot().reserved_bytes, 8);
+    drop((values, lease));
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn contiguous_binding_borrows_only_a_complete_single_page_without_new_credit() {
     let memory = LiveMemoryPool::new(1 << 20).unwrap();
     let mut values = DensePages::new(&memory).unwrap();
     for len in [0, 1, 16, 17, 512, 1024, 1025, 2049] {
         while values.len() < len {
-            assert!(values.reserve_one(&memory, failed).unwrap());
+            values.reserve_one(&memory, failed).unwrap();
             values.push(values.len() as u64);
         }
         let before = memory.snapshot().reserved_bytes;
@@ -49,7 +79,7 @@ fn dense_ordinals_survive_first_page_growth_and_multiple_pages() {
     let memory = LiveMemoryPool::new(1 << 20).unwrap();
     let mut values = DensePages::new(&memory).unwrap();
     for i in 0..(PAGE_ITEMS * 3 + 17) {
-        assert!(values.reserve_one(&memory, failed).unwrap());
+        values.reserve_one(&memory, failed).unwrap();
         values.push(i as u64);
         assert_eq!(values[i], i as u64);
     }
@@ -87,19 +117,22 @@ fn dense_capacity_denials_preserve_payloads_and_release_every_owner() {
         let memory = LiveMemoryPool::new(1 << 20).unwrap();
         let mut values = DensePages::new(&memory).unwrap();
         for i in 0..len {
-            assert!(values.reserve_one(&memory, failed).unwrap());
+            values.reserve_one(&memory, failed).unwrap();
             values.push(i as u64);
         }
         let before = memory.snapshot().reserved_bytes;
         let held = memory.reserve((1 << 20) - before - remaining).unwrap();
-        assert!(!values.reserve_one(&memory, failed).unwrap());
+        let error = values.reserve_one(&memory, failed).unwrap_err();
+        assert!(matches!(error, ShardLoomError::MemoryReservationDenied(_)));
+        assert!(error.to_string().contains("requested="));
+        assert!(!values.try_reserve_one(&memory, failed).unwrap());
         assert_eq!(values.len(), len);
         assert_eq!(
             values.iter().copied().collect::<Vec<_>>(),
             (0..len as u64).collect::<Vec<_>>()
         );
         drop(held);
-        assert!(values.reserve_one(&memory, failed).unwrap());
+        values.reserve_one(&memory, failed).unwrap();
         values.push(len as u64);
         assert_eq!(values[len], len as u64);
         drop(values);

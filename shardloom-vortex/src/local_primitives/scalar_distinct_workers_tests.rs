@@ -182,11 +182,14 @@ fn scalar_distinct_partitions_full_hash_collisions_growth_and_denial_preserve_ex
     let pressure = memory
         .reserve(MEMORY - memory.snapshot().reserved_bytes)
         .unwrap();
-    assert!(
-        parts
-            .union(&mut [(0, 0)], |i| values[i].as_bytes(), &worker)
-            .is_err()
-    );
+    let denied = parts
+        .union(&mut [(0, 0)], |i| values[i].as_bytes(), &worker)
+        .unwrap_err();
+    assert!(matches!(
+        denied,
+        shardloom_core::ShardLoomError::MemoryReservationDenied(_)
+    ));
+    assert!(denied.to_string().contains("requested="));
     assert_eq!(parts.cardinality().unwrap(), 0);
     drop(pressure);
     let mut entries = (0..values.len()).map(|i| (0, i)).collect::<Vec<_>>();

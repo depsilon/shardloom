@@ -470,9 +470,7 @@ impl Partition {
             self.directory_lease = lease;
             vacant = self.find(bytes, hash, worker)?;
         }
-        if !self.records.reserve_one(memory, failed)? {
-            return Err(failed("dense capacity denied"));
-        }
+        self.records.reserve_one(memory, failed)?;
         let needed = self
             .bytes
             .len()
@@ -514,8 +512,7 @@ fn bucket(hash: u64, capacity: usize) -> usize {
 }
 
 fn allocate<T>(capacity: usize, memory: &LiveMemoryPool) -> Result<(Vec<T>, MemoryLease)> {
-    super::aggregate_dense_pages::allocate(capacity, memory, failed)?
-        .ok_or_else(|| failed("owned capacity denied"))
+    super::aggregate_dense_pages::allocate(capacity, memory, failed)
 }
 
 pub(super) fn failed(reason: &str) -> ShardLoomError {

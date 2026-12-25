@@ -31,12 +31,22 @@ impl<T: Copy> DensePages<T> {
         })
     }
 
+    /// A partition that can replay its exact inputs may decline a page before
+    /// publishing the record. Every other owner must keep the pool's error.
+    pub(super) fn try_reserve_one(
+        &mut self,
+        memory: &LiveMemoryPool,
+        failed: fn(&str) -> ShardLoomError,
+    ) -> Result<bool> {
+        Ok(optional(self.reserve_one(memory, failed))?.is_some())
+    }
+
     /// Admit all capacity before the caller interns or publishes a record.
     pub(super) fn reserve_one(
         &mut self,
         memory: &LiveMemoryPool,
         failed: fn(&str) -> ShardLoomError,
-    ) -> Result<bool> {
+    ) -> Result<()> {
         self.len
             .checked_add(1)
             .ok_or_else(|| failed("dense ordinal overflowed"))?;
@@ -45,19 +55,17 @@ impl<T: Copy> DensePages<T> {
             .last()
             .is_some_and(|p| p.values.len() < p.values.capacity())
         {
-            return Ok(true);
+            return Ok(());
         }
         if self.pages.len() == 1 && self.pages[0].values.capacity() < PAGE_ITEMS {
             let capacity = self.pages[0].values.capacity() * 2;
-            let Some((mut values, lease)) = allocate::<T>(capacity, memory, failed)? else {
-                return Ok(false);
-            };
+            let (mut values, lease) = allocate::<T>(capacity, memory, failed)?;
             values.extend_from_slice(&self.pages[0].values);
             self.pages[0] = Page {
                 values,
                 _lease: lease,
             };
-            return Ok(true);
+            return Ok(());
         }
         if self.pages.len() == self.pages.capacity() {
             let capacity = self
@@ -66,9 +74,7 @@ impl<T: Copy> DensePages<T> {
                 .max(1)
                 .checked_mul(2)
                 .ok_or_else(|| failed("dense page metadata capacity overflowed"))?;
-            let Some((mut pages, lease)) = allocate::<Page<T>>(capacity, memory, failed)? else {
-                return Ok(false);
-            };
+            let (mut pages, lease) = allocate::<Page<T>>(capacity, memory, failed)?;
             pages.append(&mut self.pages);
             self.pages = pages;
             self.metadata = lease;
@@ -78,14 +84,12 @@ impl<T: Copy> DensePages<T> {
         } else {
             PAGE_ITEMS
         };
-        let Some((values, lease)) = allocate::<T>(capacity, memory, failed)? else {
-            return Ok(false);
-        };
+        let (values, lease) = allocate::<T>(capacity, memory, failed)?;
         self.pages.push(Page {
             values,
             _lease: lease,
         });
-        Ok(true)
+        Ok(())
     }
 
     /// Infallible after `reserve_one` under the caller's partition lock.
@@ -159,23 +163,42 @@ impl<T> IndexMut<usize> for DensePages<T> {
     }
 }
 
+/// Only a budget denial is recoverable for an uncommitted representation.
+/// Cancellation, poisoned policy and arithmetic errors must reach the caller.
+pub(super) fn optional<T>(attempt: Result<T>) -> Result<Option<T>> {
+    match attempt {
+        Ok(value) => Ok(Some(value)),
+        Err(ShardLoomError::MemoryReservationDenied(_)) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+pub(super) fn try_allocate<T>(
+    capacity: usize,
+    memory: &LiveMemoryPool,
+    failed: fn(&str) -> ShardLoomError,
+) -> Result<Option<(Vec<T>, MemoryLease)>> {
+    optional(allocate(capacity, memory, failed))
+}
+
 /// Retain the old owner's lease while admitting and allocating its replacement.
 /// Each caller supplies its established diagnostic family.
 pub(super) fn allocate<T>(
     capacity: usize,
     memory: &LiveMemoryPool,
     failed: fn(&str) -> ShardLoomError,
-) -> Result<Option<(Vec<T>, MemoryLease)>> {
+) -> Result<(Vec<T>, MemoryLease)> {
     let bytes = capacity
         .checked_mul(size_of::<T>())
         .and_then(|bytes| u64::try_from(bytes).ok())
         .ok_or_else(|| failed("partition capacity overflowed"))?;
-    let Ok(lease) = memory.reserve(bytes) else {
-        return Ok(None);
-    };
+    let lease = memory.reserve(bytes)?;
     let mut values = Vec::new();
-    if values.try_reserve_exact(capacity).is_err() || values.capacity() > capacity {
-        return Ok(None);
+    values
+        .try_reserve_exact(capacity)
+        .map_err(|error| failed(&error.to_string()))?;
+    if values.capacity() > capacity {
+        return Err(failed("partition allocation exceeded its reservation"));
     }
-    Ok(Some((values, lease)))
+    Ok((values, lease))
 }
