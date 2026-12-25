@@ -83,11 +83,15 @@ impl Binder<'_> {
                     if spec.measures.iter().any(|measure| {
                         !matches!(
                             measure.function,
-                            Function::Count | Function::Sum | Function::Min | Function::Max
+                            Function::Count
+                                | Function::CountDistinct
+                                | Function::Sum
+                                | Function::Min
+                                | Function::Max
                         )
                     }) {
                         return Err(failed(
-                            "observations support COUNT, SUM, MIN and MAX without DISTINCT",
+                            "observations support COUNT, COUNT(DISTINCT), SUM, MIN and MAX",
                         ));
                     }
                     self.charge_named_fields(&node.fields)?;

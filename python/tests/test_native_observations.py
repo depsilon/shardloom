@@ -60,6 +60,28 @@ class NativeObservationTests(unittest.TestCase):
         ctx.close()
         self.assertEqual(result.observations["source"]["rows"], 4101)
 
+    def test_distinct_metrics_share_one_stream_and_count_only_present_values(self):
+        ctx, f = self.context(), self.f
+        opened = []
+        def producer():
+            opened.append("read")
+            for start in range(0, 4110, 137):
+                yield [{"id": i % 5, "name": None if i % 3 == 0 else str(i % 7)}
+                       for i in range(start, start + 137)]
+        frame = ctx.from_batches(producer, schema={"id": "int64", "name": "string"}, streaming=True)
+        before = frame.observe(
+            "source", "COUNT(DISTINCT id + 1) FILTER (WHERE id < 2) AS small",
+            ids=f.count_distinct("id"), names=f.count_distinct("name"))
+        result = before.filter("id = 4").observe(
+            "filtered", ids=f.count_distinct("id")).limit(0).observe(
+            "empty", names=f.count_distinct("name")).collect()
+        self.assertEqual(opened, ["read"])
+        self.assertEqual(result.to_rows(), ())
+        self.assertEqual(result.observations, {
+            "source": {"small": 2, "ids": 5, "names": 7},
+            "filtered": {"ids": 1}, "empty": {"names": 0},
+        })
+
     def test_filtered_observation_guards_cast_and_retains_one_parent(self):
         ctx = self.context()
         opened = []
@@ -148,7 +170,7 @@ class NativeObservationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "cannot read another relation"):
             source.observe("cross_relation", UserList([f.sum(external)]))
         self.assertEqual(opened, [])
-        for metric in ("id", "COUNT(DISTINCT id)", "AVG(id)", "SUM((SELECT 1 AS x))"):
+        for metric in ("id", "SUM(DISTINCT id)", "COUNT(DISTINCT *)", "AVG(id)", "SUM((SELECT 1 AS x))"):
             with self.subTest(metric=metric), self.assertRaises((ValueError, self.sl.ShardLoomCommandError)):
                 source.observe("invalid", metric)
         observed = source.observe("quality", rows=f.count())
@@ -167,7 +189,8 @@ class NativeObservationTests(unittest.TestCase):
                 raise LookupError("late observation input failure")
             finally:
                 events.append("closed")
-        frame = ctx.from_batches(failing, schema={"id": "int64"}, streaming=True).observe("quality", rows=f.count())
+        frame = ctx.from_batches(failing, schema={"id": "int64"}, streaming=True).observe(
+            "quality", rows=f.count(), keys=f.count_distinct("id"))
         with self.assertRaisesRegex(LookupError, "late observation input failure"):
             frame.limit(0).collect()
         self.assertEqual(events, ["closed"])

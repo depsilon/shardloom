@@ -302,7 +302,10 @@ impl Expression {
         }
     }
 
-    pub(super) fn visit_columns(&self, visit: &mut impl FnMut(&str) -> Result<()>) -> Result<()> {
+    pub(super) fn visit_columns<'a>(
+        &'a self,
+        visit: &mut impl FnMut(&'a str) -> Result<()>,
+    ) -> Result<()> {
         match &self.kind {
             Kind::Column(name) => visit(name),
             Kind::Literal(_) => Ok(()),

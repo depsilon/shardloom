@@ -1,4 +1,4 @@
-//! Credited F64/U64 list results; each selected row is evaluated only once.
+//! Credited F64/U64 results and Int8 code lists; each selected row is evaluated only once.
 
 use super::{
     ArrayRef, DType, NativeExecutionContext, Result, check, failed, result_batch, vortex_error,
@@ -27,6 +27,7 @@ pub(super) struct Builder {
     rows: usize,
     next: usize,
     used: usize,
+    width: usize,
 }
 
 impl Builder {
@@ -38,15 +39,15 @@ impl Builder {
         let (DType::List(child, _) | DType::FixedSizeList(child, _, _)) = dtype else {
             return Err(failed("vector result requires list storage"));
         };
-        if !matches!(
-            child.as_ref(),
-            DType::Primitive(
-                PType::F64 | PType::U64,
-                vortex::array::dtype::Nullability::NonNullable
-            )
-        ) {
-            return Err(failed("vector result requires nonnull 64-bit components"));
-        }
+        let DType::Primitive(
+            ptype @ (PType::F64 | PType::U64 | PType::I8),
+            vortex::array::dtype::Nullability::NonNullable,
+        ) = child.as_ref()
+        else {
+            return Err(failed(
+                "vector result requires nonnull 64-bit components or Int8 codes",
+            ));
+        };
         let allocator = with_credit(
             context.native_session().host_allocator(),
             crate::native_payload_schema::reserve_metadata(dtype, context)?,
@@ -76,11 +77,13 @@ impl Builder {
             rows,
             next: 0,
             used: 0,
+            width: ptype.byte_width(),
         })
     }
 
     /// Invalid fixed parents contain unobserved zero placeholders; invalid
-    /// variable parents add no children. Valid values are exact 64-bit storage.
+    /// variable parents add no children. The callback returns the component
+    /// bits in the low bytes, independent of the host's byte order.
     pub(super) fn row(
         &mut self,
         present: bool,
@@ -107,21 +110,25 @@ impl Builder {
             }
         };
         let end = count
-            .checked_mul(8)
+            .checked_mul(self.width)
             .and_then(|n| self.used.checked_add(n))
             .ok_or_else(|| failed("vector result component size overflow"))?;
         self.grow(end)?;
         for index in 0..count {
             check(index, context)?;
             let bits = if present { value(index)? } else { 0 };
-            let from = self.used + index * 8;
-            self.data.as_mut_slice()[from..from + 8].copy_from_slice(&bits.to_ne_bytes());
+            let from = self.used + index * self.width;
+            if self.width == 1 {
+                self.data.as_mut_slice()[from] = bits.to_le_bytes()[0];
+            } else {
+                self.data.as_mut_slice()[from..from + 8].copy_from_slice(&bits.to_ne_bytes());
+            }
         }
         if present && let Some(valid) = &mut self.valid {
             valid.as_mut_slice()[self.next / 8] |= 1 << (self.next % 8);
         }
         if let (Some(offsets), Some(sizes)) = (&mut self.offsets, &mut self.sizes) {
-            let offset = u64::try_from(self.used / 8).map_err(vortex_error)?;
+            let offset = u64::try_from(self.used / self.width).map_err(vortex_error)?;
             offsets.as_mut_slice()[self.next * 8..(self.next + 1) * 8]
                 .copy_from_slice(&offset.to_ne_bytes());
             sizes.as_mut_slice()[self.next * 8..(self.next + 1) * 8]

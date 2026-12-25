@@ -9,7 +9,7 @@ This is a source reference. Aggregates, windows, casts and nested constructors h
 All listed functions execute within ShardLoom. The decoded reference-support flag in the
 [JSON catalog](native-scalar-functions.json) describes a test oracle, not an execution fallback.
 
-Definition source SHA-256: `257822e849b792f7a92a209bbcc1534026f7cb27ab4181f710c9a565e6676fc9`.
+Definition source SHA-256: `2f3563f7961f17dca1a9668cd9dac4a07d89b8d4ec9a320ca686aa6565aa4f14`.
 
 | Function | Aliases | Arguments | Values and types | Null behavior |
 | --- | --- | --- | --- | --- |
@@ -51,6 +51,8 @@ Definition source SHA-256: `257822e849b792f7a92a209bbcc1534026f7cb27ab4181f710c9
 | `vector_cosine_similarity` | — | 2 | Compute cosine from exact reductions with a 5u relative plus half-min-subnormal absolute error bound; zero norms return NULL. F16/F32/F64 dense vectors -> Float64; exact dot/norm/L2 rounding, bounded-error cosine, explicit embedding-space compatibility, component NULL propagation | may produce null even with non-null inputs |
 | `vector_norm` | — | 1 | Round the exact Euclidean norm once to nearest-even Float64. F16/F32/F64 dense vectors -> Float64; exact dot/norm/L2 rounding, bounded-error cosine, explicit embedding-space compatibility, component NULL propagation | may produce null even with non-null inputs |
 | `vector_normalize` | — | 1 | Normalize with a 3u relative plus half-min-subnormal absolute component error bound; zero norms return NULL. F16/F32/F64 dense vector -> same list kind/width with nonnull Float64 components and nullable parent; bounded-error normalization without embedding metadata | may produce null even with non-null inputs |
+| `vector_quantize_int8` | — | 1 | Encode a derived per-vector affine value using a range that includes zero. A missing component makes the vector null. Dense floating list -> nullable quantized_vector with per-vector Int8 codes, Float32 scale and Int8 zero point | may produce null even with non-null inputs |
+| `vector_dequantize_int8` | — | 1 | Reconstruct (code - zero_point) * scale in Float64. A missing code makes the vector null. Per-vector affine Int8 codes and Float32 scale -> nullable list of nonnull Float64 components | may produce null even with non-null inputs |
 | `temporal_extract` | — | 2 | Extract a literal calendar field from a typed date, time or timestamp. typed temporal operands and literal calendar policies -> exact metadata-preserving result; pinned timezone rules, checked precision and overflow | null input produces null; nullable if any input is nullable |
 | `temporal_trunc` | — | 2–3 | Truncate a typed date, time or timestamp to a literal calendar boundary. typed temporal operands and literal calendar policies -> exact metadata-preserving result; pinned timezone rules, checked precision and overflow | null input produces null; nullable if any input is nullable |
 | `temporal_bucket` | — | 3–6 | Label an anchored half-open temporal bucket with exact elapsed or explicit calendar spacing. typed temporal operands and literal calendar policies -> exact metadata-preserving result; pinned timezone rules, checked precision and overflow | null input produces null; nullable if any input is nullable |

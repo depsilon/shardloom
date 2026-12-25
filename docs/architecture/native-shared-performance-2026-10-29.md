@@ -320,6 +320,34 @@ complete-result and binary total engine-time rule. Preserve all observations,
 including low transfer eligibility or a dropped result; neither the existing
 ingest result nor this prospective contract establishes a query speedup.
 
+## Computed ordering and direct payloads
+
+The current [ranking program](../../shardloom-vortex/src/local_primitive_relational_ranked_projection.rs)
+follows the ordinary bound source path. Row-local filters and ordering
+expressions run in producer order. Every selection carries its original
+source positions. Only direct payload columns may wait. A fallible hidden
+expression, a computed payload, replay, spill or a stateful stage blocks
+this rewrite. The regular plan retains those semantics. Projection aliases
+cannot turn an expression into a source fact.
+
+The reader still needs an independent held generation and its existing
+physical read proof. For computed order keys, Parquet and IPC must save
+bytes even if each winner lands in a different group. Rank dependencies
+are read first. The reader validates the payload groups that contain
+winners before detaching results. Untouched payload groups remain unread.
+Ranking is optional before opening the source. A failure during an admitted
+read ends the request. The retained prefix covers offset plus limit and uses
+the normal key order, null order and stable ties.
+
+`native_source_ranked_sources` counts all completed two-phase reads.
+`native_source_ranked_output` is true when the returned bounded ordering
+itself used one, allowing only direct aliases and limits above it. A nested
+sort inside an unrelated query can raise the first counter alone.
+[SQL and DataFrame controls](../../python/tests/test_native_retrieval_binding.py)
+cover aliases, computed filters, tied scores, offsets, null keys,
+late errors and the distinction between inner and final sorts.
+The original measurements below predate this extension.
+
 ## Candidate 4: source ranking before deferred payload reads
 
 Disposition: **retained locally**, pending the combined integration and hosted

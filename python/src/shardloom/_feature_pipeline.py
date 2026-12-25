@@ -5,7 +5,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from decimal import Decimal
-import json
 import math
 import os
 from pathlib import Path
@@ -15,7 +14,7 @@ import sys
 from types import MappingProxyType
 from typing import Any
 
-from ._ai_contract import AIWorkflowBoundaryError, _atomic_write_json, _validate_identifier
+from ._ai_contract import AIWorkflowBoundaryError, _atomic_write_json, _read_state, _validate_identifier
 from ._compat import dataclass
 
 FITTED_PIPELINE_SCHEMA_VERSION = "shardloom.ai_fitted_feature_pipeline.v2"
@@ -269,15 +268,6 @@ def _check_labels(raw, dtype, spec):
     return MappingProxyType(vocabulary)
 
 
-def _unique_object(pairs):
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise _corrupt("duplicate JSON field in fitted feature state")
-        result[key] = value
-    return result
-
-
 def _apply_category(ctx, frame, fields, name, vocabulary, spec):
     """One native many-to-one left join per vocabulary, independent of its size."""
     from . import functions as f
@@ -399,7 +389,7 @@ class FittedFeaturePipeline:
     def load(cls, path: str | os.PathLike[str]) -> FittedFeaturePipeline:
         """Check the exact saved contract before any parameter can enter a request."""
         try:
-            payload = json.loads(Path(path).read_text(encoding="utf-8"), object_pairs_hook=_unique_object)
+            payload = _read_state(path)
             if set(payload) != {"schema_version", "algorithm_version", "spec", "feature_order",
                                 "input_schema", "numeric_params", "category_vocabularies"}:
                 raise _corrupt("fitted pipeline fields do not match the schema")

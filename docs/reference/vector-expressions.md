@@ -2,9 +2,9 @@
 
 # Vector expressions
 
-These functions are included in the published 1.4.0 CLI and native Linux/macOS Python
-wheels, as well as matching source builds (`1.1.0` and earlier wheels do not include
-them). SQL and `shardloom.functions` use the same native execution and admission rules.
+SQL and `shardloom.functions` use the same native execution and admission rules.
+The 1.4.0 CLI and Linux/macOS Python wheels include the original exact functions.
+The two explicit Int8 conversions below require a newer source build.
 
 Use Float16, Float32 or Float64 lists, fixed-size lists or dense embeddings for
 vector arithmetic. Integer lists, tensors, sparse vectors, quantized vectors
@@ -141,6 +141,28 @@ they avoid false overflow from large intermediate products. The
 [numerical and semantic contract](../architecture/native-vector-expressions-2026-11-08.md)
 specifies the exact bounds and nonfinite cases. No infinite-precision ranking
 or performance claim is implied.
+
+## Explicit per-vector Int8 conversion
+
+Use `VECTOR_QUANTIZE_INT8(v)` to derive a quantized vector from a floating
+list. Keep the original for exact scoring. An embedding first requires an
+explicit `VECTOR_VALUES` decision. The native result holds signed Int8 codes,
+a Float32 scale and a signed Int8 zero point. The representation identifier
+is `shardloom.compact_vector_int8_affine.v2`. A null parent or any null
+component yields a null vector. Nonfinite components and scales outside
+the finite positive Float32 range cause an error.
+
+```python
+coded = vectors.select("id", f.vector_quantize_int8("v").alias("q"))
+decoded = coded.select("id", f.vector_dequantize_int8("q").alias("values"))
+```
+
+`VECTOR_DEQUANTIZE_INT8(q)` accepts per-vector signed Int8 codes and zero
+points with a positive Float32 scale. It returns a variable-length Float64
+list using `(code - zero_point) * scale`. Parent and component nulls give
+a null list. Blockwise parameters and other widths require their own explicit
+conversion. For the rounding rules, payload accounting and a worked search
+example, see the [evaluation contract](../architecture/native-ai-data-workflows-2026-10-24.md#explicit-affine-comparison-contract).
 
 ## Inspect tensor shapes and other vector representations
 

@@ -267,6 +267,9 @@ pub struct ExecutedVortexBatchInput {
     /// Two-phase source demand. Existing group counts remain distinct groups;
     /// these phase counts are actual visits, and decoded rows include rereads.
     pub ranked_sources: u64,
+    /// The returned ordering itself used ranked reads through direct aliases
+    /// and limits. A ranked source inside another operator is not sufficient.
+    pub ranked_output: bool,
     pub ranked_rank_columns: u64,
     pub ranked_rank_rows: u64,
     pub ranked_payload_rows: u64,
@@ -402,6 +405,7 @@ impl Default for ExecutedVortexBatchInput {
             metadata_count_sources: 0,
             metadata_count_rows: 0,
             ranked_sources: 0,
+            ranked_output: false,
             ranked_rank_columns: 0,
             ranked_rank_rows: 0,
             ranked_payload_rows: 0,

@@ -15,6 +15,8 @@ use vortex::array::{
     validity::Validity,
 };
 
+#[path = "native_vector_affine.rs"]
+mod affine;
 #[path = "native_vector_input.rs"]
 mod input;
 #[path = "native_vector_math.rs"]
@@ -30,6 +32,8 @@ pub(in crate::local_primitives) enum Kernel {
     Element,
     Slice,
     Reduction(Reduction),
+    QuantizeInt8,
+    DequantizeInt8,
     Normalize,
 }
 
@@ -76,6 +80,8 @@ impl Kernel {
             Self::Slice => slice(args, dtype, context),
             Self::Reduction(reduction) => reduce(args, *reduction, dtype, context),
             Self::Normalize => normalize(&args[0], dtype, context),
+            Self::QuantizeInt8 => affine::encode(&args[0], dtype, context),
+            Self::DequantizeInt8 => affine::decode(&args[0], dtype, context),
         }
     }
 }

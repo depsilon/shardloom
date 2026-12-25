@@ -162,6 +162,125 @@ fitted.save("features.json")
 features = FittedFeaturePipeline.load("features.json").transform(ctx, scoring)
 ```
 
+### Retrieval over one eligible population
+
+Current source uses the existing scalar expressions, observations, windows,
+joins and bounded ordering in [one plan](../../python/src/shardloom/_retrieval.py).
+Eligibility runs before scoring. A query supplies finite coordinates in a
+plain floating list. A typed embedding first needs an explicit
+[`VECTOR_VALUES` decision](../reference/vector-expressions.md#filtered-retrieval-and-embedding-identity).
+Matching space labels alone cannot strip model identity. The vector kernels
+own width, null, zero-norm and rounding semantics. Retrieval rejects
+nonfinite eligible scores under either floating-point policy. Exact retrieval
+excludes null scores. It sorts L2 distance ascending and dot product or cosine
+descending. Equal scores use ascending ID with nulls last, then input order.
+Equal or absent IDs do not multiply rows because no payload join is needed.
+
+```python
+from shardloom.ai import VectorRetrievalSpec, exact_vector_search
+
+spec = VectorRetrievalSpec(
+    "id", "v", [3.0, 4.0], k=10, eligibility_predicate="eligible",
+    payload_columns=("title",),
+)
+rows, proof = exact_vector_search(context, documents, spec)
+```
+
+A [source ranking](native-shared-performance-2026-10-29.md#computed-ordering-and-direct-payloads)
+can keep ordering keys and absolute source positions before reading payloads.
+`proof["late_payload_fetch"]` requires payloads and evidence from this ordering.
+An inner sort alone cannot set the flag. In-memory sources and plans with
+stateful stages can preserve output identity without a deferred file read.
+
+**Hybrid retrieval.** Eligible IDs must be unique non-null integers or
+strings with the index's key type. An observation compares the full row
+count with the distinct ID count in the same execution. A left join adds BM25
+matches. A missing score contributes zero. A row must have at least one
+present signal with positive weight. Null scores never take ranks from
+other rows. The default reciprocal rank fusion sums `weight / (rrf_k + rank)`
+with one-based ranks and ascending ID ties. Weighted fusion divides each
+present signal by its largest absolute eligible value, using one for a
+zero denominator. L2 instead contributes `weight / (1 + distance)`. Final
+scores sort descending with ascending ID ties. Weights are finite,
+nonnegative and have positive finite sum. Hit counts include signals
+with zero weight. The tests check the actual scores and payloads, including
+text-only matches and an ineligible best vector.
+
+**Local index.** The Python index consumes one projected stream of ID and
+text. The v2 layout checks lengths, posting frequencies, ID types and the
+tokenizer on load. Null text is an empty document. Tokenization uses maximal
+ASCII letter or digit runs after optional lowercase conversion. Distinct
+query terms contribute once in sorted order. BM25 uses all indexed documents
+for corpus statistics. Restrict the indexed corpus itself to documents
+authorized for the same audience. An eligibility filter restricts hits
+and cannot conceal corpus statistics. Refresh by building a new index and
+atomically replacing its saved file. For tracked sources supply
+`SourceGenerationToken.from_paths(...)` at build and again on load. Saved
+state holds only a generation comparison value. A source change requires
+rebuilding. Without a token the client owns freshness and document identity.
+Rebuild 1.4.0 indexes before using `shardloom.ai_lexical_index.v2`.
+
+Corpus state, tokenization, BM25 scoring and standalone lexical selection
+currently use caller memory. The hybrid plan admits only matching ID/score
+pairs from that index. The native side owns the vector population, fusion,
+ranking and result. Native tokenization, posting aggregation and bounded
+index ownership remain separate work.
+
+### Explicit affine comparison contract
+
+Item 22 uses the existing quantized vector type and the same Rust expression
+registry as ordinary SQL. The pinned Vortex 0.93.0 dependencies supply the
+extension, struct, list and buffer providers. The workspace has no admitted
+TurboQuant kernel for the per-vector affine contract. Keep dense vectors
+unchanged unless a caller explicitly asks for derived codes.
+
+The evaluator compares **one** eligible population. Each present dense
+Float16/32/64 vector uses its actual component width for raw payload size.
+Int8 uses one byte per component plus a four-byte Float32 scale and a one-byte
+zero point. Count every encoded vector, including zero norms. Exclude storage
+headers, list offsets, validity and allocator overhead from both sizes. Require
+exact values for sizes, all returned IDs, ties and recall on small independent
+fixtures. All-constant vectors, mixed signs, parent and component nulls, empty
+inputs, extreme scale rejection and a deliberately omitted exact winner are
+mandatory controls. Reject duplicate or missing eligible IDs. Raw and derived
+scores use the same native metric and eligibility. Rescoring can reorder only
+the selected candidates.
+
+Admit one source traversal per evaluation, with the usual memory grants,
+cancellation and no fallback. Ranking may retain scalar scores, native ordering
+state and IDs. Only bounded result IDs and totals may cross into Python.
+Measured runtime and file compression remain separate acceptance questions.
+The evaluator makes no automatic representation choice or ANN guarantee.
+
+For a present nonzero vector include zero in the observed range, round
+`(high - low) / 255` to the stored positive Float32 scale, and compute the
+signed zero point from `-128 - low / scale`. Each code is derived from
+`value / scale + zero_point`. Round both integer conversions to nearest
+with ties to even and clamp to the Int8 range. A vector of zeros or an empty
+vector uses unit scale and zero point 0. A parent null or any null component
+yields a null encoding. A present dense list still contributes its physical
+width to the raw byte count. The denominator of recall is the number of
+exact hits up to K. With no exact hits the reported recall is zero.
+
+```python
+from shardloom.ai import evaluate_scalar_quantized_retrieval
+
+quality = evaluate_scalar_quantized_retrieval(
+    context, documents, spec=spec, rescore_candidates=30,
+)
+```
+
+The v2 evaluator ranks the reference and reconstruction from one input and
+returns up to K IDs for each reported ranking. Optional rescoring uses the
+exact order within at least K shortlisted candidates. The evaluation computes
+all reference scores, even if rescoring is disabled. A dot-product test uses
+`[0, 1]` against `[255, 0.49]` and `[1, 0.48]`. The first document wins
+exactly. Its small coordinate rounds to zero, so a shortlist of one drops
+it. A shortlist of two recovers it. The [conversion tests](../../python/tests/test_native_vector_affine_binding.py)
+also reopen Vortex, Parquet and Arrow IPC outputs and check the codes,
+metadata, parameters and reconstructed values. These are local correctness
+checks on the explicit representation. They establish no throughput gain.
+
 ### Earlier provider reviews
 
 Historical 0.85 source review: the supplied upstream review identifies

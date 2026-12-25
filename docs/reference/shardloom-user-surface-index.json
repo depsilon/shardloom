@@ -1467,7 +1467,7 @@
     "schema_version": "shardloom.application_reference.v1",
     "availability": "source_reference",
     "generator": "scripts/write_public_api_reference.py",
-    "source_identity": "fe1ab8c5feca460ead5082d5a1ab1e6255ef58c3f72fe6e6807829f88422a5a4",
+    "source_identity": "137767b68173883371f776415b3b2ab0cf6279e5b6fd612cec3b578aaf4716ce",
     "source_inputs": {
       "Cargo.lock": "61883f57453b610f50b47bbb8bef04defc17917ab9ac725beacd2de97c1885bd",
       "Cargo.toml": "9b7cfbc59c651c800982951f6907a74a85a0b5826384f14a48ccf9fc3eaa3ebf",
@@ -1508,7 +1508,7 @@
       "python/src/shardloom/_frame_joins.py": "0161e2779b31ffbf1201c4bd8569c827951a3cbe56c650691283669b6ee5ddab",
       "python/src/shardloom/_frame_outputs.py": "0667f3d5ea3df021cd1cf38c6ffc9166bd3765f00738aa9780063cfd8900edf9",
       "python/src/shardloom/_frame_sets.py": "291718f61abb19dea5300780097d3bb0280bf7c0f41a93cdbfc0909e63c48d10",
-      "python/src/shardloom/_frame_transforms.py": "256e478d53ae4e0ab429c7e8c8b92e5b37d3a546480ceb3dc63a65f5d6f1c08c",
+      "python/src/shardloom/_frame_transforms.py": "7690841a5444bbefeaac2f02dd58be0cf019b70a84f5475b30eb34e3c9965cf4",
       "python/src/shardloom/_input_schema.py": "d43d31f2062a45be872facbef6971637b167c17100d835adf6f9a8176bd40887",
       "python/src/shardloom/_memory_sources.py": "f99171b371214132834623cd533d155480da28b3bd6bfc802ac33a8d13cbf2a0",
       "python/src/shardloom/_model_reports.py": "36f32e876ab96f1c13edfb5f1d2d2bbbb4585f1243c9450966aa1cba5a5e892a",
@@ -1531,7 +1531,7 @@
       "python/src/shardloom/_scalar_functions.py": "d713028e81bfadcb64dc189d5db182636d8cd3f77e48d8c3c1e1f9a88ea4a316",
       "python/src/shardloom/_scope.py": "c06c940d1c2cab05ea6fcf1ce1c72907bee8797718fbca805d055a71b5e17053",
       "python/src/shardloom/_session_preparation.py": "a2531440adcc24290a9893a026c37e5d6f68020352d736eabcd6cd2ff59525ae",
-      "python/src/shardloom/_specialized_functions.py": "c6f0f6fbd0dfa7eb9fa9abd6e43a0394a3f845ccdf87368d1177ab95846c6b82",
+      "python/src/shardloom/_specialized_functions.py": "b234de9535fdb5ec8432806fb9192d5b5ff699557a9cb0411f6e19ac80b480be",
       "python/src/shardloom/_sql_sources.py": "c3ee41c14df7d970d96a6d5cf7cc36419b070483134b19ba316665d75c6fdaea",
       "python/src/shardloom/_subquery_predicates.py": "e25f841f31e4e1163e28d112b525f7cc81f8d14ac5a34b3698beb8bd183d7ad9",
       "python/src/shardloom/_temporal_expressions.py": "633984a3cf2c14001b072cd38007a5c14650a83ee63add5dae4489209e6860ab",
@@ -1556,7 +1556,7 @@
       "python/src/shardloom/dbapi.py": "05aa93af721970a99faa5a5a8ddbde8c21ed0d1e03717156ab142dc0747f4d31",
       "python/src/shardloom/errors.py": "79995341f7ad66bd00f9da46bf94c4fbe2c9d140c49e2d18287771a701016c13",
       "python/src/shardloom/execution_resources.py": "62fcda2240be026e02c67b6378373c8bc811ed32b78f31c84d3a8ffdf6e96422",
-      "python/src/shardloom/functions.py": "819199aac07abbfa2a4041949bdaa50ba81905f0624a3bb1e2154f508f66bc09",
+      "python/src/shardloom/functions.py": "c7f4bfa7a14b0feeb30fd741360f2d4b3e9cbd4c8ba54a27a11859b2216a5daa",
       "python/src/shardloom/models.py": "a48b10cb01aa3b90e26cb232784f93fb5d7d2e00f21ceb93770f88121f499eda",
       "python/src/shardloom/notebook.py": "b6c29d9b6c49ae76333be3fffc214ed05721a158bd4356bafdc020fb951207ab",
       "python/src/shardloom/query.py": "f9c4a40ad82b83f3c75e8e755a8a6a5a5de16fb0dd15c8c658a4dda72a7ad5ca",
@@ -4978,6 +4978,24 @@
         "source": "python/src/shardloom/_specialized_functions.py",
         "signature": "(value) -> 'ColumnExpression'",
         "summary": "Declare dense vector normalization to F64 components."
+      },
+      {
+        "name": "vector_quantize_int8",
+        "namespace": "shardloom.functions",
+        "audience": "application",
+        "kind": "function",
+        "source": "python/src/shardloom/_specialized_functions.py",
+        "signature": "(value) -> 'ColumnExpression'",
+        "summary": "Encode a selected dense list as a derived affine Int8 column."
+      },
+      {
+        "name": "vector_dequantize_int8",
+        "namespace": "shardloom.functions",
+        "audience": "application",
+        "kind": "function",
+        "source": "python/src/shardloom/_specialized_functions.py",
+        "signature": "(value) -> 'ColumnExpression'",
+        "summary": "Reconstruct Float64 values from per-vector Int8 codes and Float32 scales."
       },
       {
         "name": "variant_get",

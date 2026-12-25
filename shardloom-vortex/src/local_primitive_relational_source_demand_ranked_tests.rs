@@ -962,32 +962,34 @@ fn ranked_demand_validates_unselected_rows_within_winning_groups_but_not_other_g
     }
 }
 
+fn computed_id(input: VortexRelationalPlan, with_text: bool) -> VortexRelationalPlan {
+    let mut expressions = vec![(
+        "id".into(),
+        Expression::new(
+            ExprId::new("computed_id").unwrap(),
+            ExpressionKind::Binary {
+                left: Box::new(column("id")),
+                op: shardloom_core::BinaryOp::Add,
+                right: Box::new(Expression::literal(
+                    ExprId::new("zero").unwrap(),
+                    ScalarValue::Int64(0),
+                )),
+            },
+        ),
+    )];
+    if with_text {
+        expressions.push(("text".into(), column("text")));
+    }
+    VortexRelationalPlan::Project(Box::new(VortexRelationalProject { input, expressions }))
+}
+
 #[test]
-fn ranked_demand_declines_computation_ranges_replay_and_spill_without_changing_results() {
+fn ranked_demand_admits_computed_keys_but_preserves_ranges_replay_and_spill() {
     use crate::relational_query::VortexRelationalSpillPolicy;
     let fixture = fixture(0, 397, 7);
-    let computed = VortexRelationalPlan::Project(Box::new(VortexRelationalProject {
-        input: fixture.scan(&[], None),
-        expressions: vec![
-            (
-                "id".into(),
-                Expression::new(
-                    ExprId::new("computed_id").unwrap(),
-                    ExpressionKind::Binary {
-                        left: Box::new(column("id")),
-                        op: shardloom_core::BinaryOp::Add,
-                        right: Box::new(Expression::literal(
-                            ExprId::new("zero").unwrap(),
-                            ScalarValue::Int64(0),
-                        )),
-                    },
-                ),
-            ),
-            ("text".into(), column("text")),
-        ],
-    }));
+    let computed = computed_id(fixture.scan(&[], None), true);
     let range = limit(fixture.scan(&["id", "text"], None), 0, 32);
-    for input in [computed, range] {
+    for (input, active) in [(computed, 1), (range, 0)] {
         let prepared = fixture.prepare(&limit(
             sorted(input, vec![key("id", false, NullOrder::Last)]),
             0,
@@ -1000,7 +1002,10 @@ fn ranked_demand_declines_computation_ranges_replay_and_spill_without_changing_r
             json_rows(&result),
             vec![json!({"id":0,"text":text_value(0)})]
         );
-        assert_eq!(result.execution.input.as_ref().unwrap().ranked_sources, 0);
+        assert_eq!(
+            result.execution.input.as_ref().unwrap().ranked_sources,
+            active
+        );
     }
     let ordered = limit(
         sorted(

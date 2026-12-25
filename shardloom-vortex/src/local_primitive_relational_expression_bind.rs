@@ -1018,6 +1018,8 @@ fn typed_function_dtype(
         | T::VectorElement
         | T::VectorSlice
         | T::VectorReduction
+        | T::VectorQuantizeInt8
+        | T::VectorDequantizeInt8
         | T::VectorNormalize => {
             return Err(failed("vector functions require native array binding"));
         }

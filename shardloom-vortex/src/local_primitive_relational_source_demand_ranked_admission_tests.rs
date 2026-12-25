@@ -4,22 +4,23 @@ use crate::local_primitives::prepared_relational::batch_input::{Execution, Input
 
 #[test]
 fn ranked_admission_declines_before_source_work_and_preserves_native_execution() {
-    for (groups, names, predicate, eligible) in [
-        (397, vec![], None, false),
-        (7, vec!["id"], None, false),
-        (7, vec!["id", "tie"], Some(equal("tie", 1)), false),
-        (7, vec![], None, true),
+    for (groups, names, predicate, computed, eligible) in [
+        (397, vec![], None, false, false),
+        (7, vec!["id"], None, false, false),
+        (7, vec!["id", "tie"], Some(equal("tie", 1)), false, false),
+        (7, vec![], None, false, true),
+        (7, vec!["id"], None, true, false),
+        (7, vec!["id", "text"], None, true, true),
     ] {
         let fixture = fixture(0, 397, groups);
         let filtered = predicate.is_some();
-        let plan = limit(
-            sorted(
-                fixture.scan(&names, predicate),
-                vec![key("id", false, NullOrder::Last)],
-            ),
-            0,
-            2,
-        );
+        let scan = fixture.scan(&names, predicate);
+        let input = if computed {
+            computed_id(scan, names.contains(&"text"))
+        } else {
+            scan
+        };
+        let plan = limit(sorted(input, vec![key("id", false, NullOrder::Last)]), 0, 2);
         let prepared = fixture.prepare(&plan);
         let initial = prepared.snapshot().memory.reserved_bytes;
         let PreparedRoot::Bound(root) = &prepared.root else {

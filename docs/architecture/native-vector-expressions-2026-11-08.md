@@ -16,6 +16,13 @@ build remains lightweight; Vortex-native execution stays behind its existing
 feature gates. The independent decoded expression evaluator reports this family
 as unsupported until it implements the same contract; it is never a fallback.
 
+## Explicit conversions added after 1.4.0
+
+The [affine evaluation contract](native-ai-data-workflows-2026-10-24.md#explicit-affine-comparison-contract)
+adds two opt-in conversions through this registry and its selected-row
+execution. Neither alters the dense arithmetic or embedding identity rules.
+The evidence below describes the original exact surface.
+
 ## Shared surface
 
 A dense vector is a native List or FixedSizeList with a direct F16, F32 or F64

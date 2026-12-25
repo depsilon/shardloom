@@ -5,7 +5,7 @@ use super::super::native_relational_batch::{Batch, Table};
 use super::super::{logical_field_from_native_array as column, native_payload, result_batch};
 use super::batch_input::{RankedConsumer, Source};
 use super::{
-    ArrayRef, DType, FieldNames, Metrics, NativeExecutionContext, Node, NodeKind, PipelineKind,
+    ArrayRef, DType, FieldNames, Metrics, NativeExecutionContext, Node, NodeKind,
     PreparedVortexRelational, ReservedVec, Result, ScanSource, StructArray, Validity, add, failed,
     native_relational_expression, native_relational_sort, vortex_error,
 };
@@ -15,6 +15,10 @@ use vortex::array::{
     dtype::{Nullability, PType},
     memory::HostMemorySessionExt as _,
 };
+
+#[path = "local_primitive_relational_ranked_projection.rs"]
+mod projection;
+pub(super) use projection::orders_output;
 
 impl PreparedVortexRelational {
     #[allow(clippy::too_many_arguments)] // Existing native operator callback contract.
@@ -41,14 +45,17 @@ impl PreparedVortexRelational {
         if *prefix > 16_384 || parameter.is_some() {
             return Ok(false);
         }
-        let scan = input.before_column_projections();
+        let Some(path) = projection::Path::inspect(input) else {
+            return Ok(false);
+        };
         let NodeKind::Scan {
             source: ScanSource::Batch { index, .. },
             predicate,
             residual: None,
+            file_expressions: None,
             plan,
             ..
-        } = &scan.kind
+        } = path.scan
         else {
             return Ok(false);
         };
@@ -59,7 +66,7 @@ impl PreparedVortexRelational {
             return Ok(false);
         }
         context.check_cancelled()?;
-        if !source_has_ranked_payload(declaration, input, spec, predicate.as_ref()) {
+        if !source_has_ranked_payload(declaration, input, spec, predicate.as_ref(), path.computed) {
             return Ok(false);
         }
         // All temporary plan/schema copies are bounded by the already admitted
@@ -74,32 +81,19 @@ impl PreparedVortexRelational {
         ) else {
             return Ok(false);
         };
-        let mapping = spec
-            .fields
-            .iter()
-            .map(|(name, _)| {
-                source_column(input, name)
-                    .map(str::to_owned)
-                    .ok_or_else(|| failed("ranked direct-column binding changed"))
-            })
-            .collect::<Result<Vec<_>>>()?;
         let mut rank_columns = Vec::new();
-        for name in &spec.names {
-            let index = spec
-                .fields
-                .iter()
-                .position(|(field, _)| field == name)
-                .ok_or_else(|| failed("ranked key is absent"))?;
-            if !rank_columns.contains(&mapping[index]) {
-                rank_columns.push(mapping[index].clone());
-            }
-        }
+        let Some(program) =
+            projection::Program::bind(input, spec, path.computed, &mut rank_columns)?
+        else {
+            return Ok(false);
+        };
         if let Some(predicate) = predicate {
             predicate_columns(predicate, &mut rank_columns);
         }
         let mut position_name = "__shardloom_source_position".to_owned();
         let source_fields = declaration.schema.dtype().as_struct_fields();
         while source_fields.field(&position_name).is_some()
+            || program.has_name(&position_name)
             || spec.fields.iter().any(|(name, _)| name == &position_name)
         {
             position_name.push('_');
@@ -113,7 +107,7 @@ impl PreparedVortexRelational {
             result: native_relational_sort::Sort::new(spec, context.memory())?,
             rank_spec: &rank_spec,
             output_spec: spec,
-            mapping: &mapping,
+            program: &program,
             position_name: &position_name,
             predicate: predicate.as_ref(),
             filter: None,
@@ -138,55 +132,36 @@ fn source_has_ranked_payload(
     input: &Node,
     spec: &native_relational_sort::Spec,
     predicate: Option<&PredicateExpr>,
+    computed: bool,
 ) -> bool {
+    if computed {
+        // A physical payload must survive the projection. Reject a displaced
+        // alias (including a fallible expression) before charging metadata.
+        let mut has_payload = false;
+        for (name, _) in &spec.fields {
+            if !spec.names.contains(name) {
+                if projection::physical(input, name).is_none() {
+                    return false;
+                }
+                has_payload = true;
+            }
+        }
+        if !has_payload {
+            return false;
+        }
+    }
     declaration.local.as_ref().is_some_and(|source| {
         source.can_rank_columns(|name| {
-            spec.names
-                .iter()
-                .any(|key| source_column(input, key) == Some(name))
+            // Computed projections need a dependency set before the reader's
+            // final cost check. Direct keys need no allocation.
+            !computed
+                && spec
+                    .names
+                    .iter()
+                    .any(|key| projection::physical(input, key) == Some(name))
                 || predicate.is_some_and(|predicate| predicate_uses_column(predicate, name))
         })
     })
-}
-
-fn source_column<'a>(mut node: &'a Node, mut name: &'a str) -> Option<&'a str> {
-    loop {
-        match &node.kind {
-            NodeKind::Project { input, expressions } => {
-                name = projected_name(&node.fields, expressions, name)?;
-                node = input;
-            }
-            NodeKind::Pipeline { input, stages } => {
-                for stage in stages.iter().rev() {
-                    let PipelineKind::Project(expressions) = &stage.kind else {
-                        return None;
-                    };
-                    name = projected_name(&stage.fields, expressions, name)?;
-                }
-                node = input;
-            }
-            NodeKind::Scan { .. } => {
-                return node
-                    .fields
-                    .iter()
-                    .find(|(field, _)| field == name)
-                    .map(|(field, _)| field.as_str());
-            }
-            _ => return None,
-        }
-    }
-}
-
-fn projected_name<'a>(
-    fields: &[(String, DType)],
-    expressions: &'a [native_relational_expression::Expression],
-    name: &str,
-) -> Option<&'a str> {
-    let index = fields.iter().position(|(field, _)| field == name)?;
-    let native_relational_expression::Kind::Column(name) = &expressions.get(index)?.kind else {
-        return None;
-    };
-    Some(name)
 }
 
 fn predicate_columns(predicate: &PredicateExpr, columns: &mut Vec<String>) {
@@ -221,7 +196,7 @@ struct Consumer<'a, 'm> {
     result: native_relational_sort::Sort<'a>,
     rank_spec: &'a native_relational_sort::Spec,
     output_spec: &'a native_relational_sort::Spec,
-    mapping: &'a [String],
+    program: &'a projection::Program<'a>,
     position_name: &'a str,
     predicate: Option<&'a PredicateExpr>,
     filter: Option<vortex::expr::BoundExpression>,
@@ -235,7 +210,7 @@ struct Consumer<'a, 'm> {
 impl RankedConsumer for Consumer<'_, '_> {
     fn can_reuse_keys(&self) -> bool {
         // Predicate-only fields are absent from the winning key record.
-        self.predicate.is_none()
+        self.predicate.is_none() && !self.program.computed()
     }
 
     fn rank(
@@ -296,9 +271,14 @@ impl RankedConsumer for Consumer<'_, '_> {
                 &context.native_session().host_allocator(),
             )?;
         }
+        let Some(input) = self.program.apply(input, self.position_name, context)? else {
+            add(&self.metrics.scans_started, 1)?;
+            add(&self.metrics.data_scans, u64::from(!array.is_empty()))?;
+            return add(&self.metrics.scan_batches, 1);
+        };
         let mut columns = Vec::with_capacity(self.rank_spec.fields.len());
         for (name, _) in &self.rank_spec.fields {
-            if name == self.position_name {
+            if self.program.computed() || name == self.position_name {
                 columns.push(column(&input, name)?);
             } else {
                 let index = self
@@ -307,7 +287,7 @@ impl RankedConsumer for Consumer<'_, '_> {
                     .iter()
                     .position(|(field, _)| field == name)
                     .ok_or_else(|| failed("ranked key mapping is absent"))?;
-                columns.push(column(&input, &self.mapping[index])?);
+                columns.push(column(&input, self.program.physical_at(index)?)?);
             }
         }
         let ranked = record(&self.rank_spec.fields, columns, input.len())?;
@@ -333,7 +313,7 @@ impl RankedConsumer for Consumer<'_, '_> {
             .rank
             .take()
             .ok_or_else(|| failed("ranking state is absent"))?;
-        if reuse_keys {
+        if reuse_keys || self.program.computed() {
             self.winners = Some(WinningKeys {
                 table: Table::new(context.memory())?,
                 order: ReservedVec::new(context.memory())?,
@@ -429,26 +409,33 @@ impl RankedConsumer for Consumer<'_, '_> {
                 false,
                 context,
             )?;
-            let mut columns = Vec::with_capacity(self.mapping.len());
-            for name in self.mapping {
-                // Multiple output aliases may refer to one physical key.
-                let key = self.output_spec.fields.iter().zip(self.mapping).find(
-                    |((field, _), source)| {
-                        *source == name && self.output_spec.names.contains(field)
-                    },
-                );
-                columns.push(if let Some(((key, dtype), _)) = key {
+            let mut columns = Vec::with_capacity(self.output_spec.fields.len());
+            for (index, (name, dtype)) in self.output_spec.fields.iter().enumerate() {
+                if self.output_spec.names.contains(name) {
+                    columns.push(gather.column(name, dtype, context)?);
+                    continue;
+                }
+                let physical = self.program.physical_at(index)?;
+                // An exact row-selection reader omits physical key columns
+                // even if they also supply non-key output aliases.
+                let alias = self
+                    .output_spec
+                    .fields
+                    .iter()
+                    .zip(&self.program.mapping)
+                    .find(|((field, _), source)| {
+                        **source == Some(physical) && self.output_spec.names.contains(field)
+                    });
+                columns.push(if let Some(((key, dtype), _)) = alias {
                     gather.column(key, dtype, context)?
                 } else {
-                    selection.select(&column(array, name)?, context)?
+                    selection.select(&column(array, physical)?, context)?
                 });
             }
             record(&self.output_spec.fields, columns, selection.len())?
         } else {
-            let columns = self
-                .mapping
-                .iter()
-                .map(|name| column(array, name))
+            let columns = (0..self.output_spec.fields.len())
+                .map(|index| column(array, self.program.physical_at(index)?))
                 .collect::<Result<Vec<_>>>()?;
             let projected = record(&self.output_spec.fields, columns, array.len())?;
             super::super::native_local_selection::project_selected_batch(

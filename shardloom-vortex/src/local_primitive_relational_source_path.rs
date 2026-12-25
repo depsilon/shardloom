@@ -136,15 +136,15 @@ pub(super) fn pipeline_probes<'p>(
     mapped_probes(&stages.iter().rev().map(Step::pipeline), filters)
 }
 
-struct Source<'a> {
-    kind: &'a NodeKind,
-    fields: Fields<'a>,
+pub(super) struct Source<'a> {
+    pub(super) kind: &'a NodeKind,
+    pub(super) fields: Fields<'a>,
 }
 
 /// Visit logical steps outside-in without rebuilding a tree or cloning a plan.
 /// A physical projection is transparent. Other executable kernels, limits,
 /// observations, effects and recursive definitions remain boundaries.
-fn walk<'a>(
+pub(super) fn walk<'a>(
     kind: &'a NodeKind,
     fields: Fields<'a>,
     visit: impl FnMut(Step<'a>) -> Option<()>,
@@ -309,23 +309,34 @@ pub(super) fn is_file_transform(input: &Node) -> bool {
 
 /// Follow an unchanged value through aliases and row removal. A computed
 /// value with the same name must never inherit a physical column's facts.
-pub(super) fn proves_no_nulls<'a>(
-    prepared: &PreparedVortexRelational,
+pub(super) fn physical_column<'a>(
     input: &'a Node,
     mut name: &'a str,
-    dtype: &DType,
-) -> bool {
+) -> Option<(Source<'a>, &'a str)> {
     let source = walk(&input.kind, &input.fields, |step| {
         name = step.source_column(name)?;
         Some(())
-    });
-    let Some(Source {
-        kind: NodeKind::Scan {
-            source: ScanSource::File(index),
-            ..
+    })?;
+    Some((source, name))
+}
+
+pub(super) fn proves_no_nulls<'a>(
+    prepared: &PreparedVortexRelational,
+    input: &'a Node,
+    name: &'a str,
+    dtype: &DType,
+) -> bool {
+    let Some((
+        Source {
+            kind:
+                NodeKind::Scan {
+                    source: ScanSource::File(index),
+                    ..
+                },
+            fields,
         },
-        fields,
-    }) = source
+        name,
+    )) = physical_column(input, name)
     else {
         return false;
     };

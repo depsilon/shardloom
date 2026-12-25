@@ -12,6 +12,9 @@ use vortex::array::{
     validity::Validity,
 };
 
+#[path = "local_primitive_relational_vector_affine_tests.rs"]
+mod affine;
+
 #[path = "local_primitive_relational_vector_inspector_tests.rs"]
 mod inspectors;
 

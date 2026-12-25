@@ -1,7 +1,7 @@
 {
   "schema_version": "shardloom.native_scalar_functions.v1",
   "source": "shardloom-core/src/expression_builtins.rs",
-  "source_sha256": "257822e849b792f7a92a209bbcc1534026f7cb27ab4181f710c9a565e6676fc9",
+  "source_sha256": "2f3563f7961f17dca1a9668cd9dac4a07d89b8d4ec9a320ca686aa6565aa4f14",
   "functions": [
     {
       "name": "stable_bucket",
@@ -494,6 +494,32 @@
       "family": "vector",
       "reference_supported": false,
       "summary": "Normalize with a 3u relative plus half-min-subnormal absolute component error bound; zero norms return NULL.",
+      "execution_provider": "shared_shardloom_native",
+      "external_engine_invoked": false
+    },
+    {
+      "name": "vector_quantize_int8",
+      "aliases": [],
+      "min_args": 1,
+      "max_args": 1,
+      "type_rule": "Dense floating list -> nullable quantized_vector with per-vector Int8 codes, Float32 scale and Int8 zero point",
+      "null_rule": "may produce null even with non-null inputs",
+      "family": "vector",
+      "reference_supported": false,
+      "summary": "Encode a derived per-vector affine value using a range that includes zero. A missing component makes the vector null.",
+      "execution_provider": "shared_shardloom_native",
+      "external_engine_invoked": false
+    },
+    {
+      "name": "vector_dequantize_int8",
+      "aliases": [],
+      "min_args": 1,
+      "max_args": 1,
+      "type_rule": "Per-vector affine Int8 codes and Float32 scale -> nullable list of nonnull Float64 components",
+      "null_rule": "may produce null even with non-null inputs",
+      "family": "vector",
+      "reference_supported": false,
+      "summary": "Reconstruct (code - zero_point) * scale in Float64. A missing code makes the vector null.",
       "execution_provider": "shared_shardloom_native",
       "external_engine_invoked": false
     },

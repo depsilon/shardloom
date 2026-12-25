@@ -65,7 +65,7 @@ Point, LineString and Polygon columns, coordinate metadata and the shared
 `ST_*` function family in published 1.3.0 and current source builds.
 
 <!-- BEGIN GENERATED APPLICATION REFERENCE -->
-Source identity: `fe1ab8c5feca460ead5082d5a1ab1e6255ef58c3f72fe6e6807829f88422a5a4` (SHA-256 of the listed source inputs).
+Source identity: `137767b68173883371f776415b3b2ab0cf6279e5b6fd612cec3b578aaf4716ce` (SHA-256 of the listed source inputs).
 This reference describes the listed source inputs; published package availability is tracked in the [selected-channel package readiness matrix](../release/package-channel-readiness-matrix.md).
 
 ### Python application exports
@@ -294,6 +294,8 @@ Method contracts are available on the linked classes; normal use starts with `co
 | [`shardloom.functions.vector_cosine_similarity`](../../python/src/shardloom/_specialized_functions.py) | function | Declare native cosine similarity between two dense vectors. |
 | [`shardloom.functions.vector_norm`](../../python/src/shardloom/_specialized_functions.py) | function | Declare the Euclidean norm of a dense vector. |
 | [`shardloom.functions.vector_normalize`](../../python/src/shardloom/_specialized_functions.py) | function | Declare dense vector normalization to F64 components. |
+| [`shardloom.functions.vector_quantize_int8`](../../python/src/shardloom/_specialized_functions.py) | function | Encode a selected dense list as a derived affine Int8 column. |
+| [`shardloom.functions.vector_dequantize_int8`](../../python/src/shardloom/_specialized_functions.py) | function | Reconstruct Float64 values from per-vector Int8 codes and Float32 scales. |
 | [`shardloom.functions.variant_get`](../../python/src/shardloom/_specialized_functions.py) | function | Extract a native Variant path, preserving present Variant null values. |
 | [`shardloom.functions.try_variant_get`](../../python/src/shardloom/_specialized_functions.py) | function | Extract an explicitly typed Variant value; absent or uncastable values are NULL. |
 | [`shardloom.functions.is_variant_null`](../../python/src/shardloom/_specialized_functions.py) | function | Test for an embedded Variant null; SQL NULL produces false. |
