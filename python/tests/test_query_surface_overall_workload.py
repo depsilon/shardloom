@@ -583,6 +583,43 @@ if loaded:
         self.check_reader_pair("grouped-validation", "vortex", (
             (23_089_546_126, 23_597_784_749), (23_739_791_210, 24_258_268_591)))
 
+    def test_grouped_partials_and_disturbed_decimal_run_preserve_the_same_parent(self):
+        root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
+        parent = root / "shared-witness-index"
+        partials, decimals = root / "grouped-source-partials", root / "selected-decimal-reductions"
+        for trial in (partials, decimals):
+            self.check_transition(parent, trial, 110, 0)
+        self.check_four_inputs(partials, "drop", {
+            "ShardLoom": (10_520_680_669, 10_945_785_506),
+            "Vortex": (19_148_429_458, 19_677_551_330),
+            "ORC": (15_103_575_544, 15_494_759_417),
+            "IPC": (10_130_993_624, 10_559_163_911),
+        })
+        # Preserve the original automatic result even if the timing is excluded.
+        self.check_four_inputs(decimals, "drop", {
+            "ShardLoom": (10_481_741_171, 10_890_455_746),
+            "Vortex": (18_780_960_371, 19_303_383_997),
+            "ORC": (14_912_034_161, 15_310_342_544),
+            "IPC": (10_523_203_422, 10_927_111_960),
+        })
+        review = json.loads((decimals / "timing-review.json").read_text())["observations"]
+        self.assertEqual({name for name, row in review.items() if row.get("exclude_from_performance_decisions")},
+                         {decimals.name})
+        self.assertEqual(review[decimals.name]["disposition"], "timing_inconclusive")
+        self.assertEqual(review[parent.name]["disposition"], "retained_reference")
+        for folder in (parent, partials, decimals):
+            env = json.loads((folder / "environment.json").read_text())
+            row = review[folder.name]
+            self.assertEqual(row["original_automatic_decision"], env["decision"]["decision"])
+            self.assertEqual(row["source"], env["engines"]["ShardLoom"]["build"]["source"])
+            inputs = (env["engines"]["ShardLoom"], env["vortex"], env["orc"], env["ipc"])
+            receipts = row["receipts"]
+            self.assertEqual([r["input"] for r in receipts], ["Parquet", "Direct Vortex", "ORC", "Arrow IPC"])
+            self.assertEqual([r["receipt_sha256"] for r in receipts], [r["receipt_sha256"] for r in inputs])
+            self.assertTrue(all(r["answers"] == 111 for r in receipts))
+            times = [r[field] for r in receipts for field in ("admitted_utc", "finished_utc")]
+            self.assertTrue(all(a < b for a, b in zip(times, times[1:])))
+
     def test_shared_witness_index_replay_all_four_inputs(self):
         root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
         folder = root / "shared-witness-index"

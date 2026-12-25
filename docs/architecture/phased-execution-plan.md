@@ -448,10 +448,11 @@ records completed decisions. Preserve the per-request regressions.
     shared code. Leave CSV, TSV, Avro and result delivery out of this queue.
 
     1. **Repeated inputs and subqueries (5, 9, 12).** Nine cases account
-       for 2.271 s of the gap. Start with Q18, Q02 and Q21 (1.071 s).
-       Check what repeated scans still send to the index, grouped state
-       and probes after file reuse. Bind compatible key domains once or
-       use a proven outer restriction before an inner reduction. Verify
+       for 2.271 s of the gap. Q18, Q02 and Q21 account for 1.071 s.
+       Check whether Q02 still gathers decimal measures before a grouped
+       minimum. For Q18 isolate work in the first scan and reduction.
+       The [grouped partial trial](../benchmarks/overall-workload-2026-12-22/grouped-source-partials/README.md)
+       removed a pass but missed the full workflow target. Verify
        duplicates, NULLs, one-shot inputs and hidden field errors.
     2. **Selective joins (5, 9, 11).** Eleven cases account for 2.214 s.
        Apply exact build restrictions before gathering wide payloads. Check
@@ -629,6 +630,16 @@ records completed decisions. Preserve the per-request regressions.
         and direct Vortex. Retain `1fbe4b112` at 10.555496 s for all 111
         Parquet workflows. All 444 answers verified. The complete direct
         Vortex total rose by 53.859 ms. Q18 now leads the comparable gaps.
+      - [x] [Reuse grouped sums in the detail join](../benchmarks/overall-workload-2026-12-22/grouped-source-partials/README.md).
+        A separate Parquet and Vortex fixture delivered 4,881,060 fewer
+        rows per input. Parquet Q18 saved 154.614 engine ms. Vortex Q18
+        rose by 45.832 ms. All 444 answers verified. Drop `df8800072` at
+        10.945786 s on all 111 Parquet workflows.
+      - [x] [Reduce decimal values at join positions](../benchmarks/overall-workload-2026-12-22/selected-decimal-reductions/README.md).
+        Exclude the timings for `5251eed7f` from decisions due to
+        possible concurrent work. All 444 answers verified. A separate
+        Parquet fixture indexed 6,681 additional keys. Check build
+        restrictions before admitting more direct join chains.
     - [ ] 10. Carry masks, runs and validity into broad, nullable and wide
       scan reductions. Count decoded, validated and consumed rows separately.
       - [x] [Compare exact decimal bounds in packed predicates](../benchmarks/overall-workload-2026-12-22/decimal-predicates/README.md).
