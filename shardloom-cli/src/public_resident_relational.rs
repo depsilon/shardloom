@@ -495,6 +495,9 @@ pub(super) fn append_execution(
     result: &ExecutedVortexRelational,
     handle: HandleUse,
 ) {
+    if let Some(schema) = result.written_schema_json() {
+        append_native_result_schema_fields(fields, schema.to_owned());
+    }
     if !result.observations.is_empty() {
         fields.push((
             "relational_observation_count".into(),

@@ -27,6 +27,7 @@ type PathTextFactory<'a> =
 #[derive(Clone, Copy)]
 pub(in super::super) enum Admission<'a> {
     Query,
+    Inspection,
     Preparation,
     Text(&'a TextFactory<'a>),
 }
@@ -143,6 +144,11 @@ pub(in super::super) fn admit(
     admission: Admission<'_>,
 ) -> Result<Arc<LocalColumnarSource>> {
     cancellation.check()?;
+    if matches!(admission, Admission::Inspection)
+        && !matches!(format, "parquet" | "arrow-ipc" | "orc")
+    {
+        return Err(failed("source has no admitted metadata-only schema reader"));
+    }
     let format = match (format, matches!(admission, Admission::Text(_))) {
         ("parquet", false) => "parquet",
         ("arrow-ipc" | "arrow_ipc" | "arrow" | "ipc" | "feather", false) => "arrow-ipc",
@@ -177,7 +183,7 @@ fn admit_collection(
     table: Option<Arc<table::Snapshot>>,
 ) -> Result<Arc<LocalColumnarSource>> {
     let mut credit = memory.reserve(8192)?;
-    let mut physical_parquet = matches!(admission, Admission::Query)
+    let mut physical_parquet = matches!(admission, Admission::Query | Admission::Inspection)
         && format == "parquet"
         && table.is_none()
         && !collection.union_by_name;
@@ -212,7 +218,8 @@ fn admit_collection(
         let (mut file, discovery_fingerprint) = discover(
             format,
             admission,
-            physical_parquet.then_some(crate::universal_format_io::metadata::MAX_FOOTER_BYTES),
+            (physical_parquet || matches!(admission, Admission::Inspection))
+                .then_some(crate::universal_format_io::metadata::MAX_FOOTER_BYTES),
             &input,
             memory,
             cancellation,
@@ -369,10 +376,19 @@ fn discover(
             "parquet" => {
                 let (metadata, mut held) =
                     source::metadata_admission::load(input, footer_limit, memory, cancellation)?;
-                credit.absorb(&mut held)?;
                 let schema = Arc::clone(metadata.schema());
-                parquet = Some(metadata);
+                if matches!(admission, Admission::Inspection) {
+                    retain_schema(&schema, credit, memory, cancellation)?;
+                } else {
+                    credit.absorb(&mut held)?;
+                    parquet = Some(metadata);
+                }
                 schema
+            }
+            "arrow-ipc" if matches!(admission, Admission::Inspection) => {
+                let held = ipc::file_schema(input, memory, cancellation)?;
+                retain_schema(held.schema(), credit, memory, cancellation)?;
+                Arc::clone(held.schema())
             }
             "arrow-ipc" => {
                 let metadata = ipc::discover(input, memory, cancellation)?;
@@ -383,13 +399,17 @@ fn discover(
             "orc" => {
                 let _workspace = memory.reserve(metadata_workspace(input)?)?;
                 let (metadata, mut held) = orc::admit(input.clone(), memory, cancellation)?;
-                credit.absorb(&mut held)?;
                 let schema = orc_rust::ArrowReaderBuilder::new_with_metadata(
                     input.clone(),
                     Arc::clone(&metadata),
                 )
                 .schema();
-                orc = Some(metadata);
+                if matches!(admission, Admission::Inspection) {
+                    retain_schema(&schema, credit, memory, cancellation)?;
+                } else {
+                    credit.absorb(&mut held)?;
+                    orc = Some(metadata);
+                }
                 schema
             }
             "avro" => {
@@ -414,6 +434,18 @@ fn discover(
         },
         discovery_fingerprint,
     ))
+}
+
+/// Exchange the temporary provider reservation for just the retained
+/// field structure before the footer, stripe plan or IPC message drops.
+fn retain_schema(
+    schema: &SchemaRef,
+    credit: &mut MemoryLease,
+    memory: &LiveMemoryPool,
+    cancellation: &CancellationToken,
+) -> Result<()> {
+    let bytes = schema_bytes(schema, (memory, cancellation).into())?;
+    credit.resize(add(credit.bytes(), bytes)?)
 }
 
 fn metadata_workspace(input: &OwnedLocalRead) -> Result<u64> {

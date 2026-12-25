@@ -1026,6 +1026,14 @@ class ReleaseScriptTests(unittest.TestCase):
             "def workspace_version_env(): pass\n",
             encoding="utf-8",
         )
+        for name in ("shardloom", "shardloom-cli", "shardloom-python", "shardloom-native"):
+            recipe = root / "packaging" / "conda" / name / "meta.yaml"
+            recipe.parent.mkdir(parents=True)
+            recipe.write_text(
+                '{% set version = "' + CURRENT_WORKSPACE_PACKAGE_VERSION + '" %}\n'
+                'package:\n  name: ' + name + '\n  version: {{ version }}\n',
+                encoding="utf-8",
+            )
         sync_versions = root / "scripts" / "sync_workspace_package_versions.py"
         sync_versions.write_text(
             "workspace_package_version\n"
@@ -4475,6 +4483,41 @@ class ReleaseScriptTests(unittest.TestCase):
         self.assertEqual(lock_versions["vortex"], CURRENT_VORTEX_LOCK_VERSION)
         self.assertEqual(lock_versions["rusqlite"], "0.40.2")
         self.assertEqual(lock_versions["libsqlite3-sys"], "0.38.2")
+
+    def test_conda_versions_are_checked_and_repaired_as_one_package_set(self) -> None:
+        audit = self._load_script_module(
+            "check_workspace_version_sources.py", "check_conda_package_versions_for_test"
+        )
+        sync = self._load_script_module(
+            "sync_workspace_package_versions.py", "sync_conda_package_versions_for_test"
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self._write_workspace_version_source_fixture(root)
+            recipes = [root / name for name in sync.CONDA_RECIPES]
+            self.assertEqual(len(recipes), 4)
+            for recipe in recipes:
+                recipe.write_text(
+                    recipe.read_text(encoding="utf-8").replace(CURRENT_WORKSPACE_PACKAGE_VERSION, "0.0.0"),
+                    encoding="utf-8",
+                )
+            report = audit.build_report(root)
+            stale = sync.stale_paths(root, sync.planned_updates(root))
+            for name in sync.CONDA_RECIPES:
+                self.assertIn(name, stale)
+                self.assertIn(name, report["derived_package_version_sources"])
+                self.assertTrue(any(name in blocker for blocker in report["blockers"]))
+            for path, updated in sync.planned_updates(root).items():
+                if path in recipes:
+                    path.write_text(updated, encoding="utf-8")
+            self.assertEqual(audit.build_report(root)["blockers"], [])
+            restored = sync.planned_updates(root)
+            self.assertTrue(all(path.read_text(encoding="utf-8") == restored[path] for path in recipes))
+            for invalid in ("", recipes[0].read_text(encoding="utf-8") * 2):
+                recipes[0].write_text(invalid, encoding="utf-8")
+                self.assertTrue(audit.build_report(root)["blockers"])
+                with self.assertRaisesRegex(ValueError, "exactly one"):
+                    sync.planned_updates(root)
 
     def test_workspace_version_source_contract_accepts_manifest_derived_versions(self) -> None:
         module = self._load_script_module(

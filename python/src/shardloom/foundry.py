@@ -17,11 +17,8 @@ enrollment certification. Any report emitted locally sets
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping, Sequence
-import hashlib
+from collections.abc import Callable, Mapping, Sequence
 import inspect
-import json
-import math
 import os
 from pathlib import Path
 import re
@@ -31,17 +28,13 @@ import time
 from typing import Any
 
 from ._compat import dataclass
+from ._foundry_checkpoint import INCREMENTAL_STATE_SCHEMA_VERSION, IncrementalCheckpointStore
+from ._workflow_io import _LOCAL_FORMATS
 from .errors import NO_FALLBACK_REASON, ShardLoomError
-from .execution_resources import (
-    BYTES_PER_GIB,
-    ExecutionResourceLimits,
-    ExecutionResources,
-    ShardLoomResourceConfigurationError,
-)
+from ._foundry_resources import FoundryResourceProfile, JobResources, map_foundry_resources
 from .models import Diagnostic, FallbackStatus
 
 REPORT_SCHEMA_VERSION = "shardloom.foundry_native_transform_report.v1"
-INCREMENTAL_STATE_SCHEMA_VERSION = "shardloom.foundry_incremental_state.v1"
 
 _SAFE_SQL_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z_0-9]*$")
 _SECRET_ASSIGNMENT_RE = re.compile(
@@ -70,34 +63,13 @@ _ALLOWED_READ_STRATEGIES = frozenset({"auto", "staged_path", "filesystem", "arro
 _ALLOWED_OUTPUT_FORMATS = frozenset({"parquet", "vortex"})
 _EXACT_SAFE_INT_LIMIT = 1 << 53
 
-_FORMAT_EXTENSIONS: Mapping[str, str] = {
-    "parquet": ".parquet",
-    "vortex": ".vortex",
-    "csv": ".csv",
-    "tsv": ".tsv",
-    "jsonl": ".jsonl",
-    "json": ".json",
-    "arrow-ipc": ".arrow",
-    "arrow_ipc": ".arrow",
-    "avro": ".avro",
-    "orc": ".orc",
-}
-_EXT_TO_FORMAT: Mapping[str, str] = {
-    ".parquet": "parquet",
-    ".vortex": "vortex",
-    ".csv": "csv",
-    ".tsv": "tsv",
-    ".jsonl": "jsonl",
-    ".ndjson": "jsonl",
-    ".json": "json",
-    ".arrow": "arrow-ipc",
-    ".ipc": "arrow-ipc",
-    ".avro": "avro",
-    ".orc": "orc",
-}
+# Share the file adapters with ordinary SQL and DataFrame declarations.
+_FILE_FORMATS = frozenset(_LOCAL_FORMATS.values()) - {"ndjson"}
+_FORMAT_EXTENSIONS = {"parquet": ".parquet", "vortex": ".vortex"}
 _IGNORED_MARKER_NAMES = frozenset(
     {
         "_success",
+        "_temporary",
         "_metadata",
         "_common_metadata",
         "_dataset_metadata.json",
@@ -173,122 +145,6 @@ class FoundryBoundaryError(FoundryAdapterError):
     """Explicit unsupported, security, or platform-boundary rejection."""
 
 
-@dataclass(frozen=True, slots=True)
-class FoundryResourceProfile:
-    """Mapped container allocation leaving explicit headroom for Python and exchange."""
-
-    container_memory_bytes: int
-    engine_memory_bytes: int
-    reserved_headroom_bytes: int
-    max_parallelism: int
-    spill_dir: Path | None
-    execution_resources: ExecutionResources
-    engine_credit_is_container_ceiling: bool = False
-
-    def as_dict(self) -> dict[str, Any]:
-        return {
-            "container_memory_bytes": self.container_memory_bytes,
-            "engine_memory_bytes": self.engine_memory_bytes,
-            "reserved_headroom_bytes": self.reserved_headroom_bytes,
-            "max_parallelism": self.max_parallelism,
-            "spill_dir": str(self.spill_dir) if self.spill_dir is not None else None,
-            "engine_credit_is_container_ceiling": self.engine_credit_is_container_ceiling,
-            "memory_origin": self.execution_resources.memory_origin,
-            "parallelism_origin": self.execution_resources.parallelism_origin,
-        }
-
-
-def _require_pos_int(name: str, value: object) -> int:
-    if type(value) is not int or value <= 0:
-        raise ShardLoomResourceConfigurationError(
-            f"{name} must be a positive integer; booleans, floats, and strings are rejected"
-        )
-    return value
-
-
-def map_foundry_resources(
-    *,
-    max_parallelism: int,
-    container_memory_gb: int | None = None,
-    container_memory_bytes: int | None = None,
-    python_headroom_bytes: int | None = None,
-    python_headroom_fraction: float = 0.25,
-    spill_dir: str | os.PathLike[str] | None = None,
-    limits: ExecutionResourceLimits | None = None,
-) -> FoundryResourceProfile:
-    """Map an explicit container allocation into ShardLoom engine resources.
-
-    Leaves measured room for the Python runtime, Arrow/IPC exchange, and codec
-    owners, and never consults host OS memory or CPU counts.
-    """
-
-    if container_memory_gb is not None and container_memory_bytes is not None:
-        raise ShardLoomResourceConfigurationError(
-            "supply only one of container_memory_gb and container_memory_bytes"
-        )
-    if container_memory_gb is not None:
-        total_bytes = _require_pos_int("container_memory_gb", container_memory_gb) * BYTES_PER_GIB
-    elif container_memory_bytes is not None:
-        total_bytes = _require_pos_int("container_memory_bytes", container_memory_bytes)
-    else:
-        raise ShardLoomResourceConfigurationError(
-            "supply container_memory_gb or container_memory_bytes"
-        )
-
-    lanes = _require_pos_int("max_parallelism", max_parallelism)
-
-    if python_headroom_bytes is not None:
-        headroom = _require_pos_int("python_headroom_bytes", python_headroom_bytes)
-        if headroom >= total_bytes:
-            raise ShardLoomResourceConfigurationError(
-                "python_headroom_bytes must be strictly less than container_memory_bytes"
-            )
-    else:
-        if isinstance(python_headroom_fraction, bool) or not isinstance(
-            python_headroom_fraction, (int, float)
-        ):
-            raise ShardLoomResourceConfigurationError(
-                "python_headroom_fraction must be a finite number strictly between 0 and 1"
-            )
-        fraction = float(python_headroom_fraction)
-        if not math.isfinite(fraction) or fraction <= 0.0 or fraction >= 1.0:
-            raise ShardLoomResourceConfigurationError(
-                "python_headroom_fraction must be strictly between 0 and 1"
-            )
-        min_floor = min(64 << 20, total_bytes // 4)
-        headroom = max(int(total_bytes * fraction), min_floor)
-        if headroom >= total_bytes or headroom <= 0:
-            raise ShardLoomResourceConfigurationError(
-                "computed headroom leaves zero engine memory for ShardLoom"
-            )
-
-    engine_bytes = total_bytes - headroom
-    resolved_spill: Path | None = None
-    if spill_dir is not None:
-        if isinstance(spill_dir, bool):
-            raise ShardLoomResourceConfigurationError("spill_dir must be a filesystem path")
-        resolved_spill = Path(spill_dir)
-        if not str(resolved_spill).strip():
-            raise ShardLoomResourceConfigurationError("spill_dir must not be empty")
-
-    execution_resources = ExecutionResources(
-        engine_bytes,
-        lanes,
-        memory_origin="platform",
-        parallelism_origin="platform",
-        limits=limits,
-    )
-    return FoundryResourceProfile(
-        container_memory_bytes=total_bytes,
-        engine_memory_bytes=engine_bytes,
-        reserved_headroom_bytes=headroom,
-        max_parallelism=lanes,
-        spill_dir=resolved_spill,
-        execution_resources=execution_resources,
-        engine_credit_is_container_ceiling=False,
-    )
-
-
 def _validate_resource_kind(resource_kind: str) -> str:
     normalized = str(resource_kind).strip().lower()
     if normalized in _UNSUPPORTED_EXTERNAL_RESOURCE_KINDS:
@@ -361,7 +217,9 @@ class FoundryInputSpec:
 
         if self.input_format is not None:
             fmt = str(self.input_format).strip().lower().replace("_", "-")
-            if fmt not in _FORMAT_EXTENSIONS:
+            if fmt == "ndjson":
+                fmt = "jsonl"
+            if fmt not in _FILE_FORMATS:
                 raise FoundryBoundaryError(
                     "SL_FOUNDRY_INVALID_FORMAT",
                     f"unsupported input_format={self.input_format!r}",
@@ -406,6 +264,20 @@ class FoundryOutputSpec:
                 f"invalid write_mode={self.write_mode!r}; expected one of {sorted(_ALLOWED_WRITE_MODES)}",
             )
         object.__setattr__(self, "write_mode", mode)
+        if fmt == "vortex" and self.resource_kind == "foundry_managed_iceberg":
+            raise FoundryBoundaryError(
+                "SL_FOUNDRY_UNSUPPORTED_OUTPUT_FORMAT",
+                "managed tables require tabular output. Use a declared dataset for Vortex files.",
+            )
+        name = self.target_filename
+        if name is not None and (
+            not isinstance(name, str) or not name or "/" in name or "\\" in name or ":" in name
+            or "\0" in name or _is_ignored_entry(name)
+            or Path(name).suffix.lower() != _FORMAT_EXTENSIONS[fmt]
+        ):
+            raise FoundryBoundaryError(
+                "SL_FOUNDRY_INVALID_PATH", "output filename must be a single visible file of the declared format"
+            )
 
 
 @dataclass(frozen=True, slots=True)
@@ -424,6 +296,7 @@ class BoundFoundryInput:
     rid: str | None
     branch: str | None
     transaction_rid: str | None
+    start_transaction_rid: str | None
     snapshot_id: str | int | None
 
     def metadata_dict(self) -> dict[str, Any]:
@@ -439,82 +312,55 @@ class BoundFoundryInput:
             "rid": self.rid,
             "branch": self.branch,
             "transaction_rid": self.transaction_rid,
+            "start_transaction_rid": self.start_transaction_rid,
             "snapshot_id": self.snapshot_id,
         }
 
 
 def _extract_attr(handle: Any, *names: str) -> Any:
     for name in names:
-        if not hasattr(handle, name):
-            continue
-        attr = getattr(handle, name)
+        attr = getattr(handle, name, None)
         if callable(attr):
             try:
-                sig = inspect.signature(attr)
-                if all(
-                    param.default is not inspect.Parameter.empty
-                    for param in sig.parameters.values()
-                ):
-                    val = attr()
-                    if val is not None:
-                        return val
+                inspect.signature(attr).bind()
             except (TypeError, ValueError):
                 continue
-        elif attr is not None:
+            attr = attr()
+        if attr is not None:
             return attr
     return None
 
 
-def _call_with_optional_mode(handle: Any, method_name: str, read_mode: str) -> Any:
-    method = getattr(handle, method_name)
+def _identity_value(declared: Any, handle: Any, *names: str) -> Any:
     try:
-        sig = inspect.signature(method)
-        params = sig.parameters
-        accepts_mode = "mode" in params or any(
-            p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
-        )
-    except (TypeError, ValueError):
-        accepts_mode = False
-
-    try:
-        return method(mode=read_mode) if accepts_mode else method()
-    except PermissionError as error:
-        raise FoundryBoundaryError(
-            "SL_FOUNDRY_INPUT_ACCESS_DENIED",
-            f"authorized access denied while reading handle.{method_name}(): {error}",
-            suggested_next_step="Verify dataset/table permissions on the declared input handle.",
-            category="security",
-        ) from None
-    except FoundryAdapterError:
-        raise
+        actual = _extract_attr(handle, *names)
     except Exception as error:
-        safe = redact_sensitive_text(str(error))
         raise FoundryBoundaryError(
-            "SL_FOUNDRY_INPUT_ERROR",
-            f"failed to read Foundry input handle via {method_name}(): {safe}",
-            category="execution",
+            "SL_FOUNDRY_RESOURCE_UNAVAILABLE", f"cannot resolve declared {names[0]}: {error}",
         ) from None
-
-
-def _infer_format_from_paths(paths: Sequence[Path], explicit: str | None) -> str:
-    if explicit is not None:
-        return explicit
-    detected: set[str] = set()
-    for path in paths:
-        ext = path.suffix.lower()
-        if ext in _EXT_TO_FORMAT:
-            detected.add(_EXT_TO_FORMAT[ext])
-    if len(detected) == 1:
-        return next(iter(detected))
-    if not detected:
+    if declared is not None and actual is not None and str(declared) != str(actual):
         raise FoundryBoundaryError(
-            "SL_FOUNDRY_UNKNOWN_FORMAT",
-            "cannot infer input format from staged paths; pass explicit input_format=",
+            "SL_FOUNDRY_RESOURCE_MISMATCH", f"declared {names[0]} differs from the supplied handle"
         )
-    raise FoundryBoundaryError(
-        "SL_FOUNDRY_MIXED_FORMAT",
-        f"input directory contains mixed file formats {sorted(detected)}; pass explicit input_format=",
-    )
+    return actual if declared is None else declared
+
+
+def _resource_identity(spec: FoundryInputSpec | FoundryOutputSpec) -> dict[str, Any]:
+    def value(declared: Any, *names: str) -> str | None:
+        resolved = _identity_value(declared, spec.handle, *names)
+        return str(resolved) if resolved is not None else None
+
+    result = {
+        "rid": value(spec.rid, "rid", "dataset_rid", "table_rid"),
+        "branch": value(spec.branch, "branch"),
+        "transaction_rid": value(spec.transaction_rid, "end_transaction_rid", "transaction_rid"),
+    }
+    if isinstance(spec, FoundryInputSpec):
+        result["start_transaction_rid"] = value(None, "start_transaction_rid")
+        result["snapshot_id"] = _identity_value(spec.snapshot_id, spec.handle, "snapshot_id")
+        if type(result["snapshot_id"]) not in (str, int, type(None)):
+            raise FoundryBoundaryError("SL_FOUNDRY_RESOURCE_MISMATCH", "expected a text or integer snapshot ID")
+    return result
 
 
 def _is_ignored_entry(name: str) -> bool:
@@ -528,39 +374,6 @@ def _is_ignored_entry(name: str) -> bool:
     )
 
 
-def _list_filesystem_files(fs: Any, read_mode: str) -> list[str]:
-    if not hasattr(fs, "ls") or not callable(fs.ls):
-        raise FoundryBoundaryError(
-            "SL_FOUNDRY_FILESYSTEM_UNSUPPORTED",
-            "handle.filesystem() does not expose ls()",
-        )
-    entries = _call_with_optional_mode(fs, "ls", read_mode)
-    relpaths: list[str] = []
-    for entry in entries:
-        if isinstance(entry, str):
-            rel = entry
-        elif hasattr(entry, "path"):
-            rel = str(entry.path)
-        else:
-            rel = str(entry)
-        rel = rel.lstrip("/")
-        base = Path(rel).name
-        if not base or _is_ignored_entry(base):
-            continue
-        if rel.endswith("/"):
-            continue
-        relpaths.append(rel)
-    relpaths.sort()
-    return relpaths
-
-
-def _stage_file_hardlink_or_copy(src: Path, dst: Path) -> None:
-    try:
-        os.link(src, dst)
-    except OSError:
-        shutil.copyfile(src, dst)
-
-
 def bind_foundry_input(
     ctx: Any,
     spec: FoundryInputSpec,
@@ -571,245 +384,14 @@ def bind_foundry_input(
 
     if not isinstance(spec, FoundryInputSpec):
         raise TypeError("spec must be a FoundryInputSpec")
-    handle = spec.handle
+    from ._foundry_inputs import bind
 
-    rid = spec.rid if spec.rid is not None else _extract_attr(handle, "rid", "dataset_rid", "table_rid")
-    branch = spec.branch if spec.branch is not None else _extract_attr(handle, "branch")
-    transaction_rid = (
-        spec.transaction_rid
-        if spec.transaction_rid is not None
-        else _extract_attr(handle, "end_transaction_rid", "transaction_rid")
-    )
-    snapshot_id = spec.snapshot_id if spec.snapshot_id is not None else _extract_attr(handle, "snapshot_id")
-
-    strategy = spec.read_strategy
-    if strategy == "auto":
-        if hasattr(handle, "path") and callable(handle.path):
-            strategy = "staged_path"
-        elif hasattr(handle, "filesystem") and callable(handle.filesystem):
-            strategy = "filesystem"
-        elif hasattr(handle, "arrow") and callable(handle.arrow):
-            strategy = "arrow"
-        else:
-            raise FoundryBoundaryError(
-                "SL_FOUNDRY_UNSUPPORTED_HANDLE",
-                "input handle must expose path(), filesystem(), or arrow()",
-            )
-
-    if strategy == "staged_path":
-        if not hasattr(handle, "path") or not callable(handle.path):
-            raise FoundryBoundaryError("SL_FOUNDRY_UNSUPPORTED_HANDLE", "input handle lacks path()")
-        raw_path = _call_with_optional_mode(handle, "path", spec.read_mode)
-        path = Path(raw_path)
-        if not path.exists():
-            raise FoundryBoundaryError(
-                "SL_FOUNDRY_INPUT_MISSING",
-                f"staged input path does not exist: {path}",
-            )
-        if path.is_file():
-            fmt = _infer_format_from_paths([path], spec.input_format)
-            frame = ctx.read(path, input_format=fmt, schema=spec.schema)
-            return BoundFoundryInput(
-                alias=spec.alias,
-                frame=frame,
-                resource_kind=spec.resource_kind,
-                read_mode=spec.read_mode,
-                read_strategy=strategy,
-                input_format=fmt,
-                physical_file_count=1,
-                logical_relation_bound=True,
-                materialization_boundary="staged_local_file",
-                rid=str(rid) if rid is not None else None,
-                branch=str(branch) if branch is not None else None,
-                transaction_rid=str(transaction_rid) if transaction_rid is not None else None,
-                snapshot_id=snapshot_id,
-            )
-
-        all_files = sorted(
-            p
-            for p in path.rglob("*")
-            if p.is_file() and not _is_ignored_entry(p.name)
-        )
-        if spec.input_format is not None:
-            expected_ext = _FORMAT_EXTENSIONS[spec.input_format]
-            admitted = [p for p in all_files if p.suffix.lower() == expected_ext]
-            fmt = spec.input_format
-        else:
-            known = [p for p in all_files if p.suffix.lower() in _EXT_TO_FORMAT]
-            fmt = _infer_format_from_paths(known, None)
-            expected_ext = _FORMAT_EXTENSIONS[fmt]
-            admitted = [p for p in known if p.suffix.lower() == expected_ext]
-
-        if not admitted:
-            raise FoundryBoundaryError(
-                "SL_FOUNDRY_EMPTY_DATASET_FILES",
-                f"no admitted {fmt} files found under directory {path}",
-            )
-
-        has_nested = any(p.parent != path for p in admitted)
-        if not has_nested:
-            source_target = path
-        else:
-            stage_root = scratch_dir / "inputs" / spec.alias
-            stage_root.mkdir(parents=True, exist_ok=True)
-            for idx, src_file in enumerate(admitted):
-                _stage_file_hardlink_or_copy(src_file, stage_root / f"part-{idx:05d}{expected_ext}")
-            source_target = stage_root
-
-        frame = ctx.read(source_target, input_format=fmt, schema=spec.schema)
-        return BoundFoundryInput(
-            alias=spec.alias,
-            frame=frame,
-            resource_kind=spec.resource_kind,
-            read_mode=spec.read_mode,
-            read_strategy=strategy,
-            input_format=fmt,
-            physical_file_count=len(admitted),
-            logical_relation_bound=True,
-            materialization_boundary="staged_multi_file_logical_relation",
-            rid=str(rid) if rid is not None else None,
-            branch=str(branch) if branch is not None else None,
-            transaction_rid=str(transaction_rid) if transaction_rid is not None else None,
-            snapshot_id=snapshot_id,
-        )
-
-    if strategy == "filesystem":
-        if not hasattr(handle, "filesystem") or not callable(handle.filesystem):
-            raise FoundryBoundaryError(
-                "SL_FOUNDRY_UNSUPPORTED_HANDLE", "input handle lacks filesystem()"
-            )
-        fs = _call_with_optional_mode(handle, "filesystem", spec.read_mode)
-        relpaths = _list_filesystem_files(fs, spec.read_mode)
-        if spec.input_format is not None:
-            expected_ext = _FORMAT_EXTENSIONS[spec.input_format]
-            admitted_rels = [r for r in relpaths if Path(r).suffix.lower() == expected_ext]
-            fmt = spec.input_format
-        else:
-            known_rels = [r for r in relpaths if Path(r).suffix.lower() in _EXT_TO_FORMAT]
-            fmt = _infer_format_from_paths([Path(r) for r in known_rels], None)
-            expected_ext = _FORMAT_EXTENSIONS[fmt]
-            admitted_rels = [r for r in known_rels if Path(r).suffix.lower() == expected_ext]
-
-        if not admitted_rels:
-            raise FoundryBoundaryError(
-                "SL_FOUNDRY_EMPTY_DATASET_FILES",
-                f"no admitted {fmt} files found in Foundry handle filesystem()",
-            )
-        stage_root = scratch_dir / "inputs" / spec.alias
-        stage_root.mkdir(parents=True, exist_ok=True)
-        for idx, rel in enumerate(admitted_rels):
-            dst = stage_root / f"part-{idx:05d}{expected_ext}"
-            try:
-                stream = fs.open(rel, "rb")
-            except PermissionError as error:
-                raise FoundryBoundaryError(
-                    "SL_FOUNDRY_INPUT_ACCESS_DENIED",
-                    f"permission denied opening {rel}: {error}",
-                    category="security",
-                ) from None
-            except Exception as error:
-                safe = redact_sensitive_text(str(error))
-                raise FoundryBoundaryError(
-                    "SL_FOUNDRY_INPUT_ERROR",
-                    f"failed opening {rel} from handle.filesystem(): {safe}",
-                    category="execution",
-                ) from None
-            with stream as reader, dst.open("wb") as writer:
-                shutil.copyfileobj(reader, writer)
-                writer.flush()
-                os.fsync(writer.fileno())
-
-        frame = ctx.read(stage_root, input_format=fmt, schema=spec.schema)
-        return BoundFoundryInput(
-            alias=spec.alias,
-            frame=frame,
-            resource_kind=spec.resource_kind,
-            read_mode=spec.read_mode,
-            read_strategy=strategy,
-            input_format=fmt,
-            physical_file_count=len(admitted_rels),
-            logical_relation_bound=True,
-            materialization_boundary="filesystem_staged_logical_relation",
-            rid=str(rid) if rid is not None else None,
-            branch=str(branch) if branch is not None else None,
-            transaction_rid=str(transaction_rid) if transaction_rid is not None else None,
-            snapshot_id=snapshot_id,
-        )
-
-    # strategy == "arrow"
-    if not hasattr(handle, "arrow") or not callable(handle.arrow):
-        raise FoundryBoundaryError("SL_FOUNDRY_UNSUPPORTED_HANDLE", "input handle lacks arrow()")
-    table = _call_with_optional_mode(handle, "arrow", spec.read_mode)
-    frame = ctx.from_arrow_table(table, schema=spec.schema)
-    return BoundFoundryInput(
-        alias=spec.alias,
-        frame=frame,
-        resource_kind=spec.resource_kind,
-        read_mode=spec.read_mode,
-        read_strategy=strategy,
-        input_format="arrow",
-        physical_file_count=1,
-        logical_relation_bound=True,
-        materialization_boundary="lightweight_input_arrow_full_view",
-        rid=str(rid) if rid is not None else None,
-        branch=str(branch) if branch is not None else None,
-        transaction_rid=str(transaction_rid) if transaction_rid is not None else None,
-        snapshot_id=snapshot_id,
-    )
-
-
-def _atomic_copy_file(src: Path, dst: Path) -> None:
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=".stage-", suffix=dst.suffix, dir=dst.parent)
-    tmp_path = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "wb") as out_fh, src.open("rb") as in_fh:
-            shutil.copyfileobj(in_fh, out_fh)
-            out_fh.flush()
-            os.fsync(out_fh.fileno())
-        os.replace(tmp_path, dst)
-    finally:
-        tmp_path.unlink(missing_ok=True)
-
-
-def _next_part_index(existing_names: Iterable[str], ext: str) -> int:
-    max_idx = -1
-    for name in existing_names:
-        base = Path(name).name
-        stem = base[: -len(ext)] if base.endswith(ext) else Path(base).stem
-        if stem.startswith("part-"):
-            suffix = stem[5:]
-            if suffix.isdigit():
-                max_idx = max(max_idx, int(suffix))
-    return max_idx + 1
-
-
-def _write_staged_to_destination_path(
-    staged_file: Path,
-    dest_path: Path,
-    *,
-    write_mode: str,
-    ext: str,
-) -> None:
-    if dest_path.suffix.lower() == ext:
-        _atomic_copy_file(staged_file, dest_path)
-        return
-    dest_path.mkdir(parents=True, exist_ok=True)
-    existing_parts = sorted(dest_path.glob(f"part-*{ext}"))
-    if write_mode == "append":
-        next_idx = _next_part_index((p.name for p in existing_parts), ext)
-        _atomic_copy_file(staged_file, dest_path / f"part-{next_idx:05d}{ext}")
-        return
-    target = dest_path / f"part-00000{ext}"
-    _atomic_copy_file(staged_file, target)
-    for old_part in existing_parts:
-        if old_part != target and old_part.is_file():
-            old_part.unlink(missing_ok=True)
+    return bind(ctx, spec, scratch_dir)
 
 
 @dataclass(frozen=True, slots=True)
 class FoundryPublishedOutput:
-    """Publication summary emitted only after complete staging and handle commit."""
+    """Delivery summary distinguishing handoff to the host from an explicit commit."""
 
     resource_kind: str
     output_format: str
@@ -818,7 +400,9 @@ class FoundryPublishedOutput:
     schema_fields: tuple[tuple[str, str], ...]
     commit_status: str
     general_foundry_tabular_support: bool
-    engine_nanos: int
+    materialization_boundary: str
+    action_nanos: int
+    engine_nanos: int | None
     publication_nanos: int
     rid: str | None
     branch: str | None
@@ -834,21 +418,12 @@ class FoundryPublishedOutput:
                 {"name": name, "type": dtype} for name, dtype in self.schema_fields
             ],
             "commit_status": self.commit_status,
+            "materialization_boundary": self.materialization_boundary,
             "general_foundry_tabular_support": self.general_foundry_tabular_support,
             "rid": self.rid,
             "branch": self.branch,
             "transaction_rid": self.transaction_rid,
         }
-
-
-def _read_staged_schema_and_table(staged_file: Path, fmt: str) -> tuple[tuple[tuple[str, str], ...], Any]:
-    if fmt == "parquet":
-        import pyarrow.parquet as pq
-
-        table = pq.read_table(staged_file)
-        schema_fields = tuple((field.name, str(field.type)) for field in table.schema)
-        return schema_fields, table
-    return (), None
 
 
 def publish_foundry_output(
@@ -857,153 +432,15 @@ def publish_foundry_output(
     *,
     scratch_dir: Path,
     check: bool = True,
+    expected_rows: int | None = None,
 ) -> FoundryPublishedOutput:
-    """Execute a LazyFrame once to scratch and publish failure-safely to a Foundry handle."""
+    """Hand one checked native file or Arrow table to the declared output."""
 
     if not isinstance(spec, FoundryOutputSpec):
         raise TypeError("spec must be a FoundryOutputSpec")
-    handle = spec.handle
-    ext = _FORMAT_EXTENSIONS[spec.output_format]
+    from ._foundry_outputs import publish
 
-    rid = spec.rid if spec.rid is not None else _extract_attr(handle, "rid", "dataset_rid", "table_rid")
-    branch = spec.branch if spec.branch is not None else _extract_attr(handle, "branch")
-    transaction_rid = (
-        spec.transaction_rid
-        if spec.transaction_rid is not None
-        else _extract_attr(handle, "end_transaction_rid", "transaction_rid")
-    )
-
-    attempt_dir = Path(tempfile.mkdtemp(prefix="publish-", dir=scratch_dir))
-    try:
-        staged_file = attempt_dir / (spec.target_filename or f"output{ext}")
-
-        engine_start = time.monotonic_ns()
-        if spec.output_format == "parquet":
-            write_res = frame.write_parquet(staged_file, check=check)
-        else:
-            write_res = frame.write_vortex(staged_file, check=check)
-        engine_nanos = time.monotonic_ns() - engine_start
-
-        if not staged_file.is_file() or staged_file.stat().st_size == 0:
-            raise FoundryBoundaryError(
-                "SL_FOUNDRY_STAGED_OUTPUT_INVALID",
-                "ShardLoom did not produce a valid non-empty staged output artifact",
-                category="execution",
-            )
-
-        schema_fields, arrow_table = _read_staged_schema_and_table(staged_file, spec.output_format)
-        row_count = getattr(write_res, "output_row_count", None)
-        if row_count is None:
-            row_count = arrow_table.num_rows if arrow_table is not None else 0
-
-        pub_start = time.monotonic_ns()
-        try:
-            if hasattr(handle, "set_mode") and callable(handle.set_mode):
-                handle.set_mode("replace" if spec.write_mode == "snapshot" else spec.write_mode)
-
-            if spec.output_format == "parquet":
-                if hasattr(handle, "write_table_from_path") and callable(handle.write_table_from_path):
-                    handle.write_table_from_path(staged_file)
-                elif hasattr(handle, "path_for_write_table") and callable(handle.path_for_write_table):
-                    target = handle.path_for_write_table()
-                    if hasattr(target, "__enter__") and hasattr(target, "__exit__"):
-                        with target as dest_path:
-                            _write_staged_to_destination_path(
-                                staged_file,
-                                Path(dest_path),
-                                write_mode=spec.write_mode,
-                                ext=ext,
-                            )
-                    else:
-                        _write_staged_to_destination_path(
-                            staged_file,
-                            Path(target),
-                            write_mode=spec.write_mode,
-                            ext=ext,
-                        )
-                elif hasattr(handle, "write_table") and callable(handle.write_table):
-                    if getattr(handle, "accepts_staged_path", False):
-                        handle.write_table(staged_file)
-                    else:
-                        handle.write_table(arrow_table)
-                else:
-                    raise FoundryBoundaryError(
-                        "SL_FOUNDRY_UNSUPPORTED_OUTPUT_HANDLE",
-                        "output handle must expose write_table(), path_for_write_table(), or write_table_from_path()",
-                    )
-            else:
-                if hasattr(handle, "write_vortex_file") and callable(handle.write_vortex_file):
-                    handle.write_vortex_file(staged_file)
-                elif hasattr(handle, "path_for_write_table") and callable(handle.path_for_write_table):
-                    target = handle.path_for_write_table()
-                    if hasattr(target, "__enter__") and hasattr(target, "__exit__"):
-                        with target as dest_path:
-                            _write_staged_to_destination_path(
-                                staged_file,
-                                Path(dest_path),
-                                write_mode=spec.write_mode,
-                                ext=ext,
-                            )
-                    else:
-                        _write_staged_to_destination_path(
-                            staged_file,
-                            Path(target),
-                            write_mode=spec.write_mode,
-                            ext=ext,
-                        )
-                elif hasattr(handle, "filesystem") and callable(handle.filesystem):
-                    fs = handle.filesystem()
-                    if spec.target_filename is not None:
-                        target_name = spec.target_filename
-                    elif spec.write_mode == "append" and hasattr(fs, "ls") and callable(fs.ls):
-                        existing = _list_filesystem_files(fs, "current")
-                        next_idx = _next_part_index(existing, ".vortex")
-                        target_name = f"part-{next_idx:05d}.vortex"
-                    else:
-                        target_name = "part-00000.vortex"
-                    with fs.open(target_name, "wb") as out_fh, staged_file.open("rb") as in_fh:
-                        shutil.copyfileobj(in_fh, out_fh)
-                else:
-                    raise FoundryBoundaryError(
-                        "SL_FOUNDRY_UNSUPPORTED_OUTPUT_HANDLE",
-                        "Vortex output handle must expose write_vortex_file(), path_for_write_table(), or filesystem()",
-                    )
-
-            if hasattr(handle, "commit") and callable(handle.commit):
-                handle.commit()
-        except PermissionError as error:
-            raise FoundryBoundaryError(
-                "SL_FOUNDRY_OUTPUT_ACCESS_DENIED",
-                f"permission denied publishing Foundry output: {error}",
-                category="security",
-            ) from None
-        except FoundryAdapterError:
-            raise
-        except Exception as error:
-            safe = redact_sensitive_text(str(error))
-            raise FoundryBoundaryError(
-                "SL_FOUNDRY_PUBLICATION_FAILED",
-                f"Foundry output publication failed: {safe}",
-                category="execution",
-            ) from None
-        publication_nanos = time.monotonic_ns() - pub_start
-
-        return FoundryPublishedOutput(
-            resource_kind=spec.resource_kind,
-            output_format=spec.output_format,
-            write_mode=spec.write_mode,
-            row_count=int(row_count),
-            schema_fields=schema_fields,
-            commit_status="committed",
-            general_foundry_tabular_support=(spec.output_format != "vortex"),
-            engine_nanos=engine_nanos,
-            publication_nanos=publication_nanos,
-            rid=str(rid) if rid is not None else None,
-            branch=str(branch) if branch is not None else None,
-            transaction_rid=str(transaction_rid) if transaction_rid is not None else None,
-        )
-    finally:
-        shutil.rmtree(attempt_dir, ignore_errors=True)
+    return publish(frame, spec, scratch_dir, check, expected_rows)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1019,7 +456,7 @@ class FoundryTransformReport:
     resource_allocation: dict[str, Any]
     inputs: tuple[dict[str, Any], ...]
     output: dict[str, Any]
-    timings_nanos: dict[str, int]
+    timings_nanos: dict[str, int | None]
     scratch_cleaned: bool
     incremental: dict[str, Any] | None = None
     fallback_attempted: bool = False
@@ -1063,7 +500,7 @@ def _create_scratch_root(profile: FoundryResourceProfile) -> tuple[Path, Callabl
     else:
         parent = None
     scratch_dir = Path(tempfile.mkdtemp(prefix="shardloom-foundry-job-", dir=parent))
-    return scratch_dir, lambda: shutil.rmtree(scratch_dir, ignore_errors=True)
+    return scratch_dir, lambda: shutil.rmtree(scratch_dir)
 
 
 def execute_foundry_transform(
@@ -1092,6 +529,7 @@ def execute_foundry_transform(
             "SL_FOUNDRY_INVALID_TRANSFORM",
             "supply exactly one of sql= or transform=",
         )
+    inputs = tuple(inputs)
     if not inputs:
         raise FoundryBoundaryError(
             "SL_FOUNDRY_MISSING_INPUTS",
@@ -1099,6 +537,17 @@ def execute_foundry_transform(
         )
     if not isinstance(resources, FoundryResourceProfile):
         raise TypeError("resources must be a FoundryResourceProfile from map_foundry_resources()")
+    if not isinstance(output, FoundryOutputSpec):
+        raise TypeError("output must be a FoundryOutputSpec")
+    aliases: set[str] = set()
+    for spec in inputs:
+        if not isinstance(spec, FoundryInputSpec):
+            raise TypeError("inputs must contain FoundryInputSpec values")
+        if spec.alias in aliases:
+            raise FoundryBoundaryError(
+                "SL_FOUNDRY_DUPLICATE_ALIAS", f"duplicate input alias {spec.alias!r}",
+            )
+        aliases.add(spec.alias)
 
     from . import __version__ as shardloom_version
     from .context import context as open_shardloom_context
@@ -1106,6 +555,7 @@ def execute_foundry_transform(
     job_start = time.monotonic_ns()
     scratch_dir, cleanup_scratch = _create_scratch_root(resources)
     try:
+        job = JobResources(resources, scratch_dir)
         io_start = time.monotonic_ns()
         with open_shardloom_context(
             transport=transport,
@@ -1113,17 +563,11 @@ def execute_foundry_transform(
             repo_root=repo_root,
             resources=resources.execution_resources,
         ) as ctx:
-            bound_inputs: list[BoundFoundryInput] = []
-            relations: dict[str, Any] = {}
-            for spec in inputs:
-                bound = bind_foundry_input(ctx, spec, scratch_dir=scratch_dir)
-                if bound.alias in relations:
-                    raise FoundryBoundaryError(
-                        "SL_FOUNDRY_DUPLICATE_ALIAS",
-                        f"duplicate input alias {bound.alias!r}",
-                    )
-                bound_inputs.append(bound)
-                relations[bound.alias] = bound.frame
+            from ._foundry_inputs import bind_relations
+            from ._foundry_outputs import publish
+            destination = _resource_identity(output)
+            bound_inputs = bind_relations(ctx, inputs, scratch_dir, job)
+            relations = {bound.alias: bound.frame for bound in bound_inputs}
             io_nanos = time.monotonic_ns() - io_start
 
             build_start = time.monotonic_ns()
@@ -1131,13 +575,26 @@ def execute_foundry_transform(
                 result_frame = ctx.sql(sql, relations=relations)
             else:
                 result_frame = transform(ctx, relations)  # type: ignore[misc]
+            from .query import LazyFrame
+            if not isinstance(result_frame, LazyFrame) or result_frame.client is not ctx.client:
+                raise FoundryBoundaryError(
+                    "SL_FOUNDRY_INVALID_TRANSFORM", "the transform must return a lazy frame from the supplied context"
+                )
             build_nanos = time.monotonic_ns() - build_start
 
-            published = publish_foundry_output(
-                result_frame,
-                output,
-                scratch_dir=scratch_dir,
-                check=check,
+            def verify_views() -> None:
+                if _resource_identity(output) != destination:
+                    raise FoundryBoundaryError(
+                        "SL_FOUNDRY_RESOURCE_MISMATCH", "the destination changed during execution"
+                    )
+                for spec, source in zip(inputs, bound_inputs):
+                    if any(getattr(source, k) != v for k, v in _resource_identity(spec).items()):
+                        raise FoundryBoundaryError(
+                            "SL_FOUNDRY_RESOURCE_MISMATCH", "an input transaction changed during execution"
+                        )
+
+            published = publish(
+                result_frame, output, scratch_dir, check, None, job=job, verify_views=verify_views,
             )
     finally:
         cleanup_scratch()
@@ -1150,11 +607,12 @@ def execute_foundry_transform(
         route=route,
         execution_host=execution_host,
         query_engine="shardloom_native",
-        resource_allocation=resources.as_dict(),
+        resource_allocation=job.as_dict(),
         inputs=tuple(item.metadata_dict() for item in bound_inputs),
         output=published.as_dict(),
         timings_nanos={
             "io_and_conversion_nanos": io_nanos + build_nanos,
+            "action_nanos": published.action_nanos,
             "engine_nanos": published.engine_nanos,
             "publication_nanos": published.publication_nanos,
             "total_job_nanos": total_nanos,
@@ -1167,9 +625,7 @@ def execute_foundry_transform(
 # Stateful logical incremental & managed-Iceberg maintenance
 # ---------------------------------------------------------------------------
 
-_UNSUPPORTED_INCREMENTAL_OPERATORS = frozenset(
-    {"min", "max", "avg", "mean", "median", "stddev", "variance"}
-)
+_RETRACTABLE_OPERATORS = frozenset({"count", "sum"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -1185,11 +641,17 @@ class IncrementalAggregateSpec:
     delta_op_column: str | None = None
     retracted_operators: tuple[str, ...] = ()
     on_gap: str = "fail"
-    operator_version: str = "exact_grouped_count_int_sum.v1"
+    operator_version: str = "exact_grouped_count_int_sum.v2"
 
     def __post_init__(self) -> None:
-        if not self.source_rid or not isinstance(self.source_rid, str):
-            raise FoundryBoundaryError("SL_INCREMENTAL_INVALID_SPEC", "source_rid must be non-empty")
+        if any(not isinstance(v, str) or not v.strip() for v in (self.source_rid, self.branch, self.operator_version)):
+            raise FoundryBoundaryError(
+                "SL_INCREMENTAL_INVALID_SPEC", "source_rid, branch and operator_version must be non-empty"
+            )
+        if isinstance(self.group_by, str) or isinstance(self.sum_columns, str):
+            raise FoundryBoundaryError("SL_INCREMENTAL_INVALID_SPEC", "supply column sequences")
+        object.__setattr__(self, "group_by", tuple(self.group_by))
+        object.__setattr__(self, "sum_columns", tuple(self.sum_columns))
         if not self.group_by:
             raise FoundryBoundaryError(
                 "SL_INCREMENTAL_INVALID_SPEC",
@@ -1202,8 +664,19 @@ class IncrementalAggregateSpec:
         _validate_alias(self.count_column)
         if self.delta_op_column is not None:
             _validate_alias(self.delta_op_column)
+        if self.sum_aliases is not None:
+            from types import MappingProxyType
+            if set(self.sum_aliases).difference(self.sum_columns):
+                raise FoundryBoundaryError("SL_INCREMENTAL_INVALID_SPEC", "unknown sum alias source")
+            object.__setattr__(self, "sum_aliases", MappingProxyType(dict(self.sum_aliases)))
+        outputs = (*self.group_by, self.count_column, *(self.output_sum_name(col) for col in self.sum_columns))
+        keys = {_validate_alias(name) for name in outputs}
+        if (len(keys) != len(outputs) or any(key.startswith("__sl_") for key in keys)
+                or len(set(map(str.lower, self.sum_columns))) != len(self.sum_columns)):
+            raise FoundryBoundaryError("SL_INCREMENTAL_INVALID_SPEC", "duplicate or reserved aggregate field")
+        object.__setattr__(self, "retracted_operators", tuple(self.retracted_operators))
         for op in self.retracted_operators:
-            if op.strip().lower() in _UNSUPPORTED_INCREMENTAL_OPERATORS:
+            if not isinstance(op, str) or op.strip().lower() not in _RETRACTABLE_OPERATORS:
                 raise FoundryBoundaryError(
                     "SL_INCREMENTAL_UNSUPPORTED_OPERATOR",
                     f"incremental delta retraction is unsupported for operator {op!r}; "
@@ -1219,210 +692,6 @@ class IncrementalAggregateSpec:
         if self.sum_aliases and col in self.sum_aliases:
             return self.sum_aliases[col]
         return f"sum_{col}"
-
-
-class IncrementalCheckpointStore:
-    """Atomic file-backed checkpoint state for Foundry incremental transforms."""
-
-    def __init__(self, checkpoint_path: str | os.PathLike[str]) -> None:
-        self.path = Path(checkpoint_path)
-
-    def load(self) -> dict[str, Any] | None:
-        if not self.path.exists():
-            return None
-        payload = json.loads(self.path.read_text(encoding="utf-8"))
-        if payload.get("schema_version") != INCREMENTAL_STATE_SCHEMA_VERSION:
-            raise FoundryBoundaryError(
-                "SL_INCREMENTAL_CORRUPT_CHECKPOINT",
-                f"unexpected checkpoint schema_version={payload.get('schema_version')!r}",
-            )
-        return payload
-
-    def save_atomic(self, state: Mapping[str, Any]) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        serialized = json.dumps(state, sort_keys=True, indent=2) + "\n"
-        fd, tmp_name = tempfile.mkstemp(
-            prefix=".ckpt-", suffix=".json", dir=self.path.parent
-        )
-        tmp_path = Path(tmp_name)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                handle.write(serialized)
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(tmp_path, self.path)
-        finally:
-            tmp_path.unlink(missing_ok=True)
-
-
-def _group_key_json(group_values: Sequence[Any]) -> str:
-    return json.dumps(list(group_values), separators=(",", ":"), sort_keys=False)
-
-
-def _decode_group_key_json(raw: str) -> list[Any]:
-    return json.loads(raw)
-
-
-def _check_exact_int_value(col: str, val: object) -> int | None:
-    if val is None:
-        return None
-    if isinstance(val, bool):
-        raise FoundryBoundaryError(
-            "SL_INCREMENTAL_UNSUPPORTED_TYPE",
-            f"column {col!r} cannot use boolean values for exact integer sum maintenance",
-        )
-    if isinstance(val, int):
-        if abs(val) > _EXACT_SAFE_INT_LIMIT:
-            raise FoundryBoundaryError(
-                "SL_INCREMENTAL_PRECISION_BOUND",
-                f"integer sum column {col!r} exceeded exact 2^53 boundary during SQL evaluation",
-            )
-        return val
-    if isinstance(val, float):
-        if not math.isfinite(val) or not val.is_integer():
-            raise FoundryBoundaryError(
-                "SL_INCREMENTAL_UNSUPPORTED_TYPE",
-                f"floating-point sum value in column {col!r} prohibits direct delta maintenance",
-            )
-        if abs(val) > _EXACT_SAFE_INT_LIMIT:
-            raise FoundryBoundaryError(
-                "SL_INCREMENTAL_PRECISION_BOUND",
-                f"integer sum column {col!r} exceeded exact 2^53 boundary during SQL evaluation",
-            )
-        return int(val)
-    raise FoundryBoundaryError(
-        "SL_INCREMENTAL_UNSUPPORTED_TYPE",
-        f"non-integer sum column {col!r} (type {type(val).__name__}) prohibits direct delta maintenance",
-    )
-
-
-def _validate_delta_input_sum_types(ctx: Any, frame: Any, spec: IncrementalAggregateSpec) -> None:
-    if not spec.sum_columns:
-        return
-    # Inspect empty limit(0) Arrow schema cleanly through ShardLoom without full collection.
-    sample = frame.limit(0).collect(check=True).to_arrow()
-    import pyarrow.types as pat
-
-    for col in spec.sum_columns:
-        field = sample.schema.field(col)
-        if not pat.is_integer(field.type):
-            raise FoundryBoundaryError(
-                "SL_INCREMENTAL_UNSUPPORTED_TYPE",
-                f"incremental integer sum column {col!r} has type {field.type}; "
-                "floating-point and decimal subtraction require full native recomputation",
-            )
-
-
-def _aggregate_table_delta_via_shardloom(
-    ctx: Any,
-    frame: Any,
-    spec: IncrementalAggregateSpec,
-    *,
-    delta_sign: int = 1,
-    filter_expr: str | None = None,
-) -> tuple[dict[str, dict[str, Any]], int]:
-    """Execute grouped count & exact sum in ShardLoom SQL and return signed group deltas."""
-
-    group_select = ", ".join(spec.group_by)
-    agg_parts = ["COUNT(*) AS __sl_row_count"]
-    for idx, col in enumerate(spec.sum_columns):
-        agg_parts.append(f"COUNT({col}) AS __sl_nn_{idx}")
-        agg_parts.append(f"SUM({col}) AS __sl_sum_{idx}")
-    where_clause = f" WHERE {filter_expr}" if filter_expr else ""
-    sql = f"SELECT {group_select}, {', '.join(agg_parts)} FROM __delta_src{where_clause} GROUP BY {group_select}"
-
-    exec_start = time.monotonic_ns()
-    agg_table = ctx.sql(sql, relations={"__delta_src": frame}).collect(check=True).to_arrow()
-    engine_nanos = time.monotonic_ns() - exec_start
-
-    group_deltas: dict[str, dict[str, Any]] = {}
-    for row in agg_table.to_pylist():
-        key = _group_key_json([row[col] for col in spec.group_by])
-        cnt = int(row["__sl_row_count"]) * delta_sign
-        sums_map: dict[str, dict[str, int]] = {}
-        for idx, col in enumerate(spec.sum_columns):
-            nn = int(row[f"__sl_nn_{idx}"]) * delta_sign
-            raw_sum = row[f"__sl_sum_{idx}"]
-            exact_sum = 0 if raw_sum is None else _check_exact_int_value(col, raw_sum) * delta_sign
-            sums_map[col] = {"sum": exact_sum, "non_null": nn}
-        group_deltas[key] = {"row_count": cnt, "sums": sums_map}
-    return group_deltas, engine_nanos
-
-
-def _merge_delta_into_groups(
-    groups: dict[str, dict[str, Any]],
-    deltas: Mapping[str, Mapping[str, Any]],
-    sum_columns: tuple[str, ...],
-) -> None:
-    for key, delta in deltas.items():
-        current = groups.get(
-            key,
-            {
-                "row_count": 0,
-                "sums": {col: {"sum": 0, "non_null": 0} for col in sum_columns},
-            },
-        )
-        new_count = int(current["row_count"]) + int(delta["row_count"])
-        if new_count < 0:
-            raise FoundryBoundaryError(
-                "SL_INCREMENTAL_NEGATIVE_RETRACT",
-                f"retraction drove group {key} count negative ({new_count}); state cannot be consistent",
-            )
-        if new_count == 0:
-            groups.pop(key, None)
-            continue
-        merged_sums: dict[str, dict[str, int]] = {}
-        for col in sum_columns:
-            cur_col = current["sums"][col]
-            d_col = delta["sums"][col]
-            new_nn = int(cur_col["non_null"]) + int(d_col["non_null"])
-            if new_nn < 0:
-                raise FoundryBoundaryError(
-                    "SL_INCREMENTAL_NEGATIVE_RETRACT",
-                    f"retraction drove group {key} non-null count for {col!r} negative ({new_nn})",
-                )
-            merged_sums[col] = {
-                "sum": int(cur_col["sum"]) + int(d_col["sum"]),
-                "non_null": new_nn,
-            }
-        groups[key] = {"row_count": new_count, "sums": merged_sums}
-
-
-def _groups_to_arrow_table(
-    groups: Mapping[str, Mapping[str, Any]],
-    spec: IncrementalAggregateSpec,
-    group_arrow_types: Sequence[tuple[str, Any]],
-) -> Any:
-    import pyarrow as pa
-
-    sorted_keys = sorted(groups.keys(), key=lambda raw: tuple("" if v is None else str(v) for v in _decode_group_key_json(raw)))
-    decoded_keys = [_decode_group_key_json(k) for k in sorted_keys]
-
-    arrays: list[Any] = []
-    fields: list[Any] = []
-    for col_idx, (col_name, pa_type) in enumerate(group_arrow_types):
-        fields.append(pa.field(col_name, pa_type))
-        arrays.append(pa.array([vals[col_idx] for vals in decoded_keys], type=pa_type))
-
-    fields.append(pa.field(spec.count_column, pa.uint64(), nullable=False))
-    arrays.append(
-        pa.array([int(groups[k]["row_count"]) for k in sorted_keys], type=pa.uint64())
-    )
-
-    for col in spec.sum_columns:
-        out_name = spec.output_sum_name(col)
-        fields.append(pa.field(out_name, pa.int64(), nullable=True))
-        arrays.append(
-            pa.array(
-                [
-                    None if groups[k]["sums"][col]["non_null"] == 0 else int(groups[k]["sums"][col]["sum"])
-                    for k in sorted_keys
-                ],
-                type=pa.int64(),
-            )
-        )
-
-    return pa.Table.from_arrays(arrays, schema=pa.schema(fields))
 
 
 def execute_incremental_aggregate_transform(
@@ -1457,196 +726,18 @@ def execute_incremental_aggregate_transform(
             "stateful incremental maintenance requires an explicit IncrementalCheckpointStore",
         )
 
-    from . import __version__ as shardloom_version
-    from .context import context as open_shardloom_context
+    if route not in FoundryRoute.ALL:
+        raise FoundryBoundaryError("SL_FOUNDRY_INVALID_ROUTE", "unsupported Foundry execution route")
+    if not isinstance(resources, FoundryResourceProfile):
+        raise TypeError("resources must be a FoundryResourceProfile from map_foundry_resources()")
 
-    prior = checkpoint_store.load()
-    expected_schema_sig = hashlib.sha256(
-        json.dumps(
-            {
-                "group_by": list(spec.group_by),
-                "sum_columns": list(spec.sum_columns),
-                "operator_version": spec.operator_version,
-            },
-            sort_keys=True,
-        ).encode("utf-8")
-    ).hexdigest()
+    from ._foundry_incremental import run
 
-    if prior is not None and prior.get("last_transaction_rid") == current_transaction_rid:
-        return FoundryTransformReport(
-            schema_version=REPORT_SCHEMA_VERSION,
-            shardloom_version=shardloom_version,
-            transport=transport,
-            route=route,
-            execution_host=execution_host,
-            query_engine="shardloom_native",
-            resource_allocation=resources.as_dict(),
-            inputs=(),
-            output={
-                "resource_kind": output.resource_kind,
-                "output_format": output.output_format,
-                "write_mode": output.write_mode,
-                "commit_status": "skipped_duplicate_idempotent",
-                "general_foundry_tabular_support": (output.output_format != "vortex"),
-            },
-            timings_nanos={
-                "io_and_conversion_nanos": 0,
-                "engine_nanos": 0,
-                "publication_nanos": 0,
-                "total_job_nanos": 0,
-            },
-            scratch_cleaned=True,
-            incremental={
-                "action": "duplicate_skipped_idempotent",
-                "current_transaction_rid": current_transaction_rid,
-                "checkpoint_transaction_rid": prior["last_transaction_rid"],
-                "operator_version": spec.operator_version,
-            },
-        )
-
-    use_full_recompute = False
-    incremental_action = ""
-    if prior is None:
-        use_full_recompute = True
-        incremental_action = "initial_snapshot"
-    elif is_snapshot_replacement:
-        use_full_recompute = True
-        incremental_action = "snapshot_replacement_recomputed"
-    elif previous_transaction_rid is None:
-        raise FoundryBoundaryError(
-            "SL_INCREMENTAL_MISSING_PREVIOUS_TX",
-            "incremental update with existing checkpoint requires previous_transaction_rid or is_snapshot_replacement=True",
-        )
-    elif prior.get("last_transaction_rid") != previous_transaction_rid:
-        if spec.on_gap == "fail":
-            raise FoundryBoundaryError(
-                "SL_INCREMENTAL_SEQUENCE_GAP",
-                f"checkpoint transaction {prior.get('last_transaction_rid')!r} does not match "
-                f"expected previous_transaction_rid={previous_transaction_rid!r}; "
-                "refusing silent delta application across a transaction gap",
-            )
-        use_full_recompute = True
-        incremental_action = "gap_fallback_full_recompute"
-    elif prior.get("schema_signature") != expected_schema_sig:
-        use_full_recompute = True
-        incremental_action = "schema_change_full_recompute"
-    elif added_input is None:
-        use_full_recompute = True
-        incremental_action = "snapshot_refresh_recomputed"
-    else:
-        incremental_action = (
-            "incremental_retraction_and_append"
-            if spec.delta_op_column is not None
-            else "incremental_append"
-        )
-
-    job_start = time.monotonic_ns()
-    scratch_dir, cleanup_scratch = _create_scratch_root(resources)
-    try:
-        io_start = time.monotonic_ns()
-        with open_shardloom_context(
-            transport=transport,
-            binary=binary,
-            repo_root=repo_root,
-            resources=resources.execution_resources,
-        ) as ctx:
-            selected_spec = current_input if use_full_recompute else added_input
-            assert selected_spec is not None
-            bound = bind_foundry_input(ctx, selected_spec, scratch_dir=scratch_dir)
-            _validate_delta_input_sum_types(ctx, bound.frame, spec)
-            sample_schema = bound.frame.limit(0).collect(check=True).to_arrow().schema
-            group_arrow_types = [(col, sample_schema.field(col).type) for col in spec.group_by]
-            io_nanos = time.monotonic_ns() - io_start
-
-            agg_engine_nanos = 0
-            if use_full_recompute:
-                groups: dict[str, dict[str, Any]] = {}
-                deltas, ns = _aggregate_table_delta_via_shardloom(
-                    ctx, bound.frame, spec, delta_sign=1
-                )
-                agg_engine_nanos += ns
-                _merge_delta_into_groups(groups, deltas, spec.sum_columns)
-            else:
-                # Copy prior groups carefully before mutation.
-                groups = json.loads(json.dumps(prior["groups"]))
-                if spec.delta_op_column is None:
-                    deltas, ns = _aggregate_table_delta_via_shardloom(
-                        ctx, bound.frame, spec, delta_sign=1
-                    )
-                    agg_engine_nanos += ns
-                    _merge_delta_into_groups(groups, deltas, spec.sum_columns)
-                else:
-                    inserts, ns_ins = _aggregate_table_delta_via_shardloom(
-                        ctx,
-                        bound.frame,
-                        spec,
-                        delta_sign=1,
-                        filter_expr=f"{spec.delta_op_column} = 'insert'",
-                    )
-                    deletes, ns_del = _aggregate_table_delta_via_shardloom(
-                        ctx,
-                        bound.frame,
-                        spec,
-                        delta_sign=-1,
-                        filter_expr=f"{spec.delta_op_column} = 'delete'",
-                    )
-                    agg_engine_nanos += ns_ins + ns_del
-                    _merge_delta_into_groups(groups, inserts, spec.sum_columns)
-                    _merge_delta_into_groups(groups, deletes, spec.sum_columns)
-
-            maintained_table = _groups_to_arrow_table(groups, spec, group_arrow_types)
-            maintained_frame = ctx.from_arrow_table(maintained_table)
-            published = publish_foundry_output(
-                maintained_frame,
-                output,
-                scratch_dir=scratch_dir,
-                check=check,
-            )
-
-            # Commit checkpoint ONLY after output publication succeeded!
-            checkpoint_store.save_atomic(
-                {
-                    "schema_version": INCREMENTAL_STATE_SCHEMA_VERSION,
-                    "source_rid": spec.source_rid,
-                    "branch": spec.branch,
-                    "last_transaction_rid": current_transaction_rid,
-                    "schema_signature": expected_schema_sig,
-                    "operator_version": spec.operator_version,
-                    "group_by": list(spec.group_by),
-                    "sum_columns": list(spec.sum_columns),
-                    "count_column": spec.count_column,
-                    "groups": groups,
-                }
-            )
-    finally:
-        cleanup_scratch()
-
-    total_nanos = time.monotonic_ns() - job_start
-    return FoundryTransformReport(
-        schema_version=REPORT_SCHEMA_VERSION,
-        shardloom_version=shardloom_version,
-        transport=transport,
-        route=route,
-        execution_host=execution_host,
-        query_engine="shardloom_native",
-        resource_allocation=resources.as_dict(),
-        inputs=(bound.metadata_dict(),),
-        output=published.as_dict(),
-        timings_nanos={
-            "io_and_conversion_nanos": io_nanos,
-            "engine_nanos": agg_engine_nanos + published.engine_nanos,
-            "publication_nanos": published.publication_nanos,
-            "total_job_nanos": total_nanos,
-        },
-        scratch_cleaned=not scratch_dir.exists(),
-        incremental={
-            "action": incremental_action,
-            "current_transaction_rid": current_transaction_rid,
-            "previous_transaction_rid": previous_transaction_rid,
-            "is_snapshot_replacement": is_snapshot_replacement,
-            "maintained_group_count": len(groups),
-            "operator_version": spec.operator_version,
-        },
+    return run(
+        current=current_input, added=added_input, output=output, spec=spec, store=checkpoint_store,
+        resources=resources, tx=current_transaction_rid, previous=previous_transaction_rid,
+        replacement=is_snapshot_replacement, transport=transport, route=route, host=execution_host,
+        binary=binary, repo_root=repo_root, check=check,
     )
 
 

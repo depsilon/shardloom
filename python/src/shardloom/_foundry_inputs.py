@@ -1,0 +1,300 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Bind one declared file set or host table to one ordinary ShardLoom source."""
+
+from __future__ import annotations
+
+import inspect
+import os
+from pathlib import Path, PurePosixPath
+import shutil
+import tempfile
+from typing import Any, Sequence
+
+from ._workflow_io import _LOCAL_FORMATS, _source_format_for_sql_input_ref
+from .errors import ShardLoomError
+from ._foundry_resources import JobResources
+from .foundry import (
+    BoundFoundryInput, FoundryBoundaryError, FoundryInputSpec,
+    _resource_identity, _is_ignored_entry,
+)
+
+
+def _read_call(handle: Any, spec: FoundryInputSpec):
+    # Choose a supported view before invoking any provider. Never retry a
+    # failed read through a different handle or silently change its mode.
+    choices = ("staged_path", "filesystem", "arrow")
+    if spec.read_strategy != "auto":
+        choices = (spec.read_strategy,)
+    elif spec.resource_kind == "foundry_managed_iceberg":
+        # Prefer the managed snapshot. A file-only adapter must already
+        # expose the platform's resolved view, never a table storage root.
+        choices = ("arrow", "staged_path", "filesystem")
+    if (spec.resource_kind == "foundry_managed_iceberg"
+            and getattr(handle, "provides_resolved_snapshot", False) is not True):
+        choices = tuple(strategy for strategy in choices if strategy == "arrow")
+    found = False
+    for strategy in choices:
+        name = "path" if strategy == "staged_path" else strategy
+        method = getattr(handle, name, None)
+        if not callable(method):
+            continue
+        found = True
+        try:
+            signature = inspect.signature(method)
+        except (TypeError, ValueError):
+            continue
+        # A catch-all **kwargs can ignore its arguments. Require an actual
+        # mode parameter for incremental views, including positional-only APIs.
+        mode = signature.parameters.get("mode")
+        if mode is None:
+            if spec.read_mode != "current":
+                continue
+            args, kwargs = (), {}
+        elif mode.kind == inspect.Parameter.POSITIONAL_ONLY:
+            args, kwargs = (spec.read_mode,), {}
+        elif mode.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY):
+            args, kwargs = (), {"mode": spec.read_mode}
+        else:
+            continue
+        try:
+            bound = signature.bind(*args, **kwargs)
+        except TypeError:
+            continue
+        if mode is not None and bound.arguments.get("mode") != spec.read_mode:
+            continue
+        return strategy, method(*args, **kwargs)
+    if found:
+        raise FoundryBoundaryError(
+            "SL_FOUNDRY_UNSUPPORTED_READ_MODE",
+            f"the declared input cannot supply the {spec.read_mode!r} view",
+            suggested_next_step="Provide an incremental input with an explicit mode parameter.",
+        )
+    raise FoundryBoundaryError(
+        "SL_FOUNDRY_UNSUPPORTED_HANDLE",
+        f"no matching path(), filesystem() or arrow() for {spec.read_strategy!r}",
+    )
+
+
+def _check_file_view(parts: tuple[str, ...]) -> None:
+    # Staging can erase the directory markers the native file inventory
+    # relies on. Refuse them before excluding hidden files or flattening.
+    if ("_delta_log" in parts or ".hoodie" in parts
+            or any(parent == "metadata" and (
+                name == "version-hint.text" or name.endswith(".metadata.json")
+            ) for parent, name in zip(parts, parts[1:]))):
+        raise FoundryBoundaryError(
+            "SL_FOUNDRY_UNRESOLVED_TABLE",
+            "raw table storage does not identify the live data files or deletes",
+            suggested_next_step="Provide a resolved table snapshot through the declared handle.",
+        )
+    if any(set("*?[]").intersection(part) for part in parts):
+        raise FoundryBoundaryError(
+            "SL_FOUNDRY_INVALID_PATH", "a staged file name cannot be a glob pattern"
+        )
+
+
+def _relative_parts(name: str) -> tuple[str, ...]:
+    if not isinstance(name, str):
+        raise FoundryBoundaryError("SL_FOUNDRY_INVALID_PATH", "expected a text file name")
+    path = PurePosixPath(name)
+    if (path.is_absolute() or ".." in path.parts or "\\" in name or "\0" in name
+            or ":" in name or name.rstrip("/") != path.as_posix()):
+        raise FoundryBoundaryError(
+            "SL_FOUNDRY_INVALID_PATH", "expected a relative path within the declared file set"
+        )
+    return path.parts
+
+
+def filesystem_files(fs: Any) -> list[str]:
+    if not callable(getattr(fs, "ls", None)):
+        raise FoundryBoundaryError("SL_FOUNDRY_FILESYSTEM_UNSUPPORTED", "filesystem lacks ls()")
+    names: set[str] = set()
+    # The input handle already chose the transaction view. Listing that
+    # filesystem has no independent transaction mode.
+    for item in fs.ls():
+        name = os.fspath(getattr(item, "path", item))
+        parts = _relative_parts(name)
+        _check_file_view(parts)
+        if not parts or name.endswith("/") or any(map(_is_ignored_entry, parts)):
+            continue
+        if name in names:
+            raise FoundryBoundaryError(
+                "SL_FOUNDRY_DUPLICATE_FILE", "input filesystem listed a file more than once"
+            )
+        names.add(name)
+    return sorted(names)
+
+
+def _format_for(name: str) -> str | None:
+    suffix = Path(name).suffix.lower()
+    if suffix == ".vortex-manifest":
+        return None
+    adapter = _source_format_for_sql_input_ref(name)
+    return "jsonl" if adapter == "ndjson" else adapter
+
+
+def _select_files(names: list[str], fmt: str | None) -> tuple[str, list[str]]:
+    by_format: dict[str, list[str]] = {}
+    for name in names:
+        adapter = _format_for(name)
+        if adapter is None and fmt is None:
+            raise FoundryBoundaryError(
+                "SL_FOUNDRY_UNKNOWN_FORMAT", "cannot infer one format for every file in the declared input",
+                suggested_next_step="Select the intended data files with input_format.",
+            )
+        if adapter is not None:
+            by_format.setdefault(adapter, []).append(name)
+    if fmt is None:
+        if not by_format:
+            raise FoundryBoundaryError(
+                "SL_FOUNDRY_UNKNOWN_FORMAT", "no recognized data files in the declared input"
+            )
+        if len(by_format) > 1:
+            raise FoundryBoundaryError(
+                "SL_FOUNDRY_MIXED_FORMAT", "mixed file set requires an explicit input_format"
+            )
+        fmt = next(iter(by_format))
+    if fmt not in by_format:
+        raise FoundryBoundaryError(
+            "SL_FOUNDRY_EMPTY_DATASET_FILES", f"no admitted {fmt} files in the declared input"
+        )
+    return fmt, by_format[fmt]
+
+
+def _local_files(path: Path) -> tuple[list[str], bool]:
+    files = []
+    pending = [path]
+    pristine = True
+    # Keep the zero-copy directory only when every entry is part of the
+    # selected data. In particular, a hidden .backup.parquet is not a part.
+    while pending:
+        directory = pending.pop()
+        for child in directory.iterdir():
+            _check_file_view((directory.name, child.name))
+            if _is_ignored_entry(child.name):
+                pristine = False
+                continue
+            if child.is_symlink():
+                raise FoundryBoundaryError(
+                    "SL_FOUNDRY_INVALID_PATH", "staged file set contains a symbolic link"
+                )
+            if child.is_dir():
+                pristine = False
+                pending.append(child)
+            elif child.is_file():
+                files.append(child.relative_to(path).as_posix())
+            else:
+                raise FoundryBoundaryError("SL_FOUNDRY_INVALID_PATH", "staged input is not a regular file")
+    return sorted(files), pristine
+
+
+def _bind_files(ctx: Any, spec: FoundryInputSpec, strategy: str, view: Any, scratch: Path):
+    path = Path(view) if strategy == "staged_path" else None
+    pristine = False
+    if path is not None:
+        _check_file_view(path.parts)
+        if path.is_symlink():
+            raise FoundryBoundaryError("SL_FOUNDRY_INVALID_PATH", "staged input cannot be a symbolic link")
+        if not path.exists():
+            raise FoundryBoundaryError("SL_FOUNDRY_INPUT_MISSING", "staged input path does not exist")
+        if path.is_file():
+            if path.suffix.lower() in {".manifest", ".vortex-manifest"}:
+                raise FoundryBoundaryError(
+                    "SL_FOUNDRY_INVALID_PATH", "a manifest can reference files outside the declared view"
+                )
+            fmt = spec.input_format or _format_for(path.name)
+            if fmt is None:
+                raise FoundryBoundaryError("SL_FOUNDRY_UNKNOWN_FORMAT", "pass an explicit input_format")
+            return ctx.read(path, input_format=fmt, schema=spec.schema), fmt, 1, "staged_local_file"
+        names, pristine = _local_files(path)
+    else:
+        names = filesystem_files(view)
+    fmt, files = _select_files(names, spec.input_format)
+    # Normalize supported aliases (e.g. .ipc and .arrow) when flattening.
+    # Never hand a directory containing unselected inputs to the engine.
+    ext = next(ext for ext, kind in _LOCAL_FORMATS.items() if kind == fmt)
+    if path is not None and len(files) == 1:
+        target = path / files[0]
+    elif path is not None and pristine and files == names and all(f.endswith(ext) for f in files):
+        target = path
+    else:
+        target = Path(tempfile.mkdtemp(dir=scratch, prefix=f"input-{spec.alias}-"))
+        for i, name in enumerate(files):
+            compression = Path(name).suffix.lower()
+            suffix = ext + compression if compression in {".gz", ".zst", ".zstd"} else ext
+            dst = target / f"part-{i:08d}{suffix}"
+            if path is not None:
+                try:
+                    os.link(path / name, dst)
+                except OSError:
+                    shutil.copyfile(path / name, dst)
+            else:
+                with view.open(name, "rb") as source, dst.open("xb") as sink:
+                    shutil.copyfileobj(source, sink)
+    boundary = ("filesystem_staged_logical_relation" if path is None
+                else "staged_multi_file_logical_relation")
+    return ctx.read(target, input_format=fmt, schema=spec.schema), fmt, len(files), boundary
+
+
+def bind(ctx: Any, spec: FoundryInputSpec, scratch: Path, job: JobResources | None = None) -> BoundFoundryInput:
+    try:
+        identity = _resource_identity(spec)
+        strategy, view = _read_call(spec.handle, spec)
+        if strategy == "arrow":
+            if job is not None:
+                job.admit_table(view)
+            frame = ctx.from_arrow_table(view, schema=spec.schema, check=True)
+            fmt, count, boundary = "arrow", 1, "lightweight_input_arrow_full_view"
+        else:
+            frame, fmt, count, boundary = _bind_files(ctx, spec, strategy, view, scratch)
+    except ShardLoomError:
+        raise
+    except PermissionError as error:
+        raise FoundryBoundaryError(
+            "SL_FOUNDRY_INPUT_ACCESS_DENIED", f"input access denied for {spec.alias!r}: {error}",
+            suggested_next_step="Verify permissions on the declared input handle.", category="security",
+        ) from None
+    except Exception as error:
+        raise FoundryBoundaryError(
+            "SL_FOUNDRY_INPUT_ERROR", f"failed to bind {spec.alias!r}: {error}", category="execution",
+        ) from None
+    if _resource_identity(spec) != identity:
+        raise FoundryBoundaryError(
+            "SL_FOUNDRY_RESOURCE_MISMATCH", "the input transaction changed while acquiring the declared view"
+        )
+    return BoundFoundryInput(
+        alias=spec.alias, frame=frame, resource_kind=spec.resource_kind,
+        read_mode=spec.read_mode, read_strategy=strategy, input_format=fmt,
+        physical_file_count=count, logical_relation_bound=True, materialization_boundary=boundary,
+        **identity,
+    )
+
+
+def bind_relations(ctx: Any, inputs: Sequence[FoundryInputSpec], scratch: Path, job: JobResources) -> list[BoundFoundryInput]:
+    """Reuse only the same host authorization, pinned generation and declaration within this job."""
+    from dataclasses import replace
+
+    bound = []
+    pinned: dict[tuple[Any, ...], BoundFoundryInput] = {}
+    for spec in inputs:
+        identity = _resource_identity(spec)
+        key = None
+        # A schema mapping can contain arbitrary type objects. Avoid inferring
+        # equivalence from their repr or equality hooks.
+        if (spec.schema is None and identity["rid"] and identity["branch"]
+                and (identity["transaction_rid"] or identity["snapshot_id"] is not None)):
+            key = (
+                id(spec.handle), spec.resource_kind, spec.read_mode, spec.read_strategy, spec.input_format,
+                identity["rid"], identity["branch"], identity["start_transaction_rid"],
+                identity["transaction_rid"], identity["snapshot_id"],
+            )
+            if key in pinned:
+                bound.append(replace(pinned[key], alias=spec.alias))
+                continue
+        source = bind(ctx, spec, scratch, job)
+        if key is not None:
+            if any(getattr(source, field) != value for field, value in identity.items()):
+                raise FoundryBoundaryError("SL_FOUNDRY_RESOURCE_MISMATCH", "input identity changed before binding")
+            pinned[key] = source
+        bound.append(source)
+    return bound

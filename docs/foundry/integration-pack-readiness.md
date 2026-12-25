@@ -167,20 +167,32 @@ runtime claims: `foundry_output_api_required=true`, `foundry_style_output_api_in
 
 ## Local Native Package And Transform Adapter Foundations
 
-Local groundwork under [the Foundry integration plan](../architecture/native-foundry-integration-2026-10-25.md)
-adds:
+The [Foundry integration plan](../architecture/native-foundry-integration-2026-10-25.md#local-integration-and-recovery)
+defines the local contract and the remaining enrollment checks.
 
-- [`packaging/conda/shardloom-native/meta.yaml`](../../packaging/conda/shardloom-native/meta.yaml):
-  platform-specific (`cp310-abi3`, non-`noarch`) local Conda recipe scaffold bundling
-  `shardloom._native`, the native release CLI, and `shardloom.foundry`.
-- [`python/src/shardloom/foundry.py`](../../python/src/shardloom/foundry.py):
-  optional lazy submodule emitting `shardloom.foundry_native_transform_report.v1` and
-  `shardloom.foundry_incremental_state.v1` over duck-typed `LightweightInput`/`LightweightOutput` and
-  `TableInput`/`TableOutput`/`IcebergInput` interfaces (multi-file logical relation binding,
-  explicit headroom resource mapping, failure-safe scratch staging/publication including `append` and
-  `previous` read modes, exact integer incremental maintenance with retractions, duplicate/gap/recompute
-  checks, `2^53` precision bounds, and credential redaction), exercised against `shardloom._native`
-  in both source runs and `scripts/prove_native_python_wheel.py` isolated-wheel integration runs.
+- The [native Conda recipe](../../packaging/conda/shardloom-native/meta.yaml)
+  builds the extension and release CLI. Its installed test imports the native
+  module, executes one transform and verifies all output rows independently.
+- The [optional Python adapter](../../python/src/shardloom/foundry.py)
+  binds a resolved host view to ordinary ShardLoom SQL or DataFrame execution.
+  `shardloom.foundry_native_transform_report.v1` records the selected view,
+  resources, actual result fields and handoff or confirmation status.
+- `shardloom.foundry_incremental_state.v2` retains native Vortex state for
+  grouped counts and bounded integer sums. It requires a trusted logical change
+  view, a local single-writer checkpoint and replayable full replacements with
+  explicit host acknowledgement. An interrupted replacement can be retried
+  only against the same predecessor and transaction. The host may receive
+  the complete replacement again. Consumers must tolerate that replay while
+  the checkpoint advances once. Start from a complete
+  snapshot at a new path when migrating from v1.
+- The job resource profile binds engine limits, checks Arrow exchange against
+  headroom and accepts an explicit native spill grant. The tests cover
+  multi-file sorting and incremental grouping with spill, quota refusal,
+  preserved unrelated files and refusal before handoff on missing cleanup evidence.
+- The [integration tests](../../python/tests/test_foundry_native_adapter.py)
+  exercise native execution against local host fixtures, including denied
+  access, failed publication and independent result readback. The isolated
+  wheel check runs them via [the wheel proof](../../scripts/prove_native_python_wheel.py).
 
 This local groundwork keeps all live platform claims closed (`foundry_runtime_invoked=false`,
 `foundry_compute_invoked=false`, `live_foundry_enrollment_proved=false`, `fallback_attempted=false`,

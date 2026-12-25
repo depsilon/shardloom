@@ -125,6 +125,11 @@ pub(super) fn verify_writers(
             .unwrap_or_else(|error| panic!("{label} {format:?}: {error}"));
         assert_eq!(report.execution.output_rows, expected.len() as u64);
         assert_eq!(report.output.rows_written, expected.len() as u64);
+        let schema = prepared.output_schema_json().unwrap().unwrap();
+        assert_eq!(
+            report.execution.written_schema_json(),
+            Some(schema.value().as_str())
+        );
         assert!(report.execution.max_output_batch_rows <= BATCH_ROWS);
         assert_eq!(prepared.snapshot().completed_executions, (index + 1) as u64);
         if format == Format::Csv {

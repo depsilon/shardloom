@@ -255,7 +255,8 @@ pub(super) fn schema_bytes(
     schema: &SchemaRef,
     scope: crate::native_payload_schema::Scope<'_>,
 ) -> Result<u64> {
-    schema.fields().iter().try_fold(8192_u64, |sum, field| {
+    let base = add(8192, schema::metadata_bytes(schema)?)?;
+    schema.fields().iter().try_fold(base, |sum, field| {
         add(
             add(sum, field.name().len() as u64 * 4 + 1024)?,
             crate::native_payload_schema::arrow_file_metadata_bytes(field, scope)?,

@@ -151,6 +151,9 @@ impl PreparedVortexRelational {
                 self.with_bound_root(context, input, |root, metrics| {
                     let (_declaration_metadata, request) = self.writer_request(root, context)?;
                     let dtype = DType::struct_(root.fields.clone(), Nullability::NonNullable);
+                    let receipt = std::sync::Arc::new(
+                        crate::local_primitives::collect::serialize_result_schema(&dtype, context)?,
+                    );
                     let mut writers = ReservedVec::new(context.memory())?;
                     for (_, format) in targets {
                         writers.push(completed_result::prepare_stream(
@@ -218,7 +221,9 @@ impl PreparedVortexRelational {
                     replay.shared_spill_peak_disk_bytes = metrics.spill.as_ref()
                         .map(|spill| spill.shared_quota_snapshot().map(|quota| quota.peak_live_bytes))
                         .transpose()?;
-                    Ok((execution.finish_file_evidence(context)?, (staged, replay)))
+                    let mut execution = execution.finish_file_evidence(context)?;
+                    execution.written_schema = Some(receipt);
+                    Ok((execution, (staged, replay)))
                 })
             },
         )?;

@@ -149,7 +149,9 @@ fn command_json_in_context(
             .spawn_scoped(scope, || {
                 dependency.run(|| {
                     crate::cli_output::capture_json(|| {
-                        crate::run_with_session_and_context(
+                        // The captured envelope carries the command outcome back to
+                        // the embedding caller. An exit status is only used by main.
+                        let _ = crate::run_with_session_and_context(
                             args,
                             &mut super::PublicExecutionSession::default(),
                             context,

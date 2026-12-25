@@ -28,6 +28,17 @@ native route remains correct and reports its limits. Supporting another format
 requires adapter-fidelity and common execution/ownership/resource conformance;
 shared execution does not promise equal I/O cost or universal support today.
 
+For self-describing local Parquet, Arrow IPC and ORC inputs, the public
+schema action uses the same file inventory, partition rules and type reconciliation
+as collection. IPC files and streams expose a schema before the first batch.
+Inspection reserves metadata under the caller's grant and checks source
+generations. It does not read the row payload to certify values. Normal execution
+still performs the required value checks. Native file writes and fanout expose
+the producer's final logical schema in the completion report, including empty
+results and data-dependent columns. A consumer can use that report without
+a second query. Physical format support and output verification remain sink
+responsibilities.
+
 Universal coverage is the direction of adapter and runtime completion; it is not a
 claim that every schema, operator, connector or volume works today. The
 [breadth and scale plan](universal-workflow-completion-2026-10-01.md) defines complete

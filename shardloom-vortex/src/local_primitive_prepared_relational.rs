@@ -276,6 +276,9 @@ pub struct ExecutedVortexRelational {
     /// Bounded key, summary and result blocks loaded by native window lookups.
     pub ordered_window_lookup_blocks: u64,
     pub output_columns: Vec<String>,
+    // Only terminal writers retain this. Collection and streaming have their
+    // own typed owners and must not serialize their schema a second time.
+    written_schema: Option<std::sync::Arc<Budgeted<String>>>,
     pub source_workers: u64,
     pub operator_workers: u64,
     /// Physical decoder work inside upstream providers is not measured here.
@@ -290,6 +293,15 @@ pub struct ExecutedVortexRelational {
 }
 
 impl ExecutedVortexRelational {
+    /// Logical output schema resolved by the producer for a completed write.
+    /// It describes the rows handed to the sink, even for dynamic or empty results.
+    #[must_use]
+    pub fn written_schema_json(&self) -> Option<&str> {
+        self.written_schema
+            .as_ref()
+            .map(|schema| schema.value().as_str())
+    }
+
     // A producer may return before its sink flushes buffered arrays or copies
     // file-backed object payloads. Only the terminal owner can close the shared
     // I/O scope and detach the completed scan evidence.
@@ -2024,6 +2036,7 @@ impl PreparedVortexRelational {
                     .get(),
                 ordered_window_lookup_blocks: metrics.ordered_window_lookup_blocks.get(),
                 output_columns: root.fields.iter().map(|(name, _)| name.clone()).collect(),
+                written_schema: None,
                 source_workers,
                 operator_workers,
                 bytes_decoded: None,

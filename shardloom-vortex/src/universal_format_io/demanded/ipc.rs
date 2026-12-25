@@ -131,15 +131,43 @@ fn header(input: &OwnedLocalRead, position: u64) -> Result<Option<(u64, usize, u
     Ok(Some((start, length, body)))
 }
 
-/// The schema inspector reads the same file framing as a demand reader but
+/// The schema inspector reads the same file or stream framing as a demand reader but
 /// does not allocate, interpret or require a batch index.
 pub(in crate::universal_format_io) fn file_schema(
     input: &OwnedLocalRead,
     memory: &LiveMemoryPool,
     cancellation: &CancellationToken,
 ) -> Result<OwnedSchema> {
-    with_file_footer(input, memory, cancellation, |schema, _, _| Ok(schema))?
-        .ok_or_else(|| failed("IPC file schema requires file framing"))
+    if let Some(schema) = with_file_footer(input, memory, cancellation, |schema, _, _| Ok(schema))?
+    {
+        return Ok(schema);
+    }
+    Ok(stream_schema(input, memory, cancellation)?.0)
+}
+
+fn stream_schema(
+    input: &OwnedLocalRead,
+    memory: &LiveMemoryPool,
+    cancellation: &CancellationToken,
+) -> Result<(OwnedSchema, MetadataVersion, Layout)> {
+    let admission = memory::new(memory, cancellation)?;
+    let (start, length, body) =
+        header(input, 0)?.ok_or_else(|| failed("IPC stream has no schema message"))?;
+    if length > super::super::metadata::MAX_FOOTER_BYTES {
+        return Err(failed("IPC stream schema exceeds metadata admission"));
+    }
+    let bytes = wire(input, start, length, memory)?;
+    let message = arrow_ipc::root_as_message(&bytes).map_err(failed)?;
+    if message.bodyLength() != 0 {
+        return Err(failed("IPC schema message has a body"));
+    }
+    let schema = message
+        .header_as_schema()
+        .ok_or_else(|| failed("IPC first stream message is not a schema"))?;
+    let schema = arrow_ipc::reader::read_schema_with_memory(schema, admission.as_ref())
+        .map_err(source_error)?;
+    cancellation.check()?;
+    Ok((schema, message.version(), Layout::Stream { start: body }))
 }
 
 fn with_file_footer<T>(
@@ -220,23 +248,7 @@ pub(super) fn discover(
     let (schema, version, layout) = if let Some(file) = file {
         file
     } else {
-        let admission = memory::new(memory, cancellation)?;
-        let (start, length, body) =
-            header(input, 0)?.ok_or_else(|| failed("IPC stream has no schema message"))?;
-        if length > super::super::metadata::MAX_FOOTER_BYTES {
-            return Err(failed("IPC stream schema exceeds metadata admission"));
-        }
-        let bytes = wire(input, start, length, memory)?;
-        let message = arrow_ipc::root_as_message(&bytes).map_err(failed)?;
-        if message.bodyLength() != 0 {
-            return Err(failed("IPC schema message has a body"));
-        }
-        let schema = message
-            .header_as_schema()
-            .ok_or_else(|| failed("IPC first stream message is not a schema"))?;
-        let schema = arrow_ipc::reader::read_schema_with_memory(schema, admission.as_ref())
-            .map_err(source_error)?;
-        (schema, message.version(), Layout::Stream { start: body })
+        stream_schema(input, memory, cancellation)?
     };
     cancellation.check()?;
     Ok(Arc::new(Metadata {

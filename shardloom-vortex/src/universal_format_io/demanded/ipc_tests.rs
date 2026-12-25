@@ -118,6 +118,37 @@ fn encode(
     output
 }
 
+#[test]
+fn inspect_ipc_stream_reads_only_the_schema_even_with_a_damaged_body() {
+    let batches = native_batches();
+    let mut bytes = encode(&batches, true, None, false);
+    let end = 8 + usize::try_from(i32::from_le_bytes(bytes[4..8].try_into().unwrap())).unwrap();
+    assert!(end < bytes.len());
+    bytes[end..].fill(0x55);
+    let fixture = Fixture::new(&bytes);
+    let memory = LiveMemoryPool::new(4 << 20).unwrap();
+    let token = CancellationToken::default();
+    {
+        let input = fixture.open(&memory, &token);
+        let schema = file_schema(&input, &memory, &token).unwrap();
+        assert_eq!(schema.schema(), &batches[0].schema());
+        assert_eq!(
+            input
+                .metrics()
+                .bytes
+                .load(std::sync::atomic::Ordering::Relaxed),
+            end as u64 + 6,
+        );
+    }
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+    for end in [0, 3, 7, end - 1] {
+        let partial = Fixture::new(&bytes[..end]);
+        let input = partial.open(&memory, &token);
+        assert!(file_schema(&input, &memory, &token).is_err());
+    }
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
 fn open(
     fixture: &Fixture,
     pool: &LiveMemoryPool,

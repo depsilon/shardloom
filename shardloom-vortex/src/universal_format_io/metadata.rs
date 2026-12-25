@@ -1,10 +1,7 @@
 //! Explicit schema inspection reads format metadata, never row pages or IPC
 //! dictionaries. The ordinary query binder consumes the resulting schema.
 
-use super::{
-    Arc, CancellationToken, Path, Result, SchemaRef, ShardLoomError, SourceIdentity, demanded,
-};
-use crate::resident_session::OwnedLocalRead;
+use super::{Arc, CancellationToken, Path, Result, SchemaRef, ShardLoomError, demanded};
 use shardloom_exec::live_memory::Budgeted;
 
 pub(super) const MAX_FOOTER_BYTES: usize = 16 << 20;
@@ -23,32 +20,12 @@ pub fn inspect_local_columnar_schema(
     session: &crate::resident_session::ResidentVortexSession,
     cancellation: &CancellationToken,
 ) -> Result<Budgeted<SchemaRef>> {
-    cancellation.check()?;
-    let source = Arc::new(SourceIdentity::capture(path)?);
-    let input = OwnedLocalRead::metadata(Arc::clone(&source), session.memory(), cancellation)?;
-    let schema = match format {
-        "parquet" => {
-            let (metadata, _held) = demanded::parquet_metadata(
-                &input,
-                Some(MAX_FOOTER_BYTES),
-                session.memory(),
-                cancellation,
-            )?;
-            retain(metadata.schema(), session, cancellation)?
-        }
-        "arrow-ipc" => {
-            let metadata = demanded::ipc_file_schema(&input, session.memory(), cancellation)?;
-            retain(metadata.schema(), session, cancellation)?
-        }
-        _ => return Err(failed("source has no admitted metadata-only schema reader")),
-    };
-    cancellation.check()?;
-    source.validate()?;
-    Ok(schema)
+    demanded::inspect_schema(path, format, session, cancellation)
 }
 
-fn retain(
+pub(super) fn retain(
     schema: &SchemaRef,
+    metadata_bytes: u64,
     session: &crate::resident_session::ResidentVortexSession,
     cancellation: &CancellationToken,
 ) -> Result<Budgeted<SchemaRef>> {
@@ -64,7 +41,12 @@ fn retain(
             )?)
             .ok_or_else(|| failed("schema metadata size overflow"))?;
     }
-    let credit = session.reserve_input_scratch(bytes)?;
+    let credit = session.reserve_input_scratch(
+        bytes
+            .checked_add(metadata_bytes)
+            .ok_or_else(|| failed("schema metadata size overflow"))?,
+    )?;
+    crate::native_payload_schema::unique_names(schema.fields().len(), |i| schema.field(i).name())?;
     Ok(Budgeted::new(Arc::clone(schema), credit))
 }
 

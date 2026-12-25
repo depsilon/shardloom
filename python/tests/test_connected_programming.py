@@ -775,6 +775,107 @@ class ConnectedProgrammingTests(unittest.TestCase):
                 self.assertEqual(set(Path(directory).iterdir()), {Path(directory) / "source.parquet"} |
                                  ({path} if format == "arrow_ipc" else set()))
 
+    def test_subprocess_and_native_sinks_share_schema_and_accounting(self):
+        import os
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+
+        ctx = self.context()
+        with tempfile.TemporaryDirectory(prefix="shardloom-cli-schema-") as temp, self.sl.context(
+            transport="subprocess", binary=os.environ.get("SHARDLOOM_SURFACE_TEST_BINARY"),
+            memory_bytes=64 << 20, max_parallelism=1,
+        ) as cli:
+            root = Path(temp)
+            path = root / "input.parquet"
+            pq.write_table(pa.table({"k": [3, 1, 4], "c": [7, 2, 14]}), path)
+            source = str(path).replace("'", "''")
+            sql = f"SELECT k, c + 1 AS value FROM '{source}' WHERE k > 1 ORDER BY k"
+            expected = ctx.sql(sql).collect(check=True)
+            plan = cli.sql(sql)
+            for receipt in (
+                plan.write_vortex(root / "one.vortex"),
+                plan.fanout({"vortex": root / "out.vortex", "parquet": root / "out.parquet"}),
+            ):
+                self.assertEqual(receipt.schema, expected.schema)
+                self.assertEqual(receipt.result_columns, ("k", "value"))
+                self.assertEqual(receipt.rows_written, 2)
+                self.assertFalse(receipt.fallback_attempted)
+            for name in ("one.vortex", "out.vortex", "out.parquet"):
+                self.assertEqual(ctx.read(root / name).collect(check=True).to_rows(), expected.to_rows())
+
+    def test_writer_receipts_carry_the_actual_schema_without_reopening_a_source(self):
+        import pyarrow as pa
+        from shardloom.query import LazyFrame
+
+        ctx = self.context()
+        source = ctx.from_arrow_table(pa.table({"k": [1, 1], "g": ["a", "b"], "v": [10, 20]}))
+        pivot = source.pivot_table(index="k", columns="g", values="v", aggfunc="sum")
+        empty = ctx.sql("SELECT g AS label, v + 2 AS value FROM items WHERE k < 0", relations={"items": source})
+        with tempfile.TemporaryDirectory(prefix="shardloom-writer-schema-") as temp:
+            for i, frame in enumerate((pivot, empty)):
+                expected = frame.collect(check=True)
+                root = Path(temp)
+                with patch.object(LazyFrame, "schema", side_effect=AssertionError("second schema query")), \
+                        patch.object(LazyFrame, "collect", side_effect=AssertionError("writer collected rows")):
+                    single = frame.write_vortex(root / f"one-{i}.vortex")
+                    many = frame.fanout({
+                        "parquet": root / f"part-{i}.parquet", "vortex": root / f"part-{i}.vortex",
+                    })
+                    for receipt in (single, many):
+                        self.assertIsNone(receipt.native_result)
+                        self.assertEqual(receipt.schema, expected.schema)
+                        self.assertEqual(receipt.result_columns, expected.result_columns)
+                        self.assertEqual(receipt.output_row_count, 1 - i)
+                self.assertEqual(ctx.read_vortex(root / f"part-{i}.vortex").schema(), many.schema)
+                self.assertEqual(ctx.read_parquet(root / f"part-{i}.parquet").collect().to_rows(), expected.to_rows())
+
+    def test_metadata_and_collection_use_one_source_inventory(self):
+        import json
+        import pyarrow as pa
+        import pyarrow.parquet as parquet
+        import pyarrow.orc as orc
+
+        context = self.context()
+        table = pa.table({"value": pa.array([1, 2], pa.int64()), "label": ["α", "b"]})
+        with tempfile.TemporaryDirectory(prefix="shardloom-inventory-") as temp:
+            for kind, suffix in (("parquet", "parquet"), ("arrow_ipc", "ipc"), ("orc", "orc")):
+                folder = Path(temp) / kind
+                folder.mkdir()
+                paths = [folder / f"part-{i}.{suffix}" for i in range(2)]
+
+                def write(path, rows):
+                    if kind == "arrow_ipc":
+                        writer_factory = pa.ipc.new_stream if path == paths[1] else pa.ipc.new_file
+                        with writer_factory(str(path), rows.schema) as writer:
+                            writer.write_table(rows)
+                    elif kind == "orc":
+                        orc.write_table(rows, str(path))
+                    else:
+                        parquet.write_table(rows, path)
+
+                for i, path in enumerate(paths):
+                    write(path, table.slice(i, 1))
+                read = getattr(context, "read_" + kind)
+                with self.subTest(kind=kind):
+                    for selector in (folder, folder / f"*.{suffix}"):
+                        source = read(selector)
+                        query = context.sql("SELECT value+1 AS next, label FROM parts", relations={"parts": source})
+                        fields = dict(query.schema())
+                        self.assertEqual(fields["next"].name, "int64")
+                        self.assertEqual(fields["label"].name, "utf8")
+                        self.assertEqual(query.collect(check=True).to_arrow()["next"].to_pylist(), [2, 3])
+                    write(paths[1], table.select(["value"]).slice(1))
+                    with self.assertRaisesRegex(Exception, "incompatible schemas"):
+                        read(folder).schema()
+                    manifest = folder / "dataset.manifest"
+                    manifest.write_text(json.dumps({
+                        "version": 1, "format": kind.replace("_", "-"), "schema": "union_by_name",
+                        "files": [part.name for part in paths],
+                    }), encoding="utf-8")
+                    merged = read(manifest)
+                    self.assertTrue(dict(merged.schema())["label"].nullable)
+                    self.assertEqual(merged.collect(check=True).to_arrow()["label"].to_pylist(), ["α", None])
+
     def test_function_types_and_reusable_window_specs_share_native_semantics(self):
         from shardloom import functions as f, types as t, Window
         context = self.context()

@@ -57,9 +57,36 @@ mod statistics;
 mod table_fixture;
 #[cfg(test)]
 mod table_tests;
-pub(super) use ipc::file_schema as ipc_file_schema;
 pub use source::LocalColumnarSource;
 pub(super) use source::metadata_admission::load as parquet_metadata;
+
+/// Bind the same local inventory as a query, without demand, decoder, batch
+/// index, encoded-layout hints or content fingerprinting.
+pub(super) fn inspect_schema(
+    path: &std::path::Path,
+    format: &str,
+    session: &ResidentVortexSession,
+    cancellation: &CancellationToken,
+) -> Result<shardloom_exec::live_memory::Budgeted<arrow_schema::SchemaRef>> {
+    let inventory = generic::admit(
+        path,
+        format,
+        false,
+        session.memory(),
+        cancellation,
+        generic::Admission::Inspection,
+    )?;
+    // This inventory has no decoder state. Only a separately admitted schema
+    // may escape inspection. Keep every generation pinned through the handoff.
+    let schema = super::metadata::retain(
+        &inventory.schema,
+        generic::schema::metadata_bytes(&inventory.schema)?,
+        session,
+        cancellation,
+    )?;
+    inventory.validate_generation_controlled(cancellation)?;
+    Ok(schema)
+}
 
 impl LocalColumnarSource {
     pub(crate) fn prepare(
