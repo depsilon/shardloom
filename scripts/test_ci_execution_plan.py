@@ -369,13 +369,19 @@ class WorkflowTests(unittest.TestCase):
         repo = fixture.root
         present = [
             "shardloom-vortex/src/lib.rs", "python/tests/fixtures/example.gz",
+            "docs/release/channel-proofs/registry.json", "docs/release/channel-proofs/wheel.gz",
             "docs/benchmarks/evidence/shared/verify.py", "docs/benchmarks/evidence/root.json",
             "docs/release/evidence/shared/manifest.json", "docs/release/evidence/a.xz.part-001.py",
-            "docs/release/examples/sample.xz",
+            "docs/release/examples/sample.xz", "docs/benchmarks/evidence/suffix.gz.sha256",
+            "docs/release/evidence/partial.xz.part-42", "docs/benchmarks/evidence/partial.gz.part-0001",
+            "docs/benchmarks/not-evidence/archive.gz", "docs/release/evidence/parts.gz.part-abc",
         ]
         omitted = [
-            "docs/release/evidence/receipt.json.xz", "docs/benchmarks/evidence/trace.log.gz",
-            "docs/release/evidence/subdir/packet.tar.xz.part-042",
+            f"docs/{area}/evidence/{prefix}packet.tar.{suffix}{part}"
+            for area in ("release", "benchmarks")
+            for prefix in ("", "nested/packet/")
+            for suffix in ("gz", "xz")
+            for part in ("", ".part-042")
         ]
         for path in present + omitted:
             dest = repo / path
@@ -533,14 +539,22 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("sparse-checkout: *source-files", jobs["rust-baseline"])
         for job in ("ci-work-shaping", "rust-baseline"):
             self.assertIn("sparse-checkout-cone-mode: false", jobs[job])
-        for job in ("native-test-build", "native-test-partitions", "python-native-wheel-linux",
-                    "python-native-wheel-macos", "python-tests", "release-readiness"):
-            self.assertIn("with: *source-checkout", jobs[job], job)
-        for job in ("python-test-shards", "dependency-security",
-                    "python-package", "release-package-governance", "website-docs"):
-            self.assertIn("uses: actions/checkout@", jobs[job], job)
-            self.assertNotIn("source-checkout", jobs[job], job)
-            self.assertNotIn("sparse-checkout", jobs[job], job)
+        # Packet readers need the bytes. The package producer also runs
+        # git archive, which can fetch missing blobs before export-ignore
+        # is applied. Inspect the checkout step even when it has an id.
+        full = {"python-test-shards", "python-package"}
+        self.assertTrue(full.issubset(jobs))
+        for job, steps in jobs.items():
+            with self.subTest(job=job):
+                checkouts = re.findall(
+                    r"(?m)^      - uses: actions/checkout@[^\n]+\n((?:^        [^\n]*\n)*)",
+                    steps,
+                )
+                self.assertEqual(len(checkouts), 1)
+                if job in full:
+                    self.assertNotIn("with:", checkouts[0])
+                elif job not in ("ci-work-shaping", "rust-baseline"):
+                    self.assertIn("        with: *source-checkout\n", checkouts[0])
 
     def test_real_ci_inventory_excludes_triggers_and_release_readiness_needs_every_other_job(self) -> None:
         root = Path(__file__).resolve().parents[1]
