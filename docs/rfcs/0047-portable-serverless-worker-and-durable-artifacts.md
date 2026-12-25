@@ -70,6 +70,10 @@ contract. The worker charges SQL and binding metadata
 to the ordinary session before opening inputs or creating scratch. Aliases share
 a file fingerprint within one verification pass, with separate expected generation
 checks. Conflicting schema or format declarations fail before preparation.
+Within an attempt, bindings with the same complete preparation identity share
+one verified Vortex file and one owner lease. Each binding still has to satisfy
+its own column demand. Other attempts acquire independent leases. The worker
+checks staged inputs again before publication, including separately staged copies.
 
 A typed native scan prepares the chosen columns. Direct and prepared files then
 enter the same declaration and physical planner. Preparation preserves the original

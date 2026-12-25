@@ -403,6 +403,122 @@ fn portable_worker_admits_one_interpretation_of_each_file_before_any_preparation
 }
 
 #[test]
+fn portable_worker_pins_each_prepared_generation_once_per_attempt() {
+    fn resolve(job: &PortableWorkerJob) -> Result<ResolvedBatch> {
+        let (resources, _, _) = validate_job_contract(job)?;
+        let cancel = CancellationToken::default();
+        let session = ResidentVortexSession::new_with_policies(
+            resources.memory_bytes(),
+            resources.max_parallelism(),
+            job.resources.float_policy,
+            job.resources.recursion_limit,
+        )?;
+        let store = DurableArtifactStore::for_worker(
+            job.output.durable_root.clone(),
+            session.shared_memory_pool(),
+            cancel.clone(),
+        );
+        let statement = Statement::admit(job, &session, &cancel)?;
+        let inputs = validate_inputs(job, &statement.formats, &session, &store, &cancel)?;
+        let attempt = store.begin_attempt(&job.request_id, &job.attempt_id)?;
+        resolve_or_prepare_inputs(
+            job, &store, &attempt, resources, &session, &inputs, &statement, &cancel,
+        )
+    }
+    let ws = TestDir::new("shared-lease");
+    let mut job = sample_job(
+        &ws,
+        "SELECT id FROM orders UNION ALL SELECT id FROM pairs UNION ALL SELECT id FROM copies",
+    );
+    let store = DurableArtifactStore::new(job.output.durable_root.clone());
+    let mut pairs = job.inputs[0].clone();
+    pairs.reference = "pairs".into();
+    pairs.path = ws.join("restaged.parquet");
+    fs::copy(&job.inputs[0].path, &pairs.path).unwrap();
+    let mut copies = pairs.clone();
+    copies.reference = "copies".into();
+    job.inputs.extend([pairs, copies]);
+    let first = resolve(&job).unwrap();
+    let id = first.prepared_artifact_ids[0].clone();
+    assert_eq!(
+        first.prepared_artifact_ids,
+        [id.clone(), id.clone(), id.clone()]
+    );
+    let readers = |n| {
+        assert_eq!(
+            store.reclaim_prepared(&id).unwrap(),
+            ReclaimOutcome::ProtectedByRetainedOwners { owner_count: n }
+        );
+    };
+    readers(1);
+    job.routing_policy = WorkerRoutingPolicy::RequirePrepared;
+    let next = resolve(&job).unwrap();
+    assert_eq!(next.prepared_artifact_ids, first.prepared_artifact_ids);
+    readers(2);
+    drop(first);
+    readers(1);
+    drop(next);
+    assert_eq!(
+        store.reclaim_prepared(&id).unwrap(),
+        ReclaimOutcome::Reclaimed
+    );
+    assert!(resolve(&job).is_err_and(|err| err.to_string().contains("missing")));
+}
+
+#[test]
+fn portable_worker_checks_alias_demand_before_sharing_a_preparation() {
+    let ws = TestDir::new("alias-projection");
+    let mut job = sample_job(
+        &ws,
+        "SELECT id AS n FROM orders UNION ALL SELECT val AS n FROM pairs",
+    );
+    job.inputs[0].prepare_columns = Some(vec!["id".into()]);
+    let mut alias = job.inputs[0].clone();
+    alias.reference = "pairs".into();
+    job.inputs.push(alias);
+    assert!(execute(&job).is_err_and(|err| err.to_string().contains("prepare_columns")));
+    assert!(!job.output.durable_root.join("committed/request").exists());
+
+    job.inputs[1].prepare_columns = Some(vec!["val".into()]);
+    let report = execute(&job).unwrap();
+    assert_ne!(
+        report.prepared_artifact_ids[0],
+        report.prepared_artifact_ids[1]
+    );
+    assert_eq!(
+        parse_jsonl_rows(&report.inline_payload_bytes.unwrap()),
+        [1, 2, 3, 4, 10, 20, 30, 40].map(|n| serde_json::json!({"n": n}))
+    );
+    job.routing_policy = WorkerRoutingPolicy::RequirePrepared;
+    job.inputs[1].prepare_columns = Some(vec!["id".into()]);
+    assert!(execute(&job).is_err_and(|err| err.to_string().contains("prepare_columns")));
+}
+
+#[test]
+fn portable_worker_keeps_direct_slots_distinct_from_shared_prepared_slots() {
+    let ws = TestDir::new("mix-of-slots");
+    let mut job = sample_job(&ws, "SELECT id FROM orders");
+    job.inputs[0].prepare_columns = Some(vec!["id".into()]);
+    let id = execute(&job).unwrap().prepared_artifact_ids.remove(0);
+    job.request_id = "mixed".into();
+    job.sql = "SELECT val AS n FROM orders UNION ALL SELECT id AS n FROM pairs UNION ALL SELECT id AS n FROM copies".into();
+    job.routing_policy = WorkerRoutingPolicy::ReuseIfCompatible;
+    for reference in ["pairs", "copies"] {
+        let mut alias = job.inputs[0].clone();
+        alias.reference = reference.into();
+        job.inputs.push(alias);
+    }
+    job.inputs[0].prepare_columns = Some(vec!["val".into()]);
+    let report = execute(&job).unwrap();
+    assert_eq!(report.route_selected, "mixed_prepared_and_direct");
+    assert_eq!(report.prepared_artifact_ids, [id.clone(), id]);
+    assert_eq!(
+        parse_jsonl_rows(&report.inline_payload_bytes.unwrap()),
+        [10, 20, 30, 40, 1, 2, 3, 4, 1, 2, 3, 4].map(|n| serde_json::json!({"n": n}))
+    );
+}
+
+#[test]
 fn portable_worker_limits_binding_metadata_before_accessing_source_or_scratch() {
     let ws = TestDir::new("binding-memory");
     let mut job = sample_job(&ws, "SELECT id FROM orders");

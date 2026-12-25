@@ -161,6 +161,17 @@ struct ResolvedInput {
     _lease: Option<DurableArtifactLease>,
 }
 
+impl ResolvedInput {
+    fn prepared(resolved_path: PathBuf, lease: Option<DurableArtifactLease>) -> Self {
+        Self {
+            resolved_path,
+            effective_format: "vortex".into(),
+            effective_schema: None,
+            _lease: lease,
+        }
+    }
+}
+
 struct ResolvedBatch {
     inputs: Vec<ResolvedInput>,
     route_selected: String,
@@ -575,7 +586,10 @@ fn resolve_or_prepare_inputs(
     statement: &Statement,
     cancel: &CancellationToken,
 ) -> Result<ResolvedBatch> {
-    let mut resolved = Vec::with_capacity(validated.len());
+    let mut resolved = Vec::<ResolvedInput>::with_capacity(validated.len());
+    // Each slot lives through consumption and commit. Only the first slot
+    // for a prepared identity needs to verify and pin the durable payload.
+    let mut prepared_slots = BTreeMap::<&str, usize>::new();
     let mut prepared_ids = Vec::new();
     let mut hit_count = 0_usize;
     let mut built_count = 0_usize;
@@ -585,6 +599,21 @@ fn resolve_or_prepare_inputs(
         cancel.check()?;
         if job.routing_policy == WorkerRoutingPolicy::DirectOnly {
             resolved.push(direct_resolved(input));
+            continue;
+        }
+        if let Some(&first) = prepared_slots.get(input.artifact_id.as_str()) {
+            if validated[first].identity != input.identity {
+                return Err(worker_error(
+                    "conflicting identities for one prepared artifact",
+                ));
+            }
+            statement.check_projection(idx)?;
+            hit_count += 1;
+            prepared_ids.push(input.artifact_id.clone());
+            resolved.push(ResolvedInput::prepared(
+                resolved[first].resolved_path.clone(),
+                None,
+            ));
             continue;
         }
         let artifact = if let Some(found) = store.open_validated_prepared(&input.identity)? {
@@ -621,13 +650,14 @@ fn resolve_or_prepare_inputs(
             built_count += 1;
             prepared
         };
+        if validated.len() > 1 {
+            prepared_slots.insert(&input.artifact_id, idx);
+        }
         prepared_ids.push(artifact.manifest.artifact_id);
-        resolved.push(ResolvedInput {
-            _lease: Some(artifact.lease),
-            resolved_path: artifact.vortex_path,
-            effective_format: "vortex".to_string(),
-            effective_schema: None,
-        });
+        resolved.push(ResolvedInput::prepared(
+            artifact.vortex_path,
+            Some(artifact.lease),
+        ));
     }
 
     let (route_selected, route_reason) = summarize_route(
