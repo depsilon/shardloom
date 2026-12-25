@@ -1,0 +1,114 @@
+{
+  "reported_at_utc": "2026-12-24T22:11:38Z",
+  "notice": "Concurrent work reported for at least the prior 30 minutes. Exact start, end and timing effect are unknown.",
+  "clock_source": "Admission receipt creation and finished receipt modification timestamps on the original machine. Times bracket each set of requests.",
+  "observations": {
+    "shared-witness-index": {
+      "source": "1fbe4b1122e418ada771d24f7b29aa4827d21b7d",
+      "original_automatic_decision": "retain",
+      "receipts": [
+        {
+          "input": "Parquet",
+          "admitted_utc": "2026-12-24T17:59:28Z",
+          "finished_utc": "2026-12-24T17:59:54Z",
+          "answers": 111,
+          "receipt_sha256": "9e37c39e8362c35ed188968315764e783d338d1da8359bda3836b74b236dcfca"
+        },
+        {
+          "input": "Direct Vortex",
+          "admitted_utc": "2026-12-24T17:59:56Z",
+          "finished_utc": "2026-12-24T18:00:32Z",
+          "answers": 111,
+          "receipt_sha256": "20c2a3ffbf633731f93bfa91566d7ca8eb707daf6cf3893e3f57df0c33586615"
+        },
+        {
+          "input": "ORC",
+          "admitted_utc": "2026-12-24T18:00:33Z",
+          "finished_utc": "2026-12-24T18:01:05Z",
+          "answers": 111,
+          "receipt_sha256": "56a135db8d396f9358f585b357d1ced2b6631fbc602facc98a34d015dc4968e5"
+        },
+        {
+          "input": "Arrow IPC",
+          "admitted_utc": "2026-12-24T18:01:08Z",
+          "finished_utc": "2026-12-24T18:01:35Z",
+          "answers": 111,
+          "receipt_sha256": "15779ad85e953b7abda2986be363d385c23459d4c9dd90f9f3da140d81454603"
+        }
+      ],
+      "disposition": "retained_reference"
+    },
+    "grouped-source-partials": {
+      "source": "df880007288f1964fd16ff0a49535b4fc8b3ab6b",
+      "original_automatic_decision": "drop",
+      "receipts": [
+        {
+          "input": "Parquet",
+          "admitted_utc": "2026-12-24T21:01:42Z",
+          "finished_utc": "2026-12-24T21:02:14Z",
+          "answers": 111,
+          "receipt_sha256": "b0f68bb4f2f9dc77225bcb30572def2d80d25024ce5e0e515cd5de35b665adfa"
+        },
+        {
+          "input": "Direct Vortex",
+          "admitted_utc": "2026-12-24T21:02:16Z",
+          "finished_utc": "2026-12-24T21:02:55Z",
+          "answers": 111,
+          "receipt_sha256": "8d6dcea1fcebd77e1461ac6c91a43582ced84af46df6ea789c583a34ae223532"
+        },
+        {
+          "input": "ORC",
+          "admitted_utc": "2026-12-24T21:02:57Z",
+          "finished_utc": "2026-12-24T21:03:30Z",
+          "answers": 111,
+          "receipt_sha256": "c14bea0bf5cab0b0ffb5aba64716c09b37c0ed10abcdbfc75ad3f9a1cb22692e"
+        },
+        {
+          "input": "Arrow IPC",
+          "admitted_utc": "2026-12-24T21:03:34Z",
+          "finished_utc": "2026-12-24T21:04:05Z",
+          "answers": 111,
+          "receipt_sha256": "1c5160c47f40d355eaa1f1ea6271239c251f478e0dc09f9c4a9d77199f4cdb09"
+        }
+      ],
+      "disposition": "earlier_trial_unchanged"
+    },
+    "selected-decimal-reductions": {
+      "source": "5251eed7f10feccdc13dd8443ae1ad9527ef72d2",
+      "original_automatic_decision": "drop",
+      "receipts": [
+        {
+          "input": "Parquet",
+          "admitted_utc": "2026-12-24T21:41:05Z",
+          "finished_utc": "2026-12-24T21:41:33Z",
+          "answers": 111,
+          "receipt_sha256": "1fe3e93748ff1a969e5759719b3b3fa2c2d03eea8e34fdd01d0f79ba77eed6d9"
+        },
+        {
+          "input": "Direct Vortex",
+          "admitted_utc": "2026-12-24T21:41:35Z",
+          "finished_utc": "2026-12-24T21:42:13Z",
+          "answers": 111,
+          "receipt_sha256": "e99cf6747c3dde7544fa46368dfb2b044a96827adfc9c6ffdefde01cb1e5207d"
+        },
+        {
+          "input": "ORC",
+          "admitted_utc": "2026-12-24T21:42:14Z",
+          "finished_utc": "2026-12-24T21:42:48Z",
+          "answers": 111,
+          "receipt_sha256": "d8ca5217c2551e42d6071f4f3470c974cb1f9af917157b0f204fc38ab1b8437b"
+        },
+        {
+          "input": "Arrow IPC",
+          "admitted_utc": "2026-12-24T21:42:51Z",
+          "finished_utc": "2026-12-24T21:43:22Z",
+          "answers": 111,
+          "receipt_sha256": "25f558b68e3c543b737530d45b2489d28e9cfe72f037036fc2eb6c08f33b9301"
+        }
+      ],
+      "disposition": "timing_inconclusive",
+      "exclude_from_performance_decisions": true
+    }
+  },
+  "correctness": "All 111 answers on each input were verified in each trial. No automatic decision or original measurement was edited."
+}
