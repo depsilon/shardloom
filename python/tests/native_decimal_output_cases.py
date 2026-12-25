@@ -210,6 +210,51 @@ def check_decimal_bounds(case):
                     case.assertEqual(output.to_pylist(), expected)
 
 
+def check_decimal_group_storage(case):
+    """Ordinary decimal totals span different filters and independent input batches."""
+    import shardloom as sl
+    from shardloom import functions as f
+    if __package__:
+        from .native_group_dictionary_cases import write_columnar_inputs
+    else:
+        from native_group_dictionary_cases import write_columnar_inputs
+
+    pa, native = case.pa, case.native
+    amounts = [decimal(9_007_199_254_740_993, 2), decimal(-1, 2), None,
+               decimal(9_007_199_254_740_995, 2), decimal(-42, 2), None, decimal(10, 2)]
+    source = pa.table({
+        "g": [2, 1, 3, 2, 1, 1, 4],
+        "amount": pa.array(amounts, pa.decimal128(20, 2)),
+        "keep": [True, True, True, False, None, True, False],
+    })
+    rows = source.to_pylist()
+    expected = []
+    for key in (1, 2, 3, 4):
+        group = [row for row in rows if row["g"] == key]
+        total = reduction([row["amount"] for row in group if row["keep"] is True], "sum")
+        mean = reduction([row["amount"] for row in group], "avg")
+        expected.append({"g": key, "total": rounded(total, 38, 2, "exact"),
+                         "mean": rounded(mean, 38, 12, "half_even")})
+    with tempfile.TemporaryDirectory() as root, sl.context(
+        transport="native", memory_bytes=128 << 20, max_parallelism=2,
+    ) as ctx:
+        for suffix, path in write_columnar_inputs(case, root, source, parquet_group_rows=2):
+            with case.subTest(format=suffix):
+                frame = (ctx.read(path).group_by("g")
+                         .agg(f.sum("amount").filter(f.col("keep")).alias("total"),
+                              f.avg("amount").alias("mean")).sort("g"))
+                relation = (native.Relation.scan(str(path)).aggregate(["g"], [
+                    native.AggregateMeasure("sum", "amount", "total", filter_column="keep"),
+                    native.AggregateMeasure("avg", "amount", "mean"),
+                ]).sort([("g", False, None)]))
+                sql = (f"SELECT g, SUM(amount) FILTER (WHERE keep) AS total, AVG(amount) AS mean "
+                       f"FROM '{path}' GROUP BY g ORDER BY g")
+                for table in case.all_surfaces(frame, relation, sql):
+                    case.assertEqual(table.schema.field("total").type, pa.decimal128(38, 2))
+                    case.assertEqual(table.schema.field("mean").type, pa.decimal128(38, 12))
+                    case.assertEqual(table.to_pylist(), expected)
+
+
 def check_selected_join(case):
     """Sparse positions, duplicate matches and missing keys across batch boundaries."""
     import shardloom as sl
