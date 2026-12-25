@@ -178,6 +178,17 @@ pub(crate) fn prepare_sql_fixture(
     .map(|(operation, _, _)| operation)
 }
 
+pub(in crate::public_workflow_route) fn reserve_sql_parser(
+    len: usize,
+    session: &shardloom_vortex::resident_session::ResidentVortexSession,
+) -> Result<shardloom_exec::live_memory::MemoryLease, ShardLoomError> {
+    let bytes = len
+        .checked_mul(1024)
+        .and_then(|n| n.checked_add(65_536))
+        .ok_or_else(|| failed("SQL parser metadata size overflow"))?;
+    session.reserve_input_scratch(bytes as u64)
+}
+
 fn prepare_sql_in_session(
     request: &PublicWorkflowRouteRequest,
     session: &shardloom_vortex::resident_session::ResidentVortexSession,
@@ -197,14 +208,10 @@ fn prepare_sql_in_session(
         .sql_statement
         .as_ref()
         .ok_or_else(|| failed("complete SQL declaration is absent"))?;
-    let bytes = statement
-        .len()
-        .checked_mul(1024)
-        .and_then(|n| n.checked_add(65_536))
-        .ok_or_else(|| failed("SQL parser metadata size overflow"))?;
-    let mut metadata = session.reserve_input_scratch(bytes as u64)?;
+    let mut metadata = reserve_sql_parser(statement.len(), session)?;
+    let bytes = metadata.bytes();
     let declaration = statement.declaration()?;
-    metadata.resize((bytes.max(declaration.metadata_bytes)) as u64)?;
+    metadata.resize(bytes.max(declaration.metadata_bytes as u64))?;
     typed::prepare_native_with_sources_and_cache(
         declaration,
         request,
@@ -636,11 +643,7 @@ impl Sources {
             }
             return self.prepare_table(source, format, request, memory);
         }
-        if matches!(format, "parquet" | "arrow-ipc" | "avro" | "orc") && schema.is_some() {
-            return Err(failed(
-                "columnar sources use their embedded schema evidence; source schema hints apply only to local text adapters",
-            ));
-        }
+        validate_file_schema(format, schema.is_some())?;
         if super::super::is_local_file_format(format) && request.execution_policy != "prepare_once"
         {
             let memory =
@@ -760,9 +763,22 @@ impl Sources {
     }
 }
 
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+pub(in crate::public_workflow_route) fn validate_file_schema(
+    format: &str,
+    supplied: bool,
+) -> Result<(), ShardLoomError> {
+    if supplied && matches!(format, "vortex" | "parquet" | "arrow-ipc" | "avro" | "orc") {
+        return Err(failed(
+            "columnar sources use their embedded schema evidence; source schema hints apply only to local text adapters",
+        ));
+    }
+    Ok(())
+}
+
 // Cover the resolver's cache, returned URI copies and the temporary lowering
 // declaration until the prepared plan retains its own metadata reservation.
-fn source_metadata_bytes<'a>(
+pub(in crate::public_workflow_route) fn source_metadata_bytes<'a>(
     reference: &str,
     mut sources: impl Iterator<Item = &'a str>,
 ) -> Result<u64, ShardLoomError> {

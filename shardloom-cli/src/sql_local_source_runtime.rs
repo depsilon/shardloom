@@ -31,6 +31,13 @@ std::thread_local! {
     unix
 ))]
 mod dataset_prepare;
+#[cfg(all(
+    feature = "vortex-local-primitives",
+    feature = "vortex-write",
+    feature = "universal-format-io",
+    unix
+))]
+pub(crate) use dataset_prepare::is_collection as is_local_collection;
 
 use std::{
     collections::{BTreeMap, BTreeSet},

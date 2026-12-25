@@ -115,9 +115,9 @@ impl NativeSqlDeclaration {
         hint: super::ProjectionHint,
         mut source: impl FnMut(ParsedRelationLeaf, super::ProjectionHint),
         input: impl FnMut(usize, super::ProjectionHint),
-    ) {
+    ) -> bool {
         let SqlDeclarationBody::Canonical { plan, bindings, .. } = &self.query else {
-            return;
+            return false;
         };
         plan.suggest_projection(
             hint,
@@ -126,12 +126,11 @@ impl NativeSqlDeclaration {
                 let held = self
                     .source_names
                     .as_ref()
-                    .filter(|_| leaf.declared_identifier)
-                    .and_then(|names| names.get(&leaf.reference));
+                    .and_then(|names| names.get(&leaf));
                 source(held.cloned().unwrap_or(leaf), hint);
             },
             input,
-        );
+        )
     }
 
     pub(crate) fn has_unnamed_aggregate(&self) -> bool {
@@ -236,21 +235,41 @@ impl NativeSqlDeclaration {
         if !self.sources.keys().any(|leaf| leaf.declared_identifier) {
             return Ok(());
         }
+        self.bind_files(|leaf| {
+            leaf.declared_identifier
+                .then(|| resolve(&leaf.reference))
+                .transpose()
+        })
+    }
+
+    /// Keep quoting in the key. An ordinary name and an exact path may have
+    /// identical spelling and still identify different admitted files.
+    pub(crate) fn bind_files<'a>(
+        &mut self,
+        resolve: impl Fn(&ParsedRelationLeaf) -> NativeResult<Option<&'a str>>,
+    ) -> NativeResult<()> {
         let mut names = dynamic::SourceNames::new();
-        for (mut leaf, uses) in std::mem::take(&mut self.sources) {
-            if leaf.declared_identifier {
-                let uri = resolve(&leaf.reference)?;
+        for (leaf, uses) in std::mem::take(&mut self.sources) {
+            let physical = if leaf.memory_input.is_none()
+                && let Some(uri) = resolve(&leaf)?
+            {
                 self.metadata_bytes = uri
                     .len()
                     .checked_mul(8)
                     .and_then(|n| n.checked_add(512))
                     .and_then(|n| self.metadata_bytes.checked_add(n))
                     .ok_or_else(|| unsupported_sql_error("bound source metadata overflow"))?;
-                let name = std::mem::replace(&mut leaf.reference, uri.into());
-                leaf.declared_identifier = false;
-                names.insert(name, leaf.clone());
-            }
-            let count = self.sources.entry(leaf).or_default();
+                let file = ParsedRelationLeaf {
+                    reference: uri.into(),
+                    declared_identifier: false,
+                    memory_input: None,
+                };
+                names.insert(leaf, file.clone());
+                file
+            } else {
+                leaf
+            };
+            let count = self.sources.entry(physical).or_default();
             *count = (*count + uses).min(2);
         }
         self.source_names = Some(Arc::new(names));

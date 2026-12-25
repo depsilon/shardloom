@@ -150,6 +150,35 @@ impl NativeRelationDeclaration {
             .collect()
     }
 
+    /// Durable projections must account for every branch. Speculative reader
+    /// hints above can be partial and source multiplicities saturate at two.
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io", unix))]
+    pub(super) fn explicit_file_columns(
+        &self,
+    ) -> Option<BTreeMap<ParsedRelationLeaf, std::collections::BTreeSet<String>>> {
+        let Body::Sql(sql) = &self.body else {
+            return None;
+        };
+        if !self.standalone_sql || !self.inputs.is_empty() || self.dynamic || self.outer {
+            return None;
+        }
+        let mut columns = BTreeMap::<_, std::collections::BTreeSet<_>>::new();
+        let mut whole = std::collections::BTreeSet::new();
+        let mut has_input = false;
+        let complete = sql.suggest_projection(
+            crate::sql_local_source_runtime::native_relational::ProjectionHint::default(),
+            |leaf, hint| match hint.columns {
+                Some(names) => columns.entry(leaf).or_default().extend(names),
+                None => {
+                    whole.insert(leaf);
+                }
+            },
+            |_, _| has_input = true,
+        );
+        columns.retain(|leaf, _| !whole.contains(leaf));
+        (complete && !has_input).then_some(columns)
+    }
+
     /// Evidence counts distinct source references, regardless of quoting.
     pub(crate) fn source_count(&self) -> usize {
         let mut previous = None;
@@ -426,14 +455,49 @@ impl NativeRelationDeclaration {
         })
     }
 
+    /// Resolve file slots on a fresh standalone statement. The worker first
+    /// authorizes the lexical leaves, then selects their admitted files.
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io", unix))]
+    pub(super) fn bind_file_slots<'a>(
+        mut self,
+        original_native_file: bool,
+        resolve: impl Fn(&ParsedRelationLeaf) -> Result<&'a str>,
+    ) -> Result<Self> {
+        let Body::Sql(sql) = &mut self.body else {
+            return Err(failed("source slots require a SQL declaration"));
+        };
+        let sql = Arc::get_mut(sql)
+            .filter(|_| self.standalone_sql && self.inputs.is_empty())
+            .ok_or_else(|| failed("source slots require an unshared standalone declaration"))?;
+        // Preparation changes storage, never the public names of an aggregate.
+        if !original_native_file {
+            self.file_names = None;
+        }
+        let before = sql.metadata_bytes;
+        sql.bind_files(|leaf| resolve(leaf).map(Some))?;
+        self.metadata_bytes = self
+            .metadata_bytes
+            .checked_add(sql.metadata_bytes - before)
+            .ok_or_else(|| failed("source metadata size overflow"))?;
+        self.sources.clone_from(&sql.sources);
+        Ok(self)
+    }
+
     /// Declare a native scan. File compatibility and collections are resolved
     /// through the same source adapter used by SQL after resource admission.
     /// # Errors
     /// Rejects invalid source references.
     pub fn scan(reference: &str) -> Result<Self> {
+        Self::scan_projected(reference, shardloom_plan::ProjectionRequest::All)
+    }
+
+    pub(super) fn scan_projected(
+        reference: &str,
+        projection: shardloom_plan::ProjectionRequest,
+    ) -> Result<Self> {
         Self::new(Plan::Scan(VortexRelationalScan {
             source_uri: DatasetUri::new(reference)?,
-            projection: shardloom_plan::ProjectionRequest::All,
+            projection,
             predicate: None,
         }))
     }
