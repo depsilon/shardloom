@@ -32044,8 +32044,13 @@ pub(crate) fn usize_to_u64(value: usize) -> Result<u64> {
 }
 
 #[cfg(feature = "vortex-local-primitives")]
-pub(crate) fn vortex_error(error: impl std::fmt::Display) -> ShardLoomError {
-    ShardLoomError::InvalidOperation(format!("Vortex local primitive failed: {error}"))
+pub(crate) fn vortex_error(error: impl std::error::Error + 'static) -> ShardLoomError {
+    let message = format!("Vortex local primitive failed: {error}");
+    if crate::owned_buffers::is_owned_reservation_denial(&error) {
+        ShardLoomError::MemoryReservationDenied(message)
+    } else {
+        ShardLoomError::InvalidOperation(message)
+    }
 }
 
 #[cfg(all(test, feature = "vortex-local-primitives"))]

@@ -10,6 +10,10 @@ use shardloom_exec::live_memory::LiveMemoryPool;
 use std::fmt::Write as _;
 use std::path::Path;
 
+#[path = "local_source_generation.rs"]
+mod generation;
+pub use generation::LocalSourceGeneration;
+
 pub(crate) const KEY: &str = "shardloom.prepared-source.v1";
 const MAX_BYTES: usize = 64 * 1024;
 
@@ -164,34 +168,19 @@ pub fn local_preparation_binding_in_pool(
         return Err(error("schema metadata exceeds 64 KiB"));
     }
     let source = std::path::absolute(source).map_err(error)?;
+    let source_name = source
+        .to_str()
+        .ok_or_else(|| error("preparation requires a UTF-8 source path"))?;
     let collection = LocalDataset::admit(&source, format, memory, cancellation)?;
     // Bound the embedded metadata independently of partition count. Hash each
     // sorted generation with an explicit length delimiter; this fingerprints
     // the inventory, not file contents or artifact authenticity.
-    let mut generations = Sha256::new();
-    if let Some(manifest) = collection.manifest_identity() {
-        let generation = manifest.preparation_binding()?.to_string();
-        generations.update((generation.len() as u64).to_le_bytes());
-        generations.update(generation.as_bytes());
-    }
-    for file in &collection.files {
-        cancellation.check()?;
-        let generation = SourceIdentity::capture(&file.path)?
-            .preparation_binding()?
-            .to_string();
-        generations.update(
-            u64::try_from(generation.len())
-                .map_err(error)?
-                .to_le_bytes(),
-        );
-        generations.update(generation.as_bytes());
-    }
     let mut generations_sha256 = String::with_capacity(64);
-    for byte in generations.finalize() {
+    for byte in LocalSourceGeneration::prepared(&collection, cancellation)? {
         write!(generations_sha256, "{byte:02x}").map_err(error)?;
     }
     let mut binding = serde_json::json!({"version":1,"engine":env!("CARGO_PKG_VERSION"),
-        "provider":crate::UPSTREAM_VORTEX_PROVIDER_VERSION,"source":source,"format":format,
+        "provider":crate::UPSTREAM_VORTEX_PROVIDER_VERSION,"source":source_name,"format":format,
         "fingerprint":fingerprint,"file_count":collection.files.len(),"generations_sha256":generations_sha256});
     if matches!(format, "csv" | "tsv" | "json" | "jsonl" | "ndjson") {
         binding["text_codec_version"] = 2.into();

@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from .functions import _call, _column, lit
+from .functions import _column, _scalar_call, lit
 from .query import ColumnExpression, PredicateExpression
 
 
@@ -13,17 +13,11 @@ def stable_bucket(value, count: int, seed: str) -> ColumnExpression:
     Equal keys of the same type share a bucket. Nulls form one group.
     Use this for data partitioning. It is a non-cryptographic hash.
     """
-    from . import _deferred_expression as deferred
-
     if type(count) is not int or not 0 < count < 1 << 63:
         raise ValueError("stable_bucket count requires a positive Int64 literal")
     if not isinstance(seed, str):
         raise TypeError("stable_bucket seed requires a string")
-    args = (_column(value), lit(count), lit(seed))
-    return deferred.attach(
-        _call("STABLE_BUCKET", *args),
-        deferred.call("stable_bucket", *(arg._declaration for arg in args)),
-    )
+    return _scalar_call("STABLE_BUCKET", _column(value), lit(count), lit(seed))
 
 
 def decimal_rescale(value, precision, scale, rounding) -> ColumnExpression:
@@ -93,7 +87,7 @@ def from_base64(value) -> ColumnExpression:
 
 def concat(*values) -> ColumnExpression:
     """Concatenate columns or expressions; use lit() for string constants."""
-    return _call("CONCAT", *(_column(value) for value in values))
+    return _scalar_call("CONCAT", *(_column(value) for value in values))
 
 
 def substr(value, start, length) -> ColumnExpression:
@@ -133,12 +127,22 @@ def coalesce(*values) -> ColumnExpression:
     """Declare the first non-null expression; use lit() for scalar constants."""
     if not values:
         raise ValueError("coalesce requires at least one expression")
-    return _call("COALESCE", *(_column(value) for value in values))
+    return _scalar_call("COALESCE", *(_column(value) for value in values))
 
 
 def cast(value, dtype) -> ColumnExpression:
     """Declare a checked native cast to a supported type."""
     return _column(value).cast(dtype)
+
+
+def log1p(value) -> ColumnExpression:
+    """Declare the native Float64 natural logarithm of one plus the input."""
+    return _scalar_call("LOG1P", _column(value))
+
+
+def alnum_tokens(value) -> ColumnExpression:
+    """Split text into case-preserving ASCII alphanumeric runs in input order."""
+    return _scalar_call("ALNUM_TOKENS", _column(value))
 
 
 def lower(value) -> ColumnExpression:
@@ -212,14 +216,12 @@ def ends_with(value, suffix) -> PredicateExpression:
 
 
 def _predicate(name, value, pattern):
-    expression = _call(name, _column(value), lit(pattern))
-    return PredicateExpression(expression.sql, expression.source_bindings,
-        resource_limits=expression.resource_limits)
+    return _scalar_call(name, _column(value), lit(pattern), predicate=True)
 
 
 def regexp_replace(value, pattern, replacement) -> ColumnExpression:
     """Apply the admitted fixed HTTP(S) domain pattern and capture replacement."""
-    return _call("REGEXP_REPLACE", _column(value), lit(pattern), lit(replacement))
+    return _scalar_call("REGEXP_REPLACE", _column(value), lit(pattern), lit(replacement))
 
 
 def url_domain(value) -> ColumnExpression:
@@ -234,4 +236,4 @@ def regex_domain(value) -> ColumnExpression:
 
 def json_extract(value, path) -> ColumnExpression:
     """Extract JSON using a native literal path."""
-    return _call("JSON_EXTRACT", _column(value), lit(path))
+    return _scalar_call("JSON_EXTRACT", _column(value), lit(path))

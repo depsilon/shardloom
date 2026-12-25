@@ -453,7 +453,7 @@ pub(in crate::public_workflow_route) fn source_kinds(
 
 /// Resolve only parsed, unquoted identifiers against explicit input contracts.
 /// Quoted source paths and SQL values are never rewritten or rebound.
-fn declared_reference<'a>(
+pub(in crate::public_workflow_route) fn declared_reference<'a>(
     leaf: &'a native_relational::ParsedRelationLeaf,
     request: &'a PublicWorkflowRouteRequest,
 ) -> Result<&'a str, ShardLoomError> {
@@ -468,7 +468,10 @@ fn declared_reference<'a>(
     crate::native::resolve_sql_identifier(&leaf.reference, candidates)
 }
 
-fn declared_format<'a>(source: &str, request: &'a PublicWorkflowRouteRequest) -> Option<&'a str> {
+pub(in crate::public_workflow_route) fn declared_format<'a>(
+    source: &str,
+    request: &'a PublicWorkflowRouteRequest,
+) -> Option<&'a str> {
     request
         .source_bindings
         .get(source)

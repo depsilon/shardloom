@@ -67,20 +67,41 @@ def _literal(value, module):
     return native_parameter(module, value)
 
 
-def literal(value):
+def _literal_value(value):
     if isinstance(value, bytearray):
         value = bytes(value)
     if isinstance(value, datetime) and value.tzinfo is not None:
         value = value.astimezone(timezone.utc).replace(tzinfo=None)
-    return Scalar(partial(_literal, value))
+    return value
+
+
+def literal(value):
+    return Scalar(partial(_literal, _literal_value(value)))
 
 
 def _call(name, *args):
     return type(args[0]).call(name, list(args))
 
 
+def _no_arguments(name, module):
+    return module.Expression.call(name, [])
+
+
 def call(name, *operands):
+    if not operands:
+        return Scalar(partial(_no_arguments, name))
     return compose(partial(_call, name), *operands)
+
+
+def _list(values, module):
+    from ._connected import native_parameter
+
+    return module.Expression.list([native_parameter(module, value) for value in values])
+
+
+def list_literal(values):
+    cells = tuple(_literal_value(value) for value in values)
+    return Scalar(partial(_list, cells))
 
 
 def compose(constructor, *operands):

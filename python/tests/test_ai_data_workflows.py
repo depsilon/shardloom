@@ -1127,7 +1127,7 @@ class AIWorkflowNativeIntegrationTests(unittest.TestCase):
         import shardloom as sl
 
         src = self.root / "corpus.parquet"
-        idx_file = self.root / "index" / "bm25.json"
+        idx_file = self.root / "index" / "bm25.vortex"
         corpus_rows = []
         for i in range(32):
             base_vec = [math.cos(i * 0.2), math.sin(i * 0.2), 0.5, 0.25, -0.3, 0.7, -0.1, 0.4]
@@ -1161,7 +1161,7 @@ class AIWorkflowNativeIntegrationTests(unittest.TestCase):
             df = ctx.read_parquet(src)
             idx = LexicalIndex.build(ctx, df, id_column="id", text_column="text", source_generation=gen)
             idx.save(idx_file)
-            reopened = LexicalIndex.load(idx_file, source_generation=gen)
+            reopened = LexicalIndex.load(ctx, idx_file, source_generation=gen)
 
             eligible_set = {r["id"] for r in corpus_rows if r["eligible"]}
             lex_hits = reopened.search("columnar kernel", k=3, eligible_ids=eligible_set)
@@ -1328,13 +1328,13 @@ class AIWorkflowNativeIntegrationTests(unittest.TestCase):
                 id_column="id",
                 text_column="text",
             )
-        idx_path = self.root / "atomic_lex.json"
-        idx_path.write_text('{"sentinel": "prior"}\n', encoding="utf-8")
-        with patch("os.replace", side_effect=OSError("simulated partial publish abort")):
-            with self.assertRaises(OSError):
-                fitted.save(pipe_path)
-            with self.assertRaises(OSError):
-                lex.save(idx_path)
+            idx_path = self.root / "atomic_lex.vortex"
+            idx_path.write_text('{"sentinel": "prior"}\n', encoding="utf-8")
+            with patch("os.replace", side_effect=OSError("simulated partial publish abort")):
+                with self.assertRaises(OSError):
+                    fitted.save(pipe_path)
+                with self.assertRaises(OSError):
+                    lex.save(idx_path)
         self.assertEqual(pipe_path.read_text(encoding="utf-8"), '{"sentinel": "prior"}\n')
         self.assertEqual(idx_path.read_text(encoding="utf-8"), '{"sentinel": "prior"}\n')
         self.assertEqual(list(self.root.glob(".sl-ai-*")), [])

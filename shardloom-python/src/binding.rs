@@ -32,6 +32,8 @@ mod rows;
 mod schema;
 #[path = "session.rs"]
 mod session;
+#[path = "source_generation.rs"]
+mod source_generation;
 #[path = "stream.rs"]
 mod stream;
 #[path = "window.rs"]
@@ -43,6 +45,7 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("execution_provider", "shared_shardloom_native")?;
     module.add_class::<resources::NativeResources>()?;
     module.add_class::<session::NativeSession>()?;
+    module.add_class::<source_generation::NativeLocalSources>()?;
     module.add_class::<session::NativeSource>()?;
     module.add_class::<binary_object::NativeBinaryObject>()?;
     module.add_class::<binary_object::NativeBinaryObjectStore>()?;

@@ -319,6 +319,9 @@ fn function_result_dtype(
             })
         }
         T::StableBucket
+        | T::Utf8Tokens
+        | T::ListLength
+        | T::NumericLog1p
         | T::EpochMinute
         | T::EpochTruncate
         | T::JsonText

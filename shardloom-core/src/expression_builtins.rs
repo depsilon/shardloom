@@ -7,6 +7,9 @@ use super::NullBehavior;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScalarTypeRule {
     StableBucket,
+    NumericLog1p,
+    Utf8Tokens,
+    ListLength,
     NumericAbs,
     NumericRound,
     FloatClassify,
@@ -54,6 +57,11 @@ impl ScalarTypeRule {
             Self::StableBucket => {
                 "flat native key, positive Int64 literal count, UTF8 literal seed -> Int64"
             }
+            Self::NumericLog1p => {
+                "integer in the exact Float64 domain or floating point -> Float64"
+            }
+            Self::Utf8Tokens => "UTF8 -> list of non-null UTF8 runs",
+            Self::ListLength => "list or fixed-size list -> UInt64",
             Self::NumericAbs => {
                 "numeric -> checked promoted numeric; decimal precision/scale retained"
             }
@@ -259,6 +267,39 @@ definitions!(
 
 definitions!(
     pub SCALARS,
+    (
+        "list_length",
+        [],
+        1,
+        1,
+        ListLength,
+        Propagate,
+        "list",
+        false,
+        "Return the number of elements, counting null elements and preserving a null parent."
+    ),
+    (
+        "log1p",
+        [],
+        1,
+        1,
+        NumericLog1p,
+        Propagate,
+        "numeric",
+        false,
+        "Return the natural logarithm of one plus the input under the session float policy."
+    ),
+    (
+        "alnum_tokens",
+        [],
+        1,
+        1,
+        Utf8Tokens,
+        Propagate,
+        "string_transform",
+        false,
+        "Split text into maximal ASCII letter or digit runs, preserving case, order and repetitions."
+    ),
     (
         "stable_bucket",
         [],

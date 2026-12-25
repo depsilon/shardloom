@@ -160,7 +160,7 @@ fn native_decimal_unary_cancellation_consumer_failure_and_denied_grants_release_
                             if cancel_in_producer {
                                 Ok(())
                             } else {
-                                Err(crate::local_primitives::vortex_error(
+                                Err(shardloom_core::ShardLoomError::new(
                                     "decimal consumer stopped",
                                 ))
                             }

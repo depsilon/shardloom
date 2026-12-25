@@ -864,7 +864,7 @@ impl SingleCountWorkers {
                         if let Some(partitions) = partitions.as_ref()
                             && denied_before
                                 .is_some_and(|before| partitions.denied_reservations() > before)
-                            && error.to_string().contains("memory reservation denied:")
+                            && matches!(error, ShardLoomError::MemoryReservationDenied(_))
                         {
                             worker.check_cancelled()?;
                             partitions.request_pressure();

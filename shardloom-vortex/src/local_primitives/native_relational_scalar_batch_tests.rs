@@ -21,6 +21,9 @@ use vortex::array::{
 #[path = "native_relational_dictionary_expression_tests.rs"]
 mod dictionary_tests;
 
+#[path = "local_primitive_relational_token_tests.rs"]
+mod token_tests;
+
 fn functions() -> Vec<Function> {
     vec![
         Function::Lower,
@@ -38,6 +41,11 @@ fn expression(function: Function, dtype: &DType) -> Expression {
             DType::Primitive(PType::I64, dtype.nullability())
         }
         Function::Regex(_) => DType::Bool(dtype.nullability()),
+        Function::ListLength => DType::Primitive(PType::U64, dtype.nullability()),
+        Function::AlnumTokens => DType::List(
+            DType::Utf8(Nullability::NonNullable).into(),
+            dtype.nullability(),
+        ),
         _ => DType::Utf8(dtype.nullability()),
     };
     let mut args = vec![Expression::new(dtype.clone(), Kind::Column("value".into()))];

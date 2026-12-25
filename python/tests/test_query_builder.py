@@ -294,6 +294,15 @@ class LazyWorkflowBuilderTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "start must not follow"):
                     sl.Window.range_between(factory(2), factory(1))
 
+    def test_numeric_grouping_tracks_top_level_operators_and_quoted_parentheses(self) -> None:
+        a, b, c, d = map(sl.col, ("a", "b", "c", "d"))
+        self.assertEqual((a / ((a / b) + (c * d))).sql, "a / ((a / b) + (c * d))")
+        self.assertEqual((((a + b) - (c - d)) * b).sql, "((a + b) - (c - d)) * b")
+        self.assertEqual((a / (b % c)).sql, "a / (b % c)")
+        self.assertEqual(((a % b) * (c % d)).sql, "(a % b) * (c % d)")
+        self.assertEqual((a / type(b)("(b + c)")).sql, "a / (b + c)")
+        self.assertEqual((a / type(b)("LENGTH('x''%)')")).sql, "a / LENGTH('x''%)')")
+
     def test_remainder_declaration_preserves_numeric_precedence_and_rejects_text(self) -> None:
         self.assertEqual((sl.col("value") % -3).sql, "value % -3")
         self.assertEqual(((sl.col("value") + 1) % (sl.col("divisor") - 1)).sql,

@@ -142,8 +142,11 @@ impl std::error::Error for OwnedReservationDenied {
 #[cfg(feature = "vortex-local-primitives")]
 pub(crate) fn is_owned_reservation_denial(mut error: &(dyn std::error::Error + 'static)) -> bool {
     loop {
-        if error.is::<OwnedReservationDenied>() {
-            return true;
+        if let Some(denial) = error.downcast_ref::<OwnedReservationDenied>() {
+            return matches!(
+                denial.0,
+                shardloom_core::ShardLoomError::MemoryReservationDenied(_)
+            );
         }
         let Some(source) = error.source() else {
             return false;
@@ -361,6 +364,20 @@ mod tests {
         let shared = contextual.clone().with_context("shared native allocation");
         assert!(is_owned_reservation_denial(&contextual));
         assert!(is_owned_reservation_denial(&shared));
+        let diagnostic = crate::local_primitives::vortex_error(shared).to_diagnostic();
+        assert_eq!(
+            diagnostic.code,
+            shardloom_core::DiagnosticCode::ResourceBudgetExceeded
+        );
+        assert!(!diagnostic.fallback.attempted);
+        let imitation =
+            vortex_err!("memory reservation denied: requested=128, reserved=0, limit=16");
+        assert_eq!(
+            crate::local_primitives::vortex_error(imitation)
+                .to_diagnostic()
+                .code,
+            shardloom_core::DiagnosticCode::InvalidInput,
+        );
         assert!(!is_owned_reservation_denial(&vortex_err!(
             "InvalidArgument: corrupt source"
         )));

@@ -285,8 +285,8 @@ impl LiveMemoryPool {
                 if optional {
                     return Ok(None);
                 }
-                return Err(memory_error(&format!(
-                    "memory reservation denied: requested={bytes}, reserved={live}, limit={limit}"
+                return Err(ShardLoomError::MemoryReservationDenied(format!(
+                    "memory reservation denied: requested={bytes}, reserved={live}, limit={limit}; fallback execution was not attempted"
                 )));
             };
             match self
@@ -438,7 +438,19 @@ mod tests {
     fn growth_failure_preserves_capacity_and_drop_releases_it() {
         let pool = LiveMemoryPool::new(100).unwrap();
         let mut lease = pool.reserve(80).unwrap();
-        assert!(lease.resize(101).is_err());
+        let denied = lease.resize(101).unwrap_err();
+        let diagnostic = denied.to_diagnostic();
+        assert_eq!(
+            diagnostic.code,
+            shardloom_core::DiagnosticCode::ResourceBudgetExceeded
+        );
+        assert_eq!(
+            diagnostic.category,
+            shardloom_core::DiagnosticCategory::ResourceBudget
+        );
+        assert_eq!(diagnostic.reason.as_deref(), Some(denied.message()));
+        assert!(!diagnostic.fallback.attempted);
+        assert!(!diagnostic.fallback.allowed);
         assert_eq!(lease.bytes(), 80);
         lease.resize(20).unwrap();
         let other = pool.reserve(80).unwrap();

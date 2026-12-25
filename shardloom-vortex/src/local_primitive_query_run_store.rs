@@ -144,6 +144,9 @@ impl RunNamespace {
             ShardLoomError::NotImplemented(message) => {
                 ShardLoomError::NotImplemented(prefix(message))
             }
+            ShardLoomError::MemoryReservationDenied(message) => {
+                ShardLoomError::MemoryReservationDenied(prefix(message))
+            }
             ShardLoomError::Message(message) => ShardLoomError::Message(prefix(message)),
             ShardLoomError::Timeout(message) => ShardLoomError::Timeout(prefix(message)),
             ShardLoomError::Cancelled(message) => ShardLoomError::Cancelled(prefix(message)),

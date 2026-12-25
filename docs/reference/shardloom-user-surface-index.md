@@ -65,7 +65,7 @@ Point, LineString and Polygon columns, coordinate metadata and the shared
 `ST_*` function family in published 1.3.0 and current source builds.
 
 <!-- BEGIN GENERATED APPLICATION REFERENCE -->
-Source identity: `137767b68173883371f776415b3b2ab0cf6279e5b6fd612cec3b578aaf4716ce` (SHA-256 of the listed source inputs).
+Source identity: `6230c27de29ec456e510fa151731a9a5d974cbc4acad76c66c2312c0f7c2b1e8` (SHA-256 of the listed source inputs).
 This reference describes the listed source inputs; published package availability is tracked in the [selected-channel package readiness matrix](../release/package-channel-readiness-matrix.md).
 
 ### Python application exports
@@ -177,6 +177,7 @@ Method contracts are available on the linked classes; normal use starts with `co
 | [`shardloom.functions.decimal_multiply`](../../python/src/shardloom/_scalar_functions.py) | function | Declare native decimal multiplication with explicit output controls. |
 | [`shardloom.functions.decimal_divide`](../../python/src/shardloom/_scalar_functions.py) | function | Declare native decimal division with explicit output controls. |
 | [`shardloom.functions.abs`](../../python/src/shardloom/_scalar_functions.py) | function | Declare checked absolute value over a column or expression. |
+| [`shardloom.functions.alnum_tokens`](../../python/src/shardloom/_scalar_functions.py) | function | Split text into case-preserving ASCII alphanumeric runs in input order. |
 | [`shardloom.functions.all_source`](../../python/src/shardloom/_subquery_predicates.py) | function | Return a scoped bounded local-source `ALL (SELECT ...)` predicate. |
 | [`shardloom.functions.any_source`](../../python/src/shardloom/_subquery_predicates.py) | function | Return a scoped bounded local-source `ANY (SELECT ...)` predicate. |
 | [`shardloom.functions.array`](../../python/src/shardloom/_projection_expressions.py) | function | Return a scoped `ARRAY[...]` projection over scalar SQL literals. |
@@ -233,7 +234,9 @@ Method contracts are available on the linked classes; normal use starts with `co
 | [`shardloom.functions.left`](../../python/src/shardloom/_scalar_functions.py) | function | Take a UTF8 prefix by code-point count. |
 | [`shardloom.functions.length`](../../python/src/shardloom/_scalar_functions.py) | function | Count Unicode code points in a column or expression. |
 | [`shardloom.functions.list`](../../python/src/shardloom/_aggregate_functions.py) | function | Collect original typed values, including NULLs and duplicates; an empty domain yields NULL. |
+| [`shardloom.functions.list_length`](../../python/src/shardloom/_specialized_functions.py) | function | Count all elements of a native list, including null elements. |
 | [`shardloom.functions.lit`](../../python/src/shardloom/functions.py) | function | Declare a scalar literal, including null, decimal and naive microsecond datetime values. |
+| [`shardloom.functions.log1p`](../../python/src/shardloom/_scalar_functions.py) | function | Declare the native Float64 natural logarithm of one plus the input. |
 | [`shardloom.functions.lower`](../../python/src/shardloom/_scalar_functions.py) | function | Declare native lowercase conversion. |
 | [`shardloom.functions.last`](../../python/src/shardloom/_aggregate_functions.py) | function | Select the last value, retaining NULL; equal order keys follow input order. |
 | [`shardloom.functions.max`](../../python/src/shardloom/_aggregate_functions.py) | function | Declare native MAX over non-null values. |
@@ -271,6 +274,7 @@ Method contracts are available on the linked classes; normal use starts with `co
 | [`shardloom.functions.substr`](../../python/src/shardloom/_scalar_functions.py) | function | Take a Unicode substring with SQL start/length semantics. |
 | [`shardloom.functions.substring`](../../python/src/shardloom/_scalar_functions.py) | function | Take a Unicode substring with SQL start/length semantics. |
 | [`shardloom.functions.sum`](../../python/src/shardloom/_aggregate_functions.py) | function | Declare native SUM, ignoring nulls and optionally using exact distinct membership. |
+| [`shardloom.functions.sum_exact`](../../python/src/shardloom/_aggregate_functions.py) | function | Sum primitive numbers with exact accumulation and one Float64 rounding. |
 | [`shardloom.functions.timestamp_add_seconds`](../../python/src/shardloom/_temporal_functions.py) | function | Return a scoped timestamp second-add expression. |
 | [`shardloom.functions.timestamp_day`](../../python/src/shardloom/_temporal_functions.py) | function | Return a scoped timestamp day-of-month extract expression. |
 | [`shardloom.functions.timestamp_diff_seconds`](../../python/src/shardloom/_temporal_functions.py) | function | Return a scoped timestamp second-difference expression. |

@@ -446,6 +446,8 @@ pub type Result<T> = std::result::Result<T, ShardLoomError>;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ShardLoomError {
     InvalidOperation(String),
+    /// A required allocation could not be granted by the live memory pool.
+    MemoryReservationDenied(String),
     /// A cooperative execution deadline expired, including a parent deadline.
     Timeout(String),
     /// The owning operation or its parent explicitly cancelled the work.
@@ -510,6 +512,7 @@ impl ShardLoomError {
     pub fn message(&self) -> &str {
         match self {
             Self::InvalidOperation(message)
+            | Self::MemoryReservationDenied(message)
             | Self::Timeout(message)
             | Self::Cancelled(message)
             | Self::NotImplemented(message)
@@ -543,6 +546,16 @@ impl ShardLoomError {
                 Some("execution".into()),
                 Some(message.clone()),
                 Some("Check any published outputs before starting a new action.".into()),
+                FallbackStatus::disabled_by_policy(),
+            ),
+            Self::MemoryReservationDenied(message) => Diagnostic::new(
+                DiagnosticCode::ResourceBudgetExceeded,
+                DiagnosticSeverity::Error,
+                DiagnosticCategory::ResourceBudget,
+                "Memory reservation denied.",
+                Some("memory_admission".into()),
+                Some(message.clone()),
+                Some("Release held results, reduce the work or raise the memory budget before retrying.".into()),
                 FallbackStatus::disabled_by_policy(),
             ),
             Self::InvalidOperation(message) => Diagnostic::invalid_input(

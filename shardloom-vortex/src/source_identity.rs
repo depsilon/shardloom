@@ -190,6 +190,11 @@ impl SourceIdentity {
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io", unix))]
     pub(crate) fn preparation_binding(&self) -> Result<serde_json::Value> {
         self.validate()?;
+        let path = self
+            .origin
+            .path
+            .to_str()
+            .ok_or_else(|| identity_error("preparation requires a UTF-8 source path"))?;
         let modified = match self
             .generation
             .modified
@@ -202,11 +207,9 @@ impl SourceIdentity {
                 error.duration().subsec_nanos()
             ),
         };
-        Ok(
-            serde_json::json!({"path":self.origin.path,"size":self.generation.len,
+        Ok(serde_json::json!({"path":path,"size":self.generation.len,
             "modified":modified,"device":self.generation.device,"inode":self.generation.inode,
-            "changed":self.generation.changed}),
-        )
+            "changed":self.generation.changed}))
     }
 
     /// Hold the source descriptor and the generation observed at capture.

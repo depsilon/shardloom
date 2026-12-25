@@ -12,6 +12,7 @@ pub(super) enum Function {
     Sum,
     Avg,
     AvgExact,
+    SumExact,
     SumDistinct,
     AvgDistinct,
     Min,
@@ -63,6 +64,7 @@ impl Function {
             Self::Sum => "sum",
             Self::Avg => "avg",
             Self::AvgExact => "avg_exact",
+            Self::SumExact => "sum_exact",
             Self::SumDistinct => "sum_distinct",
             Self::AvgDistinct => "avg_distinct",
             Self::Min => "min",
@@ -96,6 +98,7 @@ impl Function {
             "sum" => Ok(Self::Sum),
             "avg" | "mean" => Ok(Self::Avg),
             "avg_exact" => Ok(Self::AvgExact),
+            "sum_exact" => Ok(Self::SumExact),
             "sum_distinct" => Ok(Self::SumDistinct),
             "avg_distinct" | "mean_distinct" => Ok(Self::AvgDistinct),
             "min" => Ok(Self::Min),
@@ -124,7 +127,7 @@ impl Function {
     }
 
     pub(super) const fn uses_statistics(self) -> bool {
-        self.is_moment() || matches!(self, Self::AvgExact)
+        self.is_moment() || matches!(self, Self::AvgExact | Self::SumExact)
     }
 
     pub(super) const fn is_moment(self) -> bool {

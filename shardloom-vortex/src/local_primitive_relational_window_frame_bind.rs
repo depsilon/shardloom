@@ -50,8 +50,11 @@ pub(super) fn bind(
             .as_nullable(),
     };
     // Validate the explicit primitive-only type contract first. Existing
-    // frame AVG already keeps this exact total for additions and removals.
+    // Framed sums and averages already use this total for additions and removals.
     let function = match function {
+        frame::Function::Aggregate(Aggregate::SumExact) => {
+            frame::Function::Aggregate(Aggregate::Sum)
+        }
         frame::Function::Aggregate(Aggregate::AvgExact) => {
             frame::Function::Aggregate(Aggregate::Avg)
         }

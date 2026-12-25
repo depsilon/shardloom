@@ -2,7 +2,6 @@
 """One input population, complete native scores and winner identity."""
 
 from dataclasses import replace
-import json
 import math
 from pathlib import Path
 import tempfile
@@ -180,32 +179,15 @@ class RetrievalTests(unittest.TestCase):
         self.assertAlmostEqual(idx.avg_doc_length, 11 / 6)
         self.assertEqual(idx.search("y x y", k=4), idx.search("X Y", k=4))
         self.assertEqual(idx.search("z", eligible_ids={3}, k=2)[0]["id"], 3)
-        with self.assertRaises(TypeError):
-            idx.inverted_postings["x"][1] = 50
+        self.assertEqual((idx.document_count, idx.token_count), (6, 11))
+        with self.assertRaises(AttributeError):
+            idx.token_count = 50
         for bad in ({"k1": math.inf}, {"b": -1.0}, {"b": True}, {"b": 1.1}):
             with self.assertRaises(self.ai.AIWorkflowBoundaryError):
                 idx.search("z", k=2, **bad)
-        path = idx.save(self.root / "state.json")
-        original = path.read_text()
-        for patch_state in (
-            lambda payload: payload.update(schema_version="old"),
-            lambda payload: payload.update(tokenizer="unregistered"),
-            lambda payload: payload.update(lowercase="false"),
-            lambda payload: payload["doc_lengths"].append([1, 0]),
-            lambda payload: payload["inverted_postings"]["x"].append([1, 1]),
-            lambda payload: payload["inverted_postings"]["x"].append([999, 1]),
-            lambda payload: payload["inverted_postings"]["x"][0].__setitem__(1, 9),
-        ):
-            payload = json.loads(original)
-            patch_state(payload)
-            path.write_text(json.dumps(payload))
-            with self.assertRaises(self.ai.AIWorkflowBoundaryError) as exc:
-                self.ai.LexicalIndex.load(path)
-            self.assertEqual(exc.exception.code, "SL_AI_CORRUPT_INDEX")
-        for text in ('{"lowercase":true,"lowercase":false}', "{}", "{bad"):
-            path.write_text(text)
-            with self.assertRaises(self.ai.AIWorkflowBoundaryError):
-                self.ai.LexicalIndex.load(path)
+        path = idx.save(self.root / "state.vortex")
+        reopened = self.ai.LexicalIndex.load(self.ctx, path)
+        self.assertEqual(reopened.search("y x", k=4), idx.search("x y", k=4))
 
     def test_generation_checked_through_completion_and_load_does_not_follow_index_paths(self):
         source = self.root / "generation"
@@ -219,17 +201,17 @@ class RetrievalTests(unittest.TestCase):
         gen = self.ai.SourceGenerationToken.from_paths([source])
         idx = self.ai.LexicalIndex.build(self.ctx, self.once(self.table()), id_column="id",
                                          text_column="text", source_generation=gen)
-        path = idx.save(self.root / "saved.json")
-        self.assertNotIn(str(source), path.read_text())
+        path = idx.save(self.root / "saved.vortex")
+        self.assertNotIn(str(source).encode(), path.read_bytes())
         with self.assertRaises(self.ai.AIWorkflowBoundaryError):
-            self.ai.LexicalIndex.load(path)
-        restored = self.ai.LexicalIndex.load(path, source_generation=gen)
+            self.ai.LexicalIndex.load(self.ctx, path)
+        restored = self.ai.LexicalIndex.load(self.ctx, path, source_generation=gen)
         source.write_text("fourth")
         with self.assertRaises(self.ai.AIWorkflowBoundaryError):
             restored.save(path)
         fresh = self.ai.SourceGenerationToken.from_paths([source])
         with self.assertRaises(self.ai.AIWorkflowBoundaryError):
-            self.ai.LexicalIndex.load(path, source_generation=fresh)
+            self.ai.LexicalIndex.load(self.ctx, path, source_generation=fresh)
         with self.assertRaises(self.ai.AIWorkflowBoundaryError):
             restored.search("x", k=2)
 

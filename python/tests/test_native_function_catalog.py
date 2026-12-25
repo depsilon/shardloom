@@ -91,6 +91,9 @@ CASES = {
     "decimal_divide": (["1", "8", "5", "2", "'half_even'"], Decimal("0.12")),
     "abs": (["-7"], 7), "floor": (["-1.2"], -2.0),
     "ceil": (["-1.2"], -1.0), "round": (["-1.5"], -2.0),
+    "alnum_tokens": (["'Aa 7λA_B 7'"], ["Aa", "7", "A", "B", "7"]),
+    "list_length": (["ARRAY[4,2,1]"], 3),
+    "log1p": (["0"], 0.0),
     "lower": (["'É猫'"], "é猫"), "upper": (["'é猫'"], "É猫"),
     "trim": (["'  猫  '"], "猫"), "length": (["'é猫'"], 2),
     "starts_with": (["'é猫'", "'é'"], True),
@@ -216,7 +219,7 @@ class NativeFunctionCatalogTests(unittest.TestCase):
         projected, expected = [], {}
         for name, (arguments, value) in CASES.items():
             values = [literal(argument) for argument in arguments]
-            if name in VECTOR_CASES or name in SPATIAL_CASES:
+            if name in VECTOR_CASES or name in SPATIAL_CASES or name == "list_length":
                 projected.append(getattr(f, name)(*values).alias(name))
                 expected[name] = value
                 continue
@@ -313,7 +316,7 @@ class NativeFunctionCatalogTests(unittest.TestCase):
                             relations={"input": self.tensor_source(context, null=True)})
         self.assertTrue(all(dtype.nullable for _, dtype in query.schema()))
         self.assertEqual(query.collect().to_rows(), ({f"result_{index}": None for index in range(len(expressions))},))
-        for expression in ("ABS(value, 2)", "COALESCE()", "LOWER(value)", "SUBSTR('x',1.2,1)",
+        for expression in ("ALNUM_TOKENS(value)", "LIST_LENGTH(value)", "LOG1P('x')", "ABS(value, 2)", "COALESCE()", "LOWER(value)", "SUBSTR('x',1.2,1)",
                            "DATE_YEAR(value)", "REGEX_MATCH('x', '[')", "UNKNOWN_FUNCTION(value)",
                            "stable_bucket(value, 0, 'x')", "stable_bucket(value, -1, 'x')",
                            "stable_bucket(value, NULL, 'x')", "stable_bucket(value, 2, NULL)",

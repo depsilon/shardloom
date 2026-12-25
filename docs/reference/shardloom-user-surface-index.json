@@ -1467,13 +1467,13 @@
     "schema_version": "shardloom.application_reference.v1",
     "availability": "source_reference",
     "generator": "scripts/write_public_api_reference.py",
-    "source_identity": "137767b68173883371f776415b3b2ab0cf6279e5b6fd612cec3b578aaf4716ce",
+    "source_identity": "6230c27de29ec456e510fa151731a9a5d974cbc4acad76c66c2312c0f7c2b1e8",
     "source_inputs": {
       "Cargo.lock": "61883f57453b610f50b47bbb8bef04defc17917ab9ac725beacd2de97c1885bd",
       "Cargo.toml": "9b7cfbc59c651c800982951f6907a74a85a0b5826384f14a48ccf9fc3eaa3ebf",
       "docs/release/channel-proofs/pypi-v1.4.0-provenance.json": "8c2d92c2b06ccd5ae35ad56de55f0e1e69f9779f5f999da588ced080defbc324",
       "docs/release/package-channel-readiness-matrix.json": "ab0d5a99f05921bbc6d511c2737c8d131df413d725d601ac309e22d747fc318f",
-      "python/src/shardloom/_aggregate_functions.py": "dcf409b8c705608a2aaa96e0f5e9e2d800a390d01ebddbb2e6f9d9b2e4683389",
+      "python/src/shardloom/_aggregate_functions.py": "d6f4f54ef45201b20cef696405e0c9a6b881673a58dc9a7caaf905d706bdae0c",
       "python/src/shardloom/_batch_declarations.py": "70a2768a2b9b1cacfc8bea0247a75906402c650c88f8a174abe8e09ec229bc36",
       "python/src/shardloom/_batch_function.py": "fb620354e0e8856ba5b4bc6bb3f8f0cdaaf27c87e7174ccc39b1016275ada13f",
       "python/src/shardloom/_batch_input.py": "1f0a59ec6ae96bbdc364c87b54b67f3fbb1386df81e300f1839791febcc96f73",
@@ -1500,7 +1500,7 @@
       "python/src/shardloom/_context_routes.py": "3d3ee90cafd6cf61f0dfccee9bcac81d1bb8a4be0fd9729451cbe745a5cabeaf",
       "python/src/shardloom/_context_services.py": "a206c3158ebb0ba85d69498c41e1d56c29dce62adb0848318d0ef0e80899a9bb",
       "python/src/shardloom/_dataframe_catalog.py": "e882711bd5439da0bbb9c37c970868e0d11fecba4d00ebe3bae744326d1d08af",
-      "python/src/shardloom/_deferred_expression.py": "f19827167c1b4979b1d472ab0f4e6d1afe49cf37cba871085fbf06ca83950597",
+      "python/src/shardloom/_deferred_expression.py": "bd7da1208b837bb13aa1dc9ec2d647a14f43d70a42cdcb0de19d64226b94ecee",
       "python/src/shardloom/_exports.py": "ba90c0da03179e3869c417c2c010bd269946bab4c90dc428a04585d1a4a8ca2e",
       "python/src/shardloom/_extension_ids.py": "c256f485197b2fa3b8b4599c3f92fb189fd21de6b467811dbda34a80bb1880f1",
       "python/src/shardloom/_file_sources.py": "8cd94fe337410bd17330a9a8e4fa81afdc25a6d27463c09a340d79fe2752e585",
@@ -1519,7 +1519,7 @@
       "python/src/shardloom/_native_memory.py": "38232e1c4766e7a9810dc3b86ae202348e73ade54eeebe973fdec453221ce0ca",
       "python/src/shardloom/_native_request.py": "a93ee8b33411a4e27e61f18f1b11ba6feadd75326d2a07812901d42f167d0070",
       "python/src/shardloom/_native_stages.py": "76d05f0692094e3312f29b47057c884efd7b540f653ada8e96db57262e9ebf43",
-      "python/src/shardloom/_projection_expressions.py": "3e0958bfee30d35ff37f19cac15b2eb1863c6e3567cafdb6d6742ddb73e37c69",
+      "python/src/shardloom/_projection_expressions.py": "f11cbeeb7582997f899d69abcbb0d8bca6552452ef8ac0eb44436d49d3ba6385",
       "python/src/shardloom/_query_reports.py": "4dac2a892205a4b0edbcff86def86093b55937db9c3f53c1db302f4f05bbfde0",
       "python/src/shardloom/_reductions.py": "949232a86c45a8fa4aa769f7449898596dd2782e47adc4f5173630f3d25b2969",
       "python/src/shardloom/_result_exports.py": "966d7114a028ea7e33046d17f5be211a79861d4416344ddfebf0a8e9d9ef86e7",
@@ -1528,14 +1528,14 @@
       "python/src/shardloom/_runtime_activation.py": "33be5dc26f5a229af7c87530569d333b532d38bea2b4ca9a2564d9ea55c37182",
       "python/src/shardloom/_runtime_validation.py": "6882a4861184d7d0affa01c30360315b61be7d7b03ba0017fed9ef273e5f0de7",
       "python/src/shardloom/_scalar_expressions.py": "823c5938cb3c159877ce38d53142ca6291da8da14082be109ef9c2fca3e3265f",
-      "python/src/shardloom/_scalar_functions.py": "d713028e81bfadcb64dc189d5db182636d8cd3f77e48d8c3c1e1f9a88ea4a316",
+      "python/src/shardloom/_scalar_functions.py": "251233fd5d462c8a2efc9635baa2f935359dd66076150fc61d35fde6f92c8469",
       "python/src/shardloom/_scope.py": "c06c940d1c2cab05ea6fcf1ce1c72907bee8797718fbca805d055a71b5e17053",
       "python/src/shardloom/_session_preparation.py": "a2531440adcc24290a9893a026c37e5d6f68020352d736eabcd6cd2ff59525ae",
-      "python/src/shardloom/_specialized_functions.py": "b234de9535fdb5ec8432806fb9192d5b5ff699557a9cb0411f6e19ac80b480be",
+      "python/src/shardloom/_specialized_functions.py": "3b5a0ca53540a056e8d9ae984aabbeb62cbe07d14a7c043b13ad8da441b0d111",
       "python/src/shardloom/_sql_sources.py": "c3ee41c14df7d970d96a6d5cf7cc36419b070483134b19ba316665d75c6fdaea",
       "python/src/shardloom/_subquery_predicates.py": "e25f841f31e4e1163e28d112b525f7cc81f8d14ac5a34b3698beb8bd183d7ad9",
       "python/src/shardloom/_temporal_expressions.py": "633984a3cf2c14001b072cd38007a5c14650a83ee63add5dae4489209e6860ab",
-      "python/src/shardloom/_temporal_functions.py": "0e64a166fe0a9e386a3626b6c1fff1052616e4b7b2b69be30867f7b75ec6af17",
+      "python/src/shardloom/_temporal_functions.py": "cff69f1918c9635d96488b36b91461bbece3c215980fb2354a2579325f2bf3ab",
       "python/src/shardloom/_text_expressions.py": "09ef1236e0dddb5f9df945c2c86453bd079b41f4dd53b35cde51907c7eb16ede",
       "python/src/shardloom/_timeout.py": "9bbf4b1f411b73ae9f45275bc265daeeeba53a6a2ba0f88ae6f4ca0049bb5033",
       "python/src/shardloom/_unsupported_operation.py": "a0accac8afd2c3062bab4a7375e8c85c8a0b235dd400557e3d9b03fdc67020a6",
@@ -1556,10 +1556,10 @@
       "python/src/shardloom/dbapi.py": "05aa93af721970a99faa5a5a8ddbde8c21ed0d1e03717156ab142dc0747f4d31",
       "python/src/shardloom/errors.py": "79995341f7ad66bd00f9da46bf94c4fbe2c9d140c49e2d18287771a701016c13",
       "python/src/shardloom/execution_resources.py": "62fcda2240be026e02c67b6378373c8bc811ed32b78f31c84d3a8ffdf6e96422",
-      "python/src/shardloom/functions.py": "c7f4bfa7a14b0feeb30fd741360f2d4b3e9cbd4c8ba54a27a11859b2216a5daa",
+      "python/src/shardloom/functions.py": "f498ea812d506dd3ac20f380b59fbe80b571c5693722943fda58516f8da765e0",
       "python/src/shardloom/models.py": "a48b10cb01aa3b90e26cb232784f93fb5d7d2e00f21ceb93770f88121f499eda",
       "python/src/shardloom/notebook.py": "b6c29d9b6c49ae76333be3fffc214ed05721a158bd4356bafdc020fb951207ab",
-      "python/src/shardloom/query.py": "f9c4a40ad82b83f3c75e8e755a8a6a5a5de16fb0dd15c8c658a4dda72a7ad5ca",
+      "python/src/shardloom/query.py": "e85980e11f956cc9c88c0ea0344635e768c75394e60d1112cbae092d8dc55ab0",
       "python/src/shardloom/quickstart.py": "5fa6e3d5b5fc8b136407d12a3698365c5d08fccb56474e50891950b4e34cc2b7",
       "python/src/shardloom/runtime_defaults.py": "eed9c30cbd7e76493105bf4ed8274bffa36dff43e3b286cd9d1867992839f45a",
       "python/src/shardloom/session.py": "a04d1de5ccc8613e054bb64ee7f927337d82fbff41e22e18c819b22a09bfb2e4",
@@ -3927,6 +3927,15 @@
         "summary": "Declare checked absolute value over a column or expression."
       },
       {
+        "name": "alnum_tokens",
+        "namespace": "shardloom.functions",
+        "audience": "application",
+        "kind": "function",
+        "source": "python/src/shardloom/_scalar_functions.py",
+        "signature": "(value) -> 'ColumnExpression'",
+        "summary": "Split text into case-preserving ASCII alphanumeric runs in input order."
+      },
+      {
         "name": "all_source",
         "namespace": "shardloom.functions",
         "audience": "application",
@@ -4431,6 +4440,15 @@
         "summary": "Collect original typed values, including NULLs and duplicates; an empty domain yields NULL."
       },
       {
+        "name": "list_length",
+        "namespace": "shardloom.functions",
+        "audience": "application",
+        "kind": "function",
+        "source": "python/src/shardloom/_specialized_functions.py",
+        "signature": "(value) -> 'ColumnExpression'",
+        "summary": "Count all elements of a native list, including null elements."
+      },
+      {
         "name": "lit",
         "namespace": "shardloom.functions",
         "audience": "application",
@@ -4438,6 +4456,15 @@
         "source": "python/src/shardloom/functions.py",
         "signature": "(value) -> 'ColumnExpression'",
         "summary": "Declare a scalar literal, including null, decimal and naive microsecond datetime values."
+      },
+      {
+        "name": "log1p",
+        "namespace": "shardloom.functions",
+        "audience": "application",
+        "kind": "function",
+        "source": "python/src/shardloom/_scalar_functions.py",
+        "signature": "(value) -> 'ColumnExpression'",
+        "summary": "Declare the native Float64 natural logarithm of one plus the input."
       },
       {
         "name": "lower",
@@ -4771,6 +4798,15 @@
         "source": "python/src/shardloom/_aggregate_functions.py",
         "signature": "(value, *, distinct: 'bool' = False, precision=None, scale=None, rounding=None) -> 'ColumnExpression'",
         "summary": "Declare native SUM, ignoring nulls and optionally using exact distinct membership."
+      },
+      {
+        "name": "sum_exact",
+        "namespace": "shardloom.functions",
+        "audience": "application",
+        "kind": "function",
+        "source": "python/src/shardloom/_aggregate_functions.py",
+        "signature": "(value) -> 'ColumnExpression'",
+        "summary": "Sum primitive numbers with exact accumulation and one Float64 rounding."
       },
       {
         "name": "timestamp_add_seconds",

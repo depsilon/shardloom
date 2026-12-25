@@ -17,17 +17,17 @@ from .query import ColumnExpression, PredicateExpression, col, column
 __all__ = (
     "grouping", "grouping_id",
     "decimal_rescale", "decimal_add", "decimal_subtract", "decimal_multiply", "decimal_divide",
-    "abs", "all_source", "any_source", "array", "array_agg", "avg", "avg_exact", "byte_length", "case_when",
+    "abs", "alnum_tokens", "all_source", "any_source", "array", "array_agg", "avg", "avg_exact", "byte_length", "case_when",
     "cast", "catalog", "ceil", "coalesce", "col", "column", "concat", "contains", "count",
     "collect_set", "count_distinct", "date_add_days", "date_day", "date_diff_days", "date_month",
     "date_sub_days", "date_trunc_minute", "date_year", "dense_rank", "ends_with",
     "arg_max", "arg_min", "corr", "covar_pop", "covar_samp", "exists_source", "extract_minute", "first", "first_value", "floor", "from_base64", "interval_days",
     "interval_hours", "interval_minutes", "interval_seconds", "is_null", "is_not_null", "is_nan", "is_infinite", "is_finite", "signbit",
-    "json_extract", "lag", "last_value", "lead", "left", "length", "list", "lit", "lower",
+    "json_extract", "lag", "last_value", "lead", "left", "length", "list", "list_length", "lit", "log1p", "lower",
     "last", "max", "mean", "mean_distinct", "median", "min", "not_exists_source", "not_regex_match", "nth_value", "null_if",
     "outer", "rank", "regex_domain", "regex_match", "regexp_replace", "replace", "right", "round", "row_in",
     "row_in_source", "row_not_in", "row_not_in_source", "row_number", "scalar_subquery",
-    "stable_bucket", "starts_with", "std", "stddev", "stddev_pop", "stddev_samp", "string_agg", "strptime", "struct", "substr", "substring", "sum", "timestamp_add_seconds",
+    "stable_bucket", "starts_with", "std", "stddev", "stddev_pop", "stddev_samp", "string_agg", "strptime", "struct", "substr", "substring", "sum", "sum_exact", "timestamp_add_seconds",
     "timestamp_day", "timestamp_diff_seconds", "timestamp_hour", "timestamp_minute", "timestamp_month",
     "quantile_cont", "quantile_disc", "timestamp_second", "timestamp_sub_seconds", "timestamp_year", "try_cast", "try_strptime",
     "vector_dimension", "tensor_shape", "vector_values", "vector_element", "vector_slice",
@@ -55,10 +55,18 @@ def catalog() -> tuple[dict, ...]:
     return tuple(load_native().scalar_function_catalog())
 
 
-def _call(name, *expressions):
+def _call(name, *expressions, predicate=False):
     from .query import _expression_inputs
-    return ColumnExpression(f"{name}({','.join(str(value) for value in expressions)})",
-        *_expression_inputs(expressions))
+    kind = PredicateExpression if predicate else ColumnExpression
+    return kind(f"{name}({','.join(str(value) for value in expressions)})", *_expression_inputs(expressions))
+
+
+def _scalar_call(name, *expressions, predicate=False):
+    """Carry scalar calls to the shared typed binder when every operand can bind."""
+    from . import _deferred_expression as deferred
+    result = _call(name, *expressions, predicate=predicate)
+    operands = (value._declaration for value in expressions)
+    return deferred.attach(result, deferred.call(name.lower(), *operands))
 
 
 def grouping(*columns) -> ColumnExpression:
@@ -98,6 +106,7 @@ if _TYPE_CHECKING:
         stable_bucket as stable_bucket,
         replace as replace, null_if as null_if, try_cast as try_cast, coalesce as coalesce,
         cast as cast, lower as lower, upper as upper, trim as trim, is_null as is_null,
+        alnum_tokens as alnum_tokens, log1p as log1p,
         is_nan as is_nan, is_infinite as is_infinite, is_finite as is_finite, signbit as signbit,
         is_not_null as is_not_null, regex_match as regex_match, not_regex_match as not_regex_match,
         contains as contains, starts_with as starts_with, ends_with as ends_with,
@@ -124,7 +133,7 @@ if _TYPE_CHECKING:
     from ._aggregate_functions import (
         list as list, mean as mean, mean_distinct as mean_distinct, variance as variance,
         var as var, stddev as stddev, std as std,
-        sum as sum, sum_distinct as sum_distinct, min as min,
+        sum as sum, sum_exact as sum_exact, sum_distinct as sum_distinct, min as min,
         max as max, first as first, last as last,
         arg_min as arg_min, arg_max as arg_max, array_agg as array_agg,
         collect_set as collect_set, string_agg as string_agg, median as median, quantile_cont as quantile_cont,
@@ -138,7 +147,7 @@ if _TYPE_CHECKING:
         st_isempty as st_isempty, st_npoints as st_npoints, st_xmin as st_xmin, st_ymin as st_ymin,
         st_xmax as st_xmax, st_ymax as st_ymax, st_distance as st_distance,
         st_dwithin as st_dwithin, st_length as st_length, st_contains as st_contains,
-        st_covers as st_covers, vector_dimension as vector_dimension, variant_get as variant_get,
+        st_covers as st_covers, list_length as list_length, vector_dimension as vector_dimension, variant_get as variant_get,
         try_variant_get as try_variant_get, is_variant_null as is_variant_null,
         tensor_shape as tensor_shape, vector_values as vector_values,
         vector_element as vector_element, vector_slice as vector_slice, vector_dot as vector_dot,
@@ -168,7 +177,7 @@ __getattr__, __dir__, _ = _deferred_exports(
             "stable_bucket", "decimal_rescale", "decimal_add", "decimal_subtract", "decimal_multiply",
             "decimal_divide", "abs", "floor", "ceil", "round", "length", "byte_length", "unhex",
             "from_base64", "concat", "substr", "substring", "left", "right", "replace", "null_if",
-            "try_cast", "coalesce", "cast", "lower", "upper", "trim", "is_null", "is_nan",
+            "try_cast", "coalesce", "cast", "alnum_tokens", "log1p", "lower", "upper", "trim", "is_null", "is_nan",
             "is_infinite", "is_finite", "signbit", "is_not_null", "regex_match", "not_regex_match",
             "contains", "starts_with", "ends_with", "_predicate", "regexp_replace", "url_domain",
             "regex_domain", "json_extract",
@@ -184,7 +193,7 @@ __getattr__, __dir__, _ = _deferred_exports(
             "first_value", "last_value", "nth_value", "lag", "lead", "_offset_value",
         ), "_window_functions"),
         **dict.fromkeys((
-            "_aggregate", "sum", "sum_distinct", "min", "max",
+            "_aggregate", "sum", "sum_exact", "sum_distinct", "min", "max",
             "_normalize_aggregate_order_by", "_ordered_aggregate", "first", "last", "arg_min",
             "arg_max", "array_agg", "collect_set", "string_agg", "median", "_quantile",
             "quantile_cont", "quantile_disc", "avg", "avg_exact", "avg_distinct", "var_pop",
@@ -202,7 +211,7 @@ __getattr__, __dir__, _ = _deferred_exports(
         **dict.fromkeys((
             "_spatial_number", "_spatial_predicate", "st_point", "st_emptypoint", "st_x", "st_y",
             "st_isempty", "st_npoints", "st_xmin", "st_ymin", "st_xmax", "st_ymax", "st_distance",
-            "st_dwithin", "st_length", "st_contains", "st_covers", "_vector_operand",
+            "st_dwithin", "st_length", "st_contains", "st_covers", "_list_operand", "list_length",
             "_vector_index", "vector_dimension", "variant_get", "try_variant_get",
             "is_variant_null", "tensor_shape", "vector_values", "vector_element", "vector_slice",
             "vector_dot", "vector_l2_distance", "vector_cosine_similarity", "vector_norm",

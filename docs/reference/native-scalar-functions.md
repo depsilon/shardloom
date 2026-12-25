@@ -9,10 +9,13 @@ This is a source reference. Aggregates, windows, casts and nested constructors h
 All listed functions execute within ShardLoom. The decoded reference-support flag in the
 [JSON catalog](native-scalar-functions.json) describes a test oracle, not an execution fallback.
 
-Definition source SHA-256: `2f3563f7961f17dca1a9668cd9dac4a07d89b8d4ec9a320ca686aa6565aa4f14`.
+Definition source SHA-256: `5b89983ee4d55e2f379a5bf9376f6b96e034cbcb2e5a16db77b3bbe5f9b21605`.
 
 | Function | Aliases | Arguments | Values and types | Null behavior |
 | --- | --- | --- | --- | --- |
+| `list_length` | — | 1 | Return the number of elements, counting null elements and preserving a null parent. list or fixed-size list -> UInt64 | null input produces null; nullable if any input is nullable |
+| `log1p` | — | 1 | Return the natural logarithm of one plus the input under the session float policy. integer in the exact Float64 domain or floating point -> Float64 | null input produces null; nullable if any input is nullable |
+| `alnum_tokens` | — | 1 | Split text into maximal ASCII letter or digit runs, preserving case, order and repetitions. UTF8 -> list of non-null UTF8 runs | null input produces null; nullable if any input is nullable |
 | `stable_bucket` | — | 3 | Map a typed group key and seed to a reproducible bucket from zero through count minus one. Use only for partitioning. flat native key, positive Int64 literal count, UTF8 literal seed -> Int64 | NULL is one reproducible key and returns a non-null bucket |
 | `st_point` | — | 2 | Construct a 2D Point from exactly representable numeric x/y coordinates; two NaNs encode empty and other nonfinite coordinates fail. 2D GeoArrow Point/LineString/Polygon on native coordinates; explicit planar/CRS admission, null/empty distinction and exact predicate decisions | null input produces null; nullable if any input is nullable |
 | `st_emptypoint` | — | 0 | Construct a nonnull empty 2D Point with unknown CRS and planar interpretation. 2D GeoArrow Point/LineString/Polygon on native coordinates; explicit planar/CRS admission, null/empty distinction and exact predicate decisions | null input produces null; nullable if any input is nullable |

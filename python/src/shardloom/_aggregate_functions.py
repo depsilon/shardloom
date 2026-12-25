@@ -186,6 +186,11 @@ def avg(value, *, distinct: bool = False, precision=None, scale=None, rounding=N
 mean = avg
 
 
+def sum_exact(value) -> ColumnExpression:
+    """Sum primitive numbers with exact accumulation and one Float64 rounding."""
+    return _aggregate("SUM_EXACT", value)
+
+
 def avg_exact(value) -> ColumnExpression:
     """Average primitive numbers with exact accumulation and one Float64 rounding."""
     return _aggregate("AVG_EXACT", value)

@@ -1638,14 +1638,14 @@ def _sql_numeric_literal(value: object) -> str:
 
 def _parenthesize_numeric_operand(value: str) -> str:
     text = _require_non_empty("numeric expression", value)
-    if _expression_has_numeric_operator(text) and not (
-        text.startswith("(") and text.endswith(")")
-    ):
+    # A leading and trailing parenthesis can belong to different operands.
+    # Only an operator outside all groups can change the surrounding parse.
+    if _expression_has_numeric_operator(text, top_level=True):
         return f"({text})"
     return text
 
 
-def _expression_has_numeric_operator(value: str) -> bool:
+def _expression_has_numeric_operator(value: str, *, top_level: bool = False) -> bool:
     in_quote = False
     depth = 0
     for index, char in enumerate(value):
@@ -1660,7 +1660,9 @@ def _expression_has_numeric_operator(value: str) -> bool:
         if char == ")":
             depth -= 1
             continue
-        if char in {"*", "/"}:
+        if top_level and depth:
+            continue
+        if char in {"*", "/", "%"}:
             return True
         if char in {"+", "-"} and not _is_unary_numeric_sign(value, index, char):
             return True
@@ -1682,7 +1684,7 @@ def _is_unary_numeric_sign(value: str, index: int, char: str) -> bool:
         ),
         None,
     )
-    return (before is None or before in "(,+-*/") and (
+    return (before is None or before in "(,+-*/%") and (
         after is not None and (after.isdigit() or after == ".")
     )
 

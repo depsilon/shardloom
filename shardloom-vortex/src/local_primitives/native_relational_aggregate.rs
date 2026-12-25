@@ -1942,6 +1942,7 @@ fn update(
         Function::VarPop
         | Function::VarSamp
         | Function::AvgExact
+        | Function::SumExact
         | Function::StddevPop
         | Function::StddevSamp
         | Function::CovarPop
@@ -2026,6 +2027,7 @@ fn final_value<'a>(state: &'a State, measure: &Measure) -> Result<Value<'a>> {
         Function::VarPop
         | Function::VarSamp
         | Function::AvgExact
+        | Function::SumExact
         | Function::StddevPop
         | Function::StddevSamp
         | Function::CovarPop

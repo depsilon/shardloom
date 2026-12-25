@@ -17,7 +17,7 @@ use shardloom_exec::live_memory::LiveMemoryPool;
 enum Family {
     Moments,
     Pair,
-    Average,
+    Exact,
 }
 
 #[derive(Clone, Copy)]
@@ -33,7 +33,7 @@ pub(super) struct Table {
     paired_width: usize,
     values: ReservedVec<Moments>,
     pairs: ReservedVec<PairedMoments>,
-    average_width: usize,
+    exact_width: usize,
     totals: ReservedVec<Total>,
 }
 
@@ -46,11 +46,12 @@ impl Table {
         slots.reserve(spec.measures.len())?;
         let mut width = 0;
         let mut paired_width = 0;
-        let mut average_width = 0;
+        let mut exact_width = 0;
         for (index, measure) in spec.measures.iter().enumerate() {
             let slot = if measure.function.uses_statistics() {
-                let family = if measure.function == Function::AvgExact {
-                    Family::Average
+                let family = if matches!(measure.function, Function::AvgExact | Function::SumExact)
+                {
+                    Family::Exact
                 } else if measure.function.is_pair() {
                     Family::Pair
                 } else {
@@ -70,7 +71,7 @@ impl Table {
                     .copied();
                 Some(existing.unwrap_or_else(|| {
                     let count = match family {
-                        Family::Average => &mut average_width,
+                        Family::Exact => &mut exact_width,
                         Family::Pair => &mut paired_width,
                         Family::Moments => &mut width,
                     };
@@ -93,7 +94,7 @@ impl Table {
             paired_width,
             values: ReservedVec::new(memory)?,
             pairs: ReservedVec::new(memory)?,
-            average_width,
+            exact_width,
             totals: ReservedVec::new(memory)?,
         };
         if spec.groups.is_empty() {
@@ -117,10 +118,10 @@ impl Table {
             .ok_or_else(|| failed("paired statistical state cardinality overflow"))?;
         self.pairs.reserve(count - self.pairs.values.len())?;
         self.pairs.values.resize(count, PairedMoments::default());
-        if self.average_width != 0 {
+        if self.exact_width != 0 {
             let count = groups
-                .checked_mul(self.average_width)
-                .ok_or_else(|| failed("exact average state cardinality overflow"))?;
+                .checked_mul(self.exact_width)
+                .ok_or_else(|| failed("exact total state cardinality overflow"))?;
             self.totals.reserve(count - self.totals.values.len())?;
             self.totals.values.resize(count, Total::default());
         }
@@ -140,13 +141,13 @@ impl Table {
         if slot.owner != measure {
             return Ok(());
         }
-        if slot.family == Family::Average {
+        if slot.family == Family::Exact {
             for (row, group) in ordinals.iter() {
                 if row.is_multiple_of(1024) {
                     context.check_cancelled()?;
                 }
                 if !values.is_null(row)? {
-                    self.totals.values[group * self.average_width + slot.index].observe_number(
+                    self.totals.values[group * self.exact_width + slot.index].observe_number(
                         &values.raw_cell(row)?,
                         true,
                         context.float_policy(),
@@ -220,8 +221,9 @@ impl Table {
     ) -> Result<Option<f64>> {
         let slot = self.slots.values[measure]
             .ok_or_else(|| failed("statistical measure state is absent"))?;
-        if slot.family == Family::Average {
-            self.totals.values[group * self.average_width + slot.index].finish(true)
+        if slot.family == Family::Exact {
+            self.totals.values[group * self.exact_width + slot.index]
+                .finish(function == Function::AvgExact)
         } else if slot.family == Family::Pair {
             self.pairs.values[group * self.paired_width + slot.index]
                 .finish(function.sample(), function == Function::Corr)

@@ -387,6 +387,7 @@ impl Lowerer<'_, '_> {
                 AggregateFunction::VarPop
                     | AggregateFunction::VarSamp
                     | AggregateFunction::AvgExact
+                    | AggregateFunction::SumExact
                     | AggregateFunction::StddevPop
                     | AggregateFunction::StddevSamp
                     | AggregateFunction::CovarPop

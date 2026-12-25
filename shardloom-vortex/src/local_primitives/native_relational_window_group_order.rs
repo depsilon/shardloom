@@ -87,9 +87,8 @@ fn sorted_partitions(
     let denied_before = context.memory().snapshot().denied_reservations;
     let mut partitions = match collect(window, group, context) {
         Ok(partitions) => partitions,
-        Err(ShardLoomError::InvalidOperation(message))
-            if message.starts_with("memory reservation denied:")
-                && context.memory().snapshot().denied_reservations > denied_before =>
+        Err(ShardLoomError::MemoryReservationDenied(_))
+            if context.memory().snapshot().denied_reservations > denied_before =>
         {
             // Collection has not changed the original ordinal workspace. Its
             // temporary leases drop before the original native sort is used.

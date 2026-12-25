@@ -210,7 +210,7 @@ fn typed_unary_repeated_failure_cancellation_and_source_change_release_execution
                     token.cancel();
                     Ok(())
                 } else {
-                    Err(crate::local_primitives::vortex_error(
+                    Err(shardloom_core::ShardLoomError::new(
                         "typed consumer stopped",
                     ))
                 }

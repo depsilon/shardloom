@@ -108,7 +108,6 @@ impl LocalDataset {
         })
     }
 
-    #[cfg(feature = "vortex-local-primitives")]
     pub(crate) fn is_single_file(&self) -> bool {
         matches!(self.membership, Membership::Single)
     }

@@ -22,10 +22,10 @@ mod batches;
 #[path = "public_relational_sources.rs"]
 mod sources;
 pub(super) use batches::run as run_batches;
-#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-pub(super) use sources::prepare_in_session_with_reuse;
 #[cfg(test)]
 pub(crate) use sources::prepare_sql_fixture;
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+pub(super) use sources::{declared_format, declared_reference, prepare_in_session_with_reuse};
 pub(super) use sources::{
     has_file_collection, prepare_declared_primitive, prepare_in_session, prepare_native_in_session,
     prepare_workflow_in_session, source_kinds, visit_declared_files,

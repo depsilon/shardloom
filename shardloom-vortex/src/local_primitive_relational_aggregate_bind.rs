@@ -589,6 +589,7 @@ pub(super) fn reduction_dtype(
         Function::VarPop
         | Function::VarSamp
         | Function::AvgExact
+        | Function::SumExact
         | Function::StddevPop
         | Function::StddevSamp
         | Function::CovarPop
