@@ -9,17 +9,18 @@
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Patent Pending](https://img.shields.io/badge/patent--pending-designs-7c3aed)](#license)
 
-**A unified data processing engine.**
+**ShardLoom is a single-node analytical engine for SQL and DataFrames.**
 
-Read, transform, query, and write data using SQL and DataFrame workflows, with multiple
-input and output formats and one shared execution engine. Use SQL or DataFrames in
-Python, run queries from the command line, or embed ShardLoom in an application.
+Read files where they are, combine SQL and DataFrame operations in one plan,
+and write the result as Vortex or another supported format. The Python API,
+CLI and embedded applications share the Rust engine. If ShardLoom cannot
+execute a query, it returns an error. It never delegates the query to another
+engine.
 
-ShardLoom reduces unnecessary reads, decoding, and intermediate data movement while
-enforcing memory and parallelism limits. The published technical preview supports
-specific local analytical workflows; broader capabilities remain under development.
-
-**[Explore the website](https://shardloom.io/) · [Read the field guide](https://shardloom.io/field-guide/) · [Install and run](https://shardloom.io/field-guide/start-local-proof/)**
+The published technical preview covers [local workflows](docs/release/public-status-matrix.md).
+[Install and run](https://shardloom.io/field-guide/start-local-proof/) ·
+[Field guide](https://shardloom.io/field-guide/) ·
+[Limitations](https://shardloom.io/field-guide/limitations/)
 
 ## First query
 
@@ -66,357 +67,163 @@ Expected values:
 ```
 <!-- END SHARDLOOM QUICKSTART -->
 
-The DataFrame describes the query. `collect()` runs it. ShardLoom chooses a
-memory budget and a parallelism limit when execution begins. To set one or both
-yourself, see [local resource selection](docs/reference/python-api-migration.md#local-resource-selection).
-Continue with [SQL and writing results](https://shardloom.io/field-guide/start-local-proof).
+Reading, filtering and sorting build a lazy plan. `collect()` runs it.
+`to_rows()` converts this small result to Python dictionaries. For a larger
+result, [stream batches or write a file](https://shardloom.io/field-guide/runtime-and-io/).
+
+## Combine a DataFrame and SQL
+
+Which customers paid for at least two orders? A DataFrame selects paid
+orders. SQL counts them by customer. The writer runs both steps in one
+action, then a separate read checks the Vortex file.
+
+This [standalone example](examples/paid-orders/repeat-buyers.py) uses named
+relations and typed parameters, which require the **native Python extension
+on Linux or macOS**. For SQL with the bundled CLI, see the
+[file-based example](examples/paid-orders/quickstart.py).
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import shardloom as sl
+
+with TemporaryDirectory() as tmp, sl.context(transport="native") as ctx:
+    orders = ctx.from_rows([
+        {"customer": "Ada", "order_id": 1, "paid": True},
+        {"customer": "Ada", "order_id": 2, "paid": True},
+        {"customer": "Lin", "order_id": 3, "paid": True},
+        {"customer": "Lin", "order_id": 4, "paid": False},
+    ])
+    paid = orders.filter(sl.col("paid"))
+    repeat_buyers = ctx.sql(
+        "SELECT customer, COUNT(*) AS purchases FROM paid "
+        "GROUP BY customer HAVING COUNT(*) >= :minimum",
+        relations={"paid": paid},
+        parameters={"minimum": 2},
+    )
+    path = Path(tmp) / "repeat-buyers.vortex"
+    receipt = repeat_buyers.write_vortex(path)
+    if receipt.output_commit_status != "committed":
+        raise RuntimeError("The Vortex file was not committed")
+    reopened = ctx.read_vortex(path).collect()
+    print(reopened.to_rows())
+```
+
+The result is `({'customer': 'Ada', 'purchases': 2},)`. Lin has only one
+paid order. Change `minimum` to `1` to include both customers. The name
+`paid` is local to the statement. There is no intermediate file or Python
+row conversion between the filter and the aggregation.
 
 ## New in 1.4.0
 
-Inspect bound inputs before opening a file, choose between a lazy Arrow IPC
-scan and a reusable snapshot, and let compatible joins share work.
-[Release notes](docs/release/v1.4.0-release-notes.md) ·
-[Publication verification](docs/release/v1.4.0-publication-verification.md)
-
-## Features introduced in 1.3.0
-
-Published **1.3.0** packages add rich columns (float vectors, embeddings, tensors, sparse indices, quantized codes, inline binary and nested values), pure-AST `sqlparser` SQL binding with native hash joins, partitioned windows, materialized CTEs and subquery decorrelation, resident `LayoutReader` and byte-range prefetch caching, high-throughput Vortex spill (`16K`–`64K` blocks), optional AI/Foundry/portable-worker modules, and multi-table TPC-H/SSB parity suites. [Release notes](docs/release/v1.3.0-release-notes.md) · [Publication verification](docs/release/v1.3.0-publication-verification.md).
-
-Since v1.1.0, you can also bind a DataFrame to a SQL query, read a local Iceberg, Delta Lake or
-Hudi snapshot, and write multiple results from one execution. Ordinary file
-queries read their input directly. Prepare a Vortex dataset explicitly when
-you want to persist and reuse it. [Prior 1.1.0 release notes](docs/release/v1.1.0-release-notes.md).
-
-- [Compose SQL and DataFrames](docs/reference/connected-programming.md) with named
-  scalar parameters, query-local relations, CTEs, temporal operations and windows.
-- [Read local table snapshots](https://shardloom.io/field-guide/local-tables) with
-  explicit selectors, table visibility and field identity; catalog/remote access
-  and table commits remain separate work.
-- [Run all five interfaces](examples/source-interfaces/run.py) against one small
-  local source, write two outputs from one action and reopen their complete values.
-- [Inspect applied resource decisions](docs/architecture/native-adaptive-acceptance-2026-11-02.md)
-  across the supported source, operator and writer paths. Accounted reservations
-  and physical format limits remain distinct from process memory.
-
-## What Makes ShardLoom Different
-
-ShardLoom combines work avoidance, computation over compressed data, explicit resource
-ownership, and inspectable execution in one engine. These choices connect the whole data path:
-
-**Query interfaces → planning → source access and preparation → native computation → results and storage**
-
-Scheduling, memory management, and execution evidence support that path throughout. The
-sections below explain the engine and its extension contracts; executable combinations and
-release availability follow the [support matrix](docs/release/public-status-matrix.md).
-
-### Planning and interfaces: one shared engine
-
-SQL, DataFrame operations, the command line, and embedded applications describe work for
-the same native execution engine. Readers and writers connect formats to that engine.
-
-- **Shared operators.** Grouping, joins, expressions, ordering, and result ownership serve
-  multiple interfaces and input formats. Each adapter supplies the metadata, selected reads,
-  row identity, and buffer ownership it can actually support.
-- **Demand before preparation.** Planning identifies visible output columns and hidden
-  dependencies such as join keys, filters, and ordering expressions before expensive source
-  work. Supported plans carry demand through joins to exclude unused intermediate payloads.
-- **An explicit execution boundary.** Unsupported requests produce actionable diagnostics.
-  ShardLoom never delegates their execution to Spark, DataFusion, DuckDB, Polars, or another
-  query engine.
-
-> **ShardLoom design:** a common execution contract connecting interfaces, source capabilities,
-> native operators, and evidence.
-
-### Source access and storage: avoid reading work into existence
-
-The first optimization opportunity is often before an operator receives any values.
-
-- **Answer from exact metadata.** Supported requests use established counts or statistics
-  without scanning the corresponding payload.
-- **Prune irrelevant data.** Segment and row-group statistics exclude regions that cannot
-  contribute to a result.
-- **Read the required columns.** Source demand reaches adapters that support selected reads.
-- **Rank before fetching wide payloads.** Eligible bounded-ordering queries read ranking
-  dependencies first, identify winning source positions, and retrieve payload from the source
-  regions containing those winners. Losing regions need not contribute their large text,
-  decimal, or nested payloads.
-- **Keep source identity intact.** Ranking, retrieval, reuse, and completion checks remain
-  tied to the same source generation.
-
-Read granularity remains explicit: an adapter may retrieve whole column chunks from selected
-row groups even when only a few rows survive.
-
-Ordinary local queries read the original source through the shared native source owner. They
-do not require a prepared input file, and an old automatically prepared sibling does not replace
-the original source. SQL, DataFrame, typed relations, embedded workflows and CLI calls share this
-default. Input format and result format remain independently selectable.
-
-When preparation is explicitly requested, reusable structure stays with the data in a `.vortex` artifact:
-native layouts, statistics, and supported derived metadata. Embedded helpers such as string
-lengths or time buckets support later queries without appearing in ordinary `SELECT *` output.
-
-> **Foundation:** Vortex's encoded layouts and metadata, combined with ShardLoom's source-demand
-> and identity contracts.
-
-### Preparation and reuse: retain useful work at the right scope
-
-ShardLoom distinguishes three kinds of reuse:
-
-- **Prepared data and query setup.** Supported sessions retain source handles, validated
-  identities, and eligible query preparation. Repeated execution avoids repeated setup while
-  computing a fresh result. Detected source replacement or mutation invalidates reuse.
-- **Completed expressions.** Within a supported execution scope, an identical completed
-  expression supplies another consumer. Matching includes types, function options, and other
-  semantic parameters; reuse preserves conditional domains and observable errors.
-- **Explicit materialized relations.** A declared materialized intermediate computes its
-  complete input once per action and supplies that completed native relation to subsequent
-  references. It uses existing memory and optional spill machinery. A later action recomputes it.
-
-Merely naming a query does not create a persistent answer cache. Partial or failed
-intermediates cannot become reusable completed relations.
-
-> **Inspiration:** compiler common-subexpression elimination and explicit dataflow reuse.
-
-### Native computation: use the representation the data already has
-
-ShardLoom tries to compute against encoded values before expanding them into a more expensive
-representation.
-
-- **Repetition becomes computational structure.** Supported kernels consume dictionary codes,
-  constant values, and run values with repetition counts. Repeated values contribute their
-  multiplicity without independent reconstruction for every row.
-- **Grouping and membership share exact keys.** Grouping, DISTINCT, joins, and related
-  operations share native key identity and equality. Group ordinals can be established once
-  per batch and reused across measures. Hash matches still require equality checks;
-  dictionary codes remain tied to their value domains.
-- **Typed execution removes repeated interpretation.** Numeric operations bind supported
-  physical types and operations before entering batch loops. Compatible aggregate updates
-  reuse prepared work. Prepared string kernels reuse batch-level access, temporal extraction
-  computes the requested component, and eligible arithmetic keeps literal operands scalar.
-- **Proven dependencies remove redundant work.** Where a derived grouping value can be
-  reconstructed from another key without changing semantics, it need not remain an independent
-  physical key.
-
-These optimizations preserve exact DISTINCT, complete grouping equality, NULL behavior,
-numeric overflow rules, and declared floating-point semantics.
-
-> **Inspiration:** compressed database execution, weighted algebra, and compiler dependency analysis.
-
-The same native operator foundation supports richer analytical composition:
-
-- As-of joins with explicit direction, tolerance, and duplicate handling.
-- Elapsed-time and calendar windows, including daylight-saving and month-end policies.
-- Resampling, gap filling, and interpolation.
-- Decimal precision, scale, and rounding after exact accumulation where supported.
-- Strict and extended floating-point policies with defined NaN, infinity, and signed-zero behavior.
-- Grouping sets, filtered aggregates, ordered collections, and recursive queries.
-
-These capabilities share native value, memory, cancellation, and spill contracts.
-
-### Ordering and reduction: narrow candidates before expensive final work
-
-When a query needs a small ordered result, supported strategies retain a bounded candidate
-set. Ordering keys and row locations can remain separate from wide payloads until selected
-rows need gathering. Rich-value paths extend this to decimal and nested payloads while
-preserving validation and independent output ownership.
-
-Selected grouped top-K strategies also separate candidate discovery from expensive final
-work. Conservative bounds identify possible winners; exact recount or deferred measure
-evaluation completes the answer. Exclusion requires evidence that a candidate cannot affect
-the result, including ordering and tie rules.
-
-Late materialization therefore connects source access, ordering, grouping, and output construction.
-
-> **Inspiration:** information-retrieval ranking and candidate reduction followed by exact evaluation.
-
-### Scheduling and runtime control: bounded work with inspectable decisions
-
-ShardLoom's runtime-control model connects work shape to resources and execution evidence.
-
-**Capillary work units** describe bounded, typed pieces of supported work. Their contracts
-carry source ranges, projection and filter references, artifact identity, ownership, and
-resource information, giving scheduling and completion checks a concrete unit to reason about.
-
-> **ShardLoom design:** connect each work unit's data requirements, resource obligations, and evidence.
-
-**PulseWeave** organizes automatic control into four cooperating components:
-
-- **FlowInventory — control unfinished work.** Bound ready and in-flight work using memory,
-  parallelism, and downstream capacity.
-
-  *Inspiration: Kanban and work-in-progress limits.*
-
-- **ScarcityLedger — make resource pressure comparable.** Represent memory, queue capacity,
-  decoding, sink pressure, and spill constraints as deterministic decision inputs.
-
-  *Inspiration: resource pricing and electricity-market allocation.*
-
-- **EndoPulse — adjust from observed pressure.** Use a completed local window's feedback to
-  inform the next window's work shape and concurrency, with decisions local to the run.
-
-  *Inspiration: endocrine regulation and slow feedback control.*
-
-- **ProofBound — gate automatic application.** Require the relevant route, resource,
-  correctness, and execution evidence before a policy can be treated as applied.
-
-  *ShardLoom design: make evidence requirements part of runtime control.*
-
-Dynamic work shaping uses these concepts to reason about splitting oversized work, combining
-small units, or holding work for memory or downstream capacity. Application is scoped to
-supported local routes; reports distinguish applied controls from advisory decisions and
-blocked capabilities. See the [control model](docs/architecture/pulseweave-runtime-control.md).
-
-ShardLoom 1.4.0 sizes the next admitted batch, conversion window, queue task or
-spill block using shared headroom. It preserves the caller's memory and lane
-ceilings. Complete IPC messages, Avro blocks, metadata and operator state can
-require a minimum allocation even when the requested batch is small.
-Execution is blocked if a required allocation exceeds the caller's memory ceiling.
-
-### Memory and data movement: ownership follows the work
-
-Buffers, retained operator state, and results carry explicit ownership and memory reservations
-through supported execution boundaries.
-
-- **Controlled buffer transfer.** Proven private reader buffers can transfer into native
-  ownership without another copy. Eligibility depends on provenance, lifetime, and retained capacity.
-- **Bounded retention.** Operators retain required state; queues and output buffering limit
-  accumulated unfinished work.
-- **Independent result lifetimes.** Supported results remain valid after source or producer
-  closure, with reservations attached to the surviving data.
-- **Native spill.** Supported stateful operations move state into ShardLoom-managed temporary
-  runs under explicit spill policy.
-- **Defined cleanup.** Cancellation, allocation refusal, producer failure, and unsuccessful
-  publication release task-owned resources through their established lifecycle.
-
-Reservations cover accounted engine resources, rather than total process memory. Spill
-support is specific to the operator and value domain.
-
-> **ShardLoom design:** carry resource responsibility with data and state across operator boundaries.
-
-### Formats, datasets, and integrations: explicit boundaries around the engine
-
-The adapter architecture separates file representation, dataset semantics, and transport.
-This keeps shared computation independent of the source and destination format.
-
-| Boundary | Families and responsibilities |
+| Task | How it works |
 | --- | --- |
-| Native storage | Vortex arrays, files, and dataset metadata, preserving the most information. |
-| Columnar and structured files | Parquet, Arrow IPC/Feather, ORC, and Avro, with explicit logical-type, encoding, framing, and metadata contracts. |
-| Text files | CSV and the TSV/delimited family; JSON, JSONL, and NDJSON, with explicit schemas, quoting, framing, and rich-value representations. |
-| Dataset organization | Directories, globs, manifests, partitions, and multi-file collections, with membership, schema, ordering, and generation identity. |
-| Enterprise format extensions | Workbook contracts such as XLSX, including worksheet selection, cached formula values, dates, precision, and format limits. |
-| Local table snapshots | Iceberg v1/v2, admitted Delta reader profiles and Hudi Copy-on-Write v8/v9 resolve table state and visibility before native computation. Catalogs, remote reads and table writes remain outside these read-only profiles. |
-| Transport integration contracts | S3, ADLS/Azure Blob, GCS, and HTTP own authentication, selected-range access, retries, and publication while reusing file adapters and native computation. |
+| Start a local session | `sl.context()` lets Rust choose missing memory and parallelism limits when execution starts. [Set either or both](docs/reference/python-api-migration.md#local-resource-selection) to control the allocation. |
+| Inspect a native plan | `frame.explain(check=True)` lists bound inputs without opening data files. `frame.route(check=True)` checks the requested action. Actual reads and resource decisions appear at execution. |
+| Choose how to use Arrow IPC | `ctx.read_arrow_ipc(path)` scans lazily. `ctx.from_arrow_ipc(source)` uses PyArrow to import a reusable snapshot. After import you can close the stream or remove the original file. |
+| Reuse work in joins | The planner carries column requirements through grouped inputs. Compatible references can share a Vortex read or one ordered index for two existence checks. |
 
-The [I/O contract](docs/architecture/native-universal-io-performance-coverage-2026-10-24.md)
-also defines shared demand across adapters, mixed-format queries, explicit one-computation
-multi-output requests, format-aware writer layout, and independent readback. Individual
-adapter capabilities determine which combinations execute and which require diagnostics.
-The [local table reader contract](docs/architecture/native-local-table-readers-2026-11-02.md)
-records exact version, schema, delete, checkpoint and timeline limits; a readable
-Parquet file alone does not establish a valid table snapshot.
+[1.4.0 release notes](docs/release/v1.4.0-release-notes.md) ·
+[Verified packages](docs/release/v1.4.0-publication-verification.md) ·
+[Changes in 1.3.0](docs/release/v1.3.0-release-notes.md) ·
+[Changes in 1.1.0](docs/release/v1.1.0-release-notes.md)
 
-Platform integration follows the same separation. The optional
-[Foundry integration contract](docs/architecture/native-foundry-integration-2026-10-25.md)
-places dataset access, managed Iceberg, incremental changes, and safe output publication
-around ordinary ShardLoom SQL/DataFrame computation. Platform hosting does not change the
-engine that performs the query.
+## What makes ShardLoom different
 
-> **ShardLoom design:** separate format, dataset, table, transport, and platform contracts around
-> one native execution engine.
+Consider a query that filters orders, ranks them by amount and returns a
+long description for the top 100. An eligible plan can read the filter
+and ranking fields first, retain the winning row positions, then fetch
+descriptions only from regions that contain winners. If the reader can
+address only whole column chunks, it may still read neighboring rows.
 
-### Rich data and application workflows: extend through declared contracts
+| Stage | What the engine can avoid | What it has to check |
+| --- | --- | --- |
+| Plan | Drop unused fields and answer exact counts from metadata. | Preserve filter, join, ordering and validation dependencies, even if they are absent from the output. |
+| Read | Use source statistics to skip regions and reuse columns already in memory. | The file generation, row positions and requested columns must match. A partial read cannot stand in for the full source. |
+| Compute | Use dictionary codes, repeated values and match positions without expanding each row. | Compare keys within the correct dictionary. Keep duplicates, nulls, numeric rules and error order intact. |
+| Schedule | Size batches and limit work in flight using the remaining memory and worker allowance. | Keep reservations until the last owner releases the data. An indivisible input block can still exceed the allowance. |
+| Deliver | Keep results columnar and feed multiple writers from one action. | Check each output's types, metadata limits and commit status. |
 
-The extension architecture gives richer workloads explicit places in the same data lifecycle:
+[Source-aware execution](docs/architecture/source-aware-execution-review-2026-12-13.md#what-an-ordinary-request-can-use)
+connects these decisions. For eligible file operations, [FileKernel](shardloom-vortex/src/local_primitive_native_pipeline.rs)
+keeps the original declaration available for column selection and ownership
+checks. [Chrysalis](docs/rfcs/0045-partial-native-source-coverage.md)
+tracks which retained columns cover the requested rows. Capillary work units
+carry the ranges and reservations. [PulseWeave](docs/architecture/pulseweave-runtime-control.md)
+can change the size and number of batches in flight. FlowInventory limits
+unfinished work. ScarcityLedger compares pressure on memory, queues and
+writers. EndoPulse uses a completed batch window to adjust the next one.
+ProofBound checks the evidence before a policy can take effect. Reports
+distinguish a suggested change from one the engine applied.
 
-- **Application batch functions** declare input/output schemas, NULL and determinism rules,
-  resource ownership, cancellation, and external effects at the application-code boundary.
-- **Rich-data lifecycle contracts** cover nested values, binary payloads, vectors, embeddings,
-  and tensors through retain, select/filter/join, stream/spill, write, reopen, and export.
-  Managed external binary objects add their own ownership and lazy-access requirements.
-- **Model-data interfaces** define typed batches, streaming/indexed loaders, sample order,
-  duplicates, epoch identity, and worker partitioning for consumers such as PyTorch and Hugging Face.
-- **Feature and retrieval contracts** cover persisted fitted state, point-in-time features,
-  exact filtered vector search, and lexical/hybrid retrieval with explicit quality semantics.
-- **Model and API calls** belong at declared effectful boundaries, with permissions and result
-  provenance visible to the surrounding native workflow.
+### Direct reads and reusable Vortex files
 
-These are [extension](docs/rfcs/0011-modular-extensibility-sql-udf-unstructured-llm-api-embeddings.md),
-[rich-data](docs/architecture/native-rich-data-lifecycle-2026-10-24.md), and
-[AI-data](docs/architecture/native-ai-data-workflows-2026-10-24.md) contracts; a type declaration
-or available upstream provider alone does not grant executable support.
+**Universal I/O applies to ordinary reads.** You can read Parquet and write
+Vortex, or read Vortex and write Parquet. Choose the input and output independently.
+Readers and writers handle their own format rules. The plan, operators and
+memory accounting are shared.
 
-The 1.4.0 native Python API admits the scoped
-[application batch-function API](docs/reference/application-batch-functions.md)
-for trusted, deterministic, row-preserving Rust/Python code inside native plans.
-It validates declared schemas and output ownership, exposes conversions, and
-preserves cancellation and action failures. Plugin loading, sandboxed UDFs and
-portable callback execution through the stock CLI remain separate contracts.
+- **Direct read.** Use `ctx.read_parquet(path)` or `ctx.read_vortex(path)`.
+  The original file remains the source. There is no required conversion job.
+- **Explicit preparation.** Call `ctx.prepare_vortex(source, destination)` to
+  create a reusable native file. Read the destination with `ctx.read_vortex(destination)`.
+  Preparing a file is separate from executing queries against it.
+- **Reuse within a query or session.** A matching source can supply retained
+  columns, indexes or a completed intermediate. Naming a DataFrame alone
+  does not cache its result. Changed inputs invalidate reuse.
 
-> **Design principle:** keep native computation composable while making application code,
-> model execution, and external effects explicit.
+[Run the five-interface example](examples/source-interfaces/run.py) to check
+the same result through DataFrames, SQL, typed relations, embedded workflows
+and the CLI. It also writes two files in one action and checks each readback.
 
-### Results and writers: preserve useful native structure
+### Inputs, outputs and limits
 
-A result can remain executable columnar data. Supported results retain native arrays,
-logical types, validity, and ownership for further computation, batch delivery, or writing,
-avoiding reconstruction through Python rows or JSON when the consumer can use native data.
+| Data | Where to start |
+| --- | --- |
+| Native storage | [Vortex](https://shardloom.io/field-guide/runtime-and-io/) preserves the most type and layout information. A file written by ShardLoom remains a Vortex file. |
+| Local files | [Format coverage](docs/architecture/native-universal-io-performance-coverage-2026-10-24.md) covers supported combinations of Parquet, Arrow IPC, ORC, Avro, CSV, delimited text, JSON and JSON Lines. Read and write support can differ by type. |
+| Local tables | [Iceberg, Delta Lake and Hudi snapshots](docs/architecture/native-local-table-readers-2026-11-02.md) have explicit version and visibility rules. These local readers do not commit table changes. |
+| Analytics | [SQL and DataFrame composition](docs/reference/connected-programming.md) covers typed parameters, joins, grouping, windows and temporal operations. |
+| Application data | [Rich columns](docs/reference/rich-columns.md) include vectors, embeddings, tensors, nested values and binary objects. [Trusted batch functions](docs/reference/application-batch-functions.md) require declared schemas and an admitted runtime. |
 
-Vortex is the highest-fidelity persistence target. Local compatibility writers cover
-**Parquet, Arrow IPC, Avro, ORC, CSV, JSON, and JSONL/NDJSON** within their schema and
-representation contracts. Output statistics describe actual result values; format-specific
-type and metadata limits remain explicit. Large outputs use bounded batch delivery and
-writer-owned state under the applicable resource contract.
-
-- **Zero-decode:** an operation consumes an encoded representation.
-- **Zero-copy:** a boundary transfers or shares buffers without copying them.
-
-A route may provide either, both, or neither. Execution evidence makes these properties
-and their boundaries inspectable.
-
-> **Foundation:** columnar interoperability, extended with ShardLoom's ownership and completion contracts.
-
-### Execution evidence: explain the work to people and software
-
-Structured evidence connects source admission, preparation, execution, and output. Reports
-identify available observations of providers, reads, pruning, representation changes,
-materialization, resource decisions, and completion checks. Planned capabilities remain
-distinct from performed work.
-
-Execution certificates connect those observations to the source, operation, and output.
-Deterministic diagnostics and machine-readable reports give developers and agents a stable
-way to inspect behavior, including `fallback_attempted=false` and `external_engine_invoked=false`.
-
-Correctness checks and reproducible benchmarks establish their own evidence. An available
-optimization alone does not establish a performance improvement; the
-[benchmark methodology](https://shardloom.io/field-guide/benchmark-methodology) defines
-the comparison boundary.
-
-> **ShardLoom design:** connect execution decisions and their evidence throughout the data lifecycle.
+The memory limit covers tracked engine allocations. Python, application
+buffers and other process memory can add to that total. Native spill is
+available for specific operators and types under an explicit policy.
+[Resource examples](https://shardloom.io/field-guide/resources/) explain
+how to choose limits and investigate a rejected allocation.
 
 ## Architecture
 
-**Input formats → ShardLoom engine → Output formats**
+Vortex supplies columnar representations, encodings and native storage.
+An operation can preserve an encoding while copying a buffer, or share a
+buffer after decoding. The [execution model](https://shardloom.io/field-guide/execution-model/)
+explains zero-decode and zero-copy separately. Execution reports expose
+`fallback_attempted=false` and `external_engine_invoked=false` alongside
+the work observed for a request.
 
-ShardLoom uses Vortex's columnar representations, encodings, and file-format
-capabilities within its execution and storage architecture. Its planning, execution,
-resource management, and user interfaces form one ShardLoom system. Vortex is the
-highest-fidelity persistence target; other formats have explicit type and metadata
-limits. A Vortex file written by ShardLoom remains a Vortex file, with any additional
-metadata or required extensions documented separately.
+### In the source tree after 1.4.0
 
-The architecture guide explains [work scheduling — PulseWeave — and bounded execution
-tasks](https://shardloom.io/field-guide/compute-flow/#where-the-differentiators-apply),
-including which controls are active and which are only reported as available.
+The [published packages](docs/release/v1.4.0-publication-verification.md)
+reflect the tagged release. Check the [phase plan](docs/architecture/phased-execution-plan.md#current-execution)
+for newer source changes and remaining verification. Before switching
+builds, [check which saved artifacts need rebuilding](docs/release/public-status-matrix.md#using-a-checkout-after-140).
+
+- [Foundry transforms](docs/architecture/native-foundry-integration-2026-10-25.md)
+  have local tests for file selection, staged outputs and checkpoint recovery.
+  A real enrollment still needs to verify deployment and transaction readback.
+- [Portable workers](docs/architecture/native-serverless-execution-2026-11-08.md)
+  have local artifact and retry checks. A managed host must still establish
+  remote reads, deployment and billing.
+- [AI data workflows](docs/architecture/native-ai-data-workflows-2026-10-24.md)
+  use shared operations for fitted features and retrieval. Local consumer
+  checks cover specific packages. Scale and retrieval measurements remain open.
 
 ## Autonomous development and shared reuse
 
-The autonomous development framework used to build ShardLoom was translated into the
-sister project [Noetloom](https://github.com/depsilon/noetloom) for shared reuse across
-projects. Noetloom carries forward project-specific guidance, phased implementation,
-verification, repair, and continuity across sessions as a portable development method.
+[Noetloom](https://github.com/depsilon/noetloom) adapts ShardLoom's approach to
+phased development, verification and repair for use in other projects.
 
-## Explore the Field Guide
+## Explore the field guide
 
 | Start with | What you will find |
 | --- | --- |

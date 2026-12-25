@@ -176,10 +176,13 @@ for the distinction between loading data and preparing a query.</p>
 <code dir="auto">write_json</code>, and <code dir="auto">write_jsonl</code>. Read their
 <a href="/field-guide/runtime-and-io#write-results">fidelity and publication limits</a>.</p>
 <div class="sl-heading-wrapper level-h2"><h2 id="connected-sql-in-140">Connected SQL in 1.4.0</h2><a class="sl-anchor-link" href="#connected-sql-in-140"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore="true">Section titled “Connected SQL in 1.4.0”</span></a></div>
-<p>Published 1.4.0 packages support named scalar parameters and query-local
-DataFrame bindings through <code dir="auto">ctx.sql(..., parameters=..., relations=...)</code>. Parameters bind scalar values, while
-<code dir="auto">relations</code> binds existing lazy plans for that query; neither substitutes SQL
-fragments or identifiers. See the
+<p>On Linux and macOS, use the native extension to
+<a href="/field-guide/sql#bind-a-dataframe-and-a-parameter">bind a DataFrame and a parameter</a>
+in one statement. Pass named scalar values in <code dir="auto">parameters</code> and existing
+lazy plans in <code dir="auto">relations</code> to <code dir="auto">ctx.sql(...)</code>. A scalar cannot replace a
+column name or a SQL fragment. With the bundled CLI, use
+<a href="/field-guide/start-local-proof#express-the-same-work-in-sql">SQL over a file</a>.
+See the
 <a href="https://github.com/depsilon/shardloom/blob/main/docs/reference/connected-programming.md#names-parameters-and-schemas">connected SQL and DataFrame reference</a>
 for binding rules and limits.</p>
 <span id="keep-results-native"></span>

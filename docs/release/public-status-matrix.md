@@ -40,6 +40,37 @@ support bundles remain local/redacted and remote telemetry/upload surfaces remai
 
 ## Local Engine Maturity
 
+### Published 1.4.0
+
+Use the [release notes](v1.4.0-release-notes.md) for local resource defaults,
+native input inspection, Arrow IPC snapshots and shared query changes.
+The [publication record](v1.4.0-publication-verification.md) ties those
+features to the tag, binaries and package checks. Python examples using
+named DataFrame relations and typed SQL parameters require the native
+extension on Linux or macOS. The file-based [first workflow](../../examples/paid-orders/quickstart.py)
+also runs with the bundled CLI.
+
+### Using a checkout after 1.4.0
+
+The following changes are in source after the release tag. A checkout can
+still display `1.4.0`. Record its Git commit and use a matching Python
+client, extension and CLI. If you use one of these optional features,
+check the saved state before switching builds.
+
+| Affected state | What to do on the newer source |
+| --- | --- |
+| [Training splits](../architecture/native-ai-data-workflows-2026-10-24.md#single-read-splits-and-historical-feature-eligibility) | Keep the original labels to reproduce an experiment. Regenerate the whole population before mixing assignments. `shardloom.bucket.v1` uses the native key encoding. |
+| [Fitted features](../architecture/native-ai-data-workflows-2026-10-24.md#fit-once-and-apply-the-same-feature-state) | Refit v1 state on the same training population for v2. Keep its category mapping with the model that consumes it. |
+| [Lexical index](../architecture/native-ai-data-workflows-2026-10-24.md#native-lexical-integration-contract) | Rebuild v1 and v2 indexes for the v3 Vortex layout. Keep the corpus and source generation together. |
+| [Compact vector comparison](../architecture/native-ai-data-workflows-2026-10-24.md#explicit-affine-comparison-contract) | Check the report version. The v2 evaluator compares exact and reconstructed scores on one input. A shortlist can miss an exact result. |
+| [Foundry incremental checkpoint](../architecture/native-foundry-integration-2026-10-25.md#local-integration-and-recovery) | Start from a complete snapshot at a new checkpoint path for v2. Keep the prior checkpoint separate. Transform entry points require the native transport. |
+| [Local portable worker](../rfcs/0047-portable-serverless-worker-and-durable-artifacts.md#local-worker-integration-contract) | The job stays at v1. Use v2 prepared and result manifests and v2 evidence. The host must retire old v1 manifests separately. The worker cannot reclaim them. |
+
+These changes concern specific saved artifacts and reports. They do not
+require rewriting ordinary Vortex files. The [phase plan](../architecture/phased-execution-plan.md#current-execution)
+tracks live host, Foundry enrollment and AI scale checks separately from
+local tests. No remote service is enabled by installing the package.
+
 <a id="current-source-additions-after-100"></a>
 
 ### Published 1.3.0 additions since 1.1.0

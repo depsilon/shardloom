@@ -40,27 +40,41 @@ semantics. Decimal arithmetic binds exact output metadata before execution.
 Explicit `NULLS FIRST` or `NULLS LAST` controls NULL placement independently of
 ascending/descending ordering. Unsupported expressions fail without another engine.
 
-Published 1.4.0 packages support named scalar parameters and query-local DataFrame
-bindings to `ctx.sql(...)`.
-For example:
+## Bind a DataFrame and a parameter
+
+For named scalar parameters and query-local DataFrame bindings, use the native
+Python extension on Linux or macOS. With the bundled CLI, start with
+[SQL over a local file](#query-a-local-file).
+
+In this example the DataFrame supplies the rows and the parameter sets
+the minimum value. Both belong to the same query.
 
 ```python
 import shardloom as sl
 
-with sl.context(transport="native", memory_bytes=64 << 20,
-                max_parallelism=2) as ctx:
+with sl.context(
+    transport="native"
+) as ctx:
     source = ctx.sequence(0, 5)
     query = ctx.sql(
-        "SELECT value FROM input WHERE value >= :minimum ORDER BY value",
+        "SELECT value FROM input "
+        "WHERE value >= :minimum "
+        "ORDER BY value",
         relations={"input": source},
         parameters={"minimum": 2},
     )
-    assert query.collect().to_rows() == (
-        {"value": 2}, {"value": 3}, {"value": 4},
+    rows = query.collect().to_rows()
+    assert rows == (
+        {"value": 2},
+        {"value": 3},
+        {"value": 4},
     )
 ```
 
-Parameters bind scalar values and `relations` binds lazy plans for this query.
+The value of `minimum` is bound separately from the SQL. Change it to
+`4` and the expected result becomes `({"value": 4},)`. The
+[repeat buyers example](https://github.com/depsilon/shardloom/blob/main/examples/paid-orders/repeat-buyers.py)
+uses the same pattern with aggregation and checks the saved Vortex file.
 See the [connected programming reference](https://github.com/depsilon/shardloom/blob/main/docs/reference/connected-programming.md#names-parameters-and-schemas)
 for named types, scoping and validation details. The
 [local table snapshot guide](/field-guide/local-tables) covers the published
@@ -68,6 +82,6 @@ Iceberg, Delta and Hudi reader profiles and their explicit selectors.
 
 ## Deliver the result
 
-The SQL plan supports collection, supported batch iteration, and named writers.
-Use the [same result contract](/field-guide/python-surface#consume-results) as
-DataFrame plans. The example interpolates only its own generated local path.
+Use `collect()` for small results. For larger results, choose a supported
+batch iterator or writer. SQL and DataFrames share the
+[same result contract](/field-guide/python-surface#consume-results).

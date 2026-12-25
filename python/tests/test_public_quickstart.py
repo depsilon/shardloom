@@ -12,10 +12,13 @@ import io
 import os
 from pathlib import Path
 import re
+import runpy
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / "examples/paid-orders/quickstart.py"
+REPEAT_BUYERS = SOURCE.with_name("repeat-buyers.py")
+BUYERS = ({"customer": "Ada", "purchases": 2},)
 EXPECTED = ({"order_id": 1, "status": "paid"}, {"order_id": 3, "status": "paid"})
 
 
@@ -31,6 +34,14 @@ def snippets() -> dict[str, str]:
 
 
 class PublicQuickstartStructureTests(unittest.TestCase):
+    def test_readme_composition_matches_the_runnable_example(self) -> None:
+        example = REPEAT_BUYERS.read_text(encoding="utf-8")
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        program = example[example.index("from pathlib import Path"):].strip()
+        self.assertEqual(readme.count(f"```python\n{program}\n```"), 1)
+        self.assertIn(repr(BUYERS), readme)
+        ast.parse(example)
+
     def test_all_published_snippets_are_executable_python(self) -> None:
         regions = snippets()
         self.assertEqual(set(regions), {"setup", "dataframe", "sql", "write", "cleanup"})
@@ -79,6 +90,18 @@ class InstalledPublicQuickstartTests(unittest.TestCase):
         # Complete native data remains usable after client close and source cleanup.
         self.assertTrue(namespace["ctx"].closed)
         self.assertEqual(namespace["result"].to_rows(), EXPECTED)
+
+    def test_repeat_buyers_from_sql_through_vortex(self) -> None:
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            values = runpy.run_path(str(REPEAT_BUYERS))
+        self.assertEqual(output.getvalue().splitlines(), [repr(BUYERS)])
+        self.assertTrue(values["ctx"].closed)
+        self.assertFalse(values["path"].exists())
+        self.assertEqual(values["receipt"].output_commit_status, "committed")
+        self.assertEqual(values["reopened"].to_rows(), BUYERS)
+        for result in (values["receipt"], values["reopened"]):
+            self.assertFalse(result.fallback_attempted)
+            self.assertFalse(result.external_engine_invoked)
 
     def test_installed_default(self) -> None:
         self._exercise(None)

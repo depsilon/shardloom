@@ -1,8 +1,9 @@
 # ShardLoom Python
 
-Use SQL or lazy DataFrames in Python with the ShardLoom engine. Read, transform,
-query, and write data through familiar interfaces and supported formats. Start
-with `sl.context(...)` and select the resource settings that suit your workload.
+Use SQL or lazy DataFrames in Python with the ShardLoom engine.
+You can combine both in one Rust execution plan. Start with `sl.context()`
+to run locally. ShardLoom can choose a memory budget and worker limit,
+or you can set either one.
 
 <a id="local-use"></a>
 
@@ -62,6 +63,9 @@ begins. Supply either limit or both on `sl.context(...)` to control that choice.
 The [first workflow](https://shardloom.io/field-guide/start-local-proof) also
 shows how to query with SQL, write the results and reopen the file.
 
+For differences between the published wheel and a checkout, see the
+[support matrix and saved-state guide](https://github.com/depsilon/shardloom/blob/main/docs/release/public-status-matrix.md#using-a-checkout-after-140).
+
 ## More tasks
 
 - [Python and DataFrames](https://shardloom.io/field-guide/python-surface)
@@ -81,16 +85,17 @@ for local resource selection, Arrow IPC snapshots and shared execution changes.
 
 ## Compose queries and reuse data
 
-Pass named scalar parameters and query-local DataFrames to `ctx.sql(...)`
-with `parameters=` and `relations=`. The same plan can read a local file or
-a supported Iceberg, Delta Lake or Hudi snapshot.
-[SQL and DataFrame composition](https://github.com/depsilon/shardloom/blob/v1.4.0/docs/reference/connected-programming.md) ·
-[Local table snapshots](https://shardloom.io/field-guide/local-tables).
+On the **native Linux and macOS wheels**, bind a DataFrame to a SQL statement
+with `relations=` and pass a typed scalar with `parameters=`. The
+[repeat buyers example](https://github.com/depsilon/shardloom/blob/main/examples/paid-orders/repeat-buyers.py)
+filters orders, groups them with SQL, writes Vortex and reopens the committed
+file. The [first workflow](https://shardloom.io/field-guide/start-local-proof)
+also shows SQL over a file for the bundled CLI transport.
 
-The five-interface example checks the same two ordered rows through each
-interface, then reopens two outputs and an explicitly prepared Vortex file.
-It passes with the installed macOS ARM64 GitHub wheel and its bundled CLI.
-[Run the tagged example](https://github.com/depsilon/shardloom/blob/v1.4.0/examples/source-interfaces/run.py).
+- [SQL and DataFrame composition](https://github.com/depsilon/shardloom/blob/v1.4.0/docs/reference/connected-programming.md)
+- [Local Iceberg, Delta Lake and Hudi snapshots](https://shardloom.io/field-guide/local-tables)
+- [Compare five interfaces](https://github.com/depsilon/shardloom/blob/v1.4.0/examples/source-interfaces/run.py)
+  with two outputs from one action and an explicitly prepared Vortex file.
 
 <a id="source-only-native-python-api"></a>
 
