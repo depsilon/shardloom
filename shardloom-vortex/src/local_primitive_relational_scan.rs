@@ -31,7 +31,7 @@ impl super::PreparedVortexRelational {
         context: &NativeExecutionContext<'_>,
     ) -> usize {
         #[cfg(not(all(feature = "vortex-write", feature = "universal-format-io")))]
-        let _ = (input, context);
+        let _ = (self, input, context);
         #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
         if batch_rows == super::BATCH_ROWS
             && !self.batch_sources.is_empty()

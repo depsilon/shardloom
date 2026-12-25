@@ -132,7 +132,9 @@ impl<'a> Ready<'a> {
             Self::Resident(resident) if !selected.is_empty() => {
                 resident.bind_membership(&left, context)?
             }
-            _ => None,
+            Self::Resident(_) => None,
+            #[cfg(feature = "vortex-write")]
+            Self::Ordered(_) => None,
         };
         for row in selected.iter() {
             if row.is_multiple_of(1024) {
