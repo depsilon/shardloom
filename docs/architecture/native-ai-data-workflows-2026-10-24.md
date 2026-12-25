@@ -30,18 +30,51 @@ owns plan composition, functions and explicit application batch functions;
 publication and transport boundaries. Warm source reuse supplies bounded,
 generation-checked retained state, not cached query answers.
 
-Current source has native Arrow batch delivery in
-[`capsules.rs`](../../shardloom-python/src/capsules.rs) and Arrow/NumPy export in
-[`_batches.py`](../../python/src/shardloom/_batches.py). These are integration
-seams, not proof of model-ready shape, worker or ownership semantics.
-[`native_payload_schema.rs`](../../shardloom-vortex/src/native_payload_schema.rs)
-excludes Float16 from native scalar admission and admits selected temporal
-extensions; [`native_arrow_conversion.rs`](../../shardloom-vortex/src/native_arrow_conversion.rs)
-also excludes Float16 and maps selected temporal extensions. The
-[`extension capability matrix`](../../shardloom-vortex/src/extension_type_capability.rs)
-and [`status surfaces`](../../shardloom-cli/src/status_capabilities.rs) still
-describe vector/tensor execution and TurboQuant blockers. Extend real shared
-providers and retire blockers only with executable evidence.
+The current workspace pins Vortex 0.93.0. See the shared
+[vector](../../shardloom-vortex/src/native_vector_arrow.rs) and
+[tensor](../../shardloom-vortex/src/native_tensor_arrow.rs) boundaries for
+the admitted Float16, fixed-shape and variable-shape payloads. Admission is
+per type, operation and layout. Model delivery uses the same lazy plan,
+[native Arrow stream](../../shardloom-python/src/capsules.rs) and result
+ownership as the other Python clients.
+
+### CPU consumer handoff
+
+- [Typed batches](../../python/src/shardloom/_model_batches.py) project the
+  declared features, IDs and labels before opening a native frame. Iteration
+  requests columnar batches from the existing producer. Plain `iter_batches()`
+  keeps its ordinary report delivery. Already collected data and Arrow streams
+  enter at the batch boundary. Casts and shape changes need explicit permission.
+  Request `writable=True` for an independent copy before mutation.
+- [StreamingDataset](../../python/src/shardloom/_model_datasets.py) starts its
+  factory on first demand. It applies null policy before worker striding,
+  shuffles within bounded consecutive windows, then batches across physical
+  chunk boundaries. The same input order, seed, epoch and worker configuration
+  reproduce the same sample order. Only the final short batch is eligible for
+  `drop_last`. Close the dataset on early exit. A path generation token detects
+  metadata changes in the source tree. It cannot lock a mutable source.
+- `IndexedDataset` retains the projected logical result. Use
+  `max_retained_bytes` to cap its referenced Arrow buffers, counting a shared
+  buffer once. The cap covers neither temporary allocations nor client memory.
+  An overrun fails explicitly. The adapter reads sorted unique positions and
+  restores request order and multiplicity, including repeated indices.
+- Use `DataLoader(..., batch_size=None)` with either
+  [PyTorch adapter](../../python/src/shardloom/_torch_datasets.py). Spawn
+  requires a serializable plan factory. Only worker zero opens a given stream
+  so opaque factories run once. The map adapter supports grouped sampler
+  indices and multiple workers. For Hugging Face use
+  `as_hf_iterable_dataset(stream).iter(batch_size=...)`. The adapter requires
+  the optional `datasets` ArrowExamplesIterable provider and passes Arrow tables
+  without fingerprinting a live plan.
+- In an environment containing an installed candidate wheel, PyArrow, torch
+  and datasets, run `python -IB python/tests/ai_consumer_handoff.py` from the
+  checkout. Seven local CPU tests passed on macOS arm64, Python 3.13.13,
+  PyArrow 26.0.1, torch 2.16.0 and datasets 5.2.0. They cover duplicate
+  identities, labels, empty results, sliced values, isolated writes, spawned
+  workers, cancellation and error propagation. The clients stay optional.
+  Model execution, accelerator transfer and throughput are outside this proof.
+
+### Earlier provider reviews
 
 Historical 0.85 source review: the supplied upstream review identifies
 concrete Vector/FixedShapeTensor types, vector scalar functions and a brute-force
@@ -52,19 +85,15 @@ current Python documentation are distinct evidence; none certifies a ShardLoom
 interface. The installed 0.85.0 preview edition lists tensor/vector type and
 function IDs, but those edition declarations alone are not callable
 implementation proof. In 0.90 the preview declaration is empty; that does not
-establish the availability or absence of separate optional provider APIs. Check
-the exact 0.90 crates, features, registration and callable paths when this
-package starts. Its scan `StrictSortedBuffer` requires strictly increasing
+establish the availability or absence of separate optional provider APIs. The 0.90 scan `StrictSortedBuffer` requires strictly increasing
 indices, reinforcing the indexed adapter's reorder/duplicate-restoration contract.
 A cosine-threshold full-scan helper is not a top-K operator
 or ANN index. Keep upstream providers inside approved `shardloom-vortex`
 boundaries with dependency/license review and native certificates.
 
 The [controlled 0.90 refresh](native-vortex-provider-refresh-2026-10-24.md)
-provides the current provider baseline and records specific activated paths.
-Verify each type and function against its own admission evidence when this
-package starts; the refresh does not establish vector/tensor or rich-type
-admission. Retain this package's logical result identity,
+records the baseline at that time. Verify each type against its own admission
+evidence on the pinned release. Retain this package's logical result identity,
 arbitrary sample-order/duplicate restoration, epoch and ownership contracts;
 upgrading the scanner does not implement those consumer semantics by itself.
 

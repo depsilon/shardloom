@@ -2186,13 +2186,16 @@ portable-serverless/Foundry acceptance unchanged.
   search, evaluated opt-in int8 compact-vector comparison (recording upstream
   `vortex-turboquant` 0.74.0 is omitted and `exact_globally=false`), empty-dataset / repeated-index /
   mutation-isolation / partial-publication rollback safety, and mixed scalar+vector+media+nested-struct
-  `.vortex` reopen across separate processes. Optional external PyTorch/Hugging Face consumer wheel
-  handoff remains unverified in zero-dependency core environments until those optional external packages
-  are installed.
+  `.vortex` reopen across separate processes. The [optional installed-wheel handoff](../../python/tests/ai_consumer_handoff.py)
+  passed with real PyTorch and Hugging Face Datasets clients on macOS arm64. Shared projection,
+  bounded shuffle, indexed buffer accounting, spawned workers, early close and worker errors
+  have local coverage. Grouped splits and effective-time feature eligibility still need review.
   Follow the [item-22 package](native-ai-data-workflows-2026-10-24.md), preserving
   typed model-ready batches, source generations, ownership and retrieval semantics.
   Execution checklist:
   - [x] Complete typed batches, loaders and persisted fitted feature state.
+  - [x] Verify optional CPU consumers against an installed wheel.
+  - [ ] Verify single-read splits with missing groups and both feature time constraints.
   - [x] Complete exact filtered retrieval and the selected lexical/hybrid workflows.
   - [x] Verify mixed workflow fidelity, resources and feature-specific acceptance.
 
