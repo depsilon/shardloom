@@ -74,7 +74,11 @@ impl Connection for LocalConnection {
         Python::attach(|py| {
             let batch = self.bridge.bind(py).call_method1(
                 "get_info",
-                (schemas::GET_INFO_SCHEMA.as_ref().to_pyarrow(py)?, codes),
+                (
+                    schemas::GET_INFO_SCHEMA.as_ref().to_pyarrow(py)?,
+                    codes,
+                    shardloom_vortex::UPSTREAM_ARROW_PROVIDER_VERSION,
+                ),
             )?;
             RecordBatch::from_pyarrow_bound(&batch).map(batch_reader)
         })

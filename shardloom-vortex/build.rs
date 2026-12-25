@@ -53,6 +53,10 @@ fn main() {
                         .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
             })
             .unwrap_or_else(|| panic!("the {name} adapter requires an exact version pin"));
+        if name == "ARROW" {
+            // Keep the dotted version for durable identities and ADBC metadata.
+            println!("cargo:rustc-env=SHARDLOOM_UPSTREAM_ARROW_PROVIDER_VERSION={version}");
+        }
         println!(
             "cargo:rustc-env=SHARDLOOM_{name}_ADAPTER_VERSION={}",
             version.replace('.', "_")

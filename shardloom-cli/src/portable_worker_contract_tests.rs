@@ -269,6 +269,14 @@ fn portable_worker_checks_typed_artifact_keys_before_creating_store_entries() {
             ..current.clone()
         },
         DurablePreparedSourceIdentity {
+            provider_arrow_version: "old".into(),
+            ..current.clone()
+        },
+        DurablePreparedSourceIdentity {
+            provider_vortex_version: "old".into(),
+            ..current.clone()
+        },
+        DurablePreparedSourceIdentity {
             authorization_scope_id: "../other".into(),
             ..current.clone()
         },
@@ -464,6 +472,28 @@ fn portable_worker_never_exposes_a_manifest_redirect_or_an_oversized_manifest() 
         .durable_root
         .join("committed/request/manifest.json");
     let original_manifest = fs::read(&manifest_path).unwrap();
+    assert_eq!(
+        report.provider_arrow_version,
+        shardloom_vortex::UPSTREAM_ARROW_PROVIDER_VERSION
+    );
+    assert_eq!(
+        manifest.provider_arrow_version,
+        report.provider_arrow_version
+    );
+    assert_eq!(
+        manifest.provider_vortex_version,
+        report.provider_vortex_version
+    );
+    for field in ["provider_arrow_version", "provider_vortex_version"] {
+        let mut stale = serde_json::to_value(&manifest).unwrap();
+        stale[field] = "old".into();
+        replace(&manifest_path, &serde_json::to_vec(&stale).unwrap());
+        assert!(
+            store
+                .read_committed_manifest("request")
+                .is_err_and(|e| e.to_string().contains("invalid committed result manifest"))
+        );
+    }
     manifest.output_rel_path = "other".to_string();
     replace(&manifest_path, &serde_json::to_vec(&manifest).unwrap());
     assert!(

@@ -31,6 +31,9 @@ fn test_vortex_fixture(name: &str) -> std::path::PathBuf {
 pub const UPSTREAM_VORTEX_PROVIDER_VERSION: &str =
     env!("SHARDLOOM_UPSTREAM_VORTEX_PROVIDER_VERSION");
 
+/// Exact Arrow array version shared by the native adapters and package metadata.
+pub const UPSTREAM_ARROW_PROVIDER_VERSION: &str = env!("SHARDLOOM_UPSTREAM_ARROW_PROVIDER_VERSION");
+
 // Report-only adapter/API inventory and metadata posture.
 pub use adapter::{
     VortexAdapterCapability, VortexAdapterCapabilityReport, VortexAdapterCapabilityStatus,
