@@ -57,8 +57,26 @@ impl Binder<'_> {
         {
             return Ok(());
         }
-        let Some((rows, single)) = self.held_rows(pair.source)? else {
-            return Ok(());
+        let (rows, single): HeldRows = match pair.source {
+            SourceIndex::File(index) => (self.sources.values[index].file().row_count(), None),
+            #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+            SourceIndex::Batch(index) => {
+                let input = &mut self.batch_sources.values[index];
+                let (Some(local), Some(usage)) = (&mut input.local, input.usage.shared_read())
+                else {
+                    return Ok(());
+                };
+                let Some(rows) = local.hold_complete_extent(self.session, &self.cancellation)?
+                else {
+                    return Ok(());
+                };
+                (rows, Some((index, usage)))
+            }
+            #[cfg(not(all(feature = "vortex-write", feature = "universal-format-io")))]
+            SourceIndex::Batch(_) => return Ok(()),
+            SourceIndex::Memory(_) => return Ok(()),
+            #[cfg(feature = "vortex-write")]
+            SourceIndex::OwnedArray(_) => return Ok(()),
         };
         // INTERSECT can replace a tiny right index with all left keys,
         // so only fixed-width keys qualify. EXCEPT already interns the
@@ -105,24 +123,6 @@ impl Binder<'_> {
         }
         *target = replacement;
         Ok(())
-    }
-
-    fn held_rows(&mut self, source: SourceIndex) -> Result<Option<HeldRows>> {
-        Ok(match source {
-            SourceIndex::File(index) => Some((self.sources.values[index].file().row_count(), None)),
-            #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-            SourceIndex::Batch(index) => {
-                let input = &mut self.batch_sources.values[index];
-                let (Some(local), Some(usage)) = (&mut input.local, input.usage.shared_read())
-                else {
-                    return Ok(None);
-                };
-                local
-                    .hold_complete_extent(self.session, &self.cancellation)?
-                    .map(|rows| (rows, Some((index, usage))))
-            }
-            _ => None,
-        })
     }
 }
 
@@ -362,7 +362,9 @@ fn scan(mut node: &Node) -> Option<(SourceIndex, &DatasetUri, Option<&PredicateE
                 let index = match source {
                     ScanSource::File(index) => SourceIndex::File(*index),
                     ScanSource::Batch { index, .. } => SourceIndex::Batch(*index),
-                    _ => return None,
+                    ScanSource::Memory(_) => return None,
+                    #[cfg(feature = "vortex-write")]
+                    ScanSource::OwnedArray { .. } => return None,
                 };
                 return Some((index, source_uri, predicate.as_ref()));
             }
