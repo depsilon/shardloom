@@ -3,7 +3,13 @@
 
 from __future__ import annotations
 
+import json
+import os
+from pathlib import Path
 import re
+import tempfile
+from collections.abc import Mapping
+from typing import Any
 
 from .errors import NO_FALLBACK_REASON, ShardLoomError
 from .models import Diagnostic, FallbackStatus
@@ -57,3 +63,18 @@ def _validate_identifier(name: str, label: str = "column") -> str:
             f"{label} {name!r} must be a valid SQL identifier",
         )
     return name
+
+
+def _atomic_write_json(path: Path, payload: Mapping[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = json.dumps(payload, indent=2, sort_keys=True, allow_nan=False) + "\n"
+    fd, tmp_name = tempfile.mkstemp(prefix=".sl-ai-", suffix=".json", dir=path.parent)
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, path)
+    finally:
+        tmp_path.unlink(missing_ok=True)

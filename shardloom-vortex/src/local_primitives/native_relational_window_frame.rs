@@ -31,28 +31,6 @@ pub(super) use input::{Input, Resident};
 pub(super) use shared_identity::can_share;
 pub(super) use state::{State, Value};
 
-/// Resident frames and ordered DISTINCT boundary events share value semantics.
-pub(super) fn observe_number(
-    total: &mut super::native_float_total::Total,
-    value: &super::native_relational_keys::Cell,
-    add: bool,
-    policy: shardloom_core::FloatPolicy,
-) -> shardloom_core::Result<()> {
-    use super::native_relational_keys::Cell;
-    match value {
-        Cell::NegativeInteger(n) => total.observe_integer(i128::from(*n), add),
-        Cell::NonnegativeInteger(n) => total.observe_integer(i128::from(*n), add),
-        _ => {
-            let number = super::native_relational_aggregate::number(value)?;
-            if add {
-                total.add(number, policy)
-            } else {
-                total.remove(number)
-            }
-        }
-    }
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Function {
     Aggregate(Aggregate),

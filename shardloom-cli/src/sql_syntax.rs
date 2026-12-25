@@ -468,6 +468,7 @@ enum AggregateFunction {
     Count,
     Sum,
     Avg,
+    AvgExact,
     Min,
     Max,
     VarPop,
@@ -485,6 +486,7 @@ enum AggregateFunction {
     ArgMin,
     ArgMax,
     List,
+    CollectSet,
     StringAgg,
 }
 
@@ -1465,6 +1467,7 @@ impl AggregateFunction {
             "count" => Self::Count,
             "sum" => Self::Sum,
             "avg" | "mean" => Self::Avg,
+            "avg_exact" => Self::AvgExact,
             "min" => Self::Min,
             "max" => Self::Max,
             "var_pop" => Self::VarPop,
@@ -1482,6 +1485,7 @@ impl AggregateFunction {
             "arg_min" => Self::ArgMin,
             "arg_max" => Self::ArgMax,
             "list" | "array_agg" => Self::List,
+            "collect_set" => Self::CollectSet,
             "string_agg" => Self::StringAgg,
             _ => return None,
         })
@@ -1492,6 +1496,7 @@ impl AggregateFunction {
             Self::Count => "count",
             Self::Sum => "sum",
             Self::Avg => "avg",
+            Self::AvgExact => "avg_exact",
             Self::Min => "min",
             Self::Max => "max",
             Self::VarPop => "var_pop",
@@ -1509,6 +1514,7 @@ impl AggregateFunction {
             Self::ArgMin => "arg_min",
             Self::ArgMax => "arg_max",
             Self::List => "list",
+            Self::CollectSet => "collect_set",
             Self::StringAgg => "string_agg",
         }
     }

@@ -1467,13 +1467,13 @@
     "schema_version": "shardloom.application_reference.v1",
     "availability": "source_reference",
     "generator": "scripts/write_public_api_reference.py",
-    "source_identity": "9450cfdbd8d8bf37b17ad24ecfe124e808a15f173cc48b02440c20c308b8cb75",
+    "source_identity": "fe1ab8c5feca460ead5082d5a1ab1e6255ef58c3f72fe6e6807829f88422a5a4",
     "source_inputs": {
       "Cargo.lock": "61883f57453b610f50b47bbb8bef04defc17917ab9ac725beacd2de97c1885bd",
       "Cargo.toml": "9b7cfbc59c651c800982951f6907a74a85a0b5826384f14a48ccf9fc3eaa3ebf",
       "docs/release/channel-proofs/pypi-v1.4.0-provenance.json": "8c2d92c2b06ccd5ae35ad56de55f0e1e69f9779f5f999da588ced080defbc324",
       "docs/release/package-channel-readiness-matrix.json": "ab0d5a99f05921bbc6d511c2737c8d131df413d725d601ac309e22d747fc318f",
-      "python/src/shardloom/_aggregate_functions.py": "1e9b00151ff045deb9066a131b4bd5931b0ac38e9c052c64ee3708bbbc03daec",
+      "python/src/shardloom/_aggregate_functions.py": "dcf409b8c705608a2aaa96e0f5e9e2d800a390d01ebddbb2e6f9d9b2e4683389",
       "python/src/shardloom/_batch_declarations.py": "70a2768a2b9b1cacfc8bea0247a75906402c650c88f8a174abe8e09ec229bc36",
       "python/src/shardloom/_batch_function.py": "fb620354e0e8856ba5b4bc6bb3f8f0cdaaf27c87e7174ccc39b1016275ada13f",
       "python/src/shardloom/_batch_input.py": "1f0a59ec6ae96bbdc364c87b54b67f3fbb1386df81e300f1839791febcc96f73",
@@ -1556,7 +1556,7 @@
       "python/src/shardloom/dbapi.py": "05aa93af721970a99faa5a5a8ddbde8c21ed0d1e03717156ab142dc0747f4d31",
       "python/src/shardloom/errors.py": "79995341f7ad66bd00f9da46bf94c4fbe2c9d140c49e2d18287771a701016c13",
       "python/src/shardloom/execution_resources.py": "62fcda2240be026e02c67b6378373c8bc811ed32b78f31c84d3a8ffdf6e96422",
-      "python/src/shardloom/functions.py": "58d4d36e53a54aeaca223c62a1f29df8fba6c167abf735bf460494ace1dfb48d",
+      "python/src/shardloom/functions.py": "819199aac07abbfa2a4041949bdaa50ba81905f0624a3bb1e2154f508f66bc09",
       "python/src/shardloom/models.py": "a48b10cb01aa3b90e26cb232784f93fb5d7d2e00f21ceb93770f88121f499eda",
       "python/src/shardloom/notebook.py": "b6c29d9b6c49ae76333be3fffc214ed05721a158bd4356bafdc020fb951207ab",
       "python/src/shardloom/query.py": "f9c4a40ad82b83f3c75e8e755a8a6a5a5de16fb0dd15c8c658a4dda72a7ad5ca",
@@ -3972,6 +3972,15 @@
         "summary": "Declare native AVG, ignoring nulls and optionally using exact distinct membership."
       },
       {
+        "name": "avg_exact",
+        "namespace": "shardloom.functions",
+        "audience": "application",
+        "kind": "function",
+        "source": "python/src/shardloom/_aggregate_functions.py",
+        "signature": "(value) -> 'ColumnExpression'",
+        "summary": "Average primitive numbers with exact accumulation and one Float64 rounding."
+      },
+      {
         "name": "byte_length",
         "namespace": "shardloom.functions",
         "audience": "application",
@@ -4069,6 +4078,15 @@
         "source": "python/src/shardloom/_aggregate_functions.py",
         "signature": "(value=None) -> 'ColumnExpression'",
         "summary": "Count all rows with no argument; otherwise count non-null values."
+      },
+      {
+        "name": "collect_set",
+        "namespace": "shardloom.functions",
+        "audience": "application",
+        "kind": "function",
+        "source": "python/src/shardloom/_aggregate_functions.py",
+        "signature": "(value) -> 'ColumnExpression'",
+        "summary": "Return distinct non-null values in ascending order, or NULL if none remain."
       },
       {
         "name": "count_distinct",

@@ -37,6 +37,85 @@ fn collection(descending: bool) -> Measure {
 }
 
 #[test]
+fn collect_set_keeps_one_directory_and_releases_it_after_denial_or_cancellation() {
+    let key = DType::Primitive(PType::U64, Nullability::NonNullable);
+    let mut measure = collection(false);
+    measure.function = Function::CollectSet;
+    measure.separator = None;
+    let text = DType::Utf8(Nullability::NonNullable);
+    measure.dtype = DType::List(text.clone().into(), Nullability::Nullable);
+    measure.selection = Some(SelectionSpec {
+        fields: vec![("text".into(), text.clone())],
+        names: vec![],
+        order: vec![],
+    });
+    measure.distinct_fields = vec![("group".into(), key.clone()), ("value".into(), text)].into();
+    let spec = Spec {
+        fields: vec![
+            ("group".into(), key.clone()),
+            ("values".into(), measure.dtype.clone()),
+        ],
+        groups: vec![("group".into(), key)].into(),
+        group_names: vec!["group".into()].into(),
+        measures: vec![measure],
+    };
+    for cancel in [false, true] {
+        let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
+        let memory = session.memory().clone();
+        let cancellation = CancellationToken::default();
+        let completed = session.with_native_execution_context(&cancellation, |context| {
+            let mut aggregate = Aggregate::new(&spec, context.memory())?;
+            for labels in [["z", "a", "z", "z"], ["b", "a", "z", "a"]] {
+                let array = StructArray::new(
+                    FieldNames::from(["group", "text"]),
+                    vec![
+                        PrimitiveArray::from_iter([0u64, 1, 0, 1]).into_array(),
+                        VarBinViewArray::from_iter_str(labels).into_array(),
+                    ],
+                    4,
+                    Validity::NonNullable,
+                )
+                .into_array();
+                aggregate.consume(&array, context, 1)?;
+            }
+            let Some(Distinct::Rows(rows)) = &aggregate.distinct.values[0] else {
+                panic!("set output needs original typed values");
+            };
+            assert_eq!(rows.rows(), 4);
+            let mut outputs = 0;
+            aggregate.finish(context, 1, &mut |batch| {
+                assert_eq!(batch.len(), 1);
+                outputs += 1;
+                Ok(())
+            })?;
+            assert_eq!(outputs, 2);
+            let held = if cancel {
+                cancellation.cancel();
+                None
+            } else {
+                let current = memory.snapshot();
+                Some(memory.reserve(current.limit_bytes - current.reserved_bytes)?)
+            };
+            let error = aggregate
+                .finish(context, 1, &mut |_| panic!("published a partial result"))
+                .unwrap_err();
+            if !cancel {
+                assert!(error.to_string().contains("reservation denied"), "{error}");
+            }
+            drop(held);
+            Ok(())
+        });
+        if cancel {
+            assert!(completed.is_err());
+        } else {
+            completed.unwrap();
+        }
+        drop(session);
+        assert_eq!(memory.snapshot().reserved_bytes, 0);
+    }
+}
+
+#[test]
 fn ordered_collection_uses_the_checked_range_and_keeps_late_replacements() {
     let session = ResidentVortexSession::new(2 << 20, 1).unwrap();
     let memory = session.memory().clone();
@@ -69,11 +148,11 @@ fn ordered_collection_uses_the_checked_range_and_keeps_late_replacements() {
                         context,
                     )?;
                 }
-                let proven = state.order_domains_prevalidated(&spec, context)?;
+                let proven = state.order_domains_prevalidated(&spec, &[], context)?;
                 assert!(proven);
                 #[cfg(debug_assertions)]
                 let observation = super::super::native_relational_observation::Session::start();
-                let column = state.finish(0, &spec.measures[0], 0..1, proven, context)?;
+                let column = state.finish(0, &spec.measures[0], 0..1, None, proven, context)?;
                 #[cfg(debug_assertions)]
                 {
                     let work = observation.finish();

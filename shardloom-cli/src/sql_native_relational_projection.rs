@@ -386,6 +386,7 @@ impl Lowerer<'_, '_> {
                 aggregate.function,
                 AggregateFunction::VarPop
                     | AggregateFunction::VarSamp
+                    | AggregateFunction::AvgExact
                     | AggregateFunction::StddevPop
                     | AggregateFunction::StddevSamp
                     | AggregateFunction::CovarPop
@@ -395,6 +396,7 @@ impl Lowerer<'_, '_> {
                     | AggregateFunction::QuantileCont
                     | AggregateFunction::QuantileDisc
                     | AggregateFunction::List
+                    | AggregateFunction::CollectSet
                     | AggregateFunction::StringAgg
             )
         {

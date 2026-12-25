@@ -49,6 +49,14 @@ pub(super) fn bind(
             .ok_or_else(|| failed("window value function requires an argument"))?
             .as_nullable(),
     };
+    // Validate the explicit primitive-only type contract first. Existing
+    // frame AVG already keeps this exact total for additions and removals.
+    let function = match function {
+        frame::Function::Aggregate(Aggregate::AvgExact) => {
+            frame::Function::Aggregate(Aggregate::Avg)
+        }
+        other => other,
+    };
     let quantile_level = if let Function::Aggregate(measure) = declaration {
         Aggregate::parse(&measure.function)?.quantile_level(measure.quantile_level)?
     } else {
@@ -196,6 +204,9 @@ fn aggregate_function(
         ));
     }
     let function = Aggregate::parse(&measure.function)?;
+    if function == Aggregate::CollectSet {
+        return Err(failed("collect_set requires scalar or grouped reduction"));
+    }
     function.validate_separator(measure.separator.as_deref())?;
     if !function.is_ordered_value() && !measure.order_by.is_empty() {
         return Err(failed(

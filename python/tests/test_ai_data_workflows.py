@@ -713,6 +713,246 @@ class AIWorkflowNativeIntegrationTests(unittest.TestCase):
                     ctx, frame, id_column="id", time_column="ts", train_end=4, validation_end=2,
                 )
 
+    def test_fitting_reduces_once_for_projected_files_and_one_shot_batches(self) -> None:
+        import shardloom as sl
+        from shardloom.query import LazyFrame
+
+        table = self.pa.table({
+            "id": [91, 93, 93, 96, 97, 99],
+            "x": [1., 3., None, 9., 12., None],
+            "g": ["猫", "red", None, "", "red", "猫"],
+            "ignored": [True] * 6,
+        })
+        path = self.root / "train.parquet"
+        self.pq.write_table(table, path, row_group_size=1)
+        calls, summaries = [], []
+        collect = LazyFrame.collect
+
+        def batches():
+            calls.append("begin")
+            yield from table.select(["x", "g"]).to_batches(max_chunksize=2)
+            calls.append("end")
+
+        def record(frame, *args, **kwargs):
+            result = collect(frame, *args, **kwargs)
+            summaries.append(result)
+            return result
+
+        spec = FeaturePipelineSpec(numeric_columns=("x",), categorical_columns=("g",), impute_strategy="median")
+        with sl.context(transport="native", memory_bytes=64 << 20) as ctx:
+            stream = ctx.from_batches(batches(), schema={"x": "float64", "g": "utf8"}, streaming=True)
+            with patch.object(LazyFrame, "collect", record):
+                disk = FittedFeaturePipeline.fit(ctx, ctx.read_parquet(path), spec)
+                self.assertEqual(calls, [])
+                live = FittedFeaturePipeline.fit(ctx, stream, spec)
+            self.assertEqual(calls, ["begin", "end"])
+            self.assertEqual(len(summaries), 2)
+            for receipt in summaries:
+                self.assertEqual(receipt.to_arrow().num_rows, 1)
+            for field in ("projected", "physical_leaf"):
+                self.assertEqual(summaries[0].envelope.field_int(f"native_source_demand_{field}_columns"), 2)
+            self.assertEqual(disk.input_schema, (("x", "float64"), ("g", "utf8")))
+            self.assertEqual(disk.to_dict(), live.to_dict())
+            self.assertEqual(live.numeric_params["x"]["impute_value"], 6.0)
+            self.assertEqual(live.category_vocabularies["g"], {"": 1, "red": 2, "猫": 3})
+
+    def test_fitting_parameters_match_population_after_imputation(self) -> None:
+        import statistics
+        import shardloom as sl
+
+        data = {
+            "mixed": [2, 9, None, 20, 12, None],
+            "odd": [3, 3, 7, 8, 13, None],
+            "empty": [None] * 6,
+            "full": [8, 2, 5, 7, 1, 3],
+            "constant": [8] * 6,
+        }
+        table = self.pa.table({k: self.pa.array(v, self.pa.int32()) for k, v in data.items()})
+        with sl.context(transport="native", memory_bytes=64 << 20) as ctx:
+            frame = ctx.from_arrow_table(table)
+            for impute in ("mean", "median", "constant"):
+                for scale in ("standard", "minmax", "none"):
+                    spec = FeaturePipelineSpec(tuple(data), impute_strategy=impute, impute_constant=-9, scale_strategy=scale)
+                    model = FittedFeaturePipeline.fit(ctx, frame, spec)
+                    actual = model.transform(ctx, frame).collect(check=True).to_arrow()
+                    for name, values in data.items():
+                        with self.subTest(impute=impute, scale=scale, name=name):
+                            observed = [x for x in values if x is not None]
+                            fill = -9.
+                            if observed and impute != "constant":
+                                fill = (statistics.fmean if impute == "mean" else statistics.median)(observed)
+                            complete = [x if x is not None else fill for x in values]
+                            center, spread = 0., 1.
+                            if scale == "standard":
+                                center, spread = statistics.fmean(complete), statistics.pstdev(complete)
+                            if scale == "minmax":
+                                center, spread = min(complete), max(complete) - min(complete)
+                            spread = spread or 1.
+                            params = model.numeric_params[name]
+                            self.assertAlmostEqual(params["impute_value"], fill)
+                            self.assertAlmostEqual(params["center"], center)
+                            self.assertAlmostEqual(params["scale"], spread)
+                            for got, value in zip(actual.column(name).to_pylist(), complete, strict=True):
+                                self.assertAlmostEqual(got, (value - center) / spread)
+
+    def test_fitting_uses_typed_lookups_and_preserves_unrelated_payload(self) -> None:
+        from decimal import Decimal
+        import shardloom as sl
+
+        pa = self.pa
+        source = pa.table({
+            "category_id": [10, -2, 10, None],
+            "category_position": ["O'Reilly", "", None, "猫"],
+            "x": pa.array([Decimal("1.20"), Decimal("-0.20"), None, Decimal("1.20")], pa.decimal128(5, 2)),
+            "flag": [False, True, None, True],
+            "bin": [b"\xff", None, b"", b"\xff"],
+            "zero": pa.array([-0., 0., None, 1.], pa.float32()),
+            "absent": pa.array([None] * 4, pa.string()),
+        })
+        example = pa.table({
+            "id": [3, 2, 4, 1],
+            "category_id": [10, None, -2, 99],
+            "category_position": ["猫", "O'Reilly", None, "new"],
+            "x": pa.array([Decimal("-0.20"), Decimal("9.99"), None, Decimal("1.20")], pa.decimal128(5, 2)),
+            "flag": [False, None, True, False],
+            "bin": [None, b"\xff", b"new", b""],
+            "zero": pa.array([0., None, -0., 4.], pa.float32()),
+            "absent": ["known?", None, None, "missing"],
+            "__cat_category_id": ["a", "b", "c", "d"],
+        })
+        spec = FeaturePipelineSpec(categorical_columns=tuple(source.column_names))
+        with sl.context(transport="native", memory_bytes=128 << 20) as ctx:
+            model = FittedFeaturePipeline.fit(ctx, ctx.from_arrow_table(source), spec)
+            saved = model.save(self.root / "model.json")
+            self.assertEqual(model.category_vocabularies["zero"], {"0.0": 1, "1.0": 2})
+            with self.assertRaises(TypeError):
+                model.category_vocabularies["flag"]["True"] = 5
+        with sl.context(transport="native", memory_bytes=128 << 20) as ctx:
+            reopened = FittedFeaturePipeline.load(saved)
+            self.assertEqual(model.to_dict(), reopened.to_dict())
+            result = reopened.transform(ctx, ctx.from_arrow_table(example)).collect(check=True).to_arrow()
+            self.assertEqual(result.column_names, example.column_names)
+            self.assertEqual(result.to_pydict(), {
+                "id": [3, 2, 4, 1], "category_id": [2, -1, 1, 0], "category_position": [3, 2, -1, 0],
+                "x": [1, 0, -1, 2], "flag": [1, -1, 2, 1], "bin": [-1, 2, 0, 1],
+                "zero": [1, -1, 1, 0], "absent": [0, -1, -1, 0], "__cat_category_id": ["a", "b", "c", "d"],
+            })
+
+    def test_fitting_rejects_invalid_declarations_and_nonfinite_values(self) -> None:
+        import shardloom as sl
+
+        for invalid in (
+            {}, {"numeric_columns": "n"}, {"numeric_columns": ("x", "x")},
+            {"numeric_columns": ["x"], "categorical_columns": ["x"]},
+            {"numeric_columns": ("n",), "impute_constant": math.nan},
+            {"categorical_columns": ["a"], "unknown_category_id": -1},
+            {"categorical_columns": ["a"], "unknown_category_id": 1 << 63},
+            {"categorical_columns": ["a"], "unknown_category_id": True},
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(AIWorkflowBoundaryError):
+                FeaturePipelineSpec(**invalid)
+        with sl.context(transport="native", float_policy="extended") as ctx:
+            for x in (math.nan, math.inf, -math.inf):
+                frame = ctx.from_arrow_table(self.pa.table({"x": [None, x, 1.]}))
+                for spec in (
+                    FeaturePipelineSpec(("x",), impute_strategy="constant", scale_strategy="none"),
+                    FeaturePipelineSpec(("x",), impute_strategy="median"),
+                    FeaturePipelineSpec(categorical_columns=("x",)),
+                ):
+                    with self.subTest(x=x, spec=spec), self.assertRaises(AIWorkflowBoundaryError) as error:
+                        FittedFeaturePipeline.fit(ctx, frame, spec)
+                    self.assertEqual(error.exception.code, "SL_AI_NONFINITE_FEATURE")
+
+    def test_fitting_keeps_small_terms_in_large_averages(self) -> None:
+        import shardloom as sl
+
+        with sl.context(transport="native", memory_bytes=64 << 20) as ctx:
+            source = ctx.from_arrow_table(self.pa.table({
+                "floating": [1e16, None, 1., -1e16],
+                "integer": [2**62, 1, 2, -(2**62)],
+                "constant": [sys.float_info.max] * 4,
+            }))
+            spec = FeaturePipelineSpec(("floating", "integer", "constant"), scale_strategy="none")
+            fitted = FittedFeaturePipeline.fit(ctx, source, spec)
+            for name, expected in (("floating", 1/3), ("integer", .75), ("constant", sys.float_info.max)):
+                self.assertEqual(fitted.numeric_params[name]["impute_value"], expected)
+            self.assertEqual(fitted.transform(ctx, source).collect(check=True).to_arrow()
+                             .column("floating").to_pylist(), [1e16, 1/3, 1., -1e16])
+
+    def test_fitting_preserves_a_finite_standard_score_across_opposite_extremes(self) -> None:
+        import shardloom as sl
+
+        limit = sys.float_info.max
+        with sl.context(transport="native", memory_bytes=64 << 20) as ctx:
+            frame = ctx.from_arrow_table(self.pa.table({"x": [limit, limit, None]}))
+            spec = FeaturePipelineSpec(("x",), impute_strategy="constant", impute_constant=-limit)
+            fitted = FittedFeaturePipeline.fit(ctx, frame, spec)
+            actual = fitted.transform(ctx, frame).collect(check=True).to_arrow().column("x").to_pylist()
+            for value, expected in zip(actual, [math.sqrt(.5), math.sqrt(.5), -math.sqrt(2)], strict=True):
+                self.assertAlmostEqual(value, expected)
+
+    def test_fitting_empty_training_and_many_categories_use_one_lookup(self) -> None:
+        import shardloom as sl
+        from shardloom.query import LazyFrame
+
+        pa = self.pa
+        table = pa.table({"n": range(4097), "token": pa.array(range(4097), pa.int16())})
+        spec = FeaturePipelineSpec(("n",), ("token",), impute_strategy="median", impute_constant=13)
+        with sl.context(transport="native", memory_bytes=64 << 20) as ctx:
+            empty = FittedFeaturePipeline.fit(ctx, ctx.from_arrow_table(table.slice(0, 0)), spec)
+            self.assertEqual(empty.numeric_params["n"], {"impute_value": 13., "center": 13., "scale": 1.})
+            self.assertEqual(empty.category_vocabularies["token"], {})
+            rows = pa.table({"n": [1, None, 3, 4], "token": pa.array([4096, None, -1, 1], pa.int16())})
+            frame = ctx.from_arrow_table(rows)
+            model = FittedFeaturePipeline.fit(ctx, ctx.from_arrow_table(table), spec)
+            with patch.object(LazyFrame, "join", autospec=True, side_effect=LazyFrame.join) as lookup:
+                for fitted, want in ((empty, [0, -1, 0, 0]), (model, [4097, -1, 0, 2])):
+                    result = fitted.transform(ctx, frame).collect(check=True).to_arrow()
+                    self.assertEqual(result.column("token").to_pylist(), want)
+                self.assertEqual(lookup.call_count, 1)
+            changed = ctx.from_arrow_table(pa.table({"n": [1], "token": [1]}))
+            with self.assertRaises(AIWorkflowBoundaryError) as error:
+                model.transform(ctx, changed)
+            self.assertEqual(error.exception.code, "SL_AI_FEATURE_SCHEMA")
+            with self.assertRaises(AIWorkflowBoundaryError):
+                FittedFeaturePipeline.fit(ctx, frame, FeaturePipelineSpec(categorical_columns=("token",), null_category_id=1))
+
+    def test_fitting_reopen_rejects_corrupt_or_lossy_typed_state(self) -> None:
+        import json
+        import shardloom as sl
+
+        spec = FeaturePipelineSpec(("n",), ("token",))
+        with sl.context(transport="native") as ctx:
+            frame = ctx.from_arrow_table(self.pa.table({"n": [1, 3], "token": [-1, 128]}))
+            model = FittedFeaturePipeline.fit(ctx, frame, spec)
+        payloads = []
+        for dtype, bad in (
+            ("int8", {"128": 1}), ("uint64", {"-1": 1}), ("float32", {"1.000000000001": 1}),
+            ("float16", {"70000.0": 1}), ("int64", {"1": 1, "2": 1}), ("int64", {"2": 1, "1": 2}),
+            ("bool", {"false": 1}), ("binary", {"ff": 0}), ("decimal128(4,2)", {"100.00": 1}),
+            ("decimal128(4,2)", {"0.01": 1, "1.0": 2}), ("utf8", {"\ud800": 1}),
+        ):
+            payload = model.to_dict()
+            payload["input_schema"][1]["type"] = dtype
+            payload["category_vocabularies"]["token"] = bad
+            payloads.append(payload)
+        payloads.extend([
+            {**model.to_dict(), "schema_version": "shardloom.ai_fitted_feature_pipeline.v1"},
+            {**model.to_dict(), "feature_order": ["token", "n"]},
+            {**model.to_dict(), "algorithm_version": "future"},
+            {**model.to_dict(), "unrecognized": 1},
+        ])
+        for value in (0., -1., math.nan, True, math.inf):
+            payload = model.to_dict()
+            payload["numeric_params"]["n"]["scale"] = value
+            payloads.append(payload)
+        path = self.root / "invalid.json"
+        for raw in [*(json.dumps(p) for p in payloads), '{"spec":{}, "spec":{}}', '{"broken"']:
+            with self.subTest(raw=raw), self.assertRaises(AIWorkflowBoundaryError) as error:
+                path.write_text(raw, encoding="utf-8")
+                FittedFeaturePipeline.load(path)
+            self.assertEqual(error.exception.code, "SL_AI_CORRUPT_PIPELINE")
+
     def test_workload_3_fitted_feature_prep_splits_and_point_in_time_joins(self) -> None:
         import shardloom as sl
 

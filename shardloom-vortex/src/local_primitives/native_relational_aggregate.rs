@@ -170,7 +170,7 @@ impl Spec {
             let exact_distinct = distinct_merge::admitted(measure);
             (!measure.function.is_distinct() || exact_distinct)
                 && !measure.function.is_quantile()
-                && !measure.function.is_moment()
+                && !measure.function.uses_statistics()
                 && !measure.function.is_selector()
                 && !measure.function.is_collection()
                 && (measure.distinct_fields.is_empty() || exact_distinct)
@@ -1043,6 +1043,23 @@ impl<'a> Aggregate<'a> {
     }
 
     #[cfg(feature = "vortex-write")]
+    pub(super) fn add_ordered_set(
+        &mut self,
+        index: usize,
+        column: &ArrayRef,
+        selected: &[usize],
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<()> {
+        if selected.is_empty() {
+            return Ok(());
+        }
+        self.collections
+            .as_mut()
+            .ok_or_else(|| failed("ordered set state is absent"))?
+            .append_set(index, &self.spec.measures[index], column, selected, context)
+    }
+
+    #[cfg(feature = "vortex-write")]
     pub(super) fn add_ordered_distinct_values(
         &mut self,
         measure: usize,
@@ -1173,7 +1190,7 @@ impl<'a> Aggregate<'a> {
             let (array, ordinals) = selected
                 .as_ref()
                 .map_or((array, all_ordinals), |input| (&input.array, &input.groups));
-            if measure.function.is_collection() {
+            if measure.function.is_collection() && !measure.function.is_distinct() {
                 if accumulate_distinct_values {
                     self.collections
                         .as_mut()
@@ -1206,7 +1223,7 @@ impl<'a> Aggregate<'a> {
                 decimal_index += 1;
                 slot
             });
-            if measure.function.is_moment()
+            if measure.function.uses_statistics()
                 && self
                     .statistics
                     .as_ref()
@@ -1357,7 +1374,7 @@ impl<'a> Aggregate<'a> {
                     )?;
                 continue;
             }
-            if measure.function.is_moment() {
+            if measure.function.uses_statistics() {
                 let secondary = measure
                     .secondary_column
                     .as_deref()
@@ -1405,6 +1422,27 @@ impl<'a> Aggregate<'a> {
                     }
                     Distinct::Rows(set) => set,
                 };
+                if measure.function == Function::CollectSet {
+                    self.collections
+                        .as_mut()
+                        .ok_or_else(|| failed("collect_set state is absent"))?
+                        .insert_distinct(
+                            measure_index,
+                            distinct,
+                            &super::native_relational_rows::DistinctMeasureRows {
+                                measure_column: column
+                                    .as_ref()
+                                    .ok_or_else(|| failed("collect_set input is absent"))?,
+                                measure_values: values
+                                    .ok_or_else(|| failed("collect_set keys are absent"))?,
+                                group_count: states.len() / self.spec.measures.len(),
+                                group_at: |row| Ok((ordinals.at(row), None)),
+                            },
+                            context,
+                            batch_rows,
+                        )?;
+                    continue;
+                }
                 let decimal_totals = &mut self.decimal_totals;
                 let width = self.spec.measures.len();
                 let decimal_width = self.decimal_width;
@@ -1892,7 +1930,7 @@ fn update(
             Ok(())
         }
         Function::CountDistinct => Err(failed("distinct state must use the exact native set")),
-        Function::List | Function::StringAgg => {
+        Function::List | Function::CollectSet | Function::StringAgg => {
             Err(failed("collection state requires its native value owner"))
         }
         Function::Median | Function::QuantileCont | Function::QuantileDisc => {
@@ -1903,6 +1941,7 @@ fn update(
         )),
         Function::VarPop
         | Function::VarSamp
+        | Function::AvgExact
         | Function::StddevPop
         | Function::StddevSamp
         | Function::CovarPop
@@ -1971,7 +2010,7 @@ pub(super) fn number(value: &Cell) -> Result<f64> {
 
 fn final_value<'a>(state: &'a State, measure: &Measure) -> Result<Value<'a>> {
     Ok(match measure.function {
-        Function::List | Function::StringAgg => {
+        Function::List | Function::CollectSet | Function::StringAgg => {
             return Err(failed(
                 "collection result requires its native payload owner",
             ));
@@ -1986,6 +2025,7 @@ fn final_value<'a>(state: &'a State, measure: &Measure) -> Result<Value<'a>> {
         }
         Function::VarPop
         | Function::VarSamp
+        | Function::AvgExact
         | Function::StddevPop
         | Function::StddevSamp
         | Function::CovarPop

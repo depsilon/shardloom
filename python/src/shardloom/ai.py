@@ -21,24 +21,20 @@ import math
 import os
 from pathlib import Path
 import re
-import statistics
-import tempfile
 from typing import Any
 
 from ._compat import dataclass
 from ._vector import normalize_metadata as normalize_vector_metadata
-from ._ai_contract import AIWorkflowBoundaryError, AIWorkflowError, _validate_identifier
+from ._ai_contract import AIWorkflowBoundaryError, AIWorkflowError, _atomic_write_json, _validate_identifier
+from ._feature_pipeline import FITTED_PIPELINE_SCHEMA_VERSION, FeaturePipelineSpec, FittedFeaturePipeline
 from ._model_batches import ModelReadyBatch, TypedBatchSpec, deliver_typed_batches
 from ._model_datasets import IndexedDataset, SourceGenerationToken, StreamingDataset
 
-FITTED_PIPELINE_SCHEMA_VERSION = "shardloom.ai_fitted_feature_pipeline.v1"
 LEXICAL_INDEX_SCHEMA_VERSION = "shardloom.ai_lexical_index.v1"
 COMPACT_VECTOR_EVAL_SCHEMA_VERSION = "shardloom.ai_compact_vector_evaluation.v1"
 
 _TOKEN_RE = re.compile(r"[A-Za-z0-9]+")
 _ALLOWED_VECTOR_METRICS = frozenset({"cosine", "l2", "dot"})
-_ALLOWED_IMPUTE = frozenset({"mean", "median", "constant"})
-_ALLOWED_SCALE = frozenset({"standard", "minmax", "none"})
 _ALLOWED_FUSION = frozenset({"rrf", "weighted_sum"})
 
 
@@ -63,22 +59,6 @@ def _normalize_finite_vector(vector: Sequence[float]) -> tuple[float, ...]:
             )
         values.append(fval)
     return tuple(values)
-
-
-def _atomic_write_json(path: Path, payload: Mapping[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    text = json.dumps(payload, indent=2, sort_keys=True) + "\n"
-    fd, tmp_name = tempfile.mkstemp(prefix=".sl-ai-", suffix=".json", dir=path.parent)
-    tmp_path = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(text)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp_path, path)
-    finally:
-        tmp_path.unlink(missing_ok=True)
-
 
 
 def as_torch_iterable_dataset(streaming_ds: StreamingDataset) -> Any:
@@ -136,208 +116,6 @@ def as_hf_iterable_dataset(streaming_ds: StreamingDataset) -> Any:
 # ---------------------------------------------------------------------------
 # Group 3: Persisted fitted feature prep, splits, and point-in-time joins
 # ---------------------------------------------------------------------------
-
-
-@dataclass(frozen=True, slots=True)
-class FeaturePipelineSpec:
-    """Declared numeric & categorical feature preparation contract."""
-
-    numeric_columns: tuple[str, ...] = ()
-    categorical_columns: tuple[str, ...] = ()
-    impute_strategy: str = "mean"
-    impute_constant: float = 0.0
-    scale_strategy: str = "standard"
-    unknown_category_id: int = 0
-    null_category_id: int = -1
-    algorithm_version: str = "shardloom.feature_prep.v1"
-
-    def __post_init__(self) -> None:
-        if not self.numeric_columns and not self.categorical_columns:
-            raise AIWorkflowBoundaryError(
-                "SL_AI_INVALID_FEATURE_SPEC",
-                "FeaturePipelineSpec requires at least one numeric or categorical column",
-            )
-        for col in (*self.numeric_columns, *self.categorical_columns):
-            _validate_identifier(col, "feature column")
-        if self.impute_strategy not in _ALLOWED_IMPUTE:
-            raise AIWorkflowBoundaryError("SL_AI_INVALID_IMPUTE", f"invalid impute_strategy={self.impute_strategy!r}")
-        if self.scale_strategy not in _ALLOWED_SCALE:
-            raise AIWorkflowBoundaryError("SL_AI_INVALID_SCALE", f"invalid scale_strategy={self.scale_strategy!r}")
-
-    @property
-    def feature_order(self) -> tuple[str, ...]:
-        return (*self.numeric_columns, *self.categorical_columns)
-
-
-@dataclass(frozen=True, slots=True)
-class FittedFeaturePipeline:
-    """Immutable fitted feature state saved/reopened across training and inference."""
-
-    schema_version: str
-    algorithm_version: str
-    spec: FeaturePipelineSpec
-    feature_order: tuple[str, ...]
-    input_schema: tuple[tuple[str, str], ...]
-    numeric_params: Mapping[str, Mapping[str, float]]
-    category_vocabularies: Mapping[str, Mapping[str, int]]
-
-    @classmethod
-    def fit(cls, ctx: Any, train_frame: Any, spec: FeaturePipelineSpec) -> FittedFeaturePipeline:
-        _ = ctx
-        tbl = train_frame.collect(check=True).to_arrow()
-        input_schema = tuple((field.name, str(field.type)) for field in tbl.schema)
-
-        numeric_params: dict[str, dict[str, float]] = {}
-        for col in spec.numeric_columns:
-            raw_vals = [float(v) for v in tbl.column(col).to_pylist() if v is not None]
-            if any(not math.isfinite(v) for v in raw_vals):
-                raise AIWorkflowBoundaryError(
-                    "SL_AI_NONFINITE_FEATURE",
-                    f"training column {col!r} contains non-finite values",
-                )
-            if not raw_vals:
-                fill_val = float(spec.impute_constant)
-                center = fill_val
-                scale = 1.0
-            else:
-                if spec.impute_strategy == "mean":
-                    fill_val = float(statistics.fmean(raw_vals))
-                elif spec.impute_strategy == "median":
-                    fill_val = float(statistics.median(raw_vals))
-                else:
-                    fill_val = float(spec.impute_constant)
-
-                imputed = [float(v) if v is not None else fill_val for v in tbl.column(col).to_pylist()]
-                if spec.scale_strategy == "standard":
-                    center = float(statistics.fmean(imputed))
-                    std = float(statistics.pstdev(imputed))
-                    scale = std if std > 0.0 else 1.0
-                elif spec.scale_strategy == "minmax":
-                    lo, hi = min(imputed), max(imputed)
-                    center = float(lo)
-                    scale = float(hi - lo) if hi > lo else 1.0
-                else:
-                    center = 0.0
-                    scale = 1.0
-            numeric_params[col] = {
-                "impute_value": float(fill_val),
-                "center": float(center),
-                "scale": float(scale),
-            }
-
-        vocabs: dict[str, dict[str, int]] = {}
-        for col in spec.categorical_columns:
-            distinct_vals = sorted(
-                {str(v) for v in tbl.column(col).to_pylist() if v is not None}
-            )
-            vocabs[col] = {val: idx + 1 for idx, val in enumerate(distinct_vals)}
-
-        return cls(
-            schema_version=FITTED_PIPELINE_SCHEMA_VERSION,
-            algorithm_version=spec.algorithm_version,
-            spec=spec,
-            feature_order=spec.feature_order,
-            input_schema=input_schema,
-            numeric_params=numeric_params,
-            category_vocabularies=vocabs,
-        )
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "schema_version": self.schema_version,
-            "algorithm_version": self.algorithm_version,
-            "spec": {
-                "numeric_columns": list(self.spec.numeric_columns),
-                "categorical_columns": list(self.spec.categorical_columns),
-                "impute_strategy": self.spec.impute_strategy,
-                "impute_constant": self.spec.impute_constant,
-                "scale_strategy": self.spec.scale_strategy,
-                "unknown_category_id": self.spec.unknown_category_id,
-                "null_category_id": self.spec.null_category_id,
-                "algorithm_version": self.spec.algorithm_version,
-            },
-            "feature_order": list(self.feature_order),
-            "input_schema": [
-                {"name": name, "type": dtype} for name, dtype in self.input_schema
-            ],
-            "numeric_params": {k: dict(v) for k, v in self.numeric_params.items()},
-            "category_vocabularies": {k: dict(v) for k, v in self.category_vocabularies.items()},
-        }
-
-    def save(self, path: str | os.PathLike[str]) -> Path:
-        target = Path(path)
-        _atomic_write_json(target, self.to_dict())
-        return target
-
-    @classmethod
-    def load(cls, path: str | os.PathLike[str]) -> FittedFeaturePipeline:
-        payload = json.loads(Path(path).read_text(encoding="utf-8"))
-        if payload.get("schema_version") != FITTED_PIPELINE_SCHEMA_VERSION:
-            raise AIWorkflowBoundaryError(
-                "SL_AI_CORRUPT_PIPELINE",
-                f"unexpected fitted pipeline schema_version={payload.get('schema_version')!r}",
-            )
-        raw_spec = payload["spec"]
-        spec = FeaturePipelineSpec(
-            numeric_columns=tuple(raw_spec["numeric_columns"]),
-            categorical_columns=tuple(raw_spec["categorical_columns"]),
-            impute_strategy=raw_spec["impute_strategy"],
-            impute_constant=float(raw_spec["impute_constant"]),
-            scale_strategy=raw_spec["scale_strategy"],
-            unknown_category_id=int(raw_spec["unknown_category_id"]),
-            null_category_id=int(raw_spec["null_category_id"]),
-            algorithm_version=str(raw_spec["algorithm_version"]),
-        )
-        return cls(
-            schema_version=payload["schema_version"],
-            algorithm_version=payload["algorithm_version"],
-            spec=spec,
-            feature_order=tuple(payload["feature_order"]),
-            input_schema=tuple((row["name"], row["type"]) for row in payload["input_schema"]),
-            numeric_params=payload["numeric_params"],
-            category_vocabularies=payload["category_vocabularies"],
-        )
-
-    def transform(self, ctx: Any, frame: Any) -> Any:
-        """Apply frozen parameters cleanly through ShardLoom without refitting."""
-
-        import shardloom as sl
-
-        cur = frame
-        # 1. Numeric imputation (single-branch SQL CASE WHEN)
-        if self.spec.numeric_columns:
-            for col in self.spec.numeric_columns:
-                p = self.numeric_params[col]
-                cur = cur.with_column(
-                    f"__imp_{col}",
-                    sl.case_when(sl.col(col).is_null(), p["impute_value"], sl.col(col)),
-                )
-            # 2. Deterministic scaling over imputed column
-            for col in self.spec.numeric_columns:
-                p = self.numeric_params[col]
-                center, scale = p["center"], p["scale"]
-                cur = cur.with_column(col, (sl.col(f"__imp_{col}") - center) / scale)
-
-        # 3. Deterministic semantic categorical encoding via chained single-branch case_when
-        for col in self.spec.categorical_columns:
-            vocab = self.category_vocabularies[col]
-            out_col = f"__cat_{col}"
-            cur = cur.with_column(
-                out_col,
-                sl.case_when(
-                    sl.col(col).is_null(),
-                    self.spec.null_category_id,
-                    self.spec.unknown_category_id,
-                ),
-            )
-            for cat_val, cat_id in vocab.items():
-                cur = cur.with_column(
-                    out_col,
-                    sl.case_when(sl.col(col) == cat_val, cat_id, sl.col(out_col)),
-                )
-            cur = cur.with_column(col, sl.col(out_col))
-
-        return cur
 
 
 def assign_deterministic_splits(

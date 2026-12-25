@@ -336,7 +336,9 @@ fn consume_values(
     let mut selected = if entry.measures.iter().any(|&measure| {
         matches!(
             layout.scalar.measures[measure].function,
-            aggregate::Function::SumDistinct | aggregate::Function::AvgDistinct
+            aggregate::Function::SumDistinct
+                | aggregate::Function::AvgDistinct
+                | aggregate::Function::CollectSet
         )
     }) {
         let mut selected = ReservedVec::new(context.memory())?;
@@ -379,16 +381,20 @@ fn consume_values(
         }
         if function == aggregate::Function::CountDistinct {
             group.aggregate.add_ordered_distinct(measure, count)?;
+            continue;
+        }
+        let rows = &selected
+            .as_ref()
+            .ok_or_else(|| failed("distinct selected values are absent"))?
+            .values;
+        if function == aggregate::Function::CollectSet {
+            group
+                .aggregate
+                .add_ordered_set(measure, &column, rows, context)?;
         } else {
-            group.aggregate.add_ordered_distinct_values(
-                measure,
-                &values,
-                &selected
-                    .as_ref()
-                    .ok_or_else(|| failed("distinct selected values are absent"))?
-                    .values,
-                context,
-            )?;
+            group
+                .aggregate
+                .add_ordered_distinct_values(measure, &values, rows, context)?;
         }
     }
     // Keep only the final value across a batch boundary, while the prior owner

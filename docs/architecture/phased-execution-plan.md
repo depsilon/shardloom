@@ -2181,7 +2181,7 @@ portable-serverless/Foundry acceptance unchanged.
   [`python/tests/test_ai_data_workflows.py`](../../python/tests/test_ai_data_workflows.py) deliver
   model-ready typed CPU batches over `__arrow_c_stream__`, generation-checked streaming and
   strictly-increasing-read indexed dataset adapters, persisted fitted feature preparation
-  (`shardloom.ai_fitted_feature_pipeline.v1`), deterministic group/time splits, availability-time
+  (`shardloom.ai_fitted_feature_pipeline.v2`), deterministic group/time splits, availability-time
   `join_asof`, exact filtered native vector retrieval with late payload fetch, lexical BM25/hybrid
   search, evaluated opt-in int8 compact-vector comparison (recording upstream
   `vortex-turboquant` 0.74.0 is omitted and `exact_globally=false`), empty-dataset / repeated-index /
@@ -2193,15 +2193,18 @@ portable-serverless/Foundry acceptance unchanged.
   order. Both clocks in a historical feature lookup are enforced by the
   shared as-of join, including persisted ordered runs. Rebuild group splits
   created with the previous Python hash before combining populations.
-  Fitted-state reduction and category application still need a shared
-  execution review.
+  [Feature fitting](native-ai-data-workflows-2026-10-24.md#fit-once-and-apply-the-same-feature-state)
+  now reduces one training stream into one native result. Typed vocabularies
+  use the shared DISTINCT directory and ordinary left joins. Refit v1 state
+  before using these mappings. Retrieval identity and payload selection
+  remain under review.
   Follow the [item-22 package](native-ai-data-workflows-2026-10-24.md), preserving
   typed model-ready batches, source generations, ownership and retrieval semantics.
   Execution checklist:
   - [x] Complete typed batches, loaders and persisted fitted feature state.
   - [x] Verify optional CPU consumers against an installed wheel.
   - [x] Verify single-read splits with missing groups and both feature time constraints.
-  - [ ] Move remaining fitted-statistic and category work into shared plans.
+  - [x] Move remaining fitted-statistic and category work into shared plans.
   - [x] Complete exact filtered retrieval and the selected lexical/hybrid workflows.
   - [x] Verify mixed workflow fidelity, resources and feature-specific acceptance.
 

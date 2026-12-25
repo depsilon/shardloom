@@ -4090,6 +4090,135 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
                                     [str(table.schema) for table in tables])
 
 
+    def test_avg_exact_reuses_the_window_total_through_public_requests(self):
+        import pyarrow.parquet as parquet
+        import shardloom as sl
+        from shardloom import functions as f
+
+        pa = self.pa
+        with tempfile.TemporaryDirectory() as directory, sl.context(
+                transport="native", memory_bytes=96 << 20, max_parallelism=2) as ctx:
+            root = Path(directory)
+            workspace = root / "runs"
+            workspace.mkdir()
+            path = root / "averages.parquet"
+            table = pa.table({
+                "g": [1, 2, 1, 1, 2, 3], "pos": list(range(6)),
+                "x": [1e16, 2., 1., -1e16, None, None],
+                "i": [2**62, 1, 3, -(2**62), None, None],
+            })
+            parquet.write_table(table, path, row_group_size=2)
+            source = ctx.read_parquet(path)
+            frame = source.group_by("g").agg(
+                exact=f.avg_exact("x"), integer_mean=f.avg_exact("i"),
+                ordinary=f.avg("x"), repeated=f.avg_exact("x"),
+            ).sort("g")
+            relation = self.native.Relation.scan(str(path)).aggregate(["g"], [
+                ("avg_exact", "x", "exact"), ("avg_exact", "i", "integer_mean"),
+                ("avg", "x", "ordinary"), ("avg_exact", "x", "repeated"),
+            ]).sort([("g", False, None)])
+            sql = ("SELECT g, avg_exact(x) AS exact, avg_exact(i) AS integer_mean, "
+                   f"avg(x) AS ordinary, avg_exact(x) AS repeated FROM '{path}' GROUP BY g ORDER BY g")
+            expected = {
+                "g": [1, 2, 3], "exact": [1/3, 2., None], "integer_mean": [1., 1., None],
+                "ordinary": [0., 2., None], "repeated": [1/3, 2., None],
+            }
+            for result in self.all_surfaces(frame, relation, sql):
+                self.assertEqual(result.to_pydict(), expected)
+            spilled = frame.collect(check=True, spill={
+                "workspace": str(workspace), "quota_bytes": 64 << 20, "buffer_bytes": 1 << 20,
+            })
+            self.assertEqual(spilled.to_arrow().to_pydict(), expected)
+            self.assertFalse(list(workspace.iterdir()))
+            multiple = ctx.sql(
+                "SELECT avg_exact(x) FILTER (WHERE g=1) AS part, avg_exact(x) AS all_rows, "
+                "avg_exact(x) FILTER (WHERE x<0) AS negatives, stddev_pop(x) AS deviation FROM src",
+                relations={"src": source},
+            ).collect(check=True).to_arrow()
+            self.assertEqual(multiple.column("part").to_pylist(), [1/3])
+            self.assertEqual(multiple.column("all_rows").to_pylist(), [0.75])
+            self.assertEqual(multiple.column("negatives").to_pylist(), [-1e16])
+            self.assertGreater(multiple.column("deviation")[0].as_py(), 1e15)
+            window = ctx.sql(
+                "SELECT avg_exact(x) OVER (PARTITION BY g ORDER BY pos ROWS BETWEEN UNBOUNDED "
+                "PRECEDING AND CURRENT ROW) AS running, pos FROM src ORDER BY pos",
+                relations={"src": source},
+            ).collect(check=True).to_arrow()
+            self.assertEqual(window.column("running").to_pylist(), [1e16, 2., 5e15, 1/3, 2., None])
+
+    def test_collect_set_uses_distinct_native_values_across_surfaces_and_runs(self):
+        import pyarrow.parquet as parquet
+        import shardloom as sl
+        from shardloom import functions as f
+
+        pa = self.pa
+        with tempfile.TemporaryDirectory() as directory, sl.context(
+                transport="native", memory_bytes=128 << 20, max_parallelism=2) as ctx:
+            root = Path(directory)
+            workspace = root / "runs"
+            workspace.mkdir()
+            base = [("a", "猫", 2), ("a", "b", -3), ("a", "猫", 2), ("a", None, 2),
+                    ("a", "", -3), ("b", "b", None), ("c", None, None)]
+            records = base * 4
+            table = pa.table({"g": [r[0] for r in records], "text": [r[1] for r in records],
+                              "i": [r[2] for r in records]})
+            expected = [
+                {"g": "a", "terms": ["", "b", "猫"], "n": 3, "ids": [-3, 2], "med": 2.0},
+                {"g": "b", "terms": ["b"], "n": 1, "ids": None, "med": None},
+                {"g": "c", "terms": None, "n": 0, "ids": None, "med": None},
+            ]
+            for fmt in ("parquet", "vortex"):
+                path = root / f"terms.{fmt}"
+                if fmt == "parquet":
+                    parquet.write_table(table, path, row_group_size=4, use_dictionary=True)
+                    source = ctx.read_parquet(path)
+                else:
+                    ctx.from_arrow_table(table).write_vortex(path, check=True)
+                    source = ctx.read_vortex(path)
+                frame = source.group_by("g").agg(
+                    terms=f.collect_set("text"), n=f.count_distinct("text"),
+                    ids=f.collect_set("i"), med=f.median("i"),
+                ).sort("g")
+                relation = self.native.Relation.scan(str(path)).aggregate(["g"], [
+                    ("collect_set", "text", "terms"), ("count_distinct", "text", "n"),
+                    ("collect_set", "i", "ids"), ("median", "i", "med"),
+                ]).sort([("g", False, None)])
+                sql = ("SELECT g, collect_set(text) AS terms, count(DISTINCT text) AS n, "
+                       f"collect_set(i) AS ids, median(i) AS med FROM '{path}' GROUP BY g ORDER BY g")
+                with self.subTest(fmt=fmt):
+                    for result in self.all_surfaces(frame, relation, sql):
+                        self.assertEqual(result.to_pylist(), expected)
+                    self.assertEqual(frame.collect(check=True, spill={
+                        "workspace": str(workspace), "quota_bytes": 64 << 20, "buffer_bytes": 1 << 20,
+                    }).to_arrow().to_pylist(), expected)
+                    self.assertFalse(list(workspace.iterdir()))
+            filtered = ctx.sql(
+                "SELECT collect_set(text) FILTER (WHERE i > 0) AS chosen, "
+                "collect_set(text) FILTER (WHERE i IS NULL AND text IS NULL) AS empty_set FROM src",
+                relations={"src": source},
+            )
+            self.assertEqual(filtered.collect(check=True).to_arrow().to_pydict(),
+                             {"chosen": [["猫"]], "empty_set": [None]})
+
+    def test_collect_set_deduplicates_across_real_spill_boundaries(self):
+        import shardloom as sl
+        from shardloom import functions as f
+        with tempfile.TemporaryDirectory() as directory, sl.context(
+                transport="native", memory_bytes=64 << 20, max_parallelism=2) as ctx:
+            values = [str(i).zfill(1536) for i in reversed(range(21))]
+            def batches():
+                for _ in range(16):
+                    yield self.pa.record_batch({"v": (values + [None] + values[::-1]) * 3})
+            frame = ctx.from_batches(batches(), schema={"v": "utf8"}, streaming=True)
+            result = frame.agg(items=f.collect_set("v"), count=f.count_distinct("v")).collect(
+                check=True, spill={"workspace": directory, "quota_bytes": 64 << 20, "buffer_bytes": 1 << 20},
+            )
+            self.assertEqual(result.to_arrow().to_pydict(), {"items": [sorted(values)], "count": [len(values)]})
+            self.assertGreater(result.envelope.field_int("relational_spill_runs_written"), 1)
+            self.assertTrue(result.envelope.field_bool("relational_spill_owned_cleanup_completed"))
+            self.assertFalse(result.envelope.fallback.attempted)
+            self.assertFalse(list(Path(directory).iterdir()))
+
     def test_ordered_collections_match_all_five_surfaces(self):
         import shardloom as sl
         from shardloom import functions as f

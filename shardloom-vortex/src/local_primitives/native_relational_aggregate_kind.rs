@@ -11,6 +11,7 @@ pub(super) enum Function {
     CountDistinct,
     Sum,
     Avg,
+    AvgExact,
     SumDistinct,
     AvgDistinct,
     Min,
@@ -30,6 +31,7 @@ pub(super) enum Function {
     ArgMin,
     ArgMax,
     List,
+    CollectSet,
     StringAgg,
 }
 
@@ -60,6 +62,7 @@ impl Function {
             Self::CountDistinct => "count_distinct",
             Self::Sum => "sum",
             Self::Avg => "avg",
+            Self::AvgExact => "avg_exact",
             Self::SumDistinct => "sum_distinct",
             Self::AvgDistinct => "avg_distinct",
             Self::Min => "min",
@@ -79,6 +82,7 @@ impl Function {
             Self::ArgMin => "arg_min",
             Self::ArgMax => "arg_max",
             Self::List => "list",
+            Self::CollectSet => "collect_set",
             Self::StringAgg => "string_agg",
         }
     }
@@ -91,6 +95,7 @@ impl Function {
             }
             "sum" => Ok(Self::Sum),
             "avg" | "mean" => Ok(Self::Avg),
+            "avg_exact" => Ok(Self::AvgExact),
             "sum_distinct" => Ok(Self::SumDistinct),
             "avg_distinct" | "mean_distinct" => Ok(Self::AvgDistinct),
             "min" => Ok(Self::Min),
@@ -110,11 +115,16 @@ impl Function {
             "arg_min" => Ok(Self::ArgMin),
             "arg_max" => Ok(Self::ArgMax),
             "list" | "array_agg" => Ok(Self::List),
+            "collect_set" => Ok(Self::CollectSet),
             "string_agg" => Ok(Self::StringAgg),
             other => Err(failed(&format!(
                 "native aggregate function '{other}' is not admitted"
             ))),
         }
+    }
+
+    pub(super) const fn uses_statistics(self) -> bool {
+        self.is_moment() || matches!(self, Self::AvgExact)
     }
 
     pub(super) const fn is_moment(self) -> bool {
@@ -139,7 +149,7 @@ impl Function {
     }
 
     pub(super) const fn is_collection(self) -> bool {
-        matches!(self, Self::List | Self::StringAgg)
+        matches!(self, Self::List | Self::CollectSet | Self::StringAgg)
     }
 
     pub(super) const fn is_ordered_value(self) -> bool {
@@ -179,7 +189,7 @@ impl Function {
     pub(super) const fn is_distinct(self) -> bool {
         matches!(
             self,
-            Self::CountDistinct | Self::SumDistinct | Self::AvgDistinct
+            Self::CountDistinct | Self::SumDistinct | Self::AvgDistinct | Self::CollectSet
         )
     }
 

@@ -477,12 +477,7 @@ impl State {
                 self.decimals[interval].remove(value, dtype)?;
             }
         } else {
-            super::observe_number(
-                &mut self.floats[interval],
-                &value,
-                add,
-                context.float_policy(),
-            )?;
+            self.floats[interval].observe_number(&value, add, context.float_policy())?;
         }
         Ok(())
     }
