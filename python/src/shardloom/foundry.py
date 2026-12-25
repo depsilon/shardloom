@@ -25,6 +25,7 @@ import re
 import shutil
 import tempfile
 import time
+from types import MappingProxyType
 from typing import Any
 
 from ._compat import dataclass
@@ -229,6 +230,19 @@ class FoundryInputSpec:
                     f"unsupported input_format={self.input_format!r}",
                 )
             object.__setattr__(self, "input_format", fmt)
+        if self.schema is not None:
+            if not isinstance(self.schema, Mapping):
+                raise TypeError("input schema must be a mapping")
+            # Keep text-reader spellings intact. Structured Arrow types must
+            # also be independent of caller-owned nested mappings and lists.
+            fields = dict(self.schema)
+            if any(type(name) is not str or not name for name in fields):
+                raise ValueError("input field names must be nonempty strings")
+            if any(type(value) is not str for value in fields.values()):
+                from ._input_schema import normalize_schema
+
+                fields = dict(normalize_schema(fields))
+            object.__setattr__(self, "schema", MappingProxyType(fields))
 
 
 @dataclass(frozen=True, slots=True)
@@ -604,7 +618,6 @@ def execute_foundry_transform(
             build_nanos = time.monotonic_ns() - build_start
 
             def verify_views() -> None:
-                job.verify_files()
                 if _resource_identity(output) != destination:
                     raise FoundryBoundaryError(
                         "SL_FOUNDRY_RESOURCE_MISMATCH", "the destination changed during execution"
@@ -614,6 +627,7 @@ def execute_foundry_transform(
                         raise FoundryBoundaryError(
                             "SL_FOUNDRY_RESOURCE_MISMATCH", "an input transaction changed during execution"
                         )
+                job.verify_files()
 
             published = publish(
                 result_frame, output, scratch_dir, check, None, job=job, verify_views=verify_views,

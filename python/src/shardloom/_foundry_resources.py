@@ -6,7 +6,7 @@ from __future__ import annotations
 import math
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from ._compat import dataclass
 from .execution_resources import (
@@ -176,6 +176,7 @@ class JobResources:
                 "quota_bytes": profile.spill_quota_bytes, "buffer_bytes": profile.spill_buffer_bytes,
             }
         self._files: list[tuple[Any, str, float | None]] = []
+        self.file_view_checks: list[Callable[[], None]] = []
         self.arrow_bytes = 0
         self.actions = self.runs = self.peak = 0
 
@@ -210,6 +211,8 @@ class JobResources:
             )
 
     def verify_files(self) -> None:
+        for check in self.file_view_checks:
+            check()
         for generation in self._files:
             self.verify_generation(generation)
 

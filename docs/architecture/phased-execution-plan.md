@@ -1915,8 +1915,10 @@ portable-serverless/Foundry acceptance unchanged.
   The [installed-wheel tests](../../python/tests/test_foundry_native_adapter.py)
   cover multi-file joins, exact file sets, explicit read modes, schema and
   row-count receipts, resource limits, failed handoffs and source changes.
-  Local incremental fixtures exercise typed Vortex state, exact grouped changes
-  and recovery after a host commit. Native spill grants, cleanup receipts,
+  Local checks also cover matching declarations across aliases, nested file
+  additions, loss of a resolved snapshot and replacement of a staged part.
+  Incremental fixtures exercise typed Vortex state, exact grouped changes,
+  competing pending records and recovery after a host commit. Native spill grants, cleanup receipts,
   quota refusal, Arrow exchange budgets and cancellation before publication
   are checked for local jobs. Live enrollment, target Linux verification, actual
   managed transaction readback and platform cancellation remain open.

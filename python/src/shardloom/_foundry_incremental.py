@@ -4,13 +4,12 @@
 from __future__ import annotations
 
 from contextlib import ExitStack
-from functools import partial
 from pathlib import Path
 import time
 from typing import Any
 
 from . import __version__ as shardloom_version
-from ._foundry_inputs import bind as bind_view
+from ._foundry_inputs import bind as bind_view, schema_digest
 from ._foundry_resources import JobResources
 from ._foundry_outputs import _validate_result, publish
 from ._incremental_aggregate import group_checks, project_groups, reduce_groups
@@ -64,18 +63,9 @@ def _contracts(
             raise FoundryBoundaryError(
                 "SL_INCREMENTAL_SOURCE_MISMATCH", "the added view starts at a different transaction"
             )
-        declaration = None
-        if source.schema is not None:
-            from ._input_schema import normalize_schema, wire_schema
-
-            # Use the same canonical type declaration as the native reader.
-            # Store a digest so a retry never depends on repr() or a live object.
-            from ._foundry_checkpoint import _checksum
-
-            declaration = _checksum({"fields": wire_schema(normalize_schema(source.schema))})
         views.append({
             **metadata, "read_mode": source.read_mode, "read_strategy": source.read_strategy,
-            "input_format": source.input_format, "schema_sha256": declaration,
+            "input_format": source.input_format, "schema_sha256": schema_digest(source),
         })
     snapshots = [view["snapshot_id"] for view in views]
     if len(snapshots) == 2 and None not in snapshots and snapshots[0] != snapshots[1]:
@@ -288,25 +278,21 @@ def run(
             job = JobResources(resources, scratch)
 
             def verify_views() -> None:
-                job.verify_files()
                 if _contracts(current, added, output, spec, tx, previous, replacement) != (identity, delivery):
                     raise FoundryBoundaryError(
                         "SL_INCREMENTAL_SOURCE_MISMATCH", "input or destination changed during maintenance"
                     )
+                job.verify_files()
 
             with ExitStack() as owners, context(
                 transport=transport, binary=binary, repo_root=repo_root, resources=resources.execution_resources,
             ) as ctx:
-                before_commit = None
+                candidate = None
                 if pending is None:
-                    path = owners.enter_context(store._candidate())
+                    candidate = owners.enter_context(store._candidate())
                     state, pending, inputs, action_start = _compute_state(
-                        ctx, store, prior, scratch, identity, delivery, action, current, added, spec, path, job,
+                        ctx, store, prior, scratch, identity, delivery, action, current, added, spec, candidate.file, job,
                     )
-                    # A rejected view must never be replayable. Make the
-                    # candidate durable after the final check and before
-                    # the first call that can commit the host transaction.
-                    before_commit = partial(store._stage, path, pending, prior)
                     action = pending["action"]
                 else:
                     # The host may have committed before a crash. Re-send the
@@ -318,6 +304,17 @@ def run(
                 # Keep the exact published groups bound across callbacks,
                 # including a replay that has no live input view.
                 state_generation = job.retain_files(state)
+
+                def before_commit(verify):
+                    if candidate is None:
+                        verify()
+                        store._verify_slots(prior, pending)
+                    else:
+                        # Refuse a swapped payload before opening it for the
+                        # checksum, then check the entire view after syncing.
+                        job.verify_generation(state_generation)
+                        store._stage(candidate, pending, prior, verify)
+
                 snapshot = project_groups(
                     ctx, state, group_by=spec.group_by, count_name=spec.count_column,
                     sum_names=tuple(spec.output_sum_name(c) for c in spec.sum_columns),

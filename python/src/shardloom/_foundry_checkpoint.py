@@ -8,6 +8,7 @@ is replayable, and only for the exact outstanding delivery.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from contextlib import contextmanager
 import hashlib
 import json
@@ -16,6 +17,8 @@ from pathlib import Path
 import re
 import tempfile
 from typing import TYPE_CHECKING, Any, Iterator
+
+from ._compat import dataclass
 
 if TYPE_CHECKING:
     from .foundry import FoundryBoundaryError
@@ -116,8 +119,14 @@ def _sync_directory(path: Path) -> None:
             os.close(fd)
 
 
+@dataclass(slots=True)
+class _Candidate:
+    file: Path
+    staged: bool = False
+
+
 class IncrementalCheckpointStore:
-    """Single-host state. Use a dedicated, private directory on a local filesystem."""
+    """Use one private local directory with hard links and atomic replacement."""
 
     def __init__(self, checkpoint_path: str | os.PathLike[str]) -> None:
         self.path = Path(checkpoint_path)
@@ -207,21 +216,22 @@ class IncrementalCheckpointStore:
             return self._read(self.path)
 
     @contextmanager
-    def _candidate(self) -> Iterator[Path]:
+    def _candidate(self) -> Iterator[_Candidate]:
         directory = Path(tempfile.mkdtemp(prefix=self._prefix, dir=self.path.parent))
-        file = directory / "groups.vortex"
+        candidate = _Candidate(directory / "groups.vortex")
         try:
-            yield file
+            yield candidate
         finally:
-            # This method is used only with both manifest slots known under
-            # the writer lock. Keep the staged bytes once recovery may need them.
-            if not self._pending.exists():
-                file.unlink(missing_ok=True)
+            # An unrelated pending record never owns this attempt's bytes.
+            if not candidate.staged:
+                candidate.file.unlink(missing_ok=True)
                 directory.rmdir()
 
     def _stage(
-        self, file: Path, record: dict[str, Any], previous: dict[str, Any] | None,
+        self, candidate: _Candidate, record: dict[str, Any], previous: dict[str, Any] | None,
+        verify: Callable[[], None],
     ) -> None:
+        file = candidate.file
         record.update(
             schema_version=INCREMENTAL_STATE_SCHEMA_VERSION,
             parent_sha256=_parent_digest(previous),
@@ -247,16 +257,44 @@ class IncrementalCheckpointStore:
                 handle.write(raw)
                 handle.flush()
                 os.fsync(handle.fileno())
-            os.replace(tmp_name, self._pending)
-            _sync_directory(self.path.parent)
+                installed = os.fstat(handle.fileno())
+            # Hashing and syncing the Vortex state can be substantial. Fence
+            # the view and the output after that work, before recording a retry.
+            verify()
+            self._verify_slots(previous, None)
+            try:
+                # Publish without overwriting a different pending delivery.
+                os.link(tmp_name, self._pending)
+                candidate.staged = True
+            except FileExistsError:
+                raise _corrupt() from None
         finally:
             Path(tmp_name).unlink(missing_ok=True)
+        try:
+            _sync_directory(self.path.parent)
+            verify()
+            self._verify_slots(previous, record)
+        except BaseException:
+            # The host has not been asked to commit yet. Withdraw only this
+            # attempt's own retry record. Never consume a competing delivery.
+            try:
+                if (os.path.samestat(installed, self._pending.lstat())
+                        and self._manifest(self._pending) == record):
+                    self._pending.unlink()
+                    candidate.staged = False
+                    _sync_directory(self.path.parent)
+            except FileNotFoundError:
+                candidate.staged = False
+            raise
 
-    def _confirm(self, previous: dict[str, Any] | None, pending: dict[str, Any]) -> None:
-        # The native source owner has verified the Vortex generation. Recheck
-        # just the bounded manifests before replacing the confirmed slot.
+    def _verify_slots(self, previous: dict[str, Any] | None, pending: dict[str, Any] | None) -> None:
+        # Check both bounded manifests around the host's commit callback.
+        # The native source owner verifies the Vortex payload separately.
         if self._manifest(self.path) != previous or self._manifest(self._pending) != pending:
             raise _corrupt()
+
+    def _confirm(self, previous: dict[str, Any] | None, pending: dict[str, Any]) -> None:
+        self._verify_slots(previous, pending)
         try:
             os.replace(self._pending, self.path)
             _sync_directory(self.path.parent)
