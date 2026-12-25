@@ -75,14 +75,25 @@ paths remain in the Git index and in the changed-path list. Editing even one
 omitted archive still selects broad validation. Manifests, verification
 scripts, fixtures outside those directories and all code remain available.
 
-The Rust jobs, native package producers and wheel tests, compatibility
-matrix, CI checks and final report assembly use that checkout. The Python
-shards and archived packet verifiers keep complete checkouts, as do the
-package dry run, security, release evidence producers and website checks.
-A job that starts reading archived bytes must keep a full checkout.
+Jobs that check source, build or verify native products, or assemble reports
+use that checkout. This includes dependency and security checks, runtime core,
+user-surface evidence and the website. They still read current manifests,
+source, generated reports and the artifacts supplied by their dependencies.
+
+Package governance verifies the staged files and reads the published receipts
+in `docs/release/channel-proofs/`, which remain in the checkout.
+
+Two jobs keep a full checkout. The Python test shards verify historical
+packets. The Python package smoke job runs `git archive HEAD`, which can fetch
+missing objects even when [export rules](../../.gitattributes) exclude them
+from the finished source archive.
+
+A job that starts reading historical packets needs a full checkout and an
+update to the tested list of consumers.
 The [checkout contract test](../../scripts/test_ci_execution_plan.py)
-applies the workflow patterns to a real Git repository and checks both
-file availability and planning after an archive edit.
+checks the checkout step of every job. It applies the workflow patterns to
+a real Git repository and checks that an archive edit still triggers broad
+validation.
 
 ## Always-running outcome summary
 
