@@ -21,6 +21,8 @@ if TYPE_CHECKING:
     from .foundry import FoundryBoundaryError
 
 INCREMENTAL_STATE_SCHEMA_VERSION = "shardloom.foundry_incremental_state.v2"
+# Match the commit manifest budget. Group rows live only in the Vortex payload.
+_MAX_MANIFEST_BYTES = 1 << 20
 
 
 def _checksum(value: dict[str, Any]) -> str:
@@ -49,7 +51,7 @@ def _corrupt() -> FoundryBoundaryError:
 def _validate_header(record: dict[str, Any]) -> None:
     """Check the fields used for replay before selecting a state transition."""
     from .foundry import (
-        _ALLOWED_READ_STRATEGIES, _ALLOWED_RESOURCE_KINDS, _ALLOWED_OUTPUT_FORMATS,
+        _ALLOWED_READ_STRATEGIES, _ALLOWED_RESOURCE_KINDS, _ALLOWED_OUTPUT_FORMATS, _FILE_FORMATS,
     )
 
     def named(value: Any) -> bool:
@@ -92,7 +94,10 @@ def _validate_header(record: dict[str, Any]) -> None:
             or view["read_mode"] != ("current", "added")[index]
             or view["read_strategy"] not in _ALLOWED_READ_STRATEGIES
             or not optional_digest(view["schema_sha256"])
-            or type(view["snapshot_id"]) not in (str, int, type(None))
+            or view["input_format"] is not None and view["input_format"] not in _FILE_FORMATS
+            or view["start_transaction_rid"] is not None and not named(view["start_transaction_rid"])
+            or (view["snapshot_id"] is not None and type(view["snapshot_id"]) is not int
+                and not named(view["snapshot_id"]))
             or index and not delivery["replacement"] and view["start_transaction_rid"] not in (None, previous)
         ):
             raise _corrupt()
@@ -153,19 +158,33 @@ class IncrementalCheckpointStore:
             raise _corrupt()
         return directory / "groups.vortex"
 
-    def _read(self, path: Path) -> dict[str, Any] | None:
+    def _manifest(self, path: Path) -> dict[str, Any] | None:
         if path.is_symlink():
             raise _corrupt()
         try:
-            raw = path.read_bytes()
+            with path.open("rb") as handle:
+                raw = handle.read(_MAX_MANIFEST_BYTES + 1)
         except FileNotFoundError:
             return None
+        except OSError as error:
+            raise _corrupt() from error
+        if len(raw) > _MAX_MANIFEST_BYTES:
+            raise _corrupt()
         try:
             data = json.loads(raw)
             content = data["content"]
             if data["sha256"] != _checksum(content):
                 raise _corrupt()
             _validate_header(content)
+            return content
+        except (ValueError, KeyError, TypeError, RecursionError) as error:
+            raise _corrupt() from error
+
+    def _read(self, path: Path) -> dict[str, Any] | None:
+        content = self._manifest(path)
+        if content is None:
+            return None
+        try:
             file = self._payload(content)
             if file.is_symlink() or not file.is_file() or _payload_checksum(file) != content["state_sha256"]:
                 raise _corrupt()
@@ -214,10 +233,18 @@ class IncrementalCheckpointStore:
             os.fsync(source.fileno())
         _sync_directory(file.parent)
         data = {"content": record, "sha256": _checksum(record)}
+        raw = json.dumps(data, sort_keys=True, allow_nan=False).encode("utf-8")
+        if len(raw) > _MAX_MANIFEST_BYTES:
+            from .foundry import FoundryBoundaryError
+
+            raise FoundryBoundaryError(
+                "SL_INCREMENTAL_CHECKPOINT_TOO_LARGE", "checkpoint metadata exceeds the 1 MiB limit",
+                category="resource",
+            )
         fd, tmp_name = tempfile.mkstemp(prefix=".ckpt-", suffix=".json", dir=self.path.parent)
         try:
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                json.dump(data, handle, sort_keys=True)
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(raw)
                 handle.flush()
                 os.fsync(handle.fileno())
             os.replace(tmp_name, self._pending)
@@ -225,7 +252,11 @@ class IncrementalCheckpointStore:
         finally:
             Path(tmp_name).unlink(missing_ok=True)
 
-    def _confirm(self, previous: dict[str, Any] | None) -> None:
+    def _confirm(self, previous: dict[str, Any] | None, pending: dict[str, Any]) -> None:
+        # The native source owner has verified the Vortex generation. Recheck
+        # just the bounded manifests before replacing the confirmed slot.
+        if self._manifest(self.path) != previous or self._manifest(self._pending) != pending:
+            raise _corrupt()
         try:
             os.replace(self._pending, self.path)
             _sync_directory(self.path.parent)

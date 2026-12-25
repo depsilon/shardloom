@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import inspect
+import json
 import os
 from pathlib import Path, PurePosixPath
 import shutil
@@ -56,6 +57,21 @@ def _read_call(handle: Any, spec: FoundryInputSpec):
             args, kwargs = (), {"mode": spec.read_mode}
         else:
             continue
+        # A new incremental input can have no previous rows. Pass the
+        # native declaration to an explicit Arrow schema parameter so the
+        # provider can return a typed empty view without retrying the read.
+        if strategy == "arrow" and spec.read_mode == "previous" and spec.schema is not None:
+            parameter = signature.parameters.get("schema")
+            if parameter is not None and parameter.kind in (
+                inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY,
+            ):
+                import pyarrow as pa
+                from ._input_schema import normalize_schema
+                from ._result_schema import _arrow_field
+
+                kwargs["schema"] = pa.schema([
+                    _arrow_field(name, dtype, pa) for name, dtype in normalize_schema(spec.schema)
+                ])
         try:
             bound = signature.bind(*args, **kwargs)
         except TypeError:
@@ -198,11 +214,12 @@ def _bind_files(ctx: Any, spec: FoundryInputSpec, strategy: str, view: Any, scra
         if not path.exists():
             raise FoundryBoundaryError("SL_FOUNDRY_INPUT_MISSING", "staged input path does not exist")
         if path.is_file():
-            if path.suffix.lower() in {".manifest", ".vortex-manifest"}:
+            fmt = spec.input_format or _format_for(path.name)
+            if (path.suffix.lower() in {".manifest", ".vortex-manifest"}
+                    or fmt == "vortex" and path.suffix.lower() == ".json"):
                 raise FoundryBoundaryError(
                     "SL_FOUNDRY_INVALID_PATH", "a manifest can reference files outside the declared view"
                 )
-            fmt = spec.input_format or _format_for(path.name)
             if fmt is None:
                 raise FoundryBoundaryError("SL_FOUNDRY_UNKNOWN_FORMAT", "pass an explicit input_format")
             return ctx.read(path, input_format=fmt, schema=spec.schema), fmt, 1, "staged_local_file"
@@ -210,35 +227,43 @@ def _bind_files(ctx: Any, spec: FoundryInputSpec, strategy: str, view: Any, scra
     else:
         names = filesystem_files(view)
     fmt, files = _select_files(names, spec.input_format)
-    # Normalize supported aliases (e.g. .ipc and .arrow) when flattening.
-    # Never hand a directory containing unselected inputs to the engine.
-    ext = next(ext for ext, kind in _LOCAL_FORMATS.items() if kind == fmt)
-    if path is not None and len(files) == 1:
-        target = path / files[0]
-    elif path is not None and pristine and files == names and all(f.endswith(ext) for f in files):
+    # Keep intact roots even for a single part. Mixed suffixes such as .ipc
+    # and .arrow belong to the same native reader. For a filtered or nested
+    # view, author a private manifest so the reader tracks the original
+    # files, without changing their link count or copying their payloads.
+    if path is not None and pristine and files == names and path.suffix.lower() != ".manifest":
         target = path
+    elif path is not None:
+        paths = [os.fspath(path.absolute() / name) for name in files]
+        manifest = ({"paths": paths} if fmt == "vortex"
+                    else {"version": 1, "format": fmt, "files": paths})
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=scratch, prefix="view-", suffix=".manifest", delete=False,
+        ) as handle:
+            json.dump(manifest, handle, ensure_ascii=False, separators=(",", ":"))
+            target = Path(handle.name)
     else:
+        ext = next(ext for ext, kind in _LOCAL_FORMATS.items() if kind == fmt)
         target = Path(tempfile.mkdtemp(dir=scratch, prefix=f"input-{spec.alias}-"))
         for i, name in enumerate(files):
             compression = Path(name).suffix.lower()
             suffix = ext + compression if compression in {".gz", ".zst", ".zstd"} else ext
             dst = target / f"part-{i:08d}{suffix}"
-            if path is not None:
-                try:
-                    os.link(path / name, dst)
-                except OSError:
-                    shutil.copyfile(path / name, dst)
-            else:
-                with view.open(name, "rb") as source, dst.open("xb") as sink:
-                    shutil.copyfileobj(source, sink)
+            with view.open(name, "rb") as source, dst.open("xb") as sink:
+                shutil.copyfileobj(source, sink)
     boundary = ("filesystem_staged_logical_relation" if path is None
                 else "staged_multi_file_logical_relation")
     return ctx.read(target, input_format=fmt, schema=spec.schema), fmt, len(files), boundary
 
 
-def bind(ctx: Any, spec: FoundryInputSpec, scratch: Path, job: JobResources | None = None) -> BoundFoundryInput:
+def bind(
+    ctx: Any, spec: FoundryInputSpec, scratch: Path, job: JobResources | None = None, *,
+    expected: dict[str, Any] | None = None, mismatch_code: str = "SL_FOUNDRY_RESOURCE_MISMATCH",
+) -> BoundFoundryInput:
     try:
         identity = _resource_identity(spec)
+        if expected is not None and any(expected[k] != v for k, v in identity.items()):
+            raise FoundryBoundaryError(mismatch_code, "input identity changed before binding")
         strategy, view = _read_call(spec.handle, spec)
         if strategy == "arrow":
             if job is not None:
@@ -247,6 +272,8 @@ def bind(ctx: Any, spec: FoundryInputSpec, scratch: Path, job: JobResources | No
             fmt, count, boundary = "arrow", 1, "lightweight_input_arrow_full_view"
         else:
             frame, fmt, count, boundary = _bind_files(ctx, spec, strategy, view, scratch)
+            if job is not None:
+                job.retain_files(frame)
     except ShardLoomError:
         raise
     except PermissionError as error:
@@ -276,25 +303,33 @@ def bind_relations(ctx: Any, inputs: Sequence[FoundryInputSpec], scratch: Path, 
 
     bound = []
     pinned: dict[tuple[Any, ...], BoundFoundryInput] = {}
-    for spec in inputs:
-        identity = _resource_identity(spec)
+    # Reject an unattested pin anywhere in the job before dispatching a
+    # reader. Keep the initial identity across any preceding handle calls.
+    identities = [_resource_identity(spec) for spec in inputs]
+    for spec, identity in zip(inputs, identities):
         key = None
         # A schema mapping can contain arbitrary type objects. Avoid inferring
         # equivalence from their repr or equality hooks.
-        if (spec.schema is None and identity["rid"] and identity["branch"]
-                and (identity["transaction_rid"] or identity["snapshot_id"] is not None)):
+        # The end of a range cannot identify its beginning. For a previous
+        # view the snapshot comes only from the host's previous_snapshot_id.
+        pinned_view = bool(identity["transaction_rid"] or identity["snapshot_id"] is not None)
+        if spec.read_mode == "added":
+            pinned_view = pinned_view and bool(identity["start_transaction_rid"])
+        elif spec.read_mode == "previous":
+            pinned_view = identity["snapshot_id"] is not None or bool(identity["start_transaction_rid"])
+        if spec.schema is None and identity["rid"] and identity["branch"] and pinned_view:
             key = (
                 id(spec.handle), spec.resource_kind, spec.read_mode, spec.read_strategy, spec.input_format,
                 identity["rid"], identity["branch"], identity["start_transaction_rid"],
                 identity["transaction_rid"], identity["snapshot_id"],
             )
             if key in pinned:
+                if _resource_identity(spec) != identity:
+                    raise FoundryBoundaryError("SL_FOUNDRY_RESOURCE_MISMATCH", "input changed before alias reuse")
                 bound.append(replace(pinned[key], alias=spec.alias))
                 continue
-        source = bind(ctx, spec, scratch, job)
+        source = bind(ctx, spec, scratch, job, expected=identity)
         if key is not None:
-            if any(getattr(source, field) != value for field, value in identity.items()):
-                raise FoundryBoundaryError("SL_FOUNDRY_RESOURCE_MISMATCH", "input identity changed before binding")
             pinned[key] = source
         bound.append(source)
     return bound

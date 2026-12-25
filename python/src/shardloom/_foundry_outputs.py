@@ -207,6 +207,7 @@ def _validate_result(result: Any, *, file: Path | None) -> int:
 def publish(
     frame: Any, spec: FoundryOutputSpec, scratch: Path, check: bool, expected_rows: int | None,
     *, job: JobResources | None = None, verify_views: Callable[[], None] | None = None,
+    before_commit: Callable[[], None] | None = None,
 ) -> FoundryPublishedOutput:
     handle = spec.handle
     fmt = spec.output_format
@@ -234,6 +235,10 @@ def publish(
     identity = _resource_identity(spec)
     with tempfile.TemporaryDirectory(prefix="publish-", dir=scratch) as directory, ExitStack() as owners:
         start = time.monotonic_ns()
+        if job is not None:
+            job.check_plan(frame)
+        if verify_views is not None:
+            verify_views()
         file = None
         spill = job.spill if job is not None else None
         if file_output:
@@ -270,16 +275,24 @@ def publish(
         try:
             if callable(set_mode):
                 _acknowledge(set_mode("replace" if spec.write_mode == "snapshot" else spec.write_mode))
+                check_bindings()
             if file is None:
                 _acknowledge(handle.write_table(table))
             elif fmt == "parquet":
                 handed_to_host = _write_parquet(handle, spec, file, owners)
             else:
                 _write_vortex(handle, spec, file)
-            committed = callable(getattr(handle, "commit", None))
+            commit = getattr(handle, "commit", None)
+            committed = callable(commit)
             if committed:
                 check_bindings()
-                _acknowledge(handle.commit())
+                if before_commit is not None:
+                    before_commit()
+                _acknowledge(commit())
+            elif before_commit is not None:
+                raise FoundryBoundaryError(
+                    "SL_INCREMENTAL_UNCONFIRMED_OUTPUT", "the host's commit operation is unavailable"
+                )
         except BaseException as error:
             if handed_to_host is not None:
                 _withdraw_part(handed_to_host)

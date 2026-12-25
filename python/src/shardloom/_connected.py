@@ -92,12 +92,11 @@ def native_declaration(backend, frame, spill=None, *, inspect_only=False):
     from ._native_backend import _checked_native_call
 
     # A frame without operations shares its immutable source's owner.
-    # A transform has its own state. Spill is the only mutable binding
-    # option inside one backend's registry.
-    key = (spill,)
+    # Each immutable owner already identifies its declaration inside
+    # one backend's registry. Only the execution policy varies.
     root = frame._native_plan
     with root.lock:
-        plan = root.lookup(backend, key)
+        plan = root.lookup(backend, None, spill, inspect_only)
         if plan is not None:
             return plan
 
@@ -111,13 +110,13 @@ def native_declaration(backend, frame, spill=None, *, inspect_only=False):
     def publish_locked(state, plan):
         bound[state] = plan
         if not inspect_only:
-            state.publish(backend, key, plan)
+            state.publish(backend, None, plan, spill)
 
     def source_binding(source):
         state = source._native_plan
         if state not in bound:
             with state.lock:
-                plan = state.lookup(backend, key)
+                plan = state.lookup(backend, None, spill, inspect_only)
                 if plan is not None:
                     bound[state] = plan
                 else:
@@ -137,7 +136,7 @@ def native_declaration(backend, frame, spill=None, *, inspect_only=False):
                 raise ValueError("cyclic relation declaration is not supported")
             if state is not root:
                 with state.lock:
-                    plan = state.lookup(backend, key)
+                    plan = state.lookup(backend, None, spill, inspect_only)
                 if plan is not None:
                     bound[state] = plan
                     continue

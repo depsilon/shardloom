@@ -14,7 +14,8 @@ use std::path::{Path, PathBuf};
 #[derive(Ord, PartialOrd, PartialEq, Eq)]
 struct Root {
     path: PathBuf,
-    format: &'static str,
+    format: String,
+    schema: Option<[u8; 32]>,
 }
 
 /// An immutable list of the active logical inputs to a bound relation.
@@ -53,15 +54,12 @@ impl NativeRelationDeclaration {
             let raw = resident_relational::declared_reference(leaf, &request)?;
             let format = match resident_relational::declared_format(raw, &request) {
                 Some("memory") => continue,
-                Some("vortex") => "vortex",
-                Some("parquet") => "parquet",
-                Some("arrow-ipc") => "arrow-ipc",
-                Some("orc") => "orc",
-                _ => {
-                    return Err(failed(
-                        "generation tracking requires a local self-describing file source",
-                    ));
+                Some(format)
+                    if format == "vortex" || super::super::is_local_file_format(format) =>
+                {
+                    format
                 }
+                _ => return Err(failed("generation tracking requires a local file source")),
             };
             let path = if format == "vortex" {
                 input_binding::local_path(raw)
@@ -85,7 +83,18 @@ impl NativeRelationDeclaration {
             roots
                 .try_reserve(1)
                 .map_err(|_| failed("cannot reserve source roots"))?;
-            roots.push(Root { path, format });
+            // A local text schema changes the interpretation of identical
+            // bytes. Keep only its digest alongside the admitted file root.
+            let schema = request
+                .source_bindings
+                .get(raw)
+                .and_then(|binding| binding.source_schema.as_ref())
+                .map(|hint| Sha256::digest(hint.as_bytes()).into());
+            roots.push(Root {
+                path,
+                format: format.to_owned(),
+                schema,
+            });
         }
         roots.sort_unstable();
         roots.dedup();
@@ -98,6 +107,18 @@ impl LocalSourceSet {
     /// sufficient when each logical input is a single regular local file.
     pub fn paths(&self) -> impl Iterator<Item = &Path> {
         self.roots.iter().map(|root| root.path.as_path())
+    }
+
+    /// Check the actual file leaves of a bound plan against the admitted
+    /// declarations. Match format and schema as well as the logical root.
+    /// No source, manifest or directory is opened by this comparison.
+    #[must_use]
+    pub fn covered_by<'a>(&self, allowed: &(impl Iterator<Item = &'a Self> + Clone)) -> bool {
+        self.roots.iter().all(|root| {
+            allowed
+                .clone()
+                .any(|set| set.roots.binary_search(root).is_ok())
+        })
     }
 
     /// Capture local generations with the reader's real membership semantics.
@@ -140,12 +161,16 @@ impl LocalSourceSet {
             let multi = if root.format == "vortex" {
                 root.vortex(&mut state, pool, cancellation, destination)?
             } else {
-                state.dataset(&root.path, root.format, pool, cancellation)?
+                state.dataset(&root.path, &root.format, pool, cancellation)?
             };
             // Equal leaf sets today can have different future membership.
             // Bind both the declaration and the resolved generation.
             collection |= multi;
             digest.update(root.format.as_bytes());
+            if let Some(schema) = root.schema {
+                digest.update([1]);
+                digest.update(schema);
+            }
             digest.update([0, u8::from(multi)]);
             let path = root.path.as_os_str().as_encoded_bytes();
             digest.update(

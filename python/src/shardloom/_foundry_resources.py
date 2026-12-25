@@ -175,6 +175,7 @@ class JobResources:
                 "workspace": str(directory.resolve()),
                 "quota_bytes": profile.spill_quota_bytes, "buffer_bytes": profile.spill_buffer_bytes,
             }
+        self._files: list[tuple[Any, str, float | None]] = []
         self.arrow_bytes = 0
         self.actions = self.runs = self.peak = 0
 
@@ -182,6 +183,50 @@ class JobResources:
         return dict(
             self.profile.as_dict(), arrow_exchange_bytes=self.arrow_bytes,
             spill_actions_checked=self.actions, spill_runs_written=self.runs, spill_peak_disk_bytes=self.peak,
+        )
+
+    def retain_files(self, frame: Any) -> tuple[Any, str, float | None]:
+        """Hold roots and file identities, without holding a plan, result or reader."""
+        from ._native_generation import local_generation
+        from .foundry import FoundryBoundaryError
+
+        generation = local_generation(frame, inspect_only=False)
+        if generation is None:
+            raise FoundryBoundaryError("SL_FOUNDRY_RESOURCE_MISMATCH", "missing native file generation")
+        sources, digest, _, timeout = generation
+        held = sources, digest, timeout
+        self._files.append(held)
+        return held
+
+    def check_plan(self, frame: Any) -> None:
+        from ._native_generation import files_covered_by
+        from .foundry import FoundryBoundaryError
+
+        if not files_covered_by(frame, [sources for sources, _, _ in self._files], spill=self.spill):
+            raise FoundryBoundaryError(
+                "SL_FOUNDRY_UNDECLARED_SOURCE", "the result plan contains an undeclared file input",
+                suggested_next_step="Use the supplied relations with their declared formats and schemas.",
+                category="security",
+            )
+
+    def verify_files(self) -> None:
+        for generation in self._files:
+            self.verify_generation(generation)
+
+    @staticmethod
+    def verify_generation(generation: tuple[Any, str, float | None]) -> None:
+        from ._native_generation import generation_matches
+        from .errors import ShardLoomCommandError
+        from .foundry import FoundryBoundaryError
+
+        try:
+            if generation_matches(*generation):
+                return
+        except ShardLoomCommandError as exc:
+            if not any(item.code == "SL_INVALID_INPUT" for item in exc.diagnostics):
+                raise
+        raise FoundryBoundaryError(
+            "SL_FOUNDRY_RESOURCE_MISMATCH", "staged files or their membership changed"
         )
 
     def _check_bytes(self, size: int) -> None:

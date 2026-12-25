@@ -1924,6 +1924,9 @@ portable-serverless/Foundry acceptance unchanged.
   Foundry hosts the job; ShardLoom computes through its native public interfaces.
   Execution checklist:
   - [x] Exercise local installed-package handles and native state recovery.
+  - [x] Verify declared file scope, host-attested pins, range-specific reuse,
+    original selected files and checkpoint changes during staging and commit
+    in the [local transform tests](../../python/tests/test_foundry_native_adapter.py).
   - [ ] Prove the pinned installed native package and actual transform/output readback.
   - [ ] Complete scalable multi-file adapter and failure-safe native writer acceptance.
   - [ ] Complete the selected incremental and managed-Iceberg workflows.

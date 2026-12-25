@@ -21,7 +21,7 @@ def bind_request(backend, request, allocation, operation_options):
         raise ValueError("native execution requires a complete SQL or DataFrame plan")
     spill = _spill_argument(request.get("spill"))
     arguments, declarations = request_arguments(request)
-    return _bind(backend, request, (statement, declarations, spill),
+    return _bind(backend, request, (statement, declarations),
                  backend.session.sql, statement, **arguments, spill=spill)
 
 
@@ -50,11 +50,14 @@ def workflow_plan(backend, request, allocation):
 
 def _bind(backend, request, identity, declare, *args, **kwargs):
     state = request.get("_native_plan") or NativePlanState()
+    # Workflows retain their complete argument vector in the identity.
+    # Only typed SQL declarations have an independent spill policy.
+    spill = kwargs.get("spill")
     with state.lock:
-        plan = state.lookup(backend, identity)
+        plan = state.lookup(backend, identity, spill)
         if plan is None:
             plan = declare(*args, **kwargs)
-            state.publish(backend, identity, plan)
+            state.publish(backend, identity, plan, spill)
         return plan
 
 

@@ -175,7 +175,11 @@ def _validate_alias(alias: str) -> str:
 
 @dataclass(frozen=True, slots=True)
 class FoundryInputSpec:
-    """Declared Foundry input handle (LightweightInput, TableInput, or IcebergInput)."""
+    """Bind a host view, optionally requiring a matching identity from the handle.
+
+    A snapshot pin checks the resolved view. The host selects that view and
+    applies deletes. For a previous read, a pin requires previous_snapshot_id.
+    """
 
     alias: str
     handle: Any
@@ -338,11 +342,21 @@ def _identity_value(declared: Any, handle: Any, *names: str) -> Any:
         raise FoundryBoundaryError(
             "SL_FOUNDRY_RESOURCE_UNAVAILABLE", f"cannot resolve declared {names[0]}: {error}",
         ) from None
-    if declared is not None and actual is not None and str(declared) != str(actual):
+    # A caller's pin is a constraint on the authorized view. A host that
+    # cannot attest it may still supply an ordinary unpinned input.
+    snapshot = names[0] in {"snapshot_id", "previous_snapshot_id"}
+    for value in (actual, declared):
+        if value is None or (snapshot and type(value) is int):
+            continue
+        if not isinstance(value, str) or not value.strip():
+            raise FoundryBoundaryError(
+                "SL_FOUNDRY_RESOURCE_MISMATCH", f"invalid {names[0]} on the declared view"
+            )
+    if declared is not None and (actual is None or str(declared) != str(actual)):
         raise FoundryBoundaryError(
-            "SL_FOUNDRY_RESOURCE_MISMATCH", f"declared {names[0]} differs from the supplied handle"
+            "SL_FOUNDRY_RESOURCE_MISMATCH", f"the supplied handle cannot confirm the declared {names[0]}"
         )
-    return actual if declared is None else declared
+    return actual
 
 
 def _resource_identity(spec: FoundryInputSpec | FoundryOutputSpec) -> dict[str, Any]:
@@ -357,9 +371,10 @@ def _resource_identity(spec: FoundryInputSpec | FoundryOutputSpec) -> dict[str, 
     }
     if isinstance(spec, FoundryInputSpec):
         result["start_transaction_rid"] = value(None, "start_transaction_rid")
-        result["snapshot_id"] = _identity_value(spec.snapshot_id, spec.handle, "snapshot_id")
-        if type(result["snapshot_id"]) not in (str, int, type(None)):
-            raise FoundryBoundaryError("SL_FOUNDRY_RESOURCE_MISMATCH", "expected a text or integer snapshot ID")
+        # A previous view belongs to the prior build. A handle's current
+        # snapshot alone cannot attest which prior generation it returned.
+        name = "previous_snapshot_id" if spec.read_mode == "previous" else "snapshot_id"
+        result["snapshot_id"] = _identity_value(spec.snapshot_id, spec.handle, name)
     return result
 
 
@@ -517,8 +532,14 @@ def execute_foundry_transform(
     repo_root: str | os.PathLike[str] | None = None,
     check: bool = True,
 ) -> FoundryTransformReport:
-    """Execute one single-node Foundry transform backed natively by ShardLoom."""
+    """Execute a Foundry transform with one native owner through publication."""
 
+    if transport != "native":
+        raise FoundryBoundaryError(
+            "SL_FOUNDRY_INVALID_TRANSPORT",
+            "a Foundry transform requires a resident native owner to verify the view through publication",
+            suggested_next_step="Install the native package and use transport='native'.",
+        )
     if route not in FoundryRoute.ALL:
         raise FoundryBoundaryError(
             "SL_FOUNDRY_INVALID_ROUTE",
@@ -583,6 +604,7 @@ def execute_foundry_transform(
             build_nanos = time.monotonic_ns() - build_start
 
             def verify_views() -> None:
+                job.verify_files()
                 if _resource_identity(output) != destination:
                     raise FoundryBoundaryError(
                         "SL_FOUNDRY_RESOURCE_MISMATCH", "the destination changed during execution"

@@ -325,6 +325,35 @@ class LexicalIndexTests(unittest.TestCase):
     def index_frame(self, frame, **options):
         return self.Index.build(self.ctx, frame, id_column="id", text_column="body", **options)
 
+    def test_text_generation_is_bound_to_declared_schema_and_source_membership(self):
+        root = self.root / "parts"
+        root.mkdir()
+        (root / "one.jsonl").write_text('{"k":7}\n', encoding="utf-8")
+
+        def bind(kind):
+            frame = self.ctx.read(root, input_format="jsonl", schema={"k": kind})
+            return self.ai.SourceGenerationToken.from_frame(frame)
+
+        integer = bind("int64")
+        self.assertEqual(integer, bind("int64"))
+        self.assertNotEqual(integer, bind("float64"))
+        (root / "two.jsonl").write_text('{"k":8}\n', encoding="utf-8")
+        with self.assertRaises(self.Invalid):
+            integer.verify_unchanged()
+        self.assertNotEqual(integer, bind("int64"))
+
+    def test_file_coverage_is_job_local_even_when_reopened_generations_compare_equal(self):
+        path = self.root / "input.parquet"
+        self.pq.write_table(self.pa.table({"k": [3]}), path)
+        gen = self.ai.SourceGenerationToken.from_frame
+        current = gen(self.ctx.read_parquet(path))
+        with self.context() as other:
+            reopened = gen(other.read_parquet(path))
+            self.assertEqual(current, reopened)
+            self.assertFalse(reopened._sources.covered_by([current._sources]))
+            self.assertTrue(reopened._sources.covered_by([current._sources, reopened._sources]))
+            self.assertFalse(reopened._sources.covered_by([]))
+
     def test_manifests_track_members_and_only_used_plan_sources(self):
         for kind in ("vortex", "parquet"):
             with self.subTest(kind=kind):
