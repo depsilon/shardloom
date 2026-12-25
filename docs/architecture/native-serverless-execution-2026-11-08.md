@@ -6,10 +6,11 @@ Status: accepted November 8 maintainer queue addition, following the active
 item-19 rich-data lifecycle work. The November 16 sequence additionally places
 [Chrysalis and Resonance](native-chrysalis-resonance-cells-2026-11-16.md) after
 rich-data/analytical acceptance and before this package. Reuse their accepted
-coverage and lifetime contracts when extending selective remote preparation;
-do not implement parallel owners for the same responsibility. This document queues implementation and
-acceptance; it establishes no deployed worker, remote service or performance
-result. The [phase plan](phased-execution-plan.md) remains the execution order.
+coverage and lifetime contracts when extending selective remote preparation.
+Keep the shared native owners. Deliveries 1 and 2 now have local worker and
+publication checks, alongside local routing and projection tests. Deployment,
+remote service and performance evidence remain open. The
+[phase plan](phased-execution-plan.md) remains the execution order.
 
 Use short-lived Rust workers around the existing native engine, with useful
 prepared data, source metadata and execution evidence surviving worker loss.
@@ -43,9 +44,9 @@ provider, feature, artifact-format and package identities; this intake is not
 a promise that every future version can read every retained artifact.
 
 - The actual [remote capability implementation](../../shardloom-core/src/remote_api.rs)
-  reports HTTP listening and remote execution as unsupported. Discovery and
-  probes are not a running query service. The first delivery needs a real
-  worker adapter, with capability reporting changed only for proved behavior.
+  reports HTTP listening and remote execution as unsupported. The local
+  [worker](../../shardloom-cli/src/portable_worker.rs) runs one declared job
+  through a native session. Live service and host proofs remain separate.
 - [Object-store smoke code](../../shardloom-cli/src/object_store_runtime.rs)
   uses local-emulator paths or caller-supplied local fixture bytes. Recognizing
   an S3/GCS/ADLS URI does not establish a live network reader. Start with
@@ -93,7 +94,7 @@ flowchart LR
   C --> D
 ```
 
-A versioned job carries SQL or an admitted portable typed declaration, exact
+A v1 local job carries SQL and exact
 input identities/schema/interpretation, CPU/memory/scratch/deadline/output
 limits, requested output representation, request identity and attempt identity.
 Use references to scoped authorization supplied by the host; secrets do not
@@ -160,11 +161,18 @@ live joins, spill state or sessions remains outside this first durability
 contract. Failed attempts reclaim only their uncommitted namespace, never
 another request's committed data or externally owned objects.
 
+The local worker uses the [shared declaration and publication contract](../rfcs/0047-portable-serverless-worker-and-durable-artifacts.md#local-worker-integration-contract).
+Logical names and quoted paths resolve through the same parsed leaves used by
+embedded requests. The host authorizes each input. A request ID alone never
+authorizes returning an earlier result.
+
 ## Direct execution and virtual preparation
 
-Keep three explicit routes: read the source directly; reuse compatible prepared
-native data; or prepare selected useful portions for future requests. The last
-route is proposed work. Source registration alone performs no conversion.
+The local worker can read the source directly, reuse validated native data,
+or prepare a proven set of columns for future requests. Each choice binds the
+same native SQL declaration. Tests cover exact row and schema parity, interrupted
+attempt recovery, deadlines and last-owner release. Remote selective access and
+partition preparation remain open. Source registration alone performs no conversion.
 Ordinary queries must not require a full dataset ingest or an implicit cache.
 
 Choose preparation only when expected reuse savings justify preparation,

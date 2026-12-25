@@ -6,11 +6,12 @@
 //! non-fallback diagnostics.
 
 use super::{
-    SqlSource, SqlSourceBinding,
+    NativeRelationDeclaration, PreparedNativeOperation, SqlSource, SqlSourceBinding,
     portable_worker_store::{
-        AttemptWorkspaceGuard, CommitOutcome, DurableArtifactStore, DurablePreparedSourceIdentity,
-        PROVIDER_ARROW_VERSION, PROVIDER_VORTEX_VERSION, RUNTIME_VERSION,
-        normalize_projected_columns, reject_secret_material, sha256_file, validate_safe_id,
+        AttemptWorkspaceGuard, CommitOutcome, DurableArtifactLease, DurableArtifactStore,
+        DurablePreparedSourceIdentity, PROVIDER_ARROW_VERSION, PROVIDER_VORTEX_VERSION,
+        RUNTIME_VERSION, StagedResult, ValidatedPreparedArtifact, reject_secret_material,
+        validate_safe_id,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -23,15 +24,18 @@ use shardloom_vortex::{
     VortexLocalPrimitiveRowExportFormat, resident_session::ResidentVortexSession,
 };
 use std::{
-    collections::{BTreeMap, HashSet},
-    fs,
+    collections::BTreeMap,
     path::PathBuf,
     sync::{Arc, atomic::AtomicBool},
     time::{Duration, Instant},
 };
 
+#[path = "portable_worker_bindings.rs"]
+mod bindings;
+use bindings::Statement;
+
 pub const PORTABLE_WORKER_JOB_SCHEMA_VERSION: &str = "shardloom.portable_worker_job.v1";
-pub const PORTABLE_WORKER_EVIDENCE_SCHEMA_VERSION: &str = "shardloom.portable_worker_evidence.v1";
+pub const PORTABLE_WORKER_EVIDENCE_SCHEMA_VERSION: &str = "shardloom.portable_worker_evidence.v2";
 
 fn worker_error(reason: &str) -> ShardLoomError {
     ShardLoomError::InvalidOperation(format!(
@@ -144,22 +148,17 @@ pub struct PortableWorkerReport {
     pub claim_gate_status: String,
 }
 
-struct ValidatedInput {
-    reference: String,
-    original_path: PathBuf,
-    norm_format: String,
-    schema: Option<String>,
-    sha256: String,
-    size_bytes: u64,
-    prepare_columns: Option<Vec<String>>,
+struct ValidatedInput<'a> {
+    spec: &'a WorkerInputSpec,
+    identity: DurablePreparedSourceIdentity,
+    artifact_id: String,
 }
 
 struct ResolvedInput {
-    reference: String,
-    original_path: PathBuf,
     resolved_path: PathBuf,
     effective_format: String,
     effective_schema: Option<String>,
+    _lease: Option<DurableArtifactLease>,
 }
 
 struct ResolvedBatch {
@@ -167,7 +166,6 @@ struct ResolvedBatch {
     route_selected: String,
     route_reason: String,
     prepared_artifact_ids: Vec<String>,
-    peak_reserved: u64,
 }
 
 /// Headless short-lived Rust worker executing one admitted native SQL job.
@@ -192,8 +190,6 @@ impl PortableWorker {
         let (resources, output_format, output_ext) = validate_job_contract(job)?;
         let cancel = job_cancellation_token(job.resources.deadline_ms, caller_cancel)?;
         cancel.check()?;
-        let store = DurableArtifactStore::new(job.output.durable_root.clone());
-        let attempt = store.begin_attempt(&job.request_id, &job.attempt_id)?;
         let session = ResidentVortexSession::new_with_policies(
             resources.memory_bytes(),
             resources.max_parallelism(),
@@ -203,17 +199,28 @@ impl PortableWorker {
         let worker_startup_nanos = elapsed_nanos(stage_started);
 
         let stage_started = Instant::now();
-        let validated = validate_inputs(&job.inputs, &cancel)?;
+        let statement = Statement::admit(job, &session, &cancel)?;
+        let declaration_nanos = elapsed_nanos(stage_started);
+        let stage_started = Instant::now();
+        let store = DurableArtifactStore::for_worker(
+            job.output.durable_root.clone(),
+            session.shared_memory_pool(),
+            cancel.clone(),
+        );
+        let validated = validate_inputs(job, &statement.formats, &session, &store, &cancel)?;
+        let request_sha256 = statement.request_identity(job, &validated, output_ext);
         let input_validation_nanos = elapsed_nanos(stage_started);
 
         let stage_started = Instant::now();
+        let attempt = store.begin_attempt(&job.request_id, &job.attempt_id)?;
         let resolved = resolve_or_prepare_inputs(
-            job, &store, &attempt, resources, &session, &validated, &cancel,
+            job, &store, &attempt, resources, &session, &validated, &statement, &cancel,
         )?;
         let preparation_or_artifact_open_nanos = elapsed_nanos(stage_started);
 
         let executed = plan_and_execute_sql(
             job,
+            statement,
             &resolved,
             &attempt,
             resources,
@@ -224,24 +231,28 @@ impl PortableWorker {
         )?;
 
         let stage_started = Instant::now();
-        verify_inputs_unchanged(&validated, &cancel)?;
+        verify_inputs_unchanged(&validated, &store)?;
         cancel.check()?;
         let rows = parse_output_rows(&executed.written_fields)?;
-        let commit_outcome = store.commit_attempt_output(
-            &job.request_id,
-            &job.attempt_id,
-            &executed.staged_output,
-            output_ext,
-            rows,
-            resolved.route_selected.clone(),
-            resolved.prepared_artifact_ids.clone(),
+        let result_schema_json = writer_schema(&executed.written_fields)?;
+        released_memory(&session)?;
+        let (commit_outcome, inline_payload_bytes) = store.commit_attempt_output(
+            StagedResult {
+                request_id: &job.request_id,
+                request_sha256: &request_sha256,
+                attempt_id: &job.attempt_id,
+                staged_output_path: &executed.staged_output,
+                output_format: output_ext,
+                result_schema_json,
+                rows,
+                route_selected: resolved.route_selected.clone(),
+                prepared_artifact_ids: resolved.prepared_artifact_ids.clone(),
+            },
+            job.output.inline_max_bytes,
         )?;
-        let inline_payload_bytes =
-            read_inline_payload(&store, &commit_outcome, job.output.inline_max_bytes)?;
         let output_publication_nanos = elapsed_nanos(stage_started);
 
-        session.reclaim_optional_memory();
-        let final_reserved = session.snapshot().memory.reserved_bytes;
+        let memory = released_memory(&session)?;
         drop(attempt);
         drop(session);
 
@@ -258,7 +269,8 @@ impl PortableWorker {
                 worker_startup_nanos,
                 input_validation_nanos,
                 preparation_or_artifact_open_nanos,
-                binding_planning_nanos: executed.binding_planning_nanos,
+                binding_planning_nanos: declaration_nanos
+                    .saturating_add(executed.binding_planning_nanos),
                 engine_execution_nanos: executed.engine_execution_nanos,
                 output_publication_nanos,
                 complete_request_nanos: elapsed_nanos(total_started),
@@ -267,8 +279,8 @@ impl PortableWorker {
             runtime_version: RUNTIME_VERSION.to_string(),
             provider_vortex_version: PROVIDER_VORTEX_VERSION.to_string(),
             provider_arrow_version: PROVIDER_ARROW_VERSION.to_string(),
-            session_peak_reserved_bytes: executed.peak_reserved,
-            session_final_reserved_bytes: final_reserved,
+            session_peak_reserved_bytes: memory.peak_reserved_bytes,
+            session_final_reserved_bytes: memory.reserved_bytes,
             live_host_verified: false,
             billed_usage_available: false,
             routing_uncertainty_note: routing_uncertainty_note(job.routing_policy),
@@ -277,6 +289,19 @@ impl PortableWorker {
             claim_gate_status: "not_claim_grade".to_string(),
         })
     }
+}
+
+fn released_memory(
+    session: &ResidentVortexSession,
+) -> Result<shardloom_exec::live_memory::LiveMemorySnapshot> {
+    session.reclaim_optional_memory();
+    let memory = session.snapshot().memory;
+    if memory.reserved_bytes != 0 {
+        return Err(worker_error(
+            "worker retained session reservations after the action",
+        ));
+    }
+    Ok(memory)
 }
 
 fn routing_uncertainty_note(policy: WorkerRoutingPolicy) -> String {
@@ -294,7 +319,6 @@ fn routing_uncertainty_note(policy: WorkerRoutingPolicy) -> String {
 struct ExecutedSqlStage {
     binding_planning_nanos: u64,
     engine_execution_nanos: u64,
-    peak_reserved: u64,
     staged_output: PathBuf,
     written_fields: Vec<(String, String)>,
 }
@@ -320,6 +344,7 @@ fn job_cancellation_token(
 #[allow(clippy::too_many_arguments)]
 fn plan_and_execute_sql(
     job: &PortableWorkerJob,
+    statement: Statement,
     resolved: &ResolvedBatch,
     attempt: &AttemptWorkspaceGuard,
     resources: ExecutionResources,
@@ -329,17 +354,18 @@ fn plan_and_execute_sql(
     cancel: &CancellationToken,
 ) -> Result<ExecutedSqlStage> {
     let stage_started = Instant::now();
-    let rewritten_sql = rewrite_sql_sources(&job.sql, &resolved.inputs)?;
+    let (declaration, admission) = statement.resolve(&resolved.inputs)?;
     let bindings = build_sql_bindings(&resolved.inputs)?;
     let spill_spec = build_spill_spec(attempt, resources, job.resources.spill_buffer_bytes)?;
-    let operation = super::prepare_sql_operation(
-        &rewritten_sql,
+    let (operation, reusable) = declaration.prepare_admitted(
         resources,
         session,
         &bindings,
         spill_spec.as_deref(),
         cancel,
+        admission,
     )?;
+    let operation = PreparedNativeOperation::relational(operation, resources).with_reuse(reusable);
     let binding_planning_nanos = elapsed_nanos(stage_started);
 
     let stage_started = Instant::now();
@@ -354,16 +380,12 @@ fn plan_and_execute_sql(
         None,
         !resolved.prepared_artifact_ids.is_empty(),
     )?;
-    let peak_reserved = resolved
-        .peak_reserved
-        .max(session.snapshot().memory.reserved_bytes);
     drop(operation);
     let engine_execution_nanos = elapsed_nanos(stage_started);
 
     Ok(ExecutedSqlStage {
         binding_planning_nanos,
         engine_execution_nanos,
-        peak_reserved,
         staged_output,
         written_fields,
     })
@@ -392,7 +414,6 @@ fn validate_job_contract(
     reject_secret_material("request_id", &job.request_id)?;
     reject_secret_material("attempt_id", &job.attempt_id)?;
     reject_secret_material("authorization_scope_id", &job.authorization_scope_id)?;
-    reject_secret_material("sql", &job.sql)?;
     if job.allow_cross_request_result_reuse {
         return Err(worker_error(
             "cross-request completed result caching is disabled in v1; use durable prepared sources or idempotent request manifests",
@@ -445,29 +466,35 @@ const fn format_extension(format: VortexLocalPrimitiveRowExportFormat) -> &'stat
     }
 }
 
-fn validate_inputs(
-    inputs: &[WorkerInputSpec],
+fn validate_inputs<'a>(
+    job: &'a PortableWorkerJob,
+    formats: &[String],
+    session: &ResidentVortexSession,
+    store: &DurableArtifactStore,
     cancel: &CancellationToken,
-) -> Result<Vec<ValidatedInput>> {
-    let mut seen_refs = HashSet::new();
-    let mut out = Vec::with_capacity(inputs.len());
-    for input in inputs {
+) -> Result<Vec<ValidatedInput<'a>>> {
+    let mut out = Vec::with_capacity(job.inputs.len());
+    let mut seen = BTreeMap::new();
+    for (input, norm_format) in job.inputs.iter().zip(formats) {
         cancel.check()?;
-        if input.reference.trim().is_empty() {
-            return Err(worker_error("input reference must not be empty"));
+        let is_collection = if norm_format == "vortex" {
+            super::super::input_binding::is_collection(
+                input
+                    .path
+                    .to_str()
+                    .ok_or_else(|| worker_error("input path must be valid UTF-8"))?,
+                &session.shared_memory_pool(),
+                cancel,
+            )?
+        } else {
+            crate::sql_local_source_runtime::is_local_collection(&input.path)
+        };
+        if is_collection {
+            return Err(worker_error(
+                "a worker input authorizes one regular file. Declare each collection member explicitly",
+            ));
         }
-        reject_secret_material("input.reference", &input.reference)?;
-        if let Some(schema) = &input.schema {
-            reject_secret_material("input.schema", schema)?;
-        }
-        if !seen_refs.insert(input.reference.clone()) {
-            return Err(worker_error(&format!(
-                "duplicate input reference '{}'",
-                input.reference
-            )));
-        }
-        let norm_format = super::super::normalize_input_format(&input.format)?;
-        let (sha256, size_bytes) = sha256_file(&input.path)?;
+        let (sha256, size_bytes) = input_fingerprint(&mut seen, input, store)?;
         if let Some(expected_size) = input.expected_size_bytes
             && expected_size != size_bytes
         {
@@ -484,41 +511,68 @@ fn validate_inputs(
                 input.reference
             )));
         }
-        let prepare_columns = normalize_projected_columns(input.prepare_columns.as_deref())?;
-        out.push(ValidatedInput {
-            reference: input.reference.clone(),
-            original_path: input.path.clone(),
-            norm_format,
-            schema: input.schema.clone(),
+        let identity = DurablePreparedSourceIdentity::current(
             sha256,
             size_bytes,
-            prepare_columns,
+            norm_format.clone(),
+            job.resources.float_policy,
+            job.resources.recursion_limit,
+            job.authorization_scope_id.clone(),
+        )?
+        .with_source_schema(input.schema.as_deref())
+        .with_projected_columns(input.prepare_columns.as_deref())?;
+        let artifact_id = identity.artifact_id()?;
+        out.push(ValidatedInput {
+            spec: input,
+            identity,
+            artifact_id,
         });
     }
     Ok(out)
 }
 
-fn verify_inputs_unchanged(validated: &[ValidatedInput], cancel: &CancellationToken) -> Result<()> {
+// Aliases share a physical read, while each declaration must still match
+// its expected generation. Nothing survives the verification boundary.
+fn input_fingerprint<'a>(
+    seen: &mut BTreeMap<&'a std::path::Path, (String, u64)>,
+    input: &'a WorkerInputSpec,
+    store: &DurableArtifactStore,
+) -> Result<(String, u64)> {
+    use std::collections::btree_map::Entry;
+    let fingerprint = match seen.entry(&input.path) {
+        Entry::Vacant(entry) => entry.insert(store.hash_file(&input.path)?),
+        Entry::Occupied(entry) => entry.into_mut(),
+    };
+    Ok(fingerprint.clone())
+}
+
+fn verify_inputs_unchanged(
+    validated: &[ValidatedInput<'_>],
+    store: &DurableArtifactStore,
+) -> Result<()> {
+    let mut seen = BTreeMap::new();
     for input in validated {
-        cancel.check()?;
-        let (sha256, size_bytes) = sha256_file(&input.original_path)?;
-        if sha256 != input.sha256 || size_bytes != input.size_bytes {
+        let (sha256, size_bytes) = input_fingerprint(&mut seen, input.spec, store)?;
+        if sha256 != input.identity.source_sha256 || size_bytes != input.identity.source_size_bytes
+        {
             return Err(worker_error(&format!(
                 "input '{}' changed on disk during worker execution",
-                input.reference
+                input.spec.reference
             )));
         }
     }
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn resolve_or_prepare_inputs(
     job: &PortableWorkerJob,
     store: &DurableArtifactStore,
     attempt: &AttemptWorkspaceGuard,
     resources: ExecutionResources,
     session: &ResidentVortexSession,
-    validated: &[ValidatedInput],
+    validated: &[ValidatedInput<'_>],
+    statement: &Statement,
     cancel: &CancellationToken,
 ) -> Result<ResolvedBatch> {
     let mut resolved = Vec::with_capacity(validated.len());
@@ -526,7 +580,6 @@ fn resolve_or_prepare_inputs(
     let mut hit_count = 0_usize;
     let mut built_count = 0_usize;
     let mut declined_prep_count = 0_usize;
-    let mut peak_reserved = session.snapshot().memory.reserved_bytes;
 
     for (idx, input) in validated.iter().enumerate() {
         cancel.check()?;
@@ -534,78 +587,47 @@ fn resolve_or_prepare_inputs(
             resolved.push(direct_resolved(input));
             continue;
         }
-        let identity = DurablePreparedSourceIdentity::current(
-            input.sha256.clone(),
-            input.size_bytes,
-            input.norm_format.clone(),
-            job.resources.float_policy,
-            job.resources.recursion_limit,
-            job.authorization_scope_id.clone(),
-        )?
-        .with_projected_columns(input.prepare_columns.as_deref())?;
-        if let Some(found) = store.open_validated_prepared(&identity)? {
+        let artifact = if let Some(found) = store.open_validated_prepared(&input.identity)? {
+            statement.check_projection(idx)?;
             hit_count += 1;
-            prepared_ids.push(found.manifest.artifact_id.clone());
-            resolved.push(ResolvedInput {
-                reference: input.reference.clone(),
-                original_path: input.original_path.clone(),
-                resolved_path: found.vortex_path,
-                effective_format: "vortex".to_string(),
-                effective_schema: None,
-            });
-            continue;
-        }
-        match job.routing_policy {
-            WorkerRoutingPolicy::RequirePrepared => {
-                return Err(worker_error(&format!(
-                    "required durable prepared artifact missing for input '{}'",
-                    input.reference
-                )));
-            }
-            WorkerRoutingPolicy::ReuseIfCompatible | WorkerRoutingPolicy::DirectOnly => {
-                resolved.push(direct_resolved(input));
-            }
-            WorkerRoutingPolicy::PrepareIfReuseJustifies {
-                expected_reuse_count,
-                max_source_bytes,
-            } => {
-                if expected_reuse_count >= 2 && input.size_bytes <= max_source_bytes {
-                    let (manifest, prep_peak) = prepare_and_publish_input(
-                        idx, input, &identity, store, attempt, resources, session, cancel,
-                    )?;
-                    peak_reserved = peak_reserved.max(prep_peak);
-                    built_count += 1;
-                    let vortex_path = store.resolve_rel_path(&manifest.artifact_rel_path)?;
-                    prepared_ids.push(manifest.artifact_id.clone());
-                    resolved.push(ResolvedInput {
-                        reference: input.reference.clone(),
-                        original_path: input.original_path.clone(),
-                        resolved_path: vortex_path,
-                        effective_format: "vortex".to_string(),
-                        effective_schema: None,
-                    });
-                } else {
-                    declined_prep_count += 1;
-                    resolved.push(direct_resolved(input));
+            found
+        } else {
+            let prepare = match job.routing_policy {
+                WorkerRoutingPolicy::RequirePrepared => {
+                    return Err(worker_error(&format!(
+                        "required durable prepared artifact missing for input '{}'",
+                        input.spec.reference
+                    )));
                 }
+                WorkerRoutingPolicy::PrepareIfReuseJustifies {
+                    expected_reuse_count,
+                    max_source_bytes,
+                } => {
+                    let accepted = expected_reuse_count >= 2
+                        && input.identity.source_size_bytes <= max_source_bytes;
+                    declined_prep_count += usize::from(!accepted);
+                    accepted
+                }
+                WorkerRoutingPolicy::PrepareAndReuse => true,
+                WorkerRoutingPolicy::ReuseIfCompatible | WorkerRoutingPolicy::DirectOnly => false,
+            };
+            if !prepare {
+                resolved.push(direct_resolved(input));
+                continue;
             }
-            WorkerRoutingPolicy::PrepareAndReuse => {
-                let (manifest, prep_peak) = prepare_and_publish_input(
-                    idx, input, &identity, store, attempt, resources, session, cancel,
-                )?;
-                peak_reserved = peak_reserved.max(prep_peak);
-                built_count += 1;
-                let vortex_path = store.resolve_rel_path(&manifest.artifact_rel_path)?;
-                prepared_ids.push(manifest.artifact_id.clone());
-                resolved.push(ResolvedInput {
-                    reference: input.reference.clone(),
-                    original_path: input.original_path.clone(),
-                    resolved_path: vortex_path,
-                    effective_format: "vortex".to_string(),
-                    effective_schema: None,
-                });
-            }
-        }
+            statement.check_projection(idx)?;
+            let prepared =
+                prepare_and_publish_input(idx, input, store, attempt, resources, session, cancel)?;
+            built_count += 1;
+            prepared
+        };
+        prepared_ids.push(artifact.manifest.artifact_id);
+        resolved.push(ResolvedInput {
+            _lease: Some(artifact.lease),
+            resolved_path: artifact.vortex_path,
+            effective_format: "vortex".to_string(),
+            effective_schema: None,
+        });
     }
 
     let (route_selected, route_reason) = summarize_route(
@@ -620,17 +642,15 @@ fn resolve_or_prepare_inputs(
         route_selected,
         route_reason,
         prepared_artifact_ids: prepared_ids,
-        peak_reserved,
     })
 }
 
-fn direct_resolved(input: &ValidatedInput) -> ResolvedInput {
+fn direct_resolved(input: &ValidatedInput<'_>) -> ResolvedInput {
     ResolvedInput {
-        reference: input.reference.clone(),
-        original_path: input.original_path.clone(),
-        resolved_path: input.original_path.clone(),
-        effective_format: input.norm_format.clone(),
-        effective_schema: input.schema.clone(),
+        _lease: None,
+        resolved_path: input.spec.path.clone(),
+        effective_format: input.identity.source_format.clone(),
+        effective_schema: input.spec.schema.clone(),
     }
 }
 
@@ -659,9 +679,9 @@ fn summarize_route(
             "reused_durable_prepared_vortex".to_string(),
             format!("all {hits} inputs validated against durable .vortex artifacts"),
         ),
-        _ if builds > 0 && hits == 0 && declined_prep == 0 => (
+        _ if builds > 0 && hits + builds == inputs => (
             "prepared_and_executed_vortex".to_string(),
-            format!("materialized {builds} inputs into durable .vortex artifacts and executed"),
+            format!("materialized {builds} inputs and reused {hits} durable .vortex artifacts"),
         ),
         _ if builds > 0 || hits > 0 => (
             "mixed_prepared_and_direct".to_string(),
@@ -676,41 +696,39 @@ fn summarize_route(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn prepare_and_publish_input(
     idx: usize,
-    input: &ValidatedInput,
-    identity: &DurablePreparedSourceIdentity,
+    input: &ValidatedInput<'_>,
     store: &DurableArtifactStore,
     attempt: &AttemptWorkspaceGuard,
     resources: ExecutionResources,
     session: &ResidentVortexSession,
     cancel: &CancellationToken,
-) -> Result<(
-    super::portable_worker_store::DurablePreparedSourceManifest,
-    u64,
-)> {
+) -> Result<ValidatedPreparedArtifact> {
+    let identity = &input.identity;
     let raw_path = input
-        .original_path
+        .spec
+        .path
         .to_str()
         .ok_or_else(|| worker_error("input path must be valid UTF-8"))?;
     let projection = match identity.projected_columns.as_deref() {
-        Some(cols) if !cols.is_empty() => cols.join(", "),
-        _ => "*".to_string(),
+        Some(cols) => shardloom_plan::ProjectionRequest::Columns(
+            cols.iter()
+                .map(shardloom_core::ColumnRef::new)
+                .collect::<Result<_>>()?,
+        ),
+        None => shardloom_plan::ProjectionRequest::All,
     };
-    let prep_sql = format!(
-        "SELECT {projection} FROM '{}'",
-        raw_path.replace('\'', "''")
-    );
+    let declaration = NativeRelationDeclaration::scan_projected(raw_path, projection)?;
     let bindings = [SqlSourceBinding {
         reference: raw_path.to_string(),
         source: SqlSource::File {
-            format: input.norm_format.clone(),
-            schema: input.schema.clone(),
+            format: input.identity.source_format.clone(),
+            schema: input.spec.schema.clone(),
         },
     }];
-    let operation =
-        super::prepare_sql_operation(&prep_sql, resources, session, &bindings, None, cancel)?;
+    let (operation, reusable) = declaration.prepare(resources, session, &bindings, None, cancel)?;
+    let operation = PreparedNativeOperation::relational(operation, resources).with_reuse(reusable);
     let staged_prep = attempt.attempt_dir().join(format!("prep_{idx}.vortex"));
     let written = operation.write_fields(
         &staged_prep,
@@ -720,11 +738,10 @@ fn prepare_and_publish_input(
         None,
         false,
     )?;
-    let peak = session.snapshot().memory.reserved_bytes;
     drop(operation);
     let rows = parse_output_rows(&written)?;
-    let manifest = store.publish_prepared_vortex(&staged_prep, identity, rows)?;
-    Ok((manifest, peak))
+    verify_inputs_unchanged(std::slice::from_ref(input), store)?;
+    store.publish_prepared_vortex(&staged_prep, identity, rows)
 }
 
 fn build_sql_bindings(resolved: &[ResolvedInput]) -> Result<Vec<SqlSourceBinding>> {
@@ -775,152 +792,28 @@ fn build_spill_spec(
         .map_err(|err| worker_error(&format!("cannot encode spill policy: {err}")))
 }
 
-fn parse_output_rows(written_fields: &[(String, String)]) -> Result<u64> {
-    let raw = written_fields
+fn writer_field<'a>(fields: &'a [(String, String)], key: &str) -> Result<&'a str> {
+    fields
         .iter()
-        .find(|(k, _)| k == "output_row_count")
-        .map(|(_, v)| v.as_str())
-        .ok_or_else(|| worker_error("writer evidence omitted output_row_count"))?;
+        .find(|(name, _)| name == key)
+        .map(|(_, value)| value.as_str())
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| worker_error(&format!("writer evidence omitted {key}")))
+}
+
+fn writer_schema(fields: &[(String, String)]) -> Result<&str> {
+    if writer_field(fields, "result_schema_format")? != "vortex.dtype.serde.v1" {
+        return Err(worker_error(
+            "unsupported native writer result schema format",
+        ));
+    }
+    writer_field(fields, "result_schema_json")
+}
+
+fn parse_output_rows(written_fields: &[(String, String)]) -> Result<u64> {
+    let raw = writer_field(written_fields, "output_row_count")?;
     raw.parse::<u64>()
         .map_err(|err| worker_error(&format!("invalid output_row_count '{raw}': {err}")))
-}
-
-fn read_inline_payload(
-    store: &DurableArtifactStore,
-    outcome: &CommitOutcome,
-    inline_max_bytes: u64,
-) -> Result<Option<Vec<u8>>> {
-    let manifest = match outcome {
-        CommitOutcome::Committed { manifest }
-        | CommitOutcome::FencedAlreadyCommitted { manifest, .. } => manifest,
-    };
-    if manifest.output_bytes > inline_max_bytes {
-        return Ok(None);
-    }
-    let path = store.resolve_rel_path(&manifest.output_rel_path)?;
-    fs::read(&path)
-        .map(Some)
-        .map_err(|err| worker_error(&format!("cannot read committed output payload: {err}")))
-}
-
-/// Token-aware SQL `FROM`/`JOIN` source rewriter: binds logical input
-/// references or original paths strictly in relation position to resolved local paths.
-fn rewrite_sql_sources(sql: &str, resolved: &[ResolvedInput]) -> Result<String> {
-    let bytes = sql.as_bytes();
-    let mut out = String::with_capacity(sql.len() + 64);
-    let mut pos = 0_usize;
-    let mut expecting_relation = false;
-
-    while pos < bytes.len() {
-        let ch = bytes[pos];
-        if ch.is_ascii_whitespace() {
-            let start = pos;
-            while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
-                pos += 1;
-            }
-            out.push_str(&sql[start..pos]);
-            continue;
-        }
-        if ch == b'-' && bytes.get(pos + 1) == Some(&b'-') {
-            let start = pos;
-            pos += 2;
-            while pos < bytes.len() && bytes[pos] != b'\n' {
-                pos += 1;
-            }
-            out.push_str(&sql[start..pos]);
-            continue;
-        }
-        if ch == b'\'' {
-            let (raw, next_pos) = read_single_quoted(sql, pos)?;
-            let unescaped = raw.replace("''", "'");
-            if expecting_relation && let Some(target) = match_resolved(&unescaped, resolved, true) {
-                let target_str = target
-                    .resolved_path
-                    .to_str()
-                    .ok_or_else(|| worker_error("resolved path must be valid UTF-8"))?;
-                out.push('\'');
-                out.push_str(&target_str.replace('\'', "''"));
-                out.push('\'');
-                expecting_relation = false;
-                pos = next_pos;
-                continue;
-            }
-            out.push_str(&sql[pos..next_pos]);
-            expecting_relation = false;
-            pos = next_pos;
-            continue;
-        }
-        if ch.is_ascii_alphabetic() || ch == b'_' {
-            let start = pos;
-            while pos < bytes.len() && (bytes[pos].is_ascii_alphanumeric() || bytes[pos] == b'_') {
-                pos += 1;
-            }
-            let ident = &sql[start..pos];
-            if expecting_relation && let Some(target) = match_resolved(ident, resolved, false) {
-                let target_str = target
-                    .resolved_path
-                    .to_str()
-                    .ok_or_else(|| worker_error("resolved path must be valid UTF-8"))?;
-                out.push('\'');
-                out.push_str(&target_str.replace('\'', "''"));
-                out.push('\'');
-                expecting_relation = false;
-                continue;
-            }
-            out.push_str(ident);
-            expecting_relation =
-                ident.eq_ignore_ascii_case("FROM") || ident.eq_ignore_ascii_case("JOIN");
-            continue;
-        }
-        let next = pos + sql[pos..].chars().next().map_or(1, char::len_utf8);
-        out.push_str(&sql[pos..next]);
-        if ch == b',' && !expecting_relation {
-            // Keep false unless preceded immediately after relation in FROM a, b; handled simply.
-        } else if ch != b'(' {
-            expecting_relation = false;
-        }
-        pos = next;
-    }
-    let _ = &resolved;
-    Ok(out)
-}
-
-fn read_single_quoted(sql: &str, quote_start: usize) -> Result<(&str, usize)> {
-    let bytes = sql.as_bytes();
-    let mut pos = quote_start + 1;
-    while pos < bytes.len() {
-        if bytes[pos] == b'\'' {
-            if bytes.get(pos + 1) == Some(&b'\'') {
-                pos += 2;
-                continue;
-            }
-            return Ok((&sql[quote_start + 1..pos], pos + 1));
-        }
-        pos += 1;
-    }
-    Err(worker_error("unterminated single-quoted SQL literal"))
-}
-
-fn match_resolved<'a>(
-    token: &str,
-    resolved: &'a [ResolvedInput],
-    exact: bool,
-) -> Option<&'a ResolvedInput> {
-    resolved.iter().find(|item| {
-        let matches_ref = if exact {
-            item.reference == token
-        } else {
-            item.reference.eq_ignore_ascii_case(token)
-        };
-        matches_ref
-            || item.original_path.to_str().is_some_and(|p| {
-                if exact {
-                    p == token
-                } else {
-                    p.eq_ignore_ascii_case(token)
-                }
-            })
-    })
 }
 
 #[cfg(test)]

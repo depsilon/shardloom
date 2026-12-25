@@ -1,6 +1,9 @@
 use super::*;
+
+#[path = "portable_worker_contract_tests.rs"]
+mod contract;
 use crate::native::portable_worker_store::{
-    ArtifactKind, DurablePreparedSourceManifest, ReclaimOutcome,
+    ArtifactKind, DurablePreparedSourceManifest, ReclaimOutcome, sha256_file,
 };
 use crate::test_dir::TestDir;
 use arrow_array::{Int64Array, RecordBatch, StringArray};

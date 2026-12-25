@@ -10,7 +10,7 @@ use super::{
 };
 use shardloom_vortex::universal_format_io::demanded::LocalColumnarSource;
 
-pub(super) fn is_collection(path: &Path) -> bool {
+pub(crate) fn is_collection(path: &Path) -> bool {
     path.is_dir()
         || path
             .extension()

@@ -1911,6 +1911,10 @@ portable-serverless/Foundry acceptance unchanged.
   Use the [portable worker and durable-artifact contract](native-serverless-execution-2026-11-08.md).
   Execution checklist:
   - [x] Complete portable worker, artifact and policy foundations.
+  - [x] Use one admitted SQL declaration for direct and prepared files. Require
+    complete column demand before narrowing and preserve the original schema.
+    Validate [v2 durable manifests](../rfcs/0047-portable-serverless-worker-and-durable-artifacts.md#local-worker-integration-contract),
+    pinned readers, process exit, competing attempts and retry integrity locally.
   - [ ] Prove one explicitly selected host and selective-access stages.
 
 - [ ] **Foundry integration**
