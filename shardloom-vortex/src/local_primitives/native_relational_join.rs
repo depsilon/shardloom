@@ -31,8 +31,9 @@ use vortex::array::{
 #[derive(Clone)]
 pub(super) struct Spec {
     pub(super) kind: Kind,
-    /// When present, the last key is ordered and preceding keys partition it.
-    pub(super) asof: Option<crate::relational_query::VortexRelationalAsOfOptions>,
+    /// The final paired key orders each partition. An optional trailing
+    /// right-only key filters candidates without reordering them.
+    pub(super) asof: Option<asof::Policy>,
     pub(super) left_keys: Vec<String>,
     pub(super) right_keys: Vec<String>,
     pub(super) right_key_fields: Vec<(String, DType)>,

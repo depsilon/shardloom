@@ -79,6 +79,7 @@ class FrameJoins:
         strategy: str = "backward",
         tolerance: int | None = None,
         allow_exact_matches: bool = True,
+        right_valid_from: str | None = None,
     ) -> "LazyFrame":
         """Match one right row per left row, preserving left order.
 
@@ -86,7 +87,9 @@ class FrameJoins:
         Tolerance is inclusive in ordering-key ticks (date32 days, date64
         milliseconds, otherwise the type's unit). Temporal metadata must agree.
         Backward chooses the last equal right key; forward the first. Nearest
-        prefers backward on a distance tie. Output names use ``f.`` and ``d.``
+        prefers backward on a distance tie. On backward lookups, an optional
+        ``right_valid_from`` must be present and at or before the left time.
+        Output names use ``f.`` and ``d.``
         for the left and right fields, as in :meth:`join`.
         """
         if not isinstance(other, LazyFrame):
@@ -114,6 +117,10 @@ class FrameJoins:
             raise ValueError("join_asof() requires equally many left and right partition keys")
         if strategy not in {"backward", "forward", "nearest"}:
             raise ValueError("as-of strategy must be backward, forward or nearest")
+        if right_valid_from is not None:
+            if strategy != "backward":
+                raise ValueError("right_valid_from requires backward as-of matching")
+            right_valid_from = _normalize_output_column_name(right_valid_from)
         if type(allow_exact_matches) is not bool:
             raise TypeError("allow_exact_matches must be a bool")
         if tolerance is not None and (type(tolerance) is not int or not 0 <= tolerance <= (1 << 64) - 1):
@@ -125,7 +132,8 @@ class FrameJoins:
         return self._append(WorkflowOperation(
             "join_asof",
             (other.source.uri, left_key, right_key, ",".join(left_keys), ",".join(right_keys),
-             strategy, "" if tolerance is None else str(tolerance), "true" if allow_exact_matches else "false"),
+             strategy, "" if tolerance is None else str(tolerance), "true" if allow_exact_matches else "false",
+             right_valid_from or ""),
             source_bindings=sources, right_statement=right_statement,
             resource_limits=limits, right_frame=other,
         ))

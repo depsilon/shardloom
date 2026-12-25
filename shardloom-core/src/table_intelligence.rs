@@ -2058,12 +2058,10 @@ fn local_table_metadata_summary(fixture: &LocalTableMetadataFixture, declared_ro
 }
 
 fn stable_metadata_digest(input: &str) -> String {
-    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
-    for byte in input.as_bytes() {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    format!("fnv1a64:{hash:016x}")
+    format!(
+        "fnv1a64:{:016x}",
+        crate::stable_hash::fnv1a64(input.as_bytes())
+    )
 }
 
 pub fn run_local_table_metadata_read_smoke() -> Result<LocalTableMetadataReadSmokeReport> {

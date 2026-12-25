@@ -1750,12 +1750,7 @@ fn stable_digest(input: &str) -> String {
 }
 
 fn stable_hash_u64(input: &str) -> u64 {
-    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
-    for byte in input.as_bytes() {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    hash
+    crate::stable_hash::fnv1a64(input.as_bytes())
 }
 
 fn execution_certificate_for(

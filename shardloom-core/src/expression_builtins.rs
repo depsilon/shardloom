@@ -6,6 +6,7 @@ use super::NullBehavior;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScalarTypeRule {
+    StableBucket,
     NumericAbs,
     NumericRound,
     FloatClassify,
@@ -48,6 +49,9 @@ impl ScalarTypeRule {
     #[must_use]
     pub const fn contract(self) -> &'static str {
         match self {
+            Self::StableBucket => {
+                "flat native key, positive Int64 literal count, UTF8 literal seed -> Int64"
+            }
             Self::NumericAbs => {
                 "numeric -> checked promoted numeric; decimal precision/scale retained"
             }
@@ -138,6 +142,7 @@ pub enum ScalarNullRule {
     Branches,
     RequiredControlValues,
     OrderedNull,
+    NullIsKey,
     NullIsFalse,
 }
 
@@ -155,6 +160,7 @@ impl ScalarNullRule {
                 "NULL controls or a selected NULL text value are errors; successful results are nonnull"
             }
             Self::OrderedNull => "NULL sorts below nonnull values; the result is nonnull",
+            Self::NullIsKey => "NULL is one reproducible key and returns a non-null bucket",
             Self::NullIsFalse => "SQL NULL produces false; the result is nonnull",
         }
     }
@@ -245,6 +251,17 @@ definitions!(
 
 definitions!(
     pub SCALARS,
+    (
+        "stable_bucket",
+        [],
+        3,
+        3,
+        StableBucket,
+        NullIsKey,
+        "partition",
+        false,
+        "Map a typed group key and seed to a reproducible bucket from zero through count minus one. Use only for partitioning."
+    ),
     ("st_point", [], 2, 2, Spatial, Propagate, "spatial", false,
         "Construct a 2D Point from exactly representable numeric x/y coordinates; two NaNs encode empty and other nonfinite coordinates fail."),
     ("st_emptypoint", [], 0, 0, Spatial, Propagate, "spatial", false,

@@ -79,7 +79,9 @@ impl ProjectionHint {
             }
             Plan::AsOfJoin(join) => {
                 let keys = join.by.iter().chain(std::iter::once(&join.on));
-                (&join.left, &join.right, join_inputs(&join.columns, keys))
+                let mut inputs = join_inputs(&join.columns, keys);
+                require_valid_from(&mut inputs.1, join);
+                (&join.left, &join.right, inputs)
             }
             Plan::Set(set) => {
                 return Some([
@@ -443,7 +445,8 @@ impl Lowerer<'_, '_> {
         depth: usize,
     ) -> NativeResult<()> {
         let keys = join.by.iter().chain(std::iter::once(&join.on));
-        let (left, right) = join_demand(&mut join.columns, required, keys);
+        let (left, mut right) = join_demand(&mut join.columns, required, keys);
+        require_valid_from(&mut right, join);
         self.prune_at(&mut join.left, Some(left), outer, depth + 1)?;
         self.prune_at(&mut join.right, Some(right), outer, depth + 1)
     }
@@ -516,6 +519,12 @@ impl Lowerer<'_, '_> {
 
 /// Transfer both kinds of join through the same field and row-carrier rules.
 /// Keys stay mandatory even if the output list contains neither input key.
+fn require_valid_from(right: &mut Columns, join: &AsOfJoin) {
+    if let Some(column) = &join.right_valid_from {
+        right.insert(column.as_str().to_owned());
+    }
+}
+
 fn join_demand<'a>(
     columns: &mut Vec<JoinColumn>,
     required: Option<&Columns>,

@@ -21,6 +21,24 @@ impl Function {
         rows: usize,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Option<ArrayRef>> {
+        if let Self::StableBucket(bucket) = self {
+            let [key] = columns else {
+                return Err(super::failed("stable_bucket requires one bound native key"));
+            };
+            let value = |row| bucket.value(key, row, context);
+            if let KeyColumn::Variable(values) = key
+                && let Some((_, valid, codes, _)) = values.dict_epoch()
+                && !codes.primitive().dtype().is_nullable()
+                && valid.all_true()
+            {
+                return dictionary::Output::prepare(values, rows, context)?
+                    .build(expression, context, value)
+                    .map(Some);
+            }
+            // A NULL dictionary code is a key here. Copying its validity
+            // into the non-null result would silently drop that bucket.
+            return expression.build(rows, context, value).map(Some);
+        }
         let (values, pattern) = match (self, columns) {
             (Self::Regex(_), [KeyColumn::Variable(values), pattern]) => (values, Some(pattern)),
             (

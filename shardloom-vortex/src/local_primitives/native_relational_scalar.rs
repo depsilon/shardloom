@@ -20,6 +20,10 @@ pub(in crate::local_primitives) use temporal::Cast as TemporalCast;
 #[path = "native_relational_scalar_batch.rs"]
 mod batch;
 
+#[path = "native_relational_bucket.rs"]
+mod bucket;
+pub(in crate::local_primitives) use bucket::Bucket;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::local_primitives) enum TemporalArgument {
     None,
@@ -28,6 +32,7 @@ pub(in crate::local_primitives) enum TemporalArgument {
 }
 
 pub(in crate::local_primitives) enum Function {
+    StableBucket(Bucket),
     Vector(Box<super::vector::Kernel>),
     Spatial(super::spatial::Kernel),
     Variant(Box<super::variant::Kernel>),
@@ -85,6 +90,7 @@ impl Function {
     /// Only explicitly matched, pure bound kernels are eligible for reuse.
     pub(super) fn same_semantics(&self, other: &Self) -> bool {
         match (self, other) {
+            (Self::StableBucket(left), Self::StableBucket(right)) => left == right,
             (Self::Vector(left), Self::Vector(right)) => left == right,
             (Self::Spatial(left), Self::Spatial(right)) => left == right,
             (Self::Variant(left), Self::Variant(right)) => left == right,

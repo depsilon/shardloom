@@ -2189,13 +2189,19 @@ portable-serverless/Foundry acceptance unchanged.
   `.vortex` reopen across separate processes. The [optional installed-wheel handoff](../../python/tests/ai_consumer_handoff.py)
   passed with real PyTorch and Hugging Face Datasets clients on macOS arm64. Shared projection,
   bounded shuffle, indexed buffer accounting, spawned workers, early close and worker errors
-  have local coverage. Grouped splits and effective-time feature eligibility still need review.
+  have local coverage. One-shot grouped splits preserve null keys and row
+  order. Both clocks in a historical feature lookup are enforced by the
+  shared as-of join, including persisted ordered runs. Rebuild group splits
+  created with the previous Python hash before combining populations.
+  Fitted-state reduction and category application still need a shared
+  execution review.
   Follow the [item-22 package](native-ai-data-workflows-2026-10-24.md), preserving
   typed model-ready batches, source generations, ownership and retrieval semantics.
   Execution checklist:
   - [x] Complete typed batches, loaders and persisted fitted feature state.
   - [x] Verify optional CPU consumers against an installed wheel.
-  - [ ] Verify single-read splits with missing groups and both feature time constraints.
+  - [x] Verify single-read splits with missing groups and both feature time constraints.
+  - [ ] Move remaining fitted-statistic and category work into shared plans.
   - [x] Complete exact filtered retrieval and the selected lexical/hybrid workflows.
   - [x] Verify mixed workflow fidelity, resources and feature-specific acceptance.
 

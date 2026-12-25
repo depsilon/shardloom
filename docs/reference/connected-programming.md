@@ -255,6 +255,19 @@ across SQL, DataFrame, typed relation, workflow and CLI declarations. See the
 [time-series contract](../architecture/native-time-series-completion-2026-10-29.md)
 for memory, spill and verification scope.
 
+**Current source after 1.4.0** adds an inclusive start condition to backward
+joins. Use `left.join_asof(right, left_on="t", right_on="published", by="entity", right_valid_from="effective")`
+or `MATCH_CONDITION (f.t >= d.published) VALID_FROM d.effective ON f.entity = d.entity`.
+The latest eligible publication wins. A missing or future effective date
+leaves earlier publications eligible.
+
+For deterministic partitioning, use `stable_bucket(entity, 10000, 'train')`
+in SQL or `shardloom.functions.stable_bucket("entity", 10000, "train")`.
+This returns an integer from 0 through 9999 and assigns every null key to a
+single bucket. Changes to the seed or key type can change assignments. See
+the [group split migration guidance](../architecture/native-ai-data-workflows-2026-10-24.md#single-read-splits-and-historical-feature-eligibility)
+before using existing training populations.
+
 Window specifications are immutable reusable values. For example,
 `sl.Window.partition_by("group").order_by("time").rows_between(-2, 0)`
 selects the current row and two preceding rows per partition.

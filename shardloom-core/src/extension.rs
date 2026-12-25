@@ -1147,12 +1147,7 @@ fn fnv64_digest_text(value: &str) -> String {
 }
 
 fn fnv64_numeric(value: &str) -> u64 {
-    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
-    for byte in value.as_bytes() {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    }
-    hash
+    crate::stable_hash::fnv1a64(value.as_bytes())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

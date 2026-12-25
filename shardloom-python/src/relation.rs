@@ -396,7 +396,9 @@ impl NativeRelation {
     /// Tolerance is inclusive in ordering-key ticks. Backward chooses the last
     /// equal right key; forward the first. Nearest prefers backward on equal
     /// distance and follows the selected direction's duplicate rule.
-    #[pyo3(signature = (other, on, columns, *, by=Vec::new(), strategy="backward", tolerance=None, allow_exact_matches=true))]
+    /// An optional `right_valid_from` must be non-null and no later than the
+    /// left ordering value. It is supported on backward lookups only.
+    #[pyo3(signature = (other, on, columns, *, by=Vec::new(), strategy="backward", tolerance=None, allow_exact_matches=true, right_valid_from=None))]
     #[allow(clippy::too_many_arguments)] // Required relation/columns plus named, orthogonal public matching options.
     fn join_asof(
         &self,
@@ -407,6 +409,7 @@ impl NativeRelation {
         strategy: &str,
         tolerance: Option<u64>,
         allow_exact_matches: bool,
+        right_valid_from: Option<String>,
     ) -> PyResult<Self> {
         let direction = match strategy {
             "backward" => VortexRelationalAsOfDirection::Backward,
@@ -427,6 +430,7 @@ impl NativeRelation {
                     right: column(on.1)?,
                 },
                 by: join_keys(by)?,
+                right_valid_from: right_valid_from.map(column).transpose()?,
                 options: VortexRelationalAsOfOptions {
                     direction,
                     tolerance,

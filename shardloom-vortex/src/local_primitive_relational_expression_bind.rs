@@ -399,6 +399,9 @@ impl Binder<'_> {
         for argument in &args {
             scalar_operand(&argument.dtype)?;
         }
+        if definition.type_rule == ScalarTypeRule::StableBucket {
+            return bind_bucket(args);
+        }
         if definition.type_rule == ScalarTypeRule::DecimalOutput {
             return decimal_functions::bind(definition, args);
         }
@@ -568,6 +571,48 @@ impl Binder<'_> {
         buffer.as_mut_slice().copy_from_slice(value);
         Ok(buffer.freeze())
     }
+}
+
+fn literal_integer(arg: &Expression, label: &str) -> Result<Option<i128>> {
+    use vortex::array::scalar::{PValue, ScalarValue};
+    let Kind::Literal(value) = &arg.kind else {
+        return Err(failed(&format!("{label} require integer literals")));
+    };
+    if value.is_null() {
+        return Ok(None);
+    }
+    let Some(ScalarValue::Primitive(value)) = value.value() else {
+        return Err(failed(&format!("{label} require integer literals")));
+    };
+    Ok(Some(match value {
+        PValue::I8(value) => i128::from(*value),
+        PValue::I16(value) => i128::from(*value),
+        PValue::I32(value) => i128::from(*value),
+        PValue::I64(value) => i128::from(*value),
+        PValue::U8(value) => i128::from(*value),
+        PValue::U16(value) => i128::from(*value),
+        PValue::U32(value) => i128::from(*value),
+        PValue::U64(value) => i128::from(*value),
+        _ => return Err(failed(&format!("{label} require integer literals"))),
+    }))
+}
+
+fn bind_bucket(mut args: Vec<Expression>) -> Result<Expression> {
+    use crate::local_primitives::native_relational_expression::scalar::Bucket;
+    let count = literal_integer(&args[1], "stable_bucket counts")?
+        .and_then(|value| i64::try_from(value).ok())
+        .filter(|&value| value > 0)
+        .ok_or_else(|| failed("stable_bucket count requires a positive Int64 literal"))?;
+    let seed = literal_text(&args[2], "stable_bucket seed")?
+        .ok_or_else(|| failed("stable_bucket seed requires a non-null UTF8 literal"))?;
+    let function = Function::StableBucket(Bucket::new(count.unsigned_abs(), seed));
+    // Controls are now part of the kernel identity. Do not expand literals
+    // into per-row arrays or retain a second copy of a long seed.
+    args.truncate(1);
+    Ok(Expression::new(
+        DType::Primitive(PType::I64, Nullability::NonNullable),
+        Kind::Function { function, args },
+    ))
 }
 
 fn primitive_having_function(args: &[Expression]) -> Result<Function> {
@@ -825,6 +870,7 @@ fn function_nullability(rule: ScalarNullRule, args: &[Expression]) -> Nullabilit
         ScalarNullRule::Branches => args[1..].iter().any(|arg| arg.dtype.is_nullable()),
         ScalarNullRule::RequiredControlValues
         | ScalarNullRule::OrderedNull
+        | ScalarNullRule::NullIsKey
         | ScalarNullRule::NullIsFalse => false,
     };
     if nullable {
@@ -964,6 +1010,7 @@ fn typed_function_dtype(
                 "temporal functions require metadata-bound calendar admission",
             ));
         }
+        T::StableBucket => return Err(failed("stable_bucket requires bound literal controls")),
         T::Spatial => return Err(failed("spatial functions require native array binding")),
         T::VectorDimension
         | T::TensorShape

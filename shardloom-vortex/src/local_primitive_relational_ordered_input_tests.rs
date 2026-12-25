@@ -48,6 +48,7 @@ fn plans(fixture: &Fixture) -> Vec<(&'static str, VortexRelationalPlan)> {
         (
             "asof",
             VortexRelationalPlan::AsOfJoin(Box::new(VortexRelationalAsOfJoin {
+                right_valid_from: None,
                 left: fixture.scan(),
                 right: fixture.scan(),
                 by: vec![VortexRelationalJoinKey {

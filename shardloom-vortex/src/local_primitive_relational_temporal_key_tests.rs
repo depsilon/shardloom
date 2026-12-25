@@ -373,6 +373,7 @@ fn asof_temporal_keys_match_all_directions_and_exact_match_policies() {
         );
         for (direction, allow_exact_matches, expected) in &cases {
             let plan = VortexRelationalPlan::AsOfJoin(Box::new(VortexRelationalAsOfJoin {
+                right_valid_from: None,
                 left: left.scan(),
                 right: right.scan(),
                 by: vec![],
@@ -406,6 +407,7 @@ fn asof_temporal_keys_match_all_directions_and_exact_match_policies() {
         }
 
         let zero_tolerance = VortexRelationalPlan::AsOfJoin(Box::new(VortexRelationalAsOfJoin {
+            right_valid_from: None,
             left: left.scan(),
             right: right.scan(),
             by: vec![],
@@ -462,6 +464,7 @@ fn asof_temporal_keys_reject_incompatible_ordering_domains() {
             })],
         );
         let plan = VortexRelationalPlan::AsOfJoin(Box::new(VortexRelationalAsOfJoin {
+            right_valid_from: None,
             left: left.scan(),
             right: right.scan(),
             by: vec![],

@@ -1,7 +1,8 @@
 //! As-of lookup over the existing bounded native ordering and lookup owners.
 
 use super::{
-    Batch, NativeExecutionContext, Pairs, Result, Search, Spec, candidate, compare, options, select,
+    Batch, Candidate, NativeExecutionContext, Pairs, Result, Search, Spec, candidate, compare,
+    options, select,
 };
 use crate::{
     local_primitives::{
@@ -45,10 +46,12 @@ pub(in crate::local_primitives) fn run(
             .checked_mul(8192)
             .ok_or_else(|| super::failed("as-of sort metadata overflow"))?,
     )?;
+    // VALID_FROM is needed by the lookup only. Including it in the
+    // stable sort would change which publication wins a duplicate tie.
+    let ordered_keys = &spec.right_keys[..spec.left_keys.len()];
     let sort_spec = native_relational_sort::Spec {
         fields: right_fields.to_vec(),
-        keys: spec
-            .right_keys
+        keys: ordered_keys
             .iter()
             .map(|name| {
                 Ok(VortexRelationalOrderKey {
@@ -58,7 +61,7 @@ pub(in crate::local_primitives) fn run(
                 })
             })
             .collect::<Result<_>>()?,
-        names: spec.right_keys.clone(),
+        names: ordered_keys.to_vec(),
         copy_policy: native_payload::CopyPolicy::PreserveUnobserved,
         unobserved_fields: Vec::new(),
     };
@@ -83,6 +86,7 @@ pub(in crate::local_primitives) fn run(
         lookup: Lookup::new(&stored, &spec.right_keys, context)?,
         candidates: 0,
     };
+    let mut starts = policy.index(search.rows()?, context)?;
     let mut pairs = Pairs::new(batch_rows, context.memory())?;
     // Bind schema and parent metadata to independently retained child outputs,
     // as on the existing ordered join path.
@@ -117,7 +121,8 @@ pub(in crate::local_primitives) fn run(
         for row in 0..left.array.len() {
             context.check_cancelled()?;
             let selected = select(
-                policy,
+                policy.options,
+                starts.as_mut(),
                 spec.left_keys.len(),
                 &left,
                 row,
@@ -169,7 +174,7 @@ impl Search for StoredSearch<'_, '_> {
         row: usize,
         keys: usize,
         context: &NativeExecutionContext<'_>,
-    ) -> Result<Option<i128>> {
+    ) -> Result<Option<Candidate>> {
         add(&mut self.candidates, 1)?;
         self.lookup.with_batch(position, context, |right, local| {
             candidate(right, local, left, row, keys)

@@ -146,6 +146,7 @@ struct JoinInput<'a> {
     right: &'a VortexRelationalPlan,
     kind: JoinKind,
     keys: &'a [VortexRelationalJoinKey],
+    asof: Option<&'a VortexRelationalAsOfJoin>,
     condition: Option<&'a shardloom_core::Expression>,
     columns: &'a [VortexRelationalJoinColumn],
 }
@@ -849,6 +850,7 @@ impl<'a> Binder<'a> {
                 right: &join.right,
                 kind: join.kind,
                 keys: &join.keys,
+                asof: None,
                 condition: join.condition.as_ref(),
                 columns: &join.columns,
             },
@@ -864,36 +866,48 @@ impl<'a> Binder<'a> {
             .chain(std::iter::once(&join.on))
             .cloned()
             .collect();
-        let mut node = self.join_inputs(
+        self.join_inputs(
             JoinInput {
                 left: &join.left,
                 right: &join.right,
                 kind: JoinKind::Left,
                 keys: &keys,
+                asof: Some(join),
                 condition: None,
                 columns: &join.columns,
             },
             depth,
-        )?;
-        let NodeKind::Join { left, right, spec } = &mut node.kind else {
-            return Err(failed("as-of binding did not produce a native join"));
-        };
-        let left_dtype = field(&left.fields, join.on.left.as_str())?;
-        let right_dtype = field(&right.fields, join.on.right.as_str())?;
-        let integers = matches!(left_dtype, DType::Primitive(kind, _) if integer(*kind).is_some())
-            && matches!(right_dtype, DType::Primitive(kind, _) if integer(*kind).is_some());
-        let temporal = crate::native_temporal::temporal_dtype(left_dtype).is_some()
-            && left_dtype.as_nonnullable() == right_dtype.as_nonnullable();
-        if !integers && !temporal {
-            return Err(failed(
-                "ASOF JOIN requires integer ordering keys or identical temporal kinds, units and timezones; use an explicit lossless cast",
-            ));
-        }
-        spec.asof = Some(join.options);
-        Ok(node)
+        )
     }
 
-    fn join_inputs(&mut self, join: JoinInput<'_>, depth: usize) -> Result<Node> {
+    fn asof_policy(
+        &mut self,
+        join: &VortexRelationalAsOfJoin,
+        left: &Node,
+        right: &Node,
+        right_keys: &mut Vec<String>,
+    ) -> Result<native_relational_join::asof::Policy> {
+        use crate::relational_query::VortexRelationalAsOfDirection::Backward;
+        let probe = field(&left.fields, join.on.left.as_str())?;
+        validate_asof_domain(probe, field(&right.fields, join.on.right.as_str())?)?;
+        if let Some(start) = &join.right_valid_from {
+            if join.options.direction != Backward {
+                return Err(failed("ASOF VALID_FROM requires backward matching"));
+            }
+            validate_name(start.as_str())?;
+            self.charge_names(std::iter::once(start.as_str()))?;
+            validate_asof_domain(probe, field(&right.fields, start.as_str())?)?;
+            // Demand and validate the column as a key. Only the paired
+            // prefix participates in partitioning and stable ordering.
+            right_keys.push(start.as_str().to_owned());
+        }
+        Ok(native_relational_join::asof::Policy {
+            options: join.options,
+            valid_from: join.right_valid_from.is_some(),
+        })
+    }
+
+    fn admit_join_declaration(&mut self, join: &JoinInput<'_>) -> Result<()> {
         validate_width(join.columns.len())?;
         if join.keys.len() > 128
             || (join.kind == JoinKind::Cross && (!join.keys.is_empty() || join.condition.is_some()))
@@ -920,7 +934,11 @@ impl<'a> Binder<'a> {
             join.columns
                 .iter()
                 .flat_map(|column| [column.output_column.as_str(), column.column.as_str()]),
-        )?;
+        )
+    }
+
+    fn join_inputs(&mut self, join: JoinInput<'_>, depth: usize) -> Result<Node> {
+        self.admit_join_declaration(&join)?;
         let mut left = Box::new(self.bind(join.left, depth + 1)?);
         let mut right = Box::new(self.bind(join.right, depth + 1)?);
         let mut left_keys = Vec::new();
@@ -973,10 +991,14 @@ impl<'a> Binder<'a> {
                 }
             }
         }
+        let asof = join
+            .asof
+            .map(|policy| self.asof_policy(policy, &left, &right, &mut right_keys))
+            .transpose()?;
         let spec = native_relational_join::Spec {
             retained: None,
             kind: join.kind,
-            asof: None,
+            asof,
             left_keys,
             right_keys,
             right_key_fields,
@@ -1158,6 +1180,19 @@ fn integer(ptype: PType) -> Option<(bool, u8)> {
         PType::U64 => (false, 64),
         _ => return None,
     })
+}
+
+fn validate_asof_domain(left: &DType, right: &DType) -> Result<()> {
+    let integers = matches!(left, DType::Primitive(kind, _) if integer(*kind).is_some())
+        && matches!(right, DType::Primitive(kind, _) if integer(*kind).is_some());
+    let temporal = crate::native_temporal::temporal_dtype(left).is_some()
+        && left.as_nonnullable() == right.as_nonnullable();
+    if !integers && !temporal {
+        return Err(failed(
+            "ASOF JOIN requires integer ordering keys or identical temporal kinds, units and timezones; use an explicit lossless cast",
+        ));
+    }
+    Ok(())
 }
 
 fn validate_key_pair(left: &DType, right: &DType, scope: SchemaScope<'_>) -> Result<()> {

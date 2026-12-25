@@ -612,6 +612,107 @@ class AIWorkflowNativeIntegrationTests(unittest.TestCase):
                     list(stale_ds)
             self.assertEqual(gen_err.exception.code, "SL_AI_SOURCE_GENERATION_CHANGED")
 
+    def test_feature_join_requires_both_clocks_before_choosing_a_match(self) -> None:
+        import shardloom as sl
+
+        pa = self.pa
+        with sl.context(transport="native", memory_bytes=128 << 20, max_parallelism=2) as ctx:
+            def table(**columns):
+                return ctx.from_arrow_table(pa.table(columns))
+
+            obs = table(entity=[1, 2, 1, 1, None, 1, 1, 1, 1, 3],
+                        decision=[12, 12, 24, None, 99, 9, 14, 13, 25, 5])
+            facts = table(entity=[1, 1, 1, 2, 1, None, 1, 1, 1, 3],
+                          seen=[8, 10, 14, 8, None, 1, 13, 13, 24, 3],
+                          active=[7, 22, 2, 15, 1, 1, 11, 25, None, None],
+                          value=[42, 99, 14, 5, 10, 4, 70, 71, 80, 100])
+            def matches(effective):
+                plan = point_in_time_feature_join(
+                    obs, facts, entity_column="entity", decision_time_column="decision",
+                    availability_time_column="seen", effective_time_column=effective,
+                )
+                rows = plan.collect(check=True).to_arrow()
+                self.assertEqual(rows.column_names, [
+                    "f.entity", "f.decision", "d.entity", "d.seen", "d.active", "d.value",
+                ])
+                return rows["d.value"].to_pylist()
+
+            self.assertEqual(matches(None), [99, 5, 80, None, None, 42, 14, 71, 80, 100])
+            self.assertEqual(matches("active"), [42, None, 14, None, None, 42, 14, 70, 14, None])
+
+    def test_group_split_preserves_null_keys_and_input_order(self) -> None:
+        import shardloom as sl
+
+        with sl.context(transport="native", memory_bytes=64 << 20) as ctx:
+            frame = ctx.from_arrow_table(self.pa.table({"id": [1, 2, 3, 4], "g": ["x", None, None, "y"]}))
+            plan = assign_deterministic_splits(ctx, frame, id_column="id", group_column="g")
+            rows = plan.collect(check=True).to_arrow().to_pydict()
+            self.assertEqual(rows["id"], [1, 2, 3, 4])
+            self.assertEqual(rows["split"][1], rows["split"][2])
+
+    def test_group_split_reads_one_producer_once_and_keeps_nulls(self) -> None:
+        import shardloom as sl
+
+        calls = []
+
+        def batches():
+            calls.append("begin")
+            yield self.pa.record_batch(dict(id=[2, 1, 4], g=["猫", None, "x"]))
+            yield self.pa.record_batch(dict(id=[3, 5, 6], g=["猫", None, ""]))
+            calls.append("end")
+
+        with sl.context(transport="native", memory_bytes=64 << 20) as ctx:
+            frame = ctx.from_batches(batches(), schema={"id": "int64", "g": "utf8"}, streaming=True)
+            plan = assign_deterministic_splits(
+                ctx, frame, id_column="id", group_column="g", seed="train",
+                train_ratio=0.15, val_ratio=0.69,
+            )
+            self.assertEqual(calls, [])
+            result = plan.collect(check=True)
+            self.assertEqual(calls, ["begin", "end"])
+            self.assertFalse(result.envelope.fallback.attempted)
+            self.assertEqual(result.to_arrow().to_pydict(), {
+                "id": [2, 1, 4, 3, 5, 6],
+                "g": ["猫", None, "x", "猫", None, ""],
+                "split": ["train", "validation", "validation", "train", "validation", "test"],
+            })
+
+    def test_split_empty_existing_target_cutoffs_and_invalid_controls(self) -> None:
+        import shardloom as sl
+
+        data = self.pa.table(dict(id=[1, 2, 3, 4], ts=[None, 1, 2, 3], split=["old"] * 4))
+        with sl.context(transport="native") as ctx, sl.context(transport="native") as other:
+            frame = ctx.from_arrow_table(data)
+            by_time = assign_deterministic_splits(
+                ctx, frame, id_column="id", time_column="ts", train_end=1, validation_end=2,
+            ).collect(check=True).to_arrow()
+            self.assertEqual(by_time.column_names, data.column_names)
+            self.assertEqual(by_time.column("split").to_pylist(), ["test", "train", "validation", "test"])
+            for ratio, val, expected in ((0, 0, "test"), (1, 0, "train"), (0, 1, "validation")):
+                by_key = assign_deterministic_splits(
+                    ctx, frame, id_column="id", group_column="ts", train_ratio=ratio, val_ratio=val,
+                ).collect(check=True).to_arrow()
+                self.assertEqual(by_key.column_names, data.column_names)
+                self.assertEqual(by_key.column("split").to_pylist(), [expected] * 4)
+            empty = assign_deterministic_splits(
+                ctx, ctx.from_arrow_table(data.drop(["split"]).slice(0, 0)), id_column="id", group_column="ts",
+            ).collect(check=True).to_arrow()
+            self.assertEqual(empty.column_names, data.column_names)
+            self.assertEqual(empty.num_rows, 0)
+            for invalid in (
+                dict(train_ratio=-1), dict(val_ratio=1.1), dict(val_ratio=float("nan")),
+                dict(train_ratio=0.8, val_ratio=0.21), dict(train_ratio=True), dict(seed=None),
+                dict(split_column="id"), dict(split_column="ts"),
+            ):
+                with self.subTest(invalid=invalid), self.assertRaises(AIWorkflowBoundaryError):
+                    assign_deterministic_splits(ctx, frame, id_column="id", group_column="ts", **invalid)
+            with self.assertRaises(AIWorkflowBoundaryError):
+                assign_deterministic_splits(other, frame, id_column="id", group_column="ts")
+            with self.assertRaises(AIWorkflowBoundaryError):
+                assign_deterministic_splits(
+                    ctx, frame, id_column="id", time_column="ts", train_end=4, validation_end=2,
+                )
+
     def test_workload_3_fitted_feature_prep_splits_and_point_in_time_joins(self) -> None:
         import shardloom as sl
 

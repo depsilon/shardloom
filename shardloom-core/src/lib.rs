@@ -56,6 +56,7 @@ pub mod rfc_coverage;
 pub mod schema;
 pub mod security;
 pub mod session;
+pub mod stable_hash;
 pub mod stateful_reuse;
 pub mod table_intelligence;
 pub mod temporal;

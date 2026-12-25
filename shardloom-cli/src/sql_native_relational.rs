@@ -653,6 +653,11 @@ impl Lowerer<'_, '_> {
                     left: ColumnRef::new(asof.on.left.column.clone())?,
                     right: ColumnRef::new(asof.on.right.column.clone())?,
                 },
+                right_valid_from: asof
+                    .right_valid_from
+                    .as_ref()
+                    .map(|key| ColumnRef::new(key.column.clone()))
+                    .transpose()?,
                 options: asof.options,
                 columns: columns.clone(),
             }))

@@ -318,7 +318,8 @@ fn function_result_dtype(
                 _ => Utf8,
             })
         }
-        T::EpochMinute
+        T::StableBucket
+        | T::EpochMinute
         | T::EpochTruncate
         | T::JsonText
         | T::TimestampParse

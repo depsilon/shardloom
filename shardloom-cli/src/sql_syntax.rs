@@ -423,6 +423,7 @@ struct ParsedJoin {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ParsedAsOfJoin {
     on: ParsedJoinKeyPair,
+    right_valid_from: Option<QualifiedColumn>,
     options: shardloom_vortex::relational_query::VortexRelationalAsOfOptions,
 }
 

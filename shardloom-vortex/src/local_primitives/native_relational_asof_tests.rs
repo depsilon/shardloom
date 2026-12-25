@@ -24,7 +24,10 @@ fn array(rows: &[Row]) -> ArrayRef {
 
 fn binding(options: Options, partitioned: bool) -> Spec {
     let mut bound = spec(Kind::Left);
-    bound.asof = Some(options);
+    bound.asof = Some(asof::Policy {
+        options,
+        valid_from: false,
+    });
     if partitioned {
         bound.left_keys.insert(0, "group".into());
         bound.right_keys.insert(0, "group".into());

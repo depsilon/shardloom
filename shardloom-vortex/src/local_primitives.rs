@@ -31392,8 +31392,12 @@ fn json_number_from_f64(value: f64) -> Result<serde_json::Value> {
 #[cfg(feature = "vortex-local-primitives")]
 fn deterministic_sample_score(seed: u64, row_index: usize) -> u64 {
     let row = u64::try_from(row_index).unwrap_or(u64::MAX);
-    let mut value = seed ^ row.wrapping_mul(0x9e37_79b9_7f4a_7c15);
-    value = value.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    mix_sample_score(seed ^ row.wrapping_mul(0x9e37_79b9_7f4a_7c15))
+}
+
+#[cfg(feature = "vortex-local-primitives")]
+fn mix_sample_score(input: u64) -> u64 {
+    let mut value = input.wrapping_add(0x9e37_79b9_7f4a_7c15);
     value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
     value ^ (value >> 31)
