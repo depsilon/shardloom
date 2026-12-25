@@ -4,6 +4,7 @@ use super::{Function, GroupOrdinals, Spec, failed};
 use crate::{
     local_primitives::{
         native_capacity::ReservedVec,
+        native_float_total::Total,
         native_relational_keys::KeyColumn,
         native_statistical_moments::{Moments, PairedMoments},
     },
@@ -12,11 +13,18 @@ use crate::{
 use shardloom_core::Result;
 use shardloom_exec::live_memory::LiveMemoryPool;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Family {
+    Moments,
+    Pair,
+    Average,
+}
+
 #[derive(Clone, Copy)]
 struct Slot {
     owner: usize,
     index: usize,
-    paired: bool,
+    family: Family,
 }
 
 pub(super) struct Table {
@@ -25,23 +33,34 @@ pub(super) struct Table {
     paired_width: usize,
     values: ReservedVec<Moments>,
     pairs: ReservedVec<PairedMoments>,
+    average_width: usize,
+    totals: ReservedVec<Total>,
 }
 
 impl Table {
     pub(super) fn new(spec: &Spec, memory: &LiveMemoryPool) -> Result<Option<Self>> {
-        if !spec.measures.iter().any(|m| m.function.is_moment()) {
+        if !spec.measures.iter().any(|m| m.function.uses_statistics()) {
             return Ok(None);
         }
         let mut slots = ReservedVec::<Option<Slot>>::new(memory)?;
         slots.reserve(spec.measures.len())?;
         let mut width = 0;
         let mut paired_width = 0;
+        let mut average_width = 0;
         for (index, measure) in spec.measures.iter().enumerate() {
-            let slot = if measure.function.is_moment() {
+            let slot = if measure.function.uses_statistics() {
+                let family = if measure.function == Function::AvgExact {
+                    Family::Average
+                } else if measure.function.is_pair() {
+                    Family::Pair
+                } else {
+                    Family::Moments
+                };
                 let existing = slots
                     .values
                     .iter()
                     .flatten()
+                    .filter(|prior| prior.family == family)
                     .find(|prior| {
                         let prior = &spec.measures[prior.owner];
                         prior.column == measure.column
@@ -50,16 +69,15 @@ impl Table {
                     })
                     .copied();
                 Some(existing.unwrap_or_else(|| {
-                    let paired = measure.function.is_pair();
-                    let count = if paired {
-                        &mut paired_width
-                    } else {
-                        &mut width
+                    let count = match family {
+                        Family::Average => &mut average_width,
+                        Family::Pair => &mut paired_width,
+                        Family::Moments => &mut width,
                     };
                     let slot = Slot {
                         owner: index,
                         index: *count,
-                        paired,
+                        family,
                     };
                     *count += 1;
                     slot
@@ -75,6 +93,8 @@ impl Table {
             paired_width,
             values: ReservedVec::new(memory)?,
             pairs: ReservedVec::new(memory)?,
+            average_width,
+            totals: ReservedVec::new(memory)?,
         };
         if spec.groups.is_empty() {
             table.reserve_groups(1)?;
@@ -97,6 +117,13 @@ impl Table {
             .ok_or_else(|| failed("paired statistical state cardinality overflow"))?;
         self.pairs.reserve(count - self.pairs.values.len())?;
         self.pairs.values.resize(count, PairedMoments::default());
+        if self.average_width != 0 {
+            let count = groups
+                .checked_mul(self.average_width)
+                .ok_or_else(|| failed("exact average state cardinality overflow"))?;
+            self.totals.reserve(count - self.totals.values.len())?;
+            self.totals.values.resize(count, Total::default());
+        }
         Ok(())
     }
 
@@ -113,7 +140,22 @@ impl Table {
         if slot.owner != measure {
             return Ok(());
         }
-        if slot.paired {
+        if slot.family == Family::Average {
+            for (row, group) in ordinals.iter() {
+                if row.is_multiple_of(1024) {
+                    context.check_cancelled()?;
+                }
+                if !values.is_null(row)? {
+                    self.totals.values[group * self.average_width + slot.index].observe_number(
+                        &values.raw_cell(row)?,
+                        true,
+                        context.float_policy(),
+                    )?;
+                }
+            }
+            return Ok(());
+        }
+        if slot.family == Family::Pair {
             let secondary =
                 secondary.ok_or_else(|| failed("paired statistical input is absent"))?;
             if matches!(ordinals, GroupOrdinals::Scalar(_)) {
@@ -178,7 +220,9 @@ impl Table {
     ) -> Result<Option<f64>> {
         let slot = self.slots.values[measure]
             .ok_or_else(|| failed("statistical measure state is absent"))?;
-        if slot.paired {
+        if slot.family == Family::Average {
+            self.totals.values[group * self.average_width + slot.index].finish(true)
+        } else if slot.family == Family::Pair {
             self.pairs.values[group * self.paired_width + slot.index]
                 .finish(function.sample(), function == Function::Corr)
         } else {

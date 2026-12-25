@@ -247,7 +247,9 @@ impl Layout {
         for (index, measure) in spec.measures.iter().enumerate() {
             let selected = measure.column.as_deref().map(column).transpose()?;
             let filter_column = measure.filter_column.as_deref().map(column).transpose()?;
-            if measure.function.is_collection() {
+            // collect_set consumes the same sorted non-null records as
+            // COUNT(DISTINCT value). Never write an additional list record.
+            if measure.function.is_collection() && !measure.function.is_distinct() {
                 collections.push(Collection::new(measure, index, collections.len(), column)?);
             }
             if measure.function.is_distinct() || measure.function.is_quantile() {

@@ -19,6 +19,9 @@ use shardloom_exec::live_memory::LiveMemoryPool;
 use std::{cmp::Ordering, ops::Range};
 use vortex::array::{ArrayRef, dtype::DType};
 
+#[path = "native_relational_distinct_collections.rs"]
+mod distinct;
+
 struct State {
     batches: Batches,
     groups: ReservedVec<ReservedVec<usize>>,
@@ -138,6 +141,7 @@ impl Table {
     pub(super) fn order_domains_prevalidated(
         &self,
         spec: &Spec,
+        distinct: &[Option<super::Distinct<'_>>],
         context: &NativeExecutionContext<'_>,
     ) -> Result<bool> {
         if self.ordered {
@@ -146,6 +150,17 @@ impl Table {
         for (index, measure) in spec.measures.iter().enumerate() {
             context.check_cancelled()?;
             if !measure.function.is_collection() {
+                continue;
+            }
+            if measure.function == Function::CollectSet {
+                let Some(Some(super::Distinct::Rows(rows))) = distinct.get(index) else {
+                    return Ok(false);
+                };
+                // Keys are (group ordinal, value). Value order must be
+                // comparable across all retained segments of this directory.
+                if !rows.table().has_uniform_order_domain(2, context)? {
+                    return Ok(false);
+                }
                 continue;
             }
             let Some(selection) = &measure.selection else {
@@ -173,6 +188,7 @@ impl Table {
         index: usize,
         measure: &Measure,
         groups: Range<usize>,
+        retained: Option<&Batches>,
         comparisons_prevalidated: bool,
         context: &NativeExecutionContext<'_>,
     ) -> Result<ArrayRef> {
@@ -183,10 +199,17 @@ impl Table {
             .selection
             .as_ref()
             .ok_or_else(|| failed("collection input is absent"))?;
-        let column = measure
-            .column
-            .as_deref()
-            .ok_or_else(|| failed("collection value is absent"))?;
+        let (batches, column) = if let Some(table) = retained {
+            // Exact membership already owns (group, value) pairs. Reuse
+            // their payload columns and order just the per-group positions.
+            (table, "value")
+        } else {
+            let name = measure
+                .column
+                .as_deref()
+                .ok_or_else(|| failed("collection value is absent"))?;
+            (&state.batches, name)
+        };
         let source_dtype = match &measure.dtype {
             DType::List(child, _) => child.as_ref(),
             dtype => dtype,
@@ -209,7 +232,15 @@ impl Table {
                 },
                 _ => Rows::Positions(positions),
             };
-            let order = if self.ordered || spec.order.is_empty() {
+            let order = if retained.is_some() {
+                native_relational_order::order_source(
+                    input,
+                    context,
+                    || Ok(comparisons_prevalidated),
+                    |left, right| batches.pair(left, right)?.compare(1),
+                    |_| Ok(false),
+                )?
+            } else if self.ordered || spec.order.is_empty() {
                 Ordinals::Preserved(input)
             } else {
                 native_relational_order::order_source(
@@ -229,10 +260,11 @@ impl Table {
                     |_| Ok(false),
                 )?
             };
-            let values = state
-                .batches
-                .gather_ordered(order.rows(), context)?
-                .column(column, source_dtype, context)?;
+            let values = batches.gather_ordered(order.rows(), context)?.column(
+                column,
+                source_dtype,
+                context,
+            )?;
             results.values.push(native_collection_result::build(
                 values,
                 &measure.dtype,

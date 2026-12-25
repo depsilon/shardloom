@@ -110,6 +110,58 @@ mask an older eligible record. Test data includes unsorted, equal and missing
 times, strict and inclusive comparisons, different tolerances, a one-shot
 input with null keys, row group boundaries and actual spill-file readback.
 
+### Fit once and apply the same feature state
+
+`FeaturePipelineSpec` declares unique numeric and categorical columns on one
+training population. Split that population before fitting. `fit` declares
+one projection and one ungrouped reduction over the requested features. The
+query returns one row containing only the required statistics and vocabularies.
+A one-shot source is consumed once. A projected Parquet scan verifies the
+physical leaf count separately. Callers own the saved model, including the
+complete vocabulary of each categorical feature. Exact medians and large
+vocabularies have a real state cost. A single result row can still be large.
+
+Numeric features accept primitive numbers and Decimal128. Decimal features
+enter the model as Float64. The shared `avg_exact` reducer uses the same
+coefficient and final rounding as moving window averages. This preserves
+integer units and small terms across cancellation. Ordinary `avg` keeps its
+existing summation contract. Centered moments determine the population
+deviation. Missing rows contribute a second population of identical values
+when scaling. An empty training column uses the declared constant. An empty
+or constant scaled population uses a unit denominator. Training rejects
+nonfinite values even under an extended floating-point session.
+
+The shared `collect_set` reducer reuses the DISTINCT directory or the ordered
+spill records. It returns ascending non-null values under the native key
+order. Each fitted vocabulary assigns consecutive IDs from one. Unknown and
+null IDs are separate and cannot overlap learned values. Applying a nonempty
+vocabulary declares one typed many-to-one left join. Empty vocabularies use
+the null and unknown IDs directly. A final projection replaces numeric
+features and preserves the other columns and their order. No model parameters
+are learned from inference rows.
+
+**Migration from 1.4.0**. Refit from the same training population before
+using `shardloom.ai_fitted_feature_pipeline.v2`. Numeric categories follow
+numeric order, binary keys have a lossless representation, and signed zeros
+share one identity. Keep the new mapping with any downstream model that
+uses it. The reader rejects older files, duplicate JSON fields, invalid
+parameter shapes, nonfinite or nonpositive scales and category keys that
+would change under the saved type. Inference may include additional columns
+but must provide all trained features with their original types.
+
+```python
+from shardloom.ai import FeaturePipelineSpec, FittedFeaturePipeline
+
+spec = FeaturePipelineSpec(
+    numeric_columns=("amount",),
+    categorical_columns=("region",),
+    impute_strategy="median",
+)
+fitted = FittedFeaturePipeline.fit(ctx, training, spec)
+fitted.save("features.json")
+features = FittedFeaturePipeline.load("features.json").transform(ctx, scoring)
+```
+
 ### Earlier provider reviews
 
 Historical 0.85 source review: the supplied upstream review identifies

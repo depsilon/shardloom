@@ -388,7 +388,7 @@ fn counts(
                         decimals.remove(value, dtype)?;
                     }
                 } else {
-                    frame::observe_number(&mut floats, &value, add, context.float_policy())?;
+                    floats.observe_number(&value, add, context.float_policy())?;
                 }
             }
             next += 1;

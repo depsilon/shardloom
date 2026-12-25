@@ -65,7 +65,7 @@ Point, LineString and Polygon columns, coordinate metadata and the shared
 `ST_*` function family in published 1.3.0 and current source builds.
 
 <!-- BEGIN GENERATED APPLICATION REFERENCE -->
-Source identity: `9450cfdbd8d8bf37b17ad24ecfe124e808a15f173cc48b02440c20c308b8cb75` (SHA-256 of the listed source inputs).
+Source identity: `fe1ab8c5feca460ead5082d5a1ab1e6255ef58c3f72fe6e6807829f88422a5a4` (SHA-256 of the listed source inputs).
 This reference describes the listed source inputs; published package availability is tracked in the [selected-channel package readiness matrix](../release/package-channel-readiness-matrix.md).
 
 ### Python application exports
@@ -182,6 +182,7 @@ Method contracts are available on the linked classes; normal use starts with `co
 | [`shardloom.functions.array`](../../python/src/shardloom/_projection_expressions.py) | function | Return a scoped `ARRAY[...]` projection over scalar SQL literals. |
 | [`shardloom.functions.array_agg`](../../python/src/shardloom/_aggregate_functions.py) | function | Collect original typed values, including NULLs and duplicates; an empty domain yields NULL. |
 | [`shardloom.functions.avg`](../../python/src/shardloom/_aggregate_functions.py) | function | Declare native AVG, ignoring nulls and optionally using exact distinct membership. |
+| [`shardloom.functions.avg_exact`](../../python/src/shardloom/_aggregate_functions.py) | function | Average primitive numbers with exact accumulation and one Float64 rounding. |
 | [`shardloom.functions.byte_length`](../../python/src/shardloom/_scalar_functions.py) | function | Count bytes in a UTF8 or binary column or expression. |
 | [`shardloom.functions.case_when`](../../python/src/shardloom/_projection_expressions.py) | function | Return a scoped single-branch `CASE WHEN` computed-column expression. |
 | [`shardloom.functions.cast`](../../python/src/shardloom/_scalar_functions.py) | function | Declare a checked native cast to a supported type. |
@@ -193,6 +194,7 @@ Method contracts are available on the linked classes; normal use starts with `co
 | [`shardloom.functions.concat`](../../python/src/shardloom/_scalar_functions.py) | function | Concatenate columns or expressions; use lit() for string constants. |
 | [`shardloom.functions.contains`](../../python/src/shardloom/_scalar_functions.py) | function | Match a literal UTF8 substring, including percent and underscore characters. |
 | [`shardloom.functions.count`](../../python/src/shardloom/_aggregate_functions.py) | function | Count all rows with no argument; otherwise count non-null values. |
+| [`shardloom.functions.collect_set`](../../python/src/shardloom/_aggregate_functions.py) | function | Return distinct non-null values in ascending order, or NULL if none remain. |
 | [`shardloom.functions.count_distinct`](../../python/src/shardloom/_projection_expressions.py) | function | Declare exact COUNT DISTINCT through the shared native aggregate binder. |
 | [`shardloom.functions.date_add_days`](../../python/src/shardloom/_temporal_functions.py) | function | Return a scoped Date32 day-add expression. |
 | [`shardloom.functions.date_day`](../../python/src/shardloom/_temporal_functions.py) | function | Return a scoped Date32 day-of-month extract expression. |

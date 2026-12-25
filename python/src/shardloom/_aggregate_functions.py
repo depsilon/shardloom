@@ -137,6 +137,11 @@ def array_agg(value, *, order_by=()) -> ColumnExpression:
 list = array_agg
 
 
+def collect_set(value) -> ColumnExpression:
+    """Return distinct non-null values in ascending order, or NULL if none remain."""
+    return _aggregate("COLLECT_SET", value)
+
+
 def string_agg(value, separator: str, *, order_by=()) -> ColumnExpression:
     """Join non-NULL UTF-8 values with a literal separator; an empty domain yields NULL."""
     if not isinstance(separator, str):
@@ -179,6 +184,11 @@ def avg(value, *, distinct: bool = False, precision=None, scale=None, rounding=N
 
 
 mean = avg
+
+
+def avg_exact(value) -> ColumnExpression:
+    """Average primitive numbers with exact accumulation and one Float64 rounding."""
+    return _aggregate("AVG_EXACT", value)
 
 
 def avg_distinct(value, *, precision=None, scale=None, rounding=None) -> ColumnExpression:

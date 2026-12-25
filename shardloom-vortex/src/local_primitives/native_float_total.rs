@@ -1,4 +1,4 @@
-//! Reversible exact totals for moving frames with F64 output. Keep integer
+//! Reversible exact totals for aggregates and moving frames. Keep integer
 //! and finite IEEE observations exact until final rounding.
 
 use shardloom_core::{FloatPolicy, Result, ShardLoomError, float_policy::CANONICAL_F64_NAN_BITS};
@@ -114,6 +114,28 @@ pub(super) struct Total {
 }
 
 impl Total {
+    /// Preserve the original width through both framed and grouped updates.
+    pub(super) fn observe_number(
+        &mut self,
+        value: &super::native_relational_keys::Cell,
+        add: bool,
+        policy: FloatPolicy,
+    ) -> Result<()> {
+        use super::native_relational_keys::Cell;
+        match value {
+            Cell::NegativeInteger(n) => self.observe_integer(i128::from(*n), add),
+            Cell::NonnegativeInteger(n) => self.observe_integer(i128::from(*n), add),
+            _ => {
+                let number = super::native_relational_aggregate::number(value)?;
+                if add {
+                    self.add(number, policy)
+                } else {
+                    self.remove(number)
+                }
+            }
+        }
+    }
+
     pub(super) fn count(&self) -> u64 {
         self.count
     }

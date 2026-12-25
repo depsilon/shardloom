@@ -86,7 +86,7 @@ impl Aggregate<'_> {
         );
         let count = rows.len();
         let collection_comparisons_prevalidated = if let Some(collections) = &self.collections {
-            collections.order_domains_prevalidated(&self.spec, context)?
+            collections.order_domains_prevalidated(&self.spec, &self.distinct.values, context)?
         } else {
             false
         };
@@ -256,6 +256,13 @@ impl Aggregate<'_> {
         context: &NativeExecutionContext<'_>,
     ) -> Result<ArrayRef> {
         if measure.function.is_collection() {
+            let retained = match &self.distinct.values[index] {
+                Some(super::Distinct::Rows(rows)) => Some(rows.table()),
+                Some(super::Distinct::Integer(_)) => {
+                    return Err(failed("collection requires retained values"));
+                }
+                None => None,
+            };
             self.collections
                 .as_ref()
                 .ok_or_else(|| failed("collection aggregate state is absent"))?
@@ -263,6 +270,7 @@ impl Aggregate<'_> {
                     index,
                     measure,
                     groups,
+                    retained,
                     collection_comparisons_prevalidated,
                     context,
                 )
@@ -290,7 +298,7 @@ impl Aggregate<'_> {
         if let Some(table) = &self.compact {
             return table.finish(index, group, measure.function);
         }
-        if measure.function.is_moment() {
+        if measure.function.uses_statistics() {
             return self
                 .statistics
                 .as_ref()

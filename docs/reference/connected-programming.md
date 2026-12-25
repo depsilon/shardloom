@@ -212,6 +212,19 @@ names, aliases, arities and type/null rules without opening data. The generated
 JSON extraction returns JSON text, including quotes around strings and `null`
 for JSON null; an absent path produces SQL null.
 
+Use `f.avg_exact("x")` or SQL `AVG_EXACT(x)` to retain integer and floating
+contributions through cancellation and round once to Float64. Primitive
+numeric inputs are supported. Nulls are ignored and an empty population
+returns NULL. The accumulator is larger than the ordinary average state.
+Window averages already use the same exact arithmetic.
+
+`f.collect_set("region")` and SQL `COLLECT_SET(region)` return a typed list of
+distinct non-null scalar values in ascending key order. The result is NULL
+when no values remain. Use as a grouped or ungrouped reduction. Local order
+specifications and window frames are unsupported for this aggregate.
+The [feature pipeline](../architecture/native-ai-data-workflows-2026-10-24.md#fit-once-and-apply-the-same-feature-state)
+uses both reductions.
+
 `shardloom.types` declares temporal metadata with `date32()` and
 `timestamp_micros()` retained as compatibility names, plus `date64()`,
 `time(unit)`, `timestamp(unit, timezone=None)` and `duration(unit)` for the

@@ -373,6 +373,11 @@ impl Binder<'_> {
                 "paired statistics and arg_min/arg_max require exactly two input columns; other reducers require one",
             ));
         }
+        if function == Function::CollectSet && !measure.order_by.is_empty() {
+            return Err(failed(
+                "collect_set orders the distinct values by their native ascending order",
+            ));
+        }
         if !measure.order_by.is_empty() && !function.is_ordered_value() {
             return Err(failed(
                 "aggregate-local ordering requires an ordered value reducer",
@@ -405,6 +410,9 @@ impl Binder<'_> {
         };
         if let Some(source) = source {
             validate_key(source, self.schema_scope())?;
+            if function == Function::CollectSet {
+                super::validate_flat_operand(source)?;
+            }
         }
         let decimal_source = match (function, source) {
             (
@@ -545,7 +553,7 @@ pub(super) fn reduction_dtype(
         | Function::ArgMax => source
             .ok_or_else(|| failed("aggregate measure requires an input column"))?
             .as_nullable(),
-        Function::List => DType::List(
+        Function::List | Function::CollectSet => DType::List(
             source
                 .ok_or_else(|| failed("list aggregation requires an input column"))?
                 .clone()
@@ -580,6 +588,7 @@ pub(super) fn reduction_dtype(
         }
         Function::VarPop
         | Function::VarSamp
+        | Function::AvgExact
         | Function::StddevPop
         | Function::StddevSamp
         | Function::CovarPop
