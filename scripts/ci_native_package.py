@@ -12,7 +12,8 @@ import subprocess
 import sys
 
 from ci_build_artifact import ROOT, build, command_output, identity, sha, verify_bundle, write_json
-from prove_native_python_wheel import complete_test_coverage, prove
+from prove_native_python_wheel import complete_test_coverage, prove, validate_installed_transform
+from release_report_utils import workspace_package_version
 
 
 def build_package(output: Path, cli_bundle: Path | None, *, root: Path = ROOT) -> dict:
@@ -70,6 +71,14 @@ raise SystemExit(0 if passed else 1)
             str(output / "output-window-tests.json")]
 
 
+def check_transform(row: dict, package_version: str) -> None:
+    validate_installed_transform(
+        row.get("installed_transform"), library=row["ordinary_extension_sha256"], cli=row["cli_sha256"],
+        package_version=package_version, system=row["os"], architecture=row["architecture"],
+        python_version=row["python_version"],
+    )
+
+
 def test_package(package: Path, output: Path, wheelhouse: Path, *, root: Path = ROOT) -> dict:
     manifest = json.loads((package / "manifest.json").read_text())
     if (manifest.get("schema_version") != "shardloom.ci_native_package.v1"
@@ -102,6 +111,13 @@ def test_package(package: Path, output: Path, wheelhouse: Path, *, root: Path = 
             or not complete_test_coverage(report.get("integration"))
             or report["integrity"]["wheel_sha256"] != sha(wheels[0])):
         raise ValueError("installed proof did not use the canonical wheel")
+    product = {
+        "ordinary_extension_sha256": sha(library), "cli_sha256": sha(binary),
+        "os": platform.system(), "architecture": platform.machine(),
+        "python_version": f"{sys.version_info.major}.{sys.version_info.minor}",
+        "installed_transform": report.get("installed_transform"),
+    }
+    check_transform(product, workspace_package_version(root))
     observation = package / "observation/_native.abi3.so"
     command = observation_command(root, observation, output)
     with (output / "output-window-tests.log").open("xb") as stream:
@@ -110,10 +126,8 @@ def test_package(package: Path, output: Path, wheelhouse: Path, *, root: Path = 
     if not complete_test_coverage(diagnostics, expected=13):
         raise ValueError("observation feature coverage incomplete")
     result = {"status": "passed", "python": sys.version, "wheel_sha256": sha(wheels[0]),
-              "os": platform.system(), "architecture": platform.machine(),
-              "python_version": f"{sys.version_info.major}.{sys.version_info.minor}",
-              "package_manifest_sha256": sha(package / "manifest.json"),
-              "ordinary_extension_sha256": sha(library), "observation_extension_sha256": sha(observation),
+              **product, "package_manifest_sha256": sha(package / "manifest.json"),
+              "observation_extension_sha256": sha(observation),
               "binding_tests": report["integration"], "observation_tests": diagnostics,
               "source_revision": json.loads((package / "cli/manifest.json").read_text())["identity"]["revision"]}
     write_json(output / "ci-package-proof.json", result)
@@ -137,10 +151,13 @@ def aggregate(reports: Path, *, root: Path = ROOT) -> dict:
                 or not complete_test_coverage(row.get("observation_tests"), expected=13)):
             raise ValueError("native package test coverage failed or was skipped")
     linux = [rows[f"native-python-wheel-py{version}_ubuntu"] for version in ("310", "313")]
-    for key in ("wheel_sha256", "package_manifest_sha256", "ordinary_extension_sha256",
+    for key in ("wheel_sha256", "package_manifest_sha256", "cli_sha256", "ordinary_extension_sha256",
                 "observation_extension_sha256", "architecture"):
         if not linux[0][key] or linux[0][key] != linux[1][key]:
             raise ValueError("Linux interpreters did not validate the same package artifacts")
+    package_version = workspace_package_version(root)
+    for row in rows.values():
+        check_transform(row, package_version)
     return {"schema_version": "shardloom.ci_native_package_coverage.v1", "status": "passed",
             "revision": revision, "proofs": rows, "same_linux_wheel": True}
 

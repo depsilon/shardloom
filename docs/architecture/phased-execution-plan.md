@@ -1927,7 +1927,11 @@ portable-serverless/Foundry acceptance unchanged.
   - [x] Verify declared file scope, host-attested pins, range-specific reuse,
     original selected files and checkpoint changes during staging and commit
     in the [local transform tests](../../python/tests/test_foundry_native_adapter.py).
-  - [ ] Prove the pinned installed native package and actual transform/output readback.
+  - [x] Use the [same local package check](../../packaging/conda/shardloom-native/run_test.py)
+    in the native Conda recipe and wheel jobs. Require cross-file grouping,
+    independent Parquet readback and withdrawal after a declined write.
+  - [ ] Prove the pinned installed native package and actual transform/output readback
+    in the target Foundry enrollment.
   - [ ] Complete scalable multi-file adapter and failure-safe native writer acceptance.
   - [ ] Complete the selected incremental and managed-Iceberg workflows.
 

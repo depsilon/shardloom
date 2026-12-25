@@ -85,10 +85,15 @@ library APIs in the target enrollment before implementing the adapter.
 The [local Conda recipes](../../packaging/conda/README.md) track the Cargo
 workspace version. The platform-specific `shardloom-native` package ships
 the extension, the bundled release CLI and the optional transform adapter.
-Its [installed test](../../packaging/conda/shardloom-native/run_test.py)
-checks both binaries from the isolated test prefix and verifies the complete
-Parquet transform output. The separate `shardloom-python` client can use a
-standalone CLI. It cannot supply in-process native execution.
+The [installed check](../../packaging/conda/shardloom-native/run_test.py)
+runs in the recipe test prefix and each CI wheel environment. A grouped join
+combines two Parquet parts and an Arrow lookup. The check verifies the
+complete result before and after a declined handoff, including scratch
+cleanup. The [wheel jobs](../../scripts/ci_native_package.py) require both
+binary hashes and a matching interpreter and platform. Their local fixtures
+do not establish enrollment compatibility or a managed commit. The separate
+`shardloom-python` client can call a standalone CLI. It cannot supply
+in-process native execution.
 
 Use a supported wheel or the native package in the target environment.
 Check the actual CPU, Python, libc, native dependencies and PyArrow on
