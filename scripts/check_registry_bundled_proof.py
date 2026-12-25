@@ -9,7 +9,10 @@ from pathlib import PurePosixPath
 import re
 from typing import Any
 
-from release_channel_contract import PUBLISHED_REGISTRY_BUNDLED_SMOKE_SHA256
+from release_channel_contract import (
+    PUBLISHED_REGISTRY_BUNDLED_SMOKE_SHA256,
+    PUBLISHED_REGISTRY_NATIVE_PROOF_PROGRAM_SHA256,
+)
 
 
 STEP_NAMES = (
@@ -112,7 +115,8 @@ def bundled_registry_proof_blockers(
 ) -> list[str]:
     prefix = f"{channel_id}: bundled CLI proof "
     errors: list[str] = []
-    expanded_workflows = package_version in {"0.5.1", "0.6.0", "0.7.0", "1.0.0", "1.1.0", "1.3.0"}
+    native_required = package_version in PUBLISHED_REGISTRY_NATIVE_PROOF_PROGRAM_SHA256
+    expanded_workflows = package_version == "0.5.1" or native_required
 
     def require(condition: bool, message: str) -> None:
         if not condition:
@@ -240,7 +244,7 @@ def bundled_registry_proof_blockers(
                        and cli_path.is_relative_to(package_path.parent / "bin")
                        and cli_path.name in ("shardloom", "shardloom.exe"))
     require(paths_valid, "must resolve the package and bundled CLI inside the same clean venv")
-    if package_version in {"0.6.0", "0.7.0", "1.0.0", "1.1.0", "1.3.0"}:
+    if native_required:
         native = result.get("native_module_proof")
         if not isinstance(native, dict):
             require(False, "requires the installed native module and retained-result proof")
@@ -264,7 +268,7 @@ def bundled_registry_proof_blockers(
                     and library.startswith("/") and ".." not in PurePosixPath(library).parts
                     and PurePosixPath(library) == PurePosixPath(package).parent / "_native.abi3.so",
                     "native module must resolve inside the same installed package")
-    if package_version in {"0.7.0", "1.0.0", "1.1.0", "1.3.0"}:
+    if native_required and package_version != "0.6.0":
         expected_context = {
             "default_transport": "native",
             "result_type": "Result",
@@ -278,6 +282,17 @@ def bundled_registry_proof_blockers(
                 "requires the complete default-native Context/Result lifetime and composition proof")
         require(result.get("typed_unsupported_error") is True,
                 "requires the typed unsupported error and explicit diagnostic-return smoke")
+    if package_version == "1.4.0":
+        expected_local = {
+            "transports": ["default", "subprocess", "native"],
+            "example_values": [2, 3],
+            "source_count": 1,
+            "repeated_source_count": 1,
+            "self_join_ids": [1, 2],
+            "planning_pending_at_inspection": True,
+        }
+        require(same_json(result.get("local_execution_checks"), expected_local),
+                "requires the complete local execution and repeated-source inspection proof")
     if paths_valid and steps:
         venv = PurePosixPath(directory) / "venv"
         create = steps[0].get("command")

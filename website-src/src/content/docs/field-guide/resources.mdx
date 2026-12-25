@@ -9,36 +9,38 @@ import GuideVersion from '../../../components/GuideVersion.astro';
 
 ## Choose memory and parallelism
 
-In the published 1.3.0 package, supply memory and parallelism together on
-the context or terminal operation.
-The first workflow selects `memory_bytes=256 << 20, max_parallelism=2` for three
-rows. Choose values appropriate to your workload and deployment; importing the
-package never selects an allocation.
+Start with `sl.context()` for local queries. You can set one limit or both.
 
-`ExecutionResources(memory_bytes, max_parallelism)` expresses the same policy.
-Use `memory_gb` for whole GiB or `memory_bytes` for exact bytes, not both.
-Missing, malformed, or unauthorized allocations fail before dataset access.
-Terminal overrides must respect configured resource ceilings.
-Environment loading is explicit through `ExecutionResources.from_env()`.
+| Goal | Context |
+| --- | --- |
+| Let ShardLoom choose both | `sl.context()` |
+| Use up to two execution lanes | `sl.context(max_parallelism=2)` |
+| Limit tracked engine memory to 256 MiB | `sl.context(memory_bytes=256 << 20)` |
+| Fix both values for reproducibility | `sl.context(memory_gb=1, max_parallelism=2)` |
 
-A memory allocation covers the engine reservations accounted for by the selected operation. It is **not a total-process RSS
-limit**: optional integrations, Python objects retained by your application,
-and unreviewed reader/codec scratch have separate allocation behavior.
-The [resource contract](https://github.com/depsilon/shardloom/blob/v1.3.0/docs/architecture/required-execution-resources-2026-10-10.md)
-defines inheritance and administrator ceilings.
+Use either whole GiB (`memory_gb`) or exact bytes (`memory_bytes`).
+For a managed allocation, supply both values. The same requirement applies to
+`ExecutionResources(memory_bytes, max_parallelism)` and explicit environment
+loading through `ExecutionResources.from_env()`.
 
-## Local defaults in current source builds
+<span id="local-defaults-in-current-source-builds"></span>
 
-Start with `ctx = sl.context()` or set either value, such as
-`sl.context(max_parallelism=2)`. At execution, the shared Rust runtime
-fills in missing settings. It budgets half of the available physical memory
-within reported host and Linux control-group limits and uses the process's
-available parallelism. Each estimated field has an `automatic` origin.
+## Local defaults
 
-An explicit setting above a deployment ceiling fails. The engine caps an
-automatic value at that ceiling. Supply memory explicitly if no estimate is
-available. Keep both values fixed for reproducible runs. Managed allocations
-and `ExecutionResources.from_env()` still require both.
+When execution begins, the Rust runtime fills in any missing settings.
+It budgets half of the available physical memory, taking host and reported
+Linux control-group limits into account. It uses the parallelism available
+to the process, or one lane if unknown. Reports mark each estimated field as
+`automatic`. Supply a memory limit explicitly if the estimate is unavailable.
+
+An administrator ceiling caps automatic values. An explicit value that
+exceeds the ceiling fails before source access.
+The [resource contract](https://github.com/depsilon/shardloom/blob/v1.4.0/docs/architecture/required-execution-resources-2026-10-10.md)
+describes inheritance and overrides.
+
+The memory budget covers **tracked engine reservations**. Python objects,
+optional integrations and some reader and codec buffers can increase the
+process's total memory use beyond that budget.
 
 <span id="adaptive-work-in-current-source"></span>
 
@@ -70,7 +72,7 @@ have their own supported strategies. The engine also includes explicitly
 admitted relational membership and sampling population pressure paths.
 Replay permission does not authorize arbitrary state spill.
 
-Use the [native spill reference](https://github.com/depsilon/shardloom/blob/v1.3.0/docs/reference/native-query-spill.md)
+Use the [native spill reference](https://github.com/depsilon/shardloom/blob/v1.4.0/docs/reference/native-query-spill.md)
 for exact policy examples, types and minimum quotas. Quotas must cover overlapping
 inputs, runs and outputs. Unsupported spill configurations fail explicitly.
 

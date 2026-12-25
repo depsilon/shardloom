@@ -1362,6 +1362,25 @@ class ReleaseScriptTests(unittest.TestCase):
             "shardloom-python/Cargo.toml missing marker 'publish = false'", report["blockers"],
         )
 
+    def test_public_registry_instructions_match_each_downloaded_wheel(self) -> None:
+        base = REPO_ROOT / "docs/release/package-channel-readiness-matrix"
+        channels = json.loads(base.with_suffix(".json").read_bytes())["channels"]
+        instructions = base.with_suffix(".md").read_text(encoding="utf-8").splitlines()
+        for kind, name in (("testpypi", "TestPyPI"), ("pypi", "PyPI")):
+            with self.subTest(channel=kind):
+                channel = next(row for row in channels if row["channel_id"] == kind)
+                if not channel["ready"]:
+                    continue
+                evidence = channel["install_transcript_ref"]
+                proof = json.loads((REPO_ROOT / evidence).read_bytes())
+                rows = [line for line in instructions if line.startswith(f"| {name} | Python package ")]
+                self.assertEqual(len(rows), 1)
+                row = rows[0]
+                self.assertIn(evidence, row)
+                for field in ("downloaded_registry_artifact_filename", "downloaded_registry_artifact_sha256"):
+                    self.assertEqual(channel[field], proof[field])
+                    self.assertIn(f"`{proof[field]}`", row)
+
     def test_package_channel_matrix_records_v1_feasibility_review(self) -> None:
         module = self._load_script_module(
             "check_package_channel_readiness.py",

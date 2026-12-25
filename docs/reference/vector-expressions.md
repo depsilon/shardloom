@@ -2,7 +2,7 @@
 
 # Vector expressions
 
-These functions are included in the published 1.3.0 CLI and native Linux/macOS Python
+These functions are included in the published 1.4.0 CLI and native Linux/macOS Python
 wheels, as well as matching source builds (`1.1.0` and earlier wheels do not include
 them). SQL and `shardloom.functions` use the same native execution and admission rules.
 

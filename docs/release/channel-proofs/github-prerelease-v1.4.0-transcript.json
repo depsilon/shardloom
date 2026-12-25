@@ -1,0 +1,939 @@
+{
+  "asset_count": 12,
+  "asset_names": [
+    "asset-manifest.json",
+    "checksums.sha256",
+    "github-prerelease-release-notes.md",
+    "shardloom",
+    "shardloom-1.4.0-cp310-abi3-macosx_27_0_arm64.whl",
+    "shardloom-1.4.0.tar.gz",
+    "shardloom-c8ee9e8fa26d-source.tar.gz",
+    "shardloom-cli-binary.cdx.json",
+    "shardloom-python-artifacts.cdx.json",
+    "shardloom-rust-workspace.cdx.json",
+    "supply-chain-release-evidence.json",
+    "workflow-policy-snapshot.json"
+  ],
+  "asset_payload_limit_bytes": 2147483648,
+  "assets": {
+    "asset-manifest.json": {
+      "generation": [
+        16777230,
+        312253991,
+        4321,
+        1798149674647632354,
+        1798149674647632354
+      ],
+      "path": "/Users/dylan/LocalData/shardloom/release-v1.4.0/github-package-proof-v1.4.0-c8ee9e8fa26d/downloads/asset-manifest.json",
+      "sha256": "258e71cc6eaef2e56d9a2bbffde63ef1e18eef1acff332bbf75f9e16d2a21ad7",
+      "size_bytes": 4321
+    },
+    "checksums.sha256": {
+      "generation": [
+        16777230,
+        312253990,
+        878,
+        1798149674644286545,
+        1798149674644286545
+      ],
+      "path": "/Users/dylan/LocalData/shardloom/release-v1.4.0/github-package-proof-v1.4.0-c8ee9e8fa26d/downloads/checksums.sha256",
+      "sha256": "a7d4435f0b88bab745f8c0e0647ed2c546f4f8905d1b15b722fe166670070f7f",
+      "size_bytes": 878
+    },
+    "github-prerelease-release-notes.md": {
+      "generation": [
+        16777230,
+        312253989,
+        2973,
+        1798149674645216800,
+        1798149674645216800
+      ],
+      "path": "/Users/dylan/LocalData/shardloom/release-v1.4.0/github-package-proof-v1.4.0-c8ee9e8fa26d/downloads/github-prerelease-release-notes.md",
+      "sha256": "da6bb221e7a3cec42a7c580a4c60f1354e83798c299698f43c36e66644870aae",
+      "size_bytes": 2973
+    },
+    "shardloom": {
+      "generation": [
+        16777230,
+        312253993,
+        89161520,
+        1798149714080315263,
+        1798149714080315263
+      ],
+      "path": "/Users/dylan/LocalData/shardloom/release-v1.4.0/github-package-proof-v1.4.0-c8ee9e8fa26d/downloads/shardloom",
+      "sha256": "d66809adc72a6a85a3d47a91336ad01c9d8937070eee0e26df1c1cfac526fa2a",
+      "size_bytes": 89161520
+    },
+    "shardloom-1.4.0-cp310-abi3-macosx_27_0_arm64.whl": {
+      "generation": [
+        16777230,
+        312253992,
+        62779386,
+        1798149704245258315,
+        1798149704245258315
+      ],
+      "path": "/Users/dylan/LocalData/shardloom/release-v1.4.0/github-package-proof-v1.4.0-c8ee9e8fa26d/downloads/shardloom-1.4.0-cp310-abi3-macosx_27_0_arm64.whl",
+      "sha256": "b20b2c791f641edd043cbccaca4eb60e3297ee8e6191188bc23dedca4b3a2db1",
+      "size_bytes": 62779386
+    },
+    "shardloom-1.4.0.tar.gz": {
+      "generation": [
+        16777230,
+        312253995,
+        1571782,
+        1798149675569749726,
+        1798149675569749726
+      ],
+      "path": "/Users/dylan/LocalData/shardloom/release-v1.4.0/github-package-proof-v1.4.0-c8ee9e8fa26d/downloads/shardloom-1.4.0.tar.gz",
+      "sha256": "2d87fe849c4a7f021639117771e4397e69affb2015f2cab8de869edb58da4320",
+      "size_bytes": 1571782
+    },
+    "shardloom-c8ee9e8fa26d-source.tar.gz": {
+      "generation": [
+        16777230,
+        312253996,
+        128865834,
+        1798149718840065550,
+        1798149718840065550
+      ],
+      "path": "/Users/dylan/LocalData/shardloom/release-v1.4.0/github-package-proof-v1.4.0-c8ee9e8fa26d/downloads/shardloom-c8ee9e8fa26d-source.tar.gz",
+      "sha256": "d70603de8c2171fc84f5a83bbc55d8b7b490e1a7179829e3387f4c87f292c1a6",
+      "size_bytes": 128865834
+    },
+    "shardloom-cli-binary.cdx.json": {
+      "generation": [
+        16777230,
+        312253994,
+        864,
+        1798149675031679658,
+        1798149675031679658
+      ],
+      "path": "/Users/dylan/LocalData/shardloom/release-v1.4.0/github-package-proof-v1.4.0-c8ee9e8fa26d/downloads/shardloom-cli-binary.cdx.json",
+      "sha256": "775de03cef719e0d1584154f520dc75cf11898ca9a9a2bd6d458e104c2f140d9",
+      "size_bytes": 864
+    },
+    "shardloom-python-artifacts.cdx.json": {
+      "generation": [
+        16777230,
+        312253998,
+        821,
+        1798149675708717912,
+        1798149675708717912
+      ],
+      "path": "/Users/dylan/LocalData/shardloom/release-v1.4.0/github-package-proof-v1.4.0-c8ee9e8fa26d/downloads/shardloom-python-artifacts.cdx.json",
+      "sha256": "77348ca8a31eccbb27e74a60eac4409f67a86b5c48ab92e8348daede4d41ff8c",
+      "size_bytes": 821
+    },
+    "shardloom-rust-workspace.cdx.json": {
+      "generation": [
+        16777230,
+        312253999,
+        66345,
+        1798149675975876477,
+        1798149675975876477
+      ],
+      "path": "/Users/dylan/LocalData/shardloom/release-v1.4.0/github-package-proof-v1.4.0-c8ee9e8fa26d/downloads/shardloom-rust-workspace.cdx.json",
+      "sha256": "444989789729acbe07051fc9b7e8e75f3bf101760c11102330861f65ea79b42b",
+      "size_bytes": 66345
+    },
+    "supply-chain-release-evidence.json": {
+      "generation": [
+        16777230,
+        312254000,
+        32318,
+        1798149676105394571,
+        1798149676105394571
+      ],
+      "path": "/Users/dylan/LocalData/shardloom/release-v1.4.0/github-package-proof-v1.4.0-c8ee9e8fa26d/downloads/supply-chain-release-evidence.json",
+      "sha256": "32a1fd17c8b1847f3460f827dbeed742d70841daa20e7c449e8adf80259d4df1",
+      "size_bytes": 32318
+    },
+    "workflow-policy-snapshot.json": {
+      "generation": [
+        16777230,
+        312254005,
+        1514,
+        1798149676425390830,
+        1798149676425390830
+      ],
+      "path": "/Users/dylan/LocalData/shardloom/release-v1.4.0/github-package-proof-v1.4.0-c8ee9e8fa26d/downloads/workflow-policy-snapshot.json",
+      "sha256": "9545aee858706f91b973cffa3aefef0213f05be3ab7ca81af668601bcd169bae",
+      "size_bytes": 1514
+    }
+  },
+  "blockers": [],
+  "bundled_cli_supplemental_proof": {
+    "external_cli_override": false,
+    "result": {
+      "actual_disk_pressure_claimed_by_smoke": false,
+      "analytic_frame_values": [
+        {
+          "first_label": "caf\u00e9",
+          "id": 1,
+          "label": "caf\u00e9",
+          "n": 1
+        },
+        {
+          "first_label": "caf\u00e9",
+          "id": 2,
+          "label": "\u6771\u4eac",
+          "n": 2
+        },
+        {
+          "first_label": "\u6771\u4eac",
+          "id": 3,
+          "label": "na\u00efve",
+          "n": 2
+        },
+        {
+          "first_label": "na\u00efve",
+          "id": 4,
+          "label": "\u96ea",
+          "n": 2
+        }
+      ],
+      "bundled_cli": "/Users/dylan/LocalData/shardloom/release-v1.4.0/github-package-proof-v1.4.0-c8ee9e8fa26d/venv/lib/python3.13/site-packages/shardloom/bin/macos-aarch64/shardloom",
+      "cli_distribution": "bundled_wheel",
+      "cli_sha256": "d66809adc72a6a85a3d47a91336ad01c9d8937070eee0e26df1c1cfac526fa2a",
+      "context_result_proof": {
+        "default_transport": "native",
+        "from_result_values": [
+          {
+            "value": 2
+          },
+          {
+            "value": 3
+          }
+        ],
+        "native_module_origin": "verified_installed_python_wheel",
+        "result_type": "Result",
+        "retained_after_context_close": true,
+        "rows": [
+          {
+            "value": 0
+          },
+          {
+            "value": 1
+          },
+          {
+            "value": 2
+          },
+          {
+            "value": 3
+          }
+        ],
+        "typed_closed_error": true
+      },
+      "correlated_scalar_subquery_values": [
+        {
+          "scalar": null,
+          "value": 0
+        },
+        {
+          "scalar": 1,
+          "value": 1
+        },
+        {
+          "scalar": 2,
+          "value": 2
+        },
+        {
+          "scalar": 3,
+          "value": 3
+        }
+      ],
+      "exact_results": [
+        [
+          {
+            "amount": 15,
+            "id": 2,
+            "label": "\u6771\u4eac"
+          },
+          {
+            "amount": 27,
+            "id": 3,
+            "label": "na\u00efve"
+          }
+        ],
+        [
+          {
+            "amount": 15,
+            "id": 2,
+            "label": "\u6771\u4eac"
+          },
+          {
+            "amount": 27,
+            "id": 3,
+            "label": "na\u00efve"
+          }
+        ],
+        [
+          {
+            "amount": 15,
+            "id": 2,
+            "label": "\u6771\u4eac"
+          },
+          {
+            "amount": 27,
+            "id": 3,
+            "label": "na\u00efve"
+          }
+        ]
+      ],
+      "explicit_homebrew_cli_binding": false,
+      "external_engine_invoked": false,
+      "fallback_attempted": false,
+      "incremental_complete_values": {
+        "sparse_pivot": {
+          "batches": 1,
+          "explicit_spill_policy": true,
+          "final_report_success": true,
+          "owned_workspace_empty": true,
+          "rows": [
+            {
+              "entity": 1,
+              "pivot_a": 7.0,
+              "pivot_b": null
+            },
+            {
+              "entity": 2,
+              "pivot_a": null,
+              "pivot_b": 5.0
+            }
+          ]
+        },
+        "streamed_analytic_window": {
+          "batches": 2,
+          "explicit_spill_policy": true,
+          "final_report_success": true,
+          "owned_workspace_empty": true,
+          "rows": [
+            {
+              "distinct_amounts": 1,
+              "previous_two_total": 3.0,
+              "sequence": 1,
+              "team": "red"
+            },
+            {
+              "distinct_amounts": 1,
+              "previous_two_total": 1.0,
+              "sequence": 2,
+              "team": "blue"
+            },
+            {
+              "distinct_amounts": 2,
+              "previous_two_total": 7.0,
+              "sequence": 3,
+              "team": "red"
+            },
+            {
+              "distinct_amounts": 2,
+              "previous_two_total": 7.0,
+              "sequence": 4,
+              "team": "red"
+            }
+          ]
+        },
+        "streamed_general_aggregate": {
+          "batches": 1,
+          "explicit_spill_policy": true,
+          "final_report_success": true,
+          "owned_workspace_empty": true,
+          "rows": [
+            {
+              "distinct_amounts": 1,
+              "team": "blue",
+              "total": 1.0
+            },
+            {
+              "distinct_amounts": 2,
+              "team": "red",
+              "total": 10.0
+            }
+          ]
+        },
+        "streamed_left_join": {
+          "batches": 3,
+          "explicit_spill_policy": true,
+          "final_report_success": true,
+          "owned_workspace_empty": true,
+          "rows": [
+            {
+              "amount": 3,
+              "customer": "Ada"
+            },
+            {
+              "amount": 5,
+              "customer": null
+            },
+            {
+              "amount": 4,
+              "customer": "Ada"
+            }
+          ]
+        },
+        "vortex_incremental_results": {
+          "batches": 2,
+          "explicit_spill_policy": false,
+          "final_report_success": true,
+          "owned_workspace_empty": true,
+          "rows": [
+            {
+              "amount": 8,
+              "id": 1,
+              "label": "caf\u00e9"
+            },
+            {
+              "amount": 15,
+              "id": 2,
+              "label": "\u6771\u4eac"
+            },
+            {
+              "amount": 27,
+              "id": 3,
+              "label": "na\u00efve"
+            },
+            {
+              "amount": 27,
+              "id": 4,
+              "label": "\u96ea"
+            }
+          ]
+        }
+      },
+      "local_execution_checks": {
+        "example_values": [
+          2,
+          3
+        ],
+        "planning_pending_at_inspection": true,
+        "repeated_source_count": 1,
+        "self_join_ids": [
+          1,
+          2
+        ],
+        "source_count": 1,
+        "transports": [
+          "default",
+          "subprocess",
+          "native"
+        ]
+      },
+      "native_module_proof": {
+        "execution_provider": "shared_shardloom_native",
+        "explicit_row_export_complete": true,
+        "library": "/Users/dylan/LocalData/shardloom/release-v1.4.0/github-package-proof-v1.4.0-c8ee9e8fa26d/venv/lib/python3.13/site-packages/shardloom/_native.abi3.so",
+        "library_sha256": "b54ca4a4439ce2f11e7855162c57137d093cece2d67b7798fb6ae6b99103774f",
+        "retained_after_session_close": true,
+        "rows": [
+          {
+            "value": 0
+          },
+          {
+            "value": 1
+          },
+          {
+            "value": 2
+          },
+          {
+            "value": 3
+          }
+        ]
+      },
+      "native_vortex_output_sha256": "14a7e58d9752fc4a50c1d6f793192d1ca1b3fc5d60d68aebe19d85a0ead20a14",
+      "native_vortex_roundtrip_values": [
+        {
+          "amount": 8,
+          "id": 1,
+          "label": "caf\u00e9"
+        },
+        {
+          "amount": 15,
+          "id": 2,
+          "label": "\u6771\u4eac"
+        },
+        {
+          "amount": 27,
+          "id": 3,
+          "label": "na\u00efve"
+        },
+        {
+          "amount": 27,
+          "id": 4,
+          "label": "\u96ea"
+        }
+      ],
+      "package_path": "/Users/dylan/LocalData/shardloom/release-v1.4.0/github-package-proof-v1.4.0-c8ee9e8fa26d/venv/lib/python3.13/site-packages/shardloom/__init__.py",
+      "repeated_sql_executions": 2,
+      "typed_unsupported_error": true,
+      "unsupported_blocker": "cg21.workflow.to_pandas.decoded_dataframe_unsupported",
+      "verified_native_cli": "/Users/dylan/LocalData/shardloom/release-v1.4.0/github-package-proof-v1.4.0-c8ee9e8fa26d/venv/lib/python3.13/site-packages/shardloom/bin/macos-aarch64/shardloom",
+      "version": "1.4.0"
+    },
+    "source_python_path_override": false,
+    "status": "passed",
+    "wheel_metadata": "Wheel-Version: 1.0\nGenerator: setuptools (84.0.0)\nRoot-Is-Purelib: false\nTag: cp310-abi3-macosx_27_0_arm64\n\n"
+  },
+  "bundled_wheel_complete_values_status": "passed",
+  "channel_id": "github_prerelease",
+  "checksum_checked_assets": [
+    "github-prerelease-release-notes.md",
+    "shardloom",
+    "shardloom-1.4.0-cp310-abi3-macosx_27_0_arm64.whl",
+    "shardloom-1.4.0.tar.gz",
+    "shardloom-c8ee9e8fa26d-source.tar.gz",
+    "shardloom-cli-binary.cdx.json",
+    "shardloom-python-artifacts.cdx.json",
+    "shardloom-rust-workspace.cdx.json",
+    "workflow-policy-snapshot.json"
+  ],
+  "checksum_mismatch": [],
+  "checksum_missing": [],
+  "clean_download_dir": "/Users/dylan/LocalData/shardloom/release-v1.4.0/github-package-proof-v1.4.0-c8ee9e8fa26d/downloads",
+  "cli_smoke_stdout": "{\"schema_version\":\"shardloom.output.v2\",\"command\":\"status\",\"status\":\"success\",\"summary\":\"engine status\",\"human_text\":\"ShardLoom workspace initialized (native Vortex-first execution facade)\\nfallback execution: disabled\",\"fallback\":{\"attempted\":false,\"allowed\":false,\"engine\":null,\"reason\":\"ShardLoom prohibits Spark, DataFusion, DuckDB, Polars, Velox, and other fallback execution engines.\"},\"diagnostics\":[],\"result\":{\"fields\":[{\"key\":\"platform_os\",\"value\":\"macos\"},{\"key\":\"platform_arch\",\"value\":\"aarch64\"}]},\"result_refs\":[],\"artifacts\":[],\"artifact_refs\":[],\"certificates\":[],\"policy\":{\"fields\":[{\"key\":\"fallback_execution_allowed\",\"value\":\"false\"},{\"key\":\"runtime_discovery_side_effect_free\",\"value\":\"true\"}]},\"lifecycle\":{\"fields\":[{\"key\":\"command_family\",\"value\":\"status_capabilities\"},{\"key\":\"cli_binary_version\",\"value\":\"1.4.0\"},{\"key\":\"protocol_version\",\"value\":\"shardloom.output.v2\"}]},\"capability_snapshot\":{\"fields\":[]},\"fields\":[{\"key\":\"fallback_execution_allowed\",\"value\":\"false\"},{\"key\":\"cli_binary_version\",\"value\":\"1.4.0\"},{\"key\":\"protocol_version\",\"value\":\"shardloom.output.v2\"},{\"key\":\"platform_os\",\"value\":\"macos\"},{\"key\":\"platform_arch\",\"value\":\"aarch64\"},{\"key\":\"runtime_discovery_side_effect_free\",\"value\":\"true\"}]}\n",
+  "cli_version_stdout": "shardloom 1.4.0\n",
+  "completed_at_utc": "2026-12-24T22:02:04Z",
+  "display_name": "GitHub pre-release",
+  "download_command": "/Users/dylan/.local/bin/gh release download v1.4.0 --repo depsilon/shardloom --pattern * --dir /Users/dylan/LocalData/shardloom/release-v1.4.0/github-package-proof-v1.4.0-c8ee9e8fa26d/downloads",
+  "download_timeout_seconds": 1800,
+  "driver": {
+    "generation": [
+      16777230,
+      311981502,
+      39739,
+      1798145323617176972,
+      1798145323617176972
+    ],
+    "path": "/Users/dylan/LocalData/shardloom/release-v1.4.0/release-tools/verify_github_140.py",
+    "sha256": "52629de16965d7186d9444d295487680fbe4a33aab649ff840f5333f72341de4",
+    "size_bytes": 39739
+  },
+  "external_cli_override": false,
+  "external_engine_invoked": false,
+  "fallback_attempted": false,
+  "github_asset_mismatch": [],
+  "install_transcript_status": "passed",
+  "installation_reserve_bytes": 1073741824,
+  "manifest_verification_status": "passed",
+  "package_channel_submission_attempted_by_this_tool": false,
+  "package_upload_attempted_by_this_tool": false,
+  "predownload_identity_bound_to_staged_assets": true,
+  "proof_status": "passed",
+  "provenance_signing_scope": "not_signed_local_dry_run",
+  "provenance_verification_status": "passed",
+  "publication_attempted_by_this_tool": false,
+  "release_published_at": "2026-12-24T22:01:11Z",
+  "release_tag": "v1.4.0",
+  "release_url": "https://github.com/depsilon/shardloom/releases/tag/v1.4.0",
+  "schema_version": "shardloom.github_prerelease_channel_proof.v1",
+  "secrets_required": false,
+  "signed_annotated_tag_present": false,
+  "signed_annotated_tag_required_for_this_release": false,
+  "smoke_check_status": "passed",
+  "source_archive_sha256": "d70603de8c2171fc84f5a83bbc55d8b7b490e1a7179829e3387f4c87f292c1a6",
+  "source_python_path_override": false,
+  "steps": [
+    {
+      "cleanup_grace_seconds_per_signal": 3.0,
+      "command": [
+        "/usr/bin/git",
+        "-C",
+        "/Users/dylan/.codex/worktrees/release-140-source/shardloom-local-repo",
+        "rev-parse",
+        "HEAD"
+      ],
+      "direct_child_reaped": true,
+      "elapsed_millis": 12.5255,
+      "group_absence_unproved_at_cleanup": false,
+      "interrupted_signal": null,
+      "name": "local_source_commit",
+      "output_bytes": 41,
+      "output_limit_bytes": 2097152,
+      "pid": 35624,
+      "process_group_drained": true,
+      "returncode": 0,
+      "seconds": 0.012315750122070312,
+      "stderr": "",
+      "stdout": "c8ee9e8fa26d0110a2096367df0172dd51f22a01\n",
+      "timed_out": false,
+      "timeout_seconds": 120
+    },
+    {
+      "cleanup_grace_seconds_per_signal": 3.0,
+      "command": [
+        "/Users/dylan/.local/bin/gh",
+        "release",
+        "view",
+        "v1.4.0",
+        "--repo",
+        "depsilon/shardloom",
+        "--json",
+        "tagName,isPrerelease,isDraft,name,publishedAt,url,targetCommitish,assets"
+      ],
+      "direct_child_reaped": true,
+      "elapsed_millis": 342.0728,
+      "group_absence_unproved_at_cleanup": false,
+      "interrupted_signal": null,
+      "name": "release_view",
+      "output_bytes": 6301,
+      "output_limit_bytes": 2097152,
+      "pid": 35625,
+      "process_group_drained": true,
+      "returncode": 0,
+      "seconds": 0.3416182082146406,
+      "stderr": "",
+      "stdout": "{\"assets\":[{\"apiUrl\":\"https://api.github.com/repos/depsilon/shardloom/releases/assets/936975305\",\"contentType\":\"application/json\",\"createdAt\":\"2026-12-24T22:00:49Z\",\"digest\":\"sha256:258e71cc6eaef2e56d9a2bbffde63ef1e18eef1acff332bbf75f9e16d2a21ad7\",\"downloadCount\":0,\"id\":\"RA_kwDOSScs_c432RvJ\",\"label\":\"\",\"name\":\"asset-manifest.json\",\"size\":4321,\"state\":\"uploaded\",\"updatedAt\":\"2026-12-24T22:00:50Z\",\"url\":\"https://github.com/depsilon/shardloom/releases/download/v1.4.0/asset-manifest.json\"},{\"apiUrl\":\"https://api.github.com/repos/depsilon/shardloom/releases/assets/936975314\",\"contentType\":\"application/octet-stream\",\"createdAt\":\"2026-12-24T22:00:49Z\",\"digest\":\"sha256:a7d4435f0b88bab745f8c0e0647ed2c546f4f8905d1b15b722fe166670070f7f\",\"downloadCount\":0,\"id\":\"RA_kwDOSScs_c432RvS\",\"label\":\"\",\"name\":\"checksums.sha256\",\"size\":878,\"state\":\"uploaded\",\"updatedAt\":\"2026-12-24T22:00:50Z\",\"url\":\"https://github.com/depsilon/shardloom/releases/download/v1.4.0/checksums.sha256\"},{\"apiUrl\":\"https://api.github.com/repos/depsilon/shardloom/releases/assets/936975307\",\"contentType\":\"application/octet-stream\",\"createdAt\":\"2026-12-24T22:00:49Z\",\"digest\":\"sha256:da6bb221e7a3cec42a7c580a4c60f1354e83798c299698f43c36e66644870aae\",\"downloadCount\":0,\"id\":\"RA_kwDOSScs_c432RvL\",\"label\":\"\",\"name\":\"github-prerelease-release-notes.md\",\"size\":2973,\"state\":\"uploaded\",\"updatedAt\":\"2026-12-24T22:00:50Z\",\"url\":\"https://github.com/depsilon/shardloom/releases/download/v1.4.0/github-prerelease-release-notes.md\"},{\"apiUrl\":\"https://api.github.com/repos/depsilon/shardloom/releases/assets/936975296\",\"contentType\":\"application/octet-stream\",\"createdAt\":\"2026-12-24T22:00:49Z\",\"digest\":\"sha256:d66809adc72a6a85a3d47a91336ad01c9d8937070eee0e26df1c1cfac526fa2a\",\"downloadCount\":0,\"id\":\"RA_kwDOSScs_c432RvA\",\"label\":\"\",\"name\":\"shardloom\",\"size\":89161520,\"state\":\"uploaded\",\"updatedAt\":\"2026-12-24T22:01:03Z\",\"url\":\"https://github.com/depsilon/shardloom/releases/download/v1.4.0/shardloom\"},{\"apiUrl\":\"https://api.github.com/repos/depsilon/shardloom/releases/assets/936975299\",\"contentType\":\"application/octet-stream\",\"createdAt\":\"2026-12-24T22:00:49Z\",\"digest\":\"sha256:b20b2c791f641edd043cbccaca4eb60e3297ee8e6191188bc23dedca4b3a2db1\",\"downloadCount\":0,\"id\":\"RA_kwDOSScs_c432RvD\",\"label\":\"\",\"name\":\"shardloom-1.4.0-cp310-abi3-macosx_27_0_arm64.whl\",\"size\":62779386,\"state\":\"uploaded\",\"updatedAt\":\"2026-12-24T22:01:10Z\",\"url\":\"https://github.com/depsilon/shardloom/releases/download/v1.4.0/shardloom-1.4.0-cp310-abi3-macosx_27_0_arm64.whl\"},{\"apiUrl\":\"https://api.github.com/repos/depsilon/shardloom/releases/assets/936975371\",\"contentType\":\"application/x-gtar\",\"createdAt\":\"2026-12-24T22:00:50Z\",\"digest\":\"sha256:2d87fe849c4a7f021639117771e4397e69affb2015f2cab8de869edb58da4320\",\"downloadCount\":0,\"id\":\"RA_kwDOSScs_c432RwL\",\"label\":\"\",\"name\":\"shardloom-1.4.0.tar.gz\",\"size\":1571782,\"state\":\"uploaded\",\"updatedAt\":\"2026-12-24T22:00:52Z\",\"url\":\"https://github.com/depsilon/shardloom/releases/download/v1.4.0/shardloom-1.4.0.tar.gz\"},{\"apiUrl\":\"https://api.github.com/repos/depsilon/shardloom/releases/assets/936975376\",\"contentType\":\"application/x-gtar\",\"createdAt\":\"2026-12-24T22:00:50Z\",\"digest\":\"sha256:d70603de8c2171fc84f5a83bbc55d8b7b490e1a7179829e3387f4c87f292c1a6\",\"downloadCount\":0,\"id\":\"RA_kwDOSScs_c432RwQ\",\"label\":\"\",\"name\":\"shardloom-c8ee9e8fa26d-source.tar.gz\",\"size\":128865834,\"state\":\"uploaded\",\"updatedAt\":\"2026-12-24T22:01:05Z\",\"url\":\"https://github.com/depsilon/shardloom/releases/download/v1.4.0/shardloom-c8ee9e8fa26d-source.tar.gz\"},{\"apiUrl\":\"https://api.github.com/repos/depsilon/shardloom/releases/assets/936975379\",\"contentType\":\"application/json\",\"createdAt\":\"2026-12-24T22:00:50Z\",\"digest\":\"sha256:775de03cef719e0d1584154f520dc75cf11898ca9a9a2bd6d458e104c2f140d9\",\"downloadCount\":0,\"id\":\"RA_kwDOSScs_c432RwT\",\"label\":\"\",\"name\":\"shardloom-cli-binary.cdx.json\",\"size\":864,\"state\":\"uploaded\",\"updatedAt\":\"2026-12-24T22:00:51Z\",\"url\":\"https://github.com/depsilon/shardloom/releases/download/v1.4.0/shardloom-cli-binary.cdx.json\"},{\"apiUrl\":\"https://api.github.com/repos/depsilon/shardloom/releases/assets/936975452\",\"contentType\":\"application/json\",\"createdAt\":\"2026-12-24T22:00:51Z\",\"digest\":\"sha256:77348ca8a31eccbb27e74a60eac4409f67a86b5c48ab92e8348daede4d41ff8c\",\"downloadCount\":0,\"id\":\"RA_kwDOSScs_c432Rxc\",\"label\":\"\",\"name\":\"shardloom-python-artifacts.cdx.json\",\"size\":821,\"state\":\"uploaded\",\"updatedAt\":\"2026-12-24T22:00:52Z\",\"url\":\"https://github.com/depsilon/shardloom/releases/download/v1.4.0/shardloom-python-artifacts.cdx.json\"},{\"apiUrl\":\"https://api.github.com/repos/depsilon/shardloom/releases/assets/936975503\",\"contentType\":\"application/json\",\"createdAt\":\"2026-12-24T22:00:52Z\",\"digest\":\"sha256:444989789729acbe07051fc9b7e8e75f3bf101760c11102330861f65ea79b42b\",\"downloadCount\":0,\"id\":\"RA_kwDOSScs_c432RyP\",\"label\":\"\",\"name\":\"shardloom-rust-workspace.cdx.json\",\"size\":66345,\"state\":\"uploaded\",\"updatedAt\":\"2026-12-24T22:00:53Z\",\"url\":\"https://github.com/depsilon/shardloom/releases/download/v1.4.0/shardloom-rust-workspace.cdx.json\"},{\"apiUrl\":\"https://api.github.com/repos/depsilon/shardloom/releases/assets/936975556\",\"contentType\":\"application/json\",\"createdAt\":\"2026-12-24T22:00:53Z\",\"digest\":\"sha256:32a1fd17c8b1847f3460f827dbeed742d70841daa20e7c449e8adf80259d4df1\",\"downloadCount\":0,\"id\":\"RA_kwDOSScs_c432RzE\",\"label\":\"\",\"name\":\"supply-chain-release-evidence.json\",\"size\":32318,\"state\":\"uploaded\",\"updatedAt\":\"2026-12-24T22:00:53Z\",\"url\":\"https://github.com/depsilon/shardloom/releases/download/v1.4.0/supply-chain-release-evidence.json\"},{\"apiUrl\":\"https://api.github.com/repos/depsilon/shardloom/releases/assets/936975569\",\"contentType\":\"application/json\",\"createdAt\":\"2026-12-24T22:00:53Z\",\"digest\":\"sha256:9545aee858706f91b973cffa3aefef0213f05be3ab7ca81af668601bcd169bae\",\"downloadCount\":0,\"id\":\"RA_kwDOSScs_c432RzR\",\"label\":\"\",\"name\":\"workflow-policy-snapshot.json\",\"size\":1514,\"state\":\"uploaded\",\"updatedAt\":\"2026-12-24T22:00:54Z\",\"url\":\"https://github.com/depsilon/shardloom/releases/download/v1.4.0/workflow-policy-snapshot.json\"}],\"isDraft\":false,\"isPrerelease\":true,\"name\":\"ShardLoom v1.4.0\",\"publishedAt\":\"2026-12-24T22:01:11Z\",\"tagName\":\"v1.4.0\",\"targetCommitish\":\"c8ee9e8fa26d0110a2096367df0172dd51f22a01\",\"url\":\"https://github.com/depsilon/shardloom/releases/tag/v1.4.0\"}\n",
+      "timed_out": false,
+      "timeout_seconds": 120
+    },
+    {
+      "cleanup_grace_seconds_per_signal": 3.0,
+      "command": [
+        "/Users/dylan/.local/bin/gh",
+        "api",
+        "repos/depsilon/shardloom/git/ref/tags/v1.4.0"
+      ],
+      "direct_child_reaped": true,
+      "elapsed_millis": 392.7848,
+      "group_absence_unproved_at_cleanup": false,
+      "interrupted_signal": null,
+      "name": "tag_reference",
+      "output_bytes": 337,
+      "output_limit_bytes": 2097152,
+      "pid": 35629,
+      "process_group_drained": true,
+      "returncode": 0,
+      "seconds": 0.3923213330563158,
+      "stderr": "",
+      "stdout": "{\"ref\":\"refs/tags/v1.4.0\",\"node_id\":\"REF_kwDOSScs_bByZWZzL3RhZ3MvdjEuNC4w\",\"url\":\"https://api.github.com/repos/depsilon/shardloom/git/refs/tags/v1.4.0\",\"object\":{\"sha\":\"c8ee9e8fa26d0110a2096367df0172dd51f22a01\",\"type\":\"commit\",\"url\":\"https://api.github.com/repos/depsilon/shardloom/git/commits/c8ee9e8fa26d0110a2096367df0172dd51f22a01\"}}",
+      "timed_out": false,
+      "timeout_seconds": 120
+    },
+    {
+      "cleanup_grace_seconds_per_signal": 3.0,
+      "command": [
+        "/Users/dylan/.local/bin/gh",
+        "api",
+        "repos/depsilon/shardloom/commits/c8ee9e8fa26d0110a2096367df0172dd51f22a01"
+      ],
+      "direct_child_reaped": true,
+      "elapsed_millis": 511.6965,
+      "group_absence_unproved_at_cleanup": false,
+      "interrupted_signal": null,
+      "name": "tag_commit_verification",
+      "output_bytes": 74448,
+      "output_limit_bytes": 2097152,
+      "pid": 35632,
+      "process_group_drained": true,
+      "returncode": 0,
+      "seconds": 0.5113222079817206,
+      "stderr": "",
+      "stdout": "{\"sha\":\"c8ee9e8fa26d0110a2096367df0172dd51f22a01\",\"node_id\":\"C_kwDOSScs_doAKGM4ZWU5ZThmYTI2ZDAxMTBhMjA5NjM2N2RmMDE3MmRkNTFmMjJhMDE\",\"commit\":{\"author\":{\"name\":\"Dylan Heinrich\",\"email\":\"djheinrich@pm.me\",\"date\":\"2026-12-24T20:48:40Z\"},\"committer\":{\"name\":\"GitHub\",\"email\":\"noreply@github.com\",\"date\":\"2026-12-24T20:48:40Z\"},\"message\":\"Merge pull request #1928 from depsilon/codex/release-140-source\\n\\nPrepare ShardLoom 1.4.0 and verify package installation instructions\",\"tree\":{\"sha\":\"90745f96b6291feb0aadb814fb8dba1b6987b1b6\",\"url\":\"https://api.github.com/repos/depsilon/shardloom/git/trees/90745f96b6291feb0aadb814fb8dba1b6987b1b6\"},\"url\":\"https://api.github.com/repos/depsilon/shardloom/git/commits/c8ee9e8fa26d0110a2096367df0172dd51f22a01\",\"comment_count\":0,\"verification\":{\"verified\":true,\"reason\":\"valid\",\"signature\":\"-----BEGIN PGP SIGNATURE-----\\n\\nwsFcBAABCAAQBQJrLYUoCRC1aQ7uu5UhlAAAw5QQADosjRvnyQA9Y/p1MndHwMPy\\nx12WXehrBCaqhggcZk///rMiC17gPzVEKAIiJ/O8jQzGiM5KAJOVoY3PjgSpwuFc\\nVYwEAAVm4Gr00yti8saj1Mc4vF8WPJnhPe018PwDdHxlBYQqU/Ahl8NOXmlZ7NFz\\n2Jq2xcwTO3RbO9HxBBI+jaSS6ZTLlhGk6bvxjcBJp23I4Pmj+Ee1MROhZZBVywwD\\nfdIK0dNXhCRsqfV918HKDqgXnWfWbsoGYzKwOSfUpeZK5F1uTGE/fIK9n/T9zY4L\\n886M5J7lleAKpN7uxaxHRvic9T64T+xZaUwjvxTB1THbaEdGxv25rpUAdQLC/D4M\\nS85ZAndDfYSrbPifzL2epmfWObxVkA4IZz4r0t1O94Fjyh2iWY1q2tSP9ovlO+o7\\nLCdfpeZMHfRKCKEW1Ymgd8SeFiDicE2jMbYO0WxZlwx5H6UVqRzk6NxBhip8Ba8Z\\nYevQ0ZzEt4ath6mmyAX7bzl1BEy3c+a7/9ZOO4CAMqGmo9VFCw9FpimNkAEom4fP\\nLIuOQ7/s2u8P/Z7h/Mizc+Wp3d+SzBxDmBxGE03SICCkrcOOpPQDgK5E07CrT5WV\\nPaC9wgwgzk+2c/Y9gxCpzn6pNYwQNb5O+06Vw8YORWxw3A6XFA3s/iE3xr8UTEei\\nltKJJcS+RxaWaNclJvl9\\n=42V+\\n-----END PGP SIGNATURE-----\\n\",\"payload\":\"tree 90745f96b6291feb0aadb814fb8dba1b6987b1b6\\nparent 76d100c9fa938d8fa261a035900bb9c494e6b694\\nparent 76d270427732f1ea5c6c2a5e4949775ab9dddc52\\nauthor Dylan Heinrich <djheinrich@pm.me> 1798145320 -0600\\ncommitter GitHub <noreply@github.com> 1798145320 -0600\\n\\nMerge pull request #1928 from depsilon/codex/release-140-source\\n\\nPrepare ShardLoom 1.4.0 and verify package installation instructions\",\"verified_at\":\"2026-12-24T20:48:41Z\"}},\"url\":\"https://api.github.com/repos/depsilon/shardloom/commits/c8ee9e8fa26d0110a2096367df0172dd51f22a01\",\"html_url\":\"https://github.com/depsilon/shardloom/commit/c8ee9e8fa26d0110a2096367df0172dd51f22a01\",\"comments_url\":\"https://api.github.com/repos/depsilon/shardloom/commits/c8ee9e8fa26d0110a2096367df0172dd51f22a01/comments\",\"author\":{\"login\":\"depsilon\",\"id\":281185078,\"node_id\":\"U_kgDOEMKLNg\",\"avatar_url\":\"https://avatars.githubusercontent.com/u/281185078?v=4\",\"gravatar_id\":\"\",\"url\":\"https://api.github.com/users/depsilon\",\"html_url\":\"https://github.com/depsilon\",\"followers_url\":\"https://api.github.com/users/depsilon/followers\",\"following_url\":\"https://api.github.com/users/depsilon/following{/other_user}\",\"gists_url\":\"https://api.github.com/users/depsilon/gists{/gist_id}\",\"starred_url\":\"https://api.github.com/users/depsilon/starred{/owner}{/repo}\",\"subscriptions_url\":\"https://api.github.com/users/depsilon/subscriptions\",\"organizations_url\":\"https://api.github.com/users/depsilon/orgs\",\"repos_url\":\"https://api.github.com/users/depsilon/repos\",\"events_url\":\"https://api.github.com/users/depsilon/events{/privacy}\",\"received_events_url\":\"https://api.github.com/users/depsilon/received_events\",\"type\":\"User\",\"user_view_type\":\"public\",\"site_admin\":false},\"committer\":{\"login\":\"web-flow\",\"id\":19864447,\"node_id\":\"MDQ6VXNlcjE5ODY0NDQ3\",\"avatar_url\":\"https://avatars.githubusercontent.com/u/19864447?v=4\",\"gravatar_id\":\"\",\"url\":\"https://api.github.com/users/web-flow\",\"html_url\":\"https://github.com/web-flow\",\"followers_url\":\"https://api.github.com/users/web-flow/followers\",\"following_url\":\"https://api.github.com/users/web-flow/following{/other_user}\",\"gists_url\":\"https://api.github.com/users/web-flow/gists{/gist_id}\",\"starred_url\":\"https://api.github.com/users/web-flow/starred{/owner}{/repo}\",\"subscriptions_url\":\"https://api.github.com/users/web-flow/subscriptions\",\"organizations_url\":\"https://api.github.com/users/web-flow/orgs\",\"repos_url\":\"https://api.github.com/users/web-flow/repos\",\"events_url\":\"https://api.github.com/users/web-flow/events{/privacy}\",\"received_events_url\":\"https://api.github.com/users/web-flow/received_events\",\"type\":\"User\",\"user_view_type\":\"public\",\"site_admin\":false},\"parents\":[{\"sha\":\"76d100c9fa938d8fa261a035900bb9c494e6b694\",\"url\":\"https://api.github.com/repos/depsilon/shardloom/commits/76d100c9fa938d8fa261a035900bb9c494e6b694\",\"html_url\":\"https://github.com/depsilon/shardloom/commit/76d100c9fa938d8fa261a035900bb9c494e6b694\"},{\"sha\":\"76d270427732f1ea5c6c2a5e4949775ab9dddc52\",\"url\":\"https://api.github.com/repos/depsilon/shardloom/commits/76d270427732f1ea5c6c2a5e4949775ab9dddc52\",\"html_url\":\"https://github.com/depsilon/shardloom/commit/76d270427732f1ea5c6c2a5e4949775ab9dddc52\"}],\"stats\":{\"total\":567,\"additions\":524,\"deletions\":43},\"files\":[{\"sha\":\"c9ebc8f92418b592427d02f627440014ce1316f4\",\"filename\":\"Cargo.lock\",\"status\":\"modified\",\"additions\":7,\"deletions\":7,\"changes\":14,\"blob_url\":\"https://github.com/depsilon/shardloom/blob/c8ee9e8fa26d0110a2096367df0172dd51f22a01/Cargo.lock\",\"raw_url\":\"https://github.com/depsilon/shardloom/raw/c8ee9e8fa26d0110a2096367df0172dd51f22a01/Cargo.lock\",\"contents_url\":\"https://api.github.com/repos/depsilon/shardloom/contents/Cargo.lock?ref=c8ee9e8fa26d0110a2096367df0172dd51f22a01\",\"patch\":\"@@ -3135,7 +3135,7 @@ dependencies = [\\n \\n [[package]]\\n name = \\\"shardloom-cli\\\"\\n-version = \\\"1.3.0\\\"\\n+version = \\\"1.4.0\\\"\\n dependencies = [\\n  \\\"arrow-array\\\",\\n  \\\"arrow-avro\\\",\\n@@ -3159,7 +3159,7 @@ dependencies = [\\n \\n [[package]]\\n name = \\\"shardloom-contract-tests\\\"\\n-version = \\\"1.3.0\\\"\\n+version = \\\"1.4.0\\\"\\n dependencies = [\\n  \\\"shardloom-core\\\",\\n  \\\"shardloom-exec\\\",\\n@@ -3169,7 +3169,7 @@ dependencies = [\\n \\n [[package]]\\n name = \\\"shardloom-core\\\"\\n-version = \\\"1.3.0\\\"\\n+version = \\\"1.4.0\\\"\\n dependencies = [\\n  \\\"jiff 1.1.1\\\",\\n  \\\"jiff-tzdb 1.0.0\\\",\\n@@ -3180,7 +3180,7 @@ dependencies = [\\n \\n [[package]]\\n name = \\\"shardloom-exec\\\"\\n-version = \\\"1.3.0\\\"\\n+version = \\\"1.4.0\\\"\\n dependencies = [\\n  \\\"serde\\\",\\n  \\\"shardloom-core\\\",\\n@@ -3189,15 +3189,15 @@ dependencies = [\\n \\n [[package]]\\n name = \\\"shardloom-plan\\\"\\n-version = \\\"1.3.0\\\"\\n+version = \\\"1.4.0\\\"\\n dependencies = [\\n  \\\"shardloom-core\\\",\\n  \\\"sqlparser\\\",\\n ]\\n \\n [[package]]\\n name = \\\"shardloom-python\\\"\\n-version = \\\"1.3.0\\\"\\n+version = \\\"1.4.0\\\"\\n dependencies = [\\n  \\\"adbc_core\\\",\\n  \\\"adbc_ffi\\\",\\n@@ -3215,7 +3215,7 @@ dependencies = [\\n \\n [[package]]\\n name = \\\"shardloom-vortex\\\"\\n-version = \\\"1.3.0\\\"\\n+version = \\\"1.4.0\\\"\\n dependencies = [\\n  \\\"arrow-array\\\",\\n  \\\"arrow-avro\\\",\"},{\"sha\":\"742ed6690a1a70e51e17b6a36d7fc3cd74e8c6fc\",\"filename\":\"Cargo.toml\",\"status\":\"modified\",\"additions\":6,\"deletions\":6,\"changes\":12,\"blob_url\":\"https://github.com/depsilon/shardloom/blob/c8ee9e8fa26d0110a2096367df0172dd51f22a01/Cargo.toml\",\"raw_url\":\"https://github.com/depsilon/shardloom/raw/c8ee9e8fa26d0110a2096367df0172dd51f22a01/Cargo.toml\",\"contents_url\":\"https://api.github.com/repos/depsilon/shardloom/contents/Cargo.toml?ref=c8ee9e8fa26d0110a2096367df0172dd51f22a01\",\"patch\":\"@@ -44,7 +44,7 @@ vortex-zigzag = { path = \\\"vendor/vortex-zigzag\\\" }\\n vortex-zstd = { path = \\\"vendor/vortex-zstd\\\" }\\n \\n [workspace.package]\\n-version = \\\"1.3.0\\\"\\n+version = \\\"1.4.0\\\"\\n edition = \\\"2024\\\"\\n description = \\\"Unified data processing engine for SQL and DataFrame workflows (technical preview).\\\"\\n license = \\\"Apache-2.0\\\"\\n@@ -90,11 +90,11 @@ tokio = { version = \\\"=1.54.2\\\", default-features = false, features = [\\\"macros\\\", \\\"\\n tokio-rustls = { version = \\\"=0.26.6\\\", default-features = false, features = [\\\"ring\\\", \\\"logging\\\", \\\"tls12\\\"] }\\n tonic = { version = \\\"=0.14.9\\\", default-features = false, features = [\\\"transport\\\", \\\"codegen\\\", \\\"router\\\", \\\"tls-ring\\\"] }\\n tonic-prost = \\\"=0.14.9\\\"\\n-shardloom-core = { version = \\\"1.3.0\\\", path = \\\"shardloom-core\\\" }\\n-shardloom-exec = { version = \\\"1.3.0\\\", path = \\\"shardloom-exec\\\" }\\n-shardloom-plan = { version = \\\"1.3.0\\\", path = \\\"shardloom-plan\\\" }\\n-shardloom-runtime = { package = \\\"shardloom-cli\\\", version = \\\"1.3.0\\\", path = \\\"shardloom-cli\\\" }\\n-shardloom-vortex = { version = \\\"1.3.0\\\", path = \\\"shardloom-vortex\\\" }\\n+shardloom-core = { version = \\\"1.4.0\\\", path = \\\"shardloom-core\\\" }\\n+shardloom-exec = { version = \\\"1.4.0\\\", path = \\\"shardloom-exec\\\" }\\n+shardloom-plan = { version = \\\"1.4.0\\\", path = \\\"shardloom-plan\\\" }\\n+shardloom-runtime = { package = \\\"shardloom-cli\\\", version = \\\"1.4.0\\\", path = \\\"shardloom-cli\\\" }\\n+shardloom-vortex = { version = \\\"1.4.0\\\", path = \\\"shardloom-vortex\\\" }\\n vortex = { version = \\\"=0.93.0\\\", default-features = false, features = [\\\"files\\\", \\\"zstd\\\"] }\\n vortex-zstd = \\\"=0.93.0\\\"\\n \"},{\"sha\":\"d857f4cb420c9dfe45c3c3bae9606d71e7e7c50d\",\"filename\":\"README.md\",\"status\":\"modified\",\"additions\":7,\"deletions\":0,\"changes\":7,\"blob_url\":\"https://github.com/depsilon/shardloom/blob/c8ee9e8fa26d0110a2096367df0172dd51f22a01/README.md\",\"raw_url\":\"https://github.com/depsilon/shardloom/raw/c8ee9e8fa26d0110a2096367df0172dd51f22a01/README.md\",\"contents_url\":\"https://api.github.com/repos/depsilon/shardloom/contents/README.md?ref=c8ee9e8fa26d0110a2096367df0172dd51f22a01\",\"patch\":\"@@ -77,6 +77,13 @@ chooses a memory budget and a limit on parallel work when local execution starts\\n Set either value to override it. The published 1.3.0 example above supplies both.\\n See [local resource selection](docs/reference/python-api-migration.md#local-resource-selection).\\n \\n+## 1.4.0 source preview\\n+\\n+Inspect bound inputs before opening a file, choose between a lazy Arrow IPC\\n+scan and a reusable snapshot, and let compatible joins share work. See the\\n+[1.4.0 release notes](docs/release/v1.4.0-release-notes.md) for examples\\n+and limits. The install command above follows the latest verified package.\\n+\\n ## New in 1.3.0\\n \\n Published **1.3.0** packages add rich columns (float vectors, embeddings, tensors, sparse indices, quantized codes, inline binary and nested values), pure-AST `sqlparser` SQL binding with native hash joins, partitioned windows, materialized CTEs and subquery decorrelation, resident `LayoutReader` and byte-range prefetch caching, high-throughput Vortex spill (`16K`\u2013`64K` blocks), optional AI/Foundry/portable-worker modules, and multi-table TPC-H/SSB parity suites. [Release notes](docs/release/v1.3.0-release-notes.md) \u00b7 [Publication verification](docs/release/v1.3.0-publication-verification.md).\"},{\"sha\":\"046f18561cb7711064529f0ee424e3054debbb84\",\"filename\":\"docs/architecture/phased-execution-plan.md\",\"status\":\"modified\",\"additions\":11,\"deletions\":0,\"changes\":11,\"blob_url\":\"https://github.com/depsilon/shardloom/blob/c8ee9e8fa26d0110a2096367df0172dd51f22a01/docs%2Farchitecture%2Fphased-execution-plan.md\",\"raw_url\":\"https://github.com/depsilon/shardloom/raw/c8ee9e8fa26d0110a2096367df0172dd51f22a01/docs%2Farchitecture%2Fphased-execution-plan.md\",\"contents_url\":\"https://api.github.com/repos/depsilon/shardloom/contents/docs%2Farchitecture%2Fphased-execution-plan.md?ref=c8ee9e8fa26d0110a2096367df0172dd51f22a01\",\"patch\":\"@@ -2366,6 +2366,17 @@ with `CG-1` through `CG-23` open and `claim_gate_status=not_claim_grade`.\\n   - Claim boundary: `claim_gate_status=not_claim_grade`.\\n   - Fallback boundary: `fallback_attempted=false` and `external_engine_invoked=false`.\\n \\n+- [x] **Version 1.4.0 source milestone**\\n+  - Scope covers local resource selection, native input inspection, Arrow IPC\\n+    snapshots, shared source demand and reusable join state since `v1.3.0`.\\n+    The [release notes](../release/v1.4.0-release-notes.md) describe the limits.\\n+  - [Local acceptance](../release/evidence/v1.4.0-source-milestone-2026-12-24/acceptance.json)\\n+    covers the workspace, CLI and packages. GitHub, TestPyPI, PyPI and Homebrew\\n+    verification follows the merge and is recorded separately.\\n+  - Existing CG-1 through CG-23 obligations remain in force. No new performance\\n+    or production claims. `claim_gate_status=not_claim_grade`,\\n+    `fallback_attempted=false` and `external_engine_invoked=false`.\\n+\\n - [x] **Version 1.3.0 source milestone**\\n   Status: Complete \u2014 source milestone (`9c6b6f55e727a92f86490dd143f92f9425745c6e`), GitHub `v1.3.0` pre-release assets, TestPyPI, PyPI, and `depsilon/homebrew-tap` packages published and verified ([publication verification](../release/v1.3.0-publication-verification.md)).\\n   This source milestone PR does not itself publish packages.\"},{\"sha\":\"55afcdce97dd61f7b1632c8f9b7370f738b55780\",\"filename\":\"docs/reference/shardloom-user-surface-index.json\",\"status\":\"modified\",\"additions\":4,\"deletions\":4,\"changes\":8,\"blob_url\":\"https://github.com/depsilon/shardloom/blob/c8ee9e8fa26d0110a2096367df0172dd51f22a01/docs%2Freference%2Fshardloom-user-surface-index.json\",\"raw_url\":\"https://github.com/depsilon/shardloom/raw/c8ee9e8fa26d0110a2096367df0172dd51f22a01/docs%2Freference%2Fshardloom-user-surface-index.json\",\"contents_url\":\"https://api.github.com/repos/depsilon/shardloom/contents/docs%2Freference%2Fshardloom-user-surface-index.json?ref=c8ee9e8fa26d0110a2096367df0172dd51f22a01\",\"patch\":\"@@ -1467,10 +1467,10 @@\\n     \\\"schema_version\\\": \\\"shardloom.application_reference.v1\\\",\\n     \\\"availability\\\": \\\"source_reference\\\",\\n     \\\"generator\\\": \\\"scripts/write_public_api_reference.py\\\",\\n-    \\\"source_identity\\\": \\\"d79a4fbcd425c28da3f21adc46ab036448714fb8f4de2c96e60b93d6703731d6\\\",\\n+    \\\"source_identity\\\": \\\"2e093acbe052f95965302ab19e053455e8b148a5569fdddc4e0b9efafbe46d35\\\",\\n     \\\"source_inputs\\\": {\\n-      \\\"Cargo.lock\\\": \\\"63c00202aae49248bad9c5b72a2067569a9c7c3a684eab3f77c54b1609d9ebb4\\\",\\n-      \\\"Cargo.toml\\\": \\\"e55d7c429b3c376edf42231698a34f261982cc58a95e4f59e4a158b04c6284b6\\\",\\n+      \\\"Cargo.lock\\\": \\\"61883f57453b610f50b47bbb8bef04defc17917ab9ac725beacd2de97c1885bd\\\",\\n+      \\\"Cargo.toml\\\": \\\"9b7cfbc59c651c800982951f6907a74a85a0b5826384f14a48ccf9fc3eaa3ebf\\\",\\n       \\\"docs/release/channel-proofs/pypi-v1.3.0-provenance.json\\\": \\\"a980a271792c8498900c75adfd4e7b1c315718e4fc36536db01fd63a09aaa9b7\\\",\\n       \\\"docs/release/package-channel-readiness-matrix.json\\\": \\\"c919d4d89c21d41d2754ff820bbfacee74dddf65341c2452048efad3fc98ea36\\\",\\n       \\\"python/src/shardloom/_aggregate_functions.py\\\": \\\"1e9b00151ff045deb9066a131b4bd5931b0ac38e9c052c64ee3708bbbc03daec\\\",\\n@@ -1539,7 +1539,7 @@\\n       \\\"python/src/shardloom/_text_expressions.py\\\": \\\"09ef1236e0dddb5f9df945c2c86453bd079b41f4dd53b35cde51907c7eb16ede\\\",\\n       \\\"python/src/shardloom/_timeout.py\\\": \\\"9bbf4b1f411b73ae9f45275bc265daeeeba53a6a2ba0f88ae6f4ca0049bb5033\\\",\\n       \\\"python/src/shardloom/_unsupported_operation.py\\\": \\\"a0accac8afd2c3062bab4a7375e8c85c8a0b235dd400557e3d9b03fdc67020a6\\\",\\n-      \\\"python/src/shardloom/_version.py\\\": \\\"6a6c4829890fd02484c3b229d952ed2f79bc4f535c44946d57758a65f3ebfd9c\\\",\\n+      \\\"python/src/shardloom/_version.py\\\": \\\"fbe9f22efbc2613fed6a0464da4c469d158f8734ed1338df6f8d802d8e930e0a\\\",\\n       \\\"python/src/shardloom/_window.py\\\": \\\"2094f446b48c676c554497b13a675ac43539ac2c59817a73984839ab782cc4ba\\\",\\n       \\\"python/src/shardloom/_window_expressions.py\\\": \\\"de8fac6a60fc329f6ace5bb63bbb97700376b4db6684d91cbc2381fb6d50dc61\\\",\\n       \\\"python/src/shardloom/_window_functions.py\\\": \\\"db4c4a5e6ccd51997e059abb4d010afbcfe7f7f88b6afa96dd37872e519540e5\\\",\"},{\"sha\":\"7ece1ee0eeebc69f0f4678bb15d1ed595f16a72e\",\"filename\":\"docs/reference/shardloom-user-surface-index.md\",\"status\":\"modified\",\"additions\":1,\"deletions\":1,\"changes\":2,\"blob_url\":\"https://github.com/depsilon/shardloom/blob/c8ee9e8fa26d0110a2096367df0172dd51f22a01/docs%2Freference%2Fshardloom-user-surface-index.md\",\"raw_url\":\"https://github.com/depsilon/shardloom/raw/c8ee9e8fa26d0110a2096367df0172dd51f22a01/docs%2Freference%2Fshardloom-user-surface-index.md\",\"contents_url\":\"https://api.github.com/repos/depsilon/shardloom/contents/docs%2Freference%2Fshardloom-user-surface-index.md?ref=c8ee9e8fa26d0110a2096367df0172dd51f22a01\",\"patch\":\"@@ -65,7 +65,7 @@ Point, LineString and Polygon columns, coordinate metadata and the shared\\n `ST_*` function family in published 1.3.0 and current source builds.\\n \\n <!-- BEGIN GENERATED APPLICATION REFERENCE -->\\n-Source identity: `d79a4fbcd425c28da3f21adc46ab036448714fb8f4de2c96e60b93d6703731d6` (SHA-256 of the listed source inputs).\\n+Source identity: `2e093acbe052f95965302ab19e053455e8b148a5569fdddc4e0b9efafbe46d35` (SHA-256 of the listed source inputs).\\n This reference describes the listed source inputs; published package availability is tracked in the [selected-channel package readiness matrix](../release/package-channel-readiness-matrix.md).\\n \\n ### Python application exports\"},{\"sha\":\"a246c0c8095c8f70a802118b0400ff437cb8979b\",\"filename\":\"docs/release/evidence/v1.4.0-source-milestone-2026-12-24/acceptance.json\",\"status\":\"added\",\"additions\":304,\"deletions\":0,\"changes\":304,\"blob_url\":\"https://github.com/depsilon/shardloom/blob/c8ee9e8fa26d0110a2096367df0172dd51f22a01/docs%2Frelease%2Fevidence%2Fv1.4.0-source-milestone-2026-12-24%2Facceptance.json\",\"raw_url\":\"https://github.com/depsilon/shardloom/raw/c8ee9e8fa26d0110a2096367df0172dd51f22a01/docs%2Frelease%2Fevidence%2Fv1.4.0-source-milestone-2026-12-24%2Facceptance.json\",\"contents_url\":\"https://api.github.com/repos/depsilon/shardloom/contents/docs%2Frelease%2Fevidence%2Fv1.4.0-source-milestone-2026-12-24%2Facceptance.json?ref=c8ee9e8fa26d0110a2096367df0172dd51f22a01\",\"patch\":\"@@ -0,0 +1,304 @@\\n+{\\n+  \\\"schema_version\\\": \\\"shardloom.source_milestone_acceptance.v1\\\",\\n+  \\\"status\\\": \\\"local_acceptance_passed\\\",\\n+  \\\"source_version\\\": \\\"1.4.0\\\",\\n+  \\\"published_channel_version\\\": \\\"1.3.0\\\",\\n+  \\\"publication_attempted\\\": false,\\n+  \\\"runtime_source\\\": \\\"493f25942a8bbe2c4d7c512fd3159f179f23e112\\\",\\n+  \\\"build_input_sha256\\\": {\\n+    \\\"Cargo.toml\\\": \\\"9b7cfbc59c651c800982951f6907a74a85a0b5826384f14a48ccf9fc3eaa3ebf\\\",\\n+    \\\"Cargo.lock\\\": \\\"61883f57453b610f50b47bbb8bef04defc17917ab9ac725beacd2de97c1885bd\\\",\\n+    \\\"python/src/shardloom/_version.py\\\": \\\"fbe9f22efbc2613fed6a0464da4c469d158f8734ed1338df6f8d802d8e930e0a\\\",\\n+    \\\"website-src/package.json\\\": \\\"2fc7aa580e48d2b54b8b0eae67aea1597645229b4e37fb8bc18ab9963ecc3b76\\\",\\n+    \\\"website-src/package-lock.json\\\": \\\"8a9d0bc1244f3305c93694e47134480e4e324baa4ec10ce4b000bdb51ccb82ab\\\",\\n+    \\\"python/pyproject.toml\\\": \\\"52a9d63cd7779552c17ec8e501e23102b069acf8361a199d040d7f796174be71\\\",\\n+    \\\"python/PYPI.md\\\": \\\"69902c5a7f823eb23c04d8b42772c4fba0755cb54f6bc4f9387ad65853db4322\\\",\\n+    \\\"scripts/check_native_python_wheel.py\\\": \\\"9d8d1c189f8e54883b6d1559dde0e556c292811832071238b087d0eadd1db111\\\",\\n+    \\\"shardloom-contract-tests/tests/license_metadata.rs\\\": \\\"cfc880190eb4dabafeeb39f683b25c6ee49514b4dc414aa238c17189f8b502fa\\\",\\n+    \\\"shardloom-vortex/src/local_primitive_relational_source_demand_transfer_tests.rs\\\": \\\"10e1afc8666d0d8e9c040f33ecc17a1dd084898b7cf048321d9e658b84f598bf\\\"\\n+  },\\n+  \\\"runtime_files\\\": {\\n+    \\\"shardloom\\\": {\\n+      \\\"bytes\\\": 89161520,\\n+      \\\"sha256\\\": \\\"d66809adc72a6a85a3d47a91336ad01c9d8937070eee0e26df1c1cfac526fa2a\\\"\\n+    },\\n+    \\\"_native.abi3.so\\\": {\\n+      \\\"bytes\\\": 89196640,\\n+      \\\"sha256\\\": \\\"b54ca4a4439ce2f11e7855162c57137d093cece2d67b7798fb6ae6b99103774f\\\"\\n+    }\\n+  },\\n+  \\\"workspace_members\\\": [\\n+    \\\"shardloom-cli\\\",\\n+    \\\"shardloom-contract-tests\\\",\\n+    \\\"shardloom-core\\\",\\n+    \\\"shardloom-exec\\\",\\n+    \\\"shardloom-plan\\\",\\n+    \\\"shardloom-python\\\",\\n+    \\\"shardloom-vortex\\\"\\n+  ],\\n+  \\\"wheel\\\": {\\n+    \\\"filename\\\": \\\"shardloom-1.4.0-cp310-abi3-macosx_27_0_arm64.whl\\\",\\n+    \\\"bytes\\\": 62779386,\\n+    \\\"sha256\\\": \\\"b20b2c791f641edd043cbccaca4eb60e3297ee8e6191188bc23dedca4b3a2db1\\\"\\n+  },\\n+  \\\"sdist\\\": {\\n+    \\\"filename\\\": \\\"shardloom-1.4.0.tar.gz\\\",\\n+    \\\"bytes\\\": 1571782,\\n+    \\\"sha256\\\": \\\"2d87fe849c4a7f021639117771e4397e69affb2015f2cab8de869edb58da4320\\\"\\n+  },\\n+  \\\"licenses\\\": {\\n+    \\\"status\\\": \\\"passed\\\",\\n+    \\\"registry_packages\\\": 438,\\n+    \\\"vendored_packages\\\": 30,\\n+    \\\"license_file_records\\\": 875,\\n+    \\\"unique_text_files\\\": 255\\n+  },\\n+  \\\"installed\\\": {\\n+    \\\"tests\\\": 665,\\n+    \\\"failures\\\": 0,\\n+    \\\"errors\\\": 0,\\n+    \\\"skipped\\\": 0,\\n+    \\\"status\\\": \\\"passed\\\"\\n+  },\\n+  \\\"installed_version\\\": \\\"1.4.0\\\",\\n+  \\\"uninstall\\\": \\\"passed\\\",\\n+  \\\"workspace_tests\\\": {\\n+    \\\"suites\\\": 108,\\n+    \\\"passed\\\": 3449,\\n+    \\\"failed\\\": 0,\\n+    \\\"ignored\\\": 0\\n+  },\\n+  \\\"static_checks\\\": 37,\\n+  \\\"gates\\\": {\\n+    \\\"cargo-fmt\\\": {\\n+      \\\"command\\\": [\\n+        \\\"cargo\\\",\\n+        \\\"fmt\\\",\\n+        \\\"--all\\\",\\n+        \\\"--\\\",\\n+        \\\"--check\\\"\\n+      ],\\n+      \\\"status\\\": \\\"passed\\\",\\n+      \\\"returncode\\\": 0\\n+    },\\n+    \\\"cargo-clippy\\\": {\\n+      \\\"command\\\": [\\n+        \\\"cargo\\\",\\n+        \\\"clippy\\\",\\n+        \\\"--locked\\\",\\n+        \\\"--workspace\\\",\\n+        \\\"--all-targets\\\",\\n+        \\\"--\\\",\\n+        \\\"-D\\\",\\n+        \\\"warnings\\\"\\n+      ],\\n+      \\\"status\\\": \\\"passed\\\",\\n+      \\\"returncode\\\": 0\\n+    },\\n+    \\\"cargo-test\\\": {\\n+      \\\"command\\\": [\\n+        \\\"cargo\\\",\\n+        \\\"test\\\",\\n+        \\\"--locked\\\",\\n+        \\\"--workspace\\\",\\n+        \\\"--all-targets\\\",\\n+        \\\"--\\\",\\n+        \\\"--test-threads=4\\\"\\n+      ],\\n+      \\\"status\\\": \\\"passed\\\",\\n+      \\\"returncode\\\": 0\\n+    },\\n+    \\\"cli-release-build\\\": {\\n+      \\\"command\\\": [\\n+        \\\"cargo\\\",\\n+        \\\"build\\\",\\n+        \\\"--locked\\\",\\n+        \\\"--release\\\",\\n+        \\\"-p\\\",\\n+        \\\"shardloom-cli\\\",\\n+        \\\"--bin\\\",\\n+        \\\"shardloom\\\",\\n+        \\\"--features\\\",\\n+        \\\"release-user-surfaces\\\"\\n+      ],\\n+      \\\"status\\\": \\\"passed\\\",\\n+      \\\"returncode\\\": 0\\n+    },\\n+    \\\"native-python-build\\\": {\\n+      \\\"command\\\": [\\n+        \\\"<build-python>\\\",\\n+        \\\"-B\\\",\\n+        \\\"scripts/build_native_python.py\\\",\\n+        \\\"--repo-root\\\",\\n+        \\\".\\\",\\n+        \\\"--output-dir\\\",\\n+        \\\"<local-release>/runtime\\\",\\n+        \\\"--release\\\"\\n+      ],\\n+      \\\"status\\\": \\\"passed\\\",\\n+      \\\"returncode\\\": 0\\n+    },\\n+    \\\"native-wheel-proof\\\": {\\n+      \\\"command\\\": [\\n+        \\\"<build-python>\\\",\\n+        \\\"-B\\\",\\n+        \\\"scripts/prove_native_python_wheel.py\\\",\\n+        \\\"--repo-root\\\",\\n+        \\\".\\\",\\n+        \\\"--output-dir\\\",\\n+        \\\"<local-release>/wheel-proof\\\",\\n+        \\\"--native-library\\\",\\n+        \\\"<local-release>/runtime/_native.abi3.so\\\",\\n+        \\\"--cli-binary\\\",\\n+        \\\"<local-release>/runtime/shardloom\\\",\\n+        \\\"--wheelhouse\\\",\\n+        \\\"<local-release>/wheelhouse\\\"\\n+      ],\\n+      \\\"status\\\": \\\"passed\\\",\\n+      \\\"returncode\\\": 0\\n+    },\\n+    \\\"sdist-build\\\": {\\n+      \\\"command\\\": [\\n+        \\\"<build-python>\\\",\\n+        \\\"-IB\\\",\\n+        \\\"-m\\\",\\n+        \\\"build\\\",\\n+        \\\"--sdist\\\",\\n+        \\\"--no-isolation\\\",\\n+        \\\"--outdir\\\",\\n+        \\\"<local-release>/sdist\\\",\\n+        \\\"python\\\"\\n+      ],\\n+      \\\"status\\\": \\\"passed\\\",\\n+      \\\"returncode\\\": 0\\n+    },\\n+    \\\"package-examples\\\": {\\n+      \\\"status\\\": \\\"passed\\\",\\n+      \\\"returncode\\\": 0,\\n+      \\\"checks\\\": {\\n+        \\\"status\\\": \\\"passed\\\",\\n+        \\\"description_sha256\\\": \\\"69902c5a7f823eb23c04d8b42772c4fba0755cb54f6bc4f9387ad65853db4322\\\",\\n+        \\\"sdist_files\\\": 577,\\n+        \\\"examples\\\": [\\n+          \\\"default\\\",\\n+          \\\"native\\\",\\n+          \\\"subprocess\\\",\\n+          \\\"native_declaration\\\",\\n+          \\\"bound_action\\\",\\n+          \\\"registered_self_join\\\"\\n+        ],\\n+        \\\"fallback_attempted\\\": false,\\n+        \\\"external_engine_invoked\\\": false\\n+      }\\n+    },\\n+    \\\"api-reference-check\\\": {\\n+      \\\"command\\\": [\\n+        \\\"<build-python>\\\",\\n+        \\\"-B\\\",\\n+        \\\"scripts/write_public_api_reference.py\\\",\\n+        \\\"--check\\\",\\n+        \\\"--binary\\\",\\n+        \\\"<local-release>/runtime/shardloom\\\"\\n+      ],\\n+      \\\"status\\\": \\\"passed\\\",\\n+      \\\"returncode\\\": 0\\n+    },\\n+    \\\"website-dependencies\\\": {\\n+      \\\"command\\\": [\\n+        \\\"npm\\\",\\n+        \\\"--prefix\\\",\\n+        \\\"website-src\\\",\\n+        \\\"ci\\\",\\n+        \\\"--no-audit\\\",\\n+        \\\"--no-fund\\\"\\n+      ],\\n+      \\\"status\\\": \\\"passed\\\",\\n+      \\\"returncode\\\": 0\\n+    },\\n+    \\\"website-build\\\": {\\n+      \\\"command\\\": [\\n+        \\\"npm\\\",\\n+        \\\"--prefix\\\",\\n+        \\\"website-src\\\",\\n+        \\\"run\\\",\\n+        \\\"build\\\"\\n+      ],\\n+      \\\"status\\\": \\\"passed\\\",\\n+      \\\"returncode\\\": 0\\n+    },\\n+    \\\"website-check\\\": {\\n+      \\\"command\\\": [\\n+        \\\"npm\\\",\\n+        \\\"--prefix\\\",\\n+        \\\"website-src\\\",\\n+        \\\"run\\\",\\n+        \\\"check\\\"\\n+      ],\\n+      \\\"status\\\": \\\"passed\\\",\\n+      \\\"returncode\\\": 0\\n+    },\\n+    \\\"release-script-tests\\\": {\\n+      \\\"command\\\": [\\n+        \\\"<build-python>\\\",\\n+        \\\"-B\\\",\\n+        \\\"-m\\\",\\n+        \\\"unittest\\\",\\n+        \\\"discover\\\",\\n+        \\\"-s\\\",\\n+        \\\"python/tests\\\",\\n+        \\\"-p\\\",\\n+        \\\"test_release_scripts.py\\\"\\n+      ],\\n+      \\\"status\\\": \\\"passed\\\",\\n+      \\\"returncode\\\": 0,\\n+      \\\"tests\\\": 178\\n+    },\\n+    \\\"wheel-integrity-tests\\\": {\\n+      \\\"command\\\": [\\n+        \\\"<build-python>\\\",\\n+        \\\"-B\\\",\\n+        \\\"-m\\\",\\n+        \\\"unittest\\\",\\n+        \\\"discover\\\",\\n+        \\\"-s\\\",\\n+        \\\"scripts\\\",\\n+        \\\"-p\\\",\\n+        \\\"test_check_native_python_wheel.py\\\",\\n+        \\\"-v\\\"\\n+      ],\\n+      \\\"status\\\": \\\"passed\\\",\\n+      \\\"returncode\\\": 0,\\n+      \\\"tests\\\": 5\\n+    },\\n+    \\\"static-checks\\\": {\\n+      \\\"command\\\": [\\n+        \\\"<build-python>\\\",\\n+        \\\"-B\\\",\\n+        \\\"scripts/run_all_checks.py\\\",\\n+        \\\"--no-json\\\"\\n+      ],\\n+      \\\"status\\\": \\\"passed\\\",\\n+      \\\"returncode\\\": 0,\\n+      \\\"passed_count\\\": 37\\n+    }\\n+  },\\n+  \\\"metadata_contract_recheck\\\": {\\n+    \\\"original_head\\\": \\\"33a826cdaffccd1b5c9e565829ea4565a320be34\\\",\\n+    \\\"failed_test\\\": \\\"license_metadata::python_package_metadata_is_pypi_ready_and_apache_2\\\",\\n+    \\\"original_check\\\": \\\"https://github.com/depsilon/shardloom/actions/runs/51642939916/job/159629832331\\\",\\n+    \\\"resolution\\\": \\\"Changed the contract to check the packaged guide, then reran formatting, Clippy and the entire workspace. No binary or package inputs changed.\\\"\\n+  },\\n+  \\\"transfer_contract_recheck\\\": {\\n+    \\\"original_head\\\": \\\"fc9f63708832e6ec799b7349a309b9d31bf33963\\\",\\n+    \\\"failed_test\\\": \\\"parquet_query_transfer_failure_paths_release_every_owner_and_allow_fresh_retry\\\",\\n+    \\\"original_check\\\": \\\"https://github.com/depsilon/shardloom/actions/runs/51644050319/job/159642639869\\\",\\n+    \\\"reproduction\\\": \\\"With a four-worker grant, readers could release reader allocations after the test sampled the available budget. In a local reproduction, reserved bytes fell from 577935 to 500757 before the test took its lease. The one-byte probe then succeeded.\\\",\\n+    \\\"resolution\\\": \\\"Request the full grant with a live batch and check the denial counter, cleanup, completion count and fresh retry. The change affects the test only.\\\",\\n+    \\\"feature\\\": \\\"release-user-surfaces\\\",\\n+    \\\"transfer_tests\\\": 15,\\n+    \\\"repeated_failure_tests\\\": 100\\n+  },\\n+  \\\"new_benchmark_observations\\\": 0,\\n+  \\\"hosted_acceptance\\\": \\\"separate_gate\\\",\\n+  \\\"scope\\\": \\\"Local macOS ARM64 CLI, native Python extension, installed wheel and source distribution. The runtime source is the engine parent with the listed release inputs applied. Channel and cross-platform checks follow separately.\\\"\\n+}\"},{\"sha\":\"b0221dfbdc47d55ebf209a7295863a162060619e\",\"filename\":\"docs/release/public-status-matrix.md\",\"status\":\"modified\",\"additions\":3,\"deletions\":0,\"changes\":3,\"blob_url\":\"https://github.com/depsilon/shardloom/blob/c8ee9e8fa26d0110a2096367df0172dd51f22a01/docs%2Frelease%2Fpublic-status-matrix.md\",\"raw_url\":\"https://github.com/depsilon/shardloom/raw/c8ee9e8fa26d0110a2096367df0172dd51f22a01/docs%2Frelease%2Fpublic-status-matrix.md\",\"contents_url\":\"https://api.github.com/repos/depsilon/shardloom/contents/docs%2Frelease%2Fpublic-status-matrix.md?ref=c8ee9e8fa26d0110a2096367df0172dd51f22a01\",\"patch\":\"@@ -21,6 +21,9 @@ The active v1 queue and feasibility firewall is tracked in\\n The selected local/source/package v1 release track is tracked in\\n [`docs/release/v1-local-source-package-release.md`](v1-local-source-package-release.md).\\n The four selected package channels provide 1.3.0 technical-preview installation.\\n+The [1.4.0 source milestone](v1.4.0-release-notes.md) covers local resource\\n+selection, native declaration inspection and shared execution. Installation\\n+instructions stay on the verified package until each channel has its own proof.\\n The real production environment gates remain blocked.\\n The scoped local SQL/Python/DataFrame front-door runtime boundary is defined in\\n [`docs/architecture/v1-front-door-runtime-scope.md`](../architecture/v1-front-door-runtime-scope.md).\"},{\"sha\":\"4005460394b80880257cc8b10189563906dfdcbe\",\"filename\":\"docs/release/v1.4.0-release-notes.md\",\"status\":\"added\",\"additions\":58,\"deletions\":0,\"changes\":58,\"blob_url\":\"https://github.com/depsilon/shardloom/blob/c8ee9e8fa26d0110a2096367df0172dd51f22a01/docs%2Frelease%2Fv1.4.0-release-notes.md\",\"raw_url\":\"https://github.com/depsilon/shardloom/raw/c8ee9e8fa26d0110a2096367df0172dd51f22a01/docs%2Frelease%2Fv1.4.0-release-notes.md\",\"contents_url\":\"https://api.github.com/repos/depsilon/shardloom/contents/docs%2Frelease%2Fv1.4.0-release-notes.md?ref=c8ee9e8fa26d0110a2096367df0172dd51f22a01\",\"patch\":\"@@ -0,0 +1,58 @@\\n+<!-- SPDX-License-Identifier: Apache-2.0 -->\\n+\\n+# ShardLoom 1.4.0 release notes\\n+\\n+This source milestone brings local resource selection, query inspection and\\n+shared execution improvements to the technical preview. The\\n+[public status matrix](public-status-matrix.md) tracks which packages are\\n+available for installation.\\n+\\n+## Changes since v1.3.0\\n+\\n+- **Start a local query with fewer settings.** Use `with sl.context() as ctx:`\\n+  and call `ctx.sql(\\\"SELECT 7 AS id\\\").collect()`. At execution, the Rust\\n+  runtime chooses a memory budget and parallelism limit for any values you\\n+  omitted. Set just one to cap it, or set both for a repeatable allocation.\\n+  Creating a lazy plan does not sample the machine.\\n+- **Inspect a native query before reading data.** Use `frame.explain(check=True)`\\n+  to inspect bound inputs, including repeated references to the same source.\\n+  Use `frame.route(check=True)` to check the requested action. Both leave\\n+  files unopened and batch producers untouched. Physical planning and\\n+  resource admission still happen at execution.\\n+- **Choose when to read Arrow IPC.** Use `ctx.read_arrow_ipc(path)` for a\\n+  lazy scan. With PyArrow installed, `ctx.from_arrow_ipc(source)` imports a\\n+  reusable snapshot. Once import succeeds, the caller can close its stream\\n+  or remove the file.\\n+- **Share more work across SQL and DataFrames.** The engine carries the\\n+  columns needed by a query through grouped join inputs and can reuse\\n+  compatible reads of the same Vortex source. Matching existence checks\\n+  with ordered conditions can share one keyed index. These decisions\\n+  preserve duplicate rows, null handling and required validation.\\n+- **Keep data encoded longer.** Eligible local Vortex writes preserve\\n+  column locality for later projections. The shared engine can use\\n+  dictionary codes for distinct values and defer fetching payload columns\\n+  until it knows which rows qualify. Readers still report the capabilities\\n+  of their own input formats.\\n+\\n+## Compatibility and support\\n+\\n+- Local memory budgets cover tracked engine allocations. They do not cap\\n+  the entire process. Explicit environment loading, managed allocations\\n+  and the low-level `ExecutionResources` constructor still require both\\n+  values. If memory cannot be detected, provide a budget explicitly.\\n+- Native inspection describes the declaration. It cannot prove file\\n+  availability, final read counts or successful execution. `estimate()`\\n+  remains unsupported on this surface.\\n+- The technical preview targets Python 3.10 and later. The Linux and macOS\\n+  native wheels bundle the extension and CLI. Windows uses the bundled CLI\\n+  transport. Source installs require a matching runtime.\\n+- Vortex remains the native storage format. Unsupported work fails explicitly.\\n+  No external query engine executes a ShardLoom plan. The release makes no\\n+  production support or comparative performance claim.\\n+\\n+## Evidence\\n+\\n+- [Source and package acceptance](evidence/v1.4.0-source-milestone-2026-12-24/acceptance.json)\\n+- [Local resource selection](../reference/python-api-migration.md#local-resource-selection)\\n+- [Bound input inspection](../reference/connected-programming.md#inspect-the-bound-inputs-in-a-source-build)\\n+- [Shared join checks across four inputs](../benchmarks/overall-workload-2026-12-22/shared-witness-index/)\"},{\"sha\":\"833aff5c1b4d5e2d30dd333c934e01ff68b99a7c\",\"filename\":\"python/PYPI.md\",\"status\":\"added\",\"additions\":36,\"deletions\":0,\"changes\":36,\"blob_url\":\"https://github.com/depsilon/shardloom/blob/c8ee9e8fa26d0110a2096367df0172dd51f22a01/python%2FPYPI.md\",\"raw_url\":\"https://github.com/depsilon/shardloom/raw/c8ee9e8fa26d0110a2096367df0172dd51f22a01/python%2FPYPI.md\",\"contents_url\":\"https://api.github.com/repos/depsilon/shardloom/contents/python%2FPYPI.md?ref=c8ee9e8fa26d0110a2096367df0172dd51f22a01\",\"patch\":\"@@ -0,0 +1,36 @@\\n+# ShardLoom\\n+\\n+Run SQL and lazy DataFrame queries locally with the ShardLoom engine.\\n+Keep results in a native session, export them to Arrow or write a Vortex file.\\n+ShardLoom is a technical preview. Unsupported operations return an explicit error.\\n+\\n+## Install\\n+\\n+```sh\\n+python -m pip install --upgrade shardloom\\n+```\\n+\\n+The native wheels include the Python extension and CLI. The Windows wheel\\n+uses the bundled CLI. A source distribution requires a separate matching\\n+runtime. See [platform requirements](https://shardloom.io/field-guide/start-local-proof)\\n+for supported Python versions and operating systems.\\n+\\n+## Run a query\\n+\\n+```python\\n+import shardloom as sl\\n+\\n+with sl.context() as ctx:\\n+    result = ctx.sql(\\\"SELECT value FROM range(0, 4) WHERE value >= 2 ORDER BY value\\\").collect()\\n+    print(result.to_rows())\\n+```\\n+\\n+The two rows contain 2 and 3 in order. For a local query, ShardLoom chooses\\n+a memory budget and a parallelism limit when execution starts. You can set\\n+either one or both explicitly. For example, `sl.context(max_parallelism=2)`\\n+limits parallel work to two lanes.\\n+\\n+Use [Python and DataFrames](https://shardloom.io/field-guide/python-surface)\\n+to compose lazy operations. See [SQL](https://shardloom.io/field-guide/sql)\\n+for syntax and [current limitations](https://shardloom.io/field-guide/limitations)\\n+for supported execution and storage boundaries.\"},{\"sha\":\"80ab66ff2f67c448a553a287e00ae50eaca61d29\",\"filename\":\"python/README.md\",\"status\":\"modified\",\"additions\":7,\"deletions\":0,\"changes\":7,\"blob_url\":\"https://github.com/depsilon/shardloom/blob/c8ee9e8fa26d0110a2096367df0172dd51f22a01/python%2FREADME.md\",\"raw_url\":\"https://github.com/depsilon/shardloom/raw/c8ee9e8fa26d0110a2096367df0172dd51f22a01/python%2FREADME.md\",\"contents_url\":\"https://api.github.com/repos/depsilon/shardloom/contents/python%2FREADME.md?ref=c8ee9e8fa26d0110a2096367df0172dd51f22a01\",\"patch\":\"@@ -75,6 +75,13 @@ values when work begins. Use both settings with the published 1.3.0 package.\\n - [Limitations](https://shardloom.io/field-guide/limitations)\\n - [Development](https://shardloom.io/field-guide/development)\\n \\n+## 1.4.0 source preview\\n+\\n+In a matching native source build, `frame.explain(check=True)` shows which\\n+inputs a query references before it opens files or consumes batches.\\n+See the [1.4.0 release notes](https://github.com/depsilon/shardloom/blob/main/docs/release/v1.4.0-release-notes.md)\\n+for local resource selection, Arrow IPC snapshots and execution changes.\\n+\\n ## New in 1.3.0\\n \\n Pass named scalar parameters and query-local DataFrames to `ctx.sql(...)`\"},{\"sha\":\"04a75f122406df3681101102649188b1153e93f8\",\"filename\":\"python/pyproject.toml\",\"status\":\"modified\",\"additions\":1,\"deletions\":1,\"changes\":2,\"blob_url\":\"https://github.com/depsilon/shardloom/blob/c8ee9e8fa26d0110a2096367df0172dd51f22a01/python%2Fpyproject.toml\",\"raw_url\":\"https://github.com/depsilon/shardloom/raw/c8ee9e8fa26d0110a2096367df0172dd51f22a01/python%2Fpyproject.toml\",\"contents_url\":\"https://api.github.com/repos/depsilon/shardloom/contents/python%2Fpyproject.toml?ref=c8ee9e8fa26d0110a2096367df0172dd51f22a01\",\"patch\":\"@@ -6,7 +6,7 @@ build-backend = \\\"setuptools.build_meta\\\"\\n name = \\\"shardloom\\\"\\n dynamic = [\\\"version\\\"]\\n description = \\\"Python API for ShardLoom, a unified data processing engine (technical preview).\\\"\\n-readme = \\\"README.md\\\"\\n+readme = \\\"PYPI.md\\\"\\n requires-python = \\\">=3.10\\\"\\n license = \\\"Apache-2.0\\\"\\n license-files = [\\\"LICENSE\\\", \\\"NOTICE\\\", \\\"THIRD_PARTY_LICENSES/manifest.json\\\", \\\"THIRD_PARTY_LICENSES/texts/*.txt\\\"]\"},{\"sha\":\"6f88ad3eef7c31cf7bcb66d2153f309e2f5d9307\",\"filename\":\"python/src/shardloom/_version.py\",\"status\":\"modified\",\"additions\":1,\"deletions\":1,\"changes\":2,\"blob_url\":\"https://github.com/depsilon/shardloom/blob/c8ee9e8fa26d0110a2096367df0172dd51f22a01/python%2Fsrc%2Fshardloom%2F_version.py\",\"raw_url\":\"https://github.com/depsilon/shardloom/raw/c8ee9e8fa26d0110a2096367df0172dd51f22a01/python%2Fsrc%2Fshardloom%2F_version.py\",\"contents_url\":\"https://api.github.com/repos/depsilon/shardloom/contents/python%2Fsrc%2Fshardloom%2F_version.py?ref=c8ee9e8fa26d0110a2096367df0172dd51f22a01\",\"patch\":\"@@ -3,4 +3,4 @@\\n This file is derived from root Cargo.toml by scripts/sync_workspace_package_versions.py.\\n \\\"\\\"\\\"\\n \\n-__version__ = \\\"1.3.0\\\"\\n+__version__ = \\\"1.4.0\\\"\"},{\"sha\":\"aa7be76d771f2c2c1f41d1a4dfeaf5538d1a174e\",\"filename\":\"scripts/check_native_python_wheel.py\",\"status\":\"modified\",\"additions\":8,\"deletions\":0,\"changes\":8,\"blob_url\":\"https://github.com/depsilon/shardloom/blob/c8ee9e8fa26d0110a2096367df0172dd51f22a01/scripts%2Fcheck_native_python_wheel.py\",\"raw_url\":\"https://github.com/depsilon/shardloom/raw/c8ee9e8fa26d0110a2096367df0172dd51f22a01/scripts%2Fcheck_native_python_wheel.py\",\"contents_url\":\"https://api.github.com/repos/depsilon/shardloom/contents/scripts%2Fcheck_native_python_wheel.py?ref=c8ee9e8fa26d0110a2096367df0172dd51f22a01\",\"patch\":\"@@ -98,6 +98,14 @@ def verify(root: Path, wheel: Path, library: Path, binary: Path, *,\\n         metadata = BytesParser().parsebytes(archive.read(f\\\"{dist_info}/METADATA\\\"))\\n         if metadata.get(\\\"Name\\\") != \\\"shardloom\\\" or metadata.get(\\\"Version\\\") != version:\\n             raise ValueError(\\\"native wheel package identity is inconsistent\\\")\\n+        # The repository README follows verified channels and can lag a staged wheel.\\n+        # Bind the registry page to the package's own installation instructions.\\n+        description = (root / \\\"python/PYPI.md\\\").read_text(encoding=\\\"utf-8\\\")\\n+        payload = metadata.get_payload(decode=True)\\n+        if (metadata.get(\\\"Description-Content-Type\\\") != \\\"text/markdown\\\"\\n+                or not isinstance(payload, bytes)\\n+                or payload.decode(\\\"utf-8\\\").replace(\\\"\\\\r\\\\n\\\", \\\"\\\\n\\\").rstrip() != description.rstrip()):\\n+            raise ValueError(\\\"native wheel description differs from python/PYPI.md\\\")\\n         native_sha, _ = member_identity(archive, library_name)\\n         cli_sha, _ = member_identity(archive, binary_name)\\n         if native_sha != sha(library) or cli_sha != sha(binary):\"},{\"sha\":\"ebb80f1ddfa46b67f6ccb545d44f4355eb71dda2\",\"filename\":\"scripts/test_check_native_python_wheel.py\",\"status\":\"modified\",\"additions\":24,\"deletions\":2,\"changes\":26,\"blob_url\":\"https://github.com/depsilon/shardloom/blob/c8ee9e8fa26d0110a2096367df0172dd51f22a01/scripts%2Ftest_check_native_python_wheel.py\",\"raw_url\":\"https://github.com/depsilon/shardloom/raw/c8ee9e8fa26d0110a2096367df0172dd51f22a01/scripts%2Ftest_check_native_python_wheel.py\",\"contents_url\":\"https://api.github.com/repos/depsilon/shardloom/contents/scripts%2Ftest_check_native_python_wheel.py?ref=c8ee9e8fa26d0110a2096367df0172dd51f22a01\",\"patch\":\"@@ -10,11 +10,19 @@\\n from unittest.mock import patch\\n import zipfile\\n \\n-from check_native_python_wheel import verify, verify_record\\n+from check_native_python_wheel import tomllib, verify, verify_record\\n from release_dry_run_proof import bundled_cli_platform_tag\\n \\n \\n class NativePythonWheelIntegrityTests(unittest.TestCase):\\n+    def test_registry_description_is_independent_of_the_last_published_release(self):\\n+        package = Path(__file__).resolve().parents[1] / \\\"python\\\"\\n+        project = tomllib.loads((package / \\\"pyproject.toml\\\").read_text(encoding=\\\"utf-8\\\"))[\\\"project\\\"]\\n+        self.assertEqual(project[\\\"readme\\\"], \\\"PYPI.md\\\")\\n+        description = (package / project[\\\"readme\\\"]).read_text(encoding=\\\"utf-8\\\")\\n+        self.assertIn(\\\"python -m pip install --upgrade shardloom\\\", description.splitlines())\\n+        self.assertNotIn(\\\"shardloom==\\\", description)\\n+\\n     def fixture(self, root, mutation=None):\\n         (root / \\\"Cargo.toml\\\").write_text('[workspace.package]\\\\nversion = \\\"0.5.1\\\"\\\\n')\\n         sources = root / \\\"python/src/shardloom\\\"\\n@@ -34,12 +42,15 @@ def fixture(self, root, mutation=None):\\n                  \\\"shardloom/_native.abi3.so\\\": library.read_bytes(),\\n                  f\\\"shardloom/bin/{bundled_cli_platform_tag()}/shardloom\\\": binary.read_bytes(),\\n                  f\\\"{dist}/WHEEL\\\": b\\\"Wheel-Version: 1.0\\\\nRoot-Is-Purelib: false\\\\nTag: cp310-abi3-linux_x86_64\\\\n\\\"}\\n+        description = \\\"# ShardLoom\\\\n\\\\nRun a query.\\\\n\\\"\\n+        (root / \\\"python/PYPI.md\\\").write_text(description, encoding=\\\"utf-8\\\")\\n         metadata = \\\"Metadata-Version: 2.4\\\\nName: shardloom\\\\nVersion: 0.5.1\\\\n\\\"\\n+        metadata += \\\"Description-Content-Type: text/markdown\\\\n\\\"\\n         for name in (\\\"LICENSE\\\", \\\"NOTICE\\\", \\\"THIRD_PARTY_LICENSES/manifest.json\\\",\\n                      \\\"THIRD_PARTY_LICENSES/texts/fixture.txt\\\"):\\n             files[f\\\"{dist}/licenses/{name}\\\"] = (root / \\\"python\\\" / name).read_bytes()\\n             metadata += f\\\"License-File: {name}\\\\n\\\"\\n-        files[f\\\"{dist}/METADATA\\\"] = metadata.encode()\\n+        files[f\\\"{dist}/METADATA\\\"] = (metadata + \\\"\\\\n\\\" + description).encode()\\n         if mutation is not None:\\n             mutation(files)\\n         record = f\\\"{dist}/RECORD\\\"\\n@@ -70,6 +81,17 @@ def test_complete_archive_matches_exact_artifacts_sources_and_notices(self):\\n             self.assertFalse(report[\\\"load_verified\\\"])\\n             self.assertFalse(report[\\\"published\\\"])\\n \\n+    def test_wheel_cannot_publish_install_instructions_from_an_older_release(self):\\n+        def stale_description(files):\\n+            key = \\\"shardloom-0.5.1.dist-info/METADATA\\\"\\n+            files[key] = files[key].replace(b\\\"Run a query.\\\", b\\\"pip install shardloom==0.5.0\\\")\\n+\\n+        with tempfile.TemporaryDirectory() as directory:\\n+            root = Path(directory)\\n+            artifacts = self.fixture(root, stale_description)\\n+            with self.assertRaisesRegex(ValueError, \\\"description\\\"):\\n+                self.check(root, artifacts)\\n+\\n     def test_valid_records_do_not_certify_stale_artifacts_sources_or_notices(self):\\n         paths = (\\\"shardloom/_native.abi3.so\\\",\\n                  f\\\"shardloom/bin/{bundled_cli_platform_tag()}/shardloom\\\",\"},{\"sha\":\"330c2381e7f4e52f4f0c25950eb882e1c65ef432\",\"filename\":\"shardloom-contract-tests/tests/license_metadata.rs\",\"status\":\"modified\",\"additions\":5,\"deletions\":1,\"changes\":6,\"blob_url\":\"https://github.com/depsilon/shardloom/blob/c8ee9e8fa26d0110a2096367df0172dd51f22a01/shardloom-contract-tests%2Ftests%2Flicense_metadata.rs\",\"raw_url\":\"https://github.com/depsilon/shardloom/raw/c8ee9e8fa26d0110a2096367df0172dd51f22a01/shardloom-contract-tests%2Ftests%2Flicense_metadata.rs\",\"contents_url\":\"https://api.github.com/repos/depsilon/shardloom/contents/shardloom-contract-tests%2Ftests%2Flicense_metadata.rs?ref=c8ee9e8fa26d0110a2096367df0172dd51f22a01\",\"patch\":\"@@ -146,7 +146,11 @@ fn python_package_metadata_is_pypi_ready_and_apache_2() {\\n     let pyproject = read_repo_file(\\\"python/pyproject.toml\\\");\\n     assert!(pyproject.contains(\\\"name = \\\\\\\"shardloom\\\\\\\"\\\"));\\n     assert!(pyproject.contains(\\\"description = \\\"));\\n-    assert!(pyproject.contains(\\\"readme = \\\\\\\"README.md\\\\\\\"\\\"));\\n+    // The repository README follows verified releases and can lag a staged package.\\n+    assert!(pyproject.contains(\\\"readme = \\\\\\\"PYPI.md\\\\\\\"\\\"));\\n+    let registry_guide = read_repo_file(\\\"python/PYPI.md\\\");\\n+    assert!(registry_guide.contains(\\\"python -m pip install --upgrade shardloom\\\"));\\n+    assert!(!registry_guide.contains(\\\"shardloom==\\\"));\\n     assert!(pyproject.contains(\\\"requires-python = \\\\\\\">=3.10\\\\\\\"\\\"));\\n     assert!(pyproject.contains(\\\"license = \\\\\\\"Apache-2.0\\\\\\\"\\\"));\\n     assert!(pyproject.contains(\"},{\"sha\":\"921306d9c6cf082112d21a6ed51f1d599194ee8f\",\"filename\":\"shardloom-vortex/src/local_primitive_relational_source_demand_transfer_tests.rs\",\"status\":\"modified\",\"additions\":23,\"deletions\":16,\"changes\":39,\"blob_url\":\"https://github.com/depsilon/shardloom/blob/c8ee9e8fa26d0110a2096367df0172dd51f22a01/shardloom-vortex%2Fsrc%2Flocal_primitive_relational_source_demand_transfer_tests.rs\",\"raw_url\":\"https://github.com/depsilon/shardloom/raw/c8ee9e8fa26d0110a2096367df0172dd51f22a01/shardloom-vortex%2Fsrc%2Flocal_primitive_relational_source_demand_transfer_tests.rs\",\"contents_url\":\"https://api.github.com/repos/depsilon/shardloom/contents/shardloom-vortex%2Fsrc%2Flocal_primitive_relational_source_demand_transfer_tests.rs?ref=c8ee9e8fa26d0110a2096367df0172dd51f22a01\",\"patch\":\"@@ -775,27 +775,21 @@ fn parquet_query_transfer_failure_paths_release_every_owner_and_allow_fresh_retr\\n                 )\\n             };\\n             let prepared = prepare();\\n-            let initial = prepared.snapshot().memory.reserved_bytes;\\n+            let initial = prepared.snapshot().memory;\\n             let token = CancellationToken::default();\\n             let mut calls = 0;\\n-            let mut pressure = None;\\n             let error = prepared\\n                 .for_each_batch(&token, |_, context| {\\n                     calls += 1;\\n                     match failure {\\n                         \\\"cancel\\\" => token.cancel(),\\n                         \\\"consumer\\\" => return Err(failed(\\\"reader transfer consumer sentinel\\\")),\\n                         \\\"pressure\\\" if calls == 1 => {\\n-                            context.memory().reclaim_optional_memory();\\n-                            let snapshot = context.memory().snapshot();\\n-                            pressure = Some(\\n-                                context\\n-                                    .memory()\\n-                                    .reserve(snapshot.limit_bytes - snapshot.reserved_bytes)?,\\n-                            );\\n-                            // A consumer's own denied allocation must unwind the live\\n-                            // transferred input without certifying partial completion.\\n-                            context.memory().reserve(1)?;\\n+                            // A worker can release its scratch space between a snapshot\\n+                            // and a reservation. The live batch itself must still be\\n+                            // charged, so the full grant cannot fit alongside it.\\n+                            let memory = context.memory();\\n+                            let _denied = memory.reserve(memory.snapshot().limit_bytes)?;\\n                         }\\n                         \\\"generation\\\" if calls == 1 => {\\n                             let replacement = fixture.0.join(\\\"new-generation.parquet\\\");\\n@@ -807,7 +801,12 @@ fn parquet_query_transfer_failure_paths_release_every_owner_and_allow_fresh_retr\\n                     Ok(())\\n                 })\\n                 .err()\\n-                .expect(\\\"failure cannot produce a completion certificate\\\");\\n+                .unwrap_or_else(|| {\\n+                    panic!(\\n+                        \\\"{failure} produced a completion certificate with {n} rows, \\\\\\n+                         replay={replay}, workers={workers}, calls={calls}\\\"\\n+                    )\\n+                });\\n             assert!(calls > 0);\\n             if failure == \\\"consumer\\\" {\\n                 assert!(error.to_string().contains(\\\"consumer sentinel\\\"));\\n@@ -817,10 +816,15 @@ fn parquet_query_transfer_failure_paths_release_every_owner_and_allow_fresh_retr\\n             }\\n             if failure == \\\"pressure\\\" {\\n                 assert!(error.to_string().contains(\\\"memory reservation denied\\\"));\\n+                assert!(\\n+                    prepared.snapshot().memory.denied_reservations > initial.denied_reservations\\n+                );\\n             }\\n-            drop(pressure);\\n             assert_eq!(prepared.snapshot().completed_executions, 0);\\n-            assert_eq!(prepared.snapshot().memory.reserved_bytes, initial);\\n+            assert_eq!(\\n+                prepared.snapshot().memory.reserved_bytes,\\n+                initial.reserved_bytes\\n+            );\\n             if failure == \\\"generation\\\" {\\n                 assert!(\\n                     prepared\\n@@ -844,7 +848,10 @@ fn parquet_query_transfer_failure_paths_release_every_owner_and_allow_fresh_retr\\n             assert_eq!(input.replay_passes, u64::from(replay));\\n             assert_eq!(input.replay_rows_detached, 0);\\n             drop(result);\\n-            assert_eq!(prepared.snapshot().memory.reserved_bytes, initial);\\n+            assert_eq!(\\n+                prepared.snapshot().memory.reserved_bytes,\\n+                initial.reserved_bytes\\n+            );\\n         }\\n     }\\n }\"},{\"sha\":\"ee12049e9508ced19d5114415f464fdcf3704f0c\",\"filename\":\"website-src/package-lock.json\",\"status\":\"modified\",\"additions\":2,\"deletions\":2,\"changes\":4,\"blob_url\":\"https://github.com/depsilon/shardloom/blob/c8ee9e8fa26d0110a2096367df0172dd51f22a01/website-src%2Fpackage-lock.json\",\"raw_url\":\"https://github.com/depsilon/shardloom/raw/c8ee9e8fa26d0110a2096367df0172dd51f22a01/website-src%2Fpackage-lock.json\",\"contents_url\":\"https://api.github.com/repos/depsilon/shardloom/contents/website-src%2Fpackage-lock.json?ref=c8ee9e8fa26d0110a2096367df0172dd51f22a01\",\"patch\":\"@@ -1,12 +1,12 @@\\n {\\n   \\\"name\\\": \\\"shardloom-website\\\",\\n-  \\\"version\\\": \\\"1.3.0\\\",\\n+  \\\"version\\\": \\\"1.4.0\\\",\\n   \\\"lockfileVersion\\\": 3,\\n   \\\"requires\\\": true,\\n   \\\"packages\\\": {\\n     \\\"\\\": {\\n       \\\"name\\\": \\\"shardloom-website\\\",\\n-      \\\"version\\\": \\\"1.3.0\\\",\\n+      \\\"version\\\": \\\"1.4.0\\\",\\n       \\\"devDependencies\\\": {\\n         \\\"@astrojs/check\\\": \\\"^0.9.10\\\",\\n         \\\"@astrojs/mdx\\\": \\\"^7.0.8\\\",\"},{\"sha\":\"a923a612a41a16ec6d7abbf01fd4687a4248f83c\",\"filename\":\"website-src/package.json\",\"status\":\"modified\",\"additions\":1,\"deletions\":1,\"changes\":2,\"blob_url\":\"https://github.com/depsilon/shardloom/blob/c8ee9e8fa26d0110a2096367df0172dd51f22a01/website-src%2Fpackage.json\",\"raw_url\":\"https://github.com/depsilon/shardloom/raw/c8ee9e8fa26d0110a2096367df0172dd51f22a01/website-src%2Fpackage.json\",\"contents_url\":\"https://api.github.com/repos/depsilon/shardloom/contents/website-src%2Fpackage.json?ref=c8ee9e8fa26d0110a2096367df0172dd51f22a01\",\"patch\":\"@@ -1,6 +1,6 @@\\n {\\n   \\\"name\\\": \\\"shardloom-website\\\",\\n-  \\\"version\\\": \\\"1.3.0\\\",\\n+  \\\"version\\\": \\\"1.4.0\\\",\\n   \\\"private\\\": true,\\n   \\\"type\\\": \\\"module\\\",\\n   \\\"description\\\": \\\"Astro/Starlight static website source for shardloom.io.\\\",\"},{\"sha\":\"316b7244f72faee8306c2cd9c5dd00fa74881028\",\"filename\":\"website-src/src/content/docs/field-guide/development.mdx\",\"status\":\"modified\",\"additions\":8,\"deletions\":0,\"changes\":8,\"blob_url\":\"https://github.com/depsilon/shardloom/blob/c8ee9e8fa26d0110a2096367df0172dd51f22a01/website-src%2Fsrc%2Fcontent%2Fdocs%2Ffield-guide%2Fdevelopment.mdx\",\"raw_url\":\"https://github.com/depsilon/shardloom/raw/c8ee9e8fa26d0110a2096367df0172dd51f22a01/website-src%2Fsrc%2Fcontent%2Fdocs%2Ffield-guide%2Fdevelopment.mdx\",\"contents_url\":\"https://api.github.com/repos/depsilon/shardloom/contents/website-src%2Fsrc%2Fcontent%2Fdocs%2Ffield-guide%2Fdevelopment.mdx?ref=c8ee9e8fa26d0110a2096367df0172dd51f22a01\",\"patch\":\"@@ -19,6 +19,14 @@ binds the selected artifacts and per-channel installation proofs.\\n For reproducible future source work, pin source commits and follow\\n [source installation](https://github.com/depsilon/shardloom/blob/main/docs/getting-started/source-checkout-install.md).\\n \\n+## 1.4.0 source preview\\n+\\n+In a native source build, use `frame.explain(check=True)` to inspect the\\n+inputs bound to a query before it opens files. The\\n+[1.4.0 release notes](https://github.com/depsilon/shardloom/blob/main/docs/release/v1.4.0-release-notes.md)\\n+cover automatic local resources, Arrow IPC snapshots and shared execution.\\n+Use the published version above for a verified package install.\\n+\\n <span id=\\\"current-source-capabilities\\\"></span>\\n <span id=\\\"published-130-capabilities\\\"></span>\\n \"},{\"sha\":\"cc4fc48e30b8ecf3ab6f2244e65815caeeff9f5c\",\"filename\":\"website/field-guide/development/index.html\",\"status\":\"modified\",\"additions\":7,\"deletions\":1,\"changes\":8,\"blob_url\":\"https://github.com/depsilon/shardloom/blob/c8ee9e8fa26d0110a2096367df0172dd51f22a01/website%2Ffield-guide%2Fdevelopment%2Findex.html\",\"raw_url\":\"https://github.com/depsilon/shardloom/raw/c8ee9e8fa26d0110a2096367df0172dd51f22a01/website%2Ffield-guide%2Fdevelopment%2Findex.html\",\"contents_url\":\"https://api.github.com/repos/depsilon/shardloom/contents/website%2Ffield-guide%2Fdevelopment%2Findex.html?ref=c8ee9e8fa26d0110a2096367df0172dd51f22a01\",\"patch\":\"@@ -72,14 +72,20 @@\\n \\t\\t})();\\n \\t</script></sl-sidebar-state-persist><div class=\\\"md:sl-hidden\\\"><div class=\\\"mobile-preferences sl-flex astro-b5gddk54\\\"><div class=\\\"social-icons astro-b5gddk54\\\"><a href=\\\"https://github.com/depsilon/shardloom\\\" rel=\\\"me\\\" class=\\\"sl-flex astro-cg55etiy\\\"><span class=\\\"sr-only astro-cg55etiy\\\">GitHub</span><svg aria-hidden=\\\"true\\\" class=\\\"astro-cg55etiy astro-n5k4ipy7\\\" width=\\\"16\\\" height=\\\"16\\\" viewBox=\\\"0 0 24 24\\\" fill=\\\"currentColor\\\" style=\\\"--sl-icon-size: 1em;\\\"><path d=\\\"M12 .3a12 12 0 0 0-3.8 23.38c.6.12.83-.26.83-.57L9 21.07c-3.34.72-4.04-1.61-4.04-1.61-.55-1.39-1.34-1.76-1.34-1.76-1.08-.74.09-.73.09-.73 1.2.09 1.83 1.24 1.83 1.24 1.08 1.83 2.81 1.3 3.5 1 .1-.78.42-1.31.76-1.61-2.67-.3-5.47-1.33-5.47-5.93 0-1.31.47-2.38 1.24-3.22-.14-.3-.54-1.52.1-3.18 0 0 1-.32 3.3 1.23a11.5 11.5 0 0 1 6 0c2.28-1.55 3.29-1.23 3.29-1.23.64 1.66.24 2.88.12 3.18a4.65 4.65 0 0 1 1.23 3.22c0 4.61-2.8 5.63-5.48 5.92.42.36.81 1.1.81 2.22l-.01 3.29c0 .31.2.69.82.57A12 12 0 0 0 12 .3Z\\\"/></svg></a></div><starlight-theme-select><label style=\\\"--sl-select-width: 6.25em\\\" class=\\\"astro-r2p65idu\\\"><span class=\\\"sr-only astro-r2p65idu\\\">Select theme</span><svg aria-hidden=\\\"true\\\" class=\\\"icon label-icon astro-r2p65idu astro-n5k4ipy7\\\" width=\\\"16\\\" height=\\\"16\\\" viewBox=\\\"0 0 24 24\\\" fill=\\\"currentColor\\\" style=\\\"--sl-icon-size: 1em;\\\"><path d=\\\"M21 14h-1V7a3 3 0 0 0-3-3H7a3 3 0 0 0-3 3v7H3a1 1 0 0 0-1 1v2a3 3 0 0 0 3 3h14a3 3 0 0 0 3-3v-2a1 1 0 0 0-1-1ZM6 7a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v7H6V7Zm14 10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-1h16v1Z\\\"/></svg><select autocomplete=\\\"off\\\" class=\\\"astro-r2p65idu\\\"><option value=\\\"dark\\\" class=\\\"astro-r2p65idu\\\">Dark</option><option value=\\\"light\\\" class=\\\"astro-r2p65idu\\\">Light</option><option value=\\\"auto\\\" selected class=\\\"astro-r2p65idu\\\">Auto</option></select><svg aria-hidden=\\\"true\\\" class=\\\"icon caret astro-r2p65idu astro-n5k4ipy7\\\" width=\\\"16\\\" height=\\\"16\\\" viewBox=\\\"0 0 24 24\\\" fill=\\\"currentColor\\\" style=\\\"--sl-icon-size: 1em;\\\"><path d=\\\"M17 9.17a1 1 0 0 0-1.41 0L12 12.71 8.46 9.17a1 1 0 1 0-1.41 1.42l4.24 4.24a1.002 1.002 0 0 0 1.42 0L17 10.59a1.002 1.002 0 0 0 0-1.42Z\\\"/></svg></label></starlight-theme-select><script>\\n \\tStarlightThemeProvider.updatePickers();\\n-</script></div></div></div></div></nav><div class=\\\"main-frame astro-gqpr5s5a\\\"><script type=\\\"module\\\">var e=document.getElementById(`starlight__sidebar`),t=e?.querySelector(`sl-sidebar-state-persist`),n=`sl-sidebar-state`,r=()=>{let r=[],i=t?.dataset.hash||``;try{let e=sessionStorage.getItem(n),t=JSON.parse(e||`{}`);Array.isArray(t.open)&&t.hash===i&&(r=t.open)}catch{}return{hash:i,open:r,scroll:e?.scrollTop||0}},i=e=>{try{sessionStorage.setItem(n,JSON.stringify(e))}catch{}},a=()=>i(r()),o=(e,t)=>{let n=r();n.open[t]=e,i(n)};t?.addEventListener(`click`,e=>{if(!(e.target instanceof Element))return;let t=e.target.closest(`summary`)?.closest(`details`);if(!t)return;let n=t.querySelector(`sl-sidebar-restore`),r=parseInt(n?.dataset.index||``);isNaN(r)||o(!t.open,r)}),addEventListener(`visibilitychange`,()=>{document.visibilityState===`hidden`&&a()});</script><div class=\\\"lg:sl-flex astro-abfeecmu\\\"><aside class=\\\"right-sidebar-container print:hidden astro-abfeecmu\\\"><div class=\\\"right-sidebar astro-abfeecmu\\\"><div class=\\\"lg:sl-hidden astro-q5mffni3\\\"><mobile-starlight-toc data-min-h=\\\"2\\\" data-max-h=\\\"3\\\" class=\\\"astro-5ulgm6bh\\\"><nav aria-labelledby=\\\"starlight__on-this-page--mobile\\\" class=\\\"astro-5ulgm6bh\\\"><details id=\\\"starlight__mobile-toc\\\" class=\\\"astro-5ulgm6bh\\\"><summary id=\\\"starlight__on-this-page--mobile\\\" class=\\\"sl-flex astro-5ulgm6bh\\\"><span class=\\\"toggle sl-flex astro-5ulgm6bh\\\">On this page<svg aria-hidden=\\\"true\\\" class=\\\"caret astro-5ulgm6bh astro-n5k4ipy7\\\" width=\\\"16\\\" height=\\\"16\\\" viewBox=\\\"0 0 24 24\\\" fill=\\\"currentColor\\\" style=\\\"--sl-icon-size: 1rem;\\\"><path d=\\\"m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z\\\"/></svg></span><span class=\\\"display-current astro-5ulgm6bh\\\"></span></summary><div class=\\\"dropdown astro-5ulgm6bh\\\"><ul class=\\\"isMobile astro-cxyftcne\\\" style=\\\"--depth: 0;\\\"><li style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\"><a href=\\\"#_top\\\" style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\"><span style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\">Overview</span></a></li><li style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\"><a href=\\\"#published-package-and-source\\\" style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\"><span style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\">Published package and source</span></a></li><li style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\"><a href=\\\"#published-130-additions-since-110\\\" style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\"><span style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\">Published 1.3.0 additions since 1.1.0</span></a></li><li style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\"><a href=\\\"#included-110-capabilities\\\" style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\"><span style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\">Included 1.1.0 capabilities</span></a></li><li style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\"><a href=\\\"#api-migration\\\" style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\"><span style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\">API migration</span></a></li><li style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\"><a href=\\\"#reuse-completed-data\\\" style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\"><span style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\">Reuse completed data</span></a></li><li style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\"><a href=\\\"#included-100-capabilities\\\" style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\"><span style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\">Included 1.0.0 capabilities</span></a></li><li style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\"><a href=\\\"#roadmap-and-contributor-material\\\" style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\"><span style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\">Roadmap and contributor material</span></a></li></ul></div></details></nav></mobile-starlight-toc><script type=\\\"module\\\" src=\\\"/_astro/MobileTableOfContents.astro_astro_type_script_index_0_lang.BcSo_yiZ.js\\\"></script></div><div class=\\\"right-sidebar-panel sl-hidden lg:sl-block astro-q5mffni3\\\"><div class=\\\"sl-container astro-q5mffni3\\\"><starlight-toc data-min-h=\\\"2\\\" data-max-h=\\\"3\\\"><nav aria-labelledby=\\\"starlight__on-this-page\\\"><h2 id=\\\"starlight__on-this-page\\\">On this page</h2><ul class=\\\"astro-cxyftcne\\\" style=\\\"--depth: 0;\\\"><li style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\"><a href=\\\"#_top\\\" style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\"><span style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\">Overview</span></a></li><li style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\"><a href=\\\"#published-package-and-source\\\" style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\"><span style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\">Published package and source</span></a></li><li style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\"><a href=\\\"#published-130-additions-since-110\\\" style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\"><span style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\">Published 1.3.0 additions since 1.1.0</span></a></li><li style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\"><a href=\\\"#included-110-capabilities\\\" style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\"><span style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\">Included 1.1.0 capabilities</span></a></li><li style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\"><a href=\\\"#api-migration\\\" style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\"><span style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\">API migration</span></a></li><li style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\"><a href=\\\"#reuse-completed-data\\\" style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\"><span style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\">Reuse completed data</span></a></li><li style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\"><a href=\\\"#included-100-capabilities\\\" style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\"><span style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\">Included 1.0.0 capabilities</span></a></li><li style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\"><a href=\\\"#roadmap-and-contributor-material\\\" style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\"><span style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\">Roadmap and contributor material</span></a></li></ul></nav></starlight-toc><script type=\\\"module\\\" src=\\\"/_astro/TableOfContents.astro_astro_type_script_index_0_lang.Csloo1VZ.js\\\"></script></div></div></div></aside><div class=\\\"main-pane astro-abfeecmu\\\"><main class=\\\"astro-vdxcvpsm\\\" lang=\\\"en\\\" dir=\\\"ltr\\\"><div class=\\\"content-panel astro-oil7k7jf\\\"><div class=\\\"sl-container astro-oil7k7jf\\\"><h1 id=\\\"_top\\\" class=\\\"astro-2sm4b3ln\\\">Development and migration</h1></div></div><div class=\\\"content-panel astro-oil7k7jf\\\"><div class=\\\"sl-container astro-oil7k7jf\\\"><div class=\\\"sl-markdown-content\\\"><aside class=\\\"guide-version astro-sisnqshu\\\" aria-label=\\\"Documentation version\\\" data-pagefind-ignore><strong class=\\\"astro-sisnqshu\\\">Published 1.3.0</strong><span class=\\\"astro-sisnqshu\\\">Examples use this package unless marked as current source.</span><a href=\\\"/field-guide/development\\\" class=\\\"astro-sisnqshu\\\">Development and migration</a></aside>\\n+</script></div></div></div></div></nav><div class=\\\"main-frame astro-gqpr5s5a\\\"><script type=\\\"module\\\">var e=document.getElementById(`starlight__sidebar`),t=e?.querySelector(`sl-sidebar-state-persist`),n=`sl-sidebar-state`,r=()=>{let r=[],i=t?.dataset.hash||``;try{let e=sessionStorage.getItem(n),t=JSON.parse(e||`{}`);Array.isArray(t.open)&&t.hash===i&&(r=t.open)}catch{}return{hash:i,open:r,scroll:e?.scrollTop||0}},i=e=>{try{sessionStorage.setItem(n,JSON.stringify(e))}catch{}},a=()=>i(r()),o=(e,t)=>{let n=r();n.open[t]=e,i(n)};t?.addEventListener(`click`,e=>{if(!(e.target instanceof Element))return;let t=e.target.closest(`summary`)?.closest(`details`);if(!t)return;let n=t.querySelector(`sl-sidebar-restore`),r=parseInt(n?.dataset.index||``);isNaN(r)||o(!t.open,r)}),addEventListener(`visibilitychange`,()=>{document.visibilityState===`hidden`&&a()});</script><div class=\\\"lg:sl-flex astro-abfeecmu\\\"><aside class=\\\"right-sidebar-container print:hidden astro-abfeecmu\\\"><div class=\\\"right-sidebar astro-abfeecmu\\\"><div class=\\\"lg:sl-hidden astro-q5mffni3\\\"><mobile-starlight-toc data-min-h=\\\"2\\\" data-max-h=\\\"3\\\" class=\\\"astro-5ulgm6bh\\\"><nav aria-labelledby=\\\"starlight__on-this-page--mobile\\\" class=\\\"astro-5ulgm6bh\\\"><details id=\\\"starlight__mobile-toc\\\" class=\\\"astro-5ulgm6bh\\\"><summary id=\\\"starlight__on-this-page--mobile\\\" class=\\\"sl-flex astro-5ulgm6bh\\\"><span class=\\\"toggle sl-flex astro-5ulgm6bh\\\">On this page<svg aria-hidden=\\\"true\\\" class=\\\"caret astro-5ulgm6bh astro-n5k4ipy7\\\" width=\\\"16\\\" height=\\\"16\\\" viewBox=\\\"0 0 24 24\\\" fill=\\\"currentColor\\\" style=\\\"--sl-icon-size: 1rem;\\\"><path d=\\\"m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z\\\"/></svg></span><span class=\\\"display-current astro-5ulgm6bh\\\"></span></summary><div class=\\\"dropdown astro-5ulgm6bh\\\"><ul class=\\\"isMobile astro-cxyftcne\\\" style=\\\"--depth: 0;\\\"><li style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\"><a href=\\\"#_top\\\" style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\"><span style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\">Overview</span></a></li><li style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\"><a href=\\\"#published-package-and-source\\\" style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\"><span style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\">Published package and source</span></a></li><li style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\"><a href=\\\"#140-source-preview\\\" style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\"><span style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\">1.4.0 source preview</span></a></li><li style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\"><a href=\\\"#published-130-additions-since-110\\\" style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\"><span style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\">Published 1.3.0 additions since 1.1.0</span></a></li><li style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\"><a href=\\\"#included-110-capabilities\\\" style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\"><span style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\">Included 1.1.0 capabilities</span></a></li><li style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\"><a href=\\\"#api-migration\\\" style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\"><span style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\">API migration</span></a></li><li style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\"><a href=\\\"#reuse-completed-data\\\" style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\"><span style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\">Reuse completed data</span></a></li><li style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\"><a href=\\\"#included-100-capabilities\\\" style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\"><span style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\">Included 1.0.0 capabilities</span></a></li><li style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\"><a href=\\\"#roadmap-and-contributor-material\\\" style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\"><span style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\">Roadmap and contributor material</span></a></li></ul></div></details></nav></mobile-starlight-toc><script type=\\\"module\\\" src=\\\"/_astro/MobileTableOfContents.astro_astro_type_script_index_0_lang.BcSo_yiZ.js\\\"></script></div><div class=\\\"right-sidebar-panel sl-hidden lg:sl-block astro-q5mffni3\\\"><div class=\\\"sl-container astro-q5mffni3\\\"><starlight-toc data-min-h=\\\"2\\\" data-max-h=\\\"3\\\"><nav aria-labelledby=\\\"starlight__on-this-page\\\"><h2 id=\\\"starlight__on-this-page\\\">On this page</h2><ul class=\\\"astro-cxyftcne\\\" style=\\\"--depth: 0;\\\"><li style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\"><a href=\\\"#_top\\\" style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\"><span style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\">Overview</span></a></li><li style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\"><a href=\\\"#published-package-and-source\\\" style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\"><span style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\">Published package and source</span></a></li><li style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\"><a href=\\\"#140-source-preview\\\" style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\"><span style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\">1.4.0 source preview</span></a></li><li style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\"><a href=\\\"#published-130-additions-since-110\\\" style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\"><span style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\">Published 1.3.0 additions since 1.1.0</span></a></li><li style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\"><a href=\\\"#included-110-capabilities\\\" style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\"><span style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\">Included 1.1.0 capabilities</span></a></li><li style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\"><a href=\\\"#api-migration\\\" style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\"><span style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\">API migration</span></a></li><li style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\"><a href=\\\"#reuse-completed-data\\\" style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\"><span style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\">Reuse completed data</span></a></li><li style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\"><a href=\\\"#included-100-capabilities\\\" style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\"><span style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\">Included 1.0.0 capabilities</span></a></li><li style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\"><a href=\\\"#roadmap-and-contributor-material\\\" style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\"><span style=\\\"--depth: 0;\\\" class=\\\"astro-cxyftcne\\\">Roadmap and contributor material</span></a></li></ul></nav></starlight-toc><script type=\\\"module\\\" src=\\\"/_astro/TableOfContents.astro_astro_type_script_index_0_lang.Csloo1VZ.js\\\"></script></div></div></div></aside><div class=\\\"main-pane astro-abfeecmu\\\"><main class=\\\"astro-vdxcvpsm\\\" lang=\\\"en\\\" dir=\\\"ltr\\\"><div class=\\\"content-panel astro-oil7k7jf\\\"><div class=\\\"sl-container astro-oil7k7jf\\\"><h1 id=\\\"_top\\\" class=\\\"astro-2sm4b3ln\\\">Development and migration</h1></div></div><div class=\\\"content-panel astro-oil7k7jf\\\"><div class=\\\"sl-container astro-oil7k7jf\\\"><div class=\\\"sl-markdown-content\\\"><aside class=\\\"guide-version astro-sisnqshu\\\" aria-label=\\\"Documentation version\\\" data-pagefind-ignore><strong class=\\\"astro-sisnqshu\\\">Published 1.3.0</strong><span class=\\\"astro-sisnqshu\\\">Examples use this package unless marked as current source.</span><a href=\\\"/field-guide/development\\\" class=\\\"astro-sisnqshu\\\">Development and migration</a></aside>\\n <div class=\\\"sl-heading-wrapper level-h2\\\"><h2 id=\\\"published-package-and-source\\\">Published package and source</h2><a class=\\\"sl-anchor-link\\\" href=\\\"#published-package-and-source\\\"><span aria-hidden=\\\"true\\\" class=\\\"sl-anchor-icon\\\"><svg width=\\\"16\\\" height=\\\"16\\\" viewBox=\\\"0 0 24 24\\\" fill=\\\"currentColor\\\"><path d=\\\"m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42\\\"></path></svg></span><span class=\\\"sr-only\\\" data-pagefind-ignore=\\\"true\\\">Section titled \u201cPublished package and source\u201d</span></a></div>\\n <p>The lifecycle and <code dir=\\\"auto\\\">Result</code> API described here remains available in\\n <a href=\\\"https://github.com/depsilon/shardloom/blob/v1.3.0/docs/release/v1.3.0-release-notes.md\\\">v1.3.0</a>. The separate\\n <a href=\\\"https://github.com/depsilon/shardloom/blob/main/docs/release/v1.3.0-publication-verification.md\\\">publication verification</a>\\n binds the selected artifacts and per-channel installation proofs.\\n For reproducible future source work, pin source commits and follow\\n <a href=\\\"https://github.com/depsilon/shardloom/blob/main/docs/getting-started/source-checkout-install.md\\\">source installation</a>.</p>\\n+<div class=\\\"sl-heading-wrapper level-h2\\\"><h2 id=\\\"140-source-preview\\\">1.4.0 source preview</h2><a class=\\\"sl-anchor-link\\\" href=\\\"#140-source-preview\\\"><span aria-hidden=\\\"true\\\" class=\\\"sl-anchor-icon\\\"><svg width=\\\"16\\\" height=\\\"16\\\" viewBox=\\\"0 0 24 24\\\" fill=\\\"currentColor\\\"><path d=\\\"m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42\\\"></path></svg></span><span class=\\\"sr-only\\\" data-pagefind-ignore=\\\"true\\\">Section titled \u201c1.4.0 source preview\u201d</span></a></div>\\n+<p>In a native source build, use <code dir=\\\"auto\\\">frame.explain(check=True)</code> to inspect the\\n+inputs bound to a query before it opens files. The\\n+<a href=\\\"https://github.com/depsilon/shardloom/blob/main/docs/release/v1.4.0-release-notes.md\\\">1.4.0 release notes</a>\\n+cover automatic local resources, Arrow IPC snapshots and shared execution.\\n+Use the published version above for a verified package install.</p>\\n <span id=\\\"current-source-capabilities\\\"></span>\\n <span id=\\\"published-130-capabilities\\\"></span>\\n <div class=\\\"sl-heading-wrapper level-h2\\\"><h2 id=\\\"published-130-additions-since-110\\\">Published 1.3.0 additions since 1.1.0</h2><a class=\\\"sl-anchor-link\\\" href=\\\"#published-130-additions-since-110\\\"><span aria-hidden=\\\"true\\\" class=\\\"sl-anchor-icon\\\"><svg width=\\\"16\\\" height=\\\"16\\\" viewBox=\\\"0 0 24 24\\\" fill=\\\"currentColor\\\"><path d=\\\"m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42\\\"></path></svg></span><span class=\\\"sr-only\\\" data-pagefind-ignore=\\\"true\\\">Section titled \u201cPublished 1.3.0 additions since 1.1.0\u201d</span></a></div>\"}]}",
+      "timed_out": false,
+      "timeout_seconds": 120
+    },
+    {
+      "cleanup_grace_seconds_per_signal": 3.0,
+      "command": [
+        "/Users/dylan/.local/bin/gh",
+        "release",
+        "download",
+        "v1.4.0",
+        "--repo",
+        "depsilon/shardloom",
+        "--pattern",
+        "*",
+        "--dir",
+        "/Users/dylan/LocalData/shardloom/release-v1.4.0/github-package-proof-v1.4.0-c8ee9e8fa26d/downloads"
+      ],
+      "direct_child_reaped": true,
+      "elapsed_millis": 44863.0204,
+      "group_absence_unproved_at_cleanup": false,
+      "interrupted_signal": null,
+      "name": "download_all_release_assets",
+      "output_bytes": 0,
+      "output_limit_bytes": 2097152,
+      "pid": 35639,
+      "process_group_drained": true,
+      "returncode": 0,
+      "seconds": 44.862534209154546,
+      "stderr": "",
+      "stdout": "",
+      "timed_out": false,
+      "timeout_seconds": 1800
+    },
+    {
+      "cleanup_grace_seconds_per_signal": 3.0,
+      "command": [
+        "/Users/dylan/LocalData/shardloom/release-v1.4.0/github-package-proof-v1.4.0-c8ee9e8fa26d/install/shardloom",
+        "--version"
+      ],
+      "direct_child_reaped": true,
+      "elapsed_millis": 670.5792,
+      "group_absence_unproved_at_cleanup": false,
+      "interrupted_signal": null,
+      "name": "downloaded_cli_version",
+      "output_bytes": 16,
+      "output_limit_bytes": 2097152,
+      "pid": 35680,
+      "process_group_drained": true,
+      "returncode": 0,
+      "seconds": 0.6700395417865366,
+      "stderr": "",
+      "stdout": "shardloom 1.4.0\n",
+      "timed_out": false,
+      "timeout_seconds": 120
+    },
+    {
+      "cleanup_grace_seconds_per_signal": 3.0,
+      "command": [
+        "/Users/dylan/LocalData/shardloom/release-v1.4.0/github-package-proof-v1.4.0-c8ee9e8fa26d/install/shardloom",
+        "status",
+        "--format",
+        "json"
+      ],
+      "direct_child_reaped": true,
+      "elapsed_millis": 18.4748,
+      "group_absence_unproved_at_cleanup": false,
+      "interrupted_signal": null,
+      "name": "downloaded_cli_status",
+      "output_bytes": 1240,
+      "output_limit_bytes": 2097152,
+      "pid": 35681,
+      "process_group_drained": true,
+      "returncode": 0,
+      "seconds": 0.017923041945323348,
+      "stderr": "",
+      "stdout": "{\"schema_version\":\"shardloom.output.v2\",\"command\":\"status\",\"status\":\"success\",\"summary\":\"engine status\",\"human_text\":\"ShardLoom workspace initialized (native Vortex-first execution facade)\\nfallback execution: disabled\",\"fallback\":{\"attempted\":false,\"allowed\":false,\"engine\":null,\"reason\":\"ShardLoom prohibits Spark, DataFusion, DuckDB, Polars, Velox, and other fallback execution engines.\"},\"diagnostics\":[],\"result\":{\"fields\":[{\"key\":\"platform_os\",\"value\":\"macos\"},{\"key\":\"platform_arch\",\"value\":\"aarch64\"}]},\"result_refs\":[],\"artifacts\":[],\"artifact_refs\":[],\"certificates\":[],\"policy\":{\"fields\":[{\"key\":\"fallback_execution_allowed\",\"value\":\"false\"},{\"key\":\"runtime_discovery_side_effect_free\",\"value\":\"true\"}]},\"lifecycle\":{\"fields\":[{\"key\":\"command_family\",\"value\":\"status_capabilities\"},{\"key\":\"cli_binary_version\",\"value\":\"1.4.0\"},{\"key\":\"protocol_version\",\"value\":\"shardloom.output.v2\"}]},\"capability_snapshot\":{\"fields\":[]},\"fields\":[{\"key\":\"fallback_execution_allowed\",\"value\":\"false\"},{\"key\":\"cli_binary_version\",\"value\":\"1.4.0\"},{\"key\":\"protocol_version\",\"value\":\"shardloom.output.v2\"},{\"key\":\"platform_os\",\"value\":\"macos\"},{\"key\":\"platform_arch\",\"value\":\"aarch64\"},{\"key\":\"runtime_discovery_side_effect_free\",\"value\":\"true\"}]}\n",
+      "timed_out": false,
+      "timeout_seconds": 120
+    },
+    {
+      "cleanup_grace_seconds_per_signal": 3.0,
+      "command": [
+        "/Users/dylan/LocalData/shardloom/item20-completion-2026-10-28/wheel-build-tools/bin/python",
+        "-I",
+        "-m",
+        "venv",
+        "/Users/dylan/LocalData/shardloom/release-v1.4.0/github-package-proof-v1.4.0-c8ee9e8fa26d/venv"
+      ],
+      "direct_child_reaped": true,
+      "elapsed_millis": 1012.8678,
+      "group_absence_unproved_at_cleanup": false,
+      "interrupted_signal": null,
+      "name": "create_clean_venv",
+      "output_bytes": 0,
+      "output_limit_bytes": 2097152,
+      "pid": 35682,
+      "process_group_drained": true,
+      "returncode": 0,
+      "seconds": 1.012564207892865,
+      "stderr": "",
+      "stdout": "",
+      "timed_out": false,
+      "timeout_seconds": 120
+    },
+    {
+      "cleanup_grace_seconds_per_signal": 3.0,
+      "command": [
+        "/Users/dylan/LocalData/shardloom/release-v1.4.0/github-package-proof-v1.4.0-c8ee9e8fa26d/venv/bin/python",
+        "-I",
+        "-c",
+        "import importlib.util; assert importlib.util.find_spec('shardloom') is None"
+      ],
+      "direct_child_reaped": true,
+      "elapsed_millis": 39.8902,
+      "group_absence_unproved_at_cleanup": false,
+      "interrupted_signal": null,
+      "name": "confirm_clean_environment",
+      "output_bytes": 0,
+      "output_limit_bytes": 2097152,
+      "pid": 35701,
+      "process_group_drained": true,
+      "returncode": 0,
+      "seconds": 0.03973224991932511,
+      "stderr": "",
+      "stdout": "",
+      "timed_out": false,
+      "timeout_seconds": 120
+    },
+    {
+      "cleanup_grace_seconds_per_signal": 3.0,
+      "command": [
+        "/Users/dylan/LocalData/shardloom/release-v1.4.0/github-package-proof-v1.4.0-c8ee9e8fa26d/venv/bin/python",
+        "-I",
+        "-m",
+        "pip",
+        "--isolated",
+        "install",
+        "--no-cache-dir",
+        "--no-index",
+        "--no-deps",
+        "/Users/dylan/LocalData/shardloom/release-v1.4.0/github-package-proof-v1.4.0-c8ee9e8fa26d/downloads/shardloom-1.4.0-cp310-abi3-macosx_27_0_arm64.whl"
+      ],
+      "direct_child_reaped": true,
+      "elapsed_millis": 581.3685,
+      "group_absence_unproved_at_cleanup": false,
+      "interrupted_signal": null,
+      "name": "install_verified_wheel",
+      "output_bytes": 152,
+      "output_limit_bytes": 2097152,
+      "pid": 35702,
+      "process_group_drained": true,
+      "returncode": 0,
+      "seconds": 0.5811574999243021,
+      "stderr": "",
+      "stdout": "Processing ./downloads/shardloom-1.4.0-cp310-abi3-macosx_27_0_arm64.whl\nInstalling collected packages: shardloom\nSuccessfully installed shardloom-1.4.0\n",
+      "timed_out": false,
+      "timeout_seconds": 120
+    },
+    {
+      "cleanup_grace_seconds_per_signal": 3.0,
+      "command": [
+        "/Users/dylan/LocalData/shardloom/release-v1.4.0/github-package-proof-v1.4.0-c8ee9e8fa26d/venv/bin/python",
+        "-I",
+        "-c",
+        "\nimport hashlib, importlib.metadata, json, sys\nfrom pathlib import Path\nimport shardloom as sl\nfrom shardloom import ShardLoomClient\nsite = Path(sl.__file__).resolve()\nassert site.is_relative_to(Path(sys.prefix).resolve()) and '/site-packages/' in str(site), site\nassert importlib.metadata.version('shardloom') == '1.4.0'\nassert len(sys.argv) in (2, 3)\nhomebrew_binary = Path(sys.argv[2]).resolve() if len(sys.argv) == 3 else None\nif homebrew_binary is not None:\n    assert homebrew_binary == Path('/Users/dylan/LocalData/shardloom/release-v1.4.0/brew/Cellar/shardloom/1.4.0/bin/shardloom'), homebrew_binary\ndef verify_local(sl):\n    expected = ({\"value\": 2}, {\"value\": 3})\n    for args in ({}, {\"transport\":\"subprocess\"}, {\"transport\":\"native\",\"max_parallelism\":2}):\n        if homebrew_binary is not None and args.get(\"transport\") == \"subprocess\":\n            args[\"binary\"] = homebrew_binary\n        with sl.context(**args) as ctx:\n            result = ctx.sql(\"SELECT value FROM range(0, 4) WHERE value >= 2 ORDER BY value\").collect()\n            assert result.runtime_execution and not result.fallback_attempted and not result.external_engine_invoked\n            assert tuple(map(dict,result.to_rows())) == expected\n    with sl.context(transport=\"native\", memory_bytes=128 << 20, max_parallelism=1) as ctx:\n        ctx.register(\"items\",ctx.from_rows([{\"id\":1},{\"id\":2}]))\n        query=ctx.sql(\"SELECT a.id FROM items a JOIN items b ON a.id = b.id\")\n        report=query.explain(check=True)\n        assert report.field(\"explain_scope\") == \"native_declaration\"\n        assert report.field(\"source_count\") == \"1\"\n        assert report.field(\"repeated_source_count\") == \"1\"\n        action=query.route(check=True)\n        assert action.envelope.field(\"route_scope\") == \"bound_action\"\n        assert action.envelope.field(\"physical_plan_status\") == \"pending\"\n        assert action.envelope.field(\"resource_admission_status\") == \"pending\"\n        result=query.collect()\n        assert result.runtime_execution and not result.fallback_attempted and not result.external_engine_invoked\n        assert sorted(row[\"id\"] for row in result.to_rows()) == [1,2]\nverify_local(sl)\nresources = sl.ExecutionResources(1 << 30, 1)\nclient = (ShardLoomClient(binary=homebrew_binary, resources=resources) if homebrew_binary is not None\n          else ShardLoomClient.from_env(resources=resources))\nsmoke = client.smoke_check()\nbinary = Path(smoke.resolved_cli_path).resolve()\nif homebrew_binary is None:\n    assert binary.is_relative_to(site.parent / 'bin'), binary\nelse:\n    assert binary == homebrew_binary, binary\nassert smoke.cli_version == '1.4.0' and not smoke.fallback_attempted\nassert hashlib.sha256(binary.read_bytes()).hexdigest() == sys.argv[1]\nctx = sl.context(client=client)\nsource = Path('orders.csv').resolve()\nsource.write_text('id,label,amount\\n1,caf\\u00e9,8\\n2,\\u6771\\u4eac,15\\n3,na\\u00efve,27\\n4,\\u96ea,27\\n', encoding='utf-8')\nexpected = [{'id': 2, 'label': '\\u6771\\u4eac', 'amount': 15}, {'id': 3, 'label': 'na\\u00efve', 'amount': 27}]\nworkflows = [ctx.read(source).filter(sl.col('amount') >= 10).select('id', 'label', 'amount').limit(2)]\nworkflows += [ctx.sql(f\"SELECT id, label, amount FROM '{source}' WHERE amount >= 10 LIMIT 2\") for _ in range(2)]\nresults = []\nfor workflow in workflows:\n    result = workflow.collect()\n    assert result.runtime_execution and result.status == 'success' and result.output_row_count == 2\n    assert not result.fallback_attempted and not result.external_engine_invoked\n    values = [dict(row) for row in result.result_rows]\n    assert values == expected and all(type(r[k]) is int for r in values for k in ('id', 'amount')), values\n    results.append(values)\nframe = ctx.sql(f\"SELECT id,label,COUNT(*) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS n,FIRST_VALUE(label) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS first_label FROM '{source}' ORDER BY id\").collect()\nassert frame.runtime_execution and frame.status == 'success' and frame.output_row_count == 4\nassert not frame.fallback_attempted and not frame.external_engine_invoked\nframe_values = [dict(row) for row in frame.result_rows]\nassert frame_values == [\n    {'id': 1, 'label': 'caf\\u00e9', 'n': 1, 'first_label': 'caf\\u00e9'},\n    {'id': 2, 'label': '\\u6771\\u4eac', 'n': 2, 'first_label': 'caf\\u00e9'},\n    {'id': 3, 'label': 'na\\u00efve', 'n': 2, 'first_label': '\\u6771\\u4eac'},\n    {'id': 4, 'label': '\\u96ea', 'n': 2, 'first_label': 'na\\u00efve'},\n], frame_values\nassert all(type(row['id']) is int and type(row['n']) is int for row in frame_values)\noutput = Path('orders.vortex').resolve()\nwritten = ctx.read(source).write_vortex(output)\nassert written.runtime_execution and written.status == 'success'\nassert not written.fallback_attempted and not written.external_engine_invoked\nassert output.is_file() and output.stat().st_size > 0\nreopened = ctx.read(output).select('id', 'label', 'amount').collect()\nassert reopened.runtime_execution and reopened.status == 'success' and reopened.output_row_count == 4\nassert not reopened.fallback_attempted and not reopened.external_engine_invoked\nreopened_values = [dict(row) for row in reopened.result_rows]\nassert reopened_values == [\n    {'id': 1, 'label': 'caf\\u00e9', 'amount': 8}, *expected,\n    {'id': 4, 'label': '\\u96ea', 'amount': 27},\n], reopened_values\nscalar = ctx.sql('SELECT value,(SELECT MAX(value) AS best FROM range(1,5) '\n                 'WHERE value<=outer.value) AS scalar FROM range(0,4)').collect()\nassert scalar.runtime_execution and scalar.status == 'success' and scalar.output_row_count == 4\nassert not scalar.fallback_attempted and not scalar.external_engine_invoked\nscalar_values = [dict(row) for row in scalar.result_rows]\nassert scalar_values == [{'value': 0, 'scalar': None}, {'value': 1, 'scalar': 1},\n                         {'value': 2, 'scalar': 2}, {'value': 3, 'scalar': 3}], scalar_values\nworkspace = Path('native-spill').resolve()\nworkspace.mkdir()\nspill = {'workspace': str(workspace), 'quota_bytes': 64 << 20, 'buffer_bytes': 1 << 20}\nbatch_evidence = {}\ndef consume(name, workflow, expected_rows, *, stored=False):\n    rows, indices = [], []\n    with workflow.iter_batches(batch_rows=2, memory_gb=1, max_parallelism=1,\n                              spill=spill if stored else None) as batches:\n        assert batches.report is None\n        for batch in batches:\n            assert batches.report is None\n            indices.append(batch.index)\n            assert len(batch.result_rows) <= 2\n            rows.extend(dict(row) for row in batch.result_rows)\n        report = batches.report\n        assert report is not None and report.envelope.status == 'success'\n        assert report.runtime_execution and not report.fallback_attempted\n        assert not report.external_engine_invoked and not report.envelope.fallback.attempted\n        assert report.envelope.field_bool('result_payload_complete') is True\n        assert report.envelope.field_int('output_row_count') == len(expected_rows)\n        assert report.envelope.field_int('native_result_batches_acknowledged') == len(indices)\n        assert indices == list(range(len(indices))) and rows == expected_rows, (name, rows)\n    assert list(workspace.iterdir()) == [], name\n    batch_evidence[name] = {'rows': rows, 'batches': len(indices), 'final_report_success': True,\n                            'explicit_spill_policy': stored, 'owned_workspace_empty': True}\nconsume('vortex_incremental_results', ctx.read(output).select('id', 'label', 'amount'), reopened_values)\ndef measurements():\n    yield [{'sequence': 1, 'team': 'red', 'amount': 3},\n           {'sequence': 2, 'team': 'blue', 'amount': 1}]\n    yield [{'sequence': 3, 'team': 'red', 'amount': 4},\n           {'sequence': 4, 'team': 'red', 'amount': 3}]\ndef measurement_source():\n    return ctx.from_batches(measurements,\n        schema={'sequence': 'int64', 'team': 'utf8', 'amount': 'int64'}, streaming=True)\nconsume('streamed_general_aggregate', measurement_source().group_by('team').agg(\n    'SUM(amount) AS total', 'COUNT(DISTINCT amount) AS distinct_amounts').sort('team'),\n    [{'team': 'blue', 'total': 1.0, 'distinct_amounts': 1},\n     {'team': 'red', 'total': 10.0, 'distinct_amounts': 2}], stored=True)\ncustomers = ctx.from_rows([{'customer_id': 1, 'customer': 'Ada'}],\n                         schema={'customer_id': 'int64', 'customer': 'utf8'})\ndef orders():\n    yield [{'customer_id': 1, 'amount': 3}, {'customer_id': 2, 'amount': 5}]\n    yield [{'customer_id': 1, 'amount': 4}]\njoined = ctx.from_batches(orders, schema={'customer_id': 'int64', 'amount': 'int64'},\n                         streaming=True).join(customers, on='customer_id', how='left').select(\n                             'f.amount AS amount', 'd.customer AS customer')\nconsume('streamed_left_join', joined, [{'amount': 3, 'customer': 'Ada'},\n        {'amount': 5, 'customer': None}, {'amount': 4, 'customer': 'Ada'}], stored=True)\nwindow = measurement_source().window(\n    'SUM(amount) OVER (PARTITION BY team ORDER BY sequence '\n    'ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS previous_two_total',\n    'COUNT(DISTINCT amount) OVER (PARTITION BY team ORDER BY sequence '\n    'ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS distinct_amounts',\n).select('sequence', 'team', 'previous_two_total', 'distinct_amounts')\nconsume('streamed_analytic_window', window, [\n    {'sequence': 1, 'team': 'red', 'previous_two_total': 3.0, 'distinct_amounts': 1},\n    {'sequence': 2, 'team': 'blue', 'previous_two_total': 1.0, 'distinct_amounts': 1},\n    {'sequence': 3, 'team': 'red', 'previous_two_total': 7.0, 'distinct_amounts': 2},\n    {'sequence': 4, 'team': 'red', 'previous_two_total': 7.0, 'distinct_amounts': 2},\n], stored=True)\npivot = ctx.from_rows([\n    {'entity': 1, 'category': 'a', 'amount': 3},\n    {'entity': 2, 'category': 'b', 'amount': 5},\n    {'entity': 1, 'category': 'a', 'amount': 4},\n], schema={'entity': 'int64', 'category': 'utf8', 'amount': 'int64'}).pivot_table(\n    index='entity', columns='category', values='amount', aggfunc='sum')\nconsume('sparse_pivot', pivot, [{'entity': 1, 'pivot_a': 7.0, 'pivot_b': None},\n        {'entity': 2, 'pivot_a': None, 'pivot_b': 5.0}], stored=True)\nfrom shardloom import _native\nfrom shardloom.native import ExecutionResources as NativeResources, Session\nnative_library = Path(_native.__file__).resolve()\nassert native_library.is_relative_to(site.parent) and _native.__version__ == '1.4.0'\nassert _native.execution_provider == 'shared_shardloom_native'\nnative_session = Session(NativeResources(256 << 20, 2))\nnative_result = native_session.sql('SELECT value FROM range(0,4)').collect()\nnative_session.close()\nnative_rows, native_export = native_result.row_export()\nassert native_rows == [{'value': n} for n in range(4)], native_rows\nassert native_export['complete'] is True and native_export['output_rows'] == 4\nnative_proof = {'library': str(native_library),\n                'library_sha256': hashlib.sha256(native_library.read_bytes()).hexdigest(),\n                'execution_provider': _native.execution_provider,\n                'retained_after_session_close': True, 'rows': native_rows,\n                'explicit_row_export_complete': native_export['complete']}\nwith sl.context(resources=resources) as application:\n    assert application.transport == 'native'\n    application_result = application.sql('SELECT value FROM range(0,4)').collect()\n    assert isinstance(application_result, sl.Result)\n    assert [name for name, dtype in application_result.schema] == ['value']\n    assert application_result.details.status == 'success'\n    assert application_result.runtime_execution and not application_result.fallback_attempted\n    assert not application_result.external_engine_invoked\n    closed_plan = application.sql('SELECT value FROM range(0,1)')\nassert application.closed\nwith sl.context(resources=resources) as receiving:\n    chained_result = receiving.from_result(application_result).filter(sl.col('value') >= 2).collect()\n    assert isinstance(chained_result, sl.Result) and chained_result.runtime_execution\n    assert not chained_result.fallback_attempted and not chained_result.external_engine_invoked\napplication_rows = [dict(row) for row in application_result.to_rows()]\nchained_rows = [dict(row) for row in chained_result.to_rows()]\nassert application_rows == [{'value': n} for n in range(4)]\nassert chained_rows == [{'value': 2}, {'value': 3}]\ntry:\n    closed_plan.collect()\nexcept sl.ShardLoomClosedError:\n    pass\nelse:\n    raise AssertionError('closed context unexpectedly executed a retained plan')\ncontext_proof = {'default_transport': application.transport, 'result_type': 'Result',\n                 'retained_after_context_close': True, 'from_result_values': chained_rows,\n                 'rows': application_rows, 'typed_closed_error': True,\n                 'native_module_origin': 'verified_installed_python_wheel'}\nimport importlib.util\nunsupported_plan = ctx.read(source).select('id')\nassert importlib.util.find_spec('pandas') is None, 'fresh no-dependency release venv unexpectedly contains optional pandas'\ntry:\n    unsupported_plan.to_pandas()\nexcept sl.ShardLoomCommandError as error:\n    assert error.envelope.status == 'unsupported' and error.envelope.is_error\n    assert not error.envelope.fallback.attempted\nelse:\n    raise AssertionError('missing optional pandas dependency did not raise its typed execution error')\nunsupported = unsupported_plan.to_pandas(check=False)\nassert unsupported.blocker_id and unsupported.envelope.status == 'unsupported'\nassert not unsupported.runtime_execution and not unsupported.fallback_attempted and not unsupported.external_engine_invoked\nprint(json.dumps({'package_path': str(site), 'bundled_cli': str(binary) if homebrew_binary is None else None,\n                  'verified_native_cli': str(binary),\n                  'cli_distribution': 'bundled_wheel' if homebrew_binary is None else 'homebrew_source_build',\n                  'explicit_homebrew_cli_binding': homebrew_binary is not None,\n                  'version': smoke.cli_version,\n                  'cli_sha256': sys.argv[1], 'exact_results': results, 'repeated_sql_executions': 2,\n                  'analytic_frame_values': frame_values, 'native_vortex_roundtrip_values': reopened_values,\n                  'correlated_scalar_subquery_values': scalar_values,\n                  'incremental_complete_values': batch_evidence,\n                  'native_module_proof': native_proof,\n                  'context_result_proof': context_proof,\n                  'typed_unsupported_error': True,\n                  'local_execution_checks': {'transports': ['default', 'subprocess', 'native'],\n                                             'example_values': [2, 3], 'source_count': 1,\n                                             'repeated_source_count': 1, 'self_join_ids': [1, 2],\n                                             'planning_pending_at_inspection': True},\n                  'actual_disk_pressure_claimed_by_smoke': False,\n                  'native_vortex_output_sha256': hashlib.sha256(output.read_bytes()).hexdigest(),\n                  'unsupported_blocker': unsupported.blocker_id, 'fallback_attempted': False,\n                  'external_engine_invoked': False}))\nclient.close()\n",
+        "d66809adc72a6a85a3d47a91336ad01c9d8937070eee0e26df1c1cfac526fa2a"
+      ],
+      "direct_child_reaped": true,
+      "elapsed_millis": 1358.623,
+      "group_absence_unproved_at_cleanup": false,
+      "interrupted_signal": null,
+      "name": "bundled_cli_typed_dataframe_repeated_sql",
+      "output_bytes": 4645,
+      "output_limit_bytes": 2097152,
+      "pid": 35704,
+      "process_group_drained": true,
+      "returncode": 0,
+      "seconds": 1.358403957914561,
+      "stderr": "",
+      "stdout": "{\"package_path\": \"/Users/dylan/LocalData/shardloom/release-v1.4.0/github-package-proof-v1.4.0-c8ee9e8fa26d/venv/lib/python3.13/site-packages/shardloom/__init__.py\", \"bundled_cli\": \"/Users/dylan/LocalData/shardloom/release-v1.4.0/github-package-proof-v1.4.0-c8ee9e8fa26d/venv/lib/python3.13/site-packages/shardloom/bin/macos-aarch64/shardloom\", \"verified_native_cli\": \"/Users/dylan/LocalData/shardloom/release-v1.4.0/github-package-proof-v1.4.0-c8ee9e8fa26d/venv/lib/python3.13/site-packages/shardloom/bin/macos-aarch64/shardloom\", \"cli_distribution\": \"bundled_wheel\", \"explicit_homebrew_cli_binding\": false, \"version\": \"1.4.0\", \"cli_sha256\": \"d66809adc72a6a85a3d47a91336ad01c9d8937070eee0e26df1c1cfac526fa2a\", \"exact_results\": [[{\"id\": 2, \"label\": \"\\u6771\\u4eac\", \"amount\": 15}, {\"id\": 3, \"label\": \"na\\u00efve\", \"amount\": 27}], [{\"id\": 2, \"label\": \"\\u6771\\u4eac\", \"amount\": 15}, {\"id\": 3, \"label\": \"na\\u00efve\", \"amount\": 27}], [{\"id\": 2, \"label\": \"\\u6771\\u4eac\", \"amount\": 15}, {\"id\": 3, \"label\": \"na\\u00efve\", \"amount\": 27}]], \"repeated_sql_executions\": 2, \"analytic_frame_values\": [{\"id\": 1, \"label\": \"caf\\u00e9\", \"n\": 1, \"first_label\": \"caf\\u00e9\"}, {\"id\": 2, \"label\": \"\\u6771\\u4eac\", \"n\": 2, \"first_label\": \"caf\\u00e9\"}, {\"id\": 3, \"label\": \"na\\u00efve\", \"n\": 2, \"first_label\": \"\\u6771\\u4eac\"}, {\"id\": 4, \"label\": \"\\u96ea\", \"n\": 2, \"first_label\": \"na\\u00efve\"}], \"native_vortex_roundtrip_values\": [{\"id\": 1, \"label\": \"caf\\u00e9\", \"amount\": 8}, {\"id\": 2, \"label\": \"\\u6771\\u4eac\", \"amount\": 15}, {\"id\": 3, \"label\": \"na\\u00efve\", \"amount\": 27}, {\"id\": 4, \"label\": \"\\u96ea\", \"amount\": 27}], \"correlated_scalar_subquery_values\": [{\"value\": 0, \"scalar\": null}, {\"value\": 1, \"scalar\": 1}, {\"value\": 2, \"scalar\": 2}, {\"value\": 3, \"scalar\": 3}], \"incremental_complete_values\": {\"vortex_incremental_results\": {\"rows\": [{\"id\": 1, \"label\": \"caf\\u00e9\", \"amount\": 8}, {\"id\": 2, \"label\": \"\\u6771\\u4eac\", \"amount\": 15}, {\"id\": 3, \"label\": \"na\\u00efve\", \"amount\": 27}, {\"id\": 4, \"label\": \"\\u96ea\", \"amount\": 27}], \"batches\": 2, \"final_report_success\": true, \"explicit_spill_policy\": false, \"owned_workspace_empty\": true}, \"streamed_general_aggregate\": {\"rows\": [{\"team\": \"blue\", \"total\": 1.0, \"distinct_amounts\": 1}, {\"team\": \"red\", \"total\": 10.0, \"distinct_amounts\": 2}], \"batches\": 1, \"final_report_success\": true, \"explicit_spill_policy\": true, \"owned_workspace_empty\": true}, \"streamed_left_join\": {\"rows\": [{\"amount\": 3, \"customer\": \"Ada\"}, {\"amount\": 5, \"customer\": null}, {\"amount\": 4, \"customer\": \"Ada\"}], \"batches\": 3, \"final_report_success\": true, \"explicit_spill_policy\": true, \"owned_workspace_empty\": true}, \"streamed_analytic_window\": {\"rows\": [{\"sequence\": 1, \"team\": \"red\", \"previous_two_total\": 3.0, \"distinct_amounts\": 1}, {\"sequence\": 2, \"team\": \"blue\", \"previous_two_total\": 1.0, \"distinct_amounts\": 1}, {\"sequence\": 3, \"team\": \"red\", \"previous_two_total\": 7.0, \"distinct_amounts\": 2}, {\"sequence\": 4, \"team\": \"red\", \"previous_two_total\": 7.0, \"distinct_amounts\": 2}], \"batches\": 2, \"final_report_success\": true, \"explicit_spill_policy\": true, \"owned_workspace_empty\": true}, \"sparse_pivot\": {\"rows\": [{\"entity\": 1, \"pivot_a\": 7.0, \"pivot_b\": null}, {\"entity\": 2, \"pivot_a\": null, \"pivot_b\": 5.0}], \"batches\": 1, \"final_report_success\": true, \"explicit_spill_policy\": true, \"owned_workspace_empty\": true}}, \"native_module_proof\": {\"library\": \"/Users/dylan/LocalData/shardloom/release-v1.4.0/github-package-proof-v1.4.0-c8ee9e8fa26d/venv/lib/python3.13/site-packages/shardloom/_native.abi3.so\", \"library_sha256\": \"b54ca4a4439ce2f11e7855162c57137d093cece2d67b7798fb6ae6b99103774f\", \"execution_provider\": \"shared_shardloom_native\", \"retained_after_session_close\": true, \"rows\": [{\"value\": 0}, {\"value\": 1}, {\"value\": 2}, {\"value\": 3}], \"explicit_row_export_complete\": true}, \"context_result_proof\": {\"default_transport\": \"native\", \"result_type\": \"Result\", \"retained_after_context_close\": true, \"from_result_values\": [{\"value\": 2}, {\"value\": 3}], \"rows\": [{\"value\": 0}, {\"value\": 1}, {\"value\": 2}, {\"value\": 3}], \"typed_closed_error\": true, \"native_module_origin\": \"verified_installed_python_wheel\"}, \"typed_unsupported_error\": true, \"local_execution_checks\": {\"transports\": [\"default\", \"subprocess\", \"native\"], \"example_values\": [2, 3], \"source_count\": 1, \"repeated_source_count\": 1, \"self_join_ids\": [1, 2], \"planning_pending_at_inspection\": true}, \"actual_disk_pressure_claimed_by_smoke\": false, \"native_vortex_output_sha256\": \"14a7e58d9752fc4a50c1d6f793192d1ca1b3fc5d60d68aebe19d85a0ead20a14\", \"unsupported_blocker\": \"cg21.workflow.to_pandas.decoded_dataframe_unsupported\", \"fallback_attempted\": false, \"external_engine_invoked\": false}\n",
+      "timed_out": false,
+      "timeout_seconds": 120
+    },
+    {
+      "cleanup_grace_seconds_per_signal": 3.0,
+      "command": [
+        "/Users/dylan/LocalData/shardloom/release-v1.4.0/github-package-proof-v1.4.0-c8ee9e8fa26d/venv/bin/python",
+        "-I",
+        "-m",
+        "pip",
+        "--isolated",
+        "uninstall",
+        "-y",
+        "shardloom"
+      ],
+      "direct_child_reaped": true,
+      "elapsed_millis": 244.5931,
+      "group_absence_unproved_at_cleanup": false,
+      "interrupted_signal": null,
+      "name": "uninstall_verified_wheel",
+      "output_bytes": 118,
+      "output_limit_bytes": 2097152,
+      "pid": 35720,
+      "process_group_drained": true,
+      "returncode": 0,
+      "seconds": 0.24428637512028217,
+      "stderr": "",
+      "stdout": "Found existing installation: shardloom 1.4.0\nUninstalling shardloom-1.4.0:\n  Successfully uninstalled shardloom-1.4.0\n",
+      "timed_out": false,
+      "timeout_seconds": 120
+    },
+    {
+      "cleanup_grace_seconds_per_signal": 3.0,
+      "command": [
+        "/Users/dylan/LocalData/shardloom/release-v1.4.0/github-package-proof-v1.4.0-c8ee9e8fa26d/venv/bin/python",
+        "-I",
+        "-c",
+        "import importlib.util; assert importlib.util.find_spec('shardloom') is None"
+      ],
+      "direct_child_reaped": true,
+      "elapsed_millis": 39.5127,
+      "group_absence_unproved_at_cleanup": false,
+      "interrupted_signal": null,
+      "name": "verify_wheel_uninstalled",
+      "output_bytes": 0,
+      "output_limit_bytes": 2097152,
+      "pid": 35722,
+      "process_group_drained": true,
+      "returncode": 0,
+      "seconds": 0.039335584035143256,
+      "stderr": "",
+      "stdout": "",
+      "timed_out": false,
+      "timeout_seconds": 120
+    },
+    {
+      "cleanup_grace_seconds_per_signal": 3.0,
+      "command": [
+        "/Users/dylan/.local/bin/gh",
+        "release",
+        "view",
+        "v1.4.0",
+        "--repo",
+        "depsilon/shardloom",
+        "--json",
+        "tagName,isPrerelease,isDraft,name,publishedAt,url,targetCommitish,assets"
+      ],
+      "direct_child_reaped": true,
+      "elapsed_millis": 481.624,
+      "group_absence_unproved_at_cleanup": false,
+      "interrupted_signal": null,
+      "name": "release_view_after_smoke",
+      "output_bytes": 6301,
+      "output_limit_bytes": 2097152,
+      "pid": 35723,
+      "process_group_drained": true,
+      "returncode": 0,
+      "seconds": 0.48108416609466076,
+      "stderr": "",
+      "stdout": "{\"assets\":[{\"apiUrl\":\"https://api.github.com/repos/depsilon/shardloom/releases/assets/936975305\",\"contentType\":\"application/json\",\"createdAt\":\"2026-12-24T22:00:49Z\",\"digest\":\"sha256:258e71cc6eaef2e56d9a2bbffde63ef1e18eef1acff332bbf75f9e16d2a21ad7\",\"downloadCount\":0,\"id\":\"RA_kwDOSScs_c432RvJ\",\"label\":\"\",\"name\":\"asset-manifest.json\",\"size\":4321,\"state\":\"uploaded\",\"updatedAt\":\"2026-12-24T22:00:50Z\",\"url\":\"https://github.com/depsilon/shardloom/releases/download/v1.4.0/asset-manifest.json\"},{\"apiUrl\":\"https://api.github.com/repos/depsilon/shardloom/releases/assets/936975314\",\"contentType\":\"application/octet-stream\",\"createdAt\":\"2026-12-24T22:00:49Z\",\"digest\":\"sha256:a7d4435f0b88bab745f8c0e0647ed2c546f4f8905d1b15b722fe166670070f7f\",\"downloadCount\":0,\"id\":\"RA_kwDOSScs_c432RvS\",\"label\":\"\",\"name\":\"checksums.sha256\",\"size\":878,\"state\":\"uploaded\",\"updatedAt\":\"2026-12-24T22:00:50Z\",\"url\":\"https://github.com/depsilon/shardloom/releases/download/v1.4.0/checksums.sha256\"},{\"apiUrl\":\"https://api.github.com/repos/depsilon/shardloom/releases/assets/936975307\",\"contentType\":\"application/octet-stream\",\"createdAt\":\"2026-12-24T22:00:49Z\",\"digest\":\"sha256:da6bb221e7a3cec42a7c580a4c60f1354e83798c299698f43c36e66644870aae\",\"downloadCount\":0,\"id\":\"RA_kwDOSScs_c432RvL\",\"label\":\"\",\"name\":\"github-prerelease-release-notes.md\",\"size\":2973,\"state\":\"uploaded\",\"updatedAt\":\"2026-12-24T22:00:50Z\",\"url\":\"https://github.com/depsilon/shardloom/releases/download/v1.4.0/github-prerelease-release-notes.md\"},{\"apiUrl\":\"https://api.github.com/repos/depsilon/shardloom/releases/assets/936975296\",\"contentType\":\"application/octet-stream\",\"createdAt\":\"2026-12-24T22:00:49Z\",\"digest\":\"sha256:d66809adc72a6a85a3d47a91336ad01c9d8937070eee0e26df1c1cfac526fa2a\",\"downloadCount\":0,\"id\":\"RA_kwDOSScs_c432RvA\",\"label\":\"\",\"name\":\"shardloom\",\"size\":89161520,\"state\":\"uploaded\",\"updatedAt\":\"2026-12-24T22:01:03Z\",\"url\":\"https://github.com/depsilon/shardloom/releases/download/v1.4.0/shardloom\"},{\"apiUrl\":\"https://api.github.com/repos/depsilon/shardloom/releases/assets/936975299\",\"contentType\":\"application/octet-stream\",\"createdAt\":\"2026-12-24T22:00:49Z\",\"digest\":\"sha256:b20b2c791f641edd043cbccaca4eb60e3297ee8e6191188bc23dedca4b3a2db1\",\"downloadCount\":0,\"id\":\"RA_kwDOSScs_c432RvD\",\"label\":\"\",\"name\":\"shardloom-1.4.0-cp310-abi3-macosx_27_0_arm64.whl\",\"size\":62779386,\"state\":\"uploaded\",\"updatedAt\":\"2026-12-24T22:01:10Z\",\"url\":\"https://github.com/depsilon/shardloom/releases/download/v1.4.0/shardloom-1.4.0-cp310-abi3-macosx_27_0_arm64.whl\"},{\"apiUrl\":\"https://api.github.com/repos/depsilon/shardloom/releases/assets/936975371\",\"contentType\":\"application/x-gtar\",\"createdAt\":\"2026-12-24T22:00:50Z\",\"digest\":\"sha256:2d87fe849c4a7f021639117771e4397e69affb2015f2cab8de869edb58da4320\",\"downloadCount\":0,\"id\":\"RA_kwDOSScs_c432RwL\",\"label\":\"\",\"name\":\"shardloom-1.4.0.tar.gz\",\"size\":1571782,\"state\":\"uploaded\",\"updatedAt\":\"2026-12-24T22:00:52Z\",\"url\":\"https://github.com/depsilon/shardloom/releases/download/v1.4.0/shardloom-1.4.0.tar.gz\"},{\"apiUrl\":\"https://api.github.com/repos/depsilon/shardloom/releases/assets/936975376\",\"contentType\":\"application/x-gtar\",\"createdAt\":\"2026-12-24T22:00:50Z\",\"digest\":\"sha256:d70603de8c2171fc84f5a83bbc55d8b7b490e1a7179829e3387f4c87f292c1a6\",\"downloadCount\":0,\"id\":\"RA_kwDOSScs_c432RwQ\",\"label\":\"\",\"name\":\"shardloom-c8ee9e8fa26d-source.tar.gz\",\"size\":128865834,\"state\":\"uploaded\",\"updatedAt\":\"2026-12-24T22:01:05Z\",\"url\":\"https://github.com/depsilon/shardloom/releases/download/v1.4.0/shardloom-c8ee9e8fa26d-source.tar.gz\"},{\"apiUrl\":\"https://api.github.com/repos/depsilon/shardloom/releases/assets/936975379\",\"contentType\":\"application/json\",\"createdAt\":\"2026-12-24T22:00:50Z\",\"digest\":\"sha256:775de03cef719e0d1584154f520dc75cf11898ca9a9a2bd6d458e104c2f140d9\",\"downloadCount\":0,\"id\":\"RA_kwDOSScs_c432RwT\",\"label\":\"\",\"name\":\"shardloom-cli-binary.cdx.json\",\"size\":864,\"state\":\"uploaded\",\"updatedAt\":\"2026-12-24T22:00:51Z\",\"url\":\"https://github.com/depsilon/shardloom/releases/download/v1.4.0/shardloom-cli-binary.cdx.json\"},{\"apiUrl\":\"https://api.github.com/repos/depsilon/shardloom/releases/assets/936975452\",\"contentType\":\"application/json\",\"createdAt\":\"2026-12-24T22:00:51Z\",\"digest\":\"sha256:77348ca8a31eccbb27e74a60eac4409f67a86b5c48ab92e8348daede4d41ff8c\",\"downloadCount\":0,\"id\":\"RA_kwDOSScs_c432Rxc\",\"label\":\"\",\"name\":\"shardloom-python-artifacts.cdx.json\",\"size\":821,\"state\":\"uploaded\",\"updatedAt\":\"2026-12-24T22:00:52Z\",\"url\":\"https://github.com/depsilon/shardloom/releases/download/v1.4.0/shardloom-python-artifacts.cdx.json\"},{\"apiUrl\":\"https://api.github.com/repos/depsilon/shardloom/releases/assets/936975503\",\"contentType\":\"application/json\",\"createdAt\":\"2026-12-24T22:00:52Z\",\"digest\":\"sha256:444989789729acbe07051fc9b7e8e75f3bf101760c11102330861f65ea79b42b\",\"downloadCount\":0,\"id\":\"RA_kwDOSScs_c432RyP\",\"label\":\"\",\"name\":\"shardloom-rust-workspace.cdx.json\",\"size\":66345,\"state\":\"uploaded\",\"updatedAt\":\"2026-12-24T22:00:53Z\",\"url\":\"https://github.com/depsilon/shardloom/releases/download/v1.4.0/shardloom-rust-workspace.cdx.json\"},{\"apiUrl\":\"https://api.github.com/repos/depsilon/shardloom/releases/assets/936975556\",\"contentType\":\"application/json\",\"createdAt\":\"2026-12-24T22:00:53Z\",\"digest\":\"sha256:32a1fd17c8b1847f3460f827dbeed742d70841daa20e7c449e8adf80259d4df1\",\"downloadCount\":0,\"id\":\"RA_kwDOSScs_c432RzE\",\"label\":\"\",\"name\":\"supply-chain-release-evidence.json\",\"size\":32318,\"state\":\"uploaded\",\"updatedAt\":\"2026-12-24T22:00:53Z\",\"url\":\"https://github.com/depsilon/shardloom/releases/download/v1.4.0/supply-chain-release-evidence.json\"},{\"apiUrl\":\"https://api.github.com/repos/depsilon/shardloom/releases/assets/936975569\",\"contentType\":\"application/json\",\"createdAt\":\"2026-12-24T22:00:53Z\",\"digest\":\"sha256:9545aee858706f91b973cffa3aefef0213f05be3ab7ca81af668601bcd169bae\",\"downloadCount\":0,\"id\":\"RA_kwDOSScs_c432RzR\",\"label\":\"\",\"name\":\"workflow-policy-snapshot.json\",\"size\":1514,\"state\":\"uploaded\",\"updatedAt\":\"2026-12-24T22:00:54Z\",\"url\":\"https://github.com/depsilon/shardloom/releases/download/v1.4.0/workflow-policy-snapshot.json\"}],\"isDraft\":false,\"isPrerelease\":true,\"name\":\"ShardLoom v1.4.0\",\"publishedAt\":\"2026-12-24T22:01:11Z\",\"tagName\":\"v1.4.0\",\"targetCommitish\":\"c8ee9e8fa26d0110a2096367df0172dd51f22a01\",\"url\":\"https://github.com/depsilon/shardloom/releases/tag/v1.4.0\"}\n",
+      "timed_out": false,
+      "timeout_seconds": 120
+    },
+    {
+      "cleanup_grace_seconds_per_signal": 3.0,
+      "command": [
+        "/Users/dylan/.local/bin/gh",
+        "api",
+        "repos/depsilon/shardloom/git/ref/tags/v1.4.0"
+      ],
+      "direct_child_reaped": true,
+      "elapsed_millis": 420.244,
+      "group_absence_unproved_at_cleanup": false,
+      "interrupted_signal": null,
+      "name": "tag_reference_after_smoke",
+      "output_bytes": 337,
+      "output_limit_bytes": 2097152,
+      "pid": 35727,
+      "process_group_drained": true,
+      "returncode": 0,
+      "seconds": 0.419500958872959,
+      "stderr": "",
+      "stdout": "{\"ref\":\"refs/tags/v1.4.0\",\"node_id\":\"REF_kwDOSScs_bByZWZzL3RhZ3MvdjEuNC4w\",\"url\":\"https://api.github.com/repos/depsilon/shardloom/git/refs/tags/v1.4.0\",\"object\":{\"sha\":\"c8ee9e8fa26d0110a2096367df0172dd51f22a01\",\"type\":\"commit\",\"url\":\"https://api.github.com/repos/depsilon/shardloom/git/commits/c8ee9e8fa26d0110a2096367df0172dd51f22a01\"}}",
+      "timed_out": false,
+      "timeout_seconds": 120
+    }
+  ],
+  "supervisor": {
+    "generation": [
+      16777230,
+      89406795,
+      8431,
+      1789246837532150184,
+      1789246837532150184
+    ],
+    "path": "/Users/dylan/LocalData/shardloom/perf-all-20260906/bounded_build_process_resume_20260912.py",
+    "sha256": "1e83cd760be0dce608a3449b1b170db8d12e141f08e84c0ec7dfd347cb585e97",
+    "size_bytes": 8431
+  },
+  "tag_created_by_this_tool": false,
+  "tag_provenance_status": "v1.4.0_lightweight_tag_on_github_verified_merge_commit",
+  "tag_ref_type": "commit",
+  "target_commit": "c8ee9e8fa26d0110a2096367df0172dd51f22a01",
+  "target_commit_verification_reason": "valid",
+  "target_commit_verified": true,
+  "uninstall_transcript_status": "passed",
+  "whole_packet_limit_bytes": 3221225472
+}

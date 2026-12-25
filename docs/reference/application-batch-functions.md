@@ -1,6 +1,6 @@
 # Application batch functions
 
-This capability is included in the published 1.3.0 native Linux and macOS Python
+This capability is included in the published 1.4.0 native Linux and macOS Python
 wheels (introduced in 1.1.0) and matching source builds (`1.0.0` and earlier packages
 do not include it). A trusted Rust callback or Python callable can transform rows at an
 explicit position in a native plan. Ordinary filters, joins, reductions,

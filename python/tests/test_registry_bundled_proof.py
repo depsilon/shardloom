@@ -10,7 +10,12 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 from check_registry_bundled_proof import bundled_registry_proof_blockers
-from release_channel_contract import PUBLISHED_REGISTRY_BUILD_IDENTITIES, SELECTED_PACKAGE_RELEASE_VERSION
+from release_channel_contract import (
+    PUBLISHED_REGISTRY_BUILD_IDENTITIES,
+    PUBLISHED_REGISTRY_BUNDLED_SMOKE_SHA256,
+    PUBLISHED_REGISTRY_NATIVE_PROOF_PROGRAM_SHA256,
+    SELECTED_PACKAGE_RELEASE_VERSION,
+)
 
 
 class RegistryBundledProofTests(unittest.TestCase):
@@ -48,10 +53,10 @@ class RegistryBundledProofTests(unittest.TestCase):
         return json.loads((ROOT / "docs/release/channel-proofs" /
                            f"{channel}-v{version}-transcript.json").read_text())
 
-    def validate(self, proof, channel, version=None):
+    def validate(self, proof, channel, version=None, *, capture=None):
         version = version or SELECTED_PACKAGE_RELEASE_VERSION
         native_digest = None
-        if version in {"0.6.0", "0.7.0", "1.0.0", "1.1.0", "1.3.0"}:
+        if version in PUBLISHED_REGISTRY_NATIVE_PROOF_PROGRAM_SHA256:
             provenance = json.loads((ROOT / "docs/release/channel-proofs" /
                                      f"{channel}-v{version}-provenance.json").read_text())
             native_matches = [row["native_library"]["sha256"] for row in provenance["artifact_refs"]
@@ -59,11 +64,13 @@ class RegistryBundledProofTests(unittest.TestCase):
                               and isinstance(row.get("native_library"), dict)]
             self.assertEqual(len(native_matches), 1)
             native_digest = native_matches[0]
+        if capture is None:
+            capture = (ROOT / "docs/release/channel-proofs" /
+                       f"{channel}-v{version}-bundled-smoke.stdout.json").read_bytes()
         return bundled_registry_proof_blockers(
             proof, channel_id=channel, package_version=version,
             runtime_source_commit=PUBLISHED_REGISTRY_BUILD_IDENTITIES[version]["testpypi"]["source_commit"],
-            smoke_stdout=(ROOT / "docs/release/channel-proofs" /
-                          f"{channel}-v{version}-bundled-smoke.stdout.json").read_bytes(),
+            smoke_stdout=capture,
             native_library_sha256=native_digest,
         )
 
@@ -73,7 +80,8 @@ class RegistryBundledProofTests(unittest.TestCase):
                 self.assertEqual(self.validate(self.proof(channel), channel), [])
 
     def test_preserves_all_historical_installation_proofs(self):
-        for version in ("0.2.4", "0.3.0", "0.3.1", "0.3.2", "0.3.3", "0.4.0", "0.5.1", "0.6.0", "0.7.0", "1.0.0", "1.1.0"):
+        historical = PUBLISHED_REGISTRY_BUNDLED_SMOKE_SHA256.keys() - {SELECTED_PACKAGE_RELEASE_VERSION}
+        for version in sorted(historical):
             for channel in ("testpypi", "pypi"):
                 with self.subTest(version=version, channel=channel):
                     proof = self.proof_for_version(channel, version)
@@ -81,8 +89,10 @@ class RegistryBundledProofTests(unittest.TestCase):
 
     def test_rejects_failed_missing_or_unbound_bundled_evidence(self):
         source_field = "source_commit" if SELECTED_PACKAGE_RELEASE_VERSION == "0.2.4" else "release_source_commit"
-        version_field = "version" if SELECTED_PACKAGE_RELEASE_VERSION in {"0.5.1", "0.6.0", "0.7.0", "1.0.0", "1.1.0", "1.3.0"} else "cli_version"
-        cli_field = "bundled_cli" if SELECTED_PACKAGE_RELEASE_VERSION in {"0.5.1", "0.6.0", "0.7.0", "1.0.0", "1.1.0", "1.3.0"} else "resolved_cli_path"
+        expanded = (SELECTED_PACKAGE_RELEASE_VERSION == "0.5.1"
+                    or SELECTED_PACKAGE_RELEASE_VERSION in PUBLISHED_REGISTRY_NATIVE_PROOF_PROGRAM_SHA256)
+        version_field = "version" if expanded else "cli_version"
+        cli_field = "bundled_cli" if expanded else "resolved_cli_path"
         mutations = [
             (("proof_status",), "failed", "proof_status must be passed"),
             (("status",), "failed", "status must be passed"),
@@ -135,6 +145,29 @@ class RegistryBundledProofTests(unittest.TestCase):
                         target = target[key]
                     target[path[-1]] = value
                     self.assertIn(expected, "; ".join(self.validate(proof, channel)))
+
+    def test_140_rejects_rebound_local_execution_results(self):
+        mutations = (
+            ("transports", ["native"]),
+            ("example_values", [2, 3.0]),
+            ("source_count", True),
+            ("repeated_source_count", 0),
+            ("self_join_ids", [1]),
+            ("planning_pending_at_inspection", False),
+            ("extra", True),
+        )
+        for channel in ("testpypi", "pypi"):
+            original = self.proof_for_version(channel, "1.4.0")
+            for key, value in mutations:
+                with self.subTest(channel=channel, key=key):
+                    proof = copy.deepcopy(original)
+                    supplement = proof["bundled_cli_supplemental_proof"]
+                    supplement["result"]["local_execution_checks"][key] = value
+                    capture = json.dumps(supplement["result"]).encode()
+                    supplement["steps"][3]["stdout_sha256"] = hashlib.sha256(capture).hexdigest()
+                    errors = self.validate(proof, channel, "1.4.0", capture=capture)
+                    self.assertEqual(len(errors), 1, errors)
+                    self.assertIn("local execution and repeated-source inspection", errors[0])
 
     def test_051_rejects_rebound_incomplete_or_changed_workflow_results(self):
         """Alter both the result and its capture, so receipt self-consistency cannot hide drift."""

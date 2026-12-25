@@ -289,7 +289,7 @@ Use `context.from_result` to reconsume a completed native owner. Shredded physic
 types and depth remain bounded as documented. The subsequent
 [field-expression contract](../architecture/native-variant-expressions-2026-11-10.md)
 adds `variant_get(value, path)`, `try_variant_get(value, path, type)` and
-`is_variant_null(value)` in published 1.3.0 and current source builds. Paths and target types are
+`is_variant_null(value)` in published 1.4.0 and current source builds. Paths and target types are
 literal controls; missing fields and failed concrete conversions return SQL
 NULL, while an untyped present Variant null remains distinct. For example,
 `try_variant_get(payload, '$.customer.id', 'int64')` produces a nullable Int64

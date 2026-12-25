@@ -1,6 +1,6 @@
 ---
 title: "Development and migration"
-description: "Use the published 1.3.0 package, review its supported boundaries, and follow API migration and source-build guidance."
+description: "Use the published 1.4.0 package, review its supported boundaries, and follow API migration and source-build guidance."
 pagefind: false
 ---
 
@@ -12,22 +12,28 @@ import { developmentExample } from '../../../data/quickstart.mjs';
 
 ## Published package and source
 
-The lifecycle and `Result` API described here remains available in
-[v1.3.0](https://github.com/depsilon/shardloom/blob/v1.3.0/docs/release/v1.3.0-release-notes.md). The separate
-[publication verification](https://github.com/depsilon/shardloom/blob/main/docs/release/v1.3.0-publication-verification.md)
-binds the selected artifacts and per-channel installation proofs.
-For reproducible future source work, pin source commits and follow
-[source installation](https://github.com/depsilon/shardloom/blob/main/docs/getting-started/source-checkout-install.md).
-
-## 1.4.0 source preview
-
-In a native source build, use `frame.explain(check=True)` to inspect the
-inputs bound to a query before it opens files. The
-[1.4.0 release notes](https://github.com/depsilon/shardloom/blob/main/docs/release/v1.4.0-release-notes.md)
-cover automatic local resources, Arrow IPC snapshots and shared execution.
-Use the published version above for a verified package install.
+Use [the 1.4.0 package](/field-guide/start-local-proof) for a local workflow.
+The [publication record](https://github.com/depsilon/shardloom/blob/main/docs/release/v1.4.0-publication-verification.md)
+identifies the artifacts and the installation checks for each channel.
+For a source build, pin a commit and follow the
+[source installation instructions](https://github.com/depsilon/shardloom/blob/main/docs/getting-started/source-checkout-install.md).
 
 <span id="current-source-capabilities"></span>
+<span id="published-140-capabilities"></span>
+
+## New in 1.4.0
+
+- Start local work with `sl.context()`. The engine chooses any missing
+  [memory or parallelism limit](/field-guide/resources#local-defaults) at execution.
+- On native wheels, call `frame.explain(check=True)` to inspect the bound
+  inputs before opening files. `frame.route(check=True)` checks the requested
+  action. Resource admission and the physical plan are still pending.
+- Use `ctx.read_arrow_ipc(path)` to scan lazily. Use
+  `ctx.from_arrow_ipc(source)` with PyArrow to take a reusable snapshot.
+
+The [release notes](https://github.com/depsilon/shardloom/blob/main/docs/release/v1.4.0-release-notes.md)
+also describe changes to repeated reads, joins and grouping.
+
 <span id="published-130-capabilities"></span>
 
 ## Published 1.3.0 additions since 1.1.0
@@ -48,14 +54,14 @@ for local acceptance identities and open `100M` ClickBench gates.
 
 ## Included 1.1.0 capabilities
 
-The published 1.3.0 package retains the [connected programming model](https://github.com/depsilon/shardloom/blob/main/docs/reference/connected-programming.md),
+The published 1.4.0 package retains the [connected programming model](https://github.com/depsilon/shardloom/blob/main/docs/reference/connected-programming.md),
 admitted analytical families, shared direct local I/O, adaptive resource
 decisions and read-only Iceberg/Delta/Hudi snapshot profiles introduced in 1.1.0. The
-[dated source milestone record](https://github.com/depsilon/shardloom/blob/v1.3.0/docs/release/v1.3.0-release-notes.md)
-lists the operations added in this release. Use `shardloom capabilities --format json`
+[1.1.0 milestone record](https://github.com/depsilon/shardloom/blob/main/docs/release/v1.1.0-release-notes.md)
+lists the operations introduced in that release. Use `shardloom capabilities --format json`
 to inspect the formats and operators available in your installation.
 
-| Task | Published 1.3.0 support | Boundary to keep explicit |
+| Task | Published 1.4.0 support | Boundary to keep explicit |
 | --- | --- | --- |
 | Compose SQL and DataFrames | Named scalar parameters, query-local relations, nested CTE scopes, admitted recursive queries and explicit CTE materialization. | Parameters are values, not SQL text; recursion has declared limits. See [connected programming](https://github.com/depsilon/shardloom/blob/main/docs/reference/connected-programming.md). |
 | Analyze richer values | Extended numeric/aggregate and temporal/time-series operations share typed native execution. | Each operation has type, overflow, NULL and ordering rules; file adapters retain their own schema profiles. |
@@ -64,7 +70,7 @@ to inspect the formats and operators available in your installation.
 | Deliver multiple outputs | One supported `fanout` action computes once and writes its requested destinations. | Final publication is not a multi-file atomic transaction. See [writers](/field-guide/runtime-and-io#write-multiple-results-in-current-source). |
 | Adapt work to available capacity | Source batches, conversion windows, queues, output gathers and native spill blocks use admitted shared headroom. | Physical and semantic minimums remain; reservations are not a total-process memory cap. See [resources](/field-guide/resources#adaptive-work-in-current-source). |
 
-The [five-interface example](https://github.com/depsilon/shardloom/blob/v1.3.0/examples/source-interfaces/run.py)
+The [five-interface example](https://github.com/depsilon/shardloom/blob/v1.4.0/examples/source-interfaces/run.py)
 creates a small local source, checks complete answers through DataFrame, Python
 SQL, typed native, embedded workflow and CLI SQL, then reopens two outputs and
 an explicitly prepared Vortex input. Run it with a matching native installation
@@ -97,8 +103,7 @@ describes the deliberate changes and compatibility window.
 Linux/macOS native installations select in-process execution by default;
 Windows and explicit CLI configurations select process isolation. Choose
 `transport="subprocess"` explicitly when needed. A failure never changes the
-selected backend. Version 1.3.0 requires explicit memory and parallelism.
-Current source builds [choose omitted local values](/field-guide/resources#local-defaults-in-current-source-builds).
+selected backend. With 1.4.0 you can leave either local resource setting to the engine.
 
 ## Reuse completed data
 
@@ -129,9 +134,8 @@ atomic publication, or resume interrupted queries. Native structural storage
 admission covers six classes: child caches/classification, cumulative row offsets,
 reader metadata vectors, segment specifications, file statistics tables, and user
 metadata names/locators. See the [v1.0.0 release notes](https://github.com/depsilon/shardloom/blob/main/docs/release/v1.0.0-release-notes.md)
-and its linked acceptance records for exact workloads and limits. The 1.3.0
-package adds the separately documented connected plans, analytical families,
-local readers and adaptive resource decisions.
+and its linked acceptance records for exact workloads and limits. Later releases add connected plans, analytical
+families, local readers and adaptive resource decisions.
 
 ## Roadmap and contributor material
 

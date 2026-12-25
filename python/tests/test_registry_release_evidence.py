@@ -215,11 +215,17 @@ class RegistryReleaseEvidenceTests(unittest.TestCase):
                     evidence.verify_native_proof(files, distribution, programs, package_version=version)
 
     def test_130_rejects_rebound_110_suite_and_linux_audit_counts(self):
-        version = "1.3.0"
-        self.assertEqual(evidence.NATIVE_PROOF_EXPECTATIONS[version], {"tests": 492, "linux_payloads": 302})
+        self.assert_native_counts("1.3.0", 492, 302, previous_tests=303, previous_payloads=290)
+
+    def test_140_rejects_rebound_130_suite_and_linux_audit_counts(self):
+        self.assert_native_counts("1.4.0", 665, 382, previous_tests=492, previous_payloads=302)
+
+    def assert_native_counts(self, version, tests, payloads, *, previous_tests, previous_payloads):
+        self.assertEqual(evidence.NATIVE_PROOF_EXPECTATIONS[version],
+                         {"tests": tests, "linux_payloads": payloads})
         for field, count, diagnostic in (
-            ("integration", 303, "complete zero-skip"),
-            ("linux_audit", 290, "Linux portability"),
+            ("integration", previous_tests, "complete zero-skip"),
+            ("linux_audit", previous_payloads, "Linux portability"),
         ):
             with self.subTest(field=field):
                 files, distribution, programs = native_fixture(True, package_version=version)

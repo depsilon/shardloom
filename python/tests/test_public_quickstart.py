@@ -42,7 +42,7 @@ class PublicQuickstartStructureTests(unittest.TestCase):
 @unittest.skipUnless(os.environ.get("SHARDLOOM_TEST_INSTALLED_QUICKSTART") == "1",
                      "requires an explicitly selected clean installed package")
 class InstalledPublicQuickstartTests(unittest.TestCase):
-    def _exercise(self, transport: str) -> None:
+    def _exercise(self, transport: str | None) -> None:
         import shardloom as sl
 
         self.assertFalse(Path(sl.__file__).resolve().is_relative_to(ROOT / "python/src"))
@@ -50,10 +50,13 @@ class InstalledPublicQuickstartTests(unittest.TestCase):
             self.assertEqual(sl.__version__, expected_version)
         regions = snippets()
         namespace: dict[str, object] = {}
-        # This is the one platform edit explicitly documented in the guide.
-        setup = regions["setup"].replace('transport="native"', f'transport="{transport}"')
+        setup = regions["setup"]
+        self.assertEqual(setup.count("ctx = sl.context()"), 1)
+        if transport is not None:
+            setup = setup.replace("sl.context()", f'sl.context(transport="{transport}")')
         try:
             exec(compile(setup, str(SOURCE), "exec"), namespace)
+            self.assertEqual(namespace["ctx"].transport, transport or "native")
             with contextlib.redirect_stdout(io.StringIO()) as output:
                 for name in ("dataframe", "sql", "write"):
                     exec(compile(regions[name], str(SOURCE), "exec"), namespace)
@@ -77,7 +80,10 @@ class InstalledPublicQuickstartTests(unittest.TestCase):
         self.assertTrue(namespace["ctx"].closed)
         self.assertEqual(namespace["result"].to_rows(), EXPECTED)
 
-    def test_native(self) -> None:
+    def test_installed_default(self) -> None:
+        self._exercise(None)
+
+    def test_explicit_native(self) -> None:
         self._exercise("native")
 
     def test_explicit_process(self) -> None:
