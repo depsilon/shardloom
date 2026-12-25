@@ -42,11 +42,12 @@ contracts over existing resident native owners:
 
 ## Vortex-first provider review
 
-Classification: **`use_vortex_native_provider`** for all native file reads, columnar normalization,
-SQL relational execution, spillable intermediate buffers, and `.vortex` / compatibility artifact
-publication via pinned Vortex **0.93.0** and Arrow/Parquet **59.3.2**; **`wrap_vortex_concept`** for
-job admission, content/policy identity hashing, atomic directory publication, attempt
-workspace guards, and retained-owner lease files.
+The worker uses **`use_vortex_native_provider`** for native file reads, columnar
+normalization, SQL relational execution, spillable intermediate buffers and artifact
+publication. The [workspace pins](../../Cargo.toml) determine its Vortex and
+Arrow/Parquet versions. It uses **`wrap_vortex_concept`** for job admission,
+content and policy identity hashing, atomic directory publication, attempt
+workspace guards and retained-owner lease files.
 
 | Existing owner / provider | Role in RFC 0047 | Explicit boundary added |
 | --- | --- | --- |
@@ -69,6 +70,10 @@ contract. The worker charges SQL and binding metadata
 to the ordinary session before opening inputs or creating scratch. Aliases share
 a file fingerprint within one verification pass, with separate expected generation
 checks. Conflicting schema or format declarations fail before preparation.
+Within an attempt, bindings with the same complete preparation identity share
+one verified Vortex file and one owner lease. Each binding still has to satisfy
+its own column demand. Other attempts acquire independent leases. The worker
+checks staged inputs again before publication, including separately staged copies.
 
 A typed native scan prepares the chosen columns. Direct and prepared files then
 enter the same declaration and physical planner. Preparation preserves the original
@@ -121,8 +126,11 @@ both success and error. Managed host and remote range-read acceptance remain ope
    - Deterministic `artifact_id` = SHA-256 of canonical JSON binding `source_sha256`,
      `source_size_bytes`, normalized `source_format`, `source_schema_sha256` for supplied text schemas,
      canonical `projected_columns`, `float_policy`, `recursion_limit`,
-     `runtime_version`, `provider_vortex_version` (`0.93.0`), `provider_arrow_version` (`59.3.2`),
+     `runtime_version`, `provider_vortex_version`, `provider_arrow_version`
      and `authorization_scope_id`.
+   - Use the exact Vortex manifest requirement including its leading `=` and
+     the dotted Arrow array version from the same native build. Check both
+     on prepared artifacts and committed results even when the checksums match.
    - Reopening validates every identity field, file existence, exact byte length, and exact file
      SHA-256; stale, corrupted, incompatible-version, or wrong-scope artifacts fail deterministically.
 3. **`shardloom.durable_result_manifest.v2` (`DurableResultManifest`)**:

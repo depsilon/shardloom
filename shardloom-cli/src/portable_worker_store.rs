@@ -20,7 +20,7 @@ use std::{
 pub const DURABLE_PREPARED_SOURCE_SCHEMA_VERSION: &str = "shardloom.durable_prepared_source.v2";
 pub const DURABLE_RESULT_MANIFEST_SCHEMA_VERSION: &str = "shardloom.durable_result_manifest.v2";
 pub const PROVIDER_VORTEX_VERSION: &str = shardloom_vortex::UPSTREAM_VORTEX_PROVIDER_VERSION;
-pub const PROVIDER_ARROW_VERSION: &str = "59.3.2";
+pub const PROVIDER_ARROW_VERSION: &str = shardloom_vortex::UPSTREAM_ARROW_PROVIDER_VERSION;
 pub const RUNTIME_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 const STREAM_CHUNK_BYTES: usize = 64 * 1024;

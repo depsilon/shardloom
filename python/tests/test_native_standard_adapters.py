@@ -3,6 +3,8 @@
 from datetime import date
 from decimal import Decimal
 import gc
+from pathlib import Path
+import re
 import unittest
 
 try:
@@ -123,8 +125,13 @@ class NativeStandardAdapterTests(unittest.TestCase):
         self.assertEqual(pa.schema(connection.get_table_schema(None, None, "facts")).names, ["id", "text"])
         tables = pa.RecordBatchReader.from_stream(connection.get_table_types()).read_all().to_pylist()
         self.assertEqual(tables, [{"table_type": "VIEW"}])
-        info = pa.RecordBatchReader.from_stream(connection.get_info([0, 3, 4, 103])).read_all().to_pylist()
-        self.assertEqual({row["info_name"]: row["info_value"] for row in info}, {0: "ShardLoom", 3: True, 4: False, 103: 1_001_000})
+        info = pa.RecordBatchReader.from_stream(connection.get_info([0, 3, 4, 102, 103])).read_all().to_pylist()
+        lock = (Path(__file__).resolve().parents[2] / "Cargo.lock").read_text(encoding="utf-8")
+        arrow_version, = re.findall(r'^name = "arrow-array"\nversion = "([^"]+)"', lock, re.MULTILINE)
+        self.assertEqual(
+            {row["info_name"]: row["info_value"] for row in info},
+            {0: "ShardLoom", 3: True, 4: False, 102: arrow_version, 103: 1_001_000},
+        )
         objects = pa.RecordBatchReader.from_stream(connection.get_objects(
             self.manager.GetObjectsDepth.ALL, table_name="f%", column_name="i_")).read_all().to_pylist()
         table = objects[0]["catalog_db_schemas"][0]["db_schema_tables"][0]

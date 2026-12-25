@@ -431,18 +431,24 @@ pub(super) fn certificate(
 #[cfg(test)]
 #[test]
 fn relational_adapter_identity_matches_the_locked_providers() {
-    fn locked(name: &str) -> String {
+    fn locked(name: &str) -> &'static str {
         let key = format!("\nname = \"{name}\"\nversion = \"");
         let lock = include_str!("../../Cargo.lock");
         let (_, entry) = lock.split_once(&key).expect("locked provider");
         let (version, _) = entry.split_once('"').expect("locked version");
-        version.replace('.', "_")
+        version
     }
 
-    let vortex = locked("vortex");
-    let parquet = locked("parquet");
-    let arrow = locked("arrow-array");
-    let orc = locked("orc-rust");
+    assert_eq!(
+        crate::UPSTREAM_ARROW_PROVIDER_VERSION,
+        locked("arrow-array")
+    );
+    assert_eq!(
+        crate::UPSTREAM_VORTEX_PROVIDER_VERSION.strip_prefix('='),
+        Some(locked("vortex"))
+    );
+    let [vortex, parquet, arrow, orc] =
+        ["vortex", "parquet", "arrow-array", "orc-rust"].map(|name| locked(name).replace('.', "_"));
     assert_eq!(
         source_adapter(false, 0).1,
         format!("shardloom.native_relational.vortex_{vortex}")
