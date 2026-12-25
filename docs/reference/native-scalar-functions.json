@@ -1,8 +1,47 @@
 {
   "schema_version": "shardloom.native_scalar_functions.v1",
   "source": "shardloom-core/src/expression_builtins.rs",
-  "source_sha256": "2f3563f7961f17dca1a9668cd9dac4a07d89b8d4ec9a320ca686aa6565aa4f14",
+  "source_sha256": "5b89983ee4d55e2f379a5bf9376f6b96e034cbcb2e5a16db77b3bbe5f9b21605",
   "functions": [
+    {
+      "name": "list_length",
+      "aliases": [],
+      "min_args": 1,
+      "max_args": 1,
+      "type_rule": "list or fixed-size list -> UInt64",
+      "null_rule": "null input produces null; nullable if any input is nullable",
+      "family": "list",
+      "reference_supported": false,
+      "summary": "Return the number of elements, counting null elements and preserving a null parent.",
+      "execution_provider": "shared_shardloom_native",
+      "external_engine_invoked": false
+    },
+    {
+      "name": "log1p",
+      "aliases": [],
+      "min_args": 1,
+      "max_args": 1,
+      "type_rule": "integer in the exact Float64 domain or floating point -> Float64",
+      "null_rule": "null input produces null; nullable if any input is nullable",
+      "family": "numeric",
+      "reference_supported": false,
+      "summary": "Return the natural logarithm of one plus the input under the session float policy.",
+      "execution_provider": "shared_shardloom_native",
+      "external_engine_invoked": false
+    },
+    {
+      "name": "alnum_tokens",
+      "aliases": [],
+      "min_args": 1,
+      "max_args": 1,
+      "type_rule": "UTF8 -> list of non-null UTF8 runs",
+      "null_rule": "null input produces null; nullable if any input is nullable",
+      "family": "string_transform",
+      "reference_supported": false,
+      "summary": "Split text into maximal ASCII letter or digit runs, preserving case, order and repetitions.",
+      "execution_provider": "shared_shardloom_native",
+      "external_engine_invoked": false
+    },
     {
       "name": "stable_bucket",
       "aliases": [],

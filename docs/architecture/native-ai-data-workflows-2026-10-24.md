@@ -51,13 +51,20 @@ ownership as the other Python clients.
   shuffles within bounded consecutive windows, then batches across physical
   chunk boundaries. The same input order, seed, epoch and worker configuration
   reproduce the same sample order. Only the final short batch is eligible for
-  `drop_last`. Close the dataset on early exit. A path generation token detects
-  metadata changes in the source tree. It cannot lock a mutable source.
+  `drop_last`. Close the dataset on early exit. For tracked epochs supply a
+  `SourceGenerationToken`. With a native file plan, the token must cover
+  every selected input, including both sides of a join. The loader checks
+  the declaration before reading and the file generations between batches.
+  A frame token uses the active context for these checks. Create one in the
+  worker when using a spawned process. Metadata checks cannot lock a source.
 - `IndexedDataset` retains the projected logical result. Use
   `max_retained_bytes` to cap its referenced Arrow buffers, counting a shared
   buffer once. The cap covers neither temporary allocations nor client memory.
   An overrun fails explicitly. The adapter reads sorted unique positions and
   restores request order and multiplicity, including repeated indices.
+  Without a token the retained snapshot is independent of its original files.
+  A token opts into source checks on access. Keep the native context open
+  when revalidating a frame token.
 - Use `DataLoader(..., batch_size=None)` with either
   [PyTorch adapter](../../python/src/shardloom/_torch_datasets.py). Spawn
   requires a serializable plan factory. Only worker zero opens a given stream
@@ -206,25 +213,85 @@ nonnegative and have positive finite sum. Hit counts include signals
 with zero weight. The tests check the actual scores and payloads, including
 text-only matches and an ineligible best vector.
 
-**Local index.** The Python index consumes one projected stream of ID and
-text. The v2 layout checks lengths, posting frequencies, ID types and the
-tokenizer on load. Null text is an empty document. Tokenization uses maximal
-ASCII letter or digit runs after optional lowercase conversion. Distinct
-query terms contribute once in sorted order. BM25 uses all indexed documents
-for corpus statistics. Restrict the indexed corpus itself to documents
-authorized for the same audience. An eligibility filter restricts hits
-and cannot conceal corpus statistics. Refresh by building a new index and
-atomically replacing its saved file. For tracked sources supply
-`SourceGenerationToken.from_paths(...)` at build and again on load. Saved
-state holds only a generation comparison value. A source change requires
-rebuilding. Without a token the client owns freshness and document identity.
-Rebuild 1.4.0 indexes before using `shardloom.ai_lexical_index.v2`.
+### Native lexical integration contract
 
-Corpus state, tokenization, BM25 scoring and standalone lexical selection
-currently use caller memory. The hybrid plan admits only matching ID/score
-pairs from that index. The native side owns the vector population, fusion,
-ranking and result. Native tokenization, posting aggregation and bounded
-index ownership remain separate work.
+`LexicalIndex` retains native posting lists in an open context. Building,
+loading and querying them use ordinary ShardLoom requests and the same
+memory budget as other queries. The pinned Vortex provider supplies lists,
+variable-width arrays and file I/O. It has no admitted BM25 or document
+tokenizer. The [index plan](../../python/src/shardloom/_lexical_queries.py)
+uses the shared expression registry, list expansion, grouping, joins and
+bounded ordering. Only scalar metadata and the requested hits need to
+cross the Python result boundary.
+
+```python
+import shardloom as sl
+from shardloom.ai import LexicalIndex, SourceGenerationToken
+
+with sl.context(transport="native") as ctx:
+    docs = ctx.read_parquet("corpus/*.parquet")
+    index = LexicalIndex.build(ctx, docs, id_column="id", text_column="body")
+    index.save("indexes/terms.vortex")
+    hits = index.search("order status", k=10)
+
+with sl.context(transport="native") as ctx:
+    current = SourceGenerationToken.from_frame(ctx.read_parquet("corpus/*.parquet"))
+    index = LexicalIndex.load(ctx, "indexes/terms.vortex", source_generation=current)
+    same_hits = index.search("order status", k=10)
+```
+
+Corpus statistics include every document, including those with null or
+empty text. Each distinct query term contributes once. Restrict the corpus
+itself to documents authorized for the same audience. Filtering hits by
+`eligible_ids` does not conceal corpus statistics.
+
+Local Vortex, Parquet, Arrow IPC and ORC inputs are tracked automatically.
+Use the active frame to capture the same generation when reopening.
+`from_paths` can explicitly cover individual files. Use `from_frame` for
+directories, globs and manifests. In-memory inputs require the caller to
+manage versioning. Source checks compare file metadata and selected paths.
+The caller must also track changes to filters, transforms and in-memory data.
+Rebuild older indexes for `shardloom.ai_lexical_index.v3`. Save the new
+file outside the input collection. A failed validation preserves the prior
+file. A memory refusal reports `SL_RESOURCE_BUDGET_EXCEEDED`.
+
+- `ALNUM_TOKENS` emits maximal nonempty ASCII letter or digit runs, preserving
+  order, repetitions and case. Null text gives a null list. Empty or
+  punctuation-only text gives an empty list. Case normalization, when
+  requested, uses the same native `LOWER` expression on documents and queries.
+  `LOG1P` computes the Float64 natural logarithm of one plus its input under
+  the session float policy. `SUM_EXACT` shares `AVG_EXACT`'s native total
+  for the same input and filter. It uses a unit divisor to round the sum
+  once. Query order and partial reduction order cannot break score ties.
+  `LIST_LENGTH` uses the pinned Vortex list-length expression directly.
+  It reads offsets, sizes or the fixed width and preserves parent validity.
+  No vector metadata or component interpretation is implied.
+- The plan counts documents and distinct IDs before expansion. Missing or
+  duplicate IDs fail even for documents without terms. A second observation
+  counts real tokens before grouping. Each term has one row with aligned
+  lists of IDs, frequencies and lengths in ID order. A semi join selects
+  posting lists before expansion. Eligibility restricts the winners. Both
+  search surfaces use the same BM25 expression and global corpus statistics.
+- The context owns the index and its memory limit. Saving publishes a single
+  native Vortex file after independent readback. Reopening uses an explicit
+  context. Validate the version, tokenizer, schema, generation, frequencies,
+  unique postings and corpus totals before use. Saved metadata gives no
+  authority to read source paths. Reject stale generations through completion.
+  Readers must never observe partial state.
+- Use the bound plan's active local sources. Source checks must not run a
+  batch producer or retain its input. Track the generation of each selected
+  file and its path, the order and membership of collections, and manifest
+  files themselves. Resolve membership through the same native Vortex and
+  compatibility file inventories that execution uses. Keep the recipe with
+  the caller and store only its comparison value in the index. A supplied
+  token for a manifest file alone cannot prove its members. Check that a
+  publication cannot change an input file or its membership. Source checks
+  are metadata comparisons and provide neither locking nor authentication.
+- Verify ordered hits and scores against hand calculations including empty
+  documents, repeated terms, non-ASCII separators, nulls, ties and restricted
+  populations. Check single-use inputs, bounded output, resource refusal,
+  corrupt files, atomic failure and reloading into a fresh context. Avoid any
+  per-document Python conversion of the corpus or posting lists.
 
 ### Explicit affine comparison contract
 

@@ -5,14 +5,11 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import closing
-import hashlib
-import os
-from pathlib import Path
 import random
 from typing import Any
 
 from ._ai_contract import AIWorkflowBoundaryError
-from ._compat import dataclass
+from ._source_generation import SourceGenerationToken, dataset_generation
 from ._model_batches import (
     ModelReadyBatch,
     TypedBatchSpec,
@@ -22,46 +19,6 @@ from ._model_batches import (
     _validated_batches,
 )
 from .errors import ShardLoomClosedError
-
-
-@dataclass(frozen=True, slots=True)
-class SourceGenerationToken:
-    """Snapshot of backing source paths binding epoch/index validity to a generation."""
-
-    snapshots: tuple[tuple[str, bool, int, int], ...]
-
-    @classmethod
-    def from_paths(cls, paths: Sequence[str | os.PathLike[str]]) -> SourceGenerationToken:
-        snaps: list[tuple[str, bool, int, int]] = []
-        for raw in paths:
-            # Retain the caller's path so replacing a symlink is observable.
-            path = Path(raw).absolute()
-            if not path.exists():
-                snaps.append((str(path), False, 0, 0))
-                continue
-            digest = hashlib.sha256()
-            total_size = 0
-            entries = [path]
-            if path.is_dir():
-                entries.extend(sorted(child for child in path.rglob("*") if child.is_file()))
-            for entry in entries:
-                st = entry.stat()
-                if entry != path or path.is_file():
-                    total_size += st.st_size
-                identity = (os.fspath(entry.relative_to(path)), st.st_dev, st.st_ino,
-                            st.st_size, st.st_mtime_ns, st.st_ctime_ns)
-                digest.update(repr(identity).encode("utf-8", "surrogateescape"))
-            snaps.append((str(path), True, total_size, int.from_bytes(digest.digest(), "big")))
-        return cls(snapshots=tuple(snaps))
-
-    def verify_unchanged(self) -> None:
-        current = SourceGenerationToken.from_paths([s[0] for s in self.snapshots])
-        if current.snapshots != self.snapshots:
-            raise AIWorkflowBoundaryError(
-                "SL_AI_SOURCE_GENERATION_CHANGED",
-                "underlying source changed or disappeared during active dataset epoch/index access",
-                suggested_next_step="Re-open the dataset on the new committed source generation.",
-            )
 
 
 class StreamingDataset:
@@ -106,11 +63,10 @@ class StreamingDataset:
     def __iter__(self) -> Iterator[ModelReadyBatch]:
         if self._closed:
             raise ShardLoomClosedError()
-        if self.source_generation is not None:
-            self.source_generation.verify_unchanged()
-
+        source = self._plan_factory()
+        generation = dataset_generation(source, self.source_generation)
         reader = _delivery(
-            self._plan_factory(), self.batch_spec, self.batch_size, self.drop_last,
+            source, self.batch_spec, self.batch_size, self.drop_last,
             worker_id=self.worker_id, num_workers=self.num_workers,
             shuffle_buffer_size=self.shuffle_buffer_size,
             rng=random.Random(f"{self.seed}:{self.epoch}:{self.worker_id}") if self.shuffle_buffer_size else None,
@@ -119,11 +75,11 @@ class StreamingDataset:
         try:
             with closing(reader):
                 for batch in reader:
-                    if self.source_generation is not None:
-                        self.source_generation.verify_unchanged()
+                    if generation is not None:
+                        generation.verify_unchanged()
                     yield batch
-                if not self._closed and self.source_generation is not None:
-                    self.source_generation.verify_unchanged()
+                if not self._closed and generation is not None:
+                    generation.verify_unchanged()
         finally:
             self._active_readers.discard(reader)
 
@@ -179,18 +135,16 @@ class IndexedDataset:
         if max_retained_bytes is not None and (type(max_retained_bytes) is not int or max_retained_bytes <= 0):
             raise AIWorkflowBoundaryError("SL_AI_INDEX_BUDGET", "max_retained_bytes must be a positive int")
 
-        if source_generation is not None:
-            source_generation.verify_unchanged()
         self.batch_spec = batch_spec
-        self.source_generation = source_generation
+        self.source_generation = dataset_generation(result_or_frame, source_generation)
         with closing(_validated_batches(result_or_frame, batch_spec, pa)) as batches:
             if max_retained_bytes is None:
                 self._table = pa.Table.from_batches(batches)
             else:
                 self._table = _retain_batches(batches, max_retained_bytes, pa)
         self.retained_bytes = self._table.get_total_buffer_size()
-        if source_generation is not None:
-            source_generation.verify_unchanged()
+        if self.source_generation is not None:
+            self.source_generation.verify_unchanged()
         self._closed = False
         self.last_unique_sorted_read: tuple[int, ...] = ()
 

@@ -3369,6 +3369,7 @@ pub fn is_sql_agg_name(name: &str) -> bool {
             | "variance"
             | "var"
             | "avg_exact"
+            | "sum_exact"
             | "stddev_pop"
             | "stddev_samp"
             | "stddev"

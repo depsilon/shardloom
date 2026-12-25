@@ -2201,8 +2201,10 @@ portable-serverless/Foundry acceptance unchanged.
   carries source positions through filters and computed ordering keys.
   The native plan checks eligible IDs and fuses vector scores with lexical hits.
   [Opt-in affine conversion](native-ai-data-workflows-2026-10-24.md#explicit-affine-comparison-contract)
-  compares both rankings on one input. Rebuild v1 lexical indexes. The local
-  CPU results leave scale, timing and the index ownership work open.
+  compares both rankings on one input. The [native lexical index](native-ai-data-workflows-2026-10-24.md#native-lexical-integration-contract)
+  shares expression, reduction, ranking and memory owners. Rebuild earlier
+  indexes for the v3 Vortex layout. File freshness uses the same selected
+  source inventories as execution. Scale and timing evidence remain open.
   Follow the [item-22 package](native-ai-data-workflows-2026-10-24.md), preserving
   typed model-ready batches, source generations, ownership and retrieval semantics.
   Execution checklist:
@@ -2213,8 +2215,8 @@ portable-serverless/Foundry acceptance unchanged.
   - [x] Complete exact filtered retrieval and the selected lexical/hybrid workflows.
   - [x] Verify mixed workflow fidelity, resources and feature-specific acceptance.
   - [x] Check computed ordering, row identity and explicit Int8 round trips.
-  - [ ] Move lexical tokenization, posting counts and scoring into shared native operations.
-  - [ ] Verify source scope, index ownership and bounded publication with the native index.
+  - [x] Move lexical tokenization, posting counts and scoring into shared native operations.
+  - [x] Verify source scope, index ownership and bounded publication with the native index.
   - [ ] Measure consumer and retrieval costs under the frozen quality and resource controls.
 
 #### Reconciled E2E Queue Before Version 1.3.0

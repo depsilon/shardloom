@@ -12,7 +12,7 @@ use shardloom_core::{BinaryOp, ComparisonOp, FloatPolicy, Result, UnaryOp};
 use std::collections::BTreeMap;
 use vortex::array::{
     ArrayRef, IntoArray, VortexSessionExecute as _,
-    arrays::{ChunkedArray, ConstantArray, ListArray, StructArray},
+    arrays::{ChunkedArray, ConstantArray, ListArray, PrimitiveArray, StructArray},
     dtype::{DType, Nullability, PType},
     memory::HostMemorySessionExt as _,
     scalar::Scalar,
@@ -559,6 +559,21 @@ impl Expression {
         args: &[Self],
         completed: Option<&[ArrayRef]>,
     ) -> Result<ArrayRef> {
+        if matches!(function, scalar::Function::ListLength) {
+            let array = args[0].evaluate_in_scope(input, context, completed)?;
+            if array.dtype() == &DType::Null {
+                return cast(&array, &self.dtype, context);
+            }
+            context.check_cancelled()?;
+            // Apply constructs a lazy function over the complete list. Resolve
+            // only its lengths here so a retained count cannot pin the values.
+            let mut execution = context.native_session().create_execution_ctx();
+            return array
+                .apply(&vortex::expr::list_length(vortex::expr::root()))
+                .and_then(|lengths| lengths.execute::<PrimitiveArray>(&mut execution))
+                .map(IntoArray::into_array)
+                .map_err(vortex_error);
+        }
         if let scalar::Function::Variant(kernel) = function {
             let value = args[0].evaluate_in_scope(input, context, completed)?;
             return kernel.evaluate(&value, &self.dtype, context);
@@ -886,7 +901,7 @@ pub(super) fn true_mask(
             &valid,
             None,
             &context.native_session().host_allocator(),
-            vortex_error,
+            |message| failed(&message),
             || context.check_cancelled(),
         )?,
         _ => return Err(failed("predicate requires a Boolean input column")),

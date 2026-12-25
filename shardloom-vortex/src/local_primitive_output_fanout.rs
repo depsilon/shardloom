@@ -205,6 +205,9 @@ impl<T> Staged<T> {
                     self.plans[index].target_path.display()
                 );
                 return Err(match error {
+                    ShardLoomError::MemoryReservationDenied(_) => {
+                        ShardLoomError::MemoryReservationDenied(message)
+                    }
                     ShardLoomError::Timeout(_) => ShardLoomError::Timeout(message),
                     ShardLoomError::Cancelled(_) => ShardLoomError::Cancelled(message),
                     _ => failed(&message),

@@ -9,7 +9,8 @@ from typing import Any
 
 from ._ai_contract import AIWorkflowBoundaryError, _finite, _id_type, _limit, _validate_identifier
 from ._compat import dataclass
-from ._lexical_index import LexicalIndex, _generation_id
+from ._lexical_index import LexicalIndex
+from ._source_generation import generation_id
 
 _ALLOWED_VECTOR_METRICS = frozenset({"cosine", "l2", "dot"})
 
@@ -242,18 +243,12 @@ def _check_ids(result, name):
 
 
 def _match_scores(ctx, frame, fields, spec, index, query):
-    import pyarrow as pa
-    from ._result_values import _arrow_type
     from .query import col
 
     id_dtype = fields[spec.id_column]
     if spec.id_column != index.id_column or _id_type(id_dtype) != index.id_type:
         raise AIWorkflowBoundaryError("SL_AI_DOCUMENT_ID", "lexical and vector document keys must agree")
-    matches = index._scores(query)
-    postings = ctx.from_arrow_table(pa.table({
-        "doc_id": pa.array(matches.keys(), type=_arrow_type(id_dtype, pa)),
-        "lexical_value": pa.array(matches.values(), type=pa.float64()),
-    }))
+    postings = index._scores(ctx, query)
     return frame.join(postings, on="doc_id", how="left").select(
         col("f.doc_id").alias("doc_id"), col("f.vector_value").alias("vector_value"),
         col("d.lexical_value").alias("lexical_value"),
@@ -332,7 +327,7 @@ def hybrid_search(
                          vector_hits=f.count("vector_value"), lexical_hits=f.count("lexical_value"))
     scored = _fusion_plan(ctx, observed, spec, fusion, rrf_k, float(vector_weight), float(lexical_weight))
     result = _result(_top(ctx, scored, "hybrid_score", "DESC", top_k), spec, "hybrid_score", "hybrid_score")
-    _generation_id(lexical_index.source_generation)
+    generation_id(lexical_index.source_generation, ctx)
     _verify_scores(result, eligible.client, "vector_value")
     metrics = _check_ids(result, "hybrid_population")
     return result, {

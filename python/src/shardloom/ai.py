@@ -22,7 +22,8 @@ from ._compact_vectors import COMPACT_VECTOR_EVAL_SCHEMA_VERSION, evaluate_scala
 from ._feature_pipeline import FITTED_PIPELINE_SCHEMA_VERSION, FeaturePipelineSpec, FittedFeaturePipeline
 from ._lexical_index import LEXICAL_INDEX_SCHEMA_VERSION, LexicalIndex
 from ._model_batches import ModelReadyBatch, TypedBatchSpec, deliver_typed_batches
-from ._model_datasets import IndexedDataset, SourceGenerationToken, StreamingDataset
+from ._model_datasets import IndexedDataset, StreamingDataset
+from ._source_generation import SourceGenerationToken
 from ._retrieval import VectorRetrievalSpec, exact_vector_search, hybrid_search
 
 

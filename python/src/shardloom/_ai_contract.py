@@ -67,6 +67,10 @@ def _validate_identifier(name: str, label: str = "column") -> str:
 
 
 def _read_state(path: str | os.PathLike[str]) -> dict[str, Any]:
+    return _parse_state(Path(path).read_text(encoding="utf-8"))
+
+
+def _parse_state(text: str) -> dict[str, Any]:
     """Read inert persisted state without accepting overwritten fields."""
     def unique_object(pairs):
         obj = {}
@@ -76,7 +80,7 @@ def _read_state(path: str | os.PathLike[str]) -> dict[str, Any]:
             obj[name] = value
         return obj
 
-    state = json.loads(Path(path).read_text(encoding="utf-8"), object_pairs_hook=unique_object)
+    state = json.loads(text, object_pairs_hook=unique_object)
     if not isinstance(state, dict):
         raise ValueError("saved state requires an object")
     return state

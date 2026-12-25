@@ -102,7 +102,11 @@ def _sql_numeric_rounding_projection_expression(expression: object) -> str:
 
 def _sql_computed_projection_expression(expression: object) -> str:
     if isinstance(expression, q.ColumnExpression):
-        if expression.source_bindings:
+        # A typed constructor has already validated its operands. Let the
+        # shared binder check types and arity, including for unknown schemas.
+        if expression.source_bindings or (
+            expression._declaration is not None and not expression._declaration.aliased
+        ):
             return expression.sql
         try:
             return q._normalize_expression_column(expression.sql)

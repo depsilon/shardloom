@@ -212,11 +212,21 @@ names, aliases, arities and type/null rules without opening data. The generated
 JSON extraction returns JSON text, including quotes around strings and `null`
 for JSON null; an absent path produces SQL null.
 
-Use `f.avg_exact("x")` or SQL `AVG_EXACT(x)` to retain integer and floating
-contributions through cancellation and round once to Float64. Primitive
-numeric inputs are supported. Nulls are ignored and an empty population
-returns NULL. The accumulator is larger than the ordinary average state.
-Window averages already use the same exact arithmetic.
+Use `f.sum_exact("x")` or `f.avg_exact("x")` (SQL `SUM_EXACT` and
+`AVG_EXACT`) to retain integer and floating contributions through
+cancellation and round once to Float64. Both accept primitive numeric
+inputs, ignore nulls and return NULL for an empty population. The reductions
+can share one accumulator for the same input and filter. It is larger than
+an ordinary average state. Window averages already use exact arithmetic.
+
+`f.alnum_tokens("body")` returns runs of ASCII letters and digits in order.
+Case and duplicates are preserved. Use `f.lower` first for lowercase tokens.
+`f.list_length("items")` counts entries including null elements. Null lists
+return NULL. `f.log1p("x")` computes the natural logarithm of one plus
+the input, including values so small that adding one first loses precision.
+SQL uses `ALNUM_TOKENS`, `LIST_LENGTH` and `LOG1P`. The
+[native lexical index](../architecture/native-ai-data-workflows-2026-10-24.md#native-lexical-integration-contract)
+uses these operations alongside ordinary grouping and ordering.
 
 `f.collect_set("region")` and SQL `COLLECT_SET(region)` return a typed list of
 distinct non-null scalar values in ascending key order. The result is NULL

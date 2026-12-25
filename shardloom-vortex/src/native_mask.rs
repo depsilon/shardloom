@@ -7,6 +7,17 @@ use vortex::{
     mask::{AllOr, Mask},
 };
 
+fn provider_error(
+    error: &vortex::error::VortexError,
+    fail: impl FnOnce(String) -> ShardLoomError,
+) -> ShardLoomError {
+    if crate::owned_buffers::is_owned_reservation_denial(error) {
+        ShardLoomError::MemoryReservationDenied(error.to_string())
+    } else {
+        fail(error.to_string())
+    }
+}
+
 /// Apply a bound native predicate on its original rows. Folding in an
 /// earlier decision while packing avoids an uncredited intermediate AND mask.
 pub(crate) fn bound_predicate(
@@ -27,7 +38,7 @@ pub(crate) fn bound_predicate(
         .clone()
         .apply_bound(filter)
         .and_then(|evaluated| evaluated.execute::<BoolArray>(context))
-        .map_err(|e| fail(e.to_string()))?;
+        .map_err(|e| provider_error(&e, &fail))?;
     if predicate.len() != array.len() || !predicate.as_ref().is_host() {
         return Err(fail(
             "native predicate must return one host Boolean per row".into(),
@@ -35,7 +46,7 @@ pub(crate) fn bound_predicate(
     }
     let valid = BoolArrayExt::validity(&predicate)
         .execute_mask(predicate.len(), context)
-        .map_err(|e| fail(e.to_string()))?;
+        .map_err(|e| provider_error(&e, &fail))?;
     truth(&predicate, &valid, prior, allocator, fail, || Ok(()))
 }
 
@@ -71,7 +82,7 @@ pub(crate) fn truth(
     pack(
         rows,
         allocator,
-        |e| fail(e.to_string()),
+        |e| provider_error(&e, fail),
         |start, end| {
             check()?;
             let present = mask_bit_word(valid, start, end);

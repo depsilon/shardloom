@@ -9,6 +9,9 @@ use std::borrow::Cow;
 #[path = "native_relational_dictionary_expression.rs"]
 mod dictionary;
 
+#[path = "native_relational_tokens.rs"]
+mod tokens;
+
 #[cfg(test)]
 #[path = "native_relational_scalar_batch_tests.rs"]
 mod tests;
@@ -21,6 +24,12 @@ impl Function {
         rows: usize,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Option<ArrayRef>> {
+        if matches!(self, Self::AlnumTokens) {
+            let [input] = columns else {
+                return Err(super::failed("alnum_tokens requires one text argument"));
+            };
+            return tokens::build(input, &expression.dtype, rows, context).map(Some);
+        }
         if let Self::StableBucket(bucket) = self {
             let [key] = columns else {
                 return Err(super::failed("stable_bucket requires one bound native key"));
@@ -39,6 +48,16 @@ impl Function {
             // into the non-null result would silently drop that bucket.
             return expression.build(rows, context, value).map(Some);
         }
+        self.prepared_text(expression, columns, rows, context)
+    }
+
+    fn prepared_text(
+        &self,
+        expression: &Expression,
+        columns: &[KeyColumn],
+        rows: usize,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Option<ArrayRef>> {
         let (values, pattern) = match (self, columns) {
             (Self::Regex(_), [KeyColumn::Variable(values), pattern]) => (values, Some(pattern)),
             (

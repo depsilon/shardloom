@@ -404,6 +404,48 @@ impl NativePlan {
         )
     }
 
+    /// Keep only the bound sources. Never bind batch or application readers
+    /// when acquiring local file generation evidence.
+    #[pyo3(signature = (*, resources=None, timeout=None))]
+    fn local_sources(
+        &self,
+        py: Python<'_>,
+        resources: Option<&NativeResources>,
+        timeout: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Option<super::source_generation::NativeLocalSources>> {
+        let declaration = self.declared_relation()?;
+        let token = self.session.begin_operation(timeout)?;
+        let resources = self.session.resources(resources).map_err(native_error)?;
+        py.detach(|| {
+            super::failure::with_resources(
+                &self.session.runtime,
+                resources,
+                &token,
+                |session, _, _| {
+                    declaration
+                        .local_sources(
+                            self.inputs.bindings.iter().map(Arc::as_ref),
+                            self.inputs
+                                .batches
+                                .iter()
+                                .map(|input| input.reference.as_str()),
+                            session,
+                            &token,
+                        )
+                        .map(|sources| {
+                            sources.map(|roots| {
+                                super::source_generation::NativeLocalSources(
+                                    roots,
+                                    Arc::downgrade(&self.session),
+                                )
+                            })
+                        })
+                },
+            )
+        })
+        .map_err(|failure| failure.into_python(native_error))
+    }
+
     /// Inspect native output metadata without executing a producer or consumer.
     /// Prepared execution state is neither populated nor reused by inspection.
     #[pyo3(signature = (*, resources=None, timeout=None))]

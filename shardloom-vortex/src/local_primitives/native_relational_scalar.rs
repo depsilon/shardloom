@@ -33,6 +33,9 @@ pub(in crate::local_primitives) enum TemporalArgument {
 
 pub(in crate::local_primitives) enum Function {
     StableBucket(Bucket),
+    AlnumTokens,
+    ListLength,
+    Log1p,
     Vector(Box<super::vector::Kernel>),
     Spatial(super::spatial::Kernel),
     Variant(Box<super::variant::Kernel>),
@@ -112,6 +115,9 @@ impl Function {
             | (Self::Floor, Self::Floor)
             | (Self::Ceil, Self::Ceil)
             | (Self::Round, Self::Round)
+            | (Self::AlnumTokens, Self::AlnumTokens)
+            | (Self::ListLength, Self::ListLength)
+            | (Self::Log1p, Self::Log1p)
             | (Self::Lower, Self::Lower)
             | (Self::Upper, Self::Upper)
             | (Self::Trim, Self::Trim)
@@ -193,7 +199,10 @@ impl Function {
         ) {
             return Ok(self.classify(columns[0].classification_value(row)?));
         }
-        if matches!(self, Self::Abs | Self::Floor | Self::Ceil | Self::Round) {
+        if matches!(
+            self,
+            Self::Abs | Self::Floor | Self::Ceil | Self::Round | Self::Log1p
+        ) {
             return self.numeric(&columns[0].raw_cell(row)?, dtype);
         }
         if let Self::Decimal { output, operation } = self {
@@ -312,6 +321,7 @@ impl Function {
             return Ok(Value::Float(
                 shardloom_core::float_policy::canonicalize_f64_result(match self {
                     Self::Abs => value.abs(),
+                    Self::Log1p => value.ln_1p(),
                     Self::Floor => value.floor(),
                     Self::Ceil => value.ceil(),
                     Self::Round => value.round(),

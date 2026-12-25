@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import ast
+from dataclasses import field
 import math
 
+from . import _deferred_expression as _deferred
 from ._compat import dataclass
 from .query import (
     ColumnExpression, _expression_inputs, _is_non_string_sequence, _normalize_expression_column,
@@ -66,6 +68,7 @@ class ComplexProjectionExpression:
     """A scoped ARRAY or STRUCT projection expression for local-source rows."""
 
     sql: str
+    _declaration: _deferred.Scalar | None = field(default=None, init=False, repr=False, compare=False)
 
     def __str__(self) -> str:
         return self.sql
@@ -101,10 +104,15 @@ def case_when(predicate: object, then_value: object, else_value: object) -> Colu
 
     then_branch = _sql_case_branch(then_value)
     else_branch = _sql_case_branch(else_value)
-    return ColumnExpression(
+    result = ColumnExpression(
         f"CASE WHEN {_predicate_sql(predicate)} THEN {then_branch} ELSE {else_branch} END",
         *_expression_inputs(predicate, then_value, else_value),
     )
+    from .query import PredicateExpression, _scalar_operand
+    if isinstance(predicate, (ColumnExpression, PredicateExpression)):
+        _deferred.attach(result, _deferred.call(
+            "case_when", predicate._declaration, _scalar_operand(then_value), _scalar_operand(else_value)))
+    return result
 
 
 def count_distinct(column_expression: object) -> ColumnExpression:
@@ -140,7 +148,8 @@ def array(*values: object) -> ComplexProjectionExpression:
     else:
         raw_values = values
     elements = ",".join(_sql_complex_projection_literal(value) for value in raw_values)
-    return ComplexProjectionExpression(f"ARRAY[{elements}]")
+    return _deferred.attach(ComplexProjectionExpression(f"ARRAY[{elements}]"),
+                            _deferred.list_literal(raw_values))
 
 
 def struct(*columns: object) -> ComplexProjectionExpression:

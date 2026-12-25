@@ -4117,17 +4117,21 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
             parquet.write_table(table, path, row_group_size=2)
             source = ctx.read_parquet(path)
             frame = source.group_by("g").agg(
-                exact=f.avg_exact("x"), integer_mean=f.avg_exact("i"),
+                exact=f.avg_exact("x"), total=f.sum_exact("x"),
+                integer_total=f.sum_exact("i"), integer_mean=f.avg_exact("i"),
                 ordinary=f.avg("x"), repeated=f.avg_exact("x"),
             ).sort("g")
             relation = self.native.Relation.scan(str(path)).aggregate(["g"], [
-                ("avg_exact", "x", "exact"), ("avg_exact", "i", "integer_mean"),
+                ("avg_exact", "x", "exact"), ("sum_exact", "x", "total"),
+                ("sum_exact", "i", "integer_total"), ("avg_exact", "i", "integer_mean"),
                 ("avg", "x", "ordinary"), ("avg_exact", "x", "repeated"),
             ]).sort([("g", False, None)])
-            sql = ("SELECT g, avg_exact(x) AS exact, avg_exact(i) AS integer_mean, "
+            sql = ("SELECT g, avg_exact(x) AS exact, sum_exact(x) AS total, "
+                   "sum_exact(i) AS integer_total, avg_exact(i) AS integer_mean, "
                    f"avg(x) AS ordinary, avg_exact(x) AS repeated FROM '{path}' GROUP BY g ORDER BY g")
             expected = {
-                "g": [1, 2, 3], "exact": [1/3, 2., None], "integer_mean": [1., 1., None],
+                "g": [1, 2, 3], "exact": [1/3, 2., None], "total": [1., 2., None],
+                "integer_total": [3., 1., None], "integer_mean": [1., 1., None],
                 "ordinary": [0., 2., None], "repeated": [1/3, 2., None],
             }
             for result in self.all_surfaces(frame, relation, sql):
@@ -4139,19 +4143,25 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
             self.assertFalse(list(workspace.iterdir()))
             multiple = ctx.sql(
                 "SELECT avg_exact(x) FILTER (WHERE g=1) AS part, avg_exact(x) AS all_rows, "
+                "sum_exact(x) FILTER (WHERE g=1) AS part_total, sum_exact(x) AS net, "
                 "avg_exact(x) FILTER (WHERE x<0) AS negatives, stddev_pop(x) AS deviation FROM src",
                 relations={"src": source},
             ).collect(check=True).to_arrow()
             self.assertEqual(multiple.column("part").to_pylist(), [1/3])
+            self.assertEqual(multiple.column("part_total").to_pylist(), [1.])
+            self.assertEqual(multiple.column("net").to_pylist(), [3.])
             self.assertEqual(multiple.column("all_rows").to_pylist(), [0.75])
             self.assertEqual(multiple.column("negatives").to_pylist(), [-1e16])
             self.assertGreater(multiple.column("deviation")[0].as_py(), 1e15)
             window = ctx.sql(
                 "SELECT avg_exact(x) OVER (PARTITION BY g ORDER BY pos ROWS BETWEEN UNBOUNDED "
-                "PRECEDING AND CURRENT ROW) AS running, pos FROM src ORDER BY pos",
+                "PRECEDING AND CURRENT ROW) AS running, sum_exact(x) OVER (PARTITION BY g "
+                "ORDER BY pos ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS total, "
+                "pos FROM src ORDER BY pos",
                 relations={"src": source},
             ).collect(check=True).to_arrow()
             self.assertEqual(window.column("running").to_pylist(), [1e16, 2., 5e15, 1/3, 2., None])
+            self.assertEqual(window.column("total").to_pylist(), [1e16, 2., 1e16, 1., 2., None])
 
     def test_collect_set_uses_distinct_native_values_across_surfaces_and_runs(self):
         import pyarrow.parquet as parquet

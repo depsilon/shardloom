@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from .functions import _call, _column, lit
+from .functions import _column, _scalar_call, lit
 from .query import ColumnExpression
 
 
@@ -94,9 +94,9 @@ def date_trunc_minute(value) -> ColumnExpression:
 
 def strptime(value, format) -> ColumnExpression:
     """Parse timestamp text using a native literal format."""
-    return _call("STRPTIME", _column(value), lit(format))
+    return _scalar_call("STRPTIME", _column(value), lit(format))
 
 
 def try_strptime(value, format) -> ColumnExpression:
     """Parse timestamp text with a native literal format, yielding null on parse failure."""
-    return _call("TRY_STRPTIME", _column(value), lit(format))
+    return _scalar_call("TRY_STRPTIME", _column(value), lit(format))

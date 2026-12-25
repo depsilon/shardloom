@@ -17,6 +17,12 @@ use shardloom_vortex::{
 mod owner;
 pub use owner::EmbeddedExecutionOwner;
 
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+#[path = "native_source_generations.rs"]
+mod generations;
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+pub use generations::LocalSourceSet;
+
 #[path = "native_runtime_plan.rs"]
 mod declaration;
 pub use declaration::NativeRelationDeclaration;
@@ -546,6 +552,32 @@ fn add_source_bindings<'a>(
     Ok(())
 }
 
+fn bound_request<'a>(
+    bindings: impl IntoIterator<Item = &'a SqlSourceBinding>,
+    batches: impl IntoIterator<Item = &'a str>,
+) -> Result<PublicWorkflowRouteRequest> {
+    let mut request = PublicWorkflowRouteRequest::new(String::new());
+    add_source_bindings(&mut request, bindings)?;
+    for name in batches {
+        if request
+            .source_bindings_mut()
+            .insert(
+                name.into(),
+                PublicSourceBinding {
+                    input_format: "memory".into(),
+                    source_schema: None,
+                    memory_input: None,
+                    table_snapshot: None,
+                },
+            )
+            .is_some()
+        {
+            return Err(failed("source reference is declared more than once"));
+        }
+    }
+    Ok(request)
+}
+
 /// Immutable source facts for static admission. Contains no handles, paths,
 /// source metadata or grants. A plan can retain this across actions.
 #[derive(Clone, Copy, Debug, Default)]
@@ -564,25 +596,7 @@ impl BoundSourceKinds {
         bindings: impl IntoIterator<Item = &'a SqlSourceBinding>,
         batches: impl IntoIterator<Item = &'a str>,
     ) -> Result<Self> {
-        let mut request = PublicWorkflowRouteRequest::new(String::new());
-        add_source_bindings(&mut request, bindings)?;
-        for name in batches {
-            if request
-                .source_bindings_mut()
-                .insert(
-                    name.into(),
-                    PublicSourceBinding {
-                        input_format: "memory".into(),
-                        source_schema: None,
-                        memory_input: None,
-                        table_snapshot: None,
-                    },
-                )
-                .is_some()
-            {
-                return Err(failed("source reference is declared more than once"));
-            }
-        }
+        let request = bound_request(bindings, batches)?;
         resident_relational::source_kinds(relation, &request)
     }
 }

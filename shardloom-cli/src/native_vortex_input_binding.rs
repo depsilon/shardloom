@@ -97,7 +97,7 @@ fn inspect_workspace(pool: &LiveMemoryPool, path_bytes: usize) -> Result<MemoryL
     pool.reserve(bytes)
 }
 
-fn local_path(input: &str) -> &Path {
+pub(super) fn local_path(input: &str) -> &Path {
     Path::new(input.strip_prefix("file://").unwrap_or(input))
 }
 
@@ -120,11 +120,20 @@ pub(super) fn bind(
     pool: &LiveMemoryPool,
     cancellation: &CancellationToken,
 ) -> Result<NativeVortexInputBinding> {
+    bind_checked(input, pool, cancellation, None)
+}
+
+pub(super) fn bind_checked(
+    input: &str,
+    pool: &LiveMemoryPool,
+    cancellation: &CancellationToken,
+    destination: Option<&Path>,
+) -> Result<NativeVortexInputBinding> {
     cancellation.check()?;
     let _inspection = inspect_workspace(pool, input.len())?;
     let path = local_path(input);
     let binding = if path.is_dir() {
-        directory_binding(path, pool, cancellation)?
+        directory_binding(path, pool, cancellation, destination)?
     } else if manifest_candidate(path) && path.is_file() {
         manifest_binding(path, pool, cancellation)?
     } else {
@@ -156,13 +165,14 @@ fn directory_binding(
     directory: &Path,
     pool: &LiveMemoryPool,
     cancellation: &CancellationToken,
+    destination: Option<&Path>,
 ) -> Result<NativeVortexInputBinding> {
     let mut binding = NativeVortexInputBinding::empty("local_directory", pool)?;
     // Explicit stack retains a reservation per open directory and never grows
     // the Rust call stack with nesting. Ancestor identities reject link cycles.
     let mut stack_lease = pool.reserve(0)?;
     let mut frames = Vec::new();
-    push_directory(directory, pool, &mut frames, &mut stack_lease)?;
+    push_directory(directory, pool, &mut frames, &mut stack_lease, destination)?;
     while let Some(frame) = frames.last_mut() {
         cancellation.check()?;
         let Some(entry) = frame.entries.next() else {
@@ -184,7 +194,7 @@ fn directory_binding(
         let path = entry.path();
         cancellation.check()?;
         if path.is_dir() {
-            push_directory(&path, pool, &mut frames, &mut stack_lease)?;
+            push_directory(&path, pool, &mut frames, &mut stack_lease, destination)?;
         } else if vortex_file(&path) {
             binding.push(&path)?;
         }
@@ -211,12 +221,16 @@ fn push_directory(
     pool: &LiveMemoryPool,
     frames: &mut Vec<DirectoryFrame>,
     stack_lease: &mut MemoryLease,
+    destination: Option<&Path>,
 ) -> Result<()> {
     reserve_additional(frames, 1, stack_lease)?;
     let lease = inspect_workspace(pool, path.as_os_str().len())?;
     let identity = path
         .canonicalize()
         .map_err(|error| io_error("directory identity", &error))?;
+    if destination.is_some_and(|output| output.starts_with(&identity)) {
+        return Err(failed("output would change the native input directory"));
+    }
     if frames.iter().any(|frame| frame.identity == identity) {
         return Err(failed(
             "native Vortex input directory contains a symbolic-link cycle",

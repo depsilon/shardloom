@@ -358,6 +358,21 @@ impl Binder<'_> {
         }
         let nullability = function_nullability(definition.null_rule, &args);
         let (dtype, kind) = match definition.type_rule {
+            ScalarTypeRule::ListLength => {
+                if !matches!(
+                    args[0].dtype,
+                    DType::List(..) | DType::FixedSizeList(..) | DType::Null
+                ) {
+                    return Err(failed("list_length requires a list or fixed-size list"));
+                }
+                (
+                    DType::Primitive(PType::U64, nullability),
+                    Kind::Function {
+                        function: Function::ListLength,
+                        args,
+                    },
+                )
+            }
             ScalarTypeRule::Conditional => {
                 let no = args.pop().expect("length bound");
                 let yes = args.pop().expect("length bound");
@@ -423,6 +438,8 @@ impl Binder<'_> {
             "is_infinite" => F::IsInfinite,
             "is_finite" => F::IsFinite,
             "signbit" => F::SignBit,
+            "log1p" => F::Log1p,
+            "alnum_tokens" => F::AlnumTokens,
             "abs" => F::Abs,
             "floor" => F::Floor,
             "ceil" => F::Ceil,
@@ -982,6 +999,12 @@ fn typed_function_dtype(
                 nullable,
             )
         }
+        T::NumericLog1p => {
+            if !matches!(first, DType::Primitive(..) | DType::Null) {
+                return Err(failed("log1p requires an integer or floating input"));
+            }
+            DType::Primitive(PType::F64, nullable)
+        }
         T::NumericAbs | T::NumericRound => {
             numeric(first)?;
             arithmetic_dtype(first, BinaryOp::Add, first)?
@@ -1026,10 +1049,10 @@ fn typed_function_dtype(
         T::VariantGet | T::VariantIsNull => {
             return Err(failed("Variant functions require native array binding"));
         }
-        T::Utf8 | T::Utf8Offsets | T::Utf8Length | T::Utf8Predicate => {
+        T::Utf8 | T::Utf8Offsets | T::Utf8Length | T::Utf8Tokens | T::Utf8Predicate => {
             return text_function_dtype(rule, args, nullable);
         }
-        T::Coalesce | T::NullIf | T::Conditional => {
+        T::Coalesce | T::NullIf | T::Conditional | T::ListLength => {
             return Err(failed(
                 "selected-operand function requires its dedicated binding",
             ));
@@ -1056,6 +1079,9 @@ fn text_function_dtype(
     }
     Ok(match rule {
         ScalarTypeRule::Utf8Length => DType::Primitive(PType::I64, nullable),
+        ScalarTypeRule::Utf8Tokens => {
+            DType::List(DType::Utf8(Nullability::NonNullable).into(), nullable)
+        }
         ScalarTypeRule::Utf8Predicate => DType::Bool(nullable),
         _ => DType::Utf8(nullable),
     })
