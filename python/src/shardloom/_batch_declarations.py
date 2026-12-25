@@ -13,7 +13,7 @@ class FrameBatches:
     __slots__ = ()
 
     def iter_batches(
-        self, *, batch_rows: int = 2048,
+        self, *, batch_rows: int = 2048, columnar: bool = False,
         memory_gb: int | None = None,
         memory_bytes: int | None = None,
         resources: ExecutionResources | None = None,
@@ -22,6 +22,10 @@ class FrameBatches:
         output_window_bytes: int = 0,
     ):
         """Consume native batches incrementally; use a with block for early close.
+
+        Set ``columnar=True`` to use Arrow IPC for a subprocess and leave
+        native batches in their existing columnar owner. This requires
+        PyArrow and an IPC-enabled CLI for subprocess execution.
 
         Opt into native two-batch delivery with ``output_window_bytes=4194304``;
         zero keeps ordinary demand. Other plans keep ordinary delivery when the
@@ -38,7 +42,7 @@ class FrameBatches:
         if inputs is None:
             raise ValueError("batch consumption requires an admitted native SQL declaration")
         return self.client.public_workflow_batches(
-            self._surface, batch_rows=batch_rows, **inputs,
+            self._surface, batch_rows=batch_rows, columnar=columnar, **inputs,
             output_window_bytes=output_window_bytes,
             evidence_level="production_admitted_local_workflow",
             **_terminal_resource_kwargs(memory_gb, max_parallelism, spill, inherited=self.resources, limits=self.resource_limits, memory_bytes=memory_bytes, resources=resources),
@@ -65,6 +69,9 @@ class NativeBatches:
 
 def workflow_batches(client, surface, batch_rows, input_batches, output_window_bytes, kwargs):
     output_window_bytes = validate_output_window_bytes(output_window_bytes)
+    columnar = kwargs.pop("columnar", False)
+    if type(columnar) is not bool:
+        raise ValueError("columnar must be a boolean")
     if client.transport == "native":
         request = dict(kwargs, surface=surface, input_batches=input_batches)
         if output_window_bytes:
@@ -90,4 +97,7 @@ def workflow_batches(client, surface, batch_rows, input_batches, output_window_b
     kwargs.setdefault("bounded", True)
     args = client._public_workflow_facade_args("run", surface, **kwargs)
     validate_inputs(kwargs.get("source_bindings"), input_batches)
-    return ResultBatchIterator(client, args, inputs=input_batches, batch_rows=batch_rows)
+    return ResultBatchIterator(
+        client, args, inputs=input_batches, batch_rows=batch_rows,
+        wire_format="arrow_ipc" if columnar else "json",
+    )

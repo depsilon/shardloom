@@ -15,13 +15,12 @@ DuckDB, Polars, or other external engine fallback is ever attempted.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Mapping, Sequence, Set as AbstractSet
+from collections.abc import Mapping, Sequence, Set as AbstractSet
 import hashlib
 import json
 import math
 import os
 from pathlib import Path
-import random
 import re
 import statistics
 import tempfile
@@ -29,79 +28,19 @@ from typing import Any
 
 from ._compat import dataclass
 from ._vector import normalize_metadata as normalize_vector_metadata
-from .errors import NO_FALLBACK_REASON, ShardLoomClosedError, ShardLoomError
-from .models import Diagnostic, FallbackStatus
+from ._ai_contract import AIWorkflowBoundaryError, AIWorkflowError, _validate_identifier
+from ._model_batches import ModelReadyBatch, TypedBatchSpec, deliver_typed_batches
+from ._model_datasets import IndexedDataset, SourceGenerationToken, StreamingDataset
 
 FITTED_PIPELINE_SCHEMA_VERSION = "shardloom.ai_fitted_feature_pipeline.v1"
 LEXICAL_INDEX_SCHEMA_VERSION = "shardloom.ai_lexical_index.v1"
 COMPACT_VECTOR_EVAL_SCHEMA_VERSION = "shardloom.ai_compact_vector_evaluation.v1"
 
-_SAFE_SQL_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z_0-9]*$")
 _TOKEN_RE = re.compile(r"[A-Za-z0-9]+")
-_ALLOWED_NULL_POLICIES = frozenset({"error", "allow", "drop_rows"})
 _ALLOWED_VECTOR_METRICS = frozenset({"cosine", "l2", "dot"})
 _ALLOWED_IMPUTE = frozenset({"mean", "median", "constant"})
 _ALLOWED_SCALE = frozenset({"standard", "minmax", "none"})
 _ALLOWED_FUSION = frozenset({"rrf", "weighted_sum"})
-
-
-class AIWorkflowError(ShardLoomError, RuntimeError):
-    """Explicit error raised by the ShardLoom AI workflow module (no fallback)."""
-
-    def __init__(
-        self,
-        code: str,
-        message: str,
-        *,
-        suggested_next_step: str = "Inspect schema, generation, or parameters and retry.",
-        category: str = "configuration",
-    ) -> None:
-        super().__init__(message)
-        self.code = code
-        self.fallback_attempted = False
-        self.external_engine_invoked = False
-        self.fallback = FallbackStatus(
-            attempted=False,
-            allowed=False,
-            engine=None,
-            reason=NO_FALLBACK_REASON,
-        )
-        self.diagnostics = (
-            Diagnostic(
-                code=code,
-                severity="error",
-                category=category,
-                message=message,
-                feature="ai_data_workflows",
-                reason=message,
-                suggested_next_step=suggested_next_step,
-                fallback=self.fallback,
-            ),
-        )
-
-
-class AIWorkflowBoundaryError(AIWorkflowError):
-    """Explicit shape, device, generation, or unsupported-boundary error."""
-
-
-def _validate_identifier(name: str, label: str = "column") -> str:
-    if not isinstance(name, str) or _SAFE_SQL_IDENTIFIER_RE.fullmatch(name) is None:
-        raise AIWorkflowBoundaryError(
-            "SL_AI_INVALID_IDENTIFIER",
-            f"{label} {name!r} must be a valid SQL identifier",
-        )
-    return name
-
-
-def _require_cpu(device: str) -> str:
-    normalized = str(device).strip().lower()
-    if normalized != "cpu":
-        raise AIWorkflowBoundaryError(
-            "SL_AI_UNSUPPORTED_DEVICE",
-            f"device={device!r} is unsupported; current ShardLoom AI batch delivery executes on 'cpu' only",
-            suggested_next_step="Set device='cpu' and perform any downstream accelerator copy explicitly.",
-        )
-    return "cpu"
 
 
 def _normalize_finite_vector(vector: Sequence[float]) -> tuple[float, ...]:
@@ -142,706 +81,57 @@ def _atomic_write_json(path: Path, payload: Mapping[str, Any]) -> None:
         tmp_path.unlink(missing_ok=True)
 
 
-# ---------------------------------------------------------------------------
-# Group 1: Model-ready typed batches
-# ---------------------------------------------------------------------------
-
-
-@dataclass(frozen=True, slots=True)
-class TypedBatchSpec:
-    """Explicit schema, shape, null, mutability, and CPU ownership contract."""
-
-    feature_columns: tuple[str, ...]
-    label_columns: tuple[str, ...] = ()
-    id_column: str | None = None
-    expected_shapes: Mapping[str, tuple[int, ...]] = ()
-    expected_dtypes: Mapping[str, str] = ()
-    allow_cast: bool = False
-    null_policy: str = "error"
-    writable: bool = False
-    device: str = "cpu"
-
-    def __post_init__(self) -> None:
-        if not self.feature_columns:
-            raise AIWorkflowBoundaryError(
-                "SL_AI_INVALID_BATCH_SPEC",
-                "TypedBatchSpec requires at least one feature column",
-            )
-        for col in self.feature_columns:
-            _validate_identifier(col, "feature column")
-        for col in self.label_columns:
-            _validate_identifier(col, "label column")
-        if self.id_column is not None:
-            _validate_identifier(self.id_column, "id_column")
-        if self.null_policy not in _ALLOWED_NULL_POLICIES:
-            raise AIWorkflowBoundaryError(
-                "SL_AI_INVALID_NULL_POLICY",
-                f"invalid null_policy={self.null_policy!r}; expected one of {sorted(_ALLOWED_NULL_POLICIES)}",
-            )
-        object.__setattr__(self, "device", _require_cpu(self.device))
-
-    @property
-    def selected_columns(self) -> tuple[str, ...]:
-        ordered: list[str] = []
-        if self.id_column is not None:
-            ordered.append(self.id_column)
-        for col in self.feature_columns:
-            if col not in ordered:
-                ordered.append(col)
-        for col in self.label_columns:
-            if col not in ordered:
-                ordered.append(col)
-        return tuple(ordered)
-
-
-@dataclass(frozen=True, slots=True)
-class ModelReadyBatch:
-    """Typed columnar batch preserving order, shapes, ownership, and provenance."""
-
-    batch_index: int
-    num_rows: int
-    feature_columns: tuple[str, ...]
-    label_columns: tuple[str, ...]
-    id_column: str | None
-    features: Mapping[str, Any]
-    labels: Mapping[str, Any]
-    ids: Any | None
-    record_batch: Any
-    device: str
-    ownership: str
-    writable: bool
-    copied: bool
-    python_rows_constructed: bool = False
-    fallback_attempted: bool = False
-    external_engine_invoked: bool = False
-
-    def writable_feature_buffers(self, column: str) -> list[bytearray]:
-        """Return writable bytearray copies of feature value buffers when writable=True."""
-
-        if not self.writable:
-            raise AIWorkflowBoundaryError(
-                "SL_AI_READONLY_BATCH",
-                f"batch feature {column!r} has shared read-only ownership; request writable=True to mutate",
-            )
-        if column not in self.features:
-            raise AIWorkflowBoundaryError(
-                "SL_AI_MISSING_COLUMN",
-                f"unknown feature column {column!r}",
-            )
-        arr = self.features[column]
-        target = arr.values if hasattr(arr, "values") else arr
-        return [bytearray(b.to_pybytes()) for b in target.buffers()[1:] if b is not None]
-
-
-def _collect_if_lazy(result_or_frame: Any) -> Any:
-    if hasattr(result_or_frame, "__arrow_c_stream__"):
-        return result_or_frame
-    if hasattr(result_or_frame, "collect") and callable(result_or_frame.collect):
-        return result_or_frame.collect(check=True)
-    raise AIWorkflowBoundaryError(
-        "SL_AI_INVALID_SOURCE",
-        "expected a ShardLoom LazyFrame or collected Result exposing __arrow_c_stream__",
-    )
-
-
-def _apply_dtype_and_shape_checks(batch: Any, spec: TypedBatchSpec, pa: Any) -> Any:
-    available = {batch.schema.field(i).name for i in range(len(batch.schema))}
-    for col in spec.selected_columns:
-        if col not in available:
-            raise AIWorkflowBoundaryError(
-                "SL_AI_MISSING_COLUMN",
-                f"declared column {col!r} absent from query result schema {sorted(available)}",
-            )
-
-    projected = batch.select(list(spec.selected_columns))
-
-    # Enforce null policy before converting/checking fixed shapes cleanly.
-    if spec.null_policy == "error":
-        for name in spec.selected_columns:
-            col = projected.column(name)
-            if col.null_count > 0:
-                raise AIWorkflowBoundaryError(
-                    "SL_AI_NULL_POLICY_VIOLATION",
-                    f"column {name!r} contains {col.null_count} nulls under null_policy='error'",
-                )
-    elif spec.null_policy == "drop_rows":
-        import pyarrow.compute as pc
-
-        mask = None
-        for name in spec.selected_columns:
-            col = projected.column(name)
-            valid = pc.is_valid(col)
-            mask = valid if mask is None else pc.and_kleene(mask, valid)
-        if mask is not None:
-            projected = projected.filter(mask)
-
-    arrays: list[Any] = []
-    fields: list[Any] = []
-    for name in spec.selected_columns:
-        col = projected.column(name)
-        field = projected.schema.field(name)
-
-        if name in spec.expected_dtypes:
-            target_str = str(spec.expected_dtypes[name]).strip().lower()
-            target_map = {
-                "float16": pa.float16(),
-                "float32": pa.float32(),
-                "float64": pa.float64(),
-                "int8": pa.int8(),
-                "int16": pa.int16(),
-                "int32": pa.int32(),
-                "int64": pa.int64(),
-                "uint8": pa.uint8(),
-                "uint16": pa.uint16(),
-                "uint32": pa.uint32(),
-                "uint64": pa.uint64(),
-                "bool": pa.bool_(),
-                "string": pa.string(),
-                "utf8": pa.string(),
-                "binary": pa.binary(),
-            }
-            if target_str not in target_map:
-                raise AIWorkflowBoundaryError(
-                    "SL_AI_INVALID_DTYPE",
-                    f"unsupported expected_dtype {target_str!r} for column {name!r}",
-                )
-            expected_type = target_map[target_str]
-            actual_elem_type = (
-                col.type.value_type
-                if (pa.types.is_list(col.type) or pa.types.is_fixed_size_list(col.type))
-                else col.type
-            )
-            if actual_elem_type != expected_type:
-                if not spec.allow_cast:
-                    raise AIWorkflowBoundaryError(
-                        "SL_AI_DTYPE_MISMATCH",
-                        f"column {name!r} has type {col.type}, expected element dtype {expected_type} (allow_cast=False)",
-                    )
-                if pa.types.is_fixed_size_list(col.type):
-                    col = col.cast(pa.list_(expected_type, col.type.list_size))
-                elif pa.types.is_list(col.type):
-                    col = col.cast(pa.list_(expected_type))
-                else:
-                    col = col.cast(expected_type)
-                field = pa.field(name, col.type, nullable=field.nullable)
-
-        if name in spec.expected_shapes:
-            shape = spec.expected_shapes[name]
-            if len(shape) != 1 or type(shape[0]) is not int or shape[0] <= 0:
-                raise AIWorkflowBoundaryError(
-                    "SL_AI_INVALID_SHAPE",
-                    f"expected_shapes currently supports positive 1D vector lengths, got {shape!r} for {name!r}",
-                )
-            expected_dim = shape[0]
-            if pa.types.is_fixed_size_list(col.type):
-                if col.type.list_size != expected_dim:
-                    raise AIWorkflowBoundaryError(
-                        "SL_AI_INVALID_SHAPE",
-                        f"column {name!r} has fixed size {col.type.list_size}, expected {expected_dim}",
-                    )
-            elif pa.types.is_list(col.type) or pa.types.is_large_list(col.type):
-                import pyarrow.compute as pc
-
-                if len(col) > 0:
-                    lengths = pc.list_value_length(col)
-                    mismatch = pc.any(pc.not_equal(lengths, expected_dim)).as_py()
-                    if mismatch:
-                        raise AIWorkflowBoundaryError(
-                            "SL_AI_INVALID_SHAPE",
-                            f"column {name!r} contains ragged or mismatched list lengths; expected uniform width {expected_dim}",
-                        )
-                # Canonicalize validated uniform list column to fixed_size_list.
-                if col.null_count == 0:
-                    if len(col) > 0:
-                        col = pa.FixedSizeListArray.from_arrays(col.values, expected_dim)
-                    else:
-                        col = pa.array([], type=pa.list_(col.type.value_type, expected_dim))
-                    field = pa.field(name, col.type, nullable=field.nullable)
-            else:
-                raise AIWorkflowBoundaryError(
-                    "SL_AI_INVALID_SHAPE",
-                    f"column {name!r} of type {col.type} cannot satisfy vector shape {shape!r}",
-                )
-
-        arrays.append(col)
-        fields.append(field)
-
-    out_batch = pa.RecordBatch.from_arrays(arrays, schema=pa.schema(fields))
-    if spec.writable:
-        # Clone into exclusive buffers via C++ Arrow IPC round-trip (zero Python row construction).
-        sink = pa.BufferOutputStream()
-        with pa.ipc.new_stream(sink, out_batch.schema) as writer:
-            writer.write_batch(out_batch)
-        with pa.ipc.open_stream(sink.getvalue()) as reader:
-            out_batch = reader.read_next_batch()
-    return out_batch
-
-
-def _make_model_ready_batch(batch_index: int, arrow_batch: Any, spec: TypedBatchSpec) -> ModelReadyBatch:
-    features = {col: arrow_batch.column(col) for col in spec.feature_columns}
-    labels = {col: arrow_batch.column(col) for col in spec.label_columns}
-    ids = arrow_batch.column(spec.id_column) if spec.id_column is not None else None
-    return ModelReadyBatch(
-        batch_index=batch_index,
-        num_rows=arrow_batch.num_rows,
-        feature_columns=spec.feature_columns,
-        label_columns=spec.label_columns,
-        id_column=spec.id_column,
-        features=features,
-        labels=labels,
-        ids=ids,
-        record_batch=arrow_batch,
-        device=spec.device,
-        ownership="exclusive_copy" if spec.writable else "shared_read_only",
-        writable=spec.writable,
-        copied=spec.writable,
-        python_rows_constructed=False,
-    )
-
-
-def deliver_typed_batches(
-    result_or_frame: Any,
-    spec: TypedBatchSpec,
-    *,
-    batch_size: int | None = None,
-    drop_last: bool = False,
-) -> Iterator[ModelReadyBatch]:
-    """Stream typed model-ready Arrow batches directly from a ShardLoom result."""
-
-    import pyarrow as pa
-
-    if batch_size is not None and (type(batch_size) is not int or batch_size <= 0):
-        raise AIWorkflowBoundaryError("SL_AI_INVALID_BATCH_SIZE", "batch_size must be a positive int")
-    result = _collect_if_lazy(result_or_frame)
-    reader = pa.RecordBatchReader.from_stream(result)
-    try:
-        pending_batches: list[Any] = []
-        pending_rows = 0
-        out_index = 0
-        for raw_batch in reader:
-            validated = _apply_dtype_and_shape_checks(raw_batch, spec, pa)
-            if validated.num_rows == 0:
-                continue
-            if batch_size is None:
-                yield _make_model_ready_batch(out_index, validated, spec)
-                out_index += 1
-                continue
-            pending_batches.append(validated)
-            pending_rows += validated.num_rows
-            while pending_rows >= batch_size:
-                combined = pa.Table.from_batches(pending_batches)
-                head = combined.slice(0, batch_size).combine_chunks().to_batches()
-                tail_table = combined.slice(batch_size)
-                pending_batches = tail_table.to_batches() if tail_table.num_rows > 0 else []
-                pending_rows = tail_table.num_rows
-                for piece in head:
-                    yield _make_model_ready_batch(out_index, piece, spec)
-                    out_index += 1
-
-        if batch_size is not None and pending_rows > 0 and not drop_last:
-            combined = pa.Table.from_batches(pending_batches).combine_chunks()
-            for piece in combined.to_batches():
-                if piece.num_rows > 0:
-                    yield _make_model_ready_batch(out_index, piece, spec)
-                    out_index += 1
-    finally:
-        reader.close()
-
-
-# ---------------------------------------------------------------------------
-# Group 2: Source generations, StreamingDataset, and IndexedDataset
-# ---------------------------------------------------------------------------
-
-
-@dataclass(frozen=True, slots=True)
-class SourceGenerationToken:
-    """Snapshot of backing source paths binding epoch/index validity to a generation."""
-
-    snapshots: tuple[tuple[str, bool, int, int], ...]
-
-    @classmethod
-    def from_paths(cls, paths: Sequence[str | os.PathLike[str]]) -> SourceGenerationToken:
-        snaps: list[tuple[str, bool, int, int]] = []
-        for raw in paths:
-            p = Path(raw).resolve()
-            if not p.exists():
-                snaps.append((str(p), False, 0, 0))
-            elif p.is_file():
-                st = p.stat()
-                snaps.append((str(p), True, st.st_size, st.st_mtime_ns))
-            else:
-                children = sorted(f for f in p.rglob("*") if f.is_file())
-                digest_acc = hashlib.sha256()
-                total_size = 0
-                max_mtime = 0
-                for child in children:
-                    st = child.stat()
-                    total_size += st.st_size
-                    max_mtime = max(max_mtime, st.st_mtime_ns)
-                    digest_acc.update(f"{child.name}:{st.st_size}:{st.st_mtime_ns};".encode("utf-8"))
-                snaps.append((str(p), True, total_size, max_mtime ^ int(digest_acc.hexdigest()[:12], 16)))
-        return cls(snapshots=tuple(snaps))
-
-    def verify_unchanged(self) -> None:
-        current = SourceGenerationToken.from_paths([s[0] for s in self.snapshots])
-        if current.snapshots != self.snapshots:
-            raise AIWorkflowBoundaryError(
-                "SL_AI_SOURCE_GENERATION_CHANGED",
-                "underlying source changed or disappeared during active dataset epoch/index access",
-                suggested_next_step="Re-open the dataset on the new committed source generation.",
-            )
-
-
-class StreamingDataset:
-    """Epoch-reproducible streaming loader over an executed ShardLoom query plan."""
-
-    def __init__(
-        self,
-        plan_factory: Callable[[], Any],
-        batch_spec: TypedBatchSpec,
-        *,
-        batch_size: int = 256,
-        drop_last: bool = False,
-        shuffle_buffer_size: int = 0,
-        seed: int = 0,
-        epoch: int = 0,
-        worker_id: int = 0,
-        num_workers: int = 1,
-        source_generation: SourceGenerationToken | None = None,
-    ) -> None:
-        if type(batch_size) is not int or batch_size <= 0:
-            raise AIWorkflowBoundaryError("SL_AI_INVALID_BATCH_SIZE", "batch_size must be positive")
-        if type(shuffle_buffer_size) is not int or shuffle_buffer_size < 0:
-            raise AIWorkflowBoundaryError("SL_AI_INVALID_PARAM", "shuffle_buffer_size must be >= 0")
-        if type(num_workers) is not int or num_workers <= 0:
-            raise AIWorkflowBoundaryError("SL_AI_INVALID_PARAM", "num_workers must be positive")
-        if type(worker_id) is not int or not 0 <= worker_id < num_workers:
-            raise AIWorkflowBoundaryError("SL_AI_INVALID_PARAM", "worker_id must be in 0..num_workers")
-
-        self._plan_factory = plan_factory
-        self.batch_spec = batch_spec
-        self.batch_size = batch_size
-        self.drop_last = drop_last
-        self.shuffle_buffer_size = shuffle_buffer_size
-        self.shuffle_contract = "bounded_buffer_shuffle" if shuffle_buffer_size > 0 else "none"
-        self.seed = seed
-        self.epoch = epoch
-        self.worker_id = worker_id
-        self.num_workers = num_workers
-        self.source_generation = source_generation
-        self._closed = False
-        self._active_readers: list[Any] = []
-
-    def __iter__(self) -> Iterator[ModelReadyBatch]:
-        if self._closed:
-            raise ShardLoomClosedError()
-        if self.source_generation is not None:
-            self.source_generation.verify_unchanged()
-
-        import pyarrow as pa
-
-        result = _collect_if_lazy(self._plan_factory())
-        reader = pa.RecordBatchReader.from_stream(result)
-        self._active_readers.append(reader)
-        rng = random.Random(f"{self.seed}:{self.epoch}:{self.worker_id}")
-        reservoir_chunks: list[Any] = []
-        reservoir_rows = 0
-        global_row_cursor = 0
-        out_index = 0
-
-        try:
-            for raw_batch in reader:
-                if self._closed:
-                    break
-                if self.source_generation is not None:
-                    self.source_generation.verify_unchanged()
-                validated = _apply_dtype_and_shape_checks(raw_batch, self.batch_spec, pa)
-                n = validated.num_rows
-                if n == 0:
-                    continue
-                if self.num_workers > 1:
-                    worker_indices = [
-                        i
-                        for i in range(n)
-                        if (global_row_cursor + i) % self.num_workers == self.worker_id
-                    ]
-                    global_row_cursor += n
-                    if not worker_indices:
-                        continue
-                    validated = validated.take(worker_indices)
-                else:
-                    global_row_cursor += n
-
-                reservoir_chunks.append(validated)
-                reservoir_rows += validated.num_rows
-
-                if self.shuffle_buffer_size > 0 and reservoir_rows < max(self.shuffle_buffer_size, self.batch_size):
-                    continue
-
-                while reservoir_rows >= self.batch_size:
-                    if self.source_generation is not None:
-                        self.source_generation.verify_unchanged()
-                    table = pa.Table.from_batches(reservoir_chunks).combine_chunks()
-                    if self.shuffle_buffer_size > 0:
-                        pool_len = min(table.num_rows, max(self.shuffle_buffer_size, self.batch_size))
-                        perm = list(range(pool_len))
-                        rng.shuffle(perm)
-                        selected = perm[: self.batch_size]
-                        kept = perm[self.batch_size :] + list(range(pool_len, table.num_rows))
-                        out_batch = table.take(selected).combine_chunks().to_batches()[0]
-                        tail = table.take(kept) if kept else None
-                    else:
-                        out_batch = table.slice(0, self.batch_size).combine_chunks().to_batches()[0]
-                        tail = table.slice(self.batch_size) if table.num_rows > self.batch_size else None
-
-                    if self.batch_spec.writable:
-                        out_batch = _apply_dtype_and_shape_checks(out_batch, self.batch_spec, pa)
-                    yield _make_model_ready_batch(out_index, out_batch, self.batch_spec)
-                    out_index += 1
-                    reservoir_chunks = tail.to_batches() if tail is not None and tail.num_rows > 0 else []
-                    reservoir_rows = tail.num_rows if tail is not None else 0
-
-            # Flush remaining reservoir after source end
-            while reservoir_rows > 0 and not self._closed:
-                if self.source_generation is not None:
-                    self.source_generation.verify_unchanged()
-                table = pa.Table.from_batches(reservoir_chunks).combine_chunks()
-                if self.shuffle_buffer_size > 0:
-                    perm = list(range(table.num_rows))
-                    rng.shuffle(perm)
-                    table = table.take(perm)
-                pos = 0
-                while pos < table.num_rows:
-                    rem = table.num_rows - pos
-                    if rem < self.batch_size and self.drop_last:
-                        break
-                    take_n = min(self.batch_size, rem)
-                    out_batch = table.slice(pos, take_n).combine_chunks().to_batches()[0]
-                    if self.batch_spec.writable:
-                        out_batch = _apply_dtype_and_shape_checks(out_batch, self.batch_spec, pa)
-                    yield _make_model_ready_batch(out_index, out_batch, self.batch_spec)
-                    out_index += 1
-                    pos += take_n
-                reservoir_chunks = []
-                reservoir_rows = 0
-        finally:
-            try:
-                reader.close()
-            finally:
-                if reader in self._active_readers:
-                    self._active_readers.remove(reader)
-
-    def close(self) -> None:
-        self._closed = True
-        for reader in list(self._active_readers):
-            try:
-                reader.close()
-            except Exception:
-                pass
-        self._active_readers.clear()
-
-    def __enter__(self) -> StreamingDataset:
-        return self
-
-    def __exit__(self, *args: object) -> None:
-        self.close()
-
-
-class IndexedDataset:
-    """Indexed loader restoring arbitrary request order/multiplicity from sorted unique reads."""
-
-    shuffle_contract = "full_epoch_permutation"
-
-    def __init__(
-        self,
-        result_or_frame: Any,
-        batch_spec: TypedBatchSpec,
-        *,
-        source_generation: SourceGenerationToken | None = None,
-    ) -> None:
-        import pyarrow as pa
-
-        if source_generation is not None:
-            source_generation.verify_unchanged()
-        self.batch_spec = batch_spec
-        self.source_generation = source_generation
-        result = _collect_if_lazy(result_or_frame)
-        reader = pa.RecordBatchReader.from_stream(result)
-        try:
-            reader_schema = reader.schema
-            validated_batches = [
-                _apply_dtype_and_shape_checks(raw, batch_spec, pa) for raw in reader
-            ]
-        finally:
-            reader.close()
-        if validated_batches:
-            self._table = pa.Table.from_batches(validated_batches).combine_chunks()
-        else:
-            empty_batch = _apply_dtype_and_shape_checks(
-                pa.RecordBatch.from_pylist([], schema=reader_schema), batch_spec, pa
-            )
-            self._table = pa.Table.from_batches([empty_batch])
-        self._closed = False
-        self.last_unique_sorted_read: tuple[int, ...] = ()
-
-    def _ensure_open(self) -> None:
-        if self._closed:
-            raise AIWorkflowBoundaryError(
-                "SL_AI_DATASET_CLOSED",
-                "IndexedDataset has been closed and released",
-            )
-        if self.source_generation is not None:
-            self.source_generation.verify_unchanged()
-
-    def __len__(self) -> int:
-        self._ensure_open()
-        return int(self._table.num_rows)
-
-    def take_batch(self, indices: Sequence[int], *, batch_index: int = 0) -> ModelReadyBatch:
-        self._ensure_open()
-        import pyarrow as pa
-
-        n = int(self._table.num_rows)
-        norm: list[int] = []
-        for idx in indices:
-            if type(idx) is not int or not 0 <= idx < n:
-                raise AIWorkflowBoundaryError(
-                    "SL_AI_INDEX_OUT_OF_RANGE",
-                    f"sample index {idx!r} out of range for dataset length {n}",
-                )
-            norm.append(idx)
-
-        # Adhere strictly to sorted unique index contract before scattering to requested order.
-        unique_sorted = sorted(set(norm))
-        self.last_unique_sorted_read = tuple(unique_sorted)
-        if not unique_sorted:
-            empty_batch = pa.RecordBatch.from_pylist([], schema=self._table.schema)
-            return _make_model_ready_batch(batch_index, empty_batch, self.batch_spec)
-
-        unique_tbl = self._table.take(unique_sorted)
-        pos_map = {orig_idx: pos for pos, orig_idx in enumerate(unique_sorted)}
-        scatter = [pos_map[orig_idx] for orig_idx in norm]
-        scattered = unique_tbl.take(scatter).combine_chunks().to_batches()[0]
-        if self.batch_spec.writable:
-            scattered = _apply_dtype_and_shape_checks(scattered, self.batch_spec, pa)
-        return _make_model_ready_batch(batch_index, scattered, self.batch_spec)
-
-    def __getitem__(self, item: int | Sequence[int]) -> ModelReadyBatch:
-        if type(item) is int:
-            return self.take_batch([item])
-        return self.take_batch(item)
-
-    def epoch_indices(
-        self,
-        epoch: int = 0,
-        *,
-        seed: int = 0,
-        shuffle: bool = True,
-        worker_id: int = 0,
-        num_workers: int = 1,
-    ) -> list[int]:
-        self._ensure_open()
-        if type(num_workers) is not int or num_workers <= 0 or not 0 <= worker_id < num_workers:
-            raise AIWorkflowBoundaryError("SL_AI_INVALID_PARAM", "invalid worker_id/num_workers")
-        all_indices = list(range(self._table.num_rows))
-        if shuffle:
-            random.Random(f"{seed}:{epoch}").shuffle(all_indices)
-        return [idx for pos, idx in enumerate(all_indices) if pos % num_workers == worker_id]
-
-    def iter_epoch_batches(
-        self,
-        batch_size: int,
-        *,
-        epoch: int = 0,
-        seed: int = 0,
-        shuffle: bool = True,
-        drop_last: bool = False,
-        worker_id: int = 0,
-        num_workers: int = 1,
-    ) -> Iterator[ModelReadyBatch]:
-        indices = self.epoch_indices(
-            epoch=epoch, seed=seed, shuffle=shuffle, worker_id=worker_id, num_workers=num_workers
-        )
-        b_idx = 0
-        for pos in range(0, len(indices), batch_size):
-            chunk = indices[pos : pos + batch_size]
-            if len(chunk) < batch_size and drop_last:
-                break
-            yield self.take_batch(chunk, batch_index=b_idx)
-            b_idx += 1
-
-    def close(self) -> None:
-        self._closed = True
-        self._table = None
-
-    def __enter__(self) -> IndexedDataset:
-        return self
-
-    def __exit__(self, *args: object) -> None:
-        self.close()
-
 
 def as_torch_iterable_dataset(streaming_ds: StreamingDataset) -> Any:
-    """Wrap a ShardLoom StreamingDataset as a torch.utils.data.IterableDataset if torch is installed."""
+    """Yield model batches with DataLoader(batch_size=None).
 
+    Each stream has one producer. Spawned workers require a serializable
+    factory that creates the plan in the worker. Use num_workers=0 for live
+    native handles, or an indexed dataset for parallel sampling.
+    """
     try:
-        from torch.utils.data import IterableDataset
+        from ._torch_datasets import TorchStream
     except ImportError as error:
         raise AIWorkflowBoundaryError(
-            "SL_AI_OPTIONAL_DEPENDENCY_MISSING",
-            "optional dependency 'torch' is not installed for as_torch_iterable_dataset()",
+            "SL_AI_OPTIONAL_DEPENDENCY_MISSING", "as_torch_iterable_dataset requires torch"
         ) from error
-
-    class _ShardLoomTorchIterable(IterableDataset):  # type: ignore[misc]
-        def __init__(self, ds: StreamingDataset) -> None:
-            self._ds = ds
-
-        def __iter__(self):
-            return iter(self._ds)
-
-    return _ShardLoomTorchIterable(streaming_ds)
+    return TorchStream(streaming_ds)
 
 
 def as_torch_map_dataset(indexed_ds: IndexedDataset) -> Any:
-    """Wrap a ShardLoom IndexedDataset as a torch.utils.data.Dataset if torch is installed."""
-
+    """Sample retained results with DataLoader(batch_size=None) and scalar or grouped indices."""
     try:
-        from torch.utils.data import Dataset
+        from ._torch_datasets import TorchIndex
     except ImportError as error:
         raise AIWorkflowBoundaryError(
-            "SL_AI_OPTIONAL_DEPENDENCY_MISSING",
-            "optional dependency 'torch' is not installed for as_torch_map_dataset()",
+            "SL_AI_OPTIONAL_DEPENDENCY_MISSING", "as_torch_map_dataset requires torch"
         ) from error
+    return TorchIndex(indexed_ds)
 
-    class _ShardLoomTorchDataset(Dataset):  # type: ignore[misc]
-        def __init__(self, ds: IndexedDataset) -> None:
-            self._ds = ds
 
-        def __len__(self) -> int:
-            return len(self._ds)
+def _model_tables(source: StreamingDataset):
+    from contextlib import closing
+    import pyarrow as pa
 
-        def __getitem__(self, idx: int):
-            return self._ds.take_batch([idx])
-
-    return _ShardLoomTorchDataset(indexed_ds)
+    with closing(iter(source)) as batches:
+        for batch in batches:
+            yield batch.batch_index, pa.Table.from_batches([batch.record_batch])
 
 
 def as_hf_iterable_dataset(streaming_ds: StreamingDataset) -> Any:
-    """Wrap a ShardLoom StreamingDataset as a Hugging Face IterableDataset if datasets is installed."""
-
+    """Deliver Arrow tables with dataset.iter(batch_size=...) including ids and labels."""
     try:
-        import datasets as hf_datasets
+        from datasets import IterableDataset
+        from datasets.iterable_dataset import ArrowExamplesIterable
     except ImportError as error:
         raise AIWorkflowBoundaryError(
             "SL_AI_OPTIONAL_DEPENDENCY_MISSING",
-            "optional dependency 'datasets' is not installed for as_hf_iterable_dataset()",
+            "as_hf_iterable_dataset requires datasets with an ArrowExamplesIterable provider",
         ) from error
-
-    def _gen():
-        for batch in streaming_ds:
-            yield batch.features
-
-    return hf_datasets.IterableDataset.from_generator(_gen)
+    # The generator builder fingerprints its closure, including any live Rust
+    # plan. Use the Arrow provider directly and leave conversion to the caller.
+    tables = ArrowExamplesIterable(_model_tables, {"source": streaming_ds})
+    return IterableDataset(tables).with_format("arrow")
 
 
 # ---------------------------------------------------------------------------

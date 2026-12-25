@@ -19,6 +19,7 @@ SRC = ROOT / "python" / "src"
 if importlib.util.find_spec("shardloom") is None and str(SRC) not in sys.path:
     sys.path.append(str(SRC))
 
+from shardloom.errors import ShardLoomCommandError
 from shardloom.ai import (
     AIWorkflowBoundaryError,
     FeaturePipelineSpec,
@@ -154,6 +155,320 @@ class AIWorkflowNativeIntegrationTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory(prefix="shardloom-ai-")
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
+
+    def test_batch_contract_respects_sliced_vectors_and_nullable_large_lists(self) -> None:
+        pa = self.pa
+        for kind in (pa.list_, pa.large_list):
+            feature = pa.array([[95, 96], [1, 2], [3, 4], [97, 98]], type=kind(pa.int32()))
+            view = pa.table({"x": feature}).slice(1, 2)
+            spec = TypedBatchSpec(("x",), expected_shapes={"x": (2,)}, expected_dtypes={"x": "int32"})
+            expected = [[1, 2], [3, 4]]
+            with self.subTest(layout=kind.__name__):
+                observed = list(deliver_typed_batches(view, spec))
+                self.assertEqual([b.num_rows for b in observed], [2])
+                self.assertEqual(observed[0].features["x"].to_pylist(), expected)
+                with IndexedDataset(view, spec) as index:
+                    self.assertEqual(index.take_batch([1, 0, 1]).features["x"].to_pylist(), expected[::-1] + [[3, 4]])
+                allowed = TypedBatchSpec(("x",), expected_shapes={"x": (2,)}, null_policy="allow")
+                view = pa.table({"x": pa.array([[0, 1], None, [4, 5]], type=kind(pa.int32()))}).slice(1, 2)
+                result = next(deliver_typed_batches(view, allowed))
+                self.assertEqual(result.features["x"].type, pa.list_(pa.int32(), 2))
+                self.assertEqual(result.features["x"].to_pylist(), [None, [4, 5]])
+
+    def test_batch_contract_streams_join_once_without_collecting_or_reopening(self) -> None:
+        import shardloom as sl
+        from shardloom.query import LazyFrame
+
+        path = self.root / "rows.parquet"
+        self.pq.write_table(self.pa.table({"id": [2, 1, 3], "value": [5, 3, -8]}), path)
+        spec = TypedBatchSpec(("value",), ("label",), "id")
+        with sl.context(transport="native", memory_bytes=64 << 20, max_parallelism=1) as ctx:
+            labels = ctx.from_arrow_table(self.pa.table({"id": [1, 1, 2], "label": [9, 10, 7]}))
+            plan = ctx.sql(
+                "SELECT a.id AS id, a.value AS value, b.label AS label FROM a JOIN b ON a.id = b.id "
+                "WHERE a.value > 0 ORDER BY a.id, b.label",
+                relations={"a": ctx.read_parquet(path), "b": labels},
+            )
+            streams = []
+            produce = LazyFrame.iter_batches
+
+            def stream(source, **kwargs):
+                streams.append(produce(source, **kwargs))
+                return streams[-1]
+
+            with patch.object(LazyFrame, "collect", side_effect=AssertionError("eager row collection")), \
+                    patch.object(LazyFrame, "iter_batches", stream):
+                for batches in (
+                    deliver_typed_batches(plan, spec, batch_size=2),
+                    StreamingDataset(lambda: plan, spec, batch_size=2),
+                ):
+                    first, last = batches
+                    self.assertEqual(first.ids.to_pylist(), [1, 1])
+                    self.assertEqual(first.labels["label"].to_pylist(), [9, 10])
+                    self.assertEqual(last.ids.to_pylist(), [2])
+                with IndexedDataset(plan, spec) as retained:
+                    self.assertEqual(retained.take_batch([2, 0, 1]).labels["label"].to_pylist(), [7, 9, 10])
+            self.assertEqual(len(streams), 3)
+            self.assertTrue(all(s.report.envelope.status == "success" for s in streams))
+        self.assertEqual(first.features["value"].to_pylist(), [3, 3])
+
+    def test_batch_contract_stops_on_close_and_validates_empty_schema(self) -> None:
+        source = self.pa.table({"n": range(15)})
+        spec = TypedBatchSpec(("n",))
+        for shuffle in (0, 7):
+            loader = StreamingDataset(lambda: source, spec, batch_size=3, shuffle_buffer_size=shuffle)
+            it = iter(loader)
+            first = next(it)
+            loader.close()
+            self.assertEqual(list(it), [])
+            self.assertEqual(first.num_rows, 3)
+        with self.assertRaises(AIWorkflowBoundaryError) as missing:
+            list(deliver_typed_batches(source.slice(0, 0), TypedBatchSpec(("wrong",))))
+        self.assertEqual(missing.exception.code, "SL_AI_MISSING_COLUMN")
+
+    def test_batch_contract_shuffle_is_independent_of_source_chunks_and_flushes_once(self) -> None:
+        source = self.pa.table({"n": range(31)})
+        spec = TypedBatchSpec(("n",))
+        variants = [source, self.pa.Table.from_batches(source.to_batches(max_chunksize=4))]
+        orders = []
+        for table in variants:
+            loader = StreamingDataset(lambda: table, spec, batch_size=3, shuffle_buffer_size=7, seed=5)
+            batches = list(loader)
+            self.assertEqual([b.num_rows for b in batches], [3] * 10 + [1])
+            self.assertEqual([b.batch_index for b in batches], list(range(11)))
+            order = [v for b in batches for v in b.features["n"].to_pylist()]
+            self.assertEqual(sorted(order), list(range(31)))
+            orders.append(order)
+        self.assertEqual(*orders)
+
+    def test_batch_contract_retains_tensor_shape_permutation_and_writable_slices(self) -> None:
+        import shardloom as sl
+        from shardloom import types as t
+
+        tensor = t.fixed_shape_tensor(t.int32(nullable=False), [2, 2], permutation=[1, 0])
+        rows = [{"id": 4, "x": [5, 6, 7, 8]}, {"id": 5, "x": [2, 3, 4, 5]}]
+        spec = TypedBatchSpec(("x",), id_column="id", expected_shapes={"x": (2, 2)}, writable=True)
+        with sl.context(transport="native", memory_bytes=64 << 20, max_parallelism=1) as ctx:
+            plan = ctx.from_rows(rows, schema={"id": t.int64(), "x": tensor})
+            result = plan.collect()
+            table = result.to_arrow()
+            for source in (plan, result, table):
+                first, second = deliver_typed_batches(source, spec, batch_size=1)
+                self.assertTrue(first.record_batch.schema.equals(table.schema, check_metadata=True))
+                self.assertEqual(second.features["x"].to_pylist(), [[2, 3, 4, 5]])
+                self.assertEqual(len(second.writable_feature_buffers("x")[0]), 16)
+                values = second.features["x"].values
+                self.assertEqual(values.offset, 0)
+                memoryview(values.buffers()[1]).cast("i")[0] = 99
+                self.assertEqual(second.features["x"].to_pylist(), [[99, 3, 4, 5]])
+                self.assertEqual(first.features["x"].to_pylist(), [[5, 6, 7, 8]])
+                self.assertEqual(result.to_arrow().column("x").to_pylist()[1], [2, 3, 4, 5])
+            with self.assertRaises(AIWorkflowBoundaryError) as rank:
+                list(deliver_typed_batches(plan, TypedBatchSpec(("x",), expected_shapes={"x": (4,)})))
+            self.assertEqual(rank.exception.code, "SL_AI_INVALID_SHAPE")
+
+    def test_batch_contract_vector_null_policy_aligns_ids_and_labels_before_sharding(self) -> None:
+        pa = self.pa
+        for kind in (pa.list_(pa.int32(), 2), pa.list_(pa.int32()), pa.large_list(pa.int32())):
+            values = pa.array([[None, 0], [1, 2], [3, None], None, [5, 6], [7, 8], [9, None]], type=kind)
+            source = pa.table({"id": range(7), "x": values, "label": range(10, 17)}).slice(1, 5)
+            with self.assertRaises(AIWorkflowBoundaryError) as nulls:
+                list(deliver_typed_batches(source.slice(0, 2), TypedBatchSpec(("x",))))
+            self.assertEqual(nulls.exception.code, "SL_AI_NULL_POLICY_VIOLATION")
+            valid = source.slice(0, 1)
+            self.assertEqual(next(deliver_typed_batches(valid, TypedBatchSpec(("x",)))).num_rows, 1)
+            spec = TypedBatchSpec(("x",), ("label",), "id", null_policy="drop_rows",
+                                  expected_shapes={"x": (2,)}, expected_dtypes={"x": "float32"}, allow_cast=True)
+            for worker, expected in enumerate(([1, 5], [4])):
+                batches = list(StreamingDataset(lambda: source, spec, batch_size=2,
+                                                 worker_id=worker, num_workers=2))
+                self.assertEqual(len(batches), 1)
+                self.assertEqual(batches[0].ids.to_pylist(), expected)
+                self.assertEqual(batches[0].labels["label"].to_pylist(), [10 + i for i in expected])
+                self.assertEqual(batches[0].features["x"].type, pa.list_(pa.float32(), 2))
+
+    def test_batch_contract_generation_rejects_replaced_and_retargeted_sources(self) -> None:
+        source = self.root / "original"
+        source.write_bytes(b"old")
+        alias = self.root / "reference"
+        alias.symlink_to(source)
+        original = source.stat()
+        gen = SourceGenerationToken.from_paths([source])
+        rebound = SourceGenerationToken.from_paths([alias])
+        other = self.root / "other"
+        other.write_bytes(b"new")
+        os.utime(other, ns=(original.st_atime_ns, original.st_mtime_ns))
+        alias.unlink()
+        alias.symlink_to(other)
+        with self.assertRaises(AIWorkflowBoundaryError):
+            rebound.verify_unchanged()
+        gen.verify_unchanged()
+        table = self.pa.table({"id": range(4)})
+        spec = TypedBatchSpec(("id",))
+        with StreamingDataset(lambda: table, spec, batch_size=1, source_generation=gen) as stream:
+            it = iter(stream)
+            self.assertEqual(next(it).features["id"].to_pylist(), [0])
+            os.replace(other, source)
+            with self.assertRaises(AIWorkflowBoundaryError) as changed:
+                next(it)
+            self.assertEqual(changed.exception.code, "SL_AI_SOURCE_GENERATION_CHANGED")
+            self.assertFalse(stream._active_readers)
+
+    def test_batch_contract_source_failure_and_partial_close_drain_native_owners(self) -> None:
+        import shardloom as sl
+        from shardloom.query import LazyFrame
+
+        spec = TypedBatchSpec(("x",))
+        with sl.context(transport="native", memory_bytes=64 << 20, max_parallelism=1) as ctx:
+            frame = ctx.from_arrow_table(self.pa.table({"x": range(13)}))
+            stream = StreamingDataset(lambda: frame, spec, batch_size=2)
+            iterator = iter(stream)
+            retained = next(iterator)
+            self.assertTrue(frame.client._batch_streams)
+            stream.close()
+            self.assertFalse(frame.client._batch_streams)
+            self.assertEqual(list(iterator), [])
+            self.assertEqual(retained.features["x"].to_pylist(), [0, 1])
+            with self.assertRaisesRegex(ShardLoomCommandError, "absent"):
+                list(deliver_typed_batches(frame, TypedBatchSpec(("absent",))))
+            self.assertFalse(frame.client._batch_streams)
+            produce = LazyFrame.iter_batches
+
+            def incomplete(source, **kwargs):
+                reader = produce(source, **kwargs)
+
+                class Truncated:
+                    report = None
+
+                    def __enter__(self):
+                        return self
+
+                    def __exit__(self, *args):
+                        reader.close()
+
+                    def __iter__(self):
+                        yield next(reader)
+
+                return Truncated()
+
+            with patch.object(LazyFrame, "iter_batches", incomplete):
+                with self.assertRaises(AIWorkflowBoundaryError) as missing:
+                    list(deliver_typed_batches(frame, spec, batch_size=2))
+                self.assertEqual(missing.exception.code, "SL_AI_INVALID_SOURCE")
+            self.assertFalse(frame.client._batch_streams)
+
+    def test_batch_contract_no_foreign_collect_and_bad_indices_or_batch_sizes(self) -> None:
+        class Foreign:
+            def collect(self, **kwargs):
+                raise AssertionError("foreign evaluation")
+
+        spec = TypedBatchSpec(("id",))
+        with self.assertRaises(AIWorkflowBoundaryError) as bad:
+            list(deliver_typed_batches(Foreign(), spec))
+        self.assertEqual(bad.exception.code, "SL_AI_INVALID_SOURCE")
+        with IndexedDataset(self.pa.table({"id": [4, 2, 1]}), spec) as ds:
+            for invalid in (True, 0, -1):
+                with self.assertRaises(AIWorkflowBoundaryError):
+                    list(ds.iter_epoch_batches(invalid))
+            self.assertEqual(ds.take_batch([0, 1]).features["id"].to_pylist(), [4, 2])
+            with self.assertRaises(AIWorkflowBoundaryError):
+                ds.take_batch([3])
+
+    def test_batch_contract_pushes_only_the_declared_columns_into_the_shared_scan(self) -> None:
+        import shardloom as sl
+        from shardloom.query import LazyFrame
+
+        source = self.root / "project.parquet"
+        self.pq.write_table(self.pa.table({
+            "id": range(2100), "x": range(2100), "decision": [True] * 2100,
+            "payload": [b"hidden media"] * 2100, "other": ["unused"] * 2100,
+        }), source)
+        native = LazyFrame.iter_batches
+        readers = []
+
+        def capture(frame, **options):
+            stream = native(frame, **options)
+            readers.append(stream)
+            return stream
+
+        spec = TypedBatchSpec(("x",), id_column="id")
+        with sl.context(transport="native", memory_bytes=64 << 20, max_parallelism=1) as ctx:
+            frame = ctx.read_parquet(source)
+            with patch.object(LazyFrame, "iter_batches", capture):
+                for loader in (deliver_typed_batches(frame, spec), StreamingDataset(lambda: frame, spec)):
+                    self.assertEqual([value for batch in loader for value in batch.ids.to_pylist()], list(range(2100)))
+                with IndexedDataset(frame, spec) as ds:
+                    self.assertEqual(ds.take_batch([2099, 4, 4]).ids.to_pylist(), [2099, 4, 4])
+            self.assertEqual(len(readers), 3)
+            for reader in readers:
+                evidence = reader.report.envelope
+                self.assertEqual(evidence.field_int("native_source_demand_available_columns"), 5)
+                self.assertEqual(evidence.field_int("native_source_demand_projected_columns"), 2)
+                self.assertEqual(evidence.field_int("native_source_demand_physical_leaf_columns"), 2)
+            self.assertEqual(frame.collect().to_arrow().num_columns, 5)
+
+    def test_batch_contract_retained_index_caps_buffers_and_releases_rejected_sources(self) -> None:
+        import shardloom as sl
+
+        values = self.pa.table({"x": range(256)})
+        split = self.pa.Table.from_batches(values.to_batches(max_chunksize=1))
+        size = values.get_total_buffer_size()
+        spec = TypedBatchSpec(("x",))
+        with IndexedDataset(split, spec, max_retained_bytes=size) as ds:
+            self.assertEqual(ds.retained_bytes, size)
+            self.assertEqual(ds.take_batch([42, 1, 42]).features["x"].to_pylist(), [42, 1, 42])
+        with self.assertRaises(AIWorkflowBoundaryError) as denied:
+            IndexedDataset(values.slice(4, 1), spec, max_retained_bytes=size - 1)
+        self.assertEqual(denied.exception.code, "SL_AI_INDEX_BUDGET")
+        for limit in (-2, True, 0):
+            with self.assertRaises(AIWorkflowBoundaryError):
+                IndexedDataset(values, spec, max_retained_bytes=limit)
+        with sl.context(transport="native", memory_bytes=64 << 20, max_parallelism=1) as ctx:
+            frame = ctx.from_arrow_table(values)
+            with self.assertRaises(AIWorkflowBoundaryError):
+                IndexedDataset(frame, spec, max_retained_bytes=1)
+            self.assertFalse(frame.client._batch_streams)
+            self.assertEqual(next(deliver_typed_batches(frame, spec)).num_rows, 256)
+
+    def test_batch_contract_writable_view_and_dictionary_buffers_are_detached(self) -> None:
+        pa = self.pa
+        strings = ["a" * 128, "b" * 64]
+        array = pa.array(strings).dictionary_encode()
+        data = pa.table({"dict": array, "view": pa.array(strings, type=pa.string_view())})
+        batch = next(deliver_typed_batches(data, TypedBatchSpec(("dict", "view"), writable=True)))
+        for name in ("dict", "view"):
+            source = data.column(name).chunk(0)
+            delivered = batch.features[name]
+            if name == "dict":
+                source, delivered = source.dictionary, delivered.dictionary
+            self.assertFalse({b.address for b in source.buffers() if b}
+                             & {b.address for b in delivered.buffers() if b})
+            self.assertTrue(all(b.is_mutable for b in delivered.buffers() if b))
+        self.assertEqual(data.to_pydict(), batch.record_batch.to_pydict())
+
+    def test_batch_contract_bad_cast_and_invalid_declarations_fail_closed(self) -> None:
+        column = self.pa.array([1024, -511])
+        dtype = {"x": "uint8"}
+        spec = TypedBatchSpec(("x",), expected_dtypes=dtype, allow_cast=True)
+        dtype.clear()
+        with self.assertRaises(AIWorkflowBoundaryError) as err:
+            next(deliver_typed_batches(self.pa.table({"x": column}), spec))
+        self.assertEqual(err.exception.code, "SL_AI_DTYPE_MISMATCH")
+        for bad in ({"expected_dtypes": {"y": "int64"}}, {"writable": 1}, {"expected_shapes": {"x": (True,)}}):
+            with self.subTest(bad=bad), self.assertRaises(AIWorkflowBoundaryError):
+                TypedBatchSpec(("x",), **bad)
+
+    def test_batch_contract_disjoint_manual_workers_drop_only_incomplete_tail(self) -> None:
+        spec = TypedBatchSpec(("id",))
+        data = self.pa.table({"id": range(20)})
+        chunked = self.pa.Table.from_batches(data.to_batches(max_chunksize=2))
+        with IndexedDataset(chunked, spec) as index:
+            for worker in range(3):
+                options = dict(worker_id=worker, num_workers=3, drop_last=True, batch_size=3)
+                expected = list(range(worker, 20, 3))[:6]
+                stream = StreamingDataset(lambda: chunked, spec, **options)
+                for batches in (stream, index.iter_epoch_batches(shuffle=False, **options)):
+                    self.assertEqual([v for b in batches for v in b.features["id"].to_pylist()], expected)
 
     def test_workload_1_typed_batch_delivery_shapes_and_ownership(self) -> None:
         import shardloom as sl
@@ -701,6 +1016,43 @@ class AIWorkflowSubprocessReopenTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.native = _load_native()
         cls.pa, cls.pq = _optional_pyarrow()
+
+    def test_real_cli_columnar_batches_preserve_typed_results_and_early_close(self) -> None:
+        import shardloom as sl
+
+        binary = os.environ.get("SHARDLOOM_SURFACE_TEST_BINARY")
+        if not binary:
+            client = sl.ShardLoomClient()
+            try:
+                binary = client.binary_command()[0]
+            finally:
+                client.close()
+        spec = TypedBatchSpec(("value",), ("label",), "id", null_policy="allow")
+        data = self.pa.table({"id": [5, 3, 1, 2], "value": [None, 2, 7, 9], "label": [False, True, False, True]})
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "input.parquet"
+            self.pq.write_table(data, source)
+            with sl.context(transport="subprocess", binary=binary, memory_bytes=128 << 20, max_parallelism=1) as ctx:
+                frame = ctx.read_parquet(source).sort("id")
+                with self.assertRaisesRegex(ValueError, "columnar"):
+                    frame.iter_batches(columnar="yes")
+                with frame.iter_batches(batch_rows=3) as ordinary:
+                    self.assertEqual(ordinary._wire_format, "json")
+                with patch("shardloom._batches.arrow_table_python_rows", side_effect=AssertionError("Python rows")), \
+                        patch("shardloom._batches.ResultBatch.__init__", side_effect=AssertionError("JSON batch")):
+                    with frame.iter_batches(columnar=True, batch_rows=1) as it:
+                        self.assertEqual(it._wire_format, "arrow_ipc")
+                        first = next(it)
+                        self.assertIsNone(it.report)
+                    self.assertEqual(first.to_arrow().to_pydict(), {"id": [1], "value": [7], "label": [False]})
+                    batches = list(deliver_typed_batches(frame, spec, batch_size=3))
+                    self.assertEqual([batch.num_rows for batch in batches], [3, 1])
+                    self.assertEqual(self.pa.Table.from_batches([b.record_batch for b in batches]).to_pydict(),
+                                     {"id": [1, 2, 3, 5], "value": [7, 9, 2, None], "label": [False, True, True, False]})
+                    self.assertEqual(list(deliver_typed_batches(frame.limit(0), spec)), [])
+                    with self.assertRaisesRegex(ShardLoomCommandError, "missing"):
+                        list(deliver_typed_batches(frame.limit(0), TypedBatchSpec(("missing",))))
+                self.assertFalse(ctx.client._batch_streams)
 
     def test_tight_memory_spill_refusal_and_separate_process_vortex_reopen(self) -> None:
         import shardloom as sl
