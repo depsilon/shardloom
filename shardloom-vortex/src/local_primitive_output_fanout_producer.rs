@@ -3,9 +3,7 @@
 use super::{Format, PathBuf, Result, WrittenVortexRelationalFanout};
 use crate::local_primitives::{
     self as native, VortexLocalPrimitiveExecutionPolicy as Policy,
-    VortexLocalPrimitiveExecutionReport as Execution,
-    VortexLocalPrimitiveRowExportReport as Output, VortexQueryPrimitiveKind as Kind,
-    VortexQueryPrimitiveRequest as Request,
+    VortexQueryPrimitiveKind as Kind, VortexQueryPrimitiveRequest as Request,
 };
 use crate::resident_session::PreparedVortexSource;
 use shardloom_exec::compute_pool::CancellationToken;
@@ -46,6 +44,10 @@ pub fn write_prepared_primitive(
     #[cfg(not(feature = "vortex-write"))]
     super::preflight_targets(targets, overwrite)?;
     let (source_rows, physical) = operation.primitive_writer_metadata(request)?;
+    let limit = request
+        .source_order_limit
+        .map(native::usize_to_u64)
+        .transpose()?;
     #[cfg(feature = "vortex-write")]
     let (execution, mut outputs, replay) = {
         let written = operation.write_many_shared_controlled(targets, overwrite, cancellation)?;
@@ -64,9 +66,9 @@ pub fn write_prepared_primitive(
     for output in &mut outputs {
         output.primitive_kind = request.kind;
         output.physical_policy = physical.clone();
-        execution.annotate_output(output);
         if let Some(execution) = &execution.primitive_execution {
-            annotate(output, execution);
+            output.record_producer(execution);
+            output.state_budget.clone_from(&execution.state_budget);
         } else {
             output.rows_scanned = source_rows;
             let scans = &execution.native_io_certificate.file_scans.contracts;
@@ -78,10 +80,7 @@ pub fn write_prepared_primitive(
             output.evidence.pushdown.projection_pushdown_applied =
                 scans.iter().any(|scan| scan.projected_columns.is_some());
         }
-        output.source_order_limit_requested = request
-            .source_order_limit
-            .map(native::usize_to_u64)
-            .transpose()?;
+        output.source_order_limit_requested = limit;
         if let Some(completed) = &execution.unary_completion {
             output.state_budget.clone_from(&completed.state);
             output.pre_limit_result_row_count = completed.before_limit;
@@ -98,7 +97,7 @@ pub fn write_prepared_primitive(
         ) || (request.kind == Kind::ExpressionProjectRows
             && request.structured_projection.is_some())
         {
-            native::prepared_dispatch::annotate_projection_output(request, source_rows, output)?;
+            native::prepared_dispatch::annotate_projection_output(request, source_rows, output);
         } else if request.kind == Kind::SimpleAggregate {
             native::prepared_aggregate::annotate_output_count(output, request);
         }
@@ -109,23 +108,4 @@ pub fn write_prepared_primitive(
         #[cfg(feature = "vortex-write")]
         replay,
     })
-}
-
-fn annotate(output: &mut Output, execution: &Execution) {
-    output.rows_scanned = execution.rows_scanned;
-    output.arrays_read_count = execution.arrays_read_count;
-    output.max_chunk_rows = execution.max_chunk_rows;
-    output.state_budget = execution.state_budget.clone();
-    output.source_order_limit_requested = execution.source_order_limit_requested;
-    output.evidence.upstream_scan_called = execution.upstream_scan_called;
-    output.evidence.side_effects.data_read |= execution.data_read;
-    output.evidence.side_effects.data_decoded |= execution.data_decoded;
-    output.evidence.side_effects.data_materialized |= execution.data_materialized;
-    output.evidence.side_effects.row_read |= execution.row_read;
-    output.evidence.side_effects.spill_io_performed |= execution.spill_io_performed;
-    output.evidence.pushdown = native::VortexLocalPrimitiveRowExportPushdownEvidence {
-        filter_pushdown_applied: execution.filter_pushdown_applied,
-        projection_pushdown_applied: execution.projection_pushdown_applied,
-        source_order_limit_applied: execution.source_order_limit_applied,
-    };
 }

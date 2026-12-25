@@ -1,8 +1,8 @@
 //! Guarded complete native-output attribution, deliberately outside normal CI.
 
 use super::*;
-use sha2::Sha256;
-use std::time::Instant;
+use sha2::{Digest as _, Sha256};
+use std::{fmt::Write as _, time::Instant};
 
 const ROWS: usize = 524_288;
 const PADDING: usize = 96;
@@ -206,7 +206,12 @@ fn complete_native_sink_overlap_screen() {
                     timings["calls"]["writer_push"],
                     evidence.native_arrays_submitted
                 );
-                for stage in ["writer_finish", "sync_and_reopen", "checksum_and_commit"] {
+                for stage in [
+                    "writer_finish",
+                    "sync_and_reopen",
+                    "checksum_and_source_validation",
+                    "publication",
+                ] {
                     assert_eq!(timings["calls"][stage], 1);
                 }
                 let record = serde_json::json!({

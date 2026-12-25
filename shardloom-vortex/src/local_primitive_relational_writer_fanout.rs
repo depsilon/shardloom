@@ -132,9 +132,14 @@ impl PreparedVortexRelational {
         }
         output_fanout::preflight_targets(targets, overwrite)?;
         if let [(path, format)] = targets {
-            let written = self.write_with_input(path, *format, overwrite, cancellation, input)?;
-            // Both callers use an infallible empty result for the single target.
-            let reports = prepare_reports(&written.execution)?;
+            let (written, reports) = self.write_one_with_completion(
+                path,
+                *format,
+                overwrite,
+                cancellation,
+                input,
+                prepare_reports,
+            )?;
             sampling.complete();
             return Ok((
                 WrittenVortexRelationalFanout {
@@ -187,7 +192,7 @@ impl PreparedVortexRelational {
                             report.record_capture()?;
                             let (writers, _writer_metadata) = writers.into_parts();
                             let mut writers = writers.into_iter();
-                            let staged = output_fanout::stage(
+                            let staged = output_fanout::stage_owned(
                                 targets, overwrite,
                                 |path| self.validate_writer_destination(path, cancellation),
                                 |path, _| {
@@ -203,8 +208,8 @@ impl PreparedVortexRelational {
                                         let batch_rows = batch_rows.min(copied.max_batch_rows.max(1));
                                         replay.produce(&dtype, metrics, context, batch_rows, report.rows_detached, consume)
                                     };
-                                    let output = writer.write(&request, path, false, self.policy, &mut producer, cancellation, Some(context))?;
-                                    if !invoked || output.rows_written != report.rows_detached {
+                                    let output = writer.stage(&request, path, false, self.policy, Some(&mut producer), cancellation, Some(context))?;
+                                    if !invoked || output.result.rows_written != report.rows_detached {
                                         return Err(failed("output adapter did not consume the complete replay"));
                                     }
                                     report.record_delivery()?;
@@ -230,13 +235,13 @@ impl PreparedVortexRelational {
         execution.runtime = self.snapshot();
         replay.spill.clone_from(&execution.spill);
         let reports = prepare_reports(&execution)?;
+        let arrays_read = usize::try_from(execution.scan_batches).map_err(vortex_error)?;
         let mut outputs =
             staged.publish(|path| self.validate_writer_destination(path, cancellation))?;
         for (output, (path, _)) in outputs.iter_mut().zip(targets) {
             output.output_path = path.display().to_string();
             output.rows_scanned = execution.scan_rows_delivered;
-            output.arrays_read_count =
-                usize::try_from(execution.scan_batches).map_err(vortex_error)?;
+            output.arrays_read_count = arrays_read;
             execution.annotate_output(output);
         }
         sampling_call.complete();

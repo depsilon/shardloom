@@ -65,17 +65,19 @@ The policy ids are:
 | `error_if_exists_by_default` | Existing local targets are rejected by default. |
 | `explicit_allow_overwrite` | An overwrite request is an explicit policy input; shared native computed writes still deny an existing target, even when `allow_overwrite` is requested. |
 | `append_mode_unsupported` | Append is outside this v1 scope and fails deterministically. |
-| `atomic_rename_same_directory` | The policy label records same-directory commit behavior where the admitted writer supports it. |
+| `atomic_rename_same_directory` | This policy ID describes writers that support a same-directory rename. Local native result writers publish a new name with a hard link on the same filesystem. |
 | `partial_write_cleanup_reported` | Cleanup status is exposed instead of hidden. |
 
 An explicit fanout call executes the shared query once and replays its credited native result
 to each requested adapter. Separate calls still execute separately, with no answer cache
-across requests. It stages all output files
-before publication, then publishes targets sequentially with create-if-absent
-semantics. Local paths cannot be committed as one atomic group: if a later publication fails,
-already-published complete targets remain, and the failure reports which targets were published.
-Every existing target is denied, including when overwrite was requested. The writer cleans up
-unpublished staged files according to its reported cleanup contract.
+across requests. Each destination must be distinct and cannot be a directory for another
+destination. Existing targets are denied even when overwrite was requested. ShardLoom stages
+all files, checks the source and staged generations, then publishes one new name at a time
+with atomic create-if-absent semantics. A later failure can leave earlier files in place. The diagnostic
+identifies paths to inspect, including any file whose identity can no longer be confirmed.
+Cleanup only attempts to remove owned staging files. See
+[local file publication and recovery](../reference/resident-native-results.md#local-file-publication-and-recovery)
+before retrying.
 
 These declarations do not prove atomic durability, group transactions, or replay success. Runtime
 certificates and complete-value readback are checked by the live tests or harness, not inferred from

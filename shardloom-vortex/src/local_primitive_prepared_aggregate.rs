@@ -86,23 +86,7 @@ impl ExecutedOwnedVortexAggregate {
         )?;
         annotate_output_count(&mut report, &self.request);
         let execution = self.execution.report;
-        report.rows_scanned = execution.rows_scanned;
-        report.arrays_read_count = execution.arrays_read_count;
-        report.max_chunk_rows = execution.max_chunk_rows;
-        report.state_budget = execution.state_budget;
-        report.physical_policy = execution.physical_policy;
-        report.source_order_limit_requested = execution.source_order_limit_requested;
-        report.evidence.upstream_scan_called = execution.upstream_scan_called;
-        report.evidence.side_effects.data_read |= execution.data_read;
-        report.evidence.side_effects.data_decoded |= execution.data_decoded;
-        report.evidence.side_effects.data_materialized |= execution.data_materialized;
-        report.evidence.side_effects.row_read |= execution.row_read;
-        report.evidence.pushdown = super::VortexLocalPrimitiveRowExportPushdownEvidence {
-            filter_pushdown_applied: execution.filter_pushdown_applied,
-            projection_pushdown_applied: execution.projection_pushdown_applied,
-            source_order_limit_applied: execution.source_order_limit_applied,
-        };
-        Ok(report)
+        Ok(report.with_producer(execution))
     }
 }
 
@@ -995,7 +979,7 @@ impl PreparedVortexAggregate {
                     );
                 Ok(())
             };
-        let mut report = super::completed_result::write_stream(
+        let pending = super::completed_result::stage_stream(
             plan,
             &self.request,
             path,
@@ -1004,28 +988,15 @@ impl PreparedVortexAggregate {
             self.binding.policy,
             &mut producer,
             &cancellation,
+            None,
         )?;
-        annotate_output_count(&mut report, &self.request);
         let execution = executed
             .ok_or_else(|| failed("result producer did not complete"))?
             .report;
-        report.rows_scanned = execution.rows_scanned;
-        report.arrays_read_count = execution.arrays_read_count;
-        report.max_chunk_rows = execution.max_chunk_rows;
-        report.state_budget = execution.state_budget;
-        report.physical_policy = execution.physical_policy;
-        report.source_order_limit_requested = execution.source_order_limit_requested;
-        report.evidence.upstream_scan_called = execution.upstream_scan_called;
-        report.evidence.side_effects.data_read |= execution.data_read;
-        report.evidence.side_effects.data_decoded |= execution.data_decoded;
-        report.evidence.side_effects.data_materialized |= execution.data_materialized;
-        report.evidence.side_effects.row_read |= execution.row_read;
-        report.evidence.pushdown = super::VortexLocalPrimitiveRowExportPushdownEvidence {
-            filter_pushdown_applied: execution.filter_pushdown_applied,
-            projection_pushdown_applied: execution.projection_pushdown_applied,
-            source_order_limit_applied: execution.source_order_limit_applied,
-        };
-        Ok(report)
+        cancellation.check()?;
+        let mut report = pending.publish()?;
+        annotate_output_count(&mut report, &self.request);
+        Ok(report.with_producer(execution))
     }
 
     /// Start a fresh cancellation scope for this prepared spill handle while

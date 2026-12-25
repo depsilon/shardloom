@@ -7,7 +7,7 @@ use super::{
     VortexLocalPrimitiveRowExportFormat as Format, VortexLocalPrimitiveRowExportReport,
     VortexLocalPrimitiveStateBudgetReport, VortexNativeArraySinkEvidence,
     VortexQueryPrimitiveRequest, disabled_row_export_evidence, logical_field_from_native_array,
-    native_sink::{ArrayProducer, NativeSinkPlan, OwnedOutput},
+    native_sink::{ArrayProducer, NativeSinkPlan, OwnedOutput, PendingOutput},
     usize_to_u64, vortex_error, vortex_scalar_to_stat_value,
 };
 use shardloom_exec::compute_pool::CancellationToken;
@@ -67,7 +67,7 @@ pub(super) fn validate_schema(
 }
 
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
-pub(super) fn write(
+pub(super) fn stage(
     plan: NativeSinkPlan,
     request: &VortexQueryPrimitiveRequest,
     path: &Path,
@@ -77,12 +77,11 @@ pub(super) fn write(
     producer: Option<&mut ArrayProducer<'_>>,
     cancellation: &CancellationToken,
     admitted: Option<&crate::resident_session::NativeExecutionContext<'_>>,
-) -> Result<VortexLocalPrimitiveRowExportReport> {
+) -> Result<PendingOutput<VortexLocalPrimitiveRowExportReport>> {
     if !matches!(format, Format::Json | Format::Jsonl | Format::Csv) {
         return Err(failed("requires JSON, JSONL or CSV output"));
     }
     cancellation.check()?;
-    validate_schema(&plan.dtype, (plan.session.memory(), cancellation).into())?;
     plan.validate_destination(path)?;
     let mut scratch = plan.session.memory().reserve(128 * 1024)?;
     let mut output = OwnedOutput::new(path, overwrite)?;
@@ -274,7 +273,6 @@ pub(super) fn write(
     let checksum = output.checksum()?;
     cancellation.check()?;
     plan.source.validate_generation()?;
-    output.commit()?;
     let pre_limit_result_row_count = if plan.source.is_produced() {
         rows
     } else if plan.metadata_pruned {
@@ -321,7 +319,7 @@ pub(super) fn write(
             "terminal_JSON_encoding;field_names_nulls_values_and_row_order_preserved;binary_hex_and_decimal128_tagged_strings;Date32_days_and_TimestampMicros_integers;logical_dtypes_native_encodings_layout_statistics_not_persisted;native_input_schema_checked;no_persisted_dtype_claim"
         },
     });
-    Ok(VortexLocalPrimitiveRowExportReport {
+    let result = VortexLocalPrimitiveRowExportReport {
         status: VortexLocalPrimitiveExecutionStatus::Executed,
         primitive_kind: request.kind,
         output_path: path.display().to_string(),
@@ -340,6 +338,10 @@ pub(super) fn write(
         state_budget: VortexLocalPrimitiveStateBudgetReport::not_required(),
         evidence,
         diagnostics: Vec::new(),
+    };
+    Ok(PendingOutput {
+        owner: output,
+        result,
     })
 }
 

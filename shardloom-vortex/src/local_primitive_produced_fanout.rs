@@ -148,12 +148,13 @@ pub fn write_produced_many_controlled<T>(
                 report.record_capture()?;
                 let (writers, _metadata) = writers.into_parts();
                 let mut writers = writers.into_iter();
-                let staged = output_fanout::stage(targets, overwrite, validate, |path, _| {
-                    let writer = writers
-                        .next()
-                        .ok_or_else(|| failed("native output adapter is absent"))?;
-                    let mut invoked = false;
-                    let mut producer = |context: &NativeExecutionContext<'_>, batch_rows: usize,
+                let staged =
+                    output_fanout::stage_owned(targets, overwrite, validate, |path, _| {
+                        let writer = writers
+                            .next()
+                            .ok_or_else(|| failed("native output adapter is absent"))?;
+                        let mut invoked = false;
+                        let mut producer = |context: &NativeExecutionContext<'_>, batch_rows: usize,
                     consume: &mut dyn FnMut(ArrayRef) -> Result<bool>| {
                     if std::mem::replace(&mut invoked, true) {
                         return Err(failed("native output replay was invoked twice"));
@@ -161,23 +162,23 @@ pub fn write_produced_many_controlled<T>(
                     replay.produce(dtype, &metrics, context,
                         batch_rows.min(copied.max_batch_rows.max(1)), copied.rows, consume)
                 };
-                    let output = writer.write(
-                        &request,
-                        path,
-                        false,
-                        policy,
-                        &mut producer,
-                        cancellation,
-                        Some(context),
-                    )?;
-                    if !invoked || output.rows_written != copied.rows {
-                        return Err(failed(
-                            "native output adapter did not consume its complete result",
-                        ));
-                    }
-                    report.record_delivery()?;
-                    Ok(output)
-                })?;
+                        let output = writer.stage(
+                            &request,
+                            path,
+                            false,
+                            policy,
+                            Some(&mut producer),
+                            cancellation,
+                            Some(context),
+                        )?;
+                        if !invoked || output.result.rows_written != copied.rows {
+                            return Err(failed(
+                                "native output adapter did not consume its complete result",
+                            ));
+                        }
+                        report.record_delivery()?;
+                        Ok(output)
+                    })?;
                 drop(replay);
                 if let Some(spill) = &metrics.spill {
                     // Verify this execution's owned store before publication.

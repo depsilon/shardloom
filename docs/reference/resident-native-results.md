@@ -236,22 +236,20 @@ Composed relational ordering also uses those sinks after stable multi-key native
 row spill/merge under one query workspace, quota and resident memory grant. Public
 SQL and DataFrame collection/writers forward `memory_gb`, `max_parallelism` and
 optional `spill` to the selected native provider. Other relational state spill
-remains separate work. Resident fanout retains its existing per-destination
-execution behavior; finite streamed input uses the writer/replay contract above.
-See the
-[relational resource contract](../architecture/native-relational-resources-2026-10-02.md).
+remains separate work. A single admitted fanout executes the query once.
+Each writer reads the retained native result in order. This applies to resident
+sources and finite streamed input. Separate actions execute independently.
+See the [relational resource contract](../architecture/native-relational-resources-2026-10-02.md).
 In-memory collection limits no longer cap these file outputs. Native writers
 request at most 8,192 rows per batch; text and compatibility writers request
 2,048. Ordered payload reads use selections of at most 512 source rows.
 Completed DISTINCT and weighted COUNT handoffs borrow at most 2,048 selected
 keys/counts at once; their completed owners retain the globally selected state.
 
-Writers stage the complete output, validate it and the source generation, and
-atomically publish a new destination. Existing destinations are rejected even
-when `allow_overwrite` is true because this route cannot atomically replace an
-expected destination generation. Failure removes owned staging files and drains
-accepted writer buffers. JSON/JSONL/CSV encode final native values at the sink;
-they do not construct a whole result table or use JSON as an execution boundary.
+Choose new output names and follow the
+[local publication and recovery procedure](#local-file-publication-and-recovery).
+JSON/JSONL/CSV encode final native values at the sink without constructing
+a whole result table or using JSON as an execution boundary.
 An aggregate sink's observed row count is a lower bound before OFFSET/LIMIT when
 either may remove groups; the evidence does not mark that count exact.
 
@@ -637,13 +635,47 @@ and records native arrays, logical bytes, adapter copies, scalar materialization
 reserved-byte scope and checksum. This adapter performs no Arrow conversion or
 scalar row construction. The provider may canonicalize lazy/unsupported physical
 encodings for serialization; the counters do not establish zero provider decode
-or zero-copy execution. DType and validity are preserved. Original file layout,
-user metadata and file-level statistics are not copied or recomputed by this path.
+or zero-copy execution. DType and validity are preserved. The writer can choose
+a new layout. Do not rely on source-specific metadata or statistics surviving a
+transformation. Any new statistics describe the values in the output.
 
 An unfiltered source can report its exact pre-limit footer count. A filtered scan
 that stops at its limit reports a lower bound on matches; it does not perform an
 extra full scan for that count. Other structured expressions and compatibility
 formats retain their separately admitted execution paths.
+
+### Local file publication and recovery
+
+These rules apply to the local native result writers, including Vortex and
+compatibility files. A single destination can stream directly to a private file.
+For multiple destinations, use one `fanout` action to share the query result.
+
+1. Choose fresh paths. Each file needs its own name. A file cannot double as a
+   directory for another output. Existing files are rejected even with
+   `allow_overwrite=True` because these writers cannot conditionally replace
+   exactly the generation you inspected.
+2. Keep inputs stable until completion. ShardLoom finishes the writers and the
+   execution report, checks the source generations and verifies the staged files
+   before publishing. For built-in writers the open file used for the checksum
+   stays with the report through publication. A changed input, failed writer
+   or cancelled action detected before publication leaves no new final files.
+3. Inspect the result of the action. Each new filename appears atomically via a
+   local hard link. The filesystem must support this operation. ShardLoom checks
+   that the published name still refers to the verified file before returning
+   success. This check cannot prevent a later edit by another process. It does
+   not promise that all files survive a crash together.
+
+If publication fails, keep the diagnostic. It identifies the failing path and
+any earlier paths that may already be visible. A file can be visible even when
+removing its temporary name failed. Inspect each named path and verify its
+contents before using it. Preserve other writers' files and any unconfirmed
+generations. Cleanup attempts to remove only owned staging files. To write a
+missing output, use a fresh name and a fresh action against the intended source
+generation. There is no automatic rollback, resume or replay of the query.
+
+See the [local sink contract](../architecture/v1-local-output-sink-scope.md)
+for evidence fields and the [streaming writer contract](../architecture/native-stream-destinations-2026-10-15.md#ownership-admission-and-publication)
+for input and spill ownership.
 
 ## Bounded Compatibility Ingest Ownership
 

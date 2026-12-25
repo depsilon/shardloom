@@ -132,6 +132,37 @@ fn fanout_preflight_does_not_create_output_parents_or_staging() {
 }
 
 #[test]
+fn publication_generation_nested_targets_fail_before_adapters_or_parent_creation() {
+    let fixture = Fixture::new();
+    let mut targets = [
+        (fixture.0.join("missing/one"), Format::Jsonl),
+        (fixture.0.join("missing/one/nested/two"), Format::Csv),
+    ];
+    for _ in 0..2 {
+        let calls = Cell::new(0);
+        assert!(preflight_targets(&targets, false).is_err());
+        let error = write(
+            &targets,
+            false,
+            |_| Ok(()),
+            |path, _| {
+                calls.set(calls.get() + 1);
+                fs::write(path, "output").unwrap();
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("directory"), "{error}");
+        assert_eq!(calls.get(), 0);
+        assert_eq!(fs::read_dir(&fixture.0).unwrap().count(), 0);
+        targets.reverse();
+    }
+    targets[1].0 = fixture.0.join("missing/one-more/two");
+    preflight_targets(&targets, false).unwrap();
+    assert_eq!(fs::read_dir(&fixture.0).unwrap().count(), 0);
+}
+
+#[test]
 fn fanout_cancellation_between_commits_preserves_only_completed_outputs() {
     let fixture = Fixture::new();
     let targets = fixture.targets();
@@ -178,13 +209,11 @@ fn fanout_cancellation_between_commits_preserves_only_completed_outputs() {
 fn fanout_late_publication_collision_preserves_complete_and_foreign_outputs() {
     let fixture = Fixture::new();
     let targets = fixture.targets();
-    let validations = Cell::new(0);
     let result = write(
         &targets,
         false,
         |_| {
-            validations.set(validations.get() + 1);
-            if validations.get() == 4 {
+            if targets[0].0.exists() {
                 fs::write(&targets[1].0, "concurrent writer").unwrap();
             }
             Ok(())
@@ -210,13 +239,11 @@ fn fanout_does_not_remove_a_replaced_staged_payload() {
     let fixture = Fixture::new();
     let targets = fixture.targets();
     let staged = RefCell::new(Vec::<PathBuf>::new());
-    let validations = Cell::new(0);
     let result = write(
         &targets,
         false,
         |_| {
-            validations.set(validations.get() + 1);
-            if validations.get() == 4 {
+            if targets[0].0.exists() {
                 let staged = staged.borrow();
                 fs::remove_file(&staged[1]).unwrap();
                 fs::write(&staged[1], "foreign payload").unwrap();
@@ -241,4 +268,200 @@ fn fanout_does_not_remove_a_replaced_staged_payload() {
         fs::read_to_string(&staged.borrow()[1]).unwrap(),
         "foreign payload"
     );
+}
+
+#[test]
+fn publication_generation_path_callback_cannot_adopt_a_replaced_directory() {
+    for symlink in [false, true] {
+        let fixture = Fixture::new();
+        let targets = fixture.targets();
+        let original = fixture.0.join("moved");
+        let mut replacement = None;
+        let error = write(
+            &targets,
+            false,
+            |_| Ok(()),
+            |path, _| {
+                let parent = path.parent().unwrap();
+                fs::rename(parent, &original).unwrap();
+                if symlink {
+                    std::os::unix::fs::symlink(&original, parent).unwrap();
+                } else {
+                    fs::create_dir(parent).unwrap();
+                }
+                fs::write(path, "belongs to another operation").unwrap();
+                replacement = Some(path.to_owned());
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("directory identity changed"),
+            "{error}"
+        );
+        assert!(targets.iter().all(|(path, _)| !path.exists()));
+        let replacement = replacement.unwrap();
+        assert_eq!(
+            fs::read(replacement).unwrap(),
+            b"belongs to another operation"
+        );
+    }
+}
+
+#[test]
+fn publication_generation_cleanup_does_not_follow_a_redirected_staging_directory() {
+    let fixture = Fixture::new();
+    let targets = fixture.targets();
+    let mut first = None;
+    let staged = stage(
+        &targets,
+        false,
+        |_| Ok(()),
+        |path, _| {
+            fs::write(path, "staged").unwrap();
+            first.get_or_insert_with(|| path.to_owned());
+            Ok(())
+        },
+    )
+    .unwrap();
+    let payload = first.unwrap();
+    let private = payload.parent().unwrap();
+    let moved = fixture.0.join("moved");
+    fs::rename(private, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, private).unwrap();
+    assert!(staged.publish(|_| Ok(())).is_err());
+    assert!(targets.iter().all(|(path, _)| !path.exists()));
+    assert!(private.is_symlink());
+    assert_eq!(fs::read(moved.join("payload")).unwrap(), b"staged");
+    assert_eq!(fs::read_dir(&fixture.0).unwrap().count(), 2);
+}
+
+#[test]
+fn publication_generation_last_validation_can_discover_a_conflict_on_the_first_target() {
+    let fixture = Fixture::new();
+    let targets = fixture.targets();
+    let staged = stage(
+        &targets,
+        false,
+        |_| Ok(()),
+        |path, _| fs::write(path, "verified").map_err(|error| io_error(&error)),
+    )
+    .unwrap();
+    let error = staged
+        .publish(|candidate| {
+            if candidate.file_name() == targets[1].0.file_name() {
+                fs::write(&targets[0].0, "concurrent").unwrap();
+            }
+            Ok(())
+        })
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains(targets[0].0.to_str().unwrap()), "{error}");
+    assert_eq!(fs::read(&targets[0].0).unwrap(), b"concurrent");
+    assert!(!targets[1].0.exists());
+    assert_eq!(fs::read_dir(&fixture.0).unwrap().count(), 1);
+}
+
+#[test]
+fn publication_generation_callback_rejects_already_linked_or_symlinked_payloads() {
+    let fixture = Fixture::new();
+    let targets = fixture.targets();
+    let original = fixture.0.join("foreign");
+    fs::write(&original, b"unowned").unwrap();
+    for symlink in [false, true] {
+        let mut alias = None;
+        let result = write(
+            &targets,
+            false,
+            |_| Ok(()),
+            |path, _| {
+                if symlink {
+                    std::os::unix::fs::symlink(&original, path).unwrap();
+                } else {
+                    fs::hard_link(&original, path).unwrap();
+                }
+                alias = Some(path.to_owned());
+                Ok(())
+            },
+        );
+        assert!(result.is_err());
+        assert_eq!(fs::read(&original).unwrap(), b"unowned");
+        assert_eq!(fs::read(alias.unwrap()).unwrap(), b"unowned");
+        assert!(targets.iter().all(|(path, _)| !path.exists()));
+    }
+}
+
+#[test]
+fn publication_generation_fanout_rejects_a_changed_later_payload_before_the_first_link() {
+    for replace in [false, true] {
+        let fixture = Fixture::new();
+        let targets = fixture.targets();
+        let mut payloads = Vec::new();
+        let staged = stage(
+            &targets,
+            false,
+            |_| Ok(()),
+            |path, _| {
+                fs::write(path, "verified").unwrap();
+                payloads.push(path.to_owned());
+                Ok(())
+            },
+        )
+        .unwrap();
+        if replace {
+            fs::remove_file(&payloads[1]).unwrap();
+        }
+        fs::write(&payloads[1], "wrong").unwrap();
+        let error = staged.publish(|_| Ok(())).unwrap_err().to_string();
+        assert!(error.contains("changed"), "{error}");
+        assert!(targets.iter().all(|(path, _)| !path.exists()));
+        assert!(!payloads[0].exists());
+        assert_eq!(payloads[1].exists(), replace);
+        if replace {
+            assert_eq!(fs::read(&payloads[1]).unwrap(), b"wrong");
+        }
+    }
+}
+
+#[test]
+fn publication_generation_fanout_detects_a_competing_target_before_any_link() {
+    let fixture = Fixture::new();
+    let targets = fixture.targets();
+    let staged = stage(
+        &targets,
+        false,
+        |_| Ok(()),
+        |path, _| fs::write(path, "verified").map_err(|error| io_error(&error)),
+    )
+    .unwrap();
+    fs::write(&targets[1].0, "competing file").unwrap();
+    let error = staged.publish(|_| Ok(())).unwrap_err().to_string();
+    assert!(error.contains(targets[1].0.to_str().unwrap()), "{error}");
+    assert!(!targets[0].0.exists());
+    assert_eq!(fs::read(&targets[1].0).unwrap(), b"competing file");
+    assert_eq!(fs::read_dir(&fixture.0).unwrap().count(), 1);
+}
+
+#[test]
+fn publication_generation_fanout_never_certifies_a_replaced_earlier_output() {
+    let fixture = Fixture::new();
+    let targets = fixture.targets();
+    let result = write(
+        &targets,
+        false,
+        |_| {
+            if targets[0].0.exists() {
+                fs::remove_file(&targets[0].0).unwrap();
+                fs::write(&targets[0].0, "concurrent writer").unwrap();
+            }
+            Ok(())
+        },
+        |path, _| fs::write(path, "verified").map_err(|error| io_error(&error)),
+    );
+    let error = result.unwrap_err().to_string();
+    assert!(error.contains("published"), "{error}");
+    assert!(error.contains(targets[0].0.to_str().unwrap()), "{error}");
+    assert_eq!(fs::read(&targets[0].0).unwrap(), b"concurrent writer");
+    assert!(!targets[1].0.exists());
+    assert_eq!(fs::read_dir(&fixture.0).unwrap().count(), 1);
 }

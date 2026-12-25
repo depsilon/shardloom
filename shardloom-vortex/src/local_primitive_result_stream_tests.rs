@@ -430,6 +430,7 @@ fn result_stream_public_ordered_output_exceeds_collect_and_spill_reopens_complet
         )
         .unwrap();
         assert_eq!(report.rows_written, limit as u64);
+        assert_eq!(report.evidence.side_effects.spill_io_performed, spill);
         if spill {
             let evidence = report.state_budget.native_sort_spill.as_ref().unwrap();
             assert!(evidence.runs_written > 0);
@@ -473,6 +474,24 @@ fn result_stream_public_exact_distinct_spill_writes_native_columns_and_cleans_ru
     )
     .with_source_order_limit(4097);
     let target = fixture.0.join("distinct.vortex");
+    let prepared = prepare_aggregate(
+        &query,
+        VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(1, 4)
+            .expect("explicit fixture allocation"),
+    )
+    .unwrap();
+    let prepared_target = fixture.0.join("prepared-distinct.vortex");
+    let prepared_report = prepared
+        .write(
+            &prepared_target,
+            crate::VortexLocalPrimitiveRowExportFormat::Vortex,
+            false,
+        )
+        .unwrap();
+    assert!(prepared_report.state_budget.spill_io_performed);
+    assert!(prepared_report.evidence.side_effects.spill_io_performed);
+    assert!(!prepared_report.evidence.side_effects.fallback_attempted);
+    assert_eq!(fs::read_dir(&workspace).unwrap().count(), 0);
     let report = runtime::execute_vortex_local_primitive_row_export_with_policy(
         &query,
         &target,
@@ -483,29 +502,33 @@ fn result_stream_public_exact_distinct_spill_writes_native_columns_and_cleans_ru
     )
     .unwrap();
     assert_eq!(report.rows_written, 4097);
+    assert_eq!(prepared_report.rows_written, report.rows_written);
+    assert!(report.evidence.side_effects.spill_io_performed);
     let evidence = report.state_budget.native_aggregate_spill.as_ref().unwrap();
     assert!(evidence.runs_written > 0);
     assert!(evidence.owned_cleanup_completed);
     assert_eq!(fs::read_dir(&workspace).unwrap().count(), 0);
     let session = crate::resident_session::ResidentVortexSession::new(16 << 20, 1).unwrap();
-    let source = session.prepare_file(&target).unwrap();
-    let mut next = 5;
-    source
-        .with_native_execution(|file, session, runtime| {
-            let mut context = session.create_execution_ctx();
-            for array in file
-                .scan()
-                .unwrap()
-                .with_ordered(true)
-                .into_array_iter(runtime)
-                .unwrap()
-            {
-                check_count_batch(&array.unwrap(), &mut context, &mut next);
-            }
-            Ok(())
-        })
-        .unwrap();
-    assert_eq!(next, 4102);
+    for reopened in [&prepared_target, &target] {
+        let source = session.prepare_file(reopened).unwrap();
+        let mut next = 5;
+        source
+            .with_native_execution(|file, session, runtime| {
+                let mut context = session.create_execution_ctx();
+                for array in file
+                    .scan()
+                    .unwrap()
+                    .with_ordered(true)
+                    .into_array_iter(runtime)
+                    .unwrap()
+                {
+                    check_count_batch(&array.unwrap(), &mut context, &mut next);
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(next, 4102);
+    }
 }
 
 #[cfg(feature = "universal-format-io")]

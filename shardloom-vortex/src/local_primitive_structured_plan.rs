@@ -13,12 +13,7 @@ pub(super) fn annotate_report(
     request: &VortexQueryPrimitiveRequest,
     source_rows: u64,
     report: &mut crate::local_primitives::VortexLocalPrimitiveRowExportReport,
-) -> Result<()> {
-    report.primitive_kind = request.kind;
-    report.source_order_limit_requested = request
-        .source_order_limit
-        .map(super::super::usize_to_u64)
-        .transpose()?;
+) {
     report.evidence.pushdown.source_order_limit_applied = request.source_order_limit.is_some();
     // Projection preserves cardinality. The retained footer proves an
     // unfiltered pre-limit count; filtered early termination proves a lower
@@ -35,7 +30,6 @@ pub(super) fn annotate_report(
                 .source_order_limit_requested
                 .is_none_or(|limit| report.rows_written < limit);
     }
-    Ok(())
 }
 
 pub(super) fn plan(

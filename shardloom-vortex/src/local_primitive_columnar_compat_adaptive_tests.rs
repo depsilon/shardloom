@@ -259,7 +259,7 @@ fn adaptive_compatibility_minimum_denial_never_writes_a_batch_or_publishes() {
         let mut callbacks = 0;
         let mut calls = 0;
         let error = prepared
-            .write_produced_observed(
+            .stage_observed(
                 &path,
                 false,
                 Some(&mut |context, _, consume| {
@@ -306,7 +306,7 @@ fn adaptive_compatibility_writer_cancel_and_consumer_error_do_not_retry_or_publi
             let path = fixture.0.join("failed");
             let token = CancellationToken::default();
             let (mut callbacks, mut calls) = (0, 0);
-            let result = prepared.write_produced_observed(
+            let result = prepared.stage_observed(
                 &path,
                 false,
                 Some(&mut |context, _, consume| {

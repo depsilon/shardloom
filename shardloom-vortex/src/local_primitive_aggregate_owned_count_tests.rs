@@ -581,14 +581,13 @@ fn owned_count_native_sink_preserves_all_values_after_source_drop_and_existing_d
             false,
         )
         .unwrap();
-    assert_eq!(
-        report
-            .evidence
-            .native_array_sink
-            .unwrap()
-            .scalar_values_materialized,
-        0
-    );
+    let sink = report.evidence.native_array_sink.unwrap();
+    assert!(sink.source_generation_validated && sink.dtype_and_row_count_validated);
+    assert!(sink.native_arrays_submitted > 0);
+    assert_eq!(sink.scalar_values_materialized, 0);
+    assert_eq!(sink.adapter_payload_bytes_copied, 0);
+    assert!(report.evidence.side_effects.write_io);
+    assert!(!report.evidence.side_effects.has_errors());
     assert_eq!(session.snapshot().completed_executions, 2);
     assert_eq!(session.snapshot().prepared_source_opens, 1);
     assert_eq!(session.snapshot().memory.reserved_bytes, 0);
@@ -600,6 +599,51 @@ fn owned_count_native_sink_preserves_all_values_after_source_drop_and_existing_d
         .execute()
         .unwrap();
     assert_eq!(rendered(&result), count_oracle(keys, 0, 10));
+}
+
+#[test]
+fn publication_generation_combines_producer_and_writer_evidence_without_erasing_failures() {
+    let fixture = Fixture::new();
+    let path = fixture.physical_pair_batches(&[(1, 2), (1, 4), (2, 5)]);
+    let prepared = prepare_aggregate(
+        &count_request(&path, 0, 10, false),
+        VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(1, 4).unwrap(),
+    )
+    .unwrap();
+    let result = prepared.execute_owned().unwrap();
+    let mut source = result.execution.report.clone();
+    let mut report = result
+        .write(
+            &fixture.0.join("receipt.vortex"),
+            runtime::VortexLocalPrimitiveRowExportFormat::Vortex,
+            false,
+        )
+        .unwrap();
+    let sink = report.evidence.native_array_sink.clone();
+    assert!(report.evidence.side_effects.write_io);
+    assert!(!report.evidence.side_effects.has_errors());
+
+    // Only mutate a standalone copy. No alternate provider runs in this test.
+    let mut diagnostic = shardloom_core::Diagnostic::unsupported(
+        shardloom_core::DiagnosticCode::NoFallbackExecution,
+        "test",
+        "injected producer flag",
+        None,
+    );
+    diagnostic.fallback.attempted = true;
+    source.diagnostics.push(diagnostic);
+    source.spill_io_performed = true;
+    source.write_io = false;
+    report.record_producer(&source);
+    let effects = &report.evidence.side_effects;
+    assert!(effects.fallback_attempted && effects.has_errors());
+    assert!(effects.write_io && effects.spill_io_performed);
+    source.diagnostics.clear();
+    source.spill_io_performed = false;
+    report.record_producer(&source);
+    assert_eq!(report.evidence.native_array_sink, sink);
+    assert!(report.evidence.side_effects.has_errors());
+    assert!(report.evidence.side_effects.spill_io_performed);
 }
 
 #[cfg(feature = "universal-format-io")]

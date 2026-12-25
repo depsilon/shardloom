@@ -626,7 +626,58 @@ impl CompletedRows<'_> {
     }
 }
 
-#[cfg(all(feature = "vortex-write", unix))]
+#[cfg(unix)]
+/// Keep the producer's scan, policy and side effects with the artifact. The
+/// format adapter owns the checksum and serialization evidence.
+impl super::VortexLocalPrimitiveRowExportReport {
+    pub(super) fn record_producer(&mut self, source: &super::VortexLocalPrimitiveExecutionReport) {
+        self.rows_scanned = source.rows_scanned;
+        self.arrays_read_count = source.arrays_read_count;
+        self.max_chunk_rows = source.max_chunk_rows;
+        self.source_order_limit_requested = source.source_order_limit_requested;
+        self.evidence.upstream_scan_called |= source.upstream_scan_called;
+        self.evidence.materialization_boundary_reported |= source.materialization_boundary_reported;
+        self.evidence.pushdown = super::VortexLocalPrimitiveRowExportPushdownEvidence {
+            filter_pushdown_applied: source.filter_pushdown_applied,
+            projection_pushdown_applied: source.projection_pushdown_applied,
+            source_order_limit_applied: source.source_order_limit_applied,
+        };
+        self.record_effects(&super::local_primitive_native_io_side_effect_report(
+            source,
+            &source.diagnostics,
+        ));
+    }
+
+    /// Union the operator certificate with any effects of the writer itself.
+    pub(super) fn record_effects(&mut self, source: &shardloom_core::NativeIoSideEffectReport) {
+        let output = &mut self.evidence.side_effects;
+        output.data_read |= source.data_read;
+        output.data_decoded |= source.data_decoded;
+        output.data_materialized |= source.data_materialized;
+        output.row_read |= source.row_read;
+        output.arrow_converted |= source.arrow_converted;
+        output.object_store_io |= source.object_store_io;
+        output.write_io |= source.write_io;
+        output.spill_io_performed |= source.spill_io_performed;
+        output.external_effects_executed |= source.external_effects_executed;
+        output.fallback_attempted |= source.fallback_attempted;
+        output.fallback_execution_allowed |= source.fallback_execution_allowed;
+    }
+
+    /// Owned results can transfer their state and policy without copying.
+    #[cfg(feature = "vortex-write")]
+    pub(super) fn with_producer(
+        mut self,
+        source: super::VortexLocalPrimitiveExecutionReport,
+    ) -> Self {
+        self.record_producer(&source);
+        self.state_budget = source.state_budget;
+        self.physical_policy = source.physical_policy;
+        self
+    }
+}
+
+#[cfg(all(test, feature = "vortex-write", unix))]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn write_stream(
     plan: super::native_sink::NativeSinkPlan,
@@ -638,7 +689,7 @@ pub(super) fn write_stream(
     producer: &mut super::native_sink::ArrayProducer<'_>,
     cancellation: &CancellationToken,
 ) -> Result<super::VortexLocalPrimitiveRowExportReport> {
-    write_stream_admitted(
+    stage_stream(
         plan,
         request,
         path,
@@ -648,12 +699,13 @@ pub(super) fn write_stream(
         producer,
         cancellation,
         None,
-    )
+    )?
+    .publish()
 }
 
 #[cfg(unix)]
 #[allow(clippy::too_many_arguments)]
-pub(super) fn write_stream_admitted(
+pub(super) fn stage_stream(
     plan: super::native_sink::NativeSinkPlan,
     request: &VortexQueryPrimitiveRequest,
     path: &std::path::Path,
@@ -663,13 +715,13 @@ pub(super) fn write_stream_admitted(
     producer: &mut super::native_sink::ArrayProducer<'_>,
     cancellation: &CancellationToken,
     admitted: Option<&crate::resident_session::NativeExecutionContext<'_>>,
-) -> Result<super::VortexLocalPrimitiveRowExportReport> {
-    prepare_stream(plan, request, format, policy, cancellation)?.write(
+) -> Result<super::native_sink::PendingOutput<super::VortexLocalPrimitiveRowExportReport>> {
+    prepare_stream(plan, request, format, policy, cancellation)?.stage(
         request,
         path,
         overwrite,
         policy,
-        producer,
+        Some(producer),
         cancellation,
         admitted,
     )
@@ -732,42 +784,42 @@ pub(super) fn prepare_stream(
 #[cfg(unix)]
 impl PreparedStreamWriter {
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn write(
+    pub(super) fn stage(
         self,
         request: &VortexQueryPrimitiveRequest,
         path: &std::path::Path,
         overwrite: bool,
         policy: super::VortexLocalPrimitiveExecutionPolicy,
-        producer: &mut super::native_sink::ArrayProducer<'_>,
+        producer: Option<&mut super::native_sink::ArrayProducer<'_>>,
         cancellation: &CancellationToken,
         admitted: Option<&crate::resident_session::NativeExecutionContext<'_>>,
-    ) -> Result<super::VortexLocalPrimitiveRowExportReport> {
+    ) -> Result<super::native_sink::PendingOutput<super::VortexLocalPrimitiveRowExportReport>> {
         match self {
             #[cfg(feature = "vortex-write")]
-            Self::Native(plan) => plan.write_produced(
+            Self::Native(plan) => plan.stage(
                 request,
                 path,
                 overwrite,
                 policy,
-                Some(producer),
+                producer,
                 cancellation,
                 admitted,
             ),
-            Self::Text(plan, format) => super::native_text_sink::write(
+            Self::Text(plan, format) => super::native_text_sink::stage(
                 plan,
                 request,
                 path,
                 format,
                 overwrite,
                 policy,
-                Some(producer),
+                producer,
                 cancellation,
                 admitted,
             ),
             #[cfg(feature = "universal-format-io")]
-            Self::Compatibility(plan) => plan
-                .write_produced(path, overwrite, producer, cancellation, admitted)
-                .map(|completed| completed.report),
+            Self::Compatibility(plan) => {
+                plan.stage(path, overwrite, producer, cancellation, admitted)
+            }
         }
     }
 }
@@ -802,61 +854,37 @@ pub(crate) fn write_completed_controlled(
     policy: super::VortexLocalPrimitiveExecutionPolicy,
     cancellation: &CancellationToken,
 ) -> Result<super::VortexLocalPrimitiveRowExportReport> {
-    let plan = super::native_sink::NativeSinkPlan::completed(result)?;
-    write_plan_controlled(plan, request, path, format, overwrite, policy, cancellation)
+    stage_completed(
+        result,
+        request,
+        path,
+        format,
+        overwrite,
+        policy,
+        cancellation,
+    )?
+    .publish()
 }
 
+/// Completed values and streams use one adapter selection and publication owner.
 #[cfg(all(feature = "vortex-write", unix))]
-pub(super) fn write_plan_controlled(
-    plan: super::native_sink::NativeSinkPlan,
+pub(super) fn stage_completed(
+    result: crate::resident_session::OwnedVortexResultBatch,
     request: &VortexQueryPrimitiveRequest,
     path: &std::path::Path,
     format: super::VortexLocalPrimitiveRowExportFormat,
     overwrite: bool,
     policy: super::VortexLocalPrimitiveExecutionPolicy,
     cancellation: &CancellationToken,
-) -> Result<super::VortexLocalPrimitiveRowExportReport> {
-    cancellation.check()?;
-    if format == super::VortexLocalPrimitiveRowExportFormat::Vortex {
-        return plan.write_produced(request, path, overwrite, policy, None, cancellation, None);
-    }
-    if matches!(
-        format,
-        super::VortexLocalPrimitiveRowExportFormat::Json
-            | super::VortexLocalPrimitiveRowExportFormat::Jsonl
-            | super::VortexLocalPrimitiveRowExportFormat::Csv
-    ) {
-        return super::native_text_sink::write(
-            plan,
-            request,
-            path,
-            format,
-            overwrite,
-            policy,
-            None,
-            cancellation,
-            None,
-        );
-    }
-    #[cfg(feature = "universal-format-io")]
-    {
-        let limits = if plan.source.is_source()
-            || matches!(
-                plan.source,
-                super::native_sink::NativeSinkInput::Completed(_)
-            ) {
-            super::columnar_compat_sink::CompatibilityLimits::streaming(
-                plan.row_count,
-                cancellation,
-            )
-        } else {
-            super::columnar_compat_sink::CompatibilityLimits::default()
-        };
-        super::columnar_compat_sink::prepare_plan(request, plan, format, policy, limits)?
-            .ok_or_else(|| failed("result exceeds compatibility sink admission"))?
-            .write_controlled(path, overwrite, cancellation)
-            .map(|completed| completed.report)
-    }
-    #[cfg(not(feature = "universal-format-io"))]
-    Err(failed("compatibility output requires universal-format-io"))
+) -> Result<super::native_sink::PendingOutput<super::VortexLocalPrimitiveRowExportReport>> {
+    let plan = super::native_sink::NativeSinkPlan::completed(result)?;
+    prepare_stream(plan, request, format, policy, cancellation)?.stage(
+        request,
+        path,
+        overwrite,
+        policy,
+        None,
+        cancellation,
+        None,
+    )
 }

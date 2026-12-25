@@ -94,13 +94,19 @@ and [current limitations](/field-guide/limitations#known-issues).
 ### Write multiple results in 1.4.0
 
 Use one `plan.fanout({"vortex": vortex_path, "jsonl": jsonl_path})` action to
-compute a supported plan once and deliver it to both destinations. The shared
-owner retains or explicitly spills completed native data for the writers;
-calling two separate writers is two actions. Staging validates all requested
-destinations, but final renames are not a multi-file atomic transaction. Retain
-the output report if publication fails. The
-[runnable source example](https://github.com/depsilon/shardloom/blob/main/examples/source-interfaces/run.py)
-checks one execution and reopens both complete outputs.
+compute a supported plan once and deliver it to both destinations. ShardLoom
+holds the result in native buffers or uses disk when you enable spill. Calling
+two writers separately runs the plan twice.
+
+Choose a fresh path for each file. ShardLoom stages every file before publishing
+them one at a time. A failure during publication can leave the first file in
+place. Keep the error, inspect every path it names and verify any visible files
+before retrying. Use new names for the outputs you still need.
+
+The [runnable source example](https://github.com/depsilon/shardloom/blob/main/examples/source-interfaces/run.py)
+checks one execution and reopens both outputs. The
+[current checkout's recovery guide](https://github.com/depsilon/shardloom/blob/main/docs/reference/resident-native-results.md#local-file-publication-and-recovery)
+describes the checks around publication.
 
 ## Preparation and result handoffs
 
