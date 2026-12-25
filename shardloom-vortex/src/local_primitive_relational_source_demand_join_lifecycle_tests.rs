@@ -261,6 +261,7 @@ fn parquet_join_asof_preserves_ordering_dependencies_with_one_requested_payload(
         unreachable!()
     };
     let asof = VortexRelationalPlan::AsOfJoin(Box::new(VortexRelationalAsOfJoin {
+        right_valid_from: None,
         left: join.left,
         right: join.right,
         by: vec![],

@@ -11,6 +11,7 @@ fn plan(other: VortexRelationalPlan, stream_right: bool, options: Options) -> Vo
         unreachable!()
     };
     VortexRelationalPlan::AsOfJoin(Box::new(VortexRelationalAsOfJoin {
+        right_valid_from: None,
         left: join.left,
         right: join.right,
         by: vec![],

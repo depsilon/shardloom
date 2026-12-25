@@ -65,7 +65,7 @@ Point, LineString and Polygon columns, coordinate metadata and the shared
 `ST_*` function family in published 1.3.0 and current source builds.
 
 <!-- BEGIN GENERATED APPLICATION REFERENCE -->
-Source identity: `bdb8e4a8149bcf935fc00196cf7a407dd235f0cd1cf53151a17382cc8a868bc2` (SHA-256 of the listed source inputs).
+Source identity: `9450cfdbd8d8bf37b17ad24ecfe124e808a15f173cc48b02440c20c308b8cb75` (SHA-256 of the listed source inputs).
 This reference describes the listed source inputs; published package availability is tracked in the [selected-channel package readiness matrix](../release/package-channel-readiness-matrix.md).
 
 ### Python application exports
@@ -257,6 +257,7 @@ Method contracts are available on the linked classes; normal use starts with `co
 | [`shardloom.functions.row_not_in_source`](../../python/src/shardloom/_subquery_predicates.py) | function | Return a scoped bounded row-value local-source `NOT IN (SELECT ...)` predicate. |
 | [`shardloom.functions.row_number`](../../python/src/shardloom/_window_expressions.py) | function | Return a scoped `ROW_NUMBER() OVER (...) AS alias` expression. |
 | [`shardloom.functions.scalar_subquery`](../../python/src/shardloom/_subquery_predicates.py) | function | Declare a scalar query expression without executing its source. |
+| [`shardloom.functions.stable_bucket`](../../python/src/shardloom/_scalar_functions.py) | function | Partition a flat key into [0, count) with a reproducible, seeded hash. |
 | [`shardloom.functions.starts_with`](../../python/src/shardloom/_scalar_functions.py) | function | Match a literal UTF8 prefix. |
 | [`shardloom.functions.std`](../../python/src/shardloom/_aggregate_functions.py) | function | Declare sample standard deviation over primitive numeric values, ignoring nulls; fewer than two yields null. |
 | [`shardloom.functions.stddev`](../../python/src/shardloom/_aggregate_functions.py) | function | Declare sample standard deviation over primitive numeric values, ignoring nulls; fewer than two yields null. |

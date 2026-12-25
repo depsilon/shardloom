@@ -87,7 +87,7 @@ def _right_source(operation: WorkflowOperation, bound_right: str | None) -> str:
 
 
 def _asof_source(source: str, right_source: str, values: tuple[str, ...]) -> str | None:
-    _, left_key, right_key, left_by, right_by, strategy, tolerance, exact = values
+    _, left_key, right_key, left_by, right_by, strategy, tolerance, exact, valid_from = values
     if strategy == "nearest":
         match = f"NEAREST(f.{left_key},d.{right_key},{exact.upper()})"
     else:
@@ -100,9 +100,10 @@ def _asof_source(source: str, right_source: str, values: tuple[str, ...]) -> str
         partitions = " ON " + " AND ".join(
             f"f.{left} = d.{right}" for left, right in zip(left_by.split(","), right_by.split(","))
         )
+    start = f" VALID_FROM d.{valid_from}" if valid_from else ""
     bound = f" TOLERANCE {tolerance}" if tolerance else ""
     return (f"{source} AS f ASOF LEFT JOIN {right_source} AS d "
-            f"MATCH_CONDITION ({match}){partitions}{bound}")
+            f"MATCH_CONDITION ({match}){start}{partitions}{bound}")
 
 
 def _joined_source(source: str, operation: WorkflowOperation, bound_right: str | None) -> str | None:
@@ -110,7 +111,7 @@ def _joined_source(source: str, operation: WorkflowOperation, bound_right: str |
 
     values = operation.values
     if operation.kind == "join_asof":
-        if len(values) != 8:
+        if len(values) != 9:
             return None
         # Preserve the derived inputs used for as-of key resolution.
         right = f"(SELECT * FROM {bound_right})" if bound_right else _right_source(operation, None)

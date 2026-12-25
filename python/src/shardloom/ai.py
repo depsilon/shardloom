@@ -16,7 +16,6 @@ DuckDB, Polars, or other external engine fallback is ever attempted.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence, Set as AbstractSet
-import hashlib
 import json
 import math
 import os
@@ -355,79 +354,66 @@ def assign_deterministic_splits(
     seed: str = "shardloom-v1",
     split_column: str = "split",
 ) -> Any:
-    """Assign reproducible leakage-free train/validation/test splits via ShardLoom."""
+    """Lazily assign rows by cutoff or by a versioned, stable group bucket.
+
+    Group nulls share one bucket. Time nulls go to test. Group assignments
+    use ShardLoom's v1 typed key encoding. Regenerate persisted splits made
+    with the previous Python representation before combining populations.
+    """
 
     import shardloom as sl
 
     _validate_identifier(id_column, "id_column")
     _validate_identifier(split_column, "split_column")
-    if (group_column is None) == (time_column is None):
-        raise AIWorkflowBoundaryError(
-            "SL_AI_INVALID_SPLIT_CONFIG",
-            "supply exactly one of group_column= or time_column=",
-        )
 
+    def invalid(message: str) -> AIWorkflowBoundaryError:
+        return AIWorkflowBoundaryError("SL_AI_INVALID_SPLIT_CONFIG", message)
+
+    if ctx.client is not frame.client:
+        raise invalid("the input must belong to the supplied context")
+    if (group_column is None) == (time_column is None):
+        raise invalid("supply exactly one of group_column= or time_column=")
     if time_column is not None:
         _validate_identifier(time_column, "time_column")
+    else:
+        _validate_identifier(group_column, "group_column")
+    if split_column in (id_column, group_column, time_column):
+        raise invalid("split_column would replace the ID or split key")
+
+    if time_column is not None:
         if train_end is None or validation_end is None:
-            raise AIWorkflowBoundaryError(
-                "SL_AI_INVALID_SPLIT_CONFIG",
-                "time_column splits require both train_end and validation_end cutoffs",
-            )
-        cur = frame.with_column(
-            split_column,
-            sl.case_when(sl.col(time_column) <= train_end, "train", "test"),
-        )
-        return cur.with_column(
-            split_column,
-            sl.case_when(
-                (sl.col(time_column) > train_end) & (sl.col(time_column) <= validation_end),
-                "validation",
-                sl.col(split_column),
-            ),
-        )
+            raise invalid("time_column splits require both train_end and validation_end cutoffs")
+        try:
+            ordered = train_end <= validation_end
+        except TypeError as exc:
+            raise invalid("time cutoffs must be comparable") from exc
+        if not ordered:
+            raise invalid("train_end must not be later than validation_end")
+        time = sl.col(time_column)
+        train, validation = time <= train_end, time <= validation_end
+    else:
+        from fractions import Fraction
+        from .functions import stable_bucket
 
-    assert group_column is not None
-    _validate_identifier(group_column, "group_column")
-    distinct_groups = (
-        ctx.sql(f"SELECT DISTINCT {group_column} AS __g FROM s", relations={"s": frame})
-        .collect(check=True)
-        .to_arrow()
-        .column("__g")
-        .to_pylist()
-    )
-    import pyarrow as pa
+        if not isinstance(seed, str):
+            raise invalid("seed must be a string")
+        ratios = (train_ratio, val_ratio)
+        if not all(type(x) in (int, float) and 0 <= x <= 1 for x in ratios):
+            raise invalid("train_ratio and val_ratio must be finite numbers in [0, 1]")
+        # Derive both cutoffs from decimal input, independent of binary
+        # floating point rounding and the caller's decimal context.
+        training, validating = (Fraction(str(x)) for x in ratios)
+        if training + validating > 1:
+            raise invalid("train_ratio and val_ratio cannot sum to more than 1")
+        buckets = 10_000
+        frame = frame.with_column(split_column, stable_bucket(group_column, buckets, seed))
+        bucket = sl.col(split_column)
+        train = bucket < int(training * buckets)
+        validation = bucket < int((training + validating) * buckets)
 
-    assigned: list[dict[str, Any]] = []
-    train_cut = int(train_ratio * 10_000)
-    val_cut = int((train_ratio + val_ratio) * 10_000)
-    for gval in distinct_groups:
-        digest = hashlib.sha256(f"{seed}:{gval!r}".encode("utf-8")).hexdigest()
-        bucket = int(digest[:8], 16) % 10_000
-        if bucket < train_cut:
-            label = "train"
-        elif bucket < val_cut:
-            label = "validation"
-        else:
-            label = "test"
-        assigned.append({"__g": gval, split_column: label})
-
-    if not assigned:
-        return frame.with_column(split_column, sl.case_when(sl.col(id_column).is_null(), "train", "train"))
-
-    sample_tbl = frame.limit(0).collect(check=True).to_arrow()
-    g_type = sample_tbl.schema.field(group_column).type
-    map_table = pa.Table.from_pylist(
-        assigned,
-        schema=pa.schema([pa.field("__g", g_type), pa.field(split_column, pa.string())]),
-    )
-    map_frame = ctx.from_arrow_table(map_table)
-    # Build explicit projection preserving all source columns cleanly.
-    src_cols = ", ".join(f"s.{c} AS {c}" for c in sample_tbl.schema.names if c != split_column)
-    return ctx.sql(
-        f"SELECT {src_cols}, m.{split_column} AS {split_column} "
-        f"FROM s AS s JOIN m AS m ON s.{group_column} = m.__g",
-        relations={"s": frame, "m": map_frame},
+    return frame.with_column(
+        split_column,
+        sl.case_when(train, "train", sl.case_when(validation, "validation", "test")),
     )
 
 
@@ -440,7 +426,7 @@ def point_in_time_feature_join(
     availability_time_column: str,
     effective_time_column: str | None = None,
 ) -> Any:
-    """Point-in-time ASOF join keyed strictly on application availability time."""
+    """Take the latest available feature whose optional effective date has arrived."""
 
     _validate_identifier(entity_column, "entity_column")
     _validate_identifier(decision_time_column, "decision_time_column")
@@ -456,6 +442,7 @@ def point_in_time_feature_join(
         features_frame,
         left_on=decision_time_column,
         right_on=availability_time_column,
+        right_valid_from=effective_time_column,
         by=entity_column,
     )
 

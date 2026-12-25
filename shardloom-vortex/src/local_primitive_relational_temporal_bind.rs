@@ -246,25 +246,5 @@ fn bucket(args: &[Expression]) -> Result<Operation> {
 }
 
 fn literal_integer(arg: &Expression) -> Result<Option<i128>> {
-    use vortex::array::scalar::{PValue, ScalarValue};
-    let Kind::Literal(value) = &arg.kind else {
-        return Err(failed("temporal grid controls require integer literals"));
-    };
-    if value.is_null() {
-        return Ok(None);
-    }
-    let Some(ScalarValue::Primitive(value)) = value.value() else {
-        return Err(failed("temporal grid controls require integer literals"));
-    };
-    Ok(Some(match value {
-        PValue::I8(value) => i128::from(*value),
-        PValue::I16(value) => i128::from(*value),
-        PValue::I32(value) => i128::from(*value),
-        PValue::I64(value) => i128::from(*value),
-        PValue::U8(value) => i128::from(*value),
-        PValue::U16(value) => i128::from(*value),
-        PValue::U32(value) => i128::from(*value),
-        PValue::U64(value) => i128::from(*value),
-        _ => return Err(failed("temporal grid controls require integer literals")),
-    }))
+    super::literal_integer(arg, "temporal grid controls")
 }

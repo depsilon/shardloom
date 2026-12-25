@@ -27,7 +27,7 @@ __all__ = (
     "last", "max", "mean", "mean_distinct", "median", "min", "not_exists_source", "not_regex_match", "nth_value", "null_if",
     "outer", "rank", "regex_domain", "regex_match", "regexp_replace", "replace", "right", "round", "row_in",
     "row_in_source", "row_not_in", "row_not_in_source", "row_number", "scalar_subquery",
-    "starts_with", "std", "stddev", "stddev_pop", "stddev_samp", "string_agg", "strptime", "struct", "substr", "substring", "sum", "timestamp_add_seconds",
+    "stable_bucket", "starts_with", "std", "stddev", "stddev_pop", "stddev_samp", "string_agg", "strptime", "struct", "substr", "substring", "sum", "timestamp_add_seconds",
     "timestamp_day", "timestamp_diff_seconds", "timestamp_hour", "timestamp_minute", "timestamp_month",
     "quantile_cont", "quantile_disc", "timestamp_second", "timestamp_sub_seconds", "timestamp_year", "try_cast", "try_strptime",
     "vector_dimension", "tensor_shape", "vector_values", "vector_element", "vector_slice",
@@ -94,6 +94,7 @@ if _TYPE_CHECKING:
         decimal_divide as decimal_divide, abs as abs, floor as floor, ceil as ceil, round as round,
         length as length, byte_length as byte_length, unhex as unhex, from_base64 as from_base64,
         concat as concat, substr as substr, substring as substring, left as left, right as right,
+        stable_bucket as stable_bucket,
         replace as replace, null_if as null_if, try_cast as try_cast, coalesce as coalesce,
         cast as cast, lower as lower, upper as upper, trim as trim, is_null as is_null,
         is_nan as is_nan, is_infinite as is_infinite, is_finite as is_finite, signbit as signbit,
@@ -162,7 +163,7 @@ __getattr__, __dir__, _ = _deferred_exports(
     {
         "_decimal_controls": "_scalar_expressions",
         **dict.fromkeys((
-            "decimal_rescale", "decimal_add", "decimal_subtract", "decimal_multiply",
+            "stable_bucket", "decimal_rescale", "decimal_add", "decimal_subtract", "decimal_multiply",
             "decimal_divide", "abs", "floor", "ceil", "round", "length", "byte_length", "unhex",
             "from_base64", "concat", "substr", "substring", "left", "right", "replace", "null_if",
             "try_cast", "coalesce", "cast", "lower", "upper", "trim", "is_null", "is_nan",

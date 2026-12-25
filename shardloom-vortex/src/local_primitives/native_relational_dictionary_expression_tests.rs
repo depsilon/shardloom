@@ -7,6 +7,62 @@ fn record(source: ArrayRef) -> ArrayRef {
 }
 
 #[test]
+fn stable_bucket_hashes_values_and_preserves_null_codes_as_one_non_null_group() {
+    use super::super::super::Bucket;
+    for (codes, domain, expected, encoded) in [
+        (
+            PrimitiveArray::from_iter([1u8, 0, 1, 0, 1]).into_array(),
+            VarBinViewArray::from_iter_str(["x", "猫", "unused"]).into_array(),
+            [1308i64, 8345, 1308, 8345, 1308],
+            true,
+        ),
+        (
+            PrimitiveArray::from_option_iter([Some(1u8), None, Some(0), None, Some(1)])
+                .into_array(),
+            VarBinViewArray::from_iter_str(["猫", "x"]).into_array(),
+            [8345, 1683, 1308, 1683, 8345],
+            false,
+        ),
+        (
+            PrimitiveArray::from_iter([0u8, 1, 2, 1, 0]).into_array(),
+            VarBinViewArray::from_iter_nullable_str([None, Some("猫"), Some("")]).into_array(),
+            [1683, 1308, 8427, 1308, 1683],
+            false,
+        ),
+    ] {
+        let source = DictArray::try_new(codes, domain).unwrap().into_array();
+        let query = Expression::new(
+            DType::Primitive(PType::I64, Nullability::NonNullable),
+            Kind::Function {
+                function: Function::StableBucket(Bucket::new(10_000, "train")),
+                args: vec![Expression::new(
+                    source.dtype().clone(),
+                    Kind::Column("value".into()),
+                )],
+            },
+        );
+        let input = record(source);
+        let session = ResidentVortexSession::new(1 << 20, 1).unwrap();
+        session
+            .with_native_execution_context(&CancellationToken::default(), |context| {
+                let actual = query.evaluate(&input, context)?;
+                assert_eq!(actual.dtype(), &query.dtype);
+                assert_eq!(actual.is::<Dict>(), encoded);
+                let mut execution = context.native_session().create_execution_ctx();
+                for (row, item) in expected.into_iter().enumerate() {
+                    assert_eq!(
+                        result_batch::scalar(&actual, row, &mut execution)?,
+                        Scalar::from(item)
+                    );
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+    }
+}
+
+#[test]
 fn dictionary_text_unused_values_do_not_run_kernels_or_inflate_output_memory() {
     let large_unused = "UNREFERENCED İΣΟΣ ".repeat(20_000);
     let source = DictArray::try_new(

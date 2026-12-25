@@ -504,6 +504,9 @@ pub struct VortexRelationalAsOfJoin {
     pub right: VortexRelationalPlan,
     pub by: Vec<VortexRelationalJoinKey>,
     pub on: VortexRelationalJoinKey,
+    /// Optional inclusive lower bound for the left ordering value. Backward
+    /// only. This filters eligible right rows without changing their rank.
+    pub right_valid_from: Option<ColumnRef>,
     pub options: VortexRelationalAsOfOptions,
     pub columns: Vec<VortexRelationalJoinColumn>,
 }

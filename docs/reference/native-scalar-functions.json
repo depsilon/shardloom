@@ -1,8 +1,21 @@
 {
   "schema_version": "shardloom.native_scalar_functions.v1",
   "source": "shardloom-core/src/expression_builtins.rs",
-  "source_sha256": "3e9e526c435c5274b7109d0724b00b44198d2967ed0d47fc64faa680be4474bb",
+  "source_sha256": "257822e849b792f7a92a209bbcc1534026f7cb27ab4181f710c9a565e6676fc9",
   "functions": [
+    {
+      "name": "stable_bucket",
+      "aliases": [],
+      "min_args": 3,
+      "max_args": 3,
+      "type_rule": "flat native key, positive Int64 literal count, UTF8 literal seed -> Int64",
+      "null_rule": "NULL is one reproducible key and returns a non-null bucket",
+      "family": "partition",
+      "reference_supported": false,
+      "summary": "Map a typed group key and seed to a reproducible bucket from zero through count minus one. Use only for partitioning.",
+      "execution_provider": "shared_shardloom_native",
+      "external_engine_invoked": false
+    },
     {
       "name": "st_point",
       "aliases": [],

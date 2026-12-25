@@ -76,6 +76,7 @@ CASES = {
     **SPATIAL_CASES,
     **VECTOR_CASES,
     **TEMPORAL_CASES,
+    "stable_bucket": (["'猫'", "10000", "'train'"], 1308),
     "variant_get": (["NULL", "'$'"], None),
     "try_variant_get": (["NULL", "'$'", "'int64'"], None),
     "is_variant_null": (["NULL"], False),
@@ -308,7 +309,11 @@ class NativeFunctionCatalogTests(unittest.TestCase):
         self.assertTrue(all(dtype.nullable for _, dtype in query.schema()))
         self.assertEqual(query.collect().to_rows(), ({f"result_{index}": None for index in range(len(expressions))},))
         for expression in ("ABS(value, 2)", "COALESCE()", "LOWER(value)", "SUBSTR('x',1.2,1)",
-                           "DATE_YEAR(value)", "REGEX_MATCH('x', '[')", "UNKNOWN_FUNCTION(value)"):
+                           "DATE_YEAR(value)", "REGEX_MATCH('x', '[')", "UNKNOWN_FUNCTION(value)",
+                           "stable_bucket(value, 0, 'x')", "stable_bucket(value, -1, 'x')",
+                           "stable_bucket(value, NULL, 'x')", "stable_bucket(value, 2, NULL)",
+                           "stable_bucket(value, value, 'x')", "stable_bucket(value, 4, value)",
+                           "stable_bucket(value, 2.0, 'x')", "stable_bucket(value, 3)"):
             with self.subTest(expression=expression), self.assertRaises((ValueError, RuntimeError)):
                 context.sql(f"SELECT {expression} AS invalid FROM input", relations={"input": source}).schema()
             self.assertEqual(opened, [])

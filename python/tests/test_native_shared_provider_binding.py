@@ -1002,6 +1002,152 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
             check(self.table(retained), retained_expected, retained_fields)
             check(self.table(reused), retained_expected, retained_fields)
 
+    def test_stable_bucket_crosses_all_surfaces_without_losing_null_keys(self):
+        import pyarrow.parquet as parquet
+        import shardloom as sl
+        from shardloom import functions as f
+
+        pa, exp = self.pa, self.native.Expression
+        with tempfile.TemporaryDirectory() as directory, sl.context(
+                transport="native", memory_bytes=128 << 20, max_parallelism=2) as ctx:
+            path = Path(directory) / "keys.parquet"
+            groups = ["猫", None, "", "x", "x:y", "猫"]
+            table = pa.table({"g": groups, "n": [-0., 0., None, 0., -0., 0.],
+                              "i": [-4, 0, None, 0, -4, 0]})
+            calls = [("g", "train"), ("g", "a'b"), ("n", "train"), ("i", "train")]
+            # Fixed vectors of the published bucket v1 hash, independent of
+            # dictionary order, group size, code nullity and float sign bit.
+            expected = {
+                "k0": [1308, 1683, 8427, 8345, 3195, 1308],
+                "k1": [5355, 5828, 6085, 4422, 3507, 5355],
+                "k2": [6705, 6705, 1683, 6705, 6705, 6705],
+                "k3": [8544, 4593, 1683, 4593, 8544, 4593],
+            }
+            for dictionary in (True, False):
+                parquet.write_table(table, path, use_dictionary=dictionary, row_group_size=3)
+                source = ctx.read_parquet(path)
+                typed = self.native.Relation.scan(str(path)).project([
+                    (alias, exp.call("stable_bucket", [
+                        exp.column(name), exp.literal(10_000), exp.literal(seed),
+                    ])) for alias, (name, seed) in zip(expected, calls)
+                ])
+                frame = source.select(*[
+                    f.stable_bucket(name, 10_000, seed).alias(alias)
+                    for alias, (name, seed) in zip(expected, calls)
+                ])
+                sql = ("SELECT stable_bucket(g, 10000, 'train') AS k0, "
+                       "stable_bucket(g, 10000, 'a''b') AS k1, "
+                       "stable_bucket(n, 10000, 'train') AS k2, "
+                       f"stable_bucket(i, 10000, 'train') AS k3 FROM '{path}'")
+                for result in self.all_surfaces(frame, typed, sql):
+                    self.assertEqual(result.to_pydict(), expected)
+
+    def test_asof_valid_from_matches_all_surfaces_and_ordered_runs(self):
+        import shardloom as sl
+        import pyarrow.parquet as parquet
+
+        pa, native = self.pa, self.native
+        client = sl.ShardLoomClient(transport="native", memory_bytes=128 << 20, max_parallelism=2)
+        self.addCleanup(client.close)
+        # Many future-dated publications before the next valid row. Repeating
+        # probes with later and earlier cutoffs must not reuse an answer.
+        right = [(1, 0, 0), (1, 0, -1)]
+        right.extend((1, i, None if i % 17 == 0 else i + 900) for i in range(1, 800))
+        right.extend([(2, 13, 18), (1, 799, 1200), (1, 799, 2000), (1, 799, 1300),
+                      (None, 0, 0), (2, None, 1), (1, 800, None), (2, 15, 40)])
+        left = [(1, 800), (1, 802), (1, 1321), (1, 801), (1, 0), (1, 999),
+                (None, 100), (1, None), (1, 1322), (2, 12), (2, 18), (2, 40), (3, 500)]
+        columns = [("left", "id", "observation"), ("right", "id", "feature")]
+        with tempfile.TemporaryDirectory(prefix="shardloom-asof-valid-") as directory:
+            lpath, rpath, spilldir = (Path(directory) / name for name in ("l.parquet", "r.parquet", "spill"))
+            spilldir.mkdir()
+            for kind in (pa.int64(), pa.timestamp("ns", "UTC")):
+                def ordered(values):
+                    return pa.array(values, type=pa.int64()).cast(kind)
+
+                parquet.write_table(pa.table({"id": range(len(left)), "g": [g for g, _ in left],
+                                               "t": ordered([t for _, t in left])}), lpath, row_group_size=4)
+                parquet.write_table(pa.table({"id": range(len(right)), "g": [g for g, _, _ in right],
+                                               "published": ordered([t for _, t, _ in right]),
+                                               "start": ordered([t for _, _, t in right]),
+                                               "unused": ["opaque"] * len(right)}), rpath, row_group_size=51)
+                for exact, limit in [(True, None), (False, 800), (True, 0)]:
+                    def pick(group, now):
+                        if group is None or now is None:
+                            return None
+                        candidates = ((sent, index) for index, (g, sent, start) in enumerate(right)
+                                      if group == g and sent is not None and start is not None
+                                      and start <= now and (sent < now or exact and sent == now)
+                                      and (limit is None or now - sent <= limit))
+                        return max(candidates, default=(None, None))[1]
+
+                    wanted = [{"observation": i, "feature": pick(g, now)} for i, (g, now) in enumerate(left)]
+                    opts = dict(right_valid_from="start", allow_exact_matches=exact, tolerance=limit)
+                    frame = sl.read_parquet(lpath, client=client).join_asof(
+                        sl.read_parquet(rpath, client=client), left_on="t", right_on="published",
+                        by="g", **opts).select("f.id AS observation", "d.id AS feature")
+                    typed = native.Relation.scan(str(lpath)).join_asof(
+                        native.Relation.scan(str(rpath)), ("t", "published"), columns,
+                        by=[("g", "g")], **opts)
+                    sql = (f"SELECT f.id AS observation, d.id AS feature FROM '{lpath}' AS f "
+                           f"ASOF LEFT JOIN '{rpath}' AS d MATCH_CONDITION (f.t {'>=' if exact else '>'} d.published) "
+                           "VALID_FROM d.start ON f.g = d.g")
+                    if limit is not None:
+                        sql += f" TOLERANCE {limit}"
+                    with self.subTest(kind=kind, exact=exact, limit=limit):
+                        for result in self.all_surfaces(frame, typed, sql):
+                            self.assertEqual(result.to_pylist(), wanted)
+                        spill = {"workspace": str(spilldir), "quota_bytes": 64 << 20, "buffer_bytes": 1 << 20}
+                        result = frame.collect(check=True, spill=spill)
+                        self.assertEqual(result.to_arrow().to_pylist(), wanted)
+                        self.assertFalse(result.envelope.fallback.attempted)
+                        report = result.envelope
+                        self.assertEqual(report.field_int("relational_ordered_join_probe_rows"), len(left))
+                        self.assertGreater(report.field_int("relational_ordered_join_lookup_blocks"), 0)
+                        self.assertTrue(report.field_bool("relational_spill_owned_cleanup_completed"))
+                        self.assertEqual(list(spilldir.iterdir()), [])
+            with self.assertRaisesRegex(ValueError, "backward"):
+                sl.read_parquet(lpath, client=client).join_asof(
+                    sl.read_parquet(rpath, client=client), left_on="t", right_on="published",
+                    strategy="forward", right_valid_from="start")
+
+    def test_asof_valid_from_reaches_persisted_runs_and_releases_them(self):
+        import pyarrow.parquet as parquet
+        import shardloom as sl
+
+        pa = self.pa
+        with tempfile.TemporaryDirectory() as directory, sl.context(
+                transport="native", memory_bytes=64 << 20, max_parallelism=2) as ctx:
+            root = Path(directory)
+            path, workspace = root / "history.parquet", root / "runs"
+            workspace.mkdir()
+            # Force the 1 MiB ordering buffer to spill. Two eligible events
+            # have identical publication times in different source batches.
+            n = 1536
+            published = [i % (n // 2) for i in range(n)]
+            starts = [0 if p == 0 else p + n for p in published]
+            payload = [str(i).zfill(2200) for i in range(n)]
+            parquet.write_table(
+                pa.table(dict(published=published, start=starts, label=payload)),
+                path, row_group_size=128, use_dictionary=False,
+            )
+            probes = [800, 900, 801, 1537, 850, 2499]
+            frame = ctx.from_arrow_table(pa.table({"t": probes})).join_asof(
+                ctx.read_parquet(path), left_on="t", right_on="published", right_valid_from="start",
+            ).select("f.t AS t", "d.label AS label")
+            result = frame.collect(check=True, spill={
+                "workspace": str(workspace), "quota_bytes": 64 << 20, "buffer_bytes": 1 << 20,
+            })
+            expected = [max((p, i) for i, p in enumerate(published)
+                            if p <= t and starts[i] <= t)[1] for t in probes]
+            self.assertEqual(result.to_arrow().to_pydict(), {"t": probes, "label": [payload[i] for i in expected]})
+            report = result.envelope
+            self.assertGreater(report.field_int("relational_spill_runs_written"), 1)
+            self.assertTrue(report.field_bool("relational_spill_owned_cleanup_completed"))
+            self.assertEqual(report.field_int("relational_ordered_join_match_records"), len(probes))
+            self.assertFalse(report.fallback.attempted)
+            self.assertEqual(list(workspace.iterdir()), [])
+
     def test_asof_matches_independent_partition_reference_on_all_five_surfaces(self):
         from decimal import Decimal
         import random

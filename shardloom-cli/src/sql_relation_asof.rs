@@ -4,8 +4,8 @@ use super::join::{equality_keys, pair, unqualified_keyword};
 use super::{
     ParsedAsOfJoin, ParsedJoin, ParsedJoinKeyPair, ParsedJoinType, ParsedSourceClause,
     ShardLoomError, find_keyword_outside_quotes_and_parentheses,
-    find_top_level_comparison_operator, matching_closing_parenthesis, parse_source,
-    starts_with_keyword, unsupported_sql_error,
+    find_top_level_comparison_operator, matching_closing_parenthesis, parse_qualified_column_ref,
+    parse_source, starts_with_keyword, unsupported_sql_error,
 };
 use shardloom_vortex::relational_query::{
     VortexRelationalAsOfDirection as Direction, VortexRelationalAsOfOptions as Options,
@@ -64,13 +64,14 @@ pub(super) fn parse(raw: &str) -> Result<Option<ParsedSourceClause>, ShardLoomEr
         );
         remaining = remaining[..index].trim();
     }
+    let (right_valid_from, remaining) = valid_from(remaining, &right_alias, options)?;
     let key_pairs = if remaining.is_empty() {
         Vec::new()
     } else if starts_with_keyword(remaining, "on") {
         equality_keys(remaining["on".len()..].trim())?
     } else {
         return Err(unsupported_sql_error(
-            "ASOF MATCH_CONDITION accepts optional ON equality keys followed by TOLERANCE",
+            "ASOF MATCH_CONDITION accepts optional VALID_FROM, ON equality keys and TOLERANCE",
         ));
     };
     for pair in key_pairs.iter().chain(std::iter::once(&on)) {
@@ -89,9 +90,37 @@ pub(super) fn parse(raw: &str) -> Result<Option<ParsedSourceClause>, ShardLoomEr
             right_alias,
             key_pairs,
             on_predicate: None,
-            asof: Some(ParsedAsOfJoin { on, options }),
+            asof: Some(ParsedAsOfJoin {
+                on,
+                right_valid_from,
+                options,
+            }),
         }),
     }))
+}
+
+fn valid_from<'a>(
+    remaining: &'a str,
+    right_alias: &str,
+    options: Options,
+) -> Result<(Option<super::QualifiedColumn>, &'a str), ShardLoomError> {
+    if !starts_with_keyword(remaining, "valid_from") {
+        return Ok((None, remaining));
+    }
+    if options.direction != Direction::Backward {
+        return Err(unsupported_sql_error(
+            "ASOF VALID_FROM requires backward matching",
+        ));
+    }
+    let rest = remaining["valid_from".len()..].trim_start();
+    let (key, tail) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+    let column = parse_qualified_column_ref(key)?;
+    if column.alias != right_alias {
+        return Err(unsupported_sql_error(
+            "ASOF VALID_FROM must name a right input column",
+        ));
+    }
+    Ok((Some(column), tail.trim_start()))
 }
 
 fn matching(raw: &str) -> Result<(ParsedJoinKeyPair, Options), ShardLoomError> {
@@ -204,12 +233,35 @@ mod tests {
             "MATCH_CONDITION(l.t>=r.t) TOLERANCE 1.5",
             "MATCH_CONDITION(l.t>=r.t) TOLERANCE 18446744073709551616",
             "MATCH_CONDITION(NEAREST(l.t,r.t,0))",
+            "MATCH_CONDITION(l.t >= r.t) VALID_FROM",
+            "MATCH_CONDITION(l.t >= r.t) VALID_FROM l.active",
+            "MATCH_CONDITION(l.t >= r.t) VALID_FROM r.a VALID_FROM r.b",
+            "MATCH_CONDITION(l.t <= r.t) VALID_FROM r.active",
+            "MATCH_CONDITION(NEAREST(l.t,r.t)) VALID_FROM r.active",
             "MATCH_CONDITION(l.t>=r.t) EXTRA",
         ] {
             assert!(
                 parse(&format!("'l' AS l ASOF JOIN 'r' AS r {suffix}")).is_err(),
                 "{suffix}"
             );
+        }
+    }
+
+    #[test]
+    fn asof_validity_start_belongs_to_the_right_and_preserves_the_ordering_key() {
+        for (tail, parts, limit) in [
+            ("", 0, None),
+            (" ON l.g = r.g TOLERANCE 7", 1, Some(7)),
+            (" TOLERANCE 0", 0, Some(0)),
+        ] {
+            let parsed = parse(&format!("'l' AS l ASOF JOIN 'r' AS r MATCH_CONDITION(l.t > r.published) VALID_FROM r.tolerance{tail}")).unwrap().unwrap();
+            let join = parsed.join.unwrap();
+            assert_eq!(join.key_pairs.len(), parts);
+            let policy = join.asof.unwrap();
+            assert_eq!(policy.right_valid_from.unwrap().column, "tolerance");
+            assert_eq!(policy.on.right.column, "published");
+            assert_eq!(policy.options.tolerance, limit);
+            assert!(!policy.options.allow_exact_matches);
         }
     }
 

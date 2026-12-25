@@ -39,6 +39,26 @@ bounded and independently owned. Cancellation and allocation failure release
 owners. Explicit spill uses the existing native ordering/run store and its
 validation/cleanup policy; no external engine participates.
 
+### Optional validity start for a backward lookup
+
+The first ordering key ranks candidate rows. With `right_valid_from` the probe
+also has to reach an inclusive validity start on the right. For example,
+`MATCH_CONDITION(f.t >= d.published) VALID_FROM d.effective ON f.id = d.id`
+chooses the most recently published eligible record for each observation.
+A later publication of an older effective version can therefore win. A
+future-effective candidate cannot mask an earlier valid publication. A missing
+start is ineligible. Strict matching and tolerance still apply to publication
+time. A validity start uses the same exact ordering domain as the probe.
+Reject this option on nearest or forward joins.
+
+Bind and retain the validity column as a right input dependency even when
+the result projection drops it. Keep it out of both partition comparison
+and the stable sort, so equal publication times still resolve by source
+position. Use the shared ordered lookup for both native memory and stored
+runs. An optional tree of minimum start times over consecutive blocks can
+skip ineligible spans. Charge that index to the existing memory grant and
+keep it out of single-clock lookups. Preserve cancellation and cleanup.
+
 ## Provider decision and verification
 
 Vortex-first classification: `implement_shardloom_kernel`. The pinned Vortex

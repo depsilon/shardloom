@@ -7,6 +7,25 @@ from .functions import _call, _column, lit
 from .query import ColumnExpression, PredicateExpression
 
 
+def stable_bucket(value, count: int, seed: str) -> ColumnExpression:
+    """Partition a flat key into [0, count) with a reproducible, seeded hash.
+
+    Equal keys of the same type share a bucket. Nulls form one group.
+    Use this for data partitioning. It is a non-cryptographic hash.
+    """
+    from . import _deferred_expression as deferred
+
+    if type(count) is not int or not 0 < count < 1 << 63:
+        raise ValueError("stable_bucket count requires a positive Int64 literal")
+    if not isinstance(seed, str):
+        raise TypeError("stable_bucket seed requires a string")
+    args = (_column(value), lit(count), lit(seed))
+    return deferred.attach(
+        _call("STABLE_BUCKET", *args),
+        deferred.call("stable_bucket", *(arg._declaration for arg in args)),
+    )
+
+
 def decimal_rescale(value, precision, scale, rounding) -> ColumnExpression:
     """Declare native decimal rescaling with explicit precision and rounding."""
     return _column(value).decimal_rescale(precision, scale, rounding)

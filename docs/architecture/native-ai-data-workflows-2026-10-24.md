@@ -74,6 +74,42 @@ ownership as the other Python clients.
   workers, cancellation and error propagation. The clients stay optional.
   Model execution, accelerator transfer and throughput are outside this proof.
 
+### Single-read splits and historical feature eligibility
+
+On current source, `assign_deterministic_splits` declares native expressions.
+It never opens the producer at declaration, extracts a table of distinct values
+or joins a mapping back to the input. The first projection computes one
+`stable_bucket(group, 10000, seed)` and the next replaces that column with
+its label. Both projections belong to the same logical request. The cutoffs
+are the floors of 10,000 times the training and cumulative validation fractions.
+All missing group keys share one bucket. Timestamp splits use two inclusive
+upper bounds and send missing times to test. Neither split overwrites the ID
+or key. Group proportions are targets, and skewed groups can change row shares.
+
+The bucket expression is available independently from SQL and the typed
+expression API. Version 1 streams `shardloom.bucket.v1` followed by a zero
+byte, UTF-8 seed bytes, a single `0xff` byte and the flat relational key
+encoding into the shared 64-bit FNV-1a state. It uses the deterministic
+sampler's SplitMix64 mixing step and takes the remainder modulo the positive
+Int64 count. For example, the UTF-8 group `猫` contributes `s3:猫` and
+maps to 1308 with seed `train` and count 10000. Null contributes `n;` and
+maps to 1683. Equal signed zeros are one group. A dictionary slot's physical
+index never enters the hash. A bucket collision is permitted and conveys no
+proof of key identity. Keep the logical key type, seed, algorithm version and
+count fixed for reproducible assignment.
+
+**Migration from 1.4.0**. The previous helper used Python representations and
+different hashing. Regenerate the entire population's assignments before
+combining splits generated on current source with old training data. Persist
+the original labels to reproduce an earlier experiment exactly.
+
+`point_in_time_feature_join` uses the [native backward as-of join](native-time-series-completion-2026-10-29.md#optional-validity-start-for-a-backward-lookup).
+Publication time ranks the candidates. A supplied effective time must also be
+present and no later than the observation. A future or absent start cannot
+mask an older eligible record. Test data includes unsorted, equal and missing
+times, strict and inclusive comparisons, different tolerances, a one-shot
+input with null keys, row group boundaries and actual spill-file readback.
+
 ### Earlier provider reviews
 
 Historical 0.85 source review: the supplied upstream review identifies

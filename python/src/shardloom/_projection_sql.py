@@ -34,7 +34,7 @@ def _sql_generic_expression_projection_expression(expression: object) -> str:
     text = expression.sql.strip()
     function = text.split("(", 1)[0].strip().upper() if "(" in text else ""
     scalar_call = function in {
-        "CAST", "TRY_CAST", "ABS", "FLOOR", "CEIL", "CEILING", "ROUND",
+        "STABLE_BUCKET", "CAST", "TRY_CAST", "ABS", "FLOOR", "CEIL", "CEILING", "ROUND",
         "LOWER", "UPPER", "TRIM", "LENGTH", "CONCAT", "SUBSTR", "SUBSTRING",
         "LEFT", "RIGHT", "REPLACE", "BYTE_LENGTH", "OCTET_LENGTH", "UNHEX",
         "FROM_BASE64", "COALESCE", "NULLIF", "DATE_YEAR", "DATE_MONTH", "DATE_DAY",

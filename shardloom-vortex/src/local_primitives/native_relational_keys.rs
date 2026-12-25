@@ -861,7 +861,27 @@ impl KeyColumn {
         if let Self::Nested(values) = self {
             return values.write_exact_key(row, output);
         }
-        match self.raw_cell(row)? {
+        self.write_leaf_key(self.raw_cell(row)?, output, cancellation)
+    }
+
+    /// Flat GROUP BY identity. Use relational floating equality for both
+    /// signed zeros without changing strict nested equality.
+    pub(super) fn write_group_key(
+        &self,
+        row: usize,
+        output: &mut impl std::fmt::Write,
+        cancellation: &CancellationToken,
+    ) -> Result<()> {
+        self.write_leaf_key(self.cell(row)?, output, cancellation)
+    }
+
+    fn write_leaf_key(
+        &self,
+        cell: Cell,
+        output: &mut impl std::fmt::Write,
+        cancellation: &CancellationToken,
+    ) -> Result<()> {
+        match cell {
             Cell::Null => output.write_str("n;"),
             Cell::NegativeInteger(value) => write!(output, "i{value};"),
             Cell::NonnegativeInteger(value) => {

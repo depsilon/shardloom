@@ -5,7 +5,7 @@
 //! without reading data, performing I/O, mutating global state, or invoking
 //! fallback engines.
 
-use shardloom_core::{Result, ShardLoomError};
+use shardloom_core::{Result, ShardLoomError, stable_hash::Fnv1a64};
 
 use crate::{ByteSize, MemoryBudget, MemoryPressureLevel, OperatorMemoryClass};
 
@@ -1474,32 +1474,6 @@ fn pulseweave_digest(parts: &[&str]) -> String {
         digest.update(b"\0");
     }
     format!("fnv1a64:{:016x}", digest.finish())
-}
-
-struct Fnv1a64 {
-    state: u64,
-}
-
-impl Fnv1a64 {
-    const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
-    const PRIME: u64 = 0x0000_0100_0000_01b3;
-
-    const fn new() -> Self {
-        Self {
-            state: Self::OFFSET,
-        }
-    }
-
-    fn update(&mut self, bytes: &[u8]) {
-        for byte in bytes {
-            self.state ^= u64::from(*byte);
-            self.state = self.state.wrapping_mul(Self::PRIME);
-        }
-    }
-
-    const fn finish(&self) -> u64 {
-        self.state
-    }
 }
 
 #[cfg(test)]

@@ -14,6 +14,26 @@ use shardloom_exec::live_memory::LiveMemoryPool;
 use std::cmp::Ordering;
 use vortex::array::ArrayRef;
 
+#[path = "native_relational_asof_validity.rs"]
+mod validity;
+use validity::{MISSING, Span, Starts};
+
+#[derive(Clone, Copy)]
+pub(in crate::local_primitives) struct Policy {
+    pub(in crate::local_primitives) options: Options,
+    pub(in crate::local_primitives) valid_from: bool,
+}
+
+impl Policy {
+    fn index(self, rows: usize, context: &NativeExecutionContext<'_>) -> Result<Option<Starts>> {
+        if self.valid_from {
+            Starts::admit(rows, context)
+        } else {
+            Ok(None)
+        }
+    }
+}
+
 #[cfg(feature = "vortex-write")]
 #[path = "native_relational_asof_spill.rs"]
 pub(in crate::local_primitives) mod spill;
@@ -22,6 +42,8 @@ pub(in crate::local_primitives) struct Join<'a> {
     spec: &'a Spec,
     right: Table,
     ordered: Ordinals<'static>,
+    policy: Policy,
+    starts: Option<Starts>,
     sealed: bool,
 }
 
@@ -30,8 +52,10 @@ impl<'a> Join<'a> {
         spec: &'a Spec,
         memory: &LiveMemoryPool,
     ) -> Result<Self> {
-        options(spec)?;
+        let policy = options(spec)?;
         Ok(Self {
+            policy,
+            starts: None,
             spec,
             right: Table::new(memory)?,
             ordered: Ordinals::Permutation(ReservedVec::new(memory)?),
@@ -65,7 +89,7 @@ impl<'a> Join<'a> {
         let Ordinals::Permutation(ordered) = &mut self.ordered else {
             return Err(failed("as-of build lost its source coordinates"));
         };
-        let keys = self.spec.right_keys.len();
+        let keys = self.spec.left_keys.len();
         // build() validated all keys before retaining each immutable batch.
         let checked = native_relational_order::sort_with_order_evidence(
             &mut ordered.values,
@@ -84,12 +108,13 @@ impl<'a> Join<'a> {
         {
             self.ordered = view;
         }
+        self.starts = self.policy.index(self.right.rows(), context)?;
         self.sealed = true;
         context.check_cancelled()
     }
 
     pub(in crate::local_primitives) fn consume(
-        &self,
+        &mut self,
         array: ArrayRef,
         context: &NativeExecutionContext<'_>,
         batch_rows: usize,
@@ -109,7 +134,8 @@ impl<'a> Join<'a> {
         for row in 0..left.array.len() {
             context.check_cancelled()?;
             let selected = select(
-                options(self.spec)?,
+                self.policy.options,
+                self.starts.as_mut(),
                 self.spec.left_keys.len(),
                 &left,
                 row,
@@ -144,9 +170,13 @@ impl<'a> Join<'a> {
     }
 }
 
-fn options(spec: &Spec) -> Result<Options> {
+fn options(spec: &Spec) -> Result<Policy> {
+    let policy = spec
+        .asof
+        .ok_or_else(|| failed("as-of selection policy is absent"))?;
     if spec.left_keys.is_empty()
-        || spec.left_keys.len() != spec.right_keys.len()
+        || spec.left_keys.len() + usize::from(policy.valid_from) != spec.right_keys.len()
+        || (policy.valid_from && policy.options.direction != Direction::Backward)
         || spec.kind != super::Kind::Left
         || spec.condition.is_some()
     {
@@ -154,8 +184,7 @@ fn options(spec: &Spec) -> Result<Options> {
             "as-of join requires one ordering key and a left-preserving native specification",
         ));
     }
-    spec.asof
-        .ok_or_else(|| failed("as-of selection policy is absent"))
+    Ok(policy)
 }
 
 fn compare(left: &Batch, a: usize, right: &Batch, b: usize, keys: usize) -> Result<Ordering> {
@@ -189,11 +218,30 @@ fn ticks(cell: &Cell) -> Result<Option<i128>> {
     })
 }
 
-fn candidate(right: &Batch, r: usize, left: &Batch, l: usize, keys: usize) -> Result<Option<i128>> {
+struct Candidate {
+    time: i128,
+    start: i128,
+}
+
+fn candidate(
+    right: &Batch,
+    r: usize,
+    left: &Batch,
+    l: usize,
+    keys: usize,
+) -> Result<Option<Candidate>> {
     if !right.equal_prefix(r, left, l, keys - 1, false)? {
         return Ok(None);
     }
-    ticks(&right.raw_cell(r, keys - 1)?)
+    let Some(time) = ticks(&right.raw_cell(r, keys - 1)?)? else {
+        return Ok(None);
+    };
+    let start = if right.key_column(keys).is_some() {
+        ticks(&right.raw_cell(r, keys)?)?.unwrap_or(MISSING)
+    } else {
+        i128::MIN
+    };
+    Ok(Some(Candidate { time, start }))
 }
 
 /// Both resident and native-run lookup use this one selection algorithm.
@@ -214,7 +262,7 @@ trait Search {
         row: usize,
         keys: usize,
         context: &NativeExecutionContext<'_>,
-    ) -> Result<Option<i128>>;
+    ) -> Result<Option<Candidate>>;
 }
 
 struct ResidentSearch<'a> {
@@ -243,7 +291,7 @@ impl Search for ResidentSearch<'_> {
         row: usize,
         keys: usize,
         _: &NativeExecutionContext<'_>,
-    ) -> Result<Option<i128>> {
+    ) -> Result<Option<Candidate>> {
         let (right, local) = self.table.locate_batch(self.ordered.at(position))?;
         candidate(right, local, left, row, keys)
     }
@@ -273,6 +321,7 @@ fn bound(
 
 fn select(
     options: Options,
+    mut starts: Option<&mut Starts>,
     keys: usize,
     left: &Batch,
     row: usize,
@@ -313,21 +362,44 @@ fn select(
         )?;
         (position < search.rows()?).then_some(position)
     };
-    let mut best: Option<(usize, u128)> = None;
-    // Backward is considered first, so equal distances preserve its tie rule.
-    for position in [backward, forward].into_iter().flatten() {
-        let Some(right) = search.candidate(position, left, row, keys, context)? else {
-            continue;
-        };
-        let distance = value.abs_diff(right);
+    let mut best = None;
+    let mut end = backward.map_or(0, |index| index + 1);
+    // Every earlier candidate is at least as far away. Stop at a different
+    // partition, a null key, or the tolerance boundary. Only validity can
+    // reject an otherwise eligible row and leave a prior match possible.
+    'backward: while let Some(span) = Span::before(starts.as_deref(), end, value) {
+        let mut minimum = MISSING;
+        for position in (span.first..span.end).rev() {
+            context.check_cancelled()?;
+            let Some(right) = search.candidate(position, left, row, keys, context)? else {
+                break 'backward;
+            };
+            let distance = value.abs_diff(right.time);
+            if options
+                .tolerance
+                .is_some_and(|limit| distance > u128::from(limit))
+            {
+                break 'backward;
+            }
+            if right.start <= value {
+                best = Some((position, distance));
+                break 'backward;
+            }
+            minimum = minimum.min(right.start);
+        }
+        span.record(starts.as_deref_mut(), minimum);
+        end = span.first;
+    }
+    if let Some(position) = forward
+        && let Some(right) = search.candidate(position, left, row, keys, context)?
+    {
+        let distance = value.abs_diff(right.time);
         if options
             .tolerance
-            .is_some_and(|limit| distance > u128::from(limit))
+            .is_none_or(|limit| distance <= u128::from(limit))
+            && best.is_none_or(|(_, prior)| distance < prior)
         {
-            continue;
-        }
-        if best.is_none_or(|(_, prior)| distance < prior) {
-            best = Some((position, distance));
+            return Ok(Some(position));
         }
     }
     Ok(best.map(|(position, _)| position))

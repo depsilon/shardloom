@@ -9,10 +9,11 @@ This is a source reference. Aggregates, windows, casts and nested constructors h
 All listed functions execute within ShardLoom. The decoded reference-support flag in the
 [JSON catalog](native-scalar-functions.json) describes a test oracle, not an execution fallback.
 
-Definition source SHA-256: `3e9e526c435c5274b7109d0724b00b44198d2967ed0d47fc64faa680be4474bb`.
+Definition source SHA-256: `257822e849b792f7a92a209bbcc1534026f7cb27ab4181f710c9a565e6676fc9`.
 
 | Function | Aliases | Arguments | Values and types | Null behavior |
 | --- | --- | --- | --- | --- |
+| `stable_bucket` | — | 3 | Map a typed group key and seed to a reproducible bucket from zero through count minus one. Use only for partitioning. flat native key, positive Int64 literal count, UTF8 literal seed -> Int64 | NULL is one reproducible key and returns a non-null bucket |
 | `st_point` | — | 2 | Construct a 2D Point from exactly representable numeric x/y coordinates; two NaNs encode empty and other nonfinite coordinates fail. 2D GeoArrow Point/LineString/Polygon on native coordinates; explicit planar/CRS admission, null/empty distinction and exact predicate decisions | null input produces null; nullable if any input is nullable |
 | `st_emptypoint` | — | 0 | Construct a nonnull empty 2D Point with unknown CRS and planar interpretation. 2D GeoArrow Point/LineString/Polygon on native coordinates; explicit planar/CRS admission, null/empty distinction and exact predicate decisions | null input produces null; nullable if any input is nullable |
 | `st_x` | — | 1 | Read a Point x coordinate; null or empty Points return NULL. 2D GeoArrow Point/LineString/Polygon on native coordinates; explicit planar/CRS admission, null/empty distinction and exact predicate decisions | may produce null even with non-null inputs |

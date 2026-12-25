@@ -822,16 +822,12 @@ pub fn run_shardloom_session_cache_smoke() -> ShardLoomSessionRuntimeReport {
 }
 
 fn session_runtime_digest(parts: &[&str]) -> String {
-    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    let mut hash = crate::stable_hash::Fnv1a64::new();
     for part in parts {
-        for byte in part.as_bytes() {
-            hash ^= u64::from(*byte);
-            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-        }
-        hash ^= 0xff;
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        hash.update(part.as_bytes());
+        hash.update(&[0xff]);
     }
-    format!("fnv1a64:{hash:016x}")
+    format!("fnv1a64:{:016x}", hash.finish())
 }
 
 #[cfg(test)]
