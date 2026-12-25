@@ -1451,6 +1451,8 @@ assert later.row_count == 2
                 retained = plan.collect()
                 targets = [(Path(directory) / f"{empty}.{name}", "write_" + name) for name in formats]
                 report = plan.write_many(targets)
+                self.assertEqual(report["result_schema_json"], retained.schema_json)
+                self.assertEqual(report["result_schema_format"], "vortex.dtype.serde.v1")
                 self.assertEqual(report["native_vortex_result_export_target_count"], "8")
                 self.assertEqual(report["native_vortex_result_export_fanout_count"], "7")
                 self.assertEqual(report["native_vortex_result_export_execution_count"], "1")

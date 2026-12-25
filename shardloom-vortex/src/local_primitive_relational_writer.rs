@@ -144,6 +144,11 @@ impl PreparedVortexRelational {
                         let (_declaration_metadata, request) =
                             self.writer_request(root, context)?;
                         let plan = self.writer_plan(root)?;
+                        // A dynamic plan has its final type only inside this bound
+                        // scope. Admit the receipt before opening the destination.
+                        let schema = std::sync::Arc::new(
+                            super::super::collect::serialize_result_schema(&plan.dtype, context)?,
+                        );
                         let producer_rows = plan.relational_batch_limit(format, BATCH_ROWS);
                         let mut execution = None;
                         let mut producer =
@@ -198,7 +203,8 @@ impl PreparedVortexRelational {
                         )?;
                         let (execution, arrays_read) = execution
                             .ok_or_else(|| failed("relational producer did not complete"))?;
-                        let execution = execution.finish_file_evidence(context)?;
+                        let mut execution = execution.finish_file_evidence(context)?;
+                        execution.written_schema = Some(schema);
                         debug_assert_eq!(execution.output_rows, output.rows_written);
                         output.rows_scanned = execution.scan_rows_delivered;
                         output.arrays_read_count = arrays_read;

@@ -3,7 +3,7 @@
 """Synchronize package-manager version files from root Cargo.toml.
 
 Root `Cargo.toml` `[workspace.package].version` is ShardLoom's package-version
-source of truth. PyPI, npm/Astro tooling, and Cargo.lock still need literal
+source of truth. PyPI, Conda, npm/Astro tooling and Cargo.lock still need literal
 versions for their package managers, so this script updates or checks those
 derived files instead of requiring hand edits in every place.
 """
@@ -19,7 +19,12 @@ from release_report_utils import read_text, workspace_members, workspace_package
 
 
 ROOT = Path(__file__).resolve().parents[1]
+CONDA_RECIPES = tuple(
+    f"packaging/conda/{name}/meta.yaml"
+    for name in ("shardloom", "shardloom-cli", "shardloom-python", "shardloom-native")
+)
 DERIVED_VERSION_SOURCES = (
+    *CONDA_RECIPES,
     "python/src/shardloom/_version.py",
     "website-src/package.json",
     "website-src/package-lock.json",
@@ -87,6 +92,15 @@ def update_cargo_lock(text: str, workspace_crate_names: set[str], version: str) 
     return "".join(lines)
 
 
+def update_conda_recipe(text: str, version: str) -> str:
+    updated, count = re.subn(
+        r'(?m)^{% set version = "[^"\n]+" %}$', '{% set version = "' + version + '" %}', text,
+    )
+    if count != 1:
+        raise ValueError("expected exactly one version declaration in the Conda recipe")
+    return updated
+
+
 def planned_updates(repo_root: Path) -> dict[Path, str]:
     version = workspace_package_version(repo_root)
     workspace_crate_names = {
@@ -115,6 +129,9 @@ def planned_updates(repo_root: Path) -> dict[Path, str]:
             read_text(repo_root / "Cargo.lock", missing_ok=False), crate_names, version
         ),
     }
+    for recipe in CONDA_RECIPES:
+        path = repo_root / recipe
+        updates[path] = update_conda_recipe(read_text(path, missing_ok=False), version)
     return updates
 
 

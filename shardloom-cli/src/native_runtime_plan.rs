@@ -930,14 +930,14 @@ impl NativeRelationDeclaration {
             let supported = match binding.map(|binding| &binding.source) {
                 Some(super::SqlSource::Table { .. }) => false,
                 Some(super::SqlSource::File { format, .. }) => {
-                    matches!(format.as_str(), "vortex" | "parquet" | "arrow-ipc")
+                    matches!(format.as_str(), "vortex" | "parquet" | "arrow-ipc" | "orc")
                 }
                 Some(_) => true,
                 None => matches!(
                     Path::new(reference)
                         .extension()
                         .and_then(|value| value.to_str()),
-                    Some("vortex" | "parquet" | "arrow" | "ipc" | "feather")
+                    Some("vortex" | "parquet" | "arrow" | "ipc" | "feather" | "orc")
                 ),
             };
             if !supported {
@@ -992,6 +992,7 @@ impl NativeRelationDeclaration {
                     .and_then(|value| value.to_str())
                 {
                     Some("parquet") => "parquet",
+                    Some("orc") => "orc",
                     Some("arrow" | "ipc" | "feather") => "arrow-ipc",
                     _ => continue,
                 },

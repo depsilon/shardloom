@@ -1,4 +1,4 @@
-{% set version = "1.1.0" %}
+{% set version = "1.4.0" %}
 {% set python_min = "3.10" %}
 
 package:
@@ -9,7 +9,7 @@ source:
   path: ../../..
 
 build:
-  number: 0
+  number: 1
   noarch: python
   script: {{ PYTHON }} -m pip install ./python --no-deps --no-build-isolation -vv
 
@@ -20,6 +20,8 @@ requirements:
     - setuptools >=77
   run:
     - python >={{ python_min }}
+  run_constrained:
+    - shardloom-native <0.0a0
 
 test:
   imports:

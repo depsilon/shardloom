@@ -10,7 +10,7 @@ This gate keeps ShardLoom's active Rust/Vortex version surfaces centralized:
   `[workspace.dependencies].vortex`.
 - Workspace crates inherit `rust-version.workspace = true`.
 - `shardloom-vortex` inherits `vortex = { workspace = true, optional = true }`.
-- PyPI and website package metadata are derived by
+- PyPI, Conda and website package metadata are derived by
   `scripts/sync_workspace_package_versions.py`.
 - CI and release evidence use `scripts/release_report_utils.py` instead of
   duplicating current-version literals.
@@ -40,6 +40,11 @@ from release_report_utils import (
     workspace_package_version,
     workspace_rust_version,
     workspace_version_env,
+)
+from sync_workspace_package_versions import (
+    CONDA_RECIPES,
+    DERIVED_VERSION_SOURCES,
+    update_conda_recipe,
 )
 
 
@@ -387,6 +392,14 @@ def build_report(repo_root: Path) -> dict[str, Any]:
         "scripts/sync_workspace_package_versions.py",
     )
 
+    for recipe in CONDA_RECIPES:
+        source = read_text(repo_root / recipe, missing_ok=True)
+        try:
+            if package_version and update_conda_recipe(source, package_version) != source:
+                blockers.append(f"{recipe}: derived version differs from {package_version!r}")
+        except ValueError as error:
+            blockers.append(f"{recipe}: {error}")
+
     website_package = load_json(repo_root / "website-src" / "package.json", missing_ok=True)
     if isinstance(website_package, dict):
         if package_version and website_package.get("version") != package_version:
@@ -496,12 +509,7 @@ def build_report(repo_root: Path) -> dict[str, Any]:
         "selected_package_release_version": SELECTED_PACKAGE_RELEASE_VERSION,
         "selected_package_release_tag": SELECTED_PACKAGE_RELEASE_TAG,
         "selected_package_channel_status_marker": SELECTED_PACKAGE_CHANNEL_STATUS_MARKER,
-        "derived_package_version_sources": [
-            "python/src/shardloom/_version.py",
-            "website-src/package.json",
-            "website-src/package-lock.json",
-            "Cargo.lock",
-        ],
+        "derived_package_version_sources": list(DERIVED_VERSION_SOURCES),
         "rust_msrv_source": "Cargo.toml#[workspace.package].rust-version",
         "upstream_vortex_manifest_source": "Cargo.toml#[workspace.dependencies].vortex",
         "upstream_vortex_lock_source": "Cargo.lock#package:vortex.version",

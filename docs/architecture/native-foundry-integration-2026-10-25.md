@@ -82,19 +82,19 @@ library APIs in the target enrollment before implementing the adapter.
 
 ### Native package and environment proof
 
-The current [Conda recipes](../../packaging/conda/README.md) still identify
-version 0.1.0 and local source paths. `shardloom-python` is a `noarch: python`
-CLI-wrapper recipe whose test imports the client. Replace that delivery with
-either a platform-specific native package or a facade with a version-matched
-native dependency. Preserve one ordinary user import; test loading and executing
-the installed extension and any bundled CLI outside the source checkout.
+The [local Conda recipes](../../packaging/conda/README.md) track the Cargo
+workspace version. The platform-specific `shardloom-native` package ships
+the extension, the bundled release CLI and the optional transform adapter.
+Its [installed test](../../packaging/conda/shardloom-native/run_test.py)
+checks both binaries from the isolated test prefix and verifies the complete
+Parquet transform output. The separate `shardloom-python` client can use a
+standalone CLI. It cannot supply in-process native execution.
 
-The [published Linux artifact](../release/v0.7.0-publication-verification.md)
-is `cp310-abi3-manylinux_2_39_x86_64`. Inspect actual CPU architecture, Python,
-libc, native dependencies and installed PyArrow in both Foundry environments.
-Build and audit a compatible native artifact if required; neither Conda nor a
-wheel-tag change removes a libc requirement. Test Arrow interchange directly;
-Rust Arrow 59.3.1 does not prescribe the same Python PyArrow version number.
+Use a supported wheel or the native package in the target environment.
+Check the actual CPU, Python, libc, native dependencies and PyArrow on
+both build and execution hosts. Verify Arrow interchange directly and
+keep package provenance tied to the exact binaries. Changing a wheel tag
+cannot alter the runtime's library requirements.
 
 Use an approved private artifact to establish integration without requiring a
 public conda-forge feedstock. Foundry supports backing repositories and pinned
@@ -234,6 +234,69 @@ optimization, finite batch streaming and independent Full43 queries.
   for performance comparisons. Report routine engine time only; retain I/O,
   conversion and full-job clocks in diagnostics. The Mac Full43 remains a
   separate regression observation, not a Foundry performance prediction.
+
+## Local integration and recovery
+
+The [transform adapter](../../python/src/shardloom/foundry.py) resolves a
+declared input view once. Repeated references can share the same authorized
+handle within a job when its branch, generation and read settings match.
+The platform must resolve managed Iceberg snapshots and deletes. The adapter
+rejects table storage roots. A file-only managed handle must explicitly supply
+a resolved snapshot. Filesystem staging preserves the selected file set, and
+the ordinary SQL or DataFrame plan consumes the resulting logical relation.
+
+Parquet and governed Vortex file delivery use the shared writer, including
+its validated row count, schema and source generation. The path property on
+`LightweightOutput` receives one completed Parquet directory through
+`write_table`. A table-only handle receives one Arrow table. A handoff
+does not certify a host commit. A scope that supplies `commit()` must acknowledge
+publication. On failure the adapter removes its own unchanged staging files.
+The host owns transaction rollback, including rollback of filesystem uploads.
+
+The transform entry points cap engine memory and worker count at the declared
+job allocation. For Arrow handles, they charge the referenced buffers of each
+acquired view and each export to the reserved headroom. Repeated aliases of
+the same pinned view are charged once. The adapter checks the native output
+buffer size when reported and the delivered table before it calls the host.
+This limits admitted exchange bytes. The host allocates its `arrow()` view
+before inspection, and process memory also includes Python and codec costs.
+Large datasets should use the file path. Callers of the lower-level bind and
+publish helpers own the surrounding job budget.
+
+A `spill_dir` supplies private job scratch. Opt into native spill with explicit
+`spill_quota_bytes` and `spill_buffer_bytes` on `map_foundry_resources`.
+The existing native policy requires at least 32 KiB of disk quota and a 1 MiB
+buffer within the engine allocation. Jobs check the applied policy and
+cleanup for each sequential action before handing any output to the host.
+The resource report counts those actions, total runs and peak spill bytes.
+Local cancellation from a producer callback closes the producer, clears its
+scratch and preserves the previous published contents. This does not verify
+that a managed platform signals cancellation before its process deadline.
+The quota covers spill files. Input staging, output and durable state still
+need separate capacity in the host allocation.
+
+The [incremental tests](../../python/tests/test_foundry_native_adapter.py)
+exercise a narrower local contract. The host identifies an exact transaction
+range and supplies a complete current view and, optionally, a trusted change
+view. Inserts and deletes are declared row operations. A changed file or an
+Iceberg append cannot establish which rows were deleted. The adapter supports
+exact grouped counts and integer sums within the inclusive ±2^53 result bound.
+Native relations merge signed counts, non-null counts and exact decimal sums
+with the previous Vortex state. Complete snapshots remain authoritative when
+the operator or selected types change. Invalid transitions fail before handoff.
+
+Use a dedicated private directory on one local filesystem. The v2 checkpoint
+stores the typed Vortex groups separately from a checksummed manifest. A single
+writer stages the next manifest with the confirmed parent's digest, delivers
+a full replacement and confirms the checkpoint after host acknowledgement.
+If confirmation is interrupted, retry the same delivery against the same
+replayable replacement target. A second handoff of that complete snapshot
+can occur. The delta is applied only once. A different transaction, missing
+parent or damaged payload cannot consume the pending state. A v1 checkpoint
+requires a fresh complete snapshot at a new path. This protocol does not
+provide a distributed atomic commit, standalone Iceberg CDC or permission
+to replace an append-only platform output. See the
+[managed incremental restrictions](https://www.palantir.com/docs/foundry/iceberg/incremental-transforms).
 
 ## Later boundaries and completion rule
 

@@ -1,4 +1,4 @@
-{% set version = "1.1.0" %}
+{% set version = "1.4.0" %}
 
 package:
   name: shardloom-cli
@@ -10,19 +10,26 @@ source:
 build:
   number: 0
   script:
+    - set CARGO_TARGET_DIR=%SRC_DIR%\cargo-target  # [win]
+    - set CARGO_BUILD_JOBS=%CPU_COUNT%  # [win]
     - set CARGO_PROFILE_RELEASE_STRIP=symbols  # [win]
-    - set CARGO_PROFILE_RELEASE_LTO=fat  # [win]
-    - cargo auditable install --locked --no-track --bins --root "%LIBRARY_PREFIX%" --path .  # [win]
+    - cargo fetch --locked  # [win]
+    - set CARGO_NET_OFFLINE=true  # [win]
+    - cargo auditable install --locked --no-track --bins --offline --root "%LIBRARY_PREFIX%" --path shardloom-cli --features release-user-surfaces  # [win]
     - cargo-bundle-licenses --format yaml --output THIRDPARTY.yml  # [win]
+    - export CARGO_TARGET_DIR="${SRC_DIR}/cargo-target"  # [unix]
+    - export CARGO_BUILD_JOBS="${CPU_COUNT}"  # [unix]
     - export CARGO_PROFILE_RELEASE_STRIP=symbols  # [unix]
-    - export CARGO_PROFILE_RELEASE_LTO=fat  # [unix]
-    - cargo auditable install --locked --no-track --bins --root "${PREFIX}" --path .  # [unix]
+    - cargo fetch --locked  # [unix]
+    - export CARGO_NET_OFFLINE=true  # [unix]
+    - cargo auditable install --locked --no-track --bins --offline --root "${PREFIX}" --path shardloom-cli --features release-user-surfaces  # [unix]
     - cargo-bundle-licenses --format yaml --output THIRDPARTY.yml  # [unix]
 
 requirements:
   build:
-    - {{ stdlib("c") }}
+    - {{ stdlib("c") }}  # [unix]
     - {{ compiler("c") }}
+    - {{ compiler("cxx") }}
     - {{ compiler("rust") }}
     - cargo-auditable
     - cargo-bundle-licenses

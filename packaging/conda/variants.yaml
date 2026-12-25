@@ -1,0 +1,7 @@
+# Local native toolchain selection for the two platform recipes.
+c_stdlib:  # [unix]
+  - macosx_deployment_target  # [osx]
+  - sysroot  # [linux]
+c_stdlib_version:  # [unix]
+  - "14.0"  # [osx]
+  - "2.39"  # [linux]

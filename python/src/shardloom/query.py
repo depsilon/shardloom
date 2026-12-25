@@ -497,7 +497,7 @@ class Result(_ResultDetails):
 
     @property
     def schema(self) -> tuple[tuple[str, ResultType], ...]:
-        """Ordered exact result types; available for empty collected results too."""
+        """Logical types from the completed producer, including writes and empty results."""
         return self.result_schema
 
     @property

@@ -317,6 +317,91 @@ fn text_inventory_refuses_replaced_readers_paths_and_grants() {
 }
 
 #[test]
+fn schema_inspection_and_queries_share_collection_membership_and_admission() {
+    let fixture = Fixture::new();
+    let token = CancellationToken::default();
+    let session = ResidentVortexSession::new(32 << 20, 1).unwrap();
+    let memory = session.memory();
+    let idle = memory.snapshot().reserved_bytes;
+    for format in ["parquet", "arrow-ipc", "orc"] {
+        let root = fixture.0.join(format);
+        let first = root.join(format!("a.{format}"));
+        let second = root.join(format!("b.{format}"));
+        let columns = ["id".to_owned(), "value".to_owned()];
+        for path in [&first, &second] {
+            Fixture::write(path, format, &columns, &int_rows(1, 2));
+        }
+        fs::write(root.join("_SUCCESS"), b"").unwrap();
+        let glob = root.join(format!("*.{format}"));
+        let inspect = |path: &Path| {
+            crate::universal_format_io::inspect_local_columnar_schema(
+                path, format, &session, &token,
+            )
+        };
+        for path in [&root, &glob] {
+            let expected = LocalColumnarSource::admit(path, format, memory, &token).unwrap();
+            assert_eq!(expected.inventory().count(), 2);
+            let got = inspect(path).unwrap();
+            assert_eq!(got.value(), &expected.schema(), "{format}");
+            drop(expected);
+            assert_eq!(
+                memory.snapshot().reserved_bytes,
+                idle + got.reserved_bytes()
+            );
+        }
+        let one_field = vec![vec![("id".into(), ScalarValue::Int64(42))]];
+        Fixture::write(&second, format, &columns[..1], &one_field);
+        for path in [&root, &glob] {
+            assert!(LocalColumnarSource::admit(path, format, memory, &token).is_err());
+            assert!(inspect(path).is_err(), "{format}");
+        }
+        assert_eq!(memory.snapshot().reserved_bytes, idle);
+    }
+}
+
+#[test]
+fn inspection_uses_manifest_schema_and_hive_keys_and_rejects_a_damaged_part() {
+    let fixture = Fixture::new();
+    let token = CancellationToken::default();
+    let session = ResidentVortexSession::new(32 << 20, 1).unwrap();
+    let memory = session.memory();
+    let idle = memory.snapshot().reserved_bytes;
+    let manifest = fixture.0.join("source.manifest");
+    let files = ["region=us/one.parquet", "region=eu/two.parquet"];
+    let first = fixture.0.join(files[0]);
+    let columns = ["id".to_owned(), "value".to_owned()];
+    Fixture::write(&first, "parquet", &columns, &int_rows(1, 2));
+    Fixture::write(
+        &fixture.0.join(files[1]),
+        "parquet",
+        &columns[..1],
+        &[vec![("id".into(), ScalarValue::Int64(3))]],
+    );
+    Fixture::manifest(&manifest, "parquet", &files, "union_by_name", "hive");
+    let inspect = || {
+        crate::universal_format_io::inspect_local_columnar_schema(
+            &manifest, "parquet", &session, &token,
+        )
+    };
+    {
+        let admitted = LocalColumnarSource::admit(&manifest, "parquet", memory, &token).unwrap();
+        let schema = inspect().unwrap();
+        assert_eq!(schema.value(), &admitted.schema());
+        assert!(
+            schema
+                .value()
+                .field_with_name("value")
+                .unwrap()
+                .is_nullable()
+        );
+        assert!(schema.value().field_with_name("region").is_ok());
+    }
+    fs::write(first, b"PAR1bad footer").unwrap();
+    assert!(inspect().is_err());
+    assert_eq!(memory.snapshot().reserved_bytes, idle);
+}
+
+#[test]
 fn query_and_complete_admission_count_each_footer_byte_once() {
     let fixture = Fixture::new();
     let token = CancellationToken::default();
@@ -372,6 +457,57 @@ fn query_and_complete_admission_count_each_footer_byte_once() {
         }
         assert_eq!(memory.snapshot().reserved_bytes, idle, "{format}");
     }
+}
+
+#[test]
+fn inspect_many_parquet_parts_releases_each_footer_before_the_next() {
+    use parquet::{arrow::ArrowWriter, file::properties::WriterProperties};
+    let root = Fixture::new();
+    let path = root.0.join("a.parquet");
+    let batch = RecordBatch::try_from_iter([(
+        "id",
+        Arc::new(Int64Array::from_iter_values(0..256)) as arrow_array::ArrayRef,
+    )])
+    .unwrap();
+    let props = WriterProperties::builder()
+        .set_max_row_group_row_count(Some(1))
+        .build();
+    let mut writer = ArrowWriter::try_new(
+        fs::File::create(&path).unwrap(),
+        batch.schema(),
+        Some(props),
+    )
+    .unwrap();
+    writer.write(&batch).unwrap();
+    writer.close().unwrap();
+    let session = ResidentVortexSession::new(64 << 20, 1).unwrap();
+    let token = CancellationToken::default();
+    let inspect = |entry: &Path| {
+        crate::universal_format_io::inspect_local_columnar_schema(
+            entry, "parquet", &session, &token,
+        )
+    };
+    let memory = session.memory();
+    let idle = memory.snapshot().reserved_bytes;
+    drop(inspect(&path).unwrap());
+    let one = memory.snapshot().peak_reserved_bytes;
+    for index in 0..15 {
+        fs::copy(&path, root.0.join(format!("extra-{index}.parquet"))).unwrap();
+    }
+    // One footer, with room for the additional identities, paths and schema.
+    let held = memory
+        .reserve(memory.snapshot().limit_bytes - one - (1 << 20))
+        .unwrap();
+    let grant = memory.snapshot().reserved_bytes;
+    let result = inspect(&root.0).unwrap();
+    assert_eq!(result.value().fields(), batch.schema().fields());
+    assert_eq!(
+        memory.snapshot().reserved_bytes,
+        grant + result.reserved_bytes()
+    );
+    drop(result);
+    drop(held);
+    assert_eq!(memory.snapshot().reserved_bytes, idle);
 }
 
 #[test]
@@ -457,7 +593,14 @@ fn only_direct_schema_reads_apply_the_fixed_parquet_footer_limit() {
     let inspect = crate::universal_format_io::inspect_local_columnar_schema(
         &path, "parquet", &session, &token,
     );
-    for error in [direct.err().unwrap(), inspect.err().unwrap()] {
+    let inspect_mapped = crate::universal_format_io::inspect_local_columnar_schema(
+        &manifest, "parquet", &session, &token,
+    );
+    for error in [
+        direct.err().unwrap(),
+        inspect.err().unwrap(),
+        inspect_mapped.err().unwrap(),
+    ] {
         assert!(error.to_string().contains("exceeds admission"), "{error}");
     }
     let mapped = LocalColumnarSource::admit(&manifest, "parquet", memory, &token);

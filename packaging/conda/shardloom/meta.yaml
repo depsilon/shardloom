@@ -1,4 +1,4 @@
-{% set version = "1.1.0" %}
+{% set version = "1.4.0" %}
 
 package:
   name: shardloom
@@ -19,7 +19,7 @@ requirements:
 test:
   commands:
     - shardloom status --format json
-    - python -c "from shardloom import ShardLoomClient; report = ShardLoomClient.from_env().smoke_check(); print(report.fallback_attempted)"
+    - python -I -c "from shardloom import ShardLoomClient; client = ShardLoomClient.from_env(transport='subprocess'); assert client.smoke_check().fallback_attempted is False; client.close()"
 
 about:
   home: https://shardloom.io
