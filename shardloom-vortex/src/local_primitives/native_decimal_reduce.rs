@@ -95,6 +95,31 @@ impl Total {
         Ok(())
     }
 
+    /// Prove no prefix of a bounded input can overflow the count, widen
+    /// the sum, or overflow a lane. Retain the original update sequence for
+    /// restored wide state and for either boundary of the narrow domain.
+    #[cfg(unix)]
+    pub(super) fn admits_partial(&self, absolute: u128, rows: usize) -> bool {
+        let DecimalValue::I128(sum) = self.sum else {
+            return false;
+        };
+        self.count.checked_add(rows as u64).is_some()
+            && sum
+                .unsigned_abs()
+                .checked_add(absolute)
+                .is_some_and(|v| v <= i128::MAX as u128)
+    }
+
+    /// An admitted, prevalidated partial can exceed the source precision.
+    /// Only individual inputs and finalized public results have that limit.
+    #[cfg(unix)]
+    pub(super) fn merge_partial(&mut self, sum: i128, count: u64) -> Result<()> {
+        self.merge(&Self {
+            sum: DecimalValue::I128(sum),
+            count,
+        })
+    }
+
     /// Callers merge cells from the same bound decimal input domain.
     pub(super) fn merge(&mut self, other: &Self) -> Result<()> {
         let count = self

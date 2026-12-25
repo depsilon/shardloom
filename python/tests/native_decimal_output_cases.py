@@ -212,6 +212,28 @@ def check_decimal_bounds(case):
 
 def check_decimal_group_storage(case):
     """Ordinary decimal totals span different filters and independent input batches."""
+    pa = case.pa
+    amounts = [decimal(9_007_199_254_740_993, 2), decimal(-1, 2), None,
+               decimal(9_007_199_254_740_995, 2), decimal(-42, 2), None, decimal(10, 2)]
+    source = pa.table({
+        "g": [2, 1, 3, 2, 1, 1, 4],
+        "amount": pa.array(amounts, pa.decimal128(20, 2)),
+        "keep": [True, True, True, False, None, True, False],
+    })
+    _check_decimal_totals(case, source, 2)
+
+    # Compare bounded subtotals with single-value updates on blocks that
+    # cross filters, physical input boundaries, and an all-null group.
+    n = 13067
+    group = [(13 * i + i // 37) % 6 for i in range(n)]
+    keep = [None if i % 43 == 0 else i % 7 != 0 for i in range(n)]
+    amounts = [None if i % 11 == 0 or group[i] == 4 else
+               decimal((10**19 + 37 * i) * (-1 if i % 3 else 1), 2) for i in range(n)]
+    source = pa.table({"g": group, "amount": pa.array(amounts, pa.decimal128(20, 2)), "keep": keep})
+    _check_decimal_totals(case, source, 1031)
+
+
+def _check_decimal_totals(case, source, batch_rows):
     import shardloom as sl
     from shardloom import functions as f
     if __package__:
@@ -220,16 +242,9 @@ def check_decimal_group_storage(case):
         from native_group_dictionary_cases import write_columnar_inputs
 
     pa, native = case.pa, case.native
-    amounts = [decimal(9_007_199_254_740_993, 2), decimal(-1, 2), None,
-               decimal(9_007_199_254_740_995, 2), decimal(-42, 2), None, decimal(10, 2)]
-    source = pa.table({
-        "g": [2, 1, 3, 2, 1, 1, 4],
-        "amount": pa.array(amounts, pa.decimal128(20, 2)),
-        "keep": [True, True, True, False, None, True, False],
-    })
     rows = source.to_pylist()
     expected = []
-    for key in (1, 2, 3, 4):
+    for key in sorted({r["g"] for r in rows}):
         group = [row for row in rows if row["g"] == key]
         total = reduction([row["amount"] for row in group if row["keep"] is True], "sum")
         mean = reduction([row["amount"] for row in group], "avg")
@@ -238,7 +253,7 @@ def check_decimal_group_storage(case):
     with tempfile.TemporaryDirectory() as root, sl.context(
         transport="native", memory_bytes=128 << 20, max_parallelism=2,
     ) as ctx:
-        for suffix, path in write_columnar_inputs(case, root, source, parquet_group_rows=2):
+        for suffix, path in write_columnar_inputs(case, root, source, parquet_group_rows=batch_rows):
             with case.subTest(format=suffix):
                 frame = (ctx.read(path).group_by("g")
                          .agg(f.sum("amount").filter(f.col("keep")).alias("total"),

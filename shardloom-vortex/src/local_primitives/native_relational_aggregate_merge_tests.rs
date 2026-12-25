@@ -346,6 +346,45 @@ fn merge_from_merges_decimal_sum_and_avg_identically_to_serial() {
         .unwrap();
 }
 
+#[cfg(debug_assertions)]
+#[test]
+fn decimal_blocks_use_one_merge_per_nonempty_group_instead_of_a_total_update_per_row() {
+    use crate::local_primitives::native_relational_observation::Session;
+    let session = ResidentVortexSession::new(16 << 20, 1).unwrap();
+    let program = decimal_program(true, &[Function::Sum]);
+    let rows = 4096_usize;
+    let keys = (0..rows)
+        .map(|row| i64::try_from(row % 5).unwrap())
+        .collect::<Vec<_>>();
+    let values = (0..rows)
+        .map(|row| {
+            (row % 5 != 3 && row % 17 != 0)
+                .then_some(9_007_199_254_740_993_i128 - i128::try_from(row).unwrap())
+        })
+        .collect::<Vec<_>>();
+    let batch = decimal_batch(&keys, &values);
+    let mut expected = vec![None; 5];
+    for (row, &value) in values.iter().enumerate() {
+        if let Some(amount) = value {
+            *expected[row % 5].get_or_insert(0_i128) += amount;
+        }
+    }
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            let mut actual = program.start(ctx.memory())?;
+            let observed = Session::start();
+            actual.consume(&batch, ctx, 1024)?;
+            let work = observed.finish();
+            assert_eq!(decimal_results(&actual, ctx, 1), expected);
+            assert_eq!(work.decimal_sequential_adds, 0);
+            assert_eq!(work.decimal_block_rows, 4096);
+            assert_eq!(work.decimal_block_merges, 16);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+}
+
 #[test]
 fn decimal_only_group_growth_reserves_exact_totals_and_releases_credits() {
     use crate::local_primitives::native_capacity::bytes;

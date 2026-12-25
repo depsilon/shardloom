@@ -230,6 +230,8 @@ struct NativeExtreme {
     key: KeyColumn,
 }
 
+#[path = "native_relational_aggregate_decimal_blocks.rs"]
+mod decimal_blocks;
 #[path = "native_relational_aggregate_ordinals.rs"]
 mod ordinals;
 use ordinals::{CountValidity, GroupOrdinals};
@@ -1492,7 +1494,7 @@ impl<'a> Aggregate<'a> {
                     .decimal_totals
                     .as_mut()
                     .ok_or_else(|| failed("decimal aggregate state absent"))?;
-                accumulate_decimal(
+                decimal_blocks::accumulate(
                     &mut totals.values,
                     ordinals,
                     values.ok_or_else(|| failed("decimal aggregate input absent"))?,
@@ -1688,30 +1690,6 @@ fn accumulate_numeric(
             context.float_policy(),
         )
     })
-}
-
-fn accumulate_decimal(
-    totals: &mut [native_decimal_reduce::Total],
-    ordinals: &GroupOrdinals,
-    values: &KeyColumn,
-    width: usize,
-    index: usize,
-    source: DecimalDType,
-    context: &NativeExecutionContext<'_>,
-) -> Result<()> {
-    for (row, group) in ordinals.iter() {
-        if row.is_multiple_of(1024) {
-            context.check_cancelled()?;
-        }
-        match values.raw_cell(row)? {
-            Cell::Null => {}
-            Cell::Decimal(value, dtype) if dtype == source => {
-                totals[group * width + index].add(value, source)?;
-            }
-            _ => return Err(failed("decimal aggregate input domain changed")),
-        }
-    }
-    Ok(())
 }
 
 fn update_native_extreme(
