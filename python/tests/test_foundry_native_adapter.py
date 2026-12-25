@@ -1649,7 +1649,108 @@ class FoundryNativeAdapterIntegrationTests(unittest.TestCase):
         self.assertEqual(error.exception.code, "SL_FOUNDRY_RESOURCE_MISMATCH")
         read.assert_not_called()
         self.assertEqual(out.committed, 0)
-        self.assertEqual(list(self.root.rglob("groups.vortex")), [])
+        replacement, = self.root.rglob("groups.vortex")
+        self.assertEqual(replacement.read_bytes(), b"unexpected")
+
+    @unittest.skipUnless(os.name == "posix", "redirecting a state directory requires symbolic links")
+    def test_failed_handoff_does_not_follow_an_exchanged_state_directory(self) -> None:
+        outside = self.root / "unrelated"
+        outside.mkdir()
+        target = outside / "groups.vortex"
+        target.write_bytes(b"unrelated state")
+        store = IncrementalCheckpointStore(self.root / "redirect.json")
+
+        class Output(_MockPathContextOutput):
+            @contextmanager
+            def path_for_write_table(inner):
+                with super().path_for_write_table() as path:
+                    yield path
+                    directory, = self.root.glob(".redirect.json.state-*")
+                    directory.rename(self.root / "moved")
+                    directory.symlink_to(outside, target_is_directory=True)
+
+        out = Output(self.root / "target")
+        with self.assertRaises(FoundryBoundaryError) as error:
+            self._maintain(self.pa.table({"k": ["x"], "v": [7]}), output=FoundryOutputSpec(out), store=store)
+        self.assertEqual(error.exception.code, "SL_FOUNDRY_RESOURCE_MISMATCH")
+        self.assertEqual(out.committed, 0)
+        self.assertFalse(store.path.exists())
+        self.assertFalse(store._pending.exists())
+        self.assertEqual(target.read_bytes(), b"unrelated state")
+        self.assertTrue((self.root / "moved" / "groups.vortex").is_file())
+
+    def test_checkpoint_never_publishes_or_deletes_an_exchanged_manifest_draft(self) -> None:
+        for change in ("replace", "edit"):
+            with self.subTest(change=change):
+                store = IncrementalCheckpointStore(self.root / f"{change}.json")
+                drafts = []
+
+                class Output(_MockPathContextOutput):
+                    @property
+                    def branch(inner):
+                        if not drafts:
+                            for draft in self.root.glob(".ckpt-*.json"):
+                                if draft not in previous:
+                                    drafts.append(draft)
+                                    if change == "replace":
+                                        other = draft.with_suffix(".new")
+                                        other.write_bytes(b"unrelated")
+                                        other.replace(draft)
+                                    else:
+                                        draft.write_bytes(b"unrelated")
+                        return inner._branch
+
+                    @branch.setter
+                    def branch(inner, value):
+                        inner._branch = value
+
+                previous = set(self.root.glob(".ckpt-*.json"))
+                output = Output(self.root / change)
+                with self.assertRaises(FoundryBoundaryError) as error:
+                    self._maintain(self.pa.table({"k": ["x"], "v": [7]}), store=store, output=FoundryOutputSpec(output))
+                self.assertEqual(error.exception.code, "SL_INCREMENTAL_CORRUPT_CHECKPOINT")
+                self.assertEqual(len(drafts), 1)
+                self.assertEqual(drafts[0].read_bytes(), b"unrelated")
+                self.assertEqual(output.committed, 0)
+                self.assertFalse(store._pending.exists())
+                self.assertFalse(store.path.exists())
+                self.assertFalse(list(self.root.rglob("groups.vortex")))
+
+    def test_cleanup_preserves_replaced_parent_and_foreign_files_after_commit(self) -> None:
+        for change in ("swap", "edit", "extra", "moved"):
+            with self.subTest(change=change):
+                store = IncrementalCheckpointStore(self.root / f"{change}.json")
+                table = self.pa.table({"k": ["x"], "v": [3]})
+                self._maintain(table, store=store)
+                prior = store._payload(store.load())
+                target = prior.parent / "note" if change == "extra" else prior
+                original = prior.parent.with_suffix(".previous")
+
+                class Output(_MockPathContextOutput):
+                    def commit(inner):
+                        super().commit()
+                        if change == "swap":
+                            part = target.with_suffix(".tmp")
+                            part.write_bytes(b"other owner")
+                            part.replace(target)
+                        elif change == "moved":
+                            prior.parent.rename(original)
+                            prior.parent.mkdir()
+                            target.write_bytes(b"other owner")
+                        else:
+                            target.write_bytes(b"other owner")
+
+                output = Output(self.root / change)
+                self._maintain(table, store=store, tx="tx-2", previous="tx-1",
+                               output=FoundryOutputSpec(output))
+                self.assertEqual(output.committed, 1)
+                self.assertEqual(store.load()["last_transaction_rid"], "tx-2")
+                self.assertEqual(target.read_bytes(), b"other owner")
+                self.assertFalse(store._pending.exists())
+                if change == "extra":
+                    self.assertFalse(prior.exists())
+                if change == "moved":
+                    self.assertTrue((original / "groups.vortex").is_file())
 
     def test_changed_part_cannot_commit_or_create_replayable_incremental_state(self) -> None:
         for change in ("replace", "remove", "edit", "append", "link"):
@@ -2696,6 +2797,10 @@ class FoundryNativeAdapterIntegrationTests(unittest.TestCase):
                 self.assertEqual(output.committed, int(phase == "commit"))
                 self.assertFalse(store.path.exists())
                 self.assertEqual(store._pending.exists(), phase == "commit")
+                if phase == "handoff":
+                    replaced, = self.root.rglob("groups.vortex")
+                    self.assertEqual(replaced.read_bytes(), b"unvalidated")
+                    replaced.unlink()
                 if phase == "commit":
                     with self.assertRaises(FoundryBoundaryError) as corrupt:
                         self._maintain(None, output=FoundryOutputSpec(output))

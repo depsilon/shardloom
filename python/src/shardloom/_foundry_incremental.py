@@ -9,6 +9,7 @@ import time
 from typing import Any
 
 from . import __version__ as shardloom_version
+from ._foundry_checkpoint import _Candidate
 from ._foundry_inputs import bind as bind_view, schema_digest
 from ._foundry_resources import JobResources
 from ._foundry_outputs import _validate_result, publish
@@ -180,7 +181,7 @@ def _compute_state(
     ctx: Any, store: IncrementalCheckpointStore, prior: dict[str, Any] | None, scratch: Path,
     identity: dict[str, Any], delivery: dict[str, Any], action: str,
     current: FoundryInputSpec, added: FoundryInputSpec | None, spec: IncrementalAggregateSpec,
-    path: Path, job: JobResources,
+    candidate: _Candidate, job: JobResources,
 ) -> tuple[Any, dict[str, Any], tuple[dict[str, Any], ...], int]:
     delta = action in {"incremental_append", "incremental_retraction_and_append"}
 
@@ -215,7 +216,9 @@ def _compute_state(
         ctx, bound.frame, previous, group_by=spec.group_by, sum_columns=spec.sum_columns,
         operation=spec.delta_op_column if previous is not None else None,
     )
+    path = candidate.file
     written = change.write(path, output_format="vortex", check=True, spill=job.spill)
+    candidate.written()
     _validate_result(written, file=path)
     job.verify(written)
     state = ctx.read_vortex(path)
@@ -250,7 +253,7 @@ def run(
     with store._exclusive():
         identity, delivery = _contracts(current, added, output, spec, tx, previous, replacement)
 
-        prior = store._read(store.path)
+        prior, old_groups = store._read(store.path)
         pending = store._outstanding(prior)
         if pending is not None and (pending["identity"] != identity or pending["delivery"] != delivery):
             raise FoundryBoundaryError(
@@ -291,7 +294,7 @@ def run(
                 if pending is None:
                     candidate = owners.enter_context(store._candidate())
                     state, pending, inputs, action_start = _compute_state(
-                        ctx, store, prior, scratch, identity, delivery, action, current, added, spec, candidate.file, job,
+                        ctx, store, prior, scratch, identity, delivery, action, current, added, spec, candidate, job,
                     )
                     action = pending["action"]
                 else:
@@ -331,7 +334,7 @@ def run(
                 # A successful commit may advance the host's own transaction.
                 # Only our private checkpoint must still be unchanged.
                 job.verify_generation(state_generation)
-            store._confirm(prior, pending)
+            store._confirm(prior, pending, old_groups)
         finally:
             cleanup()
 

@@ -14,7 +14,7 @@ import tempfile
 import time
 from typing import Any
 
-from ._compat import dataclass
+from ._foundry_files import LocalFile
 from .errors import ShardLoomError
 from ._foundry_resources import JobResources
 from .foundry import (
@@ -35,45 +35,19 @@ def _next_part_index(existing_names: Iterable[str], ext: str) -> int:
     return max_idx + 1
 
 
-@dataclass(frozen=True, slots=True)
-class _LocalPart:
-    path: Path
-    installed: os.stat_result
-    parent: os.stat_result
-    exclusive: bool
-
-    def unchanged(self) -> bool:
-        try:
-            directory = self.path.parent.lstat()
-            if not os.path.samestat(directory, self.parent):
-                return False
-            current = self.path.lstat()
-        except (FileNotFoundError, NotADirectoryError):
-            return False
-        return (
-            os.path.samestat(current, self.installed)
-            and current.st_size == self.installed.st_size
-            and current.st_mtime_ns == self.installed.st_mtime_ns
-            and current.st_ctime_ns == self.installed.st_ctime_ns
-        )
-
-    def verify(self) -> None:
-        if self.unchanged() and (
-            not self.exclusive or all(entry == self.path for entry in self.path.parent.iterdir())
-        ):
-            return
-        raise FoundryBoundaryError(
-            "SL_FOUNDRY_PUBLICATION_FAILED", "staged Parquet output changed before the host commit"
-        )
-
-    def withdraw(self) -> None:
-        if self.unchanged():
-            self.path.unlink(missing_ok=True)
+def _verify_part(part: LocalFile) -> None:
+    if part.unchanged() and (
+        not part.exclusive or all(entry == part.path for entry in part.path.parent.iterdir())
+    ):
+        return
+    raise FoundryBoundaryError(
+        "SL_FOUNDRY_PUBLICATION_FAILED", "staged Parquet output changed before the host commit"
+    )
 
 
 def _publish_part(
     source: Path, target: Path, owners: ExitStack, *, exclusive: bool,
-) -> _LocalPart:
+) -> LocalFile:
     """Install complete bytes without replacing any existing host file."""
     def install(prepared: Path):
         # Pin the inode through host acknowledgement, including after the
@@ -102,7 +76,7 @@ def _publish_part(
         ) from None
     # Removing the temporary hard link can update ctime.
     installed = os.fstat(owner.fileno()) if owner is not None else target.lstat()
-    return _LocalPart(target, installed, parent, exclusive)
+    return LocalFile(target, installed, parent, exclusive)
 
 
 def _acknowledge(result: Any) -> None:
@@ -134,7 +108,7 @@ def _dataset_part(directory: Path, spec: FoundryOutputSpec, *, fresh: bool) -> P
 
 def _write_parquet(
     handle: Any, spec: FoundryOutputSpec, file: Path, owners: ExitStack, check_bindings: Callable[[], None],
-) -> _LocalPart | None:
+) -> LocalFile | None:
     write = getattr(handle, "write_table_from_path", None)
     if not callable(write) and getattr(handle, "accepts_staged_path", False):
         write = handle.write_table
@@ -303,7 +277,7 @@ def publish(
         rows = _validate_result(result, file=file)
         # Host callbacks may change the view or replace the private result
         # before delivery. Keep the writer's generation until handoff.
-        staged = None if file is None else _LocalPart(file, file.lstat(), file.parent.lstat(), exclusive=False)
+        staged = None if file is None else LocalFile(file, file.lstat(), file.parent.lstat())
         if job is not None:
             job.verify(result)
         # Both native file sinks reopened and validated the completed bytes
@@ -352,7 +326,7 @@ def publish(
                 def verify_delivery() -> None:
                     check_bindings()
                     if handed_to_host is not None:
-                        handed_to_host.verify()
+                        _verify_part(handed_to_host)
 
                 if before_commit is None:
                     verify_delivery()

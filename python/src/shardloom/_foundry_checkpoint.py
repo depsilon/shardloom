@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from contextlib import contextmanager
+import errno
 import hashlib
 import json
 import os
@@ -19,6 +20,7 @@ import tempfile
 from typing import TYPE_CHECKING, Any, Iterator
 
 from ._compat import dataclass
+from ._foundry_files import LocalFile
 
 if TYPE_CHECKING:
     from .foundry import FoundryBoundaryError
@@ -119,10 +121,32 @@ def _sync_directory(path: Path) -> None:
             os.close(fd)
 
 
+def _retire_state(directory: Path, parent: os.stat_result, groups: LocalFile | None) -> None:
+    # A host can move the directory or replace individual files. Never
+    # reacquire ownership by name after a callback or recurse into the tree.
+    try:
+        if groups is not None:
+            groups.withdraw()
+        if os.path.samestat(directory.lstat(), parent):
+            directory.rmdir()
+    except (FileNotFoundError, NotADirectoryError):
+        return
+    except OSError as error:
+        if error.errno not in (errno.ENOTEMPTY, errno.EEXIST):
+            raise
+
+
 @dataclass(slots=True)
 class _Candidate:
     file: Path
+    parent: os.stat_result
+    groups: LocalFile | None = None
     staged: bool = False
+
+    def written(self) -> None:
+        self.groups = LocalFile(self.file, self.file.lstat(), self.parent)
+        if not self.groups.unchanged():
+            raise _corrupt()
 
 
 class IncrementalCheckpointStore:
@@ -189,20 +213,22 @@ class IncrementalCheckpointStore:
         except (ValueError, KeyError, TypeError, RecursionError) as error:
             raise _corrupt() from error
 
-    def _read(self, path: Path) -> dict[str, Any] | None:
+    def _read(self, path: Path) -> tuple[dict[str, Any] | None, LocalFile | None]:
         content = self._manifest(path)
         if content is None:
-            return None
+            return None, None
         try:
             file = self._payload(content)
-            if file.is_symlink() or not file.is_file() or _payload_checksum(file) != content["state_sha256"]:
+            groups = LocalFile(file, file.lstat(), file.parent.lstat())
+            if (not groups.unchanged() or _payload_checksum(file) != content["state_sha256"]
+                    or not groups.unchanged()):
                 raise _corrupt()
-            return content
+            return content, groups
         except (ValueError, KeyError, TypeError, OSError, RecursionError) as error:
             raise _corrupt() from error
 
     def _outstanding(self, prior: dict[str, Any] | None) -> dict[str, Any] | None:
-        pending = self._read(self._pending)
+        pending, _ = self._read(self._pending)
         if pending is not None and (
             pending["parent_sha256"] != _parent_digest(prior)
             or prior is not None and pending["state_directory"] == prior["state_directory"]
@@ -213,19 +239,18 @@ class IncrementalCheckpointStore:
     def load(self) -> dict[str, Any] | None:
         """Read the last confirmed checkpoint and verify the retained Vortex bytes."""
         with self._exclusive():
-            return self._read(self.path)
+            return self._read(self.path)[0]
 
     @contextmanager
     def _candidate(self) -> Iterator[_Candidate]:
         directory = Path(tempfile.mkdtemp(prefix=self._prefix, dir=self.path.parent))
-        candidate = _Candidate(directory / "groups.vortex")
+        candidate = _Candidate(directory / "groups.vortex", directory.lstat())
         try:
             yield candidate
         finally:
             # An unrelated pending record never owns this attempt's bytes.
             if not candidate.staged:
-                candidate.file.unlink(missing_ok=True)
-                directory.rmdir()
+                _retire_state(directory, candidate.parent, candidate.groups)
 
     def _stage(
         self, candidate: _Candidate, record: dict[str, Any], previous: dict[str, Any] | None,
@@ -251,17 +276,28 @@ class IncrementalCheckpointStore:
                 "SL_INCREMENTAL_CHECKPOINT_TOO_LARGE", "checkpoint metadata exceeds the 1 MiB limit",
                 category="resource",
             )
+        parent = self.path.parent.lstat()
         fd, tmp_name = tempfile.mkstemp(prefix=".ckpt-", suffix=".json", dir=self.path.parent)
+        draft = Path(tmp_name)
+        installed = None
+        part = None
         try:
             with os.fdopen(fd, "wb") as handle:
+                installed = os.fstat(handle.fileno())
                 handle.write(raw)
                 handle.flush()
                 os.fsync(handle.fileno())
-                installed = os.fstat(handle.fileno())
+            # Windows can update timestamps on close. Check the opened
+            # file's identity before recording its final write metadata.
+            part = LocalFile(draft, draft.lstat(), parent)
+            if not os.path.samestat(installed, part.installed):
+                raise _corrupt()
             # Hashing and syncing the Vortex state can be substantial. Fence
             # the view and the output after that work, before recording a retry.
             verify()
             self._verify_slots(previous, None)
+            if not part.unchanged():
+                raise _corrupt()
             try:
                 # Publish without overwriting a different pending delivery.
                 os.link(tmp_name, self._pending)
@@ -269,7 +305,18 @@ class IncrementalCheckpointStore:
             except FileExistsError:
                 raise _corrupt() from None
         finally:
-            Path(tmp_name).unlink(missing_ok=True)
+            # Linking changes ctime. Compare the original inode when the
+            # link succeeded or writing failed before any host callback.
+            if part is not None and not candidate.staged:
+                if os.path.samestat(installed, part.installed):
+                    part.withdraw()
+            elif installed is not None:
+                try:
+                    if (os.path.samestat(parent, draft.parent.lstat())
+                            and os.path.samestat(installed, draft.lstat())):
+                        draft.unlink()
+                except FileNotFoundError:
+                    pass
         try:
             _sync_directory(self.path.parent)
             verify()
@@ -293,7 +340,9 @@ class IncrementalCheckpointStore:
         if self._manifest(self.path) != previous or self._manifest(self._pending) != pending:
             raise _corrupt()
 
-    def _confirm(self, previous: dict[str, Any] | None, pending: dict[str, Any]) -> None:
+    def _confirm(
+        self, previous: dict[str, Any] | None, pending: dict[str, Any], old: LocalFile | None,
+    ) -> None:
         self._verify_slots(previous, pending)
         try:
             os.replace(self._pending, self.path)
@@ -306,7 +355,5 @@ class IncrementalCheckpointStore:
                 "host committed the snapshot but its checkpoint was not confirmed. Retry this exact delivery.",
                 category="execution",
             ) from error
-        if previous is not None:
-            old = self._payload(previous)
-            old.unlink(missing_ok=True)
-            old.parent.rmdir()
+        if old is not None:
+            _retire_state(old.path.parent, old.parent, old)

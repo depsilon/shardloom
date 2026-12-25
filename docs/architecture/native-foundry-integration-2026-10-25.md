@@ -333,6 +333,14 @@ without replacing another delivery. After the directory sync it checks the
 inputs, staged output and both manifest slots before calling the host's
 commit method. After acknowledgement it checks the Vortex generation and
 both manifest slots before confirmation.
+
+When an attempt fails, cleanup can withdraw the staged part, draft manifest
+and unconfirmed groups only while their files and directories still match
+the writer's records. A confirmed replacement retires the old Vortex file
+under the same rule. Moved directories, changed files and unrelated entries
+stay in place. Inspect those entries separately before removing them.
+The writer lock serializes cooperating writers in this private directory.
+
 If confirmation is interrupted, retry the same delivery against the same
 replayable replacement target. A second handoff of that complete snapshot
 can occur. The delta is applied only once. A different transaction, missing
