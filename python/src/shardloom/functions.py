@@ -32,6 +32,7 @@ __all__ = (
     "quantile_cont", "quantile_disc", "timestamp_second", "timestamp_sub_seconds", "timestamp_year", "try_cast", "try_strptime",
     "vector_dimension", "tensor_shape", "vector_values", "vector_element", "vector_slice",
     "vector_dot", "vector_l2_distance", "vector_cosine_similarity", "vector_norm", "vector_normalize",
+    "vector_quantize_int8", "vector_dequantize_int8",
     "variant_get", "try_variant_get", "is_variant_null",
     "st_point", "st_emptypoint", "st_x", "st_y", "st_isempty", "st_npoints",
     "st_xmin", "st_ymin", "st_xmax", "st_ymax", "st_distance", "st_dwithin",
@@ -144,6 +145,7 @@ if _TYPE_CHECKING:
         vector_l2_distance as vector_l2_distance,
         vector_cosine_similarity as vector_cosine_similarity, vector_norm as vector_norm,
         vector_normalize as vector_normalize,
+        vector_quantize_int8 as vector_quantize_int8, vector_dequantize_int8 as vector_dequantize_int8,
     )
     from .query import (
         outer as outer, scalar_subquery as scalar_subquery, row_in as row_in,
@@ -204,7 +206,7 @@ __getattr__, __dir__, _ = _deferred_exports(
             "_vector_index", "vector_dimension", "variant_get", "try_variant_get",
             "is_variant_null", "tensor_shape", "vector_values", "vector_element", "vector_slice",
             "vector_dot", "vector_l2_distance", "vector_cosine_similarity", "vector_norm",
-            "vector_normalize",
+            "vector_normalize", "vector_quantize_int8", "vector_dequantize_int8",
         ), "_specialized_functions"),
     },
     modules={"math": "math", "Iterable": ("collections.abc", "Iterable")},

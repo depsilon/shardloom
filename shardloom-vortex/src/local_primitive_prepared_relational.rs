@@ -1856,6 +1856,10 @@ impl PreparedVortexRelational {
         if let Some(input) = &mut input {
             input.source_workers = source_workers;
             input.operator_workers = operator_workers;
+            #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+            if input.ranked_sources == 1 {
+                input.ranked_output = ranked::orders_output(root);
+            }
             input.ordering_batches_detached = metrics.ordering_batches_detached.get();
             input.ordering_rows_detached = metrics.ordering_rows_detached.get();
             input.ordering_payload_buffer_bytes_copied =

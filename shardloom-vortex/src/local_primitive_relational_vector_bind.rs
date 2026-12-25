@@ -19,6 +19,8 @@ pub(super) fn handles(rule: ScalarTypeRule) -> bool {
             | ScalarTypeRule::VectorSlice
             | ScalarTypeRule::VectorReduction
             | ScalarTypeRule::VectorNormalize
+            | ScalarTypeRule::VectorQuantizeInt8
+            | ScalarTypeRule::VectorDequantizeInt8
     )
 }
 
@@ -56,6 +58,43 @@ fn arguments(
         args.push(expression);
     }
     Ok((args, binary))
+}
+
+fn quantize_int8(binder: &mut Binder<'_>, input: &DType) -> Result<(DType, Kernel)> {
+    if native_embedding::storage(input).is_some() {
+        return Err(failed(
+            "use VECTOR_VALUES to remove embedding identity before lossy encoding",
+        ));
+    }
+    dense(input)?;
+    binder.charge(PREPARATION_BYTES)?;
+    Ok((affine_storage()?, Kernel::QuantizeInt8))
+}
+
+fn dequantize_int8(input: &DType) -> Result<(DType, Kernel)> {
+    let valid = native_vector::metadata(input).is_some_and(|metadata| {
+        metadata.kind() == native_vector::Kind::Quantized && metadata.block_size().is_none()
+    });
+    let Some(DType::Struct(children, _)) = native_vector::storage(input) else {
+        return Err(failed("VECTOR_DEQUANTIZE_INT8 requires a quantized vector"));
+    };
+    let mut fields = children.fields();
+    if !valid
+        || !matches!(fields.next(), Some(DType::List(ref codes, _)) if matches!(codes.as_ref(), DType::Primitive(PType::I8, _)))
+        || !matches!(fields.next(), Some(DType::Primitive(PType::F32, _)))
+        || !matches!(fields.next(), Some(DType::Primitive(PType::I8, _)))
+    {
+        return Err(failed(
+            "VECTOR_DEQUANTIZE_INT8 requires per-vector Int8 codes and Float32 scale",
+        ));
+    }
+    Ok((
+        DType::List(
+            DType::Primitive(PType::F64, Nullability::NonNullable).into(),
+            Nullability::Nullable,
+        ),
+        Kernel::DequantizeInt8,
+    ))
 }
 
 pub(super) fn bind(
@@ -139,6 +178,8 @@ pub(super) fn bind(
                 Kernel::Reduction(reduction),
             )
         }
+        ScalarTypeRule::VectorQuantizeInt8 => quantize_int8(binder, &args[0].dtype)?,
+        ScalarTypeRule::VectorDequantizeInt8 => dequantize_int8(&args[0].dtype)?,
         ScalarTypeRule::VectorNormalize => {
             let child = DType::Primitive(PType::F64, Nullability::NonNullable).into();
             let dtype = match dense(&args[0].dtype)? {
@@ -159,6 +200,27 @@ pub(super) fn bind(
             args,
         },
     ))
+}
+
+fn affine_storage() -> Result<DType> {
+    let code = DType::Primitive(PType::I8, Nullability::NonNullable);
+    let fields = super::StructFields::from_iter([
+        (
+            "codes",
+            DType::List(code.clone().into(), Nullability::NonNullable),
+        ),
+        (
+            "scale",
+            DType::Primitive(PType::F32, Nullability::NonNullable),
+        ),
+        ("zero_point", code),
+    ]);
+    let metadata = native_vector::Metadata::parse(
+        native_vector::Kind::Quantized,
+        r#"{"parameter_mode":"per_vector","version":1,"representation_version":"shardloom.compact_vector_int8_affine.v2"}"#,
+    ).map_err(super::super::vortex_error)?;
+    native_vector::dtype(metadata, DType::Struct(fields, Nullability::Nullable))
+        .map_err(super::super::vortex_error)
 }
 
 fn dense(dtype: &DType) -> Result<&DType> {

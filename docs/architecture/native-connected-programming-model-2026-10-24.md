@@ -245,13 +245,15 @@ Observations extend that ordered pipeline with a pass-through consumer of the
 existing native aggregate kernels. SQL scalar/aggregate admission supplies the
 same argument expressions, result types and null rules as ordinary aggregation;
 the observation's private projection cannot narrow or replace downstream rows.
-COUNT, SUM, MIN and MAX retain action-local state under the same memory owner.
+COUNT, COUNT(DISTINCT), SUM, MIN and MAX retain action-local state under the
+same memory owner. Distinct counts use the aggregate membership directory
+and require memory proportional to the number and width of distinct keys.
 No upstream scan or array interface supplies named relational action completion,
 so ShardLoom owns this thin orchestration while reusing its admitted Vortex
 expressions and reductions. No second source pass or external provider is added.
 Observation names are unique across a complete bound action, including repeated
-named-plan references. Correlated repeated execution and distinct-state metrics
-are explicitly unadmitted. A failed/cancelled producer, consumer or publication
+named-plan references. Correlated repeated execution and DISTINCT aggregates
+other than COUNT remain unsupported. A failed/cancelled producer, consumer or publication
 discards provisional metrics; completed data observations and the write's commit
 receipt remain separate fields. Early stream close does not certify completion.
 

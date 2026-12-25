@@ -57,6 +57,8 @@ VECTOR_CASES = {
     "vector_cosine_similarity": (["ARRAY[3.0,4.0]", "ARRAY[3.0,4.0]"], 1.0),
     "vector_norm": (["ARRAY[3.0,4.0]"], 5.0),
     "vector_normalize": (["ARRAY[3.0,4.0]"], [0.6, 0.8]),
+    "vector_quantize_int8": (["ARRAY[0.0,255.0]"], {"codes": [-128, 127], "scale": 1.0, "zero_point": -128}),
+    "vector_dequantize_int8": (["compressed"], [-2., 3.]),
 }
 TEMPORAL_CASES = {
     "temporal_extract": ([STAMP, "'hour'"], 13),
@@ -142,12 +144,14 @@ class NativeFunctionCatalogTests(unittest.TestCase):
         point = lambda x, y: {"x": float(x), "y": float(y)}
         return context.from_rows([{"tensor": None if null else [1, 2, 3, 4, 5, 6],
                                    "vector": None if null else [3.0, 4.0],
+                                   "compressed": None if null else {"codes": [-3, 7], "scale": 0.5, "zero_point": 1},
                                    "spatial_point": None if null else point(3, 4),
                                    "spatial_other": None if null else point(0, 0),
                                    "spatial_line": None if null else [point(0, 0), point(3, 4)],
                                    "spatial_poly": None if null else [[point(0, 0), point(10, 0),
                                        point(10, 10), point(0, 10), point(0, 0)]]}],
             schema={"tensor": t.fixed_shape_tensor(t.int16(), [2, 3], permutation=[1, 0]),
+                    "compressed": t.quantized_vector("int8", scale="float32"),
                     "vector": t.list_(t.float64()), "spatial_point": t.point(), "spatial_other": t.point(),
                     "spatial_line": t.linestring(), "spatial_poly": t.polygon()})
 
@@ -191,7 +195,7 @@ class NativeFunctionCatalogTests(unittest.TestCase):
         def literal(text):
             if text.startswith("ARRAY["):
                 return f.array(json.loads(text[5:]))
-            if text in {"tensor", "spatial_point", "spatial_other", "spatial_line", "spatial_poly"}:
+            if text in {"tensor", "compressed", "spatial_point", "spatial_other", "spatial_line", "spatial_poly"}:
                 return f.col(text)
             dates = {DAY: date(2024, 2, 29), "CAST('2024-02-27' AS DATE)": date(2024, 2, 27),
                 EPOCH: datetime(1970, 1, 1),
@@ -291,7 +295,8 @@ class NativeFunctionCatalogTests(unittest.TestCase):
                 self.assertEqual((entry["min_args"], entry["max_args"]), (0, 0))
                 continue  # A constructor with no inputs has no null-input case.
             if entry["name"] in VECTOR_CASES:
-                arguments[0] = "tensor" if entry["name"] == "tensor_shape" else "vector"
+                arguments[0] = {"tensor_shape": "tensor", "vector_dequantize_int8": "compressed"}.get(
+                    entry["name"], "vector")
             elif entry["name"] in SPATIAL_CASES and entry["name"] != "st_point":
                 arguments[0] = ("spatial_line" if entry["name"] == "st_length" else
                                 "spatial_poly" if entry["name"] in {"st_contains", "st_covers", "st_npoints"}

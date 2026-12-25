@@ -1109,7 +1109,8 @@ class AIWorkflowNativeIntegrationTests(unittest.TestCase):
                 )
                 self.assertTrue(rep["exact"])
                 self.assertTrue(rep["eligibility_applied_before_topk"])
-                self.assertTrue(rep["late_payload_fetch"])
+                self.assertFalse(rep["late_payload_fetch"])
+                self.assertFalse(rep["payload_rejoin"])
                 got = res.to_arrow().to_pylist()
                 self.assertNotIn(2, [r["id"] for r in got])
                 if metric == "cosine":
@@ -1160,7 +1161,7 @@ class AIWorkflowNativeIntegrationTests(unittest.TestCase):
             df = ctx.read_parquet(src)
             idx = LexicalIndex.build(ctx, df, id_column="id", text_column="text", source_generation=gen)
             idx.save(idx_file)
-            reopened = LexicalIndex.load(idx_file)
+            reopened = LexicalIndex.load(idx_file, source_generation=gen)
 
             eligible_set = {r["id"] for r in corpus_rows if r["eligible"]}
             lex_hits = reopened.search("columnar kernel", k=3, eligible_ids=eligible_set)
@@ -1188,7 +1189,8 @@ class AIWorkflowNativeIntegrationTests(unittest.TestCase):
             h_rows = h_res.to_arrow().to_pylist()
             self.assertEqual(h_rows[0]["id"], 1)
             self.assertEqual(h_rows[0]["payload"], b"p-1")
-            self.assertTrue(h_rep["late_payload_fetch"])
+            self.assertFalse(h_rep["late_payload_fetch"])
+            self.assertFalse(h_rep["payload_rejoin"])
 
             ev = evaluate_scalar_quantized_retrieval(
                 ctx,
@@ -1196,7 +1198,7 @@ class AIWorkflowNativeIntegrationTests(unittest.TestCase):
                 spec=vec_spec,
                 rescore_candidates=10,
             )
-            self.assertEqual(ev["schema_version"], "shardloom.ai_compact_vector_evaluation.v1")
+            self.assertEqual(ev["schema_version"], "shardloom.ai_compact_vector_evaluation.v2")
             self.assertGreater(ev["compression_ratio"], 1.0)
             self.assertGreaterEqual(ev["recall_at_k_rescored"], ev["recall_at_k_quantized"])
             self.assertFalse(ev["exact_globally"])

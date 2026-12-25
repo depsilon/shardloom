@@ -1568,6 +1568,7 @@ mod tests {
                     &[
                         "COUNT(*) AS rows".into(),
                         "SUM(k+1) FILTER (WHERE keep) AS total".into(),
+                        "COUNT(DISTINCT k) FILTER (WHERE keep) AS keys".into(),
                     ],
                 )
                 .unwrap(),
@@ -1589,6 +1590,8 @@ mod tests {
             "COUNT(*) AS n, SUM(k) AS n",
             "SUM(:value)",
             "SUM(id) FROM another",
+            "SUM(DISTINCT id)",
+            "COUNT(DISTINCT *)",
             "SUM((SELECT 1 AS x))",
         ] {
             assert!(

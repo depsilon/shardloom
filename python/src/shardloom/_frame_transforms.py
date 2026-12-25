@@ -1153,11 +1153,12 @@ class FrameTransforms:
         return frame
 
     def observe(self, name: str, *expressions: object, **named_expressions: object) -> "LazyFrame":
-        """Measure COUNT, SUM, MIN and MAX here during the eventual native action.
+        """Measure COUNT, COUNT(DISTINCT), SUM, MIN and MAX during the native action.
 
         The returned frame retains the same rows. Names must be unique across
         the action, and metrics become available on its completed Result.
         Scalar expressions inside aggregates use native type and null rules.
+        Exact distinct counts retain charged membership until completion.
         """
         from ._catalog import identifier
         name = identifier(name, label="observation name")

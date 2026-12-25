@@ -184,3 +184,13 @@ def vector_norm(value) -> ColumnExpression:
 def vector_normalize(value) -> ColumnExpression:
     """Declare dense vector normalization to F64 components."""
     return _call("VECTOR_NORMALIZE", _vector_operand(value))
+
+
+def vector_quantize_int8(value) -> ColumnExpression:
+    """Encode a selected dense list as a derived affine Int8 column."""
+    return _call("VECTOR_QUANTIZE_INT8", _vector_operand(value))
+
+
+def vector_dequantize_int8(value) -> ColumnExpression:
+    """Reconstruct Float64 values from per-vector Int8 codes and Float32 scales."""
+    return _call("VECTOR_DEQUANTIZE_INT8", _vector_operand(value))

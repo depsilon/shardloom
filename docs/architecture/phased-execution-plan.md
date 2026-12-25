@@ -2207,8 +2207,13 @@ portable-serverless/Foundry acceptance unchanged.
   [Feature fitting](native-ai-data-workflows-2026-10-24.md#fit-once-and-apply-the-same-feature-state)
   now reduces one training stream into one native result. Typed vocabularies
   use the shared DISTINCT directory and ordinary left joins. Refit v1 state
-  before using these mappings. Retrieval identity and payload selection
-  remain under review.
+  before using these mappings.
+  [Shared retrieval](native-ai-data-workflows-2026-10-24.md#retrieval-over-one-eligible-population)
+  carries source positions through filters and computed ordering keys.
+  The native plan checks eligible IDs and fuses vector scores with lexical hits.
+  [Opt-in affine conversion](native-ai-data-workflows-2026-10-24.md#explicit-affine-comparison-contract)
+  compares both rankings on one input. Rebuild v1 lexical indexes. The local
+  CPU results leave scale, timing and the index ownership work open.
   Follow the [item-22 package](native-ai-data-workflows-2026-10-24.md), preserving
   typed model-ready batches, source generations, ownership and retrieval semantics.
   Execution checklist:
@@ -2218,6 +2223,10 @@ portable-serverless/Foundry acceptance unchanged.
   - [x] Move remaining fitted-statistic and category work into shared plans.
   - [x] Complete exact filtered retrieval and the selected lexical/hybrid workflows.
   - [x] Verify mixed workflow fidelity, resources and feature-specific acceptance.
+  - [x] Check computed ordering, row identity and explicit Int8 round trips.
+  - [ ] Move lexical tokenization, posting counts and scoring into shared native operations.
+  - [ ] Verify source scope, index ownership and bounded publication with the native index.
+  - [ ] Measure consumer and retrieval costs under the frozen quality and resource controls.
 
 #### Reconciled E2E Queue Before Version 1.3.0
 

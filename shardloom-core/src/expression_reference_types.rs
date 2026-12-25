@@ -332,6 +332,8 @@ fn function_result_dtype(
         | T::VectorElement
         | T::VectorSlice
         | T::VectorReduction
+        | T::VectorQuantizeInt8
+        | T::VectorDequantizeInt8
         | T::VectorNormalize
         | T::Spatial
         | T::VariantGet

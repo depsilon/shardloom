@@ -26,7 +26,7 @@ pub(crate) fn observation_plan(name: &str, metrics: &[String]) -> NativeResult<P
                     "observations require global aggregates over their declared input",
                 )
             })?;
-            if metric.distinct
+            if (metric.distinct && !matches!(metric.function, AggregateFunction::Count))
                 || !matches!(
                     metric.function,
                     AggregateFunction::Count
@@ -36,7 +36,7 @@ pub(crate) fn observation_plan(name: &str, metrics: &[String]) -> NativeResult<P
                 )
             {
                 return Err(unsupported_sql_error(
-                    "observations support COUNT, SUM, MIN and MAX without DISTINCT",
+                    "observations support COUNT, COUNT(DISTINCT), SUM, MIN and MAX",
                 ));
             }
             Ok(metric)
@@ -81,7 +81,7 @@ pub(crate) fn observation_plan(name: &str, metrics: &[String]) -> NativeResult<P
             )?)?),
         };
         let mut measure = VortexSimpleAggregateMeasure::new(
-            metric.function.as_str(),
+            metric.function.native_name(metric.distinct)?,
             argument,
             metric.output_name(),
         );

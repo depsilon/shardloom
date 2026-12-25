@@ -1334,11 +1334,12 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
             path = Path(directory) / "orders.parquet"
             parquet.write_table(pa.Table.from_pylist(rows, schema=schema), path,
                                 row_group_size=1025, use_dictionary=["n", "label"])
-            # Only a literal representable in the narrow input can remove
-            # the cast. Out-of-domain literals retain the extra evaluation.
+            # Only a representable bound can remove the cast. At the two
+            # smallest prefixes the source can admit the filter with ranking.
+            # An empty selection must finish without opening payload groups.
             for bound, offset, count, invocations in [
                 (-32768, 0, 11, 3), (8, 101, 1027, 3), (32767, 615, 64, 3),
-                (32768, 1, 1, 4), (-32769, 1, 11, 4), (0, 0, 0, 2),
+                (32768, 1, 1, 2), (-32769, 1, 11, 4), (0, 0, 0, 2),
             ]:
                 with self.subTest(bound=bound, offset=offset, count=count):
                     selected = (row for row in rows if row["n"] is not None and row["n"] >= bound)
@@ -1353,7 +1354,13 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
                     for result in self.all_surfaces(
                             frame.sort("amount", nulls="last").limit(count, offset=offset),
                             relation.sort([("amount", False, "last")]).limit(count, offset=offset),
-                            statement, report_check=lambda get: self.assert_execution_shape(
+                            statement, report_checks={
+                                "native_source_ranked_sources": "1",
+                                "native_source_ranked_selected_rows": "0",
+                                "native_source_ranked_payload_rows": "0",
+                                "native_source_ranked_payload_group_visits": "0",
+                            } if bound == 32768 or count == 0 else None,
+                            report_check=lambda get: self.assert_execution_shape(
                                 get, invocations, shape, shape)):
                         self.assertTrue(result.schema.equals(schema, check_metadata=False))
                         self.assertEqual(result.to_pylist(), expected)

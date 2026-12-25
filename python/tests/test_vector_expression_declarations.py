@@ -25,11 +25,14 @@ class VectorExpressionDeclarationTests(unittest.TestCase):
              "VECTOR_COSINE_SIMILARITY(left_v,right_v)"),
             (f.vector_norm("v"), "VECTOR_NORM(v)"),
             (f.vector_normalize("v"), "VECTOR_NORMALIZE(v)"),
+            (f.vector_quantize_int8("v"), "VECTOR_QUANTIZE_INT8(v)"),
+            (f.vector_dequantize_int8("q"), "VECTOR_DEQUANTIZE_INT8(q)"),
         )
         names = (
             "vector_dimension", "tensor_shape", "vector_values", "vector_element",
             "vector_slice", "vector_dot", "vector_l2_distance",
             "vector_cosine_similarity", "vector_norm", "vector_normalize",
+            "vector_quantize_int8", "vector_dequantize_int8",
         )
         for name in names:
             with self.subTest(export=name):

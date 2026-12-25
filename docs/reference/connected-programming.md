@@ -429,10 +429,12 @@ for resource and acceptance details.
 
 `frame.transform(sl.plan_transform(function, name="name"), ...)` invokes Python once
 to build a same-context DataFrame plan; native expressions perform its data operations.
-`observe(name, ...)` attaches COUNT, SUM, MIN and MAX metrics at that exact plan
-position and shares the action's input pass. Moving it across a filter/range
-changes its domain. Names must be unique across the complete action. DISTINCT
-metrics and observations inside correlated repeated execution are unsupported.
+`observe(name, ...)` measures COUNT, COUNT(DISTINCT), SUM, MIN and MAX at that
+plan position during the action's input pass. Moving it across a filter or range
+changes its domain. COUNT(DISTINCT) excludes nulls and charges exact membership
+to the action's memory budget. Names must be unique across the complete action.
+Other DISTINCT metrics and observations inside correlated repeated execution
+are unsupported.
 
 Completed results and write receipts expose `.observations`. Streams expose
 their completed report after EOF. Early close, cancellation, producer failure

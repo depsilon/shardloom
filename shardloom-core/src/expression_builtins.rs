@@ -18,6 +18,8 @@ pub enum ScalarTypeRule {
     VectorSlice,
     VectorReduction,
     VectorNormalize,
+    VectorQuantizeInt8,
+    VectorDequantizeInt8,
     Spatial,
     VariantGet,
     VariantIsNull,
@@ -82,6 +84,12 @@ impl ScalarTypeRule {
             }
             Self::VectorNormalize => {
                 "F16/F32/F64 dense vector -> same list kind/width with nonnull Float64 components and nullable parent; bounded-error normalization without embedding metadata"
+            }
+            Self::VectorQuantizeInt8 => {
+                "Dense floating list -> nullable quantized_vector with per-vector Int8 codes, Float32 scale and Int8 zero point"
+            }
+            Self::VectorDequantizeInt8 => {
+                "Per-vector affine Int8 codes and Float32 scale -> nullable list of nonnull Float64 components"
             }
             Self::Spatial => {
                 "2D GeoArrow Point/LineString/Polygon on native coordinates; explicit planar/CRS admission, null/empty distinction and exact predicate decisions"
@@ -533,6 +541,28 @@ definitions!(
         "vector",
         false,
         "Normalize with a 3u relative plus half-min-subnormal absolute component error bound; zero norms return NULL."
+    ),
+    (
+        "vector_quantize_int8",
+        [],
+        1,
+        1,
+        VectorQuantizeInt8,
+        AlwaysNullable,
+        "vector",
+        false,
+        "Encode a derived per-vector affine value using a range that includes zero. A missing component makes the vector null."
+    ),
+    (
+        "vector_dequantize_int8",
+        [],
+        1,
+        1,
+        VectorDequantizeInt8,
+        AlwaysNullable,
+        "vector",
+        false,
+        "Reconstruct (code - zero_point) * scale in Float64. A missing code makes the vector null."
     ),
     (
         "temporal_extract",
