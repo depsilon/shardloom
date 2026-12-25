@@ -481,6 +481,190 @@ fn integer_index_changes_preserve_the_old_owner_on_decline_denial_and_cancellati
 
 #[cfg(debug_assertions)]
 #[test]
+fn ordered_group_ranges_reconcile_split_keys_without_a_row_index() {
+    use crate::local_primitives::native_relational_observation::Session;
+    let session = ResidentVortexSession::new(32 << 20, 1).unwrap();
+    let fields = [(
+        "k0".to_owned(),
+        DType::Primitive(PType::I64, Nullability::Nullable),
+    )];
+    let names = ["k0".to_owned()];
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            for sign in [-1_i64, 1] {
+                let mut target = RowSet::new(&fields, &names, ctx.memory())?;
+                let mut other = RowSet::new(&fields, &names, ctx.memory())?;
+                let observed = Session::start();
+                let key = |i: usize| Some((i64::try_from(i).unwrap() / 4 - 2048) * sign);
+                let split = 8_193;
+                let n = 16_384;
+                for (set, start, end) in [(&mut target, 0, split), (&mut other, split, n)] {
+                    for i in (start..end).step_by(1025) {
+                        let rows = i..end.min(i + 1025);
+                        let ordinals = set.intern_batch(keys(rows.clone().map(key)), ctx, 113)?;
+                        assert!(
+                            ordinals
+                                .values
+                                .into_iter()
+                                .eq(rows.map(|row| row / 4 - start / 4))
+                        );
+                    }
+                }
+                let mut merged = ReservedVec::new(ctx.memory())?;
+                for batch in other.indexed_batches()? {
+                    target.intern_merged_batch(batch, ctx, 73, Some(&mut merged))?;
+                }
+                assert!(merged.values.into_iter().eq(split / 4..n / 4));
+                assert_eq!(target.rows(), n / 4);
+                let counts = observed.finish();
+                assert_eq!(counts.key_exact_lookups, 0);
+                assert_eq!(counts.integer_directory_builds, 0);
+                assert_eq!(counts.row_index_lookups, 0);
+                let probe = Batch::for_membership(
+                    keys([key(0), key(split), key(n - 1), key(n), None]),
+                    &names,
+                    ctx,
+                )?;
+                for i in 0..5 {
+                    assert_eq!(target.contains(&probe, i, ctx)?, i < 3);
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn ordered_group_ranges_reindex_the_published_prefix_once_on_change() {
+    let session = ResidentVortexSession::new(32 << 20, 1).unwrap();
+    let fields = [(
+        "k0".to_owned(),
+        DType::Primitive(PType::I64, Nullability::Nullable),
+    )];
+    let names = ["k0".to_owned()];
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            for sign in [1_i64, -1] {
+                for tail in [
+                    vec![
+                        Some(2047 * sign),
+                        Some(2055 * sign),
+                        Some(11 * sign),
+                        Some(2056 * sign),
+                    ],
+                    vec![Some(2048 * sign), None, Some(17 * sign), None],
+                    vec![Some(2048 * sign), Some(i64::MIN), Some(i64::MAX), Some(0)],
+                ] {
+                    let mut set = RowSet::new(&fields, &names, ctx.memory())?;
+                    let mut expected = std::collections::HashMap::new();
+                    let first = (0_i64..8192)
+                        .map(|i| Some(sign * (i / 4)))
+                        .collect::<Vec<_>>();
+                    for (position, input) in
+                        [first, tail, vec![Some(sign), Some(0), None, Some(i64::MAX)]]
+                            .into_iter()
+                            .enumerate()
+                    {
+                        let reference = input
+                            .iter()
+                            .map(|&key| {
+                                let new = expected.len();
+                                *expected.entry(key).or_insert(new)
+                            })
+                            .collect::<Vec<_>>();
+                        let result = set.intern_batch(keys(input), ctx, 31)?;
+                        assert_eq!(result.values, reference);
+                        assert_eq!(set.rows(), expected.len());
+                        assert_eq!(matches!(set.index, Index::Ordered(_)), position == 0);
+                    }
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn ordered_group_ranges_reject_local_reversals_and_reconcile_overlapping_workers() {
+    let session = ResidentVortexSession::new(32 << 20, 1).unwrap();
+    let fields = [(
+        "k0".to_owned(),
+        DType::Primitive(PType::I64, Nullability::Nullable),
+    )];
+    let names = ["k0".to_owned()];
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            let mut local = RowSet::new(&fields, &names, ctx.memory())?;
+            let sample = keys((0..2048).map(|i| Some(i / 2)).chain([Some(3), Some(1024)]));
+            let map = local.intern_batch(sample, ctx, 53)?;
+            assert_eq!(map.values[2048..], [3, 1024]);
+            assert!(!matches!(local.index, Index::Ordered(_)));
+
+            let mut left = RowSet::new(&fields, &names, ctx.memory())?;
+            let mut right = RowSet::new(&fields, &names, ctx.memory())?;
+            let input = |start: i64| keys((0_i64..8192).map(|i| Some(start + 2 * (i / 4))));
+            left.intern_batch(input(0), ctx, 73)?;
+            right.intern_batch(input(2048), ctx, 63)?;
+            assert!(matches!(left.index, Index::Ordered(_)));
+            assert!(matches!(right.index, Index::Ordered(_)));
+            let probe = Batch::for_membership(keys([Some(1023), Some(1024)]), &names, ctx)?;
+            assert!(!left.contains(&probe, 0, ctx)?);
+            assert!(left.contains(&probe, 1, ctx)?);
+            let mut merged = ReservedVec::new(ctx.memory())?;
+            merged.reserve(1)?;
+            merged.values.push(usize::MAX);
+            for batch in right.indexed_batches()? {
+                left.intern_merged_batch(batch, ctx, 61, Some(&mut merged))?;
+            }
+            assert_eq!(merged.values[0], usize::MAX);
+            assert!(merged.values[1..].iter().copied().eq(1024..3072));
+            assert_eq!(left.rows(), 3072);
+            assert!(matches!(left.index, Index::Direct(_)));
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn ordered_group_ranges_keep_ownership_on_reindex_denial_and_cancellation() {
+    let session = ResidentVortexSession::new(32 << 20, 1).unwrap();
+    let token = CancellationToken::default();
+    let fields = [(
+        "k0".to_owned(),
+        DType::Primitive(PType::I64, Nullability::Nullable),
+    )];
+    let names = ["k0".to_owned()];
+    let error = session
+        .with_native_execution_context(&token, |ctx| {
+            let memory = ctx.memory();
+            let mut set = RowSet::new(&fields, &names, memory)?;
+            set.intern_batch(keys((0..8192).map(|i| Some(i / 4))), ctx, 113)?;
+            let probe = Batch::for_membership(keys([Some(7), Some(i64::MIN)]), &names, ctx)?;
+            let before = memory.snapshot();
+            let hold = memory.reserve(before.limit_bytes - before.reserved_bytes - 512)?;
+            assert!(set.index.prepare(&set.table, Some(&probe), ctx).is_err());
+            drop(hold);
+            assert_eq!(memory.snapshot().reserved_bytes, before.reserved_bytes);
+            assert!(matches!(set.index, Index::Ordered(_)));
+            assert!(set.contains(&probe, 0, ctx)?);
+            assert!(!set.contains(&probe, 1, ctx)?);
+            token.cancel();
+            let cancelled = set.index.prepare(&set.table, Some(&probe), ctx);
+            assert!(matches!(&cancelled, Err(e) if e.to_string().contains("cancel")));
+            assert!(matches!(set.index, Index::Ordered(_)));
+            assert_eq!(memory.snapshot().reserved_bytes, before.reserved_bytes);
+            cancelled.map(drop)
+        })
+        .unwrap_err();
+    assert!(error.to_string().contains("cancel"));
+    assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+}
+
+#[cfg(debug_assertions)]
+#[test]
 fn sparse_group_keys_still_cross_all_hash_widths_with_first_seen_ordinals() {
     use crate::local_primitives::native_relational_observation::Session;
     let session = ResidentVortexSession::new(32 << 20, 1).unwrap();

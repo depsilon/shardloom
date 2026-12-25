@@ -477,6 +477,13 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
             from native_group_dictionary_cases import check_mixed_groups
         check_mixed_groups(self)
 
+    def test_ordered_group_ranges_across_all_inputs_and_surfaces(self):
+        if __package__:
+            from .native_group_dictionary_cases import check_ordered_ranges
+        else:
+            from native_group_dictionary_cases import check_ordered_ranges
+        check_ordered_ranges(self)
+
     def test_scalar_integer_distinct_with_outliers_across_all_inputs_and_surfaces(self):
         if __package__:
             from .native_group_dictionary_cases import check_integer_distinct

@@ -211,7 +211,7 @@ impl<'a> RowSet<'a> {
 
     fn direct_columns<'input>(&self, batch: &'input impl Rows) -> Option<Columns<'input>> {
         match &self.index {
-            Index::Direct(_) => batch.key_batch().and_then(Columns::bind),
+            Index::Direct(_) | Index::Ordered(_) => batch.key_batch().and_then(Columns::bind),
             Index::Hash { .. } => None,
         }
     }
@@ -225,13 +225,18 @@ impl<'a> RowSet<'a> {
         integer: Option<&integer::Bound<'_>>,
         context: &NativeExecutionContext<'_>,
     ) -> Result<(bool, Option<u64>)> {
+        let keys = || {
+            context.check_cancelled()?;
+            integer.ok_or_else(|| failed("integer membership requires the bound key columns"))
+        };
         let index = match &self.index {
             Index::Hash { index, .. } => index,
-            Index::Direct(directory) => {
-                let keys = integer
-                    .ok_or_else(|| failed("integer membership requires the bound key columns"))?;
-                context.check_cancelled()?;
-                return Ok((directory.contains(keys, row)?, None));
+            Index::Direct(directory) => return Ok((directory.contains(keys()?, row)?, None)),
+            Index::Ordered(proof) => {
+                return Ok((
+                    Index::ordered_contains(proof, &self.table, keys()?, row)?,
+                    None,
+                ));
             }
         };
         let Some(hash) = batch.hash(row, self.nulls_equal)? else {
@@ -576,11 +581,34 @@ impl<'a> RowSet<'a> {
         if batch_rows == 0 {
             return Err(failed("set output batch rows must be positive"));
         }
-        let (other, mapping) = match target {
+        let mut selected = OrderedSelection::admitted(batch.len(), context)?;
+        let next = self.select_rows(batch, target, &mut selected, context)?;
+        let count =
+            self.publish_selected_rows(batch, &selected.finish(), context, batch_rows, consume)?;
+        self.epoch_domain = next;
+        Ok(count)
+    }
+
+    // Every representation produces the same first occurrences. Publish
+    // them once before installing a reusable dictionary or contribution map.
+    fn select_rows(
+        &mut self,
+        batch: &impl Rows,
+        target: Target<'_, '_>,
+        selected: &mut OrderedSelection,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Option<Domain>> {
+        let (other, mut mapping) = match target {
             Target::Distinct(other) => (other, None),
             Target::Groups(mapping) => (None, Some(mapping)),
         };
-        let mut selected = OrderedSelection::admitted(batch.len(), context)?;
+        if self.fields.len() == 1
+            && let Some(groups) = mapping.as_deref_mut()
+            && let Some(keys) = batch.key_batch()
+            && self.index.ordered_groups(keys, selected, groups, context)?
+        {
+            return Ok(None);
+        }
         let integer = self.prepare_integer_keys(batch, context)?;
         if other.is_none()
             && self.fields.len() == 1
@@ -609,19 +637,10 @@ impl<'a> RowSet<'a> {
                 valid,
                 self.nulls_equal,
                 context,
-                |row| self.intern_row(batch, row, &mut selected, None, None, context),
+                |row| self.intern_row(batch, row, selected, None, None, context),
                 mapping,
             )?;
-            let next = slots.into_reusable();
-            let result = self.publish_selected_rows(
-                batch,
-                &selected.finish(),
-                context,
-                batch_rows,
-                consume,
-            )?;
-            self.epoch_domain = next.map(Domain::Dictionary);
-            return Ok(result);
+            return Ok(slots.into_reusable().map(Domain::Dictionary));
         }
         if other.is_none()
             && self.nulls_equal
@@ -632,18 +651,10 @@ impl<'a> RowSet<'a> {
             pair.visit(
                 &mut directory,
                 context,
-                |row| self.intern_row(batch, row, &mut selected, None, None, context),
+                |row| self.intern_row(batch, row, selected, None, None, context),
                 mapping,
             )?;
-            let count = self.publish_selected_rows(
-                batch,
-                &selected.finish(),
-                context,
-                batch_rows,
-                consume,
-            )?;
-            self.epoch_domain = Some(Domain::Mixed(directory));
-            return Ok(count);
+            return Ok(Some(Domain::Mixed(directory)));
         }
         let previous = match self.epoch_domain.take() {
             Some(Domain::Contributions(coverage)) => Some(coverage),
@@ -654,21 +665,13 @@ impl<'a> RowSet<'a> {
             && self.nulls_equal
             && integer.is_none()
             && let Some(coverage) = batch.visit_contributions(previous, context, |row| {
-                self.intern_row(batch, row, &mut selected, None, None, context)
+                self.intern_row(batch, row, selected, None, None, context)
             })?
         {
-            let count = self.publish_selected_rows(
-                batch,
-                &selected.finish(),
-                context,
-                batch_rows,
-                consume,
-            )?;
-            self.epoch_domain = Some(Domain::Contributions(coverage));
-            return Ok(count);
+            return Ok(Some(Domain::Contributions(coverage)));
         }
-        self.visit_row_keys(batch, integer, other, mapping, &mut selected, context)?;
-        self.publish_selected_rows(batch, &selected.finish(), context, batch_rows, consume)
+        self.visit_row_keys(batch, integer, other, mapping, selected, context)?;
+        Ok(None)
     }
 
     fn visit_row_keys(
@@ -815,7 +818,9 @@ impl<'a> RowSet<'a> {
     pub(super) fn index(&self) -> Result<&RowIndex> {
         match &self.index {
             Index::Hash { index, .. } => Ok(index),
-            Index::Direct(_) => Err(failed("join keys cannot use null-equal integer groups")),
+            Index::Direct(_) | Index::Ordered(_) => {
+                Err(failed("join keys cannot use null-equal integer groups"))
+            }
         }
     }
 }

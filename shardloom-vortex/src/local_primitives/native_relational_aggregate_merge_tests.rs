@@ -218,6 +218,67 @@ fn decimal_results(
         .collect()
 }
 
+#[cfg(debug_assertions)]
+#[test]
+fn ordered_group_ranges_preserve_every_partial_decimal_contribution() {
+    use crate::local_primitives::native_relational_observation::Session;
+    let session = ResidentVortexSession::new(16 << 20, 1).unwrap();
+    let program = decimal_program(true, &[Function::Sum, Function::Avg]);
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            // A whole worker belongs to the last key of its predecessor.
+            // The final worker both closes that key and introduces new ones.
+            let mut combined = None::<Aggregate<'_>>;
+            let mut totals = vec![None; 4096];
+            let mut expected = Vec::new();
+            let observed = Session::start();
+            for rows in [0_usize..8193, 8193..8195, 8195..12289, 12289..16384] {
+                let mut keys = Vec::new();
+                let mut values = Vec::new();
+                for row in rows {
+                    let group = row / 4;
+                    let key = i64::try_from(group).unwrap() - 2048;
+                    let value = (group % 17 != 0 && row % 7 != 0)
+                        .then_some(i128::try_from(row).unwrap() * 3 - 718);
+                    if let Some(value) = value {
+                        *totals[group].get_or_insert(0_i128) += value;
+                    }
+                    keys.push(key);
+                    values.push(value);
+                }
+                let mut worker = program.start(ctx.memory())?;
+                let input = decimal_batch(&keys, &values);
+                worker.consume(&input, ctx, 71)?;
+                expected.push(input);
+                match &mut combined {
+                    Some(target) => {
+                        target.merge_from(worker, ctx, 93)?;
+                    }
+                    None => combined = Some(worker),
+                }
+            }
+            let counts = observed.finish();
+            // Only the two-row worker is below the order admission sample.
+            assert_eq!(counts.key_exact_lookups, 2);
+            assert_eq!(counts.integer_directory_builds, 0);
+            let combined = combined.unwrap();
+            assert_eq!(decimal_results(&combined, ctx, 1), totals);
+            let mut serial = program.start(ctx.memory())?;
+            for input in expected {
+                serial.consume(&input, ctx, 197)?;
+            }
+            for column in [0, 2] {
+                assert_eq!(
+                    collect_scalars(&combined, ctx, column),
+                    collect_scalars(&serial, ctx, column)
+                );
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+}
+
 #[test]
 fn merge_from_merges_decimal_sum_and_avg_identically_to_serial() {
     let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
