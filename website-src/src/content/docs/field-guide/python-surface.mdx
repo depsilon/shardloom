@@ -97,10 +97,13 @@ The [first workflow](/field-guide/start-local-proof#write-and-reopen) shows
 
 ## Connected SQL in 1.4.0
 
-Published 1.4.0 packages support named scalar parameters and query-local
-DataFrame bindings through `ctx.sql(..., parameters=..., relations=...)`. Parameters bind scalar values, while
-`relations` binds existing lazy plans for that query; neither substitutes SQL
-fragments or identifiers. See the
+On Linux and macOS, use the native extension to
+[bind a DataFrame and a parameter](/field-guide/sql#bind-a-dataframe-and-a-parameter)
+in one statement. Pass named scalar values in `parameters` and existing
+lazy plans in `relations` to `ctx.sql(...)`. A scalar cannot replace a
+column name or a SQL fragment. With the bundled CLI, use
+[SQL over a file](/field-guide/start-local-proof#express-the-same-work-in-sql).
+See the
 [connected SQL and DataFrame reference](https://github.com/depsilon/shardloom/blob/main/docs/reference/connected-programming.md#names-parameters-and-schemas)
 for binding rules and limits.
 

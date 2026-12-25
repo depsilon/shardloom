@@ -67,6 +67,11 @@ explicitly on a Vortex reader is also supported.
 
 ## Names, parameters and schemas
 
+For named DataFrame relations and typed SQL parameters, use the native
+Python extension on Linux or macOS. The [repeat buyers example](../../examples/paid-orders/repeat-buyers.py)
+combines a DataFrame filter with a parameterized SQL aggregate and checks
+the saved result. With the bundled CLI, use [file-based SQL](../../examples/paid-orders/quickstart.py).
+
 `ctx.register(name, frame)` snapshots an immutable plan. Use `replace=True` to
 replace it, `ctx.list_tables()` to list names, `ctx.table(name)` to bind one,
 `ctx.catalog.schema(name)` to inspect its schema, and `ctx.drop_view(name)` to

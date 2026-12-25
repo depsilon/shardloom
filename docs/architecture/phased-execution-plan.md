@@ -1,5 +1,9 @@
 # ShardLoom Phased Execution Plan
 
+[Current work](#current-execution) · [Shared engine](#remaining-work-within-item-20) ·
+[Portable workers and Foundry](#portable-execution-and-platform-integration) ·
+[AI workflows](#ai-workflow-acceptance) · [Completed work](phased-execution-completed-ledger.md#recent-completed-session-ledger)
+
 ## How To Maintain This File
 
 - Keep actionable working items in `## Planned`.
@@ -25,8 +29,8 @@
   Public method names, SQL spellings, and CLI aliases may keep distinct labels for user clarity, but
   implementation should collapse aliases into shared planner/runtime/sink contracts whenever the
   source state, operator semantics, materialization boundary, and evidence fields are the same.
-  Because ShardLoom is pre-public-use, do not preserve awkward legacy route splits for compatibility
-  alone; preserve only the boundaries that make correctness, diagnostics, or evidence clearer.
+  Consolidate redundant paths. Keep separate boundaries where correctness, diagnostics,
+  evidence or the published API contract requires them.
 - Public Python, SQL, DataFrame-style, and CLI surfaces are wrappers over the same admitted runtime
   families, not separate engines. New plan items must state which shared runtime family they lower
   into, how aliases converge, and which evidence fields prove `fallback_attempted=false` and
@@ -253,188 +257,61 @@ Current autonomous execution order:
 
 ### Current execution
 
-The December 11 [whole-engine design review](native-execution-design-review-2026-12-11.md)
-defines the shared execution work inside **item 20**, under RFC 0044.
-The workboard reads this checklist and the completed ledger. Items 19 and 20
-and [CG-1 through CG-23](#competitive-engine-track) remain open. Shared
-incorporation merged in #1699 and the bounded traversal checkpoint in #1711
-keeps public depth limits unchanged. Further depth expansion retains its
-Foundry dependency. Portable host and Foundry proofs proceed when their
-environments are available. Other item 20 obligations remain below.
+**Start with item 20, the shared engine.** The [December design review](native-execution-design-review-2026-12-11.md)
+and RFC 0044 cover one source-to-result plan. SQL, DataFrames, the CLI and
+embedded requests share the same Rust operators. File adapters establish
+read and write capabilities. The engine owns demand, validation, scheduling,
+memory and result semantics. A workload name cannot select an execution path.
 
-The December 13 [public request review](native-request-optimization-coverage-2026-12-12.md#observed-execution-on-december-13)
-closes the local activation and cleanup checklist for item 20. It records
-which source fields, matches and metadata the engine actually used. See the
-[completed ledger](phased-execution-completed-ledger.md#recent-completed-session-ledger)
-for scope and verification. The [frozen comparison on #1737](../benchmarks/native-requests-2026-12-13/README.md)
-lowered both complete engine totals but exposed an untested prepared-file
-layout. [Selected access to compressed join inputs](native-request-optimization-coverage-2026-12-12.md#prepared-files-and-direct-matches)
-and [reuse of unchanged ordered rows](native-request-optimization-coverage-2026-12-12.md#retaining-the-same-ordered-rows)
-have separate correctness checks. The [integrated comparison on #1745](../benchmarks/native-requests-integrated-2026-12-13/README.md)
-covers both. All 13 prepared joins previously blocked by encoding aggregated
-directly. The three duplicate-key controls retained ordinary join output.
-Changes to writer layout feedback and adaptive scheduling retain
-their [evidence requirements](native-execution-design-review-2026-12-11.md#make-resource-ownership-and-adaptation-real).
+| Order | What to do next | What would close it |
+| --- | --- | --- |
+| 1. Shared analytical work | Follow the [impact ranking and open checklist](#remaining-work-within-item-20). Start with repeated inputs, selective joins and grouped reductions. | Prove the work avoided at its owner, retain complete answers and pass the [trial rules](../skills/benchmarking.md#overall-parquet-workload-from-december-22). Finish the separate [analytical workflows](#everyday-analytical-completion). |
+| 2. Portable execution | [Run the existing worker on one approved host](#portable-execution-and-platform-integration). | Verify durable output after interrupted workers, selective remote reads and the host's usage record. Local leases and manifests cover only local behavior. |
+| 3. Foundry and rich data | Verify the installed package and transactions in the [target enrollment](native-foundry-integration-2026-10-25.md#three-working-deliverables). Revisit deeper payloads only after Foundry and a demonstrated user need. | Require independent readback, failed publication, recovery, resource and cancellation evidence. The public nesting limit stays at 24. Item 19 remains open. |
+| 4. AI data workflows | Complete [consumer and retrieval measurements](#ai-workflow-acceptance) after platform prerequisites. | Match the frozen population, quality, memory and ownership checks. Local loader and ranking tests establish correctness for their tested cases. |
 
-The [source-aware follow-up](source-aware-execution-review-2026-12-13.md)
-traces the same item through SQL declaration, bound demand, native source
-admission, worker state and result delivery. It records the controls that
-force a full read and the history and test cleanup. The [December 14 comparison](../benchmarks/native-requests-source-2026-12-14/README.md)
-advanced both complete references to local integration `a8aa9697b`.
-Arrow IPC requested fewer bytes through more reads. Three IPC counts used
-checked headers. The Parquet key and payload totals now reconcile.
-These checks establish source activation at the measured tree.
+While a host, input or isolated measurement is unavailable, work on independent
+correctness checks and integration in these same owners. Keep the
+[external 100M screens](#reconciled-e2e-queue-before-version-130) separate.
+The [required investigations](#required-contracts-and-scheduled-investigation-owners)
+and [CG-1 through CG-23](#competitive-engine-track) remain open. A real
+Vortex write and readback can establish local payload behavior. Placeholder
+artifacts cannot satisfy CG-3. Comparative claims require CG-5 and CG-6.
 
-The [December 15 scan comparison](../benchmarks/native-requests-scans-2026-12-15/README.md)
-advanced both complete references to local integration `70e1d4f32`.
-All 489 native requests passed. The distinct and window families account
-for 93.39% of the same-file engine time reduction. Many individual calls
-still took longer. Keep those observations in the record.
-
-The [subsequent grouping and join comparison](../benchmarks/native-requests-grouping-2026-12-15/README.md)
-split the two references. Keep `70e1d4f32` for the 318 same-file calls
-(28.974586 s). Advance to `3c26f9c29` for the 159 prepared calls
-(25.769997 s). Both comparisons use engine execution only. Preserve
-the 12 interface controls and both original failures separately.
-The [December 15 operator comparison](../benchmarks/native-requests-operators-2026-12-15/README.md)
-restored the second filter on all 12 same-file star requests. Their
-match count fell from 2,174,836 to 87,971. The complete same-file total
-increased to 30.839060 s. Retain `70e1d4f32` for those calls. The complete
-prepared total fell to 25.366097 s. Advance that reference to `6c52d0a85`.
-Both runs used local integrations. Track hosted delivery separately.
-
-The [shared execution comparison](../benchmarks/native-requests-shared-engine-2026-12-15/README.md)
-advances both engine references to local integration `b11de4c1d`.
-The 318 same-file requests took 24.474887 s, down from the retained
-28.974586 s. The 159 prepared requests took 22.940651 s, down from
-25.366097 s. All 489 requests passed, including the 12 additional
-interface checks. Preserve the two earlier failures in the original run.
-
-The [join and ordered output comparison](../benchmarks/native-requests-join-output-2026-12-15/README.md)
-advances both references again to local integration `bd5131d7e`. The
-318 same-file requests took 18.932412 s and the 159 prepared requests
-took 16.263374 s. All 489 requests passed. The 54 newly direct joins
-included six million-row LEFT joins that took longer. Of those six,
-four lost an operator worker and two already ran on one. The combined
-result does not establish the cause of those increases.
-
-The [December 16 grouping and range comparison](../benchmarks/native-requests-integer-ranges-2026-12-16/README.md)
-advances both engine references to local integration `b2c627670`. The
-318 same-file requests took 15.443964 s and the 159 prepared requests
-took 13.991249 s. All 489 passed. The six million-row LEFT joins that
-had slowed down improved. Preserve the increases elsewhere.
-
-A later [outer join check](../benchmarks/native-requests-integer-ranges-2026-12-16/README.md#added-outer-join-coverage-after-the-run)
-found that a real empty string could share a group with an unmatched row.
-The shared cache now checks the declared domain and separates NULL from
-real zero, false and empty bytes. The frozen run predates this correction.
-
-The [shared operator trials](../benchmarks/native-requests-operator-trials-2026-12-16/README.md)
-include the outer join and compressed IPC repairs alongside 19
-performance candidates. Each ran once on 489 frozen requests.
-We retained 6 changes that lowered both complete engine totals
-and dropped 13. The retained build at `b19a0d5f1` took
-11.725196 s for the 318 same-file requests and 8.933115 s for the
-159 prepared requests.
-The next series starts from this measured build.
-
-The largest observed change came from using the caller's share of
-the existing grant. All 94 same-file requests with two admitted
-operator lanes improved in that step. The controller still reserves
-the caller for live output. Direct tests cover simultaneous work,
-credit, cancellation, ordered errors and an interrupted consumer.
-The reader still decodes an extra 6,354 rows across Parquet requests
-521, 541, 602, 614 and 759 compared with the earlier join build.
-Reduced early filtering accounts for those positions without a change
-in input data bytes. Preserve those observations before changing read
-policy.
-
-The [source reuse and operator record](../benchmarks/native-requests-source-reuse-2026-12-16/README.md)
-covers 73 more single passes, including the [operator experiments](operator-experiments-2026-12-17.md#results-by-proposal).
-Of these, 23 lowered both complete native reference totals, two
-qualified for first use and 48 were dropped. The [retained Python build](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#optional-client-and-frame-methods)
-ran 318 matched requests in 7.857546 s and 159 prepared requests
-in 5.627257 s of engine time. Keep the [native reference](../benchmarks/native-requests-source-reuse-2026-12-16/grouped-list-spans/observations.csv)
-at 7.669422 s and 5.424282 s respectively. The remaining twelve are interface
-controls. The [ledger](phased-execution-completed-ledger.md#recent-completed-session-ledger)
-records completed decisions. Preserve the per-request regressions.
+The [published 1.4.0 packages](../release/v1.4.0-publication-verification.md)
+have a fixed scope. See [changes to saved state on the development branch](../release/public-status-matrix.md#using-a-checkout-after-140)
+before reusing earlier artifacts. The workboard reads the checklists here and
+the [completed ledger](phased-execution-completed-ledger.md#recent-completed-session-ledger).
+That ledger preserves earlier results, decisions and exceptions.
 
 ### Remaining work within item 20
 
 - [ ] **Remove repeated work between declaration and consumption (item 20, RFC 0044)**
-  - [x] **First use and repeated calls, December 22.** [Verified the
-    declaration and Arrow changes](../benchmarks/overall-workload-2026-12-22/first-use/README.md)
-    across the public entry points. The same 111 fell from 29.631835 to
-    28.382157 s. The native binaries were identical. The 1.228036 s
-    engine difference cannot be attributed to an engine change. Six
-    setups stayed near 206 ms. First Arrow export is dominated by dependency
-    imports. Keep that work visible and keep row delivery closed.
-  - [x] **Second — ClickBench reuse review.** The [history and caller
-    audit](clickbench-shared-execution-review-2026-12-22.md) maps the
-    named cases to shared consumers and 44 passing controls. Use historical
-    code as a reference. Integrate each missing mechanism as a new trial
-    against the current retained build. Preserve the new work, reject
-    parallel routes and never inherit an old timing verdict.
-  - [x] **Third — internal engine costs.** The [15-case diagnostic](../benchmarks/overall-workload-2026-12-22/shared-execution/README.md)
-    reconciles the nested and concurrent spans to each elapsed clock.
-    The six largest TPC-H calls on the ordered-ranges parent and one case
-    from each other family all passed. Extra timers stay out of scoring.
-  - [x] **Selected decimal values.** [The shared copier and key owner](../benchmarks/overall-workload-2026-12-22/selected-decimals/README.md)
-    retained the filtered Vortex positions and resident dictionary codes.
-    The verified 111 fell from 28.382157 to 19.501098 s. Advance the
-    parent to `0bdc7f040`. Preserve the nine slower observations.
-  - [x] [Direct Vortex control](../benchmarks/overall-workload-2026-12-22/direct-vortex/README.md)
-    on the retained build. Reuse the same 17 independently checked native
-    files alongside Parquet. Keep the complete 111 Parquet workflow as
-    the decision. The first Vortex run verified 99 answers.
-  - [x] Recover the missing Vortex answers through shared ordering,
-    aggregate and value handling. Preserve error order, the 256 MiB
-    constraint and five-second query limit.
-    The [bounded input trial](../benchmarks/overall-workload-2026-12-22/bounded-inputs/README.md)
-    recovered five ordered prefixes and the memory-limited group on Vortex.
-    Its Parquet 111 took 19.587965 s. The [combined build](../benchmarks/overall-workload-2026-12-22/shared-ranges/README.md)
-    also recovered TPC-H 6. Keep `44939d55d` by the December 23 decision
-    for coverage. The workflow rose to 19.796647 s on the 111 Parquet
-    calls. Preserve its timing verdict. Direct Vortex verified 106 calls.
-    [Shared join and value handling](../benchmarks/overall-workload-2026-12-22/encoded-demand/README.md)
-    recovered TPC-H 1, 5, 13 and 18, reaching 110 verified Vortex
-    answers. Retain `e20bb0158` as the next parent. The complete
-    Parquet workflow decreased to 19.392202 s.
-    [Sliced frame storage](../benchmarks/overall-workload-2026-12-22/sliced-frames/README.md)
-    recovered TPC-H 21 under the same five-second limit. All 111 answers
-    passed on both inputs. The Parquet workflow increased to 19.655882 s.
-    Preserve the drop verdict and compare subsequent integrations to
-    `e20bb0158`. [Narrower aggregate demand and held join inputs](../benchmarks/overall-workload-2026-12-22/held-owners/README.md)
-    retained the complete coverage and lowered the Parquet workflow to
-    18.993151 s. Use `305e42082` as the new decision reference. The paired
-    engine gap fell from 24.970317 s to 9.487442 s.
-  - [x] [ORC and Arrow IPC](../benchmarks/overall-workload-2026-12-22/columnar-inputs/README.md)
-    passed full readback on the identical 17 sources. The retained build
-    verified 111 ORC and 108 IPC answers. Keep both as coverage controls.
-  - [x] [Keyed joins without row counts](../benchmarks/overall-workload-2026-12-22/connected-products/README.md)
-    recovered IPC TPC-H 2, 8 and 9. All four inputs verified 111 answers.
-    The Parquet workflow rose to 19.250940 s. Keep the drop verdict and
-    compare the next integrated trial to `305e42082`.
-  - [x] [Selected compressed text](../benchmarks/overall-workload-2026-12-22/selected-text/README.md)
-    reduced the Q13 engine clock on direct Vortex but lost Q21 to the
-    five-second limit. The [sparse integer trial](../benchmarks/overall-workload-2026-12-22/packed-bindings/README.md)
-    passed all 444 checks with the same limit. Drop the integer cache.
-    Both full Parquet workflows increased against `305e42082`.
-  - [x] [Exact text filters](../benchmarks/overall-workload-2026-12-22/predicate-domains/README.md)
-    can discharge a hidden check for the same column on selected rows.
-    Record the Parquet loss and the interrupted IPC pass separately.
-  - [x] [Bound existence joins](../benchmarks/overall-workload-2026-12-22/oriented-witnesses/README.md)
-    use the smaller eligible build below order-independent counts and
-    consume signed witnesses without retaining a copy. All four inputs
-    verified 111 calls. Retain the combined build `6aea8a9a6` at 17.942030 s
-    for Parquet SQL through Arrow. The integer cache stays out.
-  - [x] The [grouped validation trial](../benchmarks/overall-workload-2026-12-22/grouped-validation/README.md)
-    preserved correctness but increased the direct Vortex workflow to
-    24.258269 s. Drop the change. Keep selected-field checks in place.
-  - [x] [Bounded ORC integer reads](../benchmarks/overall-workload-2026-12-22/packed-orc/README.md)
-    passed truncation and partial-read checks and reduced the ORC workflow
-    from 24.226393 s to 21.602023 s. Retain the reader in `c9ddc8c57`.
-  - [ ] Revisit the remaining join, lookup and grouping differences by input.
+  - [Source-aware execution](source-aware-execution-review-2026-12-13.md#what-an-ordinary-request-can-use)
+    applies across the entire checklist. Check actual column demand, row
+    positions and generation identity at each consumer. A plan label alone
+    cannot prove a read, copy or validation was skipped.
+  - **Decision rule.** Use the [retained reference and original observations](../benchmarks/overall-workload-2026-12-22/README.md).
+    Compare one execution of each of the 111 Parquet statements with the
+    immediate retained parent. A lower total from SQL declaration through
+    Arrow return qualifies only after every answer and resource check passes.
+    A tie or loss leaves the reference unchanged. Preserve invalid runs and
+    record correctness or coverage decisions separately. Setup, ingestion
+    and instrumented traces stay separate. Engine execution is part of
+    `collect()`.
+  - For shared changes check the same 111 on direct Vortex, ORC and Arrow
+    IPC. For a change confined to a supplemental reader use the
+    [affected-input rule](../../benchmarks/traditional_analytics/query_surface/overall_workload/README.md#comparing-a-change-to-one-reader).
+    Reuse the local Polars, DuckDB and DataFusion observations. Only 109
+    answers are comparable across all four engines. The earlier 89, 110,
+    489 and scale cohorts keep their original decisions. CSV, TSV and Avro
+    timing stays paused. Keep result delivery out of the optimization queue.
+  - **Before the next trial** verify that an earlier join build still receives
+    any restriction established by a later join. The
+    [decimal reduction fixture](../benchmarks/overall-workload-2026-12-22/selected-decimal-reductions/README.md)
+    exposed 6,681 extra indexed keys. Its timings remain excluded. Preserve
+    exact membership, multiplicity, validation order and resource accounting
+    before measuring a different implementation.
   - **Shared trials by potential impact, December 24.** Start with the
     largest remaining absolute gaps on the [retained build](../benchmarks/overall-workload-2026-12-22/shared-witness-index/README.md).
     The [report](../../benchmarks/traditional_analytics/query_surface/overall_workload/README.md#prioritizing-shared-work)
@@ -443,9 +320,8 @@ records completed decisions. Preserve the per-request regressions.
     versus 2.293637 s for the fastest eligible rival on each request.
     The gaps below include wins. They measure whole statements and set
     investigation priority, without assigning those seconds to an operator.
-    Keep the decision on the complete 111 verified Parquet workflows
-    (10.555496 s here). Check direct Vortex, ORC and IPC for changes to
-    shared code. Leave CSV, TSV, Avro and result delivery out of this queue.
+    The parent and detailed timing tables remain in the
+    [workload record](../benchmarks/overall-workload-2026-12-22/README.md).
 
     1. **Repeated inputs and subqueries (5, 9, 12).** Nine cases account
        for 2.271 s of the gap. Q18, Q02 and Q21 account for 1.071 s.
@@ -487,202 +363,30 @@ records completed decisions. Preserve the per-request regressions.
     For each item verify source generation and FileKernel demand against
     Chrysalis coverage before skipping work. Check PulseWeave assignment
     after pruning and Capillary reservations through last use (9, 14).
-    Treat these as parts of the affected operator. Reorder when the new
-    evidence supports a larger opportunity. Stable checklist numbers and
-    original dispositions follow.
-    - [x] 1. [Binding the decimal buffer once per typed input](../benchmarks/overall-workload-2026-12-22/bound-decimals-isolated/README.md)
-      passed correctness. The isolated 111 took 21.071174 s against
-      19.501098 s. Drop this change and preserve both observations.
-    - [x] 2. The [gatherer](../../shardloom-vortex/src/local_primitives/native_relational_gather.rs)
-      reuses checked positions across compatible numeric segments.
-      Decimal copies and keys now bind intersecting spans once. Keep the
-      combined build for coverage. The trial did not isolate a speedup
-      from either change.
-    - [x] 3. The [ordered witness index](../benchmarks/overall-workload-2026-12-22/ordered-witness-index/README.md)
-      uses one ordered build proof for signed keys and compact extrema.
-      Key binding, late inversions, ties, outer tails, cancellation and
-      constrained memory passed. All 40 public fixture executions used it.
-      Retain `2a455c58e` at 15.167200 s on all 111 Parquet calls. All
-      444 answers verified. Check membership detachment separately in 5.
-    - [x] 4. [Signed measures on matched rows](../benchmarks/overall-workload-2026-12-22/matched-arithmetic/README.md)
-      preserve duplicate fanout, nullable misses, overflow and encounter
-      order. Retain `c9fe8810a` at 16.676712 s for the full Parquet workflow.
-      All four inputs verified 111 answers.
-    - [x] [Shared worker ranges](../benchmarks/overall-workload-2026-12-22/shared-match-ranges/README.md)
-      reuse sealed build state across duplicate and chained matches. Retain
-      `67e7f6445` at 16.236823 s for Parquet SQL through Arrow. All 444
-      answers verified. Both star joins recovered on Parquet and direct
-      Vortex. Mixed text and integer grouping and TPC-H rose on all inputs.
+    Treat these as parts of the affected operator. Reorder when evidence
+    supports a larger opportunity. The numbers in parentheses refer to
+    the original checks below. Closed checks and measured trials are in
+    the [decision ledger](phased-execution-completed-ledger.md#item-20-workload-decisions-through-december-24).
+  - Execution checklist: retain the original item numbers to track these checks.
+    - [ ] Compare the remaining join, lookup and grouping differences by
+      input. Count source rows read, validated and forwarded separately.
+      Reduce common work in fanout and star joins, grouped keys and wide
+      Top-K. Explain movement on the original 89 and score all 111.
     - [ ] 5. Carry exact field demand through star, fanout, outer and
       subquery joins. Keep explicit selections, wildcard semantics, keys,
       hidden validation obligations and deterministic failure order.
-      - [x] [Narrow inner builds](../benchmarks/overall-workload-2026-12-22/build-filters/README.md)
-        use downstream key filters after validating both input boundaries.
-        A three-table fixture read three of nine row groups. All 444 answers
-        verified. The 111 Parquet workflows fell from 12.678326 to
-        12.456216 s. Q07 and less selective joins remain open.
-      - [x] [Signed membership](../benchmarks/overall-workload-2026-12-22/signed-membership/README.md)
-        retains the exact shared index on eligible semi and anti joins.
-        The full Parquet workflow rose from 15.167200 to 15.451636 s.
-        All 444 answers verified. Q4 and Q22 improved on every input.
-        Retain `0b9008510` by maintainer exception and preserve the
-        scored drop. Remaining demand work covers other join shapes.
-      - [x] [Ordered probe prefixes](../benchmarks/overall-workload-2026-12-22/ordered-probe-prefix/README.md)
-        removed probe writes on complete mappings, with no change to
-        hidden validation. All 444 answers verified. Join engine time
-        fell slightly on Parquet and IPC. Drop `97599e8df` at 13.912746 s
-        for the full Parquet workflow.
-    - [x] 6. Check DISTINCT and mixed groups for repeated dictionary
-      validation, hashing and remapping across batches and generations.
-      - [x] [Reuse exact mixed group positions](../benchmarks/overall-workload-2026-12-22/mixed-group-ordinals/README.md)
-        across reordered dictionaries. Verified 444 answers. The four
-        mixed Parquet cases fell from 1.309464 to 0.715165 engine seconds
-        and the full workflow from 15.451636 to 14.542350 s.
-      - [x] [Share positions across plain views and reordered codes](../benchmarks/overall-workload-2026-12-22/shared-label-positions/README.md).
-        The separate fixture used one exact lookup per distinct pair on
-        each input. The four mixed groups improved by 24.5–54.7% across
-        inputs. All 444 answers verified. Retain `cd94cb97f` at 14.446875 s
-        on all 111 Parquet workflows. TPC-H and joins rose on every input.
-      - [x] Check high-cardinality DISTINCT for repeated probes, copying,
-        promotion and partial merge work.
-        [Exact integer membership](../benchmarks/overall-workload-2026-12-22/integer-distinct/README.md)
-        cut the four high-cardinality Parquet counts from 516.200 to
-        130.969 engine ms. Direct Vortex rose 5.75% on those counts.
-        All 444 answers verified. Retain `38dba2554` at 13.536111 s
-        for the 111 Parquet workflows.
-      - [x] Check reuse of mixed group positions during worker merges.
-        Verify exact fallback-free membership as label domains change.
-        [Worker merge](../benchmarks/overall-workload-2026-12-22/mixed-merge-positions/README.md)
-        reuses exact label and integer pairs. The four mixed groups
-        used 18–28% less engine time across inputs. All 444 answers
-        verified. Retain `39f3398c7` at 13.411855 s for Parquet SQL
-        through Arrow across all 111 calls.
-    - [ ] 7. Compare local reduction with state growth and final merge work.
+    - [ ] 7. Compare reduction work with state bytes and final merge cost
+      for each worker.
       Include high-cardinality pairs, nullable counts and overlapping keys.
-      - [x] [Share exact decimal bounds](../benchmarks/overall-workload-2026-12-22/decimal-precision/README.md)
-        across arithmetic, reductions, casts and output rounding. Retain
-        `0292f7ead` with 444 verified answers and 13.865002 s for
-        Parquet SQL through Arrow. Q01 improved across all inputs.
-        Q06 and Q07 rose. Check repeated decimal totals separately.
-      - [x] [Sharing exact totals](../benchmarks/overall-workload-2026-12-22/shared-decimal-totals/README.md)
-        used one decimal accumulator per compatible SUM and AVG pair.
-        All 444 answers verified and Q01 improved on each input. Drop
-        `3041e23bf` at 13.938162 s on the full Parquet workflow.
-        Check column access and repeated validation separately.
-      - [x] [Checked decimal batches](../benchmarks/overall-workload-2026-12-22/decimal-operand-batches/README.md)
-        improved Q01 and Q17 on every input. Q06 rose by 9.34–9.74%.
-        Drop `6889cbfec` at 13.894573 s for Parquet SQL through Arrow.
-        Isolate reduction from scalar key and expression access next.
-      - [x] [Isolated decimal reductions](../benchmarks/overall-workload-2026-12-22/decimal-reduction-only/README.md)
-        preserved scalar reads. Q17 improved but Q06 and Q07 rose
-        on each input. All 444 answers verified. Drop `f440e5e91`
-        at 13.970958 s for the 111 Parquet workflows.
     - [ ] 8. Delay wide Top-K payload reads behind a proven winner bound
       where legal. Test offsets, ties, late winners and malformed losers.
-      - [x] [Retain keys through selected reads](../benchmarks/overall-workload-2026-12-22/ranked-values/README.md)
-        and release the original groups before demanding payload. All 444
-        answers verified. Retain `ed88c3a6c` at 12.678326 s across 111
-        Parquet workflows. The nine Parquet Top-K cases used 49.45% less
-        engine time. Check other physical readers for exact selection
-        without duplicate reads or weakened validation.
-      - [x] [Integer order bounds](../benchmarks/overall-workload-2026-12-22/integer-ordering/README.md)
-        reuse validated batches and resolve sparse ties before copying.
-        All 444 answers verified. The nine Top-K cases used less engine
-        time on each input. Retain `241d35ab5` at 13.520782 s for the
-        111 Parquet workflows. Physical payload reads remain open.
     - [ ] 9. Follow [FileKernel demand and Chrysalis coverage](source-aware-execution-review-2026-12-13.md#what-an-ordinary-request-can-use)
       to joins, groups, sets and windows. Verify first use, prior coverage,
       generation changes, partial coverage, eviction and last-owner release.
-      - [x] [Transfer admitted batches into shared replay](../benchmarks/overall-workload-2026-12-22/resident-replay-transfer/README.md).
-        Q18 and Q21 each avoided 117,145,440 bytes of replay copies on
-        separate fixtures. All 444 answers verified. Retain `b38bea585`
-        at 11.075259 s for the 111 Parquet workflows. Held Vortex files
-        still need source evidence for repeated reads and match predicates.
-      - [x] [Pass conditional matches to shared aggregates](../benchmarks/overall-workload-2026-12-22/conditional-match-positions/README.md).
-        The direct Vortex Q13 fixture supplied 1,248,349 positions to the
-        same aggregate as Parquet. All 444 answers verified. Retain
-        `eff43014c` at 11.032639 s for the 111 Parquet workflows.
-        Investigate demand for repeated native segments before worker changes.
-      - [x] [Reuse native segments across overlapping demands](../benchmarks/overall-workload-2026-12-22/repeated-file-demand/README.md).
-        The direct Vortex Q18 fixture reduced source reads from 4,168 to
-        1,202. The frozen Q18 still used 2.183 s in the engine. Retain
-        `77a2aeab3` at 11.000273 s for all 111 Parquet workflows.
-        Check how replay affects worker admission and retained memory.
-      - [x] [Schedule independent readers for ordered replay](../benchmarks/overall-workload-2026-12-22/ordered-replay-workers/README.md).
-        Q18 and Q21 each admitted eight more reader tasks without
-        changing decoded row counts. Retain `dcf3c4204` at 10.884283 s
-        for all 111 Parquet workflows. All 444 answers verified. Check
-        the second copy between replay and retained join builds next.
-      - [x] [Borrow validated replay during join builds](../benchmarks/overall-workload-2026-12-22/resident-join-input/README.md).
-        On independent Parquet fixtures Q18 copied 96 rows for joins
-        instead of 4,881,156. Q02 avoided 664,005 copies. Retain
-        `8bd6ccb51` at 10.880347 s for the 111 Parquet workflows, a
-        3.935 ms difference. All 444 answers verified. The ORC and IPC
-        totals rose. The impact ranking above moves static input binding later.
-      - [x] [Preserve column demand above grouped inputs](../benchmarks/overall-workload-2026-12-22/grouped-input-demand/README.md).
-        Q02 requested 19 of 28 columns on a separate Parquet fixture.
-        The measured Q02 engine time fell 8.5–34.8% across all four
-        inputs. Retain `858d00042` at 10.656180 s for the 111 Parquet
-        workflows. All 444 answers verified. The complete ORC total rose.
-        The largest remaining comparable gaps are Q21 and Q18.
-      - [x] [Share ordered existence witnesses](../benchmarks/overall-workload-2026-12-22/shared-witness-index/README.md).
-        The Q21 fixtures avoided 4,881,060 delivered rows on both Parquet
-        and direct Vortex. Retain `1fbe4b112` at 10.555496 s for all 111
-        Parquet workflows. All 444 answers verified. The complete direct
-        Vortex total rose by 53.859 ms. Q18 now leads the comparable gaps.
-      - [x] [Reuse grouped sums in the detail join](../benchmarks/overall-workload-2026-12-22/grouped-source-partials/README.md).
-        A separate Parquet and Vortex fixture delivered 4,881,060 fewer
-        rows per input. Parquet Q18 saved 154.614 engine ms. Vortex Q18
-        rose by 45.832 ms. All 444 answers verified. Drop `df8800072` at
-        10.945786 s on all 111 Parquet workflows.
-      - [x] [Reduce decimal values at join positions](../benchmarks/overall-workload-2026-12-22/selected-decimal-reductions/README.md).
-        Exclude the timings for `5251eed7f` from decisions due to
-        possible concurrent work. All 444 answers verified. A separate
-        Parquet fixture indexed 6,681 additional keys. Check build
-        restrictions before admitting more direct join chains.
     - [ ] 10. Carry masks, runs and validity into broad, nullable and wide
       scan reductions. Count decoded, validated and consumed rows separately.
-      - [x] [Compare exact decimal bounds in packed predicates](../benchmarks/overall-workload-2026-12-22/decimal-predicates/README.md).
-        All 444 answers verified. The 111 Parquet workflows fell from
-        12.456216 to 12.109383 s. Q06 used 64–72% less engine time on
-        every input. Retain `61587423d`. Keep independent evaluation for
-        inexact scaling and competing error sources.
-      - [x] [Combine adjacent signed join witnesses](../benchmarks/overall-workload-2026-12-22/signed-witness-runs/README.md).
-        Q04 and Q21 improved on all inputs. The 111 Parquet workflows
-        rose from 12.109383 to 12.121214 s. Drop the change and preserve
-        the previous membership semantics. Check repeated source reads
-        before another change to the witness index.
-      - [x] [Share an ordered witness build scan](../benchmarks/overall-workload-2026-12-22/shared-witness-build/README.md).
-        The independent fixture avoided 4,881,060 row deliveries and
-        Q21 improved on all inputs. The two indexes still held the same
-        number of entries. Drop the trial at 12.155151 s against
-        12.109383 s for all 111 Parquet workflows.
-      - [x] [Reuse sparse build filters across joins](../benchmarks/overall-workload-2026-12-22/sparse-join-filters/README.md).
-        The shared filter removed 1,122,528 detached build rows on
-        an independent Q07 fixture. Retain at 11.695604 s against
-        12.109383 s for the 111 Parquet workflows. All 444 answers
-        verified. Direct Vortex still needs its own validation proof.
-      - [x] [Validate the held build before restricting keys](../benchmarks/overall-workload-2026-12-22/validated-build-domains/README.md).
-        Direct Vortex Q07 used 91.4% fewer indexed keys on a separate
-        fixture and saved 188.496 engine ms in the full run. Drop
-        at 11.855792 s on all 111 Parquet workflows. All 444 answers
-        verified. Check held scan work before repeating this approach.
-      - [x] [Share grouped membership with the earlier build](../benchmarks/overall-workload-2026-12-22/grouped-join-filters/README.md).
-        The independent Parquet fixture still replayed 4,881,060 rows.
-        Q18 regressed on all four inputs. Drop at 11.713278 s for all
-        111 Parquet workflows. All 444 answers verified.
-      - [x] [Group from repeated outer join positions](../benchmarks/overall-workload-2026-12-22/outer-match-positions/README.md).
-        All 444 answers verified. Retain `8692b4379` at 11.548547 s
-        for all 111 Parquet workflows. The held Vortex fixture still
-        required a match-time predicate. Check the source evidence next.
     - [ ] 11. Check lookup, range, membership and text predicates against
       clustered and scattered selections. Distinguish reads from probes.
-      - [x] [Shared join filters](../benchmarks/overall-workload-2026-12-22/join-domains/README.md)
-        keep the correlated predicate and exclude only impossible members.
-        All four inputs verified 111 answers. Retain `a1e2bb030` at
-        13.171430 s for Parquet SQL through Arrow. Q07 engine time fell
-        21.3% on Parquet and 20.9% on IPC. Direct Vortex stayed close
-        to its parent. Check held text obligations separately.
     - [ ] 12. Establish whether set operations or subqueries still repeat
       work on the same source. Preserve first occurrence, NULLs, later
       errors, one-shot sources and every occurrence owed by UNION ALL.
@@ -694,40 +398,52 @@ records completed decisions. Preserve the per-request regressions.
     - [ ] 15. Check remaining import, context, binder and CLI variation
       against the [first-use evidence](../benchmarks/overall-workload-2026-12-22/first-use/README.md).
       Separate source, installed and repeated calls. Keep row delivery closed.
-      - [x] [Share declaration owners](../benchmarks/overall-workload-2026-12-22/declaration-owners/README.md)
-        for untransformed SQL and DataFrame sources. Both binders now
-        release only their own registrations. Retain `e1b4c9624` with 444
-        verified answers and 14.125529 s for Parquet SQL through Arrow.
-        SQL declaration fell by 0.576 ms and setup rose by 3.494 ms.
-        The native binaries were unchanged. Keep context imports and
-        native session admission separate from this result.
-      - [x] [Deferring Python expression and schema imports](../benchmarks/overall-workload-2026-12-22/lazy-expression-owners/README.md)
-        cut setup by 18–21 ms per input across six contexts. Drop
-        `c2b4bbcd2` at 13.999291 s for Parquet SQL through Arrow.
-        All 444 answers verified. Keep the byte-identical native control.
-        Check session initialization separately from Python module loading.
-  - **Conditions for every trial.** Start from the last retained build.
-    Validate ordinary and renamed cases, adverse inputs, five equivalent
-    public surfaces, memory pressure, cancellation and error order. Show
-    work removed at the shared Rust owner. Run the same 111 Parquet cases
-    once for a validated change. Keep a lower SQL-through-Arrow total with
-    all answers verified. Give correctness fixes their own disposition.
-    The [earlier operator record](operator-experiments-2026-12-17.md#results-by-proposal)
+    - [ ] Check the same obligations on the earlier
+      [1M and 5M controls](../benchmarks/parquet-arrow-2026-12-21/scale-review/exposure.md)
+      when revisiting scale. Separate new reads from prior column reuse.
+      Check both first use and prior coverage above the resident cap.
+      Vary key locality independently of work assignment. Keep the
+      [original controls](../benchmarks/parquet-arrow-2026-12-21/scale-review/README.md#execution-queue-and-acceptance-tests)
+      and [historical decisions](phased-execution-completed-ledger.md#scale-controls-and-first-use-decisions-through-december-21).
+    - [ ] On the [twelve requests and two Vortex layouts](../benchmarks/parquet-arrow-2026-12-21/scale-review/vortex-demand.md),
+      test whole and sparse selections through
+      the same binder as Parquet. Omit unused raw fields only where the
+      lazy DataFrame contract permits it. Verify explicit selections, SQL
+      wildcards, types, keys, expressions, nulls, first errors and masks.
+      Use a stable Top-K bound to fetch only eligible winners' payloads.
+      Check losing rows whenever a payload error could change the result.
+      Batch nearby sparse ranges under one owner. Preserve broad reads,
+      generation checks, admission and cancellation. Count useful bytes,
+      completed reads, worker submissions and live backing buffers
+      separately. Merely reducing the gap between
+      reads [lost](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#local-read-gaps).
+    - [ ] Run the [focused checks](request-costs-2026-12-17.md#verification)
+      and workspace checks. Verify renamed and adverse cases, all five
+      public interfaces, memory pressure, cancellation and error order.
+      Record which Rust operator avoided work in the ordinary plan.
+    - [ ] Record the result and exact parent in the ledger. Preserve the
+      original failures and any regressions by input and family.
+  - The [earlier operator record](operator-experiments-2026-12-17.md#results-by-proposal)
     covers 30 measured changes and four inspection decisions. Preserve
     seven retained changes and 23 drops. A different mechanism or new
     physical evidence is required before reconsidering a drop.
   - **Outside this run.** The [scale controls](../benchmarks/parquet-arrow-2026-12-21/scale-review/README.md#execution-queue-and-acceptance-tests)
     and [two Vortex layouts](../benchmarks/parquet-arrow-2026-12-21/scale-review/vortex-demand.md)
     supply correctness cases and historical evidence. Resume format timing
-    only when requested, starting with prepared and direct Vortex demand,
+    on those layouts only when requested. Start with field demand,
     winner payloads and sparse ranges. Check Scout and writer advice only
     on repeated misses with separate ingest and independent real-payload
-    readback. IPC and ORC follow. CSV, TSV and Avro stay last and paused.
+    readback. Keep these layout trials separate from the shared checks.
     Keep speculative preparation, duplicate scheduling and Resonance retired.
-  - **Broader acceptance.** [Analytical completion](#everyday-analytical-completion)
-    separately covers statistical, as-of, daylight-saving, parameterized
-    CTE, batch-transform and safe-refresh workflows. Prove existing support
-    before extending it. Preserve the [resource, recovery, publication and
+  - **Broader acceptance.** Five of the six [analytical workflows](#everyday-analytical-completion)
+    have [local acceptance](native-shared-combined-acceptance-2026-11-18.md#combined-user-workflows).
+    Run the [four SQL and DataFrame cases](../../python/tests/test_native_analytical_workflows_binding.py)
+    for statistics, as-of valuation, daylight-saving changes and parameterized
+    CTEs alongside the [trusted batch transformation](../../python/tests/test_native_application_batch_binding.py).
+    Verify complete values, schemas, ownership and independent readback.
+    The sixth case, [safe refresh of a remote dataset](native-universal-io-implementation-2026-10-31.md),
+    remains deferred until a service and dataset are selected. Local writer
+    recovery tests cannot prove a remote refresh. Preserve the [resource, recovery, publication and
     platform requirements](#required-contracts-and-scheduled-investigation-owners).
     The older four-query reference and the external Full43, allocator and
     post-unification PGO screens have separate evidence requirements. Do
@@ -736,11 +452,9 @@ records completed decisions. Preserve the per-request regressions.
     [CG-1 through CG-23](#competitive-engine-track) retain their own gates.
     Neither a placeholder output nor a local readback establishes hosted
     acceptance. [Optional breadth](#optional-breadth-backlog) stays separate.
-  - Source and current state: the [request traces and research decisions](request-costs-2026-12-17.md)
-    identify the owners. Every traced action ran a single plan.
-    Keep the observed delivery clock and full result checks. The maintainer
-    removed delivery from the optimization queue on December 21.
-    The numbered observations below refer to the earlier intake.
+  - The [request traces and research decisions](request-costs-2026-12-17.md)
+    identify the original owners. Every traced action ran a single plan.
+    Keep the delivery clock visible and check complete results.
   - Intake and scope: extend the existing join, reader, ordered output
     and public request work. Correctness and ownership are
     `required_for_v1`. Speed changes are `v1_candidate_pending_feasibility`.
@@ -749,653 +463,15 @@ records completed decisions. Preserve the per-request regressions.
     and Vortex encodings before conversion. Keep Capillary credit until
     consumption. PulseWeave advice needs an applied grant and evidence of
     imbalance. Preserve separate diagnostic, engine and public clocks.
-  - The [overall Parquet workload](../benchmarks/overall-workload-2026-12-22/README.md)
-    now sets the performance decision for this work. Use one call per case
-    and reuse the saved local competitors. Keep other formats on hold.
-    - [x] Freeze all 111 cases, verify the 17 file hashes and independent
-      answers, and separate registration, SQL, collection and Arrow export.
-    - [x] Resolve the TPC-H errors through shared type binding, decimal
-      arithmetic, date functions, derived aliases and encoded intake.
-    - [x] Bring the six local deadline failures and Q21 memory failure
-      within the existing limits. Preserve exact SQL, multiplicity, nulls
-      and error behavior. Include join ordering and early reduction.
-    - [x] Validate both cast semantics at half boundaries. Preserve the
-      user-visible contract and exclude non-equivalent results from ratios.
-    - [x] Retain the [ordered join and decimal changes](../benchmarks/overall-workload-2026-12-22/ordered-ranges/README.md)
-      by the December 22 maintainer decision. Compare all 111 verified
-      ShardLoom calls from SQL declaration through Arrow return. Preserve
-      the 89 and 110 as diagnostics and the 109 as the four-engine comparison.
-    - [ ] Reduce common work in fanout and star joins, grouped keys and
-      wide Top-K. Explain movement in the original 89 and score all 111.
-  - The [same-file Parquet comparison](../benchmarks/parquet-arrow-2026-12-21/README.md)
-    adds a registered SQL-to-Arrow clock and two larger populations.
-    Keep this evidence separate from first-use and public collection.
-    Keep CSV, TSV and Avro testing paused by maintainer request.
-    - [x] **Ordered groups.** [Bound exact integer state by the complete key](../benchmarks/parquet-arrow-2026-12-21/bounded-key-sums/README.md).
-      The 26-query engine sum fell from 1,214.600 to 626.703 ms.
-      Keep the preceding 489 workflow reference. Setup increased
-      0.349480 s despite lower engine time on both main cohorts.
-    - [x] **First use and worker measurements.** The [unscored diagnostic](../benchmarks/parquet-arrow-2026-12-21/shared-costs/README.md)
-      verified 60 public actions and 16 range traces. Source compilation
-      accounted for 71% of fresh DataFrame setup. Declaring another frame
-      on the same client averaged about 0.1 ms. No phase waited for a
-      worker limit or memory grant. Keep PulseWeave defaults. Investigate
-      ordered consumption for Top 100 and input readiness for joins.
-    - [x] **Covered dictionary domains, dropped.** The [Parquet trial](../benchmarks/parquet-arrow-2026-12-21/covered-domains/README.md)
-      reused 2.75M field rows on the 5M two-key query. Both complete
-      engine totals rose. Keep the ordered grouping build. Require a
-      different mechanism before revisiting coverage.
-    - **December 21 maintainer order.** Finish the following two shared
-      items before resuming the individual operator trials. Numbers in
-      parentheses refer to the maintainer's six-item queue.
-    - [x] **Shared contracts (6).** The [scalar declaration trial](../benchmarks/parquet-arrow-2026-12-21/deferred-scalars/README.md)
-      reduced setup but lost the complete workflow on identical binaries.
-      Keep the current declarations. The [range ownership fix](../benchmarks/parquet-arrow-2026-12-21/range-ownership/README.md)
-      keeps task credit through ordered consumption. Preserve the separate
-      payload owners. All 400 public controls passed and both retained
-      writer probes passed persisted byte and readback checks. Keep the
-      earlier scale reference alongside this corrected build.
-    - [ ] **Source-aware execution (5), second.** Trace selected positions,
-      generation, dictionary identity and live ownership through FileKernel,
-      Chrysalis and Vortex into joins, set operations, groups and windows.
-      Verify nulls, duplicate counts, stable ordering, eviction and errors
-      at the shared consumer before changing how much data it reads.
-      - [x] [Dictionary validation](../benchmarks/parquet-arrow-2026-12-21/complete-domain-validation/README.md)
-        covers complete and sliced join ranges. Reject live invalid codes
-        before provider access. Retain the correction and the separate
-        scale losses.
-      - [x] [Shared set inputs](../benchmarks/parquet-arrow-2026-12-21/indexed-set-input/README.md)
-        use the same IPC directory for binding and ordered reading. The
-        [first trial](../benchmarks/parquet-arrow-2026-12-21/held-set-consumption/README.md)
-        stays excluded. Retain the complete change after checking all 833
-        answers. All 36 set requests with fewer delivered rows improved.
-      - [x] [Rank completed counts](../benchmarks/parquet-arrow-2026-12-21/ranked-key-sweep/README.md)
-        with the exact integer keys already held by the final two scan
-        owners. Retain the change. All five 5M counts improved and a
-        losing group still reports overflow.
-      - [x] [Window partition histograms](../benchmarks/parquet-arrow-2026-12-21/window-partition-histogram/README.md)
-        lowered engine time and missed the original workflow decision.
-        Leave this version out.
-    - [x] [Scale and source reuse](../benchmarks/parquet-arrow-2026-12-21/scale-review/README.md).
-      Separate added time and relative gap growth. All 96 answers
-      matched at fixed sizes, group widths and primer identities.
-      Preserve the original scored observations and the unchanged controls.
-    - [x] [Borrowed text and literal ranges](../benchmarks/parquet-arrow-2026-12-21/borrowed-text-predicate/README.md)
-      reduced the 5M prefix engine time from 95.389 to 18.225 ms.
-      Drop the combined change. The 489 workflows regressed.
-    - [x] [Exact intervals](../benchmarks/parquet-arrow-2026-12-21/exact-source-intervals/README.md)
-      tested literal prefixes and dense integer membership together.
-      The 26 scale probes improved. The 489 workflows regressed.
-      The maintainer retained `e0eab4b06` by explicit exception. Keep this
-      observation separate from the later combined test below.
-    - [ ] [Shared execution priorities](../benchmarks/parquet-arrow-2026-12-21/scale-review/exposure.md).
-      Use the [acceptance checks](../benchmarks/parquet-arrow-2026-12-21/scale-review/README.md#execution-queue-and-acceptance-tests)
-      in order. Check both first use and prior coverage above the resident cap.
-      - [x] **String DISTINCT.** The [dictionary handoff trial](../benchmarks/parquet-arrow-2026-12-21/dictionary-consumption/README.md)
-        restored codes on first use. Retain it by maintainer decision.
-        The 489 workflow rose. Both 1M and 5M improved.
-      - [x] **Prefix filtering and Top-K.** The [combined trial](../benchmarks/parquet-arrow-2026-12-21/scale-intervals-and-ordering/README.md)
-        included dense integer membership. Retain it on top of the
-        dictionary build. All [three workloads](../benchmarks/parquet-arrow-2026-12-21/workloads.md)
-        improved. The 5M filter and Top 100 used 83.73% and 33.51%
-        less engine time respectively. Both still owe key inspection.
-      - [x] **Join input reuse.** Keep [held probe batches](../benchmarks/parquet-arrow-2026-12-21/held-probe-pages/README.md).
-        Each Vortex input used 1,707 batches instead of 6,770 across 25
-        requests. Preserve ordered match frames, memory grants and all
-        [selected fields](../benchmarks/parquet-arrow-2026-12-21/scale-review/join-fields.md).
-        Fewer batches did not guarantee fewer reads. Field omission
-        still requires an exact proof for that source and logical type.
-      - [x] **Mixed grouping.** Retain [the mixed dictionary intake](../benchmarks/parquet-arrow-2026-12-21/mixed-group-intake/README.md)
-        by exception. All eight target requests improved. The original
-        workflow score rose 0.40% across the three workloads. The two
-        large SQL profiles have no mixed-key case.
-      - [x] **Ordered text payload.** Drop [the trial](../benchmarks/parquet-arrow-2026-12-21/ordered-dictionary-payload/README.md).
-        Top 100 improved at both sizes. The combined workflow score
-        rose 1.09%. Keep the mixed grouping parent.
-      - [ ] **Shared field demand.** Continue through the shared engine.
-        When format timing resumes, use [the same twelve
-        requests and two file layouts](../benchmarks/parquet-arrow-2026-12-21/scale-review/vortex-demand.md)
-        to separate field demand, physical access and operator costs.
-        1. Follow join and subquery demand through the shared binder.
-           The December 22 maintainer decision permits omitting unused
-           raw fields from a lazy DataFrame join. Preserve explicit
-           selections, SQL wildcards, typed outputs, predicates, keys,
-           calculations, masks, matched error order and late failures.
-           Keep existing validation for every remaining obligation.
-        2. Carry the stable Top-K winner bound into Vortex payload demand.
-           Read only eligible winner values. Check losing rows wherever
-           a payload error can still change the result.
-        3. Submit nearby sparse ranges together under one source owner.
-           Test useful bytes, completed reads, worker submissions and
-           live backing independently. Preserve broad reads, cancellation,
-           generation checks and admission. A smaller gap alone already
-           [lost](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#local-read-gaps).
-      - [ ] **Grouping.** Compare partial reduction with the state
-        bytes and final merge it creates for each worker. Include
-        nullable counts and high-cardinality integer pairs.
-      - [ ] **Scans and filters.** Carry clustered or fragmented selections
-        and validity into reductions without assembling unnecessary payload.
-      - [ ] **Locality and workers.** Vary key layout and work assignment
-        independently. Confirm the executing owner applies each change.
-      - [ ] **Windows.** Test growing partitions and reuse compatible
-        partition and peer order across frames.
-    - Reuse saved comparisons. Preserve every failed observation and
-      report both sizes and the original decision cohorts separately.
-  - Supporting evidence by area, in the order of the original intake.
-    - **Source-aware execution.** Follow a selection through FileKernel,
-       the Vortex provider and the consuming join, group or window.
-       The [selected-code change](../benchmarks/native-requests-formats-2026-12-19/first-use/selected-codes/README.md)
-       removed 8,037 gathered codes per selection in the match fixture.
-       Its prepared join time fell while direct join time rose. The
-       [layout check](source-aware-execution-review-2026-12-13.md#outer-joins-with-missing-build-positions)
-       found the same label payload encodings and different zone metadata.
-       Nullable build selections now use that field's prior proof for
-       present coordinates. The sealed index now supplies unique build
-       positions without constructing duplicate iterators. The
-       [shorter key sample](../benchmarks/native-requests-formats-2026-12-19/first-use/key-admission/README.md)
-       reduced repeated probes but missed the 489 workflow decision.
-       Keep the original cache admission rule. The
-       [larger dictionary trial](../benchmarks/native-requests-formats-2026-12-19/first-use/label-domains/README.md)
-       avoided gathering labels in the join fixture but increased the
-       489 workflows by 0.084979 s. Retain the existing label proof.
-       [Visiting integer keys once per batch](../benchmarks/native-requests-formats-2026-12-19/first-use/integer-batches/README.md)
-       improved nine of twelve high-cardinality counts in the engine.
-       Keep the existing group update. All 489 workflows together rose
-       by 0.155337 s. Require a different mechanism before revisiting it.
-       [Direct key comparison and hashing](../benchmarks/native-requests-formats-2026-12-19/first-use/relational-key-values/README.md)
-       saved 0.184596 s across the 489 workflows. Preserve that earlier
-       observation. The December 21 order above tracks subsequent parents.
-       For shared sets, preserve first occurrence, NULLs, validation and
-       every occurrence owed by `UNION ALL`.
-    - **Shared request setup.** Follow the
-       [first-use breakdown](../benchmarks/native-requests-formats-2026-12-19/first-use/setup-profile/README.md).
-       The [shared declaration change](../benchmarks/native-requests-formats-2026-12-19/first-use/thin-declarations/README.md)
-       reduced first use. The [typed window and binding change](../benchmarks/native-requests-formats-2026-12-19/first-use/window-declarations/README.md)
-       cut work inside first collection. [Deferred operations](../benchmarks/native-requests-formats-2026-12-19/first-use/lazy-operations/README.md)
-       then reduced setup across all seven inputs. Keep the first CLI
-       observation in the total and show it separately. Its variation
-       remains unexplained even on a byte-identical executable.
-       Check source and installed imports, class construction and the
-       distinction between new and cached bindings.
-    - **Typed declarations.** Reuse known expression identities with the
-       existing Rust binder where a new frame repeats SQL fragment work.
-       Factory window keys, bounds and aliases now reach Rust. The
-       [named join trial](../benchmarks/native-requests-formats-2026-12-19/first-use/join-declarations/README.md)
-       saved 13 SQL calls per format but lost 0.235171 s on the full 489.
-       Keep the original join binder. Revisit joins only with a different
-       way to avoid work before binding. The
-       [shared fragment trial](../benchmarks/native-requests-formats-2026-12-19/first-use/fragment-facts/README.md)
-       tested that approach. Fewer lexical passes did not improve setup.
-       The [shared member declarations](../benchmarks/native-requests-formats-2026-12-19/first-use/shared-members/README.md)
-       reduced first-use source by 20,051 bytes and improved 453 of
-       459 DataFrame setups. Keep the same deferred implementations.
-       Moving [report and command dependencies](../benchmarks/native-requests-formats-2026-12-19/first-use/report-owners/README.md)
-       behind their first use removed one module and 10,044 source bytes
-       from the scan and join declaration. Setup improved on 458 of 459
-       DataFrame requests. Preserve the native reference and the
-       distinction between plain reads and explicitly requested reports.
-       [Deferred frame actions](../benchmarks/native-requests-formats-2026-12-19/first-use/frame-actions/README.md)
-       improved 456 of 459 DataFrame setups. Keep the current owners.
-       The full 489 rose with a slower first CLI launch. Preserve all
-       controls and investigate first-use work before splitting more methods.
-       Keep raw SQL on its admitted binder and preserve name resolution,
-       error order, source identity, grants and cancellation. Check the
-       same physical work across SQL, CLI, typed and DataFrame requests.
-    - **Scheduling, memory and writers.** The [shared ORC range reader](../benchmarks/native-requests-formats-2026-12-19/orc-stripes/README.md)
-       improved all 53 requests with a second reader and reduced engine
-       time by 2.310114 s over 159. Preserve the 106 unchanged worker
-       counts and their slower total as controls. The
-       [shared worker change](../benchmarks/native-requests-formats-2026-12-19/first-use/worker-grants/README.md)
-       enforces a narrower operation grant inside the existing pool.
-       Opt-in counters separate empty sleeps, full queues and queued
-       work blocked by grants. The 489 workflows fell 0.115396 s.
-       The four supplementary inputs rose a combined 0.304919 s.
-       [Test-only observations](request-costs-2026-12-17.md#ordered-worker-results)
-       split each successful join at job return and track the reserved
-       bytes until receipt release. Measure after pruning before changing
-       PulseWeave placement or Capillary grants. The
-       [writer controls](../benchmarks/evidence/native-request-costs-2026-12-17/README.md#separate-writer-observations)
-       cover complete ingest and independent readback of all 20 real
-       Vortex payloads per revision. Keep both probes.
-    - **CSV and TSV, paused.** The [calendar checks](request-costs-2026-12-17.md#checking-calendar-fields-during-discovery)
-       saved 12.576715 seconds across 159 CSV workflows. Discovery bytes,
-       data reads and batch counts stayed fixed. Preserve the small-input
-       regression and measure remaining parsing work separately from I/O.
-    - **Avro, paused.** [Short omitted lengths](request-costs-2026-12-17.md#checking-omitted-avro-byte-lengths)
-       improved engine time on 155 of 159 requests with unchanged reader
-       counters. Preserve branch checks, original cursor errors and block
-       credits for any further work on omitted fields or decompression.
-  - Execution checklist:
-    - [x] **Attribute the hidden conversions.** The [separate field trace](request-costs-2026-12-17.md#which-values-converted)
-      reconciles all 6,898 calls in join 791. One build label accounts
-      for 2,015 of them and 911.473 ms of active conversion. Limit reuse
-      to that immutable column and the positions actually proved.
-    - [x] **Validate selected hidden values in place.** A proof [per take](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#selected-onpair-text)
-      lost. The [directory of token runs](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#hidden-vortex-token-runs)
-      shares physical evidence across frames of one immutable build
-      column. Request 791 fell from 1.310147 s to 0.622285 s. Retain
-      checks for unproved values, changed owners, unmatched rows,
-      cancellation, memory refusal, UTF-8 seams and first errors.
-    - [x] **Collapse redundant join declarations.** [Batching adjacent calls](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#adjacent-dataframe-declarations)
-      lost. The [shared stage builder](request-costs-2026-12-17.md#binding-named-join-outputs)
-      keeps the join scope and names its outputs in the same statement.
-      The three typed stages remain and SQL calls fall from three
-      to two. Check all three interface triples, one action, fields, rows,
-      parameters, alias errors, resource overrides and one-shot ownership.
-      The first-use comparison below includes this change.
-    - [x] **Separate validation from retained output.** The [14 top-k traces](request-costs-2026-12-17.md#what-the-top-k-copies-did)
-      reconcile every copier call. In 792, checking rich records took
-      430.665 ms and gathering the changed prefix took 147.885 ms.
-    - [x] **Check rich records before reading keys.** The
-      [complete decimal and list proofs](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#resident-decimal-and-list-validation)
-      preserve validation before prefix comparison. All four prepared
-      top-k requests improved. Reusing validated integer keys in the
-      ordering binder [lost on both totals](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#validated-ordering-keys).
-    - [x] **Defer optional client and frame work.** [Workflow declarations](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#shared-frame-declarations)
-      and [optional methods](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#optional-client-and-frame-methods)
-      now load at the operation that needs them. Both changes reduced
-      setup for all 459 fresh DataFrame requests. The native executable
-      and extension stayed byte-identical across these comparisons.
-    - [x] **Defer optional expression and context work.** [Typed set declarations](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#typed-set-declarations-and-optional-reports)
-      now bind without starting a native session. All 47 controls produced
-      the same normalized operations. The full workflow improved for 466 of
-      489 requests, with identical native binaries.
-    - [x] **Check additional native inputs.** The [four-format record](../benchmarks/native-requests-formats-2026-12-19/README.md)
-      covers 636 requests. Keep the direct Vortex window failure and its
-      separate post-fix check. The original 489 observations still stand.
-    - [x] **Choose missing local resources at execution.** Keep construction
-      lazy. [One Rust resolver](required-execution-resources-2026-10-10.md#december-19-decision-for-local-execution)
-      sizes omitted fields for local SQL, DataFrames, CLI and embedded calls.
-      The public input tests cover CSV, Avro, ORC and both forms of Vortex,
-      including recovery after a rejected override. Managed allocations,
-      explicit environment loading and benchmark settings remain strict.
-    - [x] **Reduce repeated reader work.** Reuse CSV field bindings, Avro
-      headers and the ORC reader across selected stripes. The
-      [reader checks](request-costs-2026-12-17.md#reader-work-at-the-format-boundary)
-      cover hidden fields, nullability, serving limits and source order.
-      Built-in text adapters bind to the inventory's held descriptor for
-      query and preparation. Optional content digests reuse discovery bytes.
-      Binary fingerprints reuse a bounded buffer. The same read limits cover
-      streaming adapters and complete ranges. Selected and skipped Avro
-      integers share width checks. The Deflate reader accepts the three-byte
-      suffix produced by fastavro 1.13.1 only when every byte matches the
-      decoded block's checksum. Deflate and Snappy share validation across
-      callers. Projected files and manifest buffers retain their original
-      cursor and parsed Avro header.
-    - [x] **Check direct Vortex projection ownership.** Local imports and
-      column projections use the bounded native table writer when eligible.
-      The [direct Vortex checks](request-costs-2026-12-17.md#direct-vortex-imports)
-      verify narrower reads after reopening files from five public surfaces.
-    - [x] **Fix direct Vortex top-K and reduce repeated input work.** The
-      [complete comparison](../benchmarks/native-requests-formats-2026-12-19/shared-inputs/README.md)
-      checks all 1,125 answers on each build. Shared ordering validates in
-      page order and compacts once per admitted scan batch. Contiguous
-      decimal validation remains selection-aware. The reader owns delimited
-      boundaries, checked discovery pages and Avro block framing. Both
-      record formats use the existing ordered workers. The
-      [contract and checks](request-costs-2026-12-17.md#checking-work-at-input-boundaries)
-      cover generation, first errors, bounded retention and cancellation.
-    - [x] **Preserve dictionary reuse across short direct imports.** The
-      [direct Vortex comparison](../benchmarks/native-requests-formats-2026-12-19/direct-dictionary/README.md)
-      checks all 159 direct slots after changing only the writer. The
-      scale join has 62 independently addressed value segments on both
-      Vortex inputs. Preserve the bounded fragment controls and the
-      existing refusal for unproved dictionaries.
-    - [x] **Bound the handoff of declared CSV and TSV columns.** The
-      [reader checks](request-costs-2026-12-17.md#reusing-declared-csv-and-tsv-columns)
-      cover demand under grouping, ordered limits and windows, exact
-      values, partial page refusal, repeated execution and one or two
-      workers. The [CSV comparison](../benchmarks/native-requests-formats-2026-12-19/csv-handoff/README.md)
-      checks 159 answers and both sets of reader counters. Keep the
-      bounded pages.
-    - [x] **Share validation across declared delimited pages.** Use
-      [one framing cursor](request-costs-2026-12-17.md#checking-declared-records-on-the-admitted-workers)
-      and the session's existing workers. Check error order, credit,
-      observed nulls, prefix replay and public entry points. The
-      [CSV comparison](../benchmarks/native-requests-formats-2026-12-19/declared-pages/README.md)
-      reduced engine time across all 159 calls in aggregate. Each public
-      collection improved. Retain the change and record the 23 engine increases.
-    - [x] **Share checked columns across declared inputs.** Bound joins,
-      repeated leaves, row identity and nullable list children under one
-      session allowance. The [CSV branch check](../benchmarks/native-requests-formats-2026-12-19/declared-pages/branches/README.md)
-      matched all answers, projections and discovery bytes. Retain the
-      reduction on 60 reads. Track the increase in work outside the
-      engine separately.
-    - [x] **Check declared cells before constructing values.** Keep the
-      [CSV change](../benchmarks/native-requests-formats-2026-12-19/declared-pages/cells/README.md)
-      after 159 matched answers and identical reader counters. Every
-      public collection improved. Preserve the remaining 56.138 seconds
-      outside engine execution as a separate investigation.
-    - [x] **Validate hidden calendar cells without constructing values.** The
-      [CSV pass](../benchmarks/native-requests-formats-2026-12-19/reader-validation/calendar/README.md)
-      matched all 159 answers and reader traces. Retain the workflow gain
-      and the higher engine observation. TSV shares correctness coverage.
-    - [x] **Size Avro batches from admitted blocks.** Preserve the shared
-      [decoder limits](request-costs-2026-12-17.md#sizing-avro-batches),
-      ordered errors and incremental growth under pressure. The
-      [Avro comparison](../benchmarks/native-requests-formats-2026-12-19/avro-blocks/README.md)
-      verifies 159 answers on identical files and fewer handoffs on 156.
-    - [x] **Separate the remaining input costs.** The [offline check](../benchmarks/native-requests-formats-2026-12-19/input-work/README.md)
-      reconciles Avro blocks, decoded sizes and projected fields with 159
-      requests. It separates physical offsets from completed Vortex reads
-      on four pairs of files. These are work counts only.
-    - [x] **Check Avro projection against the integrated reader.** The
-      [integer and list trial](../benchmarks/native-requests-formats-2026-12-19/avro-buffer/README.md#projected-integer-and-list-validation)
-      increased total engine time by 1.018364 s on the same 159 requests.
-      Keep the scalar cursor tests and borrowed blocks. Drop the trial.
-    - [x] **Bound omitted Avro strings and byte arrays.** The
-      [byte length comparison](../benchmarks/native-requests-formats-2026-12-19/reader-validation/avro-bytes/README.md)
-      saved 1.224212 seconds on the full 159 workflows. Keep the small
-      profile increase and preserve the earlier integer trial separately.
-    - [x] **Check nested coordinate widths and record validation.** The
-      [shared Vortex writer](request-costs-2026-12-17.md#narrowing-nested-vortex-offsets)
-      keeps masks and owners through serialization. Both
-      [regenerated inputs](../benchmarks/native-requests-formats-2026-12-19/offset-width/README.md)
-      returned all 159 typed answers. Retain the combined reduction and
-      record the prepared regression separately. The
-      [record tests](../../shardloom-vortex/src/local_primitives/native_payload_validation_tests.rs)
-      check missing parents, masks and released credit independently.
-    - [x] **Check declaration inputs and resource inheritance.** The
-      [first-use check](../benchmarks/native-requests-formats-2026-12-19/first-use/README.md)
-      compares 343 declarations. A filter chain now checks the effective
-      ceiling of its prefix once per append. Keep sources in SQL order
-      through window edits, including source-free grants. Check public
-      exports, typed plans, errors and clean wheel installation.
-    - [x] **Measure first use on the integrated reader build.** The
-      [paired comparison](../benchmarks/native-requests-formats-2026-12-19/first-use/README.md#decision-on-the-integrated-reader-build)
-      retains the Python changes under the [workflow rule](../skills/benchmarking.md#python-setup-on-the-frozen-request-series).
-      The 489 paired workflows saved 0.532421 s on identical native
-      binaries. Keep both engine increases, the earlier native references
-      and the 636 additional candidate observations separate.
-    - [x] **Check imports through explicit row delivery.** The
-      [two comparisons](../benchmarks/native-requests-formats-2026-12-19/first-use/row-delivery.md)
-      drop the version that moved UUID setup to export. Keep the
-      combined constructor, column name and report changes. The original
-      489 workflows improved with and without the interface controls.
-      Preserve the two native references.
-    - [x] **Separate first use from binding.** The [request binding trial](../benchmarks/native-requests-formats-2026-12-19/first-use/request-binding/README.md)
-      reduced setup but lost on all 489 workflows together. Keep the
-      earlier build. The [focused controls](../benchmarks/native-requests-formats-2026-12-19/first-use/setup-profile/README.md)
-      verified 132 complete answers and six declaration-only cases.
-      They identify different costs for source compilation, installed
-      class creation and repeated SQL work. They carry no score.
-    - [x] **Share scoped readers and SQL declarations.** The
-      [retained comparison](../benchmarks/native-requests-formats-2026-12-19/first-use/thin-declarations/README.md)
-      preserved all 343 declaration controls and 1,125 complete answers.
-      Setup fell 1.607980 s and workflow fell 0.768946 s on the 489.
-      Keep the higher engine totals, first CLI launch and the additional
-      cost inside DataFrame collection visible. Retain the separate
-      native references under CG-5, CG-6 and CG-21.
-    - [x] **Keep unrelated operations out of common calls.** The
-      [shared Python change](../benchmarks/native-requests-formats-2026-12-19/first-use/lazy-operations/README.md)
-      kept the worker build's native binaries and all 343 declarations.
-      Setup fell on 485 of 489 requests and the complete sum fell
-      0.424078 s. Across 1,125, setup fell 2.155878 s while public
-      collection rose 0.055466 s. Keep the native reference.
-    - [x] **Keep hidden field evidence across missing build matches.** The
-      [outer join comparison](../benchmarks/native-requests-formats-2026-12-19/first-use/nullable-matches/README.md)
-      cut left-join gathers from 8,192 to 2,048 on the repeated fixture.
-      Both the matched 318 and prepared 159 improved in execution.
-      Across 489 requests engine time fell from 12.909533 to 12.688864 s
-      and workflow from 25.644295 to 24.810008 s. Keep the separate
-      CLI launch control and slower CSV and Avro workflows in the record.
-    - [x] **Check shared declaration validation.** The
-      [fragment trial](../benchmarks/native-requests-formats-2026-12-19/first-use/fragment-facts/README.md)
-      kept both binaries fixed. The same 343 declarations reached
-      binding. The smaller tokenizer count did not carry into setup,
-      which rose 0.014126 s on the original 489. Workflow rose
-      0.076248 s there and fell 0.260078 s across 1,125. Drop the change
-      and retain the outer join build.
-    - [x] **Measure the final integer count merge.** The
-      [aligned count trial](../benchmarks/native-requests-formats-2026-12-19/first-use/aligned-counts/README.md)
-      visited the overlapping slots once. All three large counts
-      improved and the twelve count queries saved 0.064774 s in
-      execution. Other workflows added 0.107705 s. Keep the existing
-      merge and the outer join baseline. A new count design should
-      also avoid scanning empty slots.
-    - [x] **Group the Python adapter declarations by owner.** The
-      [retained comparison](../benchmarks/native-requests-formats-2026-12-19/first-use/shared-members/README.md)
-      kept both binaries and all 343 declarations. Across the 489,
-      setup fell 0.418167 s and workflow fell 0.328398 s. Engine time
-      rose 0.073774 s. Preserve the native references, the CSV increase
-      and both dropped trials against the same retained parent.
-    - [x] **Use the stored first row of a unique build key.** The
-      [paired join comparison](../benchmarks/native-requests-formats-2026-12-19/first-use/unique-positions/README.md)
-      saved 0.070856 s across 489 workflows and 0.000652 s in their
-      engine total. Keep the exact unique position lookup and the
-      skipped hot-group inspection. The 102 original joins added
-      0.039289 s of engine time despite 81 faster requests. Preserve
-      both Vortex regressions and the differing read counts.
-    - [x] **Check plain reads through the reporting boundary.** The
-      [dependency comparison](../benchmarks/native-requests-formats-2026-12-19/first-use/report-owners/README.md)
-      improved setup on 458 of 459 DataFrame calls and saved 0.327803 s
-      across the 489 workflows. Keep the native reference and the two
-      higher engine observations on byte-identical native binaries.
-    - [x] **Check conclusive group key samples.** The
-      [admission trial](../benchmarks/native-requests-formats-2026-12-19/first-use/key-admission/README.md)
-      preserved the last direct-key error and checked all 1,125 answers.
-      The 102 original joins saved 0.058617 s in the engine. The 489
-      workflows added 0.026581 s. Drop the candidate and retain the
-      report dependency control for the next test.
-    - [x] **Check resident dictionary size and selection density.** The
-      [larger label proof](../benchmarks/native-requests-formats-2026-12-19/first-use/label-domains/README.md)
-      kept first errors and avoided opening cold values. Both versions
-      of join 791 improved. All 1,125 answers matched. The complete
-      original cohort missed the workflow rule, so drop this change.
-    - [x] **Borrow validated keys.** The [joint comparison](../benchmarks/native-requests-formats-2026-12-19/first-use/relational-key-values/README.md)
-      checked all 1,125 results. Joins, groups and sets saved 0.291239 s
-      in the engine on the original inputs. All 1,125 workflows together
-      rose 0.315075 s. Preserve the CSV regression and both reader controls.
-    - [x] **Test shared operator work.** The [results](operator-experiments-2026-12-17.md#results-on-the-retained-build)
-      map all thirty proposals to their trials or inspection evidence.
-      Stable integer placement avoided comparisons across shuffled
-      windows. The [match-position experiment](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#borrowed-match-positions)
-      did not justify retaining a second position cache.
-    - [x] **Check the remaining shared costs.** The [caller checks](request-costs-2026-12-17.md#checks-at-the-shared-callers)
-      distinguish group remaps from intern calls, complete frame blocks
-      from partial reuse, and held results from worker waits. Keep file
-      generation checks and the single footer per open. Test report
-      ownership and writer decisions against explicit exports and real
-      file readback. No timing decision follows from these controls.
-    - [x] **Record all thirty operator decisions.** The
-      [offline verifier](../benchmarks/native-requests-source-reuse-2026-12-16/verify.py) reconciles
-      each change with its retained parent, the two cohort totals,
-      work counters, six public families and individual regressions.
-  - Next outcome and verification: count work at its owner and compare
-    ordinary DataFrame, Python SQL and typed calls. Run the [focused checks](request-costs-2026-12-17.md#verification)
-    and workspace gates. For the frozen 489, compare complete workflow
-    totals with the retained parent after correctness and resource checks.
-    Preserve both engine cohorts and keep ingest separate. Trace durations
-    cannot establish a gain.
   - Boundaries: all surfaces use the same admitted plan, Vortex-native
     operators and sink. Require `fallback_attempted=false` and
     `external_engine_invoked=false`. Do not change benchmark declarations,
     trust a type as a validity proof or suppress errors on discarded rows.
-
-At intake, windows, joins and grouped aggregates accounted for 66.06% of the
-[same-file public collection gap](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#public-collection)
-on `4cfb042b7`. Sum the differences between the public calls for
-those three families and divide by the total difference for all 318
-requests. The [retained comparison](operator-experiments-2026-12-17.md#results-on-the-retained-build) puts the same three at 59.65%.
-Those operator trials used the two complete engine cohorts. Item 20
-uses the complete workflow on the affected requests, preserving all
-engine observations. The [trial record](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#what-the-trials-tested)
-lists the measured preconditions and negative controls. Keep discarded
-mechanisms retired unless an input or ownership condition changes.
-
-1. **Exact joins.** Prepared request 791 took 1.300 s of the
-   6.863 s prepared total. Its 4,901,137 matches in
-   2,442 batches required 63,714,781 logical validations.
-   Use the debug counters for UTF-8 checks, gathered rows and proved
-   rows after binding each key view.
-   Across [25 joins with equal match counts](../benchmarks/native-requests-operator-trials-2026-12-16/README.md#what-the-join-checks-count),
-   prepared Vortex recorded 129,782,786 additional logical checks
-   compared with either file format in the earlier record. The
-   [field trace](request-costs-2026-12-17.md#which-values-converted) resolved
-   those ten hidden fields. Prove validity on the owning input before
-   reuse. Do not scan unselected rows for proof or change when
-   an error becomes visible. Check both input orders, unmatched rows,
-   residuals and duplicates. A changed generation invalidates proof.
-2. **Window partitions.** The two five-million-row rolling sums took
-   0.696 s together on the matched files and the corresponding
-   prepared window took 0.325 s. Each returned 31 rows.
-   [Whole-partition workers](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#whole-window-partitions)
-   passed both totals after preserving a short sequential tail.
-   [Borrowing frame observations](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#borrowed-frame-observations)
-   lost on the prepared total. Check skew before changing assignment.
-   Count partition assignment, movement of retained input, arithmetic
-   and comparison work separately. Preserve the first error even on a
-   losing row, peer ties, NULL order, signed zero and retreating bounds.
-   Single-word updates passed the exact arithmetic controls but lost
-   both complete totals. Require a count of wide and narrow operations
-   on the actual request before changing the coefficient storage.
-3. **Grouping, sets and rank selection.** Request 742 emitted
-   3,934,515 partial groups and finished with 3,161,324
-   groups for a 31-row result in the earlier trace. It now takes
-   0.255 s. The [first count batch](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#first-count-batch)
-   and [bound keys](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#bound-integer-group-keys)
-   are retained. Trace remapping and ranking through partial merge.
-   Across the matched files, 12 intersections and differences took
-   0.435 s and the six median reductions took 0.220 s.
-   Keep the batch-local membership proof and count the remaining misses.
-   Require exact interpolation, deletion and order after a sparse outlier.
-   The prepared NULL-aware anti join in request 729 took 0.295 s.
-   A separate range check improved all nine negated cases but missed
-   both engine totals. In the million-row case 22,405 of 139,241 keys
-   inside the endpoints missed the set. Before reconsidering the index,
-   identify how many full probes the shared operator actually performs.
-   Preserve three-valued logic and holes in a bounded domain.
-4. **Source-aware reads.** Requests 521, 541, 602, 614 and 759 took
-   0.603 s on the retained revision. Check the cost of ending
-   a weak filter early against the extra rows sent to the operator.
-   Follow one field request from the logical plan to the file reader,
-   through the owned selection and into the final consumer.
-   The [observed layouts](../benchmarks/evidence/native-request-costs-2026-12-17/hidden-layouts.csv)
-   distinguish direct probe fields from a repeated build owner.
-   Preserve that distinction and separate dictionary values from zone
-   metadata. The declined FSST change requires new evidence.
-   The [physical inventory](../benchmarks/native-requests-operator-trials-2026-12-16/README.md#selected-fsst-validation) records presence only.
-   A narrow projection must still account for compressed lengths,
-   validity and the decoder workspace of every selected field.
-5. **Acceptance.** Keep both complete engine cohorts, original failures,
-   individual regressions and explicit correctness repairs. Check the
-   same request on the public interfaces and verify retained native
-   Vortex values after the input closes. Preserve refusals, cancellation
-   and reuse under the original grant. No delegated execution is allowed.
-   CG-5 and CG-6 remain prerequisites for a competitive claim.
-
-#### Repeated input to set operations
-
-Each of the 36 frozen set requests uses a whole input on the left
-and a filtered projection of the same input on the right. On
-`1fb9cf5e0`, the 24 matched requests took 1.108757 s. Their local
-[replay counters](../../shardloom-cli/src/public_resident_relational.rs)
-reported 8,832,800 rows and 256,737,816 bytes copied into the first
-compact buffers. This excludes downstream allocations and spill.
-The 12 prepared requests took 0.392525 s. Each reported two scans
-of a single source. In request 718, those scans delivered 348,776
-and 1,000,000 rows. The certificates do not show that repeating the
-work accounts for either entire subtotal.
-
-First identify the shared generation, predicate, projection, ordering
-and lifetime in the [bound set operator](../../shardloom-vortex/src/local_primitive_prepared_relational.rs).
-For a deterministic, reusable source, count how much key and selection
-state could replace the [recorded payload](../../shardloom-vortex/src/local_primitive_relational_batch_replay.rs).
-For `INTERSECT`, test marking the right ordinal when it first appears
-on the left. For `EXCEPT`, test admitting a first left miss into the
-existing index. Require exact equality, the left representative,
-left order, duplicate and NULL semantics, validation of later losers
-and unchanged memory refusal. A filtered subset can contain a later
-copy of a key whose first occurrence determines its order. Preserve the
-existing replay and effect limits on one-shot inputs.
-`UNION ALL` still owes every occurrence.
-
-The [December 21 set trial](../benchmarks/parquet-arrow-2026-12-21/held-set-consumption/README.md)
-proved the whole and subset counts on four input forms. All six IPC
-union requests retained replay. The [retained change](../benchmarks/parquet-arrow-2026-12-21/indexed-set-input/README.md)
-uses the exact extent of a held IPC file. It covers source replacement,
-unindexed streams, memory pressure, nullable counts and parallel admission.
-
-#### When a text filter can consume a dictionary directly
-
-A filter illustrates the difference between kernel work and result
-ownership. On `1fb9cf5e0`, prepared request 785 evaluated the length
-of a text column against an integer cutoff. Its local certificate
-reported 14,652 dictionary kernel calls for 5,000,000 rows and
-5,000,000 copied codes. The Parquet and IPC requests (755 and 758)
-each evaluated 5,000,000 rows and copied no dictionary codes. See the
-[archived requests and packet hashes](../benchmarks/native-requests-operator-trials-2026-12-16/masked-build-text/observations.csv).
-The dictionary counters come from the original packets and count work
-per batch. They do not measure distinct values across a whole file.
-
-The [dictionary implementation](native-dictionary-domain-2026-11-14.md)
-deliberately gives a derived column its own codes. Preserve that
-ownership when a column can escape. If a Boolean result is consumed
-immediately by the [existing filter](../../shardloom-vortex/src/local_primitives/native_relational_expression_selection.rs),
-test whether its dictionary decisions can feed the same Vortex mask
-while the input is still held. Retain complete validation, original
-error order, NULL codes and values, capacity refusal, cancellation and
-the late error in an existence query. Verify code copies and selection
-bytes separately. Limit the experiment to this boundary unless the
-same ownership pattern appears in larger contributors.
-
-#### The cost of a public request
-
-For current first-use priorities use the
-[retained Python comparison](../benchmarks/native-requests-formats-2026-12-19/first-use/lazy-operations/README.md)
-and the [earlier setup measurements](../benchmarks/native-requests-formats-2026-12-19/first-use/setup-profile/README.md).
-A first declaration on a checkout, a first call in an installed
-application and a second declaration in that client have different
-costs. The earlier counts below describe their own revisions.
-
-Use the [two clocks for the retained build](../benchmarks/native-requests-operator-trials-2026-12-16/README.md#time-inside-the-public-call)
-to separate work inside the engine from the rest of a public call.
-On the caller participation build, 94 of 98 small matched calls spent
-more time outside execution than inside it. A direct Python SQL request
-constructs its plan before collection and reads its report afterward.
-The [DataFrame declaration](../../python/src/shardloom/_connected.py)
-joins typed stages on the live graph and still renders some stages as
-SQL. It finishes binding and
-[builds the report](../../python/src/shardloom/_native_backend.py)
-inside the call. Compare like requests before assigning a cost to
-either step. Never shift work across a clock boundary to claim a gain.
-
-A separate untimed control on `680768354` used a fresh native client
-with two lanes and 256 MiB. An IPC input with columns
-`a = [3, 1, 2, 1]`, `b = [7, 8, 3, 9]` went through
-`filter(a > 1)`, projection of both columns, ascending sort by
-`a` and limit one. Both collections returned `(2, 3)`.
-Counting Python call and native method events inside `collect`
-showed one source binding, four typed stages and two calls to
-`Session.plan` on first use. The second collection reused the graph
-and skipped all three kinds of work. Both actions still called
-`resolve_resources` three times, `Plan.check_action` and `Plan.collect`
-once apiece and `_field_value_to_str` 293 times. The interpreter also
-compiled `_connected.py` on first use in this source checkout.
-Installed packages and reused processes can behave differently.
-These counts do not assign a duration to any step.
-
-1. The client check identified above was consolidated in `5ba6a4372`.
-   The [terminal action](../../python/src/shardloom/query.py) still combines
-   frame resources with overrides. The [client](../../python/src/shardloom/client.py)
-   resolves the allocation against its current deployment ceiling once
-   for both collection and batches. It passes the grant to the selected
-   backend. A caller bringing an outside grant to `_native_backend_for`
-   still needs [independent validation](../../python/src/shardloom/execution_resources.py).
-   Preserve [fresh checks](../../python/tests/test_workflow_resource_composition.py)
-   for stricter limits, conflicting overrides, replacements and aliases.
-2. When a sequence still crosses the Python boundary for every
-   operation, give the existing Rust binder a typed batch of the
-   same declarations. Keep SQL and typed operations under one
-   capability check. Retain graph identity, captured parameters,
-   input lifetimes, error order and cancellation. A second executor
-   or a second optimizer policy would invalidate the change.
-3. When a result report is rebuilt, retain a single set of native
-   values through the Python envelope. Verify the same fields,
-   diagnostic order, certificate, resource evidence, ownership and
-   explicit export. Include delivery in the review so deferred
-   conversions remain visible. Do not omit fields or move required
-   validation to an accessor.
+  - Earlier traces and proposed controls for
+    [set inputs](phased-execution-completed-ledger.md#repeated-input-to-set-operations),
+    [dictionary filters](phased-execution-completed-ledger.md#when-a-text-filter-can-consume-a-dictionary-directly)
+    and [request overhead](phased-execution-completed-ledger.md#the-cost-of-a-public-request)
+    remain available for this checklist.
 
 #### Applying the existing components
 
@@ -1410,512 +486,35 @@ Use the same plan for SQL, DataFrame and CLI requests.
 | Rows retained per partition, frame updates and bytes copied | Use order evidence from the source to measure whether an entire permutation or retained payload can be avoided. | A bound on the final result cannot skip a late winner or an invalid loser. Check rewind, spill, exclusions and nonfinite policies. |
 | Group ordinals inserted, reused and moved between partials | Separate reindexing of a growing integer domain from collision checks and final ranking. Share storage only after proving the exact physical coordinates. | Preserve a separate NULL position, signed extrema, sparse outliers and first-seen order. Keep both generations charged during replacement. |
 | Read, decoded, excluded and forwarded rows alongside bytes per range | Trace FileKernel demand through Parquet key selection and IPC ranges into the same partial aggregate. Reuse Chrysalis coverage only for the exact generation, fields and covered rows. | A sparse selection cannot certify its full column. Reject more I/O, uncharged materialization or skipped errors. |
-| Admitted and busy workers, blocked handoffs and retained bytes during skew | Test Order 7 only if imbalance persists. Keep Capillary credit until consumption. Apply PulseWeave limits through the existing pool and work sizer. | Never widen the grant. Require ordered merges, cancellation and credit return with a slow consumer. |
-| Repeated selective misses on one source generation | Reopen Order 6 only with that evidence. Keep Scout and Vortex layout advice at explicit ingestion or preparation. Measure the write, first use and reuse separately. | Keep the original layout if full scans or the complete lifecycle lose. Keep speculative preparation and declined Resonance work retired until their preconditions change. |
+| Admitted and busy workers, blocked handoffs and retained bytes during skew | Test dynamic scheduling only if imbalance persists. Keep Capillary credit until consumption. Apply PulseWeave limits through the existing pool and work sizer. | Never widen the grant. Require ordered merges, cancellation and credit return with a slow consumer. |
+| Repeated selective misses on one source generation | Revisit layout changes only with that evidence. Keep Scout and Vortex layout advice at explicit ingestion or preparation. Measure the write, first use and reuse separately. | Keep the original layout if full scans or the complete lifecycle lose. Keep speculative preparation and declined Resonance work retired until their preconditions change. |
 
-For each material candidate, record the revision, parent, admission and
-affected work before comparing the two complete cohorts. Preserve
-every failure and slower result. Retain required correctness repairs
-independently of any speed claim. Advance the performance reference
-only when both totals fall. Report public collection separately.
-
-- [x] **Shared execution from source to result (item 20)**
-  - Source and scope: the December 11 design direction and the
-    [analytical program](#everyday-analytical-completion). First close differences
-    in supported operations, then advance capabilities through the same owners.
-    Keep source-specific read strategies behind the native relational binder.
-  - Current state and intake review: the local changes below address observed
-    differences under the maintainer's one-path rule. Only surface
-    syntax, transport and I/O adapters vary at the edges. Existing parallel
-    workers stay inside one physical execution. Preserve prior experiment
-    decisions and separate hosted integration requirements.
-  - V1 scope classification: `required_for_v1` covers correctness and ownership
-    of supported requests. New optimization mechanisms are
-    `v1_candidate_pending_feasibility`. Published package scope is unchanged.
-  - ShardLoom technique review: propagate sink demand to metadata and encoded
-    providers. Trace Capillary work units and dynamic admission to actual work.
-    Keep PulseWeave proposals separate from applied scheduling, use existing
-    certificate tiers and keep engine measurements on matching clocks.
-  - Execution checklist:
-    - [x] Correct integer windows, eliminate duplicate Python action serialization
-      and relation preparation, inspect bound inputs and narrow eligible mixed
-      joins. Verify values, hidden-field validation and readback locally
-      (PERF-04, PERF-10, CG-5, CG-19, CG-20).
-    - [x] Use one bound action for native Python inspection and execution.
-      Cover a registered relation joined to a file, one-shot producers,
-      pending metadata and resource checks, and refused policies and targets.
-    - [x] Carry published aggregate names through composition, HAVING and
-      ordering. Remove text-based alias reconstruction and the eight-operation
-      Python cutoff. Keep computed fields in their own scope.
-    - [x] Register portable memory inputs and lower declared operations through
-      shared CLI and embedded workflow preparation. Verify repeated use of a
-      range and keep explicit primitive payloads distinct from advisory SQL.
-    - [x] Exercise a mixed daily report through all five interfaces. Check
-      actual column demand, NULLs, tie order, held batches, failed publication,
-      one execution with two outputs, independent reopen and a second query.
-    - [x] Respect the active compute pool grant during morsel assignment and
-      preserve overlapping restrictions on release. Verify assignment and
-      peak active workers. Preserve the prior advisory ingest decision.
-    - [x] Correct constant-only projection cardinality in the benchmark-only
-      Polars adapter. Keep the original observation and failed rows intact.
-    - [x] Use one syntax decision for source discovery and declaration. Track
-      lexical dependencies, captured parameters, transitive replay and schema
-      admission. Compare first diagnostics across the five public interfaces
-      (PERF-02, PERF-10, CG-11, CG-12, CG-21).
-    - [x] Compare the mixed report's bound tree, grant and actual operators
-      on all five interfaces. Eliminate extra naming projections, preserve
-      masked validation and test both physical widths, changed generations,
-      shifted keys and restored demand (CG-1, CG-2, CG-7, CG-13, CG-15).
-    - [x] Trace [both dimension orders](native-execution-design-review-2026-12-11.md#when-a-later-join-may-filter-an-earlier-one).
-      Reuse the held Vortex file's exact finite-domain proof to admit safe
-      later probes. Preserve duplicate multiplicity and earlier errors under
-      missing facts, generation changes and nonfinite values.
-    - [x] Trace sparse count state, bounded ordering, join and window pressure,
-      explicit preparation, reuse invalidation, cancellation between commits
-      and real Vortex payload readback in a fresh process. See the
-      [owner checks](native-execution-design-review-2026-12-11.md#december-12-shared-execution-checks)
-      (CG-3, CG-4, CG-8, CG-14, CG-16, CG-17, CG-19).
-    - [x] Record the [Order 6 and 7 decisions](native-execution-design-review-2026-12-11.md#make-resource-ownership-and-adaptation-real).
-      Retain the grant correction. Defer layout and scheduling changes until
-      attributable repeated reads or worker constraints justify them.
-    - [x] Remove separate writer validation for explicit primitive options.
-      Reject incomplete payloads alongside SQL before inference. Verify that
-      advisory text cannot change selection, bound a collect or drop the
-      replay grant for a three-output write (CG-11, CG-12, CG-21).
-    - [x] Verify installed interfaces and held-out complete workflows, including
-      unsupported inputs and release after failure. The [installed wheel checks](native-execution-design-review-2026-12-11.md#reproducing-the-local-checks)
-      passed all 521 cases on macOS with Python 3.13.
-    - [x] Check structured SQL sort and aggregate payloads against the typed
-      declaration. Preserve the authorized spill policy and SQL limit. Deny
-      conflicting order, offset, limit, measure or alias before input.
-    - [x] Compose typed selection, filtering, ordering and range stages on
-      their bound parent. Keep SQL syntax where name resolution requires
-      the grammar. Compare complete schemas, first errors, physical plans
-      and hidden-field demand on the [same actions](native-execution-design-review-2026-12-11.md#how-typed-stages-and-results-share-ownership).
-      Resolve joined fields before pruning. Preserve unique suffixes,
-      ambiguous-key errors and renamed fields across branches and pivots.
-    - [x] Use one prepared result for primitive collection, export and replay.
-      Check metadata counts, filters, projections, tie order, state pressure,
-      delivery failure and real Vortex readback.
-    - [x] Treat [each collection as one input](native-execution-design-review-2026-12-11.md#one-collection-one-prepared-action).
-      Bind the member order once per action, reject lossy names, validate
-      before narrowing and release the listing and file handles. Check footer
-      sums against native scans and deny value access when only cardinality
-      is available.
-      Require both finite bounds for a strict floating extremum and retain
-      validation of hidden fields during set alignment. For
-      [constant table projections](native-execution-design-review-2026-12-11.md#when-a-table-needs-no-physical-field),
-      preserve positions, physical overrides and hidden delete keys without
-      reading an unrelated column (CG-1, CG-8).
-    - [x] Preserve both failed observations. Leave new comparisons paused.
-      Keep engine time and the public `collect()` call separate for a future
-      evaluation. No missing engine clock may be inferred (PERF-12, CG-5, CG-6).
-  - Scope after this batch: the [ownership review](native-execution-design-review-2026-12-11.md#where-to-remove-parallel-decisions)
-    records the retired routes. Keep delivery, transport and file rules at
-    the edges. Any further capability should use the same binder, operator
-    compiler, admission and result delivery, including previous validation
-    and multiplicity controls.
-  - The [December 12 ledger](phased-execution-completed-ledger.md#recent-completed-session-ledger)
-    records the 19 engineering checks merged in
-    [PR #1733](https://github.com/depsilon/shardloom/pull/1733) at `c4a3ad108`.
-    [Seven follow-up changes](native-execution-structural-research-2026-12-12.md#decisions-in-order-of-value)
-    apply the same contract inside those owners.
-  - Operator follow-up checklist:
-    - [x] Carry full, empty and [single-run selections](native-execution-design-review-2026-12-11.md#selections-from-ranking-and-filtering)
-      through filters and ranked payloads without per-row indices.
-      Keep original positions across Parquet pruning. Avoid the identity
-      index when set alignment still needs a validated copy (CG-2, CG-7).
-    - [x] Share completed, whole session segments with the scan under both
-      memory limits. Keep the charge through the last slice and check
-      failed publication, eviction and replacement. Count each pending
-      schema once in the [shared output buffer](native-execution-design-review-2026-12-11.md#batching-completed-records-under-a-shared-grant)
-      and reserve the full cost of gathering while inputs stay live. Keep
-      resident, spill and retry controls at their original grants (CG-4, CG-14).
-    - [x] Probe the existing unique integer directory without build ordinals
-      when no build field is needed. Forward only complete, correctly ordered
-      and independently credited integer buffers. Resolve [declared join outputs](native-execution-design-review-2026-12-11.md#mixed-join-validation-contract)
-      before narrowing either ordinary or as-of joins. Test hidden invalid
-      fields, duplicate aliases and the 24-level boundary (CG-2, CG-5, CG-13).
-    - [x] Reduce lossless widening comparisons to direct column predicates
-      at binding. Retain mixed-sign, narrowing, NULL and first-error controls.
-    - [x] Limit sparse text dictionary remapping to selected positions while
-      preserving code width, first-use order and selected-value validation.
-    - [x] Skip the body of an Iceberg manifest only with explicit zero counts
-      and proven field identities. Carry [table visibility](native-execution-design-review-2026-12-11.md#table-visibility-and-predicate-evidence)
-      by Vortex mask. Prune on resolved constants only when every consumer
-      agrees. Keep snapshot, alias, required-field and delete checks.
-    - [x] Combine adjacent resolved counts while preserving overflow state,
-      source positions and repeated groups. Share ordered numeric updates
-      across direct and joined inputs. Keep group retirement behind the
-      existing global order proof.
-    - [x] Check [window order and partition membership](source-aware-execution-review-2026-12-13.md#reusing-exact-partition-membership)
-      on the original rows. Keep stable ties, restore source order and
-      charge the retained positions through the last consumer.
-    - [x] Carry [verified integer order through stable partitioning](source-aware-execution-review-2026-12-13.md#carrying-order-through-stable-partitioning).
-      Size membership and gather positions from the source extent.
-      Preserve ties, descending order, late inversions, missing values,
-      grant refusal and global ordinals (CG-1, CG-5, CG-20, CG-21).
-    - [x] Share [bounded publication with completed windows](source-aware-execution-review-2026-12-13.md#sharing-bounded-output-with-completed-windows).
-      Visit every frame and preserve finalizer diagnostics. Compare
-      against full stable output for multiple functions and both null
-      placements (CG-1, CG-2, CG-5, CG-20, CG-21).
-    - [x] Carry [bounded order into completed groups](source-aware-execution-review-2026-12-13.md#carrying-a-bounded-order-into-completed-groups)
-      after the final merge. Require safe count outputs and integer keys.
-      Preserve stable ties, offsets, null placement and full publication
-      under optional memory pressure (CG-1, CG-2, CG-5, CG-20, CG-21).
-    - [x] Apply [bounded ordering](source-aware-execution-review-2026-12-13.md#applying-a-limit-after-evaluating-a-projection)
-      only after checking the requested expressions. Carry selected
-      positions into [typed output](source-aware-execution-review-2026-12-13.md#copying-selected-values-into-owned-records)
-      with validity, precision, cancellation and memory limits intact.
-    - [x] Keep [semi and anti membership as probe positions](source-aware-execution-review-2026-12-13.md#keeping-membership-as-probe-positions)
-      through grouped consumption. Check duplicate witnesses, null keys,
-      mixed chains, hidden errors, pressure and the five public interfaces
-      (CG-1, CG-2, CG-5, CG-20, CG-21).
-    - [x] Share [earlier join validation](source-aware-execution-review-2026-12-13.md#checking-fields-before-moving-a-later-join-filter)
-      across ordinary output and grouped positions. Test hidden probe
-      keys, both payloads, residual errors and retained finite-file
-      pruning (CG-1, CG-2, CG-5, CG-20).
-    - [x] Keep [terminal outer joins](source-aware-execution-review-2026-12-13.md#completing-grouped-outer-joins)
-      in the same grouped consumer. Verify preserved probes, explicit
-      nulls, unmatched build tails, duplicate multiplicity, hidden
-      errors and earlier joins (CG-1, CG-2, CG-5, CG-20, CG-21).
-    - [x] Preserve [exact match positions](source-aware-execution-review-2026-12-13.md#keeping-exact-matches-through-grouping)
-      through joined grouping. Reuse only verified coverage and exact
-      groups. Exercise unmatched and repeated keys and hidden fields.
-    - [x] Use the [same duplicate selector](source-aware-execution-review-2026-12-13.md#reusing-exact-keys-during-duplicate-selection)
-      for admitted prepared scans and composed input. Cover hidden keys
-      and weights, last and unique winners across batches, invalid late
-      values, and exact equality through the public interfaces.
-      These controls verify behavior and work counts. The December 14
-      comparison measures the earlier source tree.
-    - [x] Carry the [bound projection](source-aware-execution-review-2026-12-13.md#from-a-bound-scan-to-a-prepared-projection)
-      into the held reader and verify the returned type before execution.
-      Check aliases, reordered fields, changed predicates, nullable
-      parents and unchanged Vortex selection views. Separate
-      [executed work](source-aware-execution-review-2026-12-13.md#what-an-ordinary-request-can-use)
-      from recommendations and conditional admission (CG-1, CG-2, CG-5, CG-20).
-    - [x] Share [consecutive build keys](source-aware-execution-review-2026-12-13.md#sharing-consecutive-build-keys-with-the-scan)
-      with the scan and the exact join. Check first occurrences in both
-      directions, duplicate lists, signed limits, NULLs, gaps, order
-      changes, aliases, memory pressure and unmatched rows (CG-2, CG-5).
-    - [x] Reuse [bounded integer pairs](source-aware-execution-review-2026-12-13.md#using-bounded-integer-pairs)
-      across grouping and window consumers. Charge each batch, isolate
-      dictionary identities and check NULLs, late outliers and denied
-      reservations against exact results (CG-2, CG-5).
-    - [x] Bind [aggregate file inputs](source-aware-execution-review-2026-12-13.md#one-file-binding-through-aggregate-execution)
-      once for the declared schema. Carry the same demand
-      through worker admission, retry, typed delivery and explicit spill.
-      Check repeated partitions, projection order, changed schemas,
-      excluded inputs, generation aliases and cancellation after
-      finalization (CG-1, CG-2, CG-5, CG-20).
-    - [x] Carry [ordered Vortex positions](source-aware-execution-review-2026-12-13.md#reading-ordered-vortex-rows-through-one-provider)
-      through the same scan, segment owner and typed result gather.
-      Check filtered and mixed inputs, hidden keys, interleaved files,
-      same-call ownership, changed generations, cancelled work and
-      independent Vortex readback (CG-1, CG-2, CG-3, CG-5, CG-20).
-    - [x] Use [borrowed ordering keys](source-aware-execution-review-2026-12-13.md#selecting-positions-before-copying-sort-candidates)
-      to select local candidates before copying and trim each merged prefix.
-      Check cancellation, hidden row ids, stable ties, input domains,
-      text ownership and exact widths (CG-1, CG-2, CG-5, CG-20).
-    - [x] Keep [prepared partition ownership](source-aware-execution-review-2026-12-13.md#keeping-the-admitted-files-through-the-last-consumer)
-      through the shared count, aggregate, bounded order and delivery.
-      Check repeated inputs, independent handles, logical ties, field
-      alignment, credit, final generation validation and native readback
-      (CG-1, CG-2, CG-3 payload checks, CG-5, CG-20, CG-21).
-    - [x] Bound [duplicate selection and scan ownership](source-aware-execution-review-2026-12-13.md#keeping-only-the-state-the-duplicate-policy-needs)
-      by the policy and consumer. Check ordered late winners, exact masks,
-      counts, charged state, cancellation and metadata-only file operations
-      (CG-1, CG-2, CG-5, CG-20, CG-21).
-    - [x] Keep a [bounded ordering prefix after file projections](source-aware-execution-review-2026-12-13.md#keeping-a-bounded-prefix-after-computing-file-values)
-      with the existing expression order. Verify late failures, hidden keys,
-      reusable position storage, exact offsets and cancellation across the
-      native operator and public consumers (CG-1, CG-2, CG-5, CG-20, CG-21).
-    - [x] Carry [bound file expressions](source-aware-execution-review-2026-12-13.md#keeping-the-physical-scan-expressions-with-their-owner)
-      across session reads, providers, range workers, spill passes and
-      evidence. Check new runtime predicates, exact exclusions, changed
-      generations, no-statistics controls and final reader release
-      (CG-1, CG-2, CG-5, CG-20, CG-21).
-    - [x] Check [each Vortex footer](source-aware-execution-review-2026-12-13.md#checking-each-footer-with-the-bound-scan-predicate)
-      with the bound predicate. Preserve pre-rewrite statistics proofs,
-      caller memory ownership, missing-statistics behavior and provider
-      provenance (CG-1, CG-2, CG-5, CG-20, CG-21).
-    - [x] Use [one scan loop](source-aware-execution-review-2026-12-13.md#reading-one-file-and-ordered-partitions-in-the-same-loop)
-      for immediate reads, prepared files and partition sequences.
-      Check repeated inputs, cross-file prefixes, physical schema changes,
-      generation replacement, ranking and cancellation under the caller's
-      grant (CG-1, CG-2, CG-5, CG-20, CG-21).
-    - [x] Give [query and preparation one file inventory](source-aware-execution-review-2026-12-13.md#binding-local-files-once-for-query-and-preparation)
-      and one Parquet row-group decoder. Check framing, metadata byte counts,
-      physical and mapped fields, layout ownership, selected rows, empty
-      inputs and release of table controls under the same memory grant
-      (CG-1, CG-2, CG-5, CG-20, CG-21).
-    - [x] [Check bound keys before ordered operations](source-aware-execution-review-2026-12-13.md#checking-bound-keys-before-ordered-operations)
-      in one batch owner. Separate valid values from non-null positions,
-      preserve row and group failure order, and keep selected payload
-      obligations intact (CG-1, CG-2, CG-5, CG-20, CG-21).
-    - [x] Keep [temporal ordering after a projection](source-aware-execution-review-2026-12-13.md#bounded-ordering-with-temporal-keys)
-      bounded across admitted domains. Check stored dictionary output,
-      hidden keys, offsets, ties, nulls, mixed domains, late value errors
-      and constrained memory (CG-1, CG-2, CG-5, CG-20, CG-21).
-    - [x] Carry the [checked source positions](source-aware-execution-review-2026-12-13.md#keeping-selected-coordinates-through-the-output-copy)
-      through payload validation and copying. Reuse the original bounds
-      and identity check across join matches, expressions, window gathers
-      and selected Parquet keys. Cover raw positions, validity, late errors,
-      changed lengths and independent output ownership (CG-1, CG-2, CG-5,
-      CG-20, CG-21).
-    - [x] Keep [typed groups and dictionary pairs](source-aware-execution-review-2026-12-13.md#grouping-on-plain-fields-and-dictionary-pairs)
-      in the shared aggregate, set and window operators. Exercise exact
-      group membership across independent codebooks, typed reductions
-      and filters, ordinary stored inputs and all five public interfaces
-      (CG-1, CG-2, CG-5, CG-20, CG-21).
-    - [x] [Bind text names once for discovery and replay](source-aware-execution-review-2026-12-13.md#binding-text-names-once-for-discovery-and-replay)
-      and apply declared JSON conversions only to resolved fields.
-      Keep syntax checks, schema error order, partial declarations
-      and independent reader grants (CG-1, CG-2, CG-5, CG-20, CG-21).
-    - [x] [Reuse wide Parquet projections within the session grant](source-aware-execution-review-2026-12-13.md#reusing-wide-parquet-projections-within-the-session-grant)
-      while keeping generation checks, byte and fragment limits,
-      mandatory delivery and cleanup under pressure
-      (CG-1, CG-2, CG-5, CG-20, CG-21).
-    - [x] Share the [unary binding for wide file and relation inputs](source-aware-execution-review-2026-12-13.md#sharing-one-binding-for-wide-unary-operations)
-      under the schema grant. Preserve visible names, hidden keys,
-      typed admission, cancellation and refusal before allocation
-      (CG-1, CG-2, CG-5, CG-20, CG-21).
-    - [x] Preserve [separate dictionaries in one scan batch](source-aware-execution-review-2026-12-13.md#keeping-separate-dictionaries-inside-one-scan-batch)
-      through native key preparation. Validate each codebook before
-      combining views, then verify grouping, expression work and bounded
-      order across physical chunk sizes (CG-1, CG-2, CG-5, CG-20, CG-21).
-    - [x] Carry [dense group intervals](source-aware-execution-review-2026-12-13.md#emitting-complete-group-ranges)
-      from the group directory to output. Check selected keys, count
-      slots, cancellation and final column ownership across page and
-      segment boundaries (CG-1, CG-2, CG-5, CG-20, CG-21).
-    - [x] Use [one resident frame traversal](source-aware-execution-review-2026-12-13.md#moving-values-through-a-resident-window)
-      for single and compatible windows. Preserve arithmetic order,
-      check departing observations against their exact positions and
-      charge nullable output through final delivery (CG-1, CG-2, CG-5,
-      CG-20, CG-21).
-    - [x] [Finalize exact window totals](source-aware-execution-review-2026-12-13.md#finalizing-exact-window-totals)
-      from populated intervals. Retain full-width cancellation and
-      nearest-even floating results through departures, exclusions and
-      merges. Check both public plan forms (CG-1, CG-2, CG-5, CG-20).
-    - [x] Keep [payload validation with the file that supplied it](source-aware-execution-review-2026-12-13.md#validating-hidden-fields-on-their-own-file)
-      through joins and partitioned reads. Prove exact decimal
-      coefficients for each generation and retain unproved text and
-      numeric checks before returning a result (CG-1, CG-2, CG-5,
-      CG-20, CG-21).
-    - [x] Bind checked reader text to the exact source. Protect
-      earlier probe keys from later filters and [reuse exact join coordinates](source-aware-execution-review-2026-12-13.md#reusing-exact-join-coordinates)
-      only while the original directory or segment proof holds. Check
-      both star orders, malformed text, collisions, resize and denial
-      before publication (CG-1, CG-2, CG-5, CG-20, CG-21).
-    - [x] Validate [selected dictionary codes](source-aware-execution-review-2026-12-13.md#validating-dictionary-codes-before-discarded-text)
-      before gathering discarded text. Check the original domain,
-      independent nulls, validity of referenced values, cancellation,
-      release and error order (CG-1, CG-2, CG-5, CG-20, CG-21).
-    - [x] [Check native offsets on discarded fields](source-aware-execution-review-2026-12-13.md#checking-native-offsets-on-discarded-fields)
-      through the existing list and variable-width owners. Preserve
-      both parent and child nulls, errors in selected order, pressure
-      and cancellation (CG-1, CG-2, CG-5, CG-20, CG-21).
-    - [x] [Check selected records and lists in place](source-aware-execution-review-2026-12-13.md#checking-selected-records-and-lists-in-place)
-      using the same checked list extents for streamed and indexed
-      values. Preserve nulls, failure order, release and owned output
-      for repeated positions (CG-1, CG-2, CG-5, CG-20, CG-21).
-    - [x] [Validate discarded views in their original buffers](source-aware-execution-review-2026-12-13.md#validating-a-discarded-selection-without-gathering-it)
-      only after binding the full selection. Keep source and result
-      ordinals distinct in diagnostics, skip masked values and preserve
-      independent output ownership (CG-1, CG-2, CG-5, CG-20, CG-21).
-  - Acceptance follows the [design review's exit tests](native-execution-design-review-2026-12-11.md#acceptance-and-retirement)
-    and the existing common acceptance contract. Require
-    `fallback_attempted=false` and `external_engine_invoked=false`.
-    A real Vortex payload must reopen independently. A placeholder path
-    cannot satisfy CG-3. Lower work counters establish no performance gain.
-    Keep new comparisons paused. Scheduling, new layouts and atomic
-    publication across independent destinations retain their evidence and
-    authority requirements. No competitive gate or release closes here.
-
-The direct Parquet aggregation concurrency, durable aggregate-state lifetime,
-and early key-first runtime-filter propagation follow-on
-([design note](native-direct-parquet-agg-runtime-filter-2026-11-25.md),
-[benchmark record](../benchmarks/native-direct-parquet-agg-runtime-filter-2026-11-25.md))
-merged in [PR #1722](https://github.com/depsilon/shardloom/pull/1722) at
-`04ad4b6d1ea1f12200b6bbd9bdb82e5ad5827bf3`. Building on that merged base, the
-bounded **source-aware engine performance program (`2026-11-26`)**
-([architecture note](native-source-aware-engine-2026-11-26.md),
-[benchmark summary](../benchmarks/native-source-aware-engine-2026-11-26.md)) has
-Orders 1–5 locally retained (covering `.vortex` `FileKernel` projection unwrap
-& pushdown, Hive/`union_by_name` Parquet Stage-1 `RowSelection` & Chrysalis
-flat-buffer gate, `RowSet` `EpochDomainMap` & `RowIndex::entry_hash` reuse,
-borrowed `DistinctMeasureRows` & `canonical_slots`/`numeric_reuse`, and the
-shared source and operator worker controller, parallel probe and multi-measure
-`join_aggregate`). The [current match and grouping contract](source-aware-execution-review-2026-12-13.md#keeping-exact-matches-through-grouping)
-uses one retained join for the caller and its workers. A unique build can lend
-positions to the ordinary aggregate under the same validation rules.
-[Orders 6 and 7](native-execution-design-review-2026-12-11.md#make-resource-ownership-and-adaptation-real)
-have December 12 decisions to defer further changes pending evidence. This
-scoped work leaves November 16 retired campaigns, Chrysalis (`PR #1699`), closed
-Resonance, deferred finite `PulseWeave` feedback, and separate
-portable-serverless/Foundry acceptance unchanged.
-
-- [x] **Direct join aggregate — hosted integration**
-  Status: Complete — [PR #1696](https://github.com/depsilon/shardloom/pull/1696)
-  merged as `8969fc817` after all 58 PR checks passed. Exact-main CI and all
-  54 required checks pass; Cloudflare Workers retains the existing maintainer exception.
-  The [unique inner-dimension stage](native-join-aggregate-2026-11-16.md) is
-  [locally retained](../benchmarks/native-join-aggregate-2026-11-16.md). All 630
-  requests pass; complete engine time is 94.178862655 → 91.576505630 seconds.
-  Its 40 activated requests change 5.718050585 → 5.596205335 seconds; both
-  original large star requests regress. No causal or large speedup is established.
-  Execution checklist:
-  - [x] Complete source, installed-package and complete-result acceptance.
-  - [x] Complete hosted review, CI, merge and exact-main verification.
-
-- [x] **Native spatial values — hosted integration**
-  Status: Complete — [PR #1697](https://github.com/depsilon/shardloom/pull/1697)
-  merged as `6688dd9b9` after 57 required PR checks passed and review was clear;
-  Cloudflare Workers retains the existing maintainer exception. Exact-main CI
-  and all 54 required checks pass.
-  The [spatial unit](native-spatial-values-2026-11-16.md) supports 15 expressions
-  over native 2D Point, LineString and Polygon values. All 462 installed tests
-  pass without skips.
-  Execution checklist:
-  - [x] Complete source, runtime, installed-package and documentation acceptance.
-  - [x] Complete ready-PR review, CI, merge and exact-main verification.
-
-- [x] **Deep-traversal groundwork — PR checkpoint**
-  Status: Complete (checkpoint closed) — [PR #1698](https://github.com/depsilon/shardloom/pull/1698)
-  merged as `abf1198a7` after all GitHub Actions PR checks passed (including
-  CodeQL, Python tests, Release readiness reports, Native test partitions, and
-  Native Python wheel acceptance; Cloudflare Workers retains the existing
-  maintainer exception). Keep full deep-traversal acceptance open; public
-  nesting limits remain unchanged.
-  The [checkpoint and deferred scope](native-deep-traversal-checkpoint-2026-11-17.md)
-  distinguish tested internal robustness from the still-unproven complete user workflow.
-  Execution checklist:
-  - [x] Complete current source/provider validation and package metadata; retain
-    full hosted native/platform/package checks as separate required evidence.
-  - [x] Open the ready PR and address review/check failures within this checkpoint.
-  - [x] Leave remaining deep traversal after Foundry integration.
-
-- [x] **Shared native capability incorporation**
-  Status: Merged (#1699, `aa8407d6f`) — the [November 18 result](native-shared-combined-acceptance-2026-11-18.md)
-  passes source, complete-workflow and installed-package checks, and required
-  hosted CI checks passed in PR #1699. The bounded performance screens admit no
-  new finite-feedback control; actual feedback stays deferred pending material
-  owner evidence. This item retains the November 17 priority and item 20/F ownership.
-  The [incorporation contract](native-shared-capability-incorporation-2026-11-17.md)
-  extends item 20 and PulseWeave investigation F through existing admitted-operation,
-  source, resource, operator and result owners. Item 23's completed adaptive
-  execution is reused; Chrysalis and Resonance consume this foundation later.
-  - Intake review: accept shared lifecycle/control and composition gaps; reuse
-    existing adaptive execution, keys/windows and output replay/fanout; keep
-    advisory capabilities report-only and removed investigations removed.
-  - V1 scope classification: `v1_candidate_pending_feasibility` for new performance
-    mechanisms, explicitly prioritized; existing supported-path correctness and
-    resource obligations remain required. No new phase or CG identifier.
-  - ShardLoom technique review: connect PulseWeave, Capillary Units, FlowInventory,
-    ScarcityLedger, EndoPulse and ProofBound to actual owner controls; preserve
-    metadata-first execution, dynamic admission, timing boundaries and evidence
-    tiers. Coordinate with existing adaptive sizing inside caller ceilings.
-  Execution checklist:
-  - [x] Map every named capability to current owners, callers, operative controls,
-    observation types, legal domains and remaining integration gaps in the
-    [source-backed owner map](native-shared-capability-owner-map-2026-11-17.md).
-  - [x] Correct pure planning/application claims and preserve role checks;
-    v2 evidence keeps unobserved lifecycle and memory quantities unavailable.
-  - [x] Complete the declared numeric/UTF8 target screens and record no admitted
-    finite-feedback candidate without reviving removed experiments.
-  - [x] Extend the shared Capillary lifecycle through completed results, downstream
-    retention, refusal, cancellation, drain and final-owner release.
-  - [x] Record the no-change feedback disposition; preserve current applied sizing
-    and keep new finite PulseWeave application explicitly deferred.
-  - [x] Verify compatible source/population facts, prepared keys/expressions and
-    native representations in the declared existing and composed controls.
-  - [x] Prove complete source-to-delivery ownership and reconcile all seven intake
-    families with executed, justified-decline or explicit unobserved dispositions.
-  - [x] Record the shared-contract dependencies for later Chrysalis and Resonance work.
-  - [x] Complete local correctness/resource checks, bounded performance dispositions,
-    public-interface, source and installed-package acceptance.
-  - [x] Complete required hosted review/checks and merge; keep audit gates blocking.
-  - Next outcome and scope: hosted closeout proceeds independently while Chrysalis
-    and Resonance use the locally accepted shared ownership foundation. The seven
-    families bind 107 distinct executed tests, not blanket propagation coverage.
-  - Acceptance and verification: real application at eligible physical opportunities,
-    specific declines, truthful missing observations, unchanged semantics and
-    ownership through delivery; exact owner tests, complete workflow controls,
-    required Rust/native/package gates and a frozen scoped comparison as defined
-    in the contract. Do not substitute capability labels for execution evidence.
-  - Boundaries: ordinary execution needs no durable preparation; requested output
-    semantics and Vortex-native I/O remain. No removed campaign, Full43/full10k,
-    package publication, external engine or competitive claim is authorized here.
-    Preserve `fallback_attempted=false`, `external_engine_invoked=false` and
-    `claim_gate_status=not_claim_grade`; CG-1 through CG-23 remain independent.
-
-- [x] **Combined rich-data and analytical acceptance**
-  Status: Merged (#1699, `aa8407d6f`) — [complete mixed and analytical workflows](native-shared-combined-acceptance-2026-11-18.md#combined-user-workflows)
-  pass all 466 installed tests without skips, and required hosted CI checks
-  passed in PR #1699.
-  Verify the mixed workflow in the [rich-data contract](native-rich-data-lifecycle-2026-10-24.md)
-  and remaining [analytical program](native-broad-query-program-2026-10-26.md).
-  Execution checklist:
-  - [x] Reconcile existing-depth item-19 and item-20 obligations with accepted evidence;
-    carry the deferred deep-traversal lifecycle after Foundry integration.
-  - [x] Verify complete mixed values, resource pressure and ownership across public interfaces.
-  - [x] Record scoped acceptance, the existing remote-refresh deferral and remaining
-    independent competitive gates; do not mark all of items 19/20 complete.
-  - [x] Complete the enclosing batch's hosted acceptance.
-
-- [x] **Chrysalis Cells and Map**
-  Status: Merged (#1699, `aa8407d6f`, locally retained) — [RFC 0045](../rfcs/0045-partial-native-source-coverage.md),
-  the [prospective comparison report](../benchmarks/native-chrysalis-partial-coverage-2026-11-21.md)
-  and the [portable evidence packet](../release/evidence/chrysalis-partial-coverage-2026-11-21/README.md)
-  bind local source, resource, `NativeSession::close()` optional reclamation, release
-  build and isolated installed-wheel acceptance (`468/468` installed tests without skips),
-  and required hosted CI checks passed in PR #1699.
-  The frozen 18-request sequential comparison records `150.509625 → 149.794248 ms`
-  engine time (`-0.48%`, with `numeric-overlap` `16.194250 → 12.276124 ms` and
-  `text-overlap` `54.002292 → 52.303834 ms`, while all eight non-reusing control groups
-  regress `+4.901207 ms` and `public_query_terminal_nanos` changes `169.037209 → 170.560665 ms`).
-  No large or general causal speedup, durability or competitive-gate closure is claimed.
-  The [shared-source extension](native-chrysalis-resonance-cells-2026-11-16.md)
-  governs the following Resonance investigation.
-  Execution checklist:
-  - [x] Complete the targeted RFC and existing-provider review.
-  - [x] Implement the admitted bounded scope and complete-workflow acceptance.
-  - [x] Complete the enclosing batch's hosted acceptance.
-
-- [x] **Resonance Cells and Leases**
-  Status: Closed (not retained — attribution negative, merged [#1711](https://github.com/depsilon/shardloom/pull/1711), `91fbee00212e2b4267505ed1b0f63eb68110ce6e`) — [RFC 0046](../rfcs/0046-resonance-cells-and-leases.md)
-  completed the Vortex-first provider review and pre-implementation attribution screen
-  ([benchmark report](../benchmarks/native-resonance-attribution-screen-2026-11-21.md)).
-  The frozen 6-scenario matched two-consumer comparison over `131,072` rows recorded
-  `164.593625 → 166.171249 ms` total engine time (`+1.577624 ms`, `+0.96%`), with 5 of 6
-  scenarios regressing (`utf8_high_card_overlap` `-4.03%`, `utf8_compound_overlap` `+5.58%`,
-  `numeric_overlap` `+4.18%`, `mixed_limit_overlap` `+0.38%`, `disjoint_control` `+3.94%`,
-  `single_consumer_control` `+2.63%`). Under RFC 0046's retain/drop gate, zero Resonance
-  runtime code was retained and prototype source files were reverted cleanly after verifying
-  the 9 isolation/cancellation/limit/resource-release unit tests passed. No phase or
-  CG-1–CG-23 gate closes; no speedup is claimed.
-  Execution checklist:
-  - [x] Complete the targeted RFC and existing-provider review.
-  - [x] Verify shared preparation, cancellation, resource ownership and final release.
+### Portable execution and platform integration
 
 - [ ] **Portable serverless execution**
-  Status: Deliveries 1–2 and local Delivery 4/5 foundations verified — headless Rust worker,
-  durable preparation/result manifests, canonicalized selective-column durable preparation
-  (`projected_columns` / `prepare_columns`), cost-aware routing policy (`PrepareIfReuseJustifies`),
-  5-cohort local execution proof (`cold_direct`, `cold_prepare`, `warm_prepared_reuse`,
-  invalidation, concurrent reuse), explicit `live_host_verified=false` / `billed_usage_available=false`
-  reporting, isolated attempt cleanup, atomic commit fencing and retained-owner pinning implemented
-  under [RFC 0047](../rfcs/0047-portable-serverless-worker-and-durable-artifacts.md);
-  real managed serverless host deployment, live-host billed telemetry and remote object-store
-  selective range reads remain open pending live host access.
+  The [Rust worker](../../shardloom-cli/src/portable_worker.rs) runs
+  headless on the local machine. Deliveries 1 and 2 cover the worker,
+  durable preparation and result publication. Local checks for Deliveries
+  4 and 5 cover projected columns, reuse, invalidation, competing attempts
+  and policy decisions under [RFC 0047](../rfcs/0047-portable-serverless-worker-and-durable-artifacts.md).
+  Retain `live_host_verified=false` and `billed_usage_available=false`
+  until a managed host supplies evidence.
   Use the [portable worker and durable-artifact contract](native-serverless-execution-2026-11-08.md).
-  Execution checklist:
-  - [x] Complete portable worker, artifact and policy foundations.
-  - [x] Use one admitted SQL declaration for direct and prepared files. Require
-    complete column demand before narrowing and preserve the original schema.
-    Validate [v2 durable manifests](../rfcs/0047-portable-serverless-worker-and-durable-artifacts.md#local-worker-integration-contract),
-    pinned readers, process exit, competing attempts and retry integrity locally.
-  - [ ] Prove one explicitly selected host and selective-access stages.
+  - ShardLoom technique review: verify metadata and source identity before
+    pruning. Apply the same PulseWeave and Capillary limits to retried work.
+    Separate native execution from host provisioning, transport and billing.
+  - Execution checklist:
+    - [x] Complete portable worker, artifact and policy foundations.
+    - [x] Use one admitted SQL declaration for direct and prepared files. Require
+      complete column demand before narrowing and preserve the original schema.
+      Validate [v2 durable manifests](../rfcs/0047-portable-serverless-worker-and-durable-artifacts.md#local-worker-integration-contract),
+      pinned readers, process exit, competing attempts and retry integrity locally.
+    - [x] Use one verified file and lease for matching prepared aliases
+      while checking each binding's demand. Check provider versions against
+      the native build in the [worker tests](../../shardloom-cli/src/portable_worker_contract_tests.rs).
+    - [ ] On the selected host, check a retry after worker loss, read back
+      committed data independently, and reconcile selected ranges and bytes
+      with actual host operations and billed usage.
 
 - [ ] **Foundry integration**
   Local scope under RFC 0044 and RFC 0036, CG-18/20/21/23.
@@ -1934,283 +533,45 @@ portable-serverless/Foundry acceptance unchanged.
   are checked for local jobs. Live enrollment, target Linux verification, actual
   managed transaction readback and platform cancellation remain open.
   Follow the [item-21 delivery contract](native-foundry-integration-2026-10-25.md).
-  Foundry hosts the job; ShardLoom computes through its native public interfaces.
-  Execution checklist:
-  - [x] Exercise local installed-package handles and native state recovery.
-  - [x] Verify declared file scope, host-attested pins, range-specific reuse,
-    original selected files and checkpoint changes during staging and commit
-    in the [local transform tests](../../python/tests/test_foundry_native_adapter.py).
-  - [x] Use the [same local package check](../../packaging/conda/shardloom-native/run_test.py)
-    in the native Conda recipe and wheel jobs. Require cross-file grouping,
-    independent Parquet readback and withdrawal after a declined write.
-  - [ ] Prove the pinned installed native package and actual transform/output readback
-    in the target Foundry enrollment.
-  - [ ] Complete scalable multi-file adapter and failure-safe native writer acceptance.
-  - [ ] Complete the selected incremental and managed-Iceberg workflows.
+  Foundry hosts the job. ShardLoom computes through its native public interfaces.
+  - ShardLoom technique review: use the selected snapshot for file demand,
+    retain the Capillary grant through the final writer and test PulseWeave
+    pressure decisions inside the job. Check host commit evidence separately.
+  - Execution checklist:
+    - [x] Exercise local installed-package handles and native state recovery.
+    - [x] Verify declared file scope, host-attested pins, range-specific reuse,
+      original selected files and checkpoint changes during staging and commit
+      in the [local transform tests](../../python/tests/test_foundry_native_adapter.py).
+    - [x] Use the [same local package check](../../packaging/conda/shardloom-native/run_test.py)
+      in the native Conda recipe and wheel jobs. Require cross-file grouping,
+      independent Parquet readback and withdrawal after a declined write.
+    - [x] Verify cleanup before and after commit. Keep replaced files,
+      redirected directories and another writer's draft. Retire only the
+      recorded Vortex generation after a confirmed replacement.
+    - [ ] Prove the pinned installed native package and actual transform/output readback
+      in the target Foundry enrollment.
+    - [ ] Verify the scalable multi-file adapter and native writer against an
+      independent reader. Interrupt staging and commit, then check that the
+      last confirmed snapshot and outstanding retry remain distinguishable.
+    - [ ] Compare incremental and managed Iceberg output with a complete
+      recomputation at the same transaction. Check retractions, replacement,
+      restart, quota refusal, platform cancellation and last-owner cleanup.
 
-- [x] **Resource-admitted deep traversal**
-  Status: Merged and hosted-accepted ([#1711](https://github.com/depsilon/shardloom/pull/1711), `91fbee00212e2b4267505ed1b0f63eb68110ce6e`) — public payload depth-24 ceiling empirically retained; local and hosted acceptance complete (57/57 GitHub Actions + CodeQL checks green on #1711, including `Patched Vortex providers`, `Native test partitions (0..3)`, and `Native Python wheel` acceptance). The [PR checkpoint](native-deep-traversal-checkpoint-2026-11-17.md)
-  preserves completed groundwork; public nesting limits and full-item gates
-  remain unchanged. Establish the concrete user benefit before expanding this work.
-  This will close the remaining depth obligation in the
-  [rich-data lifecycle](native-rich-data-lifecycle-2026-10-24.md). The depth-24
-  boundary remains until provider serialization, value traversal and final-owner
-  cleanup are covered together. Schema, array and scalar cleanup now pass
-  8,192-level small-stack tests, including detached/concurrent owners and panic
-  ordering. Equality, hashing and extension nullability also pass 8,192-level
-  small-stack checks, with recursive-reference hash compatibility and lazy parse
-  order verified. The iterative FlatBuffer writer preserves existing bytes and
-  metadata callback order and passes the same deep write test. Eager logical
-  reads preserve lazy caches, callback/error order and pending extension contexts;
-  8,192-level internal success/failure parsing passes on a small stack. Ordered
-  physical verification now preserves the original malformed-input errors and
-  exact depth/table/byte thresholds; explicit test-only deep options pass on the
-  same small stack while public defaults remain unchanged. Schema Display keeps
-  original bytes with iterative continuations; schema and scalar Debug have
-  explicit bounded expansion. Scalar clone/equality/hash/ordering and validation
-  pass the same deep-stack checks, with original shallow hash feeds, validation
-  errors and callback order preserved. Typed/raw scalar Display now preserves
-  original output, lazy/callback order and failed-sink boundaries on the same
-  deep-stack checks. Defaults/zero construction, zero inspection and approximate
-  size estimates also pass, preserving nullable widths, lazy short circuits,
-  validation callback order and failed partial cleanup. Native array writing now
-  preserves byte output, provider wire substitutions, callback order, shared
-  buffers and partial failures through flat owners and continuations. Physical
-  ArrayNode verification preserves malformed-data errors and configured limits;
-  8,192-level writing, failure cleanup and explicit-option verification pass on
-  small stacks. All 5,856 array-provider tests pass
-  (one existing ignored test), and strict provider lint passes. The two native
-  schema JSON writers now share admitted borrowed continuations, preserving
-  exact bytes, write-failure boundaries, callback order and 8-MiB limits.
-  Deep writing, denial, cancellation and refund checks pass. The native
-  workspace passes all 7,356 tests (42 existing opt-in tests ignored), strict
-  lint and formatting at this checkpoint; final whole-unit acceptance remains
-  required. Native protobuf schema conversion and temporary protobuf ownership
-  now pass the same deep conversion/failure/cleanup checks; shallow bytes,
-  malformed-object errors, lazy evaluation and extension callbacks match the
-  original converters. Scalar-value conversion now preserves all leaf policies,
-  one-layer extension unwrapping, lazy field order and repeated validation
-  callbacks through the same deep conversion and failure-cleanup checks.
-  Protobuf root clone/equality now use ordered continuations; independently
-  retained generated containers share them. Original generated references verify
-  shallow bytes, malformed objects, floating-point equality and diagnostic flags.
-  The 32-owner-edge diagnostic boundary and 8,192-level trait/cleanup checks pass
-  on 128-KiB stacks. Protobuf writing and length measurement now use borrowed
-  continuations and a flat writing plan. Independent original-model fixtures
-  verify exact bytes, capacity refusal and unchanged default decoding, including
-  malformed errors, input consumption, groups and partial merges. Complete
-  fixture grammar checks cover 8,192-level writing on the same small stacks.
-  All 5,872 provider tests and strict provider/native lint pass at that checkpoint.
-  The pinned Prost 0.14.4 patch now supplies checked delimited-message/depth
-  continuations and iterative unknown-group skipping. Both default and optional
-  unlimited-default configurations pass all 418 codec tests; explicitly supplied
-  bounds remain enforced in either configuration. Strict checks, both no-standard-
-  library builds and native workspace lint pass. Nine provider graphs select the
-  same-version patch without other lock changes; the older ORC graph is unchanged.
-  Protobuf model decoding now uses ordered owned continuations with original
-  optional/same-variant partial updates, repeated/replacement commit rules,
-  box reuse, exact error context and input consumption. Original generated
-  models verify malformed and interrupted inputs without read replay.
-  Explicitly bounded 8,192-level schema/value decoding, refusal and cleanup pass
-  on 128-KiB stacks. All 5,876 provider tests and strict provider/native lint pass
-  at this checkpoint. Logical array loading now has an explicit continuation
-  path that preserves conditional/repeated child requests, caught errors,
-  metadata/validation/statistics order and foreign descendants. Migrated core,
-  FSST, Zstd and DateTimeParts decoders share their original bodies with the
-  unchanged synchronous entrypoints. Six focused tests and 8,192-level real
-  nested-array/opaque-chain checks pass on 128-KiB stacks, including error,
-  panic and retained-owner cleanup. All 5,882 array, 127 FSST, 96 Zstd and 138
-  DateTimeParts provider tests pass, with two existing ignored tests in total,
-  plus strict lint. The remaining nine registered codec source patches now pass
-  all 1,713 standalone tests and strict lint. Nineteen native fixtures cover
-  complete values, physical graphs, legacy versions, conditional child failures
-  and malformed metadata; a standalone OnPair continuation test covers its five
-  children and nullable values. Sequence's unchanged no-child decoder is included.
-  Native workspace strict lint passes. Same-version intake, original-body
-  comparisons, six upstream golden fixtures, standalone lock identity and license
-  checks pass. Native memory prepayment, value traversal and complete deep-workflow
-  acceptance remain open; default decode and public depth limits are unchanged.
-  Terminal native JSON now uses an admitted flat view arena and ordered write
-  continuations. Five focused tests preserve original output, scalar/copy counts,
-  failed-write prefixes and cancellation boundaries; 8,192-level Struct,
-  FixedSizeList and mixed views pass construction, interrupted writing and
-  cleanup on 128-KiB stacks. Wide siblings, memory refusal and final-owner
-  release also pass. The complete native workspace passes all 7,363 tests
-  (42 existing opt-in tests ignored), strict lint and formatting with the codec
-  and terminal-JSON changes together. Typed native counter layout and array
-  construction now use admitted ordered continuations. Four focused tests
-  preserve original values, logical/copy sizes, errors and default expansion;
-  8,192-level Struct/List/FixedSizeList/mixed construction, partial failure,
-  allocation-panic cleanup and memory refusal pass on 128-KiB stacks. All 13
-  existing typed-source and 17 variable-tensor tests pass, as do strict native
-  workspace lint and formatting. Typed JSON parsing now uses ordered
-  continuations and a parsed-value owner with prepaid iterative cleanup. Four
-  focused tests preserve original numbers, full values, duplicate/error order,
-  depth boundaries and exact diagnostics; 8,192-level success/failure/unwind,
-  partial-container refusal and width-independent cleanup pass on small stacks.
-  All 221 typed-boundary tests pass, including real spill and writer/reopen
-  cases, together with strict native workspace lint and formatting. These are
-  source checkpoints. JSON-to-native schema conversion now uses admitted
-  ordered continuations, preserving all native leaf/extension schemas, exact
-  errors and metadata/child validation order against the original converter.
-  Four focused tests cover 8,192-level conversion, detached children, late
-  failure, allocation refusal and cleanup on 128-KiB stacks. The complete
-  native test population passes all 7,375 tests across source-identical bounded
-  runs (42 existing opt-in tests ignored), with strict lint and formatting.
-  Preserve the original workspace deadline failure: its sole unfinished
-  calendar cleanup test and remaining integration/example targets passed in
-  separate bounded runs. Native payload copying and scratch estimation now use
-  admitted ordered continuations. Nine frozen original function bodies verify
-  shallow schema/wire output, encodings, scalar counts, retained bytes and
-  errors across copy policies, wrappers and shredded Variant inputs. Private
-  8,192-level default construction and prepared-identity validation pass on
-  128-KiB stacks, including deep/late errors, denied growth, allocation panic,
-  cancellation and escaped-owner refunds. All 243 payload-related tests and
-  strict native workspace lint pass at this checkpoint. Preserve the original
-  unprepared-source stack failure as an original observation. The following
-  optimizer checkpoint replaces that recursive driver with ordered native
-  continuations. Frozen original methods verify rule/trace order, sharing,
-  graphs, values, statistics, marking, exact errors and rewrite limits.
-  Unprepared 8,192-level compound arrays, rewritten descendants and deep
-  error/panic cleanup pass on 128-KiB stacks; the native copier now passes its
-  deep identity validation without preparing fixture layers. All 5,885 array
-  provider tests pass (one existing opt-in test ignored), together with strict
-  provider/native workspace lint, formatting and provenance/license checks.
-  Explicit buffer owner links and a shared native credit chain now replace
-  recursive allocator/buffer wrappers. Shallow original-wrapper comparisons
-  preserve pointer identity, views and release order; 8,192-link allocation,
-  freeze, external reservation, shared/weak/concurrent owners and one-panic
-  cleanup pass on 128-KiB stacks. All 285 buffer-provider tests and 19
-  documentation tests pass, alongside 198 native credit and 243 payload tests,
-  strict provider/native workspace lint and provenance/license checks. Preserve
-  the original lint failures and the guard's refusal of an overlapping check.
-  The pinned Parquet Variant byte reader now fully validates container children
-  through borrowed ordered continuations. Four frozen original methods preserve
-  complete values, malformed-error order, inherited panic behavior, lazy views
-  and validated no-ops. Raw 8,192-level object/list/mixed validation and deep/late
-  failures pass on 128-KiB stacks. All 160 reader tests, eight upstream
-  interoperability tests and 59 documentation tests pass, alongside 38 native
-  Variant and 243 payload tests and strict provider/native workspace lint.
-  Same-version archive, all 61 upstream fixture identities, lock and license
-  checks pass. Preserve the original compile/lint/corpus failures and eight
-  connector-altered binary fixture observations; corrected fixture bytes match
-  every recorded Git blob.
-  Native raw framing/duplicate-name inspection and typed/shredded Variant
-  validation now use ordered continuations. Seven frozen original functions
-  preserve complete shallow results, first errors and raw cancellation/panic
-  callback order. Raw frames remain inside the existing byte-work grant with
-  checked capacity overlap; typed parents retain raw buffers, complete list
-  coordinate owners and shell credits until their children finish. Private
-  8,192-level object/list/mixed validation, denied growth, late errors,
-  cancellation and inherited decoder-panic cleanup pass on 128-KiB stacks.
-  All 42 Variant tests and 245 payload regressions pass; the final extended
-  fixtures and strict native workspace lint pass on the current sources.
-  The inherited out-of-range provider date panic is preserved, not corrected
-  by this continuation work. Variant workspace sizing now uses credited ordered
-  continuations for physical storage, expanded raw values and typed shells.
-  Nine frozen original functions and five unchanged helpers preserve sizing,
-  partial credit and error order; 8,192-level small-stack controls prove costs,
-  denied growth, cancellation and panic cleanup. All 44 Variant tests, 245
-  payload regressions and strict native workspace lint pass on the same sources.
-  Six native payload-presence classifiers now share the admitted borrowed schema
-  cursor. Frozen original predicates and exact transformations at all 16 callers
-  preserve family decisions, ordering and rejection messages. Shallow eager/lazy
-  parity, early-match lazy-field suppression, 8,192-level small-stack traversal,
-  denied growth, shared-subtree work bounds and cancellation/unwind cleanup pass.
-  The focused three tests, 538 nearby regressions and strict native workspace
-  lint pass; one existing release benchmark remains ignored. The initial
-  invalid nonnullable-Null fixture failure is retained.
-  Native preparation for Arrow export now uses one credited traversal for
-  ordinary arrays, Variant wrappers and shredded values. Eight original
-  functions verify prepared bytes, encodings, expansion counters, first
-  errors and callback order. Deep structs, lists, mixed values with UUID
-  leaves and Variant wrappers pass at 8,192 levels on 128-KiB stacks.
-  Retained offsets, denied growth, cancellation and panic cleanup pass.
-  All 542 selected regressions pass with one existing release benchmark
-  ignored. Both focused tests and strict native workspace lint pass on the
-  final sources. Arrow Variant intake now follows dictionary keys iteratively,
-  validates shredded lists at their original offsets and holds each object's
-  raw validation credit through its final field check. Three original functions
-  verify selected rows, null handling, first errors and callback order. Borrowed
-  8,192-level structs, lists and mixed trees pass on 128-KiB stacks, including
-  denied growth and cancellation/panic cleanup. All 556 selected regressions
-  pass, with one existing opt-in benchmark ignored. Strict native workspace lint
-  and all three focused write-only configuration tests pass. The write-only
-  build also exposed two tests missing their local-execution feature conditions.
-  Native binary-object discovery now shares the borrowed schema cursor.
-  Descriptor traversal uses credited continuations with the operation's source,
-  memory and cancellation owners. Two frozen functions confirm lazy field and
-  callback order, including selected list ranges and null ancestors. All four
-  focused tests pass, including 8,192-level mixed values on a 128-KiB stack and
-  denied capacity replacement after partial traversal. The 413 selected
-  native regressions, strict native workspace lint and binary-object feature
-  checks pass. Six opt-in tests remain ignored in the selected native sweep.
-  Nested relational keys now bind into a credited child-before-parent arena;
-  comparison, validation, hashing and exact identity use borrowed continuations.
-  Seven frozen original methods and eleven unchanged key methods preserve
-  values, ordering, hash bytes, first errors and writer/cancellation behavior.
-  Deep 8,192-level native keys pass on 128-KiB stacks, including partial binding,
-  denied growth, writer failure, panic cleanup and exact credit refunds.
-  The shared continuation stack keeps four frames inline before credited heap
-  growth. This repairs the original 4-MiB output-compaction pressure regression
-  without increasing the grant or changing copier leaf/enter/resume behavior.
-  All sixteen focused key, copy, stack and output controls pass on the final
-  sources, together with strict native workspace lint and the complete selected
-  regression sweep: 1,490 passed, zero failed and eleven existing opt-in checks
-  ignored. The earlier incomplete sweep, reproduced capacity denial and test-only
-  lint failure remain preserved. Public depth admission still waits for Arrow
-  schema and final owners, provider export and compute, native memory prepayment
-  and complete deep-workflow acceptance.
-  Arrow schema ownership/structural operations, descriptor cleanup/clone,
-  validation/slicing/alignment and typed descriptor export are implemented at
-  this checkpoint. Focused provider suites pass 180 schema, 61 descriptor and
-  788 array tests, with one existing array ignore. Native conversion, actual
-  caller prepayment, provider compute and the complete deep workflow remain
-  unaccepted. These tests do not authorize deeper public input or a performance claim.
-  The November 21 completion closes the remaining iterative provider slice/pushdown
-  work and 128-KiB stack audit (`deep_traversal_provider_128k_stack_audit` at depths
-  64, 512 and 2,048), adds the complete depth-24 end-to-end nested workflow with
-  native spill, `.vortex` write, fresh reopen, detached batch retention,
-  pre/mid-stream cancellation and `64-KiB` budget refusal
-  (`deep_24_end_to_end_nested_workflow_spill_vortex_arrow_and_cleanup`), and records
-  the empirical 42-cell depth-boundary matrix and permanent regression
-  `deep_24_all_seven_format_boundaries_and_32_limit_probe` retaining ShardLoom's
-  public payload depth-24 ceiling without overriding `VORTEX_MAX_LAYOUT_DEPTH` or
-  FlatBuffers `max_depth`. Local November 21 validation passes `arrays` (26
-  commands), `io` (8 commands) and `formats` (20 commands), workspace tests
-  (`3,352` passed across `108` targets), `deep_traversal_tests` (`3` passed),
-  `check_python_license_bundle.py` (`421` registry and `30` vendored packages)
-  and the native Python `core` shard (`test_count=1356`, `1,338` executed, `0`
-  failures/errors, `11` skipped), as recorded in the
-  [November 21 checkpoint update](native-deep-traversal-checkpoint-2026-11-17.md#november-21-completion-update);
-  hosted acceptance remains pending.
-  Execution checklist:
-  - [x] Inventory schema, value, transport and provider ownership boundaries.
-  - [x] Add a memory-admitted iterative schema cursor and focused regressions.
-  - [x] Share fallible provider child traversal with result-schema admission.
-  - [x] Add intrinsic schema, array-slot and scalar cleanup with retained-owner proof.
-  - [x] Make native schema equality, hashing and extension nullability stack-safe.
-  - [x] Replace recursive native schema writing while preserving FlatBuffer bytes.
-  - [x] Replace eager logical schema reading while preserving lazy views and errors.
-  - [x] Make physical schema verification iterative with unchanged checks and limits.
-  - [x] Complete native provider serialization, value traversal and cleanup.
-  - [x] Verify deep import, retain, filter/join, spill, write, reopen and export.
-  - [x] Complete source, installed-package and hosted acceptance.
+The [completed traversal checks](phased-execution-completed-ledger.md#completed-shared-execution-and-traversal-checklists)
+include hosted acceptance for #1711. A deeper public payload contract
+still depends on the [item 19 lifecycle](native-rich-data-lifecycle-2026-10-24.md)
+and a specific need after Foundry.
+
+### AI workflow acceptance
 
 - [ ] **AI data workflows**
-  Status: Core native module, 5-workload acceptance, and mixed-dataset / tight-memory /
-  separate-process `.vortex` reopen / adversarial verification completed locally and wired into
-  [`scripts/prove_native_python_wheel.py`](../../scripts/prove_native_python_wheel.py) —
-  [`python/src/shardloom/ai.py`](../../python/src/shardloom/ai.py) and
-  [`python/tests/test_ai_data_workflows.py`](../../python/tests/test_ai_data_workflows.py) deliver
-  model-ready typed CPU batches over `__arrow_c_stream__`, generation-checked streaming and
-  strictly-increasing-read indexed dataset adapters, persisted fitted feature preparation
-  (`shardloom.ai_fitted_feature_pipeline.v2`), deterministic group/time splits, availability-time
-  `join_asof`, exact filtered native vector retrieval with late payload fetch, lexical BM25/hybrid
-  search, evaluated opt-in int8 compact-vector comparison (recording upstream
-  `vortex-turboquant` 0.74.0 is omitted and `exact_globally=false`), empty-dataset / repeated-index /
-  mutation-isolation / partial-publication rollback safety, and mixed scalar+vector+media+nested-struct
-  `.vortex` reopen across separate processes. The [optional installed-wheel handoff](../../python/tests/ai_consumer_handoff.py)
+  The [native module](../../python/src/shardloom/ai.py) and
+  [workflow tests](../../python/tests/test_ai_data_workflows.py) cover
+  typed CPU batches, streaming and indexed adapters, fitted features,
+  time-aware joins, filtered retrieval and separate-process Vortex
+  readback. The [installed-wheel check](../../scripts/prove_native_python_wheel.py)
+  includes mixed data, low-memory cases and publication failures.
+  The [optional installed-wheel handoff](../../python/tests/ai_consumer_handoff.py)
   passed with real PyTorch and Hugging Face Datasets clients on macOS arm64. Shared projection,
   bounded shuffle, indexed buffer accounting, spawned workers, early close and worker errors
   have local coverage. One-shot grouped splits preserve null keys and row
@@ -2231,26 +592,32 @@ portable-serverless/Foundry acceptance unchanged.
   source inventories as execution. Scale and timing evidence remain open.
   Follow the [item-22 package](native-ai-data-workflows-2026-10-24.md), preserving
   typed model-ready batches, source generations, ownership and retrieval semantics.
-  Execution checklist:
-  - [x] Complete typed batches, loaders and persisted fitted feature state.
-  - [x] Verify optional CPU consumers against an installed wheel.
-  - [x] Verify single-read splits with missing groups and both feature time constraints.
-  - [x] Move remaining fitted-statistic and category work into shared plans.
-  - [x] Complete exact filtered retrieval and the selected lexical/hybrid workflows.
-  - [x] Verify mixed workflow fidelity, resources and feature-specific acceptance.
-  - [x] Check computed ordering, row identity and explicit Int8 round trips.
-  - [x] Move lexical tokenization, posting counts and scoring into shared native operations.
-  - [x] Verify source scope, index ownership and bounded publication with the native index.
-  - [ ] Measure consumer and retrieval costs under the frozen quality and resource controls.
+  - ShardLoom technique review: read eligible columns once, account for live
+    Capillary buffers and check PulseWeave decisions against actual consumer
+    pressure. Preserve separate measurements for retrieval and delivery.
+  - Execution checklist:
+    - [x] Complete typed batches, loaders and persisted fitted feature state.
+    - [x] Verify optional CPU consumers against an installed wheel.
+    - [x] Verify single-read splits with missing groups and both feature time constraints.
+    - [x] Move remaining fitted-statistic and category work into shared plans.
+    - [x] Complete exact filtered retrieval and the selected lexical/hybrid workflows.
+    - [x] Verify mixed workflow fidelity, resources and feature-specific acceptance.
+    - [x] Check computed ordering, row identity and explicit Int8 round trips.
+    - [x] Move lexical tokenization, posting counts and scoring into shared native operations.
+    - [x] Verify source scope, index ownership and bounded publication with the native index.
+    - [ ] Measure consumer and retrieval costs under the frozen quality and
+      resource controls. Reconcile delivered IDs, ordering, recall, bytes
+      retained, worker limits and release after early termination against
+      the [acceptance contract](native-ai-data-workflows-2026-10-24.md#evidence-and-completion).
 
 #### Reconciled E2E Queue Before Version 1.3.0
 
-Reconciles the revised 17-item end-to-end execution queue (`E2E-FIX-01` through `E2E-PYO3-01`)
-onto the current `v1.1.0` codebase ahead of **Version 1.3.0 source milestone** (see
-[v1.1.0 queue reconciliation](e2e-v110-queue-reconciliation-and-r3-inventory-2026-11-21.md)).
-Items and sub-items already delivered on `v1.1.0` (`#1543`, `#1711`, `#1713`) are checked `[x]`
-with verified repository evidence; genuinely remaining items stay `[ ]` in exact execution order
-with `CG-1` through `CG-23` open and `claim_gate_status=not_claim_grade`.
+The [v1.1.0 reconciliation](e2e-v110-queue-reconciliation-and-r3-inventory-2026-11-21.md)
+mapped 17 items from `E2E-FIX-01` through `E2E-PYO3-01` before the 1.3.0
+milestone. The three unchecked screens still need the external 100M data
+and their own measurement conditions. The [current checklist](#current-execution)
+sets the order. `CG-1` through `CG-23` remain open and
+`claim_gate_status=not_claim_grade`.
 
 - [x] `E2E-FIX-01` complete exact `i128` integer `SUM`/`AVG` accumulators (C7 JSON, Python materialization guards, and Timestamp units already landed in `v1.1.0`).
   - Queue identifier only: `E2E-FIX-01` executes remaining pre-optimization correctness repairs under canonical `PERF-04`, `PERF-08`, and `CG-5`/`CG-20` (`CG-1` through `CG-23` remain visible and open); adds no new canonical phase ID.
@@ -2432,19 +799,15 @@ with `CG-1` through `CG-23` open and `claim_gate_status=not_claim_grade`.
   - [x] Reconcile accepted scope, version sources and release evidence.
   - [x] Complete the separately governed package/channel readiness checks.
 
-### Current decision notes
+<a id="current-decision-notes"></a>
+
+### Background to the current decisions
 
 The November 17 [shared incorporation decision](native-shared-capability-incorporation-2026-11-17.md)
-places that item first after the deep-traversal PR checkpoint, ahead of the
-unfinished item 20 remainder. The later November 17 reprioritization stops
-expansion of active deep traversal and moves its remaining acceptance after
-Foundry integration; it does not mark item 19 complete. Absorbed item 20/F
-obligations execute within the incorporation plan; all unabsorbed item 20
-capability, workflow, performance and acceptance work follows it. Remaining
-items keep their relative order. This extends item 20/F and
-the existing source-to-delivery owners, preserves completed item 23, and makes
-the later Chrysalis/Resonance designs consume the shared contracts. Historical
-sequence notes below do not override the Current execution checklist.
+extended the existing source and delivery contracts in item 20/F. That work
+preserved completed item 23 and gave Chrysalis and Resonance shared contracts
+to use. The remaining deep traversal acceptance in item 19 moved after
+Foundry. Follow the [current checklist](#current-execution) for today's order.
 
 The resident-join/copy change is merged in PR #1694 and the
 [dense integer join directory](../benchmarks/native-dense-integer-joins-2026-11-16.md)
@@ -3572,7 +1935,8 @@ exception does not merge later categories.
     - **November 8 route and serverless addition.** Native packages in ordinary single-node transforms are the primary Foundry route. BYOC is a packaging alternative, authorized external workers retain a separate orchestration boundary, and Compute Modules are optional serving work. Shared dataset/adapter and artifact contracts must work without Compute Modules or a running REST service. The [serverless package](native-serverless-execution-2026-11-08.md) follows active item 19 with portable worker/durable-artifact foundations, then proves one explicitly selected host and the policy/selective-access stages before AI workflows. Host selection does not preselect Compute Modules. No duplicate phase/gate ID, current remote capability or real-platform acceptance is implied.
     - **Handoff after Foundry and queued serverless acceptance.** Carry the rich-data and Foundry compatibility notes, installed-package identity, durable-artifact/host proof and routing evidence into item 22. The November 2 maintainer update removes the automatic version bump at this handoff.
 22. **AI data workflows follow Foundry integration:** the [October 24 AI-data package](native-ai-data-workflows-2026-10-24.md) connects the queued rich types and shared execution model to typed model-ready batches, streaming then indexed loaders, persisted fitted feature state, exact filtered vector retrieval, then lexical/hybrid retrieval and an optional compact-vector investigation. Reuse native results in PyTorch/Hugging Face adapters; preserve arbitrary sample order and duplicates, epoch generations, worker partitioning, ownership and resource limits. Point-in-time features must respect effective and availability times. Exact eligible-population search precedes optional lossy candidate representations; rescoring does not establish global exactness. Agent inspection/execution reuses existing APIs and bounded result handles. Batch inference remains a later explicit model boundary, while GPU implementation is optional. Validate complete mixed workflows and feature-specific throughput, memory, fidelity and retrieval quality; Full43 is only a regression check. This requested package extends earlier owners without a separate AI engine or a claim that current upstream features are already available through the pinned provider.
-    - **Version milestone: 1.3.0 minor bump after AI data workflow acceptance.** Prepare the version and release evidence for that completed scope; optional breadth stays outside the active queue.
+    - The [1.3.0 publication record](../release/v1.3.0-publication-verification.md) covers
+      the completed release. AI scale checks remain open. Optional breadth stays outside this queue.
 23. **Shared adaptive execution has passed its declared owner and interface gates.** The runtime applies caller ceilings across admitted source, operator, spill, sink and queue owners. The [completion record](#engine-wide-adaptive-execution) links the five-interface matrix and the combined documentation/package milestone. Item 23 is a roadmap item. CG-23 retains its independent remote-API obligations.
 24. Keep additional breadth and extensions of completed conditional investigations in the [optional backlog](#optional-breadth-backlog). Do not automatically start it when the earlier stages finish. There is no delivery commitment, and optional work does not block required-area acceptance or a separately authorized release.
 
@@ -4446,7 +2810,10 @@ native/default checks and installed-package acceptance.
 The broader SQL aggregate combinations, remaining composition and combined acceptance
 above retain their remaining implementation and conformance obligations.
 
-Use **six small end-to-end workloads**, extending existing conformance tooling:
+Use the **six small end-to-end workloads** in the
+[combined acceptance record](native-shared-combined-acceptance-2026-11-18.md#combined-user-workflows).
+The first five have local coverage. The sixth remains with the remote I/O owner.
+Preserve all six contracts in the existing conformance tooling, including
 a per-fund statistical summary; an entity/currency as-of valuation join;
 a timezone-aware daily report across daylight-saving transitions;
 a nested multi-CTE parameterized query; a custom batch transformation;

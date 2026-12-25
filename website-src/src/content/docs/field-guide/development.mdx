@@ -18,6 +18,14 @@ identifies the artifacts and the installation checks for each channel.
 For a source build, pin a commit and follow the
 [source installation instructions](https://github.com/depsilon/shardloom/blob/main/docs/getting-started/source-checkout-install.md).
 
+### Saved state after 1.4.0
+
+A checkout can still report `1.4.0` after the release. Use a Python client,
+extension and CLI from the same revision. Before reusing training splits,
+fitted features, lexical indexes, Foundry checkpoints or worker manifests,
+check the [saved-state migration guide](https://github.com/depsilon/shardloom/blob/main/docs/release/public-status-matrix.md#using-a-checkout-after-140).
+These changes leave ordinary Vortex files readable.
+
 <span id="current-source-capabilities"></span>
 <span id="published-140-capabilities"></span>
 
@@ -63,7 +71,7 @@ to inspect the formats and operators available in your installation.
 
 | Task | Published 1.4.0 support | Boundary to keep explicit |
 | --- | --- | --- |
-| Compose SQL and DataFrames | Named scalar parameters, query-local relations, nested CTE scopes, admitted recursive queries and explicit CTE materialization. | Parameters are values, not SQL text; recursion has declared limits. See [connected programming](https://github.com/depsilon/shardloom/blob/main/docs/reference/connected-programming.md). |
+| Compose SQL and DataFrames | [Named scalar parameters and query-local relations](/field-guide/sql#bind-a-dataframe-and-a-parameter), nested CTE scopes, admitted recursive queries and explicit CTE materialization. | Use the native Python extension for named bindings. Parameters supply values. Recursion has [declared limits](https://github.com/depsilon/shardloom/blob/main/docs/reference/connected-programming.md). |
 | Analyze richer values | Extended numeric/aggregate and temporal/time-series operations share typed native execution. | Each operation has type, overflow, NULL and ordering rules; file adapters retain their own schema profiles. |
 | Read ordinary local sources | Shared direct readers for admitted text, columnar and structured files. | Durable Vortex preparation is explicit. Remote connectors are separate work. See [data lifecycle](/field-guide/execution-routes). |
 | Read table state | Local Iceberg v1/v2, admitted Delta profiles and Hudi Copy-on-Write v8/v9. | Explicit format and snapshot rules; no catalog access or table writes. See [local snapshots](/field-guide/local-tables). |
