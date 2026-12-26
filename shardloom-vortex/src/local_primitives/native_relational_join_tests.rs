@@ -129,6 +129,7 @@ fn spec(kind: Kind) -> Spec {
         condition: None,
         left_keys: keys.clone(),
         right_keys: keys,
+        domains: None,
         right_key_fields: vec![(
             "key".into(),
             DType::Primitive(PType::U64, Nullability::Nullable),

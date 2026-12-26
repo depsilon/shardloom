@@ -57,13 +57,14 @@ impl Join<'_> {
             return Ok(());
         }
         // Unknown validation on the build still needs the complete pair
-        // page. The probe may owe selected text validation before compaction.
+        // page. The probe must validate selected text and decimal values
+        // in the original order before pair compaction.
         for ((side, name), (_, dtype)) in self.spec.columns.iter().zip(&self.spec.fields) {
             if safe(dtype) {
                 continue;
             }
             match side {
-                Side::Left if matches!(dtype, DType::Utf8(_)) => {}
+                Side::Left if matches!(dtype, DType::Utf8(_) | DType::Decimal(..)) => {}
                 Side::Right
                     if matches!(dtype, DType::Decimal(..))
                         && narrow_build(&self.right, name, dtype, context)? => {}

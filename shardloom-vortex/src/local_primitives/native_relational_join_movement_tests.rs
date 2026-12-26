@@ -149,6 +149,7 @@ fn join_spec(case: Case, first: bool) -> Spec {
         condition: None,
         left_keys: vec![if products { "p" } else { "e" }.into()],
         right_keys: vec!["k".into()],
+        domains: None,
         right_key_fields: vec![("k".into(), integer())],
         fields: columns
             .iter()

@@ -403,6 +403,93 @@ fn cancelled_output_filter_never_publishes_a_partial_selection() {
 }
 
 #[test]
+fn output_filter_checks_dictionary_codes_and_precision_on_discarded_matches() {
+    use vortex::array::arrays::DictArray;
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let filter = restriction(context)?;
+            let ids: Vec<u32> = (0..32).collect();
+            let right = input(&(0..32).map(Some).collect::<Vec<_>>(), &ids);
+            let possible =
+                apply_membership_mask(&right, std::slice::from_ref(&filter), None, context)?
+                    .into_mask();
+            let missing = (0..32).find(|&i| !possible.value(i)).unwrap() as u64;
+            for precision in [2, 15] {
+                let parts = DecimalByteParts::try_new(
+                    PrimitiveArray::from_iter([11_i32, 12345]).into_array(),
+                    DecimalDType::new(precision, 0),
+                )
+                .unwrap()
+                .into_array();
+                let amount = DictArray::try_new(
+                    PrimitiveArray::from_iter([0_u16, 1, 0]).into_array(),
+                    parts,
+                )
+                .unwrap()
+                .into_array();
+                let mut binding = spec(Kind::Inner);
+                binding.columns.push((Side::Left, "amount".into()));
+                binding
+                    .fields
+                    .push(("hidden".into(), amount.dtype().clone()));
+                binding.retained = Some(vec![true, true, false]);
+                let left = StructArray::try_new(
+                    FieldNames::from(["key", "id", "amount"]),
+                    vec![
+                        PrimitiveArray::from_option_iter([Some(11_u64), Some(missing), Some(11)])
+                            .into_array(),
+                        PrimitiveArray::from_iter([4_u32, 5, 6]).into_array(),
+                        amount,
+                    ],
+                    3,
+                    Validity::NonNullable,
+                )
+                .unwrap()
+                .into_array();
+                let mut join = Join::new(&binding, context.memory())?;
+                join.build(right.clone(), context, 32)?;
+                join.finish_build(None, context)?;
+                join.restrict_output(&filter, context)?;
+                assert!(matches!(join.coverage, Some(Coverage::Possible(_))));
+                #[cfg(debug_assertions)]
+                let counters =
+                    crate::local_primitives::native_relational_observation::Session::start();
+                let mut out = Vec::new();
+                let result = join.consume(left.clone(), context, 8, &mut |array| {
+                    out.extend(pairs(&array));
+                    Ok(())
+                });
+                #[cfg(debug_assertions)]
+                let work = counters.finish();
+                if precision == 15 {
+                    result?;
+                    assert_eq!(out, [(Some(4), Some(11)), (Some(6), Some(11))]);
+                    #[cfg(debug_assertions)]
+                    {
+                        assert_eq!(work.join_output_rejections, 1);
+                        assert!(work.decimal_width_proved_rows >= 3);
+                    }
+                } else {
+                    let mut original = Join::new(&binding, context.memory())?;
+                    original.build(right.clone(), context, 32)?;
+                    let control = original
+                        .consume(left, context, 8, &mut |_| panic!("invalid decimal emitted"))
+                        .unwrap_err();
+                    assert!(control.to_string().contains("precision"), "{control}");
+                    assert_eq!(result.unwrap_err().to_string(), control.to_string());
+                    assert_eq!(out, Vec::<Pair>::new());
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn coefficient_proof_requires_the_entire_physical_domain_to_fit() {
     let make = |precision| {
         DecimalByteParts::try_new(

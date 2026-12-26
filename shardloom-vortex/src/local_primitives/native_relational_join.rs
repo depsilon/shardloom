@@ -37,6 +37,9 @@ pub(super) struct Spec {
     pub(super) left_keys: Vec<String>,
     pub(super) right_keys: Vec<String>,
     pub(super) right_key_fields: Vec<(String, DType)>,
+    /// Necessary single-column predicates, still checked by the original residual.
+    pub(super) domains:
+        Option<std::sync::Arc<[super::native_relational_probe_filter::ProbeRuntimeFilter]>>,
     pub(super) fields: Vec<(String, DType)>,
     pub(super) columns: Vec<(Side, String)>,
     /// Prepared inputs preserve checks for every declared selected column.

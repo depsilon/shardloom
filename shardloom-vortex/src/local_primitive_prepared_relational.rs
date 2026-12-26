@@ -2738,7 +2738,9 @@ impl PreparedVortexRelational {
         } else {
             self.join_build_input(&join, right, metrics)
         };
-        let filters = join_probe::input_filters(self, metrics, left, right, spec, probe_filters);
+        let mut filters =
+            join_probe::input_filters(self, metrics, left, right, spec, probe_filters);
+        let build_filters = std::mem::take(&mut filters.build);
         #[cfg(test)]
         drop(setup_cost);
         #[cfg(test)]
@@ -2749,21 +2751,22 @@ impl PreparedVortexRelational {
             metrics,
             batch_rows,
             parameter,
-            &filters.build,
+            &build_filters,
             &mut |array| {
                 #[cfg(test)]
                 cost.input(true, array.len());
                 #[cfg(test)]
                 let _build_cost = cost.scope(JoinPhase::BuildState);
-                join.build(
-                    {
-                        #[cfg(test)]
-                        let _detach_cost = cost.scope(JoinPhase::BuildDetach);
-                        build_input.receive(array, metrics, context)?
-                    },
-                    context,
-                    batch_rows,
-                )
+                let array = {
+                    #[cfg(test)]
+                    let _detach_cost = cost.scope(JoinPhase::BuildDetach);
+                    build_input.receive(array, metrics, context)?
+                };
+                let array = filters.select(&right.fields, array, context)?;
+                if !array.is_empty() {
+                    join.build(array, context, batch_rows)?;
+                }
+                Ok(())
             },
         )?;
         #[cfg(test)]
