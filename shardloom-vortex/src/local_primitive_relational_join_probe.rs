@@ -169,6 +169,12 @@ pub(super) struct Filters {
 }
 
 impl Filters {
+    /// A coordinator that must validate text or narrow a batch needs
+    /// to see the original sequence before the join retains it.
+    pub(super) fn requires_build_callback(&self) -> bool {
+        self.check_text || self.deferred.is_some()
+    }
+
     // A previously completed build did not run this filter's optional
     // validation pass. Only unconditional evidence can cross it.
     pub(super) fn into_proven_probes(self) -> Vec<ProbeRuntimeFilter> {

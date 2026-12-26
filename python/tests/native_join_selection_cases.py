@@ -338,6 +338,49 @@ def check_ordered_witnesses(test):
                             test.assertEqual(result.to_pylist(), expected)
 
 
+def check_retained_build(test):
+    """Only the build is large enough to use more than one range."""
+    import pyarrow.orc as orc
+    import shardloom as sl
+
+    keys = [4096, None, 7, 0, 4096, -1]
+    total = 32_769
+    data = test.pa.table({"id": range(len(keys)), "k": keys})
+    tags = [(i + 1) // 2 for i in range(total)]
+    values = test.pa.table({"k": tags, "n": range(total)})
+    expected = []
+    for row, key in enumerate(keys):
+        hits = [i for i, tag in enumerate(tags) if tag == key]
+        expected.extend({"id": row, "n": value} for value in hits or [None])
+
+    with tempfile.TemporaryDirectory() as root, sl.context(
+        transport="native", memory_bytes=128 << 20, max_parallelism=2,
+    ) as ctx:
+        for suffix in ("parquet", "vortex", "arrow", "orc"):
+            with test.subTest(suffix=suffix):
+                left, right = (Path(root) / f"{n}.{suffix}" for n in ("probe", "build"))
+                for path, table in ((left, data), (right, values)):
+                    if suffix == "orc":
+                        orc.write_table(table, path, stripe_size=65536, batch_size=1024)
+                    else:
+                        _write(test, path, table)
+                frame = ctx.read(left).join(ctx.read(right), on="k", how="left").select("id", "n")
+                relation = test.native.Relation
+                typed = relation.scan(str(left)).join(
+                    relation.scan(str(right)), [("k", "k")],
+                    [("left", "id", "id"), ("right", "n", "n")], kind="left",
+                )
+                sql = f"SELECT p.id AS id, b.n AS n FROM '{left}' p LEFT JOIN '{right}' b ON p.k=b.k"
+
+                def check(get):
+                    work = json.loads(get("local_primitive_native_io_join_work_json"))["runtime_filter"]
+                    test.assertEqual(work["ordered_range_rows"], total)
+                    test.assertEqual(int(get("native_relational_operator_workers")), 2)
+
+                for table in test.all_surfaces(frame, typed, sql, report_check=check):
+                    test.assertEqual(table.to_pylist(), expected)
+
+
 def check_downstream_build(test):
     """The second dimension selects an attribute of the first dimension."""
     import shardloom as sl

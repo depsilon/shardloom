@@ -406,6 +406,13 @@ impl<'a> Plan<'a> {
         batch_rows: usize,
         target: Option<CountTarget>,
     ) -> Result<ReservedVec<Join<'a>>> {
+        let execution = super::join_stage::Execution {
+            prepared,
+            context,
+            metrics,
+            batch_rows,
+            parameter: None,
+        };
         // Outer build before inner build, exactly as recursive ordinary joins.
         let mut joins = ReservedVec::new(context.memory())?;
         joins.reserve(self.stages.values.len())?;
@@ -419,22 +426,31 @@ impl<'a> Plan<'a> {
                 deferred = join.bind_counts(target, context)?;
             }
             let build_input = prepared.join_build_input(&join, stage.right, metrics);
-            prepared.run(
-                stage.right,
-                context,
-                metrics,
-                batch_rows,
-                None,
-                &mut |array| {
-                    let input = build_input.receive(array, metrics, context)?;
-                    if deferred.is_some() {
-                        join.hold_build(input, context)?;
-                        Ok(())
-                    } else {
-                        join.build(input, context, batch_rows)
-                    }
-                },
-            )?;
+            if deferred.is_some()
+                || !super::scan_parallel::try_build_records(
+                    &execution,
+                    build_input,
+                    stage.right,
+                    &mut join,
+                )?
+            {
+                prepared.run(
+                    stage.right,
+                    context,
+                    metrics,
+                    batch_rows,
+                    None,
+                    &mut |array| {
+                        let input = build_input.receive(array, metrics, context)?;
+                        if deferred.is_some() {
+                            join.hold_build(input, context)?;
+                            Ok(())
+                        } else {
+                            join.build(input, context, batch_rows)
+                        }
+                    },
+                )?;
+            }
             if let Some(target) = deferred {
                 join.resolve_count_condition(target, context, batch_rows)?;
             }
