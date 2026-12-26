@@ -11,7 +11,7 @@ use crate::{
         native_relational_aggregate::{Aggregate, Function, Program, Spec as AggregateSpec},
         native_relational_batch::failed,
         native_relational_expression::Kind as ExpressionKind,
-        native_relational_join::{Join, Spec},
+        native_relational_join::{CountTarget, Join, Spec},
         native_relational_matches::{MeasureInput, Measures, Origin, Source},
         native_relational_probe_filter::ProbeRuntimeFilter,
     },
@@ -107,6 +107,59 @@ impl<'a> Plan<'a> {
         }))
     }
 
+    /// A left join with only the probe key as its grouping axis preserves
+    /// every probe. Its required integer payloads cannot fail validation.
+    /// The physical build key determines the weight. An outer output's
+    /// nullable type does not prove that the original build value is present.
+    fn count_target(&self, spec: &Program) -> Option<CountTarget> {
+        use crate::relational_query::VortexRelationalJoinKind as Kind;
+        let ([stage], [group], [measure], [slot]) = (
+            &self.stages.values[..],
+            &self.groups.values[..],
+            &spec.measures[..],
+            &self.measures.slots.values[..],
+        ) else {
+            return None;
+        };
+        let [build] = &stage.spec.right_keys[..] else {
+            return None;
+        };
+        let build_key = position(stage.right, build)?;
+        let signed = |dtype: &DType| matches!(dtype, DType::Primitive(p, _) if p.is_signed_int());
+        let valid = |column: &Origin| match column.source {
+            0 => column == group,
+            1 => {
+                signed(&stage.right.fields[column.column].1)
+                    && (column.column == build_key
+                        || matches!(slot, MeasureInput::Column(counted) if counted == column))
+            }
+            _ => false,
+        };
+        if stage.spec.kind != Kind::Left
+            || !stage.spec.admits_count_condition()
+            || group.source != 0
+            || stage.probe.values.as_slice() != [*group]
+            || !signed(&self.fact.fields[group.column].1)
+            || !matches!(&spec.groups[..], [(_, dtype)] if *dtype == self.fact.fields[group.column].1)
+            || !signed(&stage.right.fields[build_key].1)
+            || measure.function != Function::Count
+            || !self.measures.calculations.values.is_empty()
+            || !stage.validation.values.iter().all(valid)
+        {
+            return None;
+        }
+        match slot {
+            MeasureInput::All => Some(CountTarget::All),
+            MeasureInput::Column(origin) if origin == group => Some(CountTarget::ProbeKey),
+            MeasureInput::Column(Origin { source: 1, column })
+                if *column == build_key || !stage.right.fields[*column].1.is_nullable() =>
+            {
+                Some(CountTarget::Build)
+            }
+            _ => None,
+        }
+    }
+
     fn stage_validation_infallible(
         &self,
         stage: &Stage<'_>,
@@ -157,13 +210,27 @@ impl<'a> Plan<'a> {
             chains_considered: 1,
             ..Default::default()
         };
-        let joins = self.build_joins(prepared, context, metrics, batch_rows)?;
+        let joins = self.build_joins(
+            prepared,
+            context,
+            metrics,
+            batch_rows,
+            self.count_target(spec),
+        )?;
         let mut dimensions = ReservedVec::new(context.memory())?;
         dimensions.reserve(joins.values.len())?;
-        let mut direct = joins.values.iter().all(Join::supplies_positions);
+        let mut direct = joins
+            .values
+            .iter()
+            .all(|join| join.count_bound().is_some() || join.supplies_positions());
         work.chains_declined_duplicates = u64::from(!direct);
         if direct {
             for (index, (join, stage)) in joins.values.iter().zip(&self.stages.values).enumerate() {
+                if join.count_bound().is_some() {
+                    // The compact build has no payload or representation
+                    // decline. Only the single grouped consumer can own it.
+                    continue;
+                }
                 // An unobserved build contributes no source or validation
                 // fields. Preserve its stage number for any later mappings.
                 let fields = if stage.spec.needs_build_columns() {
@@ -350,6 +417,7 @@ impl<'a> Plan<'a> {
         context: &NativeExecutionContext<'_>,
         metrics: &Metrics<'_>,
         batch_rows: usize,
+        target: Option<CountTarget>,
     ) -> Result<ReservedVec<Join<'a>>> {
         // Outer build before inner build, exactly as recursive ordinary joins.
         let mut joins = ReservedVec::new(context.memory())?;
@@ -359,6 +427,10 @@ impl<'a> Plan<'a> {
                 return Err(failed("join stage requires its bound probe input"));
             };
             let mut join = Join::bound(stage.spec, &left.fields, context.memory())?;
+            let mut deferred = None;
+            if let Some(target) = target {
+                deferred = join.bind_counts(target, context)?;
+            }
             let build_input = prepared.join_build_input(&join, stage.right, metrics);
             prepared.run(
                 stage.right,
@@ -367,13 +439,18 @@ impl<'a> Plan<'a> {
                 batch_rows,
                 None,
                 &mut |array| {
-                    join.build(
-                        build_input.receive(array, metrics, context)?,
-                        context,
-                        batch_rows,
-                    )
+                    let input = build_input.receive(array, metrics, context)?;
+                    if deferred.is_some() {
+                        join.hold_build(input, context)?;
+                        Ok(())
+                    } else {
+                        join.build(input, context, batch_rows)
+                    }
                 },
             )?;
+            if let Some(target) = deferred {
+                join.resolve_count_condition(target, context, batch_rows)?;
+            }
             join.finish_build(Some(&left.fields), context)?;
             joins.values.push(join);
         }

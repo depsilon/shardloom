@@ -25,6 +25,132 @@ use vortex::{
     buffer::{Alignment, Buffer},
 };
 
+/// Return the one required signed part only when its entire physical domain
+/// fits the declared precision. Storage and coordinates still need proof.
+fn narrow_part(column: &ArrayRef) -> Option<ArrayRef> {
+    use vortex::encodings::decimal_byte_parts::{
+        DecimalByteParts, DecimalBytePartsArraySlotsExt as _,
+    };
+
+    let DType::Decimal(decimal, _) = column.dtype() else {
+        return None;
+    };
+    if column.dtype().is_nullable() || !crate::native_payload_schema::admitted_decimal(*decimal) {
+        return None;
+    }
+    let parts = column.as_opt::<DecimalByteParts>()?;
+    let msp = parts.msp();
+    let DType::Primitive(physical, _) = msp.dtype() else {
+        return None;
+    };
+    if !parts.lower_parts().is_empty()
+        || msp.len() != column.len()
+        || msp.dtype().is_nullable()
+        || !physical.is_signed_int()
+        || physical.byte_width() >= decimal.canonical_values_type().byte_width()
+    {
+        return None;
+    }
+    Some(msp.clone())
+}
+
+fn resident_part(msp: &ArrayRef) -> bool {
+    use vortex::array::{arrays::Primitive, dtype::PType};
+    use vortex::encodings::fastlanes::BitPacked;
+    let DType::Primitive(physical, _) = msp.dtype() else {
+        return false;
+    };
+    if !matches!(msp.validity(), Ok(Validity::NonNullable)) {
+        return false;
+    }
+    if let Some(packed) = msp.as_opt::<BitPacked>() {
+        return super::super::native_bitpacked::resident_blocks(&packed);
+    }
+    msp.as_opt::<Primitive>().is_some_and(|values| {
+        matches!(physical, PType::I8 | PType::I16 | PType::I32 | PType::I64)
+            && values.buffer_handle().as_host_opt().is_some_and(|bytes| {
+                msp.len().checked_mul(physical.byte_width()) == Some(bytes.len())
+            })
+    })
+}
+
+/// Without a selection no unresolved dictionary can supply a proof.
+pub(in crate::local_primitives) fn narrow_coefficients(column: &ArrayRef) -> bool {
+    super::resident_leaf(column).is_some_and(|(leaf, visible)| {
+        leaf.dtype() == column.dtype()
+            && visible.len() == column.len()
+            && narrow_part(&leaf).as_ref().is_some_and(resident_part)
+    })
+}
+
+/// A selected provider may represent filters and takes as dictionary
+/// layers inside the coefficient. Compose only the observed coordinates.
+/// Never execute a provider or look through a missing or out-of-range code.
+pub(super) fn selected_coefficients(
+    column: &ArrayRef,
+    rows: Rows<'_>,
+    context: &super::NativeExecutionContext<'_>,
+) -> Result<bool> {
+    if column.is::<Dict>() {
+        return checked_codes(column, rows.len(), &|i| rows.at(i), 2, context);
+    }
+    if let Some(part) = narrow_part(column)
+        && part.is::<Dict>()
+    {
+        return checked_codes(&part, rows.len(), &|i| rows.at(i), 2, context);
+    }
+    Ok(narrow_coefficients(column))
+}
+
+fn checked_codes(
+    column: &ArrayRef,
+    count: usize,
+    at: &dyn Fn(usize) -> Option<usize>,
+    remaining: usize,
+    context: &super::NativeExecutionContext<'_>,
+) -> Result<bool> {
+    use vortex::array::arrays::primitive::PrimitiveArrayExt as _;
+    let Some(dict) = column.as_opt::<Dict>() else {
+        return Ok(false);
+    };
+    let values = dict.values();
+    if values.dtype() != column.dtype() || column.dtype().is_nullable() {
+        return Ok(false);
+    }
+    let Some(plain) = super::resident_codes(dict.codes(), column.len()) else {
+        return Ok(false);
+    };
+    let nested = remaining > 1 && values.is::<Dict>();
+    if !nested {
+        let proved = match values.dtype() {
+            DType::Decimal(..) => narrow_coefficients(values),
+            _ => resident_part(values),
+        };
+        if !proved {
+            return Ok(false);
+        }
+    }
+    match_each_integer_ptype!(plain.ptype(), |T| {
+        let codes = plain.as_slice::<T>();
+        let value = |i| {
+            let code = *codes.get(at(i)?)?;
+            usize::try_from(i128::from(code))
+                .ok()
+                .filter(|&index| index < values.len())
+        };
+        if nested {
+            return checked_codes(values, count, &value, remaining - 1, context);
+        }
+        for i in 0..count {
+            super::check(i, context)?;
+            if value(i).is_none() {
+                return Ok(false);
+            }
+        }
+    });
+    Ok(true)
+}
+
 struct Part {
     start: usize,
     values: Buffer<i128>,

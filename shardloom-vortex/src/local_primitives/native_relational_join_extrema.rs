@@ -290,6 +290,9 @@ fn accumulate<T: Copy>(
     bounds: impl Fn(usize, Bounds) -> T,
     merge: fn(&mut T, T),
 ) -> Result<()> {
+    if witnesses.len() == 0 {
+        index.admit_build_slots(batch.key(0)?, context.cancellation())?;
+    }
     let key = signed_values(batch.key(0)?);
     let column = signed_values(batch.key(1)?);
     for row in 0..batch.array.len() {

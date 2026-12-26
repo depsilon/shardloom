@@ -5,6 +5,7 @@ use super::{
     Spec, accumulate_numeric, failed, update,
 };
 use crate::local_primitives::{
+    native_relational_batch::Batch,
     native_relational_matches::{BoundKeys, MeasureInput, Measures},
     native_relational_rows::Rows,
 };
@@ -46,6 +47,45 @@ impl super::Program {
 }
 
 impl Aggregate<'_> {
+    pub(in crate::local_primitives) fn count_key_name(&self, dtype: &DType) -> Result<&str> {
+        match (&self.spec.groups[..], &self.spec.measures[..]) {
+            ([(name, key)], [m])
+                if key == dtype && m.function == Function::Count && self.spec.admits_matches() =>
+            {
+                Ok(name)
+            }
+            _ => Err(failed("grouped COUNT key or measure changed")),
+        }
+    }
+
+    pub(in crate::local_primitives) fn consume_join_counts(
+        &mut self,
+        batch: &Batch,
+        weights: &[u64],
+        dtype: &DType,
+        context: &NativeExecutionContext<'_>,
+        batch_rows: usize,
+    ) -> Result<()> {
+        self.prepare_compact_dtype(dtype, context)?;
+        let ordinals = self
+            .groups
+            .as_mut()
+            .ok_or_else(|| failed("missing grouped COUNT state"))?
+            .intern_rows(batch, context, batch_rows)?;
+        self.reserve_states_dtype(dtype, context)?;
+        self.add_count_weights(
+            &ordinals.values,
+            weights.iter().copied(),
+            super::count_weights::Origin::Input,
+            context,
+        )?;
+        #[cfg(all(test, debug_assertions))]
+        crate::local_primitives::native_relational_observation::record(|c| {
+            c.join_count_weights += weights.len() as u64;
+        });
+        Ok(())
+    }
+
     pub(in crate::local_primitives) fn consume_matches(
         &mut self,
         input: &BoundKeys<'_>,

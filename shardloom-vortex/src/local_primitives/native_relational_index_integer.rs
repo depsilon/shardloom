@@ -1,15 +1,88 @@
-//! Direct addressing into a complete native index. The directory borrows the
-//! index's exact entry numbers, never representative positions or hash values.
+//! Direct addressing by exact entry number. During build only positive hits
+//! are authoritative. A sealed directory can also prove absence.
 
 use super::super::{
-    native_capacity::bytes,
+    native_capacity::{bytes, has_headroom},
     native_relational_batch::{Table, failed},
+    native_relational_keys::KeyColumn,
     native_relational_matches::IntegerKey,
 };
 use super::{EMPTY, Ordinals, ReservedVec, Result, RowIndex};
 use crate::resident_session::NativeExecutionContext;
 
 pub(in super::super) const MIN_KEYS: usize = 128;
+
+// A first page bounds the reservation, never the legal domain. Rehashing
+// moves buckets, but each entry keeps its ordinal for the life of the build.
+// Empty, out-of-page and unrepresentable entries keep using the exact index.
+pub(super) struct BuildSlots {
+    minimum: i64,
+    entries: ReservedVec<u32>,
+}
+
+impl BuildSlots {
+    pub(super) fn prepare(
+        key: &KeyColumn,
+        memory: &shardloom_exec::live_memory::LiveMemoryPool,
+        cancellation: &shardloom_exec::compute_pool::CancellationToken,
+    ) -> Result<Option<Self>> {
+        const MAX_SLOTS: usize = 1 << 20;
+        let KeyColumn::Numeric(owner) = key else {
+            return Ok(None);
+        };
+        let Some((values, valid)) = owner.i64_values_with_validity() else {
+            return Ok(None);
+        };
+        // Avoid a second pass on small or ordered pages. This sample only
+        // controls allocation. It is never evidence for logical ordering.
+        if values.len() < 1024
+            || !values[..64]
+                .windows(2)
+                .enumerate()
+                .any(|(i, pair)| pair[0] > pair[1] && valid.value(i) && valid.value(i + 1))
+        {
+            return Ok(None);
+        }
+        let limit = values.len().saturating_mul(32).min(MAX_SLOTS);
+        let Some((low, span)) = owner.bounded_integer_range(limit, cancellation)? else {
+            return Ok(None);
+        };
+        // Leave room at both edges for keys omitted by the first page.
+        let len = (span + span.div_ceil(16)).min(limit);
+        let minimum = i64::try_from(low - ((len - span) / 2) as i128).unwrap_or(i64::MIN);
+        if !has_headroom(memory, bytes::<u32>(len)?) {
+            return Ok(None);
+        }
+        let Some(mut entries) = ReservedVec::try_with_capacity(memory, len)? else {
+            return Ok(None);
+        };
+        while entries.values.len() < len {
+            cancellation.check()?;
+            entries
+                .values
+                .resize((entries.values.len() + 4096).min(len), u32::MAX);
+        }
+        Ok(Some(Self { minimum, entries }))
+    }
+
+    fn offset(&self, key: i64) -> Option<usize> {
+        usize::try_from(i128::from(key) - i128::from(self.minimum)).ok()
+    }
+
+    pub(super) fn entry(&self, key: i64) -> Option<usize> {
+        let entry = *self.entries.values.get(self.offset(key)?)?;
+        (entry != u32::MAX).then_some(entry as usize)
+    }
+
+    pub(super) fn remember(&mut self, key: i64, entry: usize) {
+        if let Some(offset) = self.offset(key)
+            && let Some(slot) = self.entries.values.get_mut(offset)
+            && let Ok(entry) = u32::try_from(entry)
+        {
+            *slot = entry;
+        }
+    }
+}
 
 pub(in super::super) enum Directory {
     Ordered(Ordinals),

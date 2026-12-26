@@ -1378,7 +1378,7 @@ impl Execution<'_, '_> {
     }
 }
 
-fn record_replay_capture(
+pub(super) fn record_replay_capture(
     copied: &replay::CopyStats,
     context: &NativeExecutionContext<'_>,
 ) -> Result<()> {

@@ -1,6 +1,7 @@
-//! One first-occurrence index for signed semi and anti joins. A plain
+//! One first-occurrence index for signed join summaries. A plain
 //! existence test pays only for the key. An ordered test adds its two
-//! extrema at that same ordinal. Neither retains a producer's buffers.
+//! extrema at that same ordinal. Grouped COUNT adds a frequency instead.
+//! None retains a producer's buffers.
 
 use super::super::{
     native_relational_keys::{Cell, KeyColumn, ordinal, signed_key_hash},
@@ -87,6 +88,7 @@ impl<T: Copy> Witnesses<T> {
             if insert.insert_unique(position, |_| Ok(()))? != (position, true) {
                 return Err(failed("ordered existence keys changed before hashing"));
             }
+            index.remember_build_entry(entry.key, position);
         }
         self.sequence = None;
         Ok(())
@@ -138,12 +140,17 @@ impl<T: Copy> Witnesses<T> {
             }
         }
         let entries = &mut self.entries;
+        if let Some(position) = index.build_entry(key) {
+            update(&mut entries.values[position].value, value);
+            return Ok(());
+        }
         let insert =
             index.prepare_insert(signed_key_hash(key), context.cancellation(), |prior| {
                 Ok(entries.values[prior].key == key)
             })?;
         let (position, fresh) =
             insert.insert_unique(entries.values.len(), |_| entries.push(Entry { key, value }))?;
+        index.remember_build_entry(key, position);
         if !fresh {
             update(&mut entries.values[position].value, value);
         }
@@ -171,29 +178,53 @@ impl<T: Copy> Witnesses<T> {
     pub(super) fn value(&self, position: usize) -> &T {
         &self.entries.values[position].value
     }
-}
 
-impl Witnesses<()> {
     pub(super) fn build(
         &mut self,
-        spec: &Spec,
+        columns: &[String],
         index: &mut RowIndex,
         array: ArrayRef,
+        initial: T,
+        update: impl Fn(&mut T, T) + Copy,
         context: &NativeExecutionContext<'_>,
     ) -> Result<()> {
-        let batch = Batch::new(array, &spec.right_keys, context)?;
+        let batch = Batch::new(array, columns, context)?;
+        self.build_rows(
+            index,
+            &batch,
+            0..batch.array.len(),
+            initial,
+            update,
+            context,
+        )
+    }
+
+    pub(super) fn build_rows(
+        &mut self,
+        index: &mut RowIndex,
+        batch: &Batch,
+        rows: impl Iterator<Item = usize>,
+        initial: T,
+        update: impl Fn(&mut T, T) + Copy,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<()> {
+        if self.len() == 0 {
+            index.admit_build_slots(batch.key(0)?, context.cancellation())?;
+        }
         let key = signed_values(batch.key(0)?);
-        for row in 0..batch.array.len() {
-            if row.is_multiple_of(1024) {
+        for (position, row) in rows.enumerate() {
+            if position.is_multiple_of(1024) {
                 context.check_cancelled()?;
             }
             if let Some(k) = key(row)? {
-                self.observe(index, k, (), |(), ()| {}, context)?;
+                self.observe(index, k, initial, update, context)?;
             }
         }
         context.check_cancelled()
     }
+}
 
+impl Witnesses<()> {
     // No payload addresses the ordinal of a plain existence key. Once the
     // complete index proves membership, its order is the only owner needed.
     pub(super) fn seal(
@@ -217,6 +248,41 @@ impl Witnesses<()> {
         }
         Ok(())
     }
+}
+
+/// Build necessary membership for the opposite input. The original
+/// records, including NULL keys and all repeats, stay with the replay owner.
+/// Only the immutable membership can outlive this temporary directory.
+pub(in crate::local_primitives) fn probe_domain(
+    spec: &Spec,
+    records: &[ArrayRef],
+    context: &NativeExecutionContext<'_>,
+) -> Result<Vec<super::super::native_relational_probe_filter::ProbeRuntimeFilter>> {
+    let mut keys = Witnesses::new(context.memory())?;
+    let mut index = RowIndex::for_set(context.memory())?;
+    for record in records {
+        context.check_cancelled()?;
+        keys.build(
+            &spec.left_keys,
+            &mut index,
+            record.clone(),
+            (),
+            |(), ()| {},
+            context,
+        )?;
+    }
+    keys.seal(&mut index, context)?;
+    let filters = super::super::native_relational_probe_filter::build_probe_filters(
+        spec.kind,
+        spec.asof.is_some(),
+        spec.right_keys.iter(),
+        true,
+        &keys,
+        &index,
+        context,
+    )?;
+    context.record_native_join_work(&index.join_work()?)?;
+    Ok(filters)
 }
 
 impl<T> BuildKeys for Witnesses<T> {

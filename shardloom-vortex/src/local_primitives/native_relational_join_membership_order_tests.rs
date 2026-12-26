@@ -209,7 +209,7 @@ fn signed_membership_uses_the_sealed_index_for_both_matches_and_misses() {
                             join.build(signed_input(part, 0, i % 3), context, 3)?;
                         }
                         let mut join = join.into_shared(&probe_schema(), context)?;
-                        let Some(Existence::Signed(keys)) = &join.existence else {
+                        let Some(Summary::Signed(keys)) = &join.summary else {
                             panic!("signed semi / anti keys");
                         };
                         assert_eq!(join.right.rows(), 0);

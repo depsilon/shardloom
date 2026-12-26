@@ -399,36 +399,54 @@ impl Function {
         row: usize,
         scratch: &mut MemoryLease,
     ) -> Result<Value<'static>> {
-        let argument = integer(&columns[1].cell(row)?)?;
+        let window = self.text_window(|index| integer(&columns[index].cell(row)?))?;
+        let slice = window.apply(value);
+        output(scratch, slice.len(), || slice.to_owned())
+    }
+
+    // Preserve the order of argument errors. Only the ordinary row kernel
+    // reports a bad bound, after its row's NULL checks.
+    fn text_window(&self, mut argument: impl FnMut(usize) -> Result<i128>) -> Result<TextWindow> {
+        let first = argument(1)?;
         let (start, count) = if matches!(self, Self::Substr) {
-            if argument < 1 {
+            if first < 1 {
                 return Err(failed("substring requires a 1-based positive start"));
             }
             (
-                usize::try_from(argument - 1).map_err(vortex_error)?,
-                usize::try_from(integer(&columns[2].cell(row)?)?).map_err(vortex_error)?,
+                Some(usize::try_from(first - 1).map_err(vortex_error)?),
+                usize::try_from(argument(2)?).map_err(vortex_error)?,
             )
         } else {
-            let count = usize::try_from(argument).map_err(vortex_error)?;
             (
-                if matches!(self, Self::Right) {
-                    value.chars().count().saturating_sub(count)
-                } else {
-                    0
-                },
-                count,
+                (!matches!(self, Self::Right)).then_some(0),
+                usize::try_from(first).map_err(vortex_error)?,
             )
         };
-        // Locate UTF8 boundaries without a decoded character vector.
+        Ok(TextWindow { start, count })
+    }
+}
+
+struct TextWindow {
+    // None counts characters back from the end of the value.
+    start: Option<usize>,
+    count: usize,
+}
+
+impl TextWindow {
+    fn apply<'a>(&self, value: &'a str) -> &'a str {
+        let start = self
+            .start
+            .unwrap_or_else(|| value.chars().count().saturating_sub(self.count));
         let begin = value
             .char_indices()
             .nth(start)
             .map_or(value.len(), |(index, _)| index);
-        let end = value[begin..]
+        let rest = &value[begin..];
+        let end = rest
             .char_indices()
-            .nth(count)
-            .map_or(value.len(), |(index, _)| begin + index);
-        output(scratch, end - begin, || value[begin..end].to_owned())
+            .nth(self.count)
+            .map_or(rest.len(), |(index, _)| index);
+        &rest[..end]
     }
 }
 

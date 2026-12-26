@@ -4,6 +4,9 @@ use crate::local_primitives::native_relational_probe_filter::apply_membership_ma
 #[path = "native_relational_join_membership_order_tests.rs"]
 mod membership_order_tests;
 
+#[path = "native_relational_join_build_slots_tests.rs"]
+mod build_slot_tests;
+
 #[path = "native_relational_join_run_tests.rs"]
 mod run_tests;
 

@@ -228,6 +228,36 @@ def check_surfaces(test):
                         test.assertEqual(field.nullable, field.name not in ("row_id", "rows"))
 
 
+def check_text_alternatives(test):
+    """Use the same character expression in independent equality alternatives."""
+    import shardloom as sl
+
+    client = sl.ShardLoomClient(transport="native", memory_bytes=128 << 20, max_parallelism=2)
+    test.addCleanup(client.close)
+    expr = test.native.Expression
+    prefix = expr.call("substr", [expr.column("value"), expr.literal(1), expr.literal(2)])
+    choices = (" A", " C", "İß", "a")
+    condition = ((prefix == expr.literal(choices[0])) | (prefix == expr.literal(choices[1]))
+                 | (prefix == expr.literal(choices[2])) | (prefix == expr.literal(choices[3])))
+    text = "substr(value,1,2)"
+    predicate = " OR ".join(f"{text} = '{item}'" for item in choices)
+    for profile in ("dictionary", "flat", "all-null", "empty"):
+        with test.subTest(profile=profile):
+            path = FIXTURES / f"{profile}.vortex"
+            frame = sl.read_vortex(path, client=client).where(predicate).select(
+                "row_id", f"{text} AS prefix").sort("row_id", nulls="last")
+            typed = test.native.Relation.scan(str(path)).filter(condition).project(
+                [("row_id", expr.column("row_id")), ("prefix", prefix)]).sort([("row_id", False, "last")])
+            statement = (f"SELECT row_id,{text} AS prefix FROM '{path}' "
+                         f"WHERE {text} IN (' A',' C','İß','a') ORDER BY row_id ASC NULLS LAST")
+            expected = [dict(row_id=row["row_id"], prefix=row["value"][:2])
+                        for row in population("public", profile)
+                        if row["value"] is not None and row["value"][:2] in choices]
+            for table in test.all_surfaces(frame, typed, statement):
+                test.assertEqual(table.column_names, ["row_id", "prefix"])
+                test.assertEqual(table.to_pylist(), expected)
+
+
 def check_owned_and_changed_source(test):
     with tempfile.TemporaryDirectory(prefix="shardloom-dictionary-owned-") as directory:
         root = Path(directory)

@@ -159,6 +159,74 @@ fn remap(filter: &ProbeRuntimeFilter, spec: &Spec, target: Side) -> Option<Probe
     })
 }
 
+#[derive(Default)]
+pub(super) struct Filters {
+    pub(super) probe: Vec<ProbeRuntimeFilter>,
+    pub(super) build: Vec<ProbeRuntimeFilter>,
+    pub(super) after_match: Option<ProbeRuntimeFilter>,
+    deferred: Option<ProbeRuntimeFilter>,
+    check_text: bool,
+}
+
+impl Filters {
+    /// Never use unproved build values to remove earlier matches. Invalid
+    /// bytes may appear on a row that is never selected, so an inconclusive
+    /// proof must leave both the original build and its diagnostics intact.
+    pub(super) fn select(
+        &mut self,
+        fields: &[(String, DType)],
+        array: super::ArrayRef,
+        context: &super::NativeExecutionContext<'_>,
+    ) -> super::Result<super::ArrayRef> {
+        if self.check_text {
+            for (name, dtype) in fields {
+                if !matches!(dtype, DType::Utf8(_)) {
+                    continue;
+                }
+                let column = super::super::logical_field_from_native_array(&array, name)?;
+                if super::super::native_payload::validate_selection(&column, None, dtype, context)
+                    .is_err()
+                {
+                    context.check_cancelled()?;
+                    self.probe.clear();
+                    self.deferred = None;
+                    self.check_text = false;
+                    return Ok(array);
+                }
+            }
+        }
+        match &self.deferred {
+            Some(predicate) => super::scan::filter_checked_build(predicate, array, context),
+            None => Ok(array),
+        }
+    }
+}
+
+fn small_text_build(prepared: &PreparedVortexRelational, right: &Node) -> bool {
+    matches!(
+        right.semantic_kind(),
+        NodeKind::Scan {
+            source: ScanSource::File(_),
+            plan,
+            residual: None,
+            ..
+        } if plan.source_order_limit.is_none()
+            && plan.source_order_offset == 0
+            && plan.residual_predicate.is_none()
+            && plan.embedded_derived_column_rewrites.is_empty()
+    ) && right
+        .upper_rows(&prepared.sources)
+        .is_some_and(|rows| rows <= super::BATCH_ROWS as u64)
+        && right
+            .fields
+            .iter()
+            .all(|(_, dtype)| safe_storage(dtype) || matches!(dtype, DType::Utf8(_)))
+        && right
+            .fields
+            .iter()
+            .any(|(_, dtype)| matches!(dtype, DType::Utf8(_)))
+}
+
 /// A later join can constrain a build column that is unrelated to this
 /// join's key. Build the earlier index from the remaining rows, then let
 /// that index generate its own probe filters. Both joins still check matches.
@@ -169,8 +237,8 @@ pub(super) fn input_filters(
     right: &Node,
     spec: &Spec,
     downstream: &[ProbeRuntimeFilter],
-) -> (Vec<ProbeRuntimeFilter>, Vec<ProbeRuntimeFilter>) {
-    if downstream.is_empty()
+) -> Filters {
+    if downstream.is_empty() && spec.domains.is_none()
         || spec.condition.is_some()
         || spec.asof.is_some()
         || !matches!(
@@ -178,9 +246,12 @@ pub(super) fn input_filters(
             Kind::Inner | Kind::LeftSemi | Kind::Left | Kind::LeftAnti
         )
     {
-        return Default::default();
+        return Filters::default();
     }
     let mut proof = ProbeValidation::new(prepared, left, fact_probe_filter_target(left), metrics);
+    let small = spec.kind == Kind::Inner
+        && !spec.right_keys.is_empty()
+        && small_text_build(prepared, right);
     // Hidden keys and validation-only fields still belong to this join.
     let can_probe = spec.left_keys.iter().all(|name| proof.probe_name(name))
         && spec.columns.iter().all(|(side, name)| match side {
@@ -189,27 +260,47 @@ pub(super) fn input_filters(
                 .fields
                 .iter()
                 .find(|(field, _)| field == name)
-                .is_some_and(|(_, dtype)| proof.build(dtype)),
+                .is_some_and(|(_, dtype)| {
+                    proof.build(dtype) || small && matches!(dtype, DType::Utf8(_))
+                }),
         });
-    let mut probe = Vec::new();
-    let mut build = Vec::new();
+    let mut filters = Filters::default();
     let mut can_build = None;
-    for filter in downstream {
+    for filter in downstream
+        .iter()
+        .chain(spec.domains.as_deref().unwrap_or_default())
+    {
         if can_probe && let Some(mapped) = remap(filter, spec, Side::Left) {
-            probe.push(mapped);
+            filters.probe.push(mapped);
         } else if spec.kind == Kind::Inner
             && !spec.right_keys.is_empty()
             && filter.selective_for_build()
-            && *can_build.get_or_insert_with(|| {
-                validated_input(prepared, right, false) && validated_input(prepared, left, true)
-            })
             && let Some(mapped) = remap(filter, spec, Side::Right)
         {
-            build.push(mapped);
+            if *can_build.get_or_insert_with(|| {
+                validated_input(prepared, right, false)
+                    && (validated_input(prepared, left, true)
+                        || proof.typed_fact
+                            && left.fields.iter().all(|(_, dtype)| intake_validated(dtype)))
+            }) {
+                filters.build.push(mapped);
+            } else if small
+                && can_probe
+                && filters.deferred.is_none()
+                && mapped.membership.is_none()
+                && mapped.key_predicate.is_some()
+            {
+                filters.deferred = Some(mapped);
+            } else if filters.after_match.is_none() && mapped.membership.is_some() {
+                // The match still owes its validation. Keep the existing
+                // build and restrict only the final payload transfer.
+                filters.after_match = Some(mapped);
+            }
         }
     }
-    if !probe.is_empty() {
+    filters.check_text = small && (filters.deferred.is_some() || !filters.probe.is_empty());
+    if !filters.probe.is_empty() {
         proof.record(metrics);
     }
-    (probe, build)
+    filters
 }
