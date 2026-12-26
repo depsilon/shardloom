@@ -260,6 +260,14 @@ trait Operator: Send + Sync + 'static {
     const ORDERED_CONSUMER: bool = false;
     type State: Send + 'static;
     fn begin(&self, context: &NativeExecutionContext<'_>) -> Result<Self::State>;
+    fn seal(
+        &self,
+        state: Self::State,
+        _: &NativeExecutionContext<'_>,
+        _: usize,
+    ) -> Result<Self::State> {
+        Ok(state)
+    }
     fn consume(
         &self,
         state: &mut Self::State,
@@ -303,6 +311,16 @@ where
         + 'static,
 {
     type State = Aggregate<'static>;
+
+    fn seal(
+        &self,
+        state: Self::State,
+        context: &NativeExecutionContext<'_>,
+        batch_rows: usize,
+    ) -> Result<Self::State> {
+        self.spec.seal_range(state, context, batch_rows)
+    }
+
     fn begin(&self, context: &NativeExecutionContext<'_>) -> Result<Self::State> {
         self.spec.start(context.memory())
     }
@@ -476,7 +494,7 @@ impl Admitted<'_> {
                     let read = work.read(&reader, range, ctx, &mut |array| {
                         operator.consume(&mut state, array, ctx, batch_rows, emit)
                     })?;
-                    Ok((read, state))
+                    Ok((read, operator.seal(state, ctx, batch_rows)?))
                 },
                 consume,
                 |(read, state)| {
