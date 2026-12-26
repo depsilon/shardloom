@@ -1059,6 +1059,10 @@ impl<'p, 'i> Execution<'p, 'i> {
             consume(array)?;
             checked_add(&mut rows, array.len() as u64)
         })?;
+        self.record_replay_pass(rows)
+    }
+
+    fn record_replay_pass(&self, rows: u64) -> Result<()> {
         let mut report = self.report.borrow_mut();
         checked_add(&mut report.replay_passes, 1)?;
         checked_add(&mut report.replay_rows, rows)

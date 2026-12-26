@@ -2,8 +2,9 @@
 //! probe domain to a later build without duplicating either input or probe.
 
 use super::{
-    ArrayRef, JoinBuildInput, Metrics, NativeExecutionContext, Node, PreparedVortexRelational,
-    Result, join_probe, join_witnesses,
+    ArrayRef, JoinBuildInput, Metrics, NativeExecutionContext, Node, NodeKind,
+    PreparedVortexRelational, Result, join_probe, join_witnesses, native_pipeline,
+    native_relational_aggregate::{Aggregate, Program},
     native_relational_join::{self, Join, Spec},
     native_relational_probe_filter::ProbeRuntimeFilter,
     probe_domain, scan_parallel, source_path,
@@ -162,6 +163,95 @@ impl Execution<'_, '_, '_> {
             #[cfg(test)]
             cost,
         })
+    }
+
+    /// An ordinary join may have a calculated projection, predicate or
+    /// decimal measure that needs its output values, rather than positions.
+    /// Keep that work on the probe's owner through the exact reduction.
+    pub(super) fn reduce_probe(
+        &self,
+        node: &Node,
+        program: &Program,
+        count_partial: bool,
+    ) -> Result<Option<Aggregate<'static>>> {
+        use crate::relational_query::VortexRelationalJoinKind as Kind;
+        #[cfg(test)]
+        if join_cost::is_active() {
+            return Ok(None);
+        }
+        let Some((NodeKind::Join { left, right, spec }, after)) =
+            source_path::WorkerSteps::after_join(node)
+        else {
+            return Ok(None);
+        };
+        // Do not bypass a nested join's domain, paired witnesses, or a
+        // cyclic membership plan. The scan can remove rows but cannot expand.
+        if !matches!(
+            spec.kind,
+            Kind::Inner | Kind::Left | Kind::Right | Kind::Full
+        ) || !spec.admits_positions()
+            || !source_path::bounded_by_scan(left)
+        {
+            return Ok(None);
+        }
+        let Self {
+            prepared,
+            context,
+            metrics,
+            batch_rows,
+            ..
+        } = *self;
+        context.check_cancelled()?;
+        native_pipeline::record_operator(metrics)?;
+        let sealed = self.build(left, right, spec, None, &[], None)?;
+        let output = move |state: &mut Aggregate<'static>,
+                           array: ArrayRef,
+                           ctx: &NativeExecutionContext<'_>,
+                           rows: usize| {
+            after.apply(array, ctx, &mut |array| {
+                state.consume_batch(&array, ctx, rows, count_partial)
+            })
+        };
+        if sealed.captured.is_none()
+            && let Some(chain) = source_path::ScanPath::build(prepared, left, &sealed.filters)
+            && let Some(admitted) = chain.admit(prepared, context, metrics)?
+            && sealed.join.match_bound(admitted.source_rows()).is_some()
+        {
+            let join = std::sync::Arc::new(sealed.join.into_shared(&left.fields, context)?);
+            let worker = std::sync::Arc::clone(&join);
+            let output = std::sync::Arc::new(output);
+            let apply = std::sync::Arc::clone(&output);
+            let mut state = admitted.reduce(
+                &chain,
+                prepared,
+                context,
+                metrics,
+                batch_rows,
+                program,
+                false,
+                move |state, array, ctx, rows| {
+                    worker
+                        .consume_shared(array, ctx, rows, &mut |joined| {
+                            apply(state, joined, ctx, rows)
+                        })
+                        .map(|_| ())
+                },
+            )?;
+            // All ranges have published their match bits. Only the caller
+            // appends unmatched build rows and finalizes the result.
+            join.finish(context, batch_rows, &mut |array| {
+                output(&mut state, array, context, batch_rows)
+            })?;
+            context.record_native_join_work(&join.join_work()?)?;
+            return Ok(Some(state));
+        }
+        // The build may have consumed a single-use input. Keep that index
+        // and any captured probe if the source cannot lend independent ranges.
+        let mut state = program.start(context.memory())?;
+        self.probe(sealed, &mut |array| {
+            output(&mut state, array, context, batch_rows)
+        })?;
+        Ok(Some(state))
     }
 
     pub(super) fn probe(

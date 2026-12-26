@@ -149,17 +149,17 @@ pub(super) fn walk<'a>(
     fields: Fields<'a>,
     visit: impl FnMut(Step<'a>) -> Option<()>,
 ) -> Option<Source<'a>> {
-    walk_until(kind, fields, None, visit)
+    walk_until(kind, fields, |_| false, visit)
 }
 
 fn walk_until<'a>(
     mut kind: &'a NodeKind,
     mut fields: Fields<'a>,
-    boundary: Option<&NodeKind>,
+    boundary: impl Fn(&NodeKind) -> bool,
     mut visit: impl FnMut(Step<'a>) -> Option<()>,
 ) -> Option<Source<'a>> {
     loop {
-        if boundary.is_some_and(|target| std::ptr::eq(kind, target)) {
+        if boundary(kind) {
             return Some(Source { kind, fields });
         }
         let input = match kind {
@@ -217,19 +217,44 @@ impl WorkerSteps {
         });
     }
 
+    /// Stop at the ordinary join. Only complete, row-local consumers can
+    /// move with its probe. An ordered limit, observation or effect stays put.
+    pub(super) fn after_join(node: &Node) -> Option<(&NodeKind, Self)> {
+        let mut steps = Self::default();
+        let source = walk_until(
+            &node.kind,
+            &node.fields,
+            |kind| matches!(kind, NodeKind::Join { .. }),
+            |step| {
+                if matches!(step, Step::ProjectionKernel(_)) {
+                    return None;
+                }
+                steps.push(step);
+                Some(())
+            },
+        )?;
+        steps.0.reverse();
+        Some((source.kind, steps))
+    }
+
     /// The join plan has already checked which projections it can execute
     /// on positions. A representation decline replays the original bound
     /// programs, including terminal arithmetic, in producer order.
     pub(super) fn projections(node: &Node, producer: &Node) -> Result<Self> {
         let mut steps = Self::default();
         let target = &producer.kind;
-        let source = walk_until(&node.kind, &node.fields, Some(target), |step| {
-            let Step::Project(..) = step else {
-                return None;
-            };
-            steps.push(step);
-            Some(())
-        });
+        let source = walk_until(
+            &node.kind,
+            &node.fields,
+            |kind| std::ptr::eq(kind, target),
+            |step| {
+                let Step::Project(..) = step else {
+                    return None;
+                };
+                steps.push(step);
+                Some(())
+            },
+        );
         if !source.is_some_and(|source| std::ptr::eq(source.kind, target)) {
             return Err(super::failed("direct join projection contract changed"));
         }

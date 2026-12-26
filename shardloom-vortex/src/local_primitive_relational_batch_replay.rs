@@ -106,7 +106,9 @@ pub(super) struct Recorder<'p, 's> {
 }
 
 pub(super) enum Completed {
-    Resident(ReservedVec<ArrayRef>),
+    // Completed batches are immutable. All readers share one credited
+    // directory and the retained owners of its native values.
+    Resident(std::sync::Arc<ReservedVec<ArrayRef>>),
     #[cfg(feature = "vortex-write")]
     Stored(native_relational_spill::Replay),
 }
@@ -326,7 +328,7 @@ impl<'p, 's> Recorder<'p, 's> {
                 ordering.retain(context)?.into_replay(context)?,
             ));
         }
-        Ok(Completed::Resident(self.resident))
+        Ok(Completed::Resident(std::sync::Arc::new(self.resident)))
     }
 }
 
@@ -392,11 +394,19 @@ impl Completed {
         context: &NativeExecutionContext<'_>,
         consume: &mut dyn FnMut(&ArrayRef) -> Result<()>,
     ) -> Result<()> {
+        let rows = self.read(dtype, metrics, context, consume)?;
+        self.record_pass(rows, context)
+    }
+
+    pub(super) fn record_pass(
+        &self,
+        rows: u64,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<()> {
         use shardloom_core::native_io_decisions::{
             NativeIoCapability, NativeIoDecisionOutcome, NativeIoDecisionReason,
             NativeIoObservedWork,
         };
-        let rows = self.read(dtype, metrics, context, consume)?;
         context.record_capability_decision(
             NativeIoCapability::NativeReplay,
             NativeIoDecisionOutcome::Executed,

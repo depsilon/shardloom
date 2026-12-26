@@ -19,7 +19,7 @@ use super::{
 use std::{ops::Range, sync::Arc};
 
 const SPLIT_ROWS: u64 = scan::SCAN_ROWS as u64;
-const PER_WORKER_VORTEX_BUDGET_BYTES: u64 = 512 * 1024;
+pub(super) const PER_WORKER_VORTEX_BUDGET_BYTES: u64 = 512 * 1024;
 
 enum Target<'a> {
     File(&'a PreparedVortexSource),
@@ -584,7 +584,17 @@ pub(super) fn run_parallel_aggregate(
     }
 
     let Some(chain) = ScanPath::build(prepared, input, &[]) else {
-        return Ok(None);
+        if domain.is_some() || !spec.merges_exact_ranges() {
+            return Ok(None);
+        }
+        return super::join_stage::Execution {
+            prepared,
+            context,
+            metrics,
+            batch_rows,
+            parameter: None,
+        }
+        .reduce_probe(input, spec, count_partial);
     };
     // A borrowed producer must release its batch on the consuming thread.
     // Ordered reductions over those batches use the ordinary streaming scan.

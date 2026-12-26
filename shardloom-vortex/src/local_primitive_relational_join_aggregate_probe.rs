@@ -71,23 +71,11 @@ impl Execution {
         })
     }
 
-    // Every probe through a repeating index produces at most the build
-    // length in positions. That length is at least two for duplicates,
-    // so it also covers a single missing position. Unmatched build rows
-    // are added once by the coordinator after all checked partial merges.
     pub(super) fn bounded_matches(&self, rows: u64) -> bool {
         self.stages
             .values
             .iter()
-            .try_fold(rows, |bound, stage| {
-                if let Some(limit) = stage.join.count_bound() {
-                    bound.checked_mul(limit)
-                } else if stage.join.at_most_one_position() {
-                    Some(bound)
-                } else {
-                    bound.checked_mul(u64::try_from(stage.join.right_table().rows()).ok()?)
-                }
-            })
+            .try_fold(rows, |bound, stage| stage.join.match_bound(bound))
             .is_some()
     }
 
