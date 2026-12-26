@@ -5,7 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use shardloom_core::Result;
+use shardloom_core::{Result, ShardLoomError};
 use shardloom_exec::{
     compute_pool::CancellationToken,
     live_memory::{LiveMemoryPool, MemoryLease},
@@ -225,11 +225,16 @@ impl Admission {
                 .iter()
                 .position(|entry| entry.id == id)
                 .expect("admitted waiter owns its queue entry");
-            if state.snapshot.closed || cancellation.is_cancelled() {
+            let stopped = cancellation.check().err().or_else(|| {
+                state.snapshot.closed.then(|| ShardLoomError::Cancelled(
+                    "serving admission closed before execution; fallback execution was not attempted".into(),
+                ))
+            });
+            if let Some(error) = stopped {
                 Self::remove_waiter(&mut state, position);
                 state.snapshot.cancelled_queued_calls += 1;
                 self.changed.notify_all();
-                return Err(resident_error("serving request cancelled before execution"));
+                return Err(error);
             }
             let first = state.queue.iter().position(|entry| entry.class == class) == Some(position);
             if first && self.has_capacity(&state, class) {

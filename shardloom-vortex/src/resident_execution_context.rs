@@ -2,6 +2,7 @@
 
 use super::{
     CallClass, RuntimeOwner, SourceIdentity,
+    exclusive_admission::ExclusivePermit,
     io_ownership::{IoBudget, IoScope},
     resident_error,
     serving_admission::Permit,
@@ -14,7 +15,7 @@ use shardloom_exec::{
 };
 use std::{
     sync::{
-        Arc, Mutex, MutexGuard, OnceLock, RwLock,
+        Arc, Mutex, OnceLock, RwLock,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
@@ -41,7 +42,10 @@ use vortex::{
 };
 
 enum Gate<'a> {
-    Exclusive(MutexGuard<'a, ()>, Duration),
+    Exclusive {
+        _permit: ExclusivePermit<'a>,
+        queue: Duration,
+    },
     Serving(Permit),
     Worker {
         lanes: usize,
@@ -173,11 +177,11 @@ impl RuntimeOwner {
         let gate = if let Some(admission) = &self.serving {
             Gate::Serving(admission.admit(class, 0, &cancellation)?)
         } else {
-            let guard = self
-                .admission
-                .lock()
-                .map_err(|_| resident_error("session admission poisoned"))?;
-            Gate::Exclusive(guard, queued.elapsed())
+            let permit = self.admission.enter(&cancellation)?;
+            Gate::Exclusive {
+                _permit: permit,
+                queue: queued.elapsed(),
+            }
         };
         self.begin(class, cancellation, gate)
     }
@@ -198,18 +202,17 @@ impl RuntimeOwner {
         if self.serving.is_some() {
             return Ok(None);
         }
-        let guard = match self.admission.try_lock() {
-            Ok(guard) => guard,
-            Err(std::sync::TryLockError::WouldBlock) => return Ok(None),
-            Err(std::sync::TryLockError::Poisoned(_)) => {
-                return Err(resident_error("session admission poisoned"));
-            }
+        let Some(permit) = self.admission.try_enter()? else {
+            return Ok(None);
         };
         crate::application_batch::check_application_callback_reentry()?;
         self.begin(
             CallClass::General,
             cancellation.clone(),
-            Gate::Exclusive(guard, Duration::ZERO),
+            Gate::Exclusive {
+                _permit: permit,
+                queue: Duration::ZERO,
+            },
         )
         .map(Some)
     }
@@ -239,7 +242,7 @@ impl RuntimeOwner {
             None
         };
         #[cfg(all(feature = "vortex-local-primitives", unix))]
-        let compare_work = if matches!(&gate, Gate::Exclusive(..)) {
+        let compare_work = if matches!(&gate, Gate::Exclusive { .. }) {
             self.memory.reserve(256).ok().and_then(|credit| {
                 self.session
                     .get_opt::<CompareWork>()?
@@ -281,7 +284,7 @@ impl NativeExecutionContext<'_> {
         (self.class == CallClass::General
             && matches!(
                 &self.gate,
-                Gate::Exclusive(..)
+                Gate::Exclusive { .. }
                     | Gate::Worker {
                         exclusive_coverage: true,
                         ..
@@ -297,7 +300,7 @@ impl NativeExecutionContext<'_> {
     /// report-only legacy operations keep the existing uncached route.
     #[cfg(all(feature = "vortex-local-primitives", unix))]
     pub(crate) fn enable_fsst_matcher_reuse(&self) {
-        if self.class == CallClass::General && matches!(&self.gate, Gate::Exclusive(..)) {
+        if self.class == CallClass::General && matches!(&self.gate, Gate::Exclusive { .. }) {
             self.matcher_reuse
                 .get_or_init(|| MatcherReuse::begin_in(&self.owner.session));
         }
@@ -724,10 +727,7 @@ impl NativeExecutionContext<'_> {
     #[must_use]
     pub fn cpu_lanes(&self) -> usize {
         match &self.gate {
-            Gate::Exclusive(guard, _) => {
-                let () = &**guard;
-                self.owner.cpu_limit()
-            }
+            Gate::Exclusive { .. } => self.owner.cpu_limit(),
             Gate::Serving(permit) => permit.lanes,
             Gate::Worker { lanes, .. } => *lanes,
         }
@@ -736,7 +736,7 @@ impl NativeExecutionContext<'_> {
     #[must_use]
     pub fn queue_time(&self) -> Duration {
         match &self.gate {
-            Gate::Exclusive(_, queue) => *queue,
+            Gate::Exclusive { queue, .. } => *queue,
             Gate::Serving(permit) => permit.queue_time,
             Gate::Worker { queue_time, .. } => *queue_time,
         }
@@ -1753,7 +1753,7 @@ impl WorkerContextScope {
             queue_time: context.queue_time(),
             exclusive_coverage: matches!(
                 &context.gate,
-                Gate::Exclusive(..)
+                Gate::Exclusive { .. }
                     | Gate::Worker {
                         exclusive_coverage: true,
                         ..

@@ -278,10 +278,7 @@ fn shared_session_serving_case(workers: usize, cancel_scan: bool, native_write: 
         owned_workers.counts.push(thread::spawn(move || {
             // Every caller observes actual admission contention before the
             // controller releases the scan; no sleep or latency inference.
-            assert!(matches!(
-                count_session.0.admission.try_lock(),
-                Err(std::sync::TryLockError::WouldBlock)
-            ));
+            assert!(count_session.0.admission.try_enter().unwrap().is_none());
             let first_arrival = Instant::now();
             arrived.send(caller).unwrap();
             let mut observations = Vec::new();

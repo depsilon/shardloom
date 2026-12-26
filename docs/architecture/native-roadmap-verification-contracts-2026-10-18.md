@@ -57,12 +57,22 @@ Deliver `perf-02-acceptance.json` with first/repeated execution, exact invalidat
 
 ## PERF-03
 
-Protect actual decoder workspace ownership and grant admission before source opening:
+Protect decoder workspace ownership, grant admission before source opening
+and cancellation during both exclusive and concurrent use. Run the focused
+waiter tests and the broader session controls against the same source.
 
 ```sh
 cargo test -p shardloom-vortex --features release-user-surfaces --lib native_zstd_exact_workspace_grants_release_only_temporary_owners -- --nocapture > "$SHARDLOOM_ROADMAP_EVIDENCE_ROOT/perf-03-codec.log" 2>&1
 cargo test -p shardloom-vortex --features release-user-surfaces --lib mismatched_cpu_or_memory_grant_rejects_single_and_partitioned_before_open -- --nocapture > "$SHARDLOOM_ROADMAP_EVIDENCE_ROOT/perf-03-grants.log" 2>&1
+cargo test -p shardloom-vortex --features release-user-surfaces --lib mixed_admission_ -- --test-threads=4 --nocapture > "$SHARDLOOM_ROADMAP_EVIDENCE_ROOT/perf-03-mixed.log" 2>&1
+cargo test -p shardloom-vortex --features release-user-surfaces --lib resident_session:: -- --test-threads=4 > "$SHARDLOOM_ROADMAP_EVIDENCE_ROOT/perf-03-resident.log" 2>&1
 ```
+
+For changes to the embedded session, also run the installed-wheel suite.
+Keep `test_queued_sql_deadline_leaves_running_row_import_and_retained_values_intact`
+in the executed set. Verify that a failed waiter leaves the active grant and
+retained results intact, the source is reusable, and native credits return
+after the last owner drops. Record ignored load probes separately.
 
 Deliver `perf-03-acceptance.json` with the concrete new owner inventory, simultaneous/serial controls, allocation/release/denial counters, bounded queues, cancellation/drain and actual operator progress. Region work needs complete coverage and skew/ordered-handoff evidence. Native credits do not establish a process-RSS ceiling.
 
