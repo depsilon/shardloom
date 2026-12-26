@@ -28,6 +28,9 @@ mod payload_tests;
 #[path = "native_relational_join_adaptive_tests.rs"]
 mod adaptive_tests;
 
+#[path = "native_relational_join_output_tests.rs"]
+mod output_tests;
+
 #[path = "native_relational_join_integer_tests.rs"]
 mod integer_tests;
 

@@ -159,6 +159,13 @@ fn remap(filter: &ProbeRuntimeFilter, spec: &Spec, target: Side) -> Option<Probe
     })
 }
 
+#[derive(Default)]
+pub(super) struct Filters {
+    pub(super) probe: Vec<ProbeRuntimeFilter>,
+    pub(super) build: Vec<ProbeRuntimeFilter>,
+    pub(super) after_match: Option<ProbeRuntimeFilter>,
+}
+
 /// A later join can constrain a build column that is unrelated to this
 /// join's key. Build the earlier index from the remaining rows, then let
 /// that index generate its own probe filters. Both joins still check matches.
@@ -169,7 +176,7 @@ pub(super) fn input_filters(
     right: &Node,
     spec: &Spec,
     downstream: &[ProbeRuntimeFilter],
-) -> (Vec<ProbeRuntimeFilter>, Vec<ProbeRuntimeFilter>) {
+) -> Filters {
     if downstream.is_empty()
         || spec.condition.is_some()
         || spec.asof.is_some()
@@ -178,7 +185,7 @@ pub(super) fn input_filters(
             Kind::Inner | Kind::LeftSemi | Kind::Left | Kind::LeftAnti
         )
     {
-        return Default::default();
+        return Filters::default();
     }
     let mut proof = ProbeValidation::new(prepared, left, fact_probe_filter_target(left), metrics);
     // Hidden keys and validation-only fields still belong to this join.
@@ -191,25 +198,29 @@ pub(super) fn input_filters(
                 .find(|(field, _)| field == name)
                 .is_some_and(|(_, dtype)| proof.build(dtype)),
         });
-    let mut probe = Vec::new();
-    let mut build = Vec::new();
+    let mut filters = Filters::default();
     let mut can_build = None;
     for filter in downstream {
         if can_probe && let Some(mapped) = remap(filter, spec, Side::Left) {
-            probe.push(mapped);
+            filters.probe.push(mapped);
         } else if spec.kind == Kind::Inner
             && !spec.right_keys.is_empty()
             && filter.selective_for_build()
-            && *can_build.get_or_insert_with(|| {
-                validated_input(prepared, right, false) && validated_input(prepared, left, true)
-            })
             && let Some(mapped) = remap(filter, spec, Side::Right)
         {
-            build.push(mapped);
+            if *can_build.get_or_insert_with(|| {
+                validated_input(prepared, right, false) && validated_input(prepared, left, true)
+            }) {
+                filters.build.push(mapped);
+            } else if filters.after_match.is_none() && mapped.membership.is_some() {
+                // The match still owes its validation. Keep the existing
+                // build and restrict only the final payload transfer.
+                filters.after_match = Some(mapped);
+            }
         }
     }
-    if !probe.is_empty() {
+    if !filters.probe.is_empty() {
         proof.record(metrics);
     }
-    (probe, build)
+    filters
 }

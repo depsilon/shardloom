@@ -62,6 +62,9 @@ pub(super) use counts::CountTarget;
 mod extrema;
 #[path = "native_relational_join_integer.rs"]
 mod integer;
+#[path = "native_relational_join_output.rs"]
+mod output;
+use output::Coverage;
 #[path = "native_relational_join_matches.rs"]
 mod matches;
 #[path = "native_relational_join_witnesses.rs"]
@@ -120,7 +123,7 @@ pub(super) struct Join<'a> {
     spec: SharedRef<'a, Spec>,
     right: Table,
     index: RowIndex,
-    matched: Option<RowCoverage>,
+    coverage: Option<Coverage>,
     summary: Option<Summary<'a>>,
     build_finished: bool,
     integer: integer::State,
@@ -149,9 +152,9 @@ impl<'a> Join<'a> {
             } else {
                 RowIndex::new(memory)?
             },
-            matched: spec
+            coverage: spec
                 .tracks_build_matches()
-                .then(|| RowCoverage::new(memory))
+                .then(|| RowCoverage::new(memory).map(Coverage::Matched))
                 .transpose()?,
             build_finished: false,
             summary,
@@ -219,7 +222,7 @@ impl<'a> Join<'a> {
             return context.check_cancelled();
         }
         let batch = Batch::new(array, &self.spec.right_keys, context)?;
-        if let Some(matched) = &mut self.matched {
+        if let Some(Coverage::Matched(matched)) = &mut self.coverage {
             let rows = self
                 .right
                 .rows()
@@ -333,7 +336,7 @@ impl<'a> Join<'a> {
             spec: SharedRef::Shared(spec),
             right: self.right,
             index: self.index,
-            matched: self.matched,
+            coverage: self.coverage,
             summary: self.summary.map(Summary::into_shared),
             integer: self.integer,
             sequence: None,
@@ -529,7 +532,7 @@ impl<'a> Join<'a> {
     // Mark only accepted pairs, including residual ON. Both consumers
     // share this bitmap and the same final unmatched-build traversal.
     fn mark_accepted(&self, right: Option<usize>) {
-        if let (Some(matched), Some(right)) = (&self.matched, right) {
+        if let (Some(Coverage::Matched(matched)), Some(right)) = (&self.coverage, right) {
             matched.mark(right);
         }
     }
@@ -556,6 +559,7 @@ impl<'a> Join<'a> {
             self.mark_accepted(right);
             pairs.push(Some(row), right, context)?;
             if pairs.len() == pairs.limit {
+                self.select_output(&left.array, &mut pairs, context)?;
                 self.spec.flush(
                     &self.right,
                     Some(&left.array),
@@ -581,6 +585,7 @@ impl<'a> Join<'a> {
                 &mut emit,
             )?;
         }
+        self.select_output(&left.array, &mut pairs, context)?;
         self.spec.flush(
             &self.right,
             Some(&left.array),
@@ -684,7 +689,7 @@ impl<'a> Join<'a> {
         batch_rows: usize,
         consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
     ) -> Result<u64> {
-        let Some(matched) = &self.matched else {
+        let Some(Coverage::Matched(matched)) = &self.coverage else {
             return Ok(0);
         };
         let mut pairs = Pairs::new(batch_rows, context.memory())?;

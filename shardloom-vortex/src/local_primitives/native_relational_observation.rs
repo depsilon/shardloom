@@ -236,6 +236,7 @@ pub(crate) struct Counts {
     pub(crate) replay_captured_fragments: u64,
     pub(crate) replay_captured_rows: u64,
     pub(crate) join_output_rows: u64,
+    pub(crate) join_output_rejections: u64,
     pub(crate) join_exact_membership_rows: u64,
     pub(crate) join_build_ordinal_writes: u64,
     pub(crate) join_probe_ordinal_writes: u64,

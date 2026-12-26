@@ -25,6 +25,54 @@ use vortex::{
     buffer::{Alignment, Buffer},
 };
 
+/// A single required signed part represents the complete coefficient.
+/// The physical width must be strictly smaller than the declared domain.
+/// An unresolved dictionary, patch, nullable value or lower part does not
+/// give a proof for an unobserved selection.
+pub(in crate::local_primitives) fn narrow_coefficients(column: &ArrayRef) -> bool {
+    use vortex::array::{arrays::Primitive, dtype::PType};
+    use vortex::encodings::{
+        decimal_byte_parts::{DecimalByteParts, DecimalBytePartsArraySlotsExt as _},
+        fastlanes::BitPacked,
+    };
+    let DType::Decimal(decimal, _) = column.dtype() else {
+        return false;
+    };
+    if column.dtype().is_nullable() || !crate::native_payload_schema::admitted_decimal(*decimal) {
+        return false;
+    }
+    let Some((leaf, visible)) = super::resident_leaf(column) else {
+        return false;
+    };
+    let Some(parts) = leaf.as_opt::<DecimalByteParts>() else {
+        return false;
+    };
+    let msp = parts.msp();
+    let DType::Primitive(physical, _) = msp.dtype() else {
+        return false;
+    };
+    if leaf.dtype() != column.dtype()
+        || visible.len() != column.len()
+        || !parts.lower_parts().is_empty()
+        || msp.len() != leaf.len()
+        || msp.dtype().is_nullable()
+        || !physical.is_signed_int()
+        || physical.byte_width() >= decimal.canonical_values_type().byte_width()
+        || !matches!(msp.validity(), Ok(Validity::NonNullable))
+    {
+        return false;
+    }
+    if let Some(packed) = msp.as_opt::<BitPacked>() {
+        return super::super::native_bitpacked::resident_blocks(&packed);
+    }
+    msp.as_opt::<Primitive>().is_some_and(|values| {
+        matches!(physical, PType::I8 | PType::I16 | PType::I32 | PType::I64)
+            && values.buffer_handle().as_host_opt().is_some_and(|bytes| {
+                msp.len().checked_mul(physical.byte_width()) == Some(bytes.len())
+            })
+    })
+}
+
 struct Part {
     start: usize,
     values: Buffer<i128>,

@@ -57,6 +57,7 @@ pub(super) use rows::{
 
 #[path = "native_payload_decimal.rs"]
 mod decimal;
+pub(super) use decimal::narrow_coefficients;
 #[path = "native_payload_storage.rs"]
 mod storage;
 pub(super) use storage::decimal_key;
