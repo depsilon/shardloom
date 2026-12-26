@@ -79,6 +79,10 @@ pub use dynamic::{
 mod correlated;
 #[path = "local_primitive_relational_cyclic_exists.rs"]
 mod cyclic_exists;
+#[path = "local_primitive_relational_group_domain.rs"]
+mod group_domain;
+#[path = "local_primitive_relational_join_stage.rs"]
+mod join_stage;
 #[path = "local_primitive_relational_join_witnesses.rs"]
 mod join_witnesses;
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
@@ -2101,6 +2105,7 @@ impl PreparedVortexRelational {
         let kind = &node.kind;
         let fields = &node.fields;
         let probe_filters = input.filters;
+        let input_domain = input.group_domain;
         match kind {
             NodeKind::FileKernel(kernel) => {
                 Self::run_file_kernel_node(kernel, context, metrics, batch_rows, consume)
@@ -2118,6 +2123,7 @@ impl PreparedVortexRelational {
                 spec,
                 expansion.as_deref(),
                 *count_partial,
+                input_domain,
                 context,
                 metrics,
                 batch_rows,
@@ -2347,6 +2353,7 @@ impl PreparedVortexRelational {
         spec: &native_relational_aggregate::Program,
         expansion: Option<&grouping::Spec>,
         count_partial: bool,
+        domain: Option<&group_domain::Filter>,
         context: &NativeExecutionContext<'_>,
         metrics: &Metrics<'_>,
         batch_rows: usize,
@@ -2402,6 +2409,9 @@ impl PreparedVortexRelational {
             )?;
             return Ok(());
         }
+        let mut finish = |aggregate: native_relational_aggregate::Aggregate<'_>| {
+            aggregate.finish_with_prefix(spec.prefix.as_ref(), context, batch_rows, consume)
+        };
         if expansion.is_none() && parameter.is_none() {
             if !count_partial
                 && let NodeKind::Unary {
@@ -2416,43 +2426,34 @@ impl PreparedVortexRelational {
                 let usage = super::prepared_unary::StateUsage::default();
                 metrics.last_unary.set(Some((usage, rows)));
                 metrics.record_unary(usage.items, usage.all_input_retained)?;
-                return aggregate.finish_with_prefix(
-                    spec.prefix.as_ref(),
-                    context,
-                    batch_rows,
-                    consume,
-                );
+                return finish(aggregate);
             }
             if let Some(plan) = join_aggregate::Plan::admit(input, spec, context)? {
                 let aggregate =
                     plan.run(self, spec, context, metrics, batch_rows, count_partial)?;
-                return aggregate.finish_with_prefix(
-                    spec.prefix.as_ref(),
-                    context,
-                    batch_rows,
-                    consume,
-                );
+                return finish(aggregate);
             }
             if let Some(aggregate) = scan_parallel::run_parallel_aggregate(
                 self,
                 input,
                 spec,
                 count_partial,
+                domain,
                 context,
                 metrics,
                 input_rows,
             )? {
-                return aggregate.finish_with_prefix(
-                    spec.prefix.as_ref(),
-                    context,
-                    batch_rows,
-                    consume,
-                );
+                return finish(aggregate);
             }
         }
         let mut aggregate = spec.start(context.memory())?;
-        produce(&mut |array| aggregate.consume_batch(&array, context, batch_rows, count_partial))?;
-        aggregate.finish_with_prefix(spec.prefix.as_ref(), context, batch_rows, consume)
+        produce(&mut |array| {
+            let Some(array) = group_domain::select(domain, array, context)? else {
+                return Ok(());
+            };
+            aggregate.consume_batch(&array, context, batch_rows, count_partial)
+        })?;
+        finish(aggregate)
     }
 
     #[inline(never)]
@@ -2702,133 +2703,42 @@ impl PreparedVortexRelational {
             Some(pair) => (pair.probe, pair.build, &pair.combined),
             None => (left, right, spec),
         };
-        #[cfg(test)]
-        let cost = {
-            use crate::relational_query::VortexRelationalJoinKind as Kind;
-            let kind = match spec.kind {
-                Kind::Inner => "inner",
-                Kind::Left => "left",
-                Kind::Right => "right",
-                Kind::Full => "full",
-                Kind::LeftSemi => "left_semi",
-                Kind::LeftAnti => "left_anti",
-                Kind::Cross => "cross",
-            };
-            join_cost::node(
-                kind,
-                spec.right_keys.len(),
-                matches!(spec.kind, Kind::LeftSemi | Kind::LeftAnti)
-                    && spec.condition.is_none()
-                    && !spec.right_keys.is_empty(),
-                spec.condition.is_some(),
-            )
-        };
-        #[cfg(test)]
-        let setup_cost = cost.scope(JoinPhase::Setup);
-        let mut join = native_relational_join::Join::bound(spec, &left.fields, context.memory())?;
-        let build_input = if let Some(pair) = &pair {
-            join.exclude_ordered(
-                pair.predicate.clone(),
-                pair.op,
-                pair.reversed,
-                context.memory(),
-            )?;
-            // The two sets of bounds own their integers before the callback returns.
-            JoinBuildInput::Consume
+        let early = if parameter.is_none() && probe_filters.is_empty() && pair.is_none() {
+            group_domain::upstream(self, left, right, spec)
         } else {
-            self.join_build_input(&join, right, metrics)
+            None
         };
-        let mut filters =
-            join_probe::input_filters(self, metrics, left, right, spec, probe_filters);
-        let build_filters = std::mem::take(&mut filters.build);
-        #[cfg(test)]
-        drop(setup_cost);
-        #[cfg(test)]
-        let build_input_cost = cost.scope(JoinPhase::BuildInput);
-        self.run_with_probe_filters(
+        let stages = join_stage::Execution {
+            prepared: self,
+            context,
+            metrics,
+            batch_rows,
+            parameter,
+        };
+        // Only an inner equijoin can supply this necessary domain. Keep its
+        // single sealed index live for the ordinary duplicate-preserving probe.
+        let earlier = if let Some((detail, dimension, inner)) = early {
+            native_pipeline::record_operator(metrics)?;
+            Some(stages.build(detail, dimension, inner, None, &[], None)?)
+        } else {
+            None
+        };
+        let domain = earlier
+            .as_ref()
+            .and_then(|stage| group_domain::Filter::bind(self, right, &stage.filters));
+        let sealed = stages.build(
+            left,
             right,
-            context,
-            metrics,
-            batch_rows,
-            parameter,
-            &build_filters,
-            &mut |array| {
-                #[cfg(test)]
-                cost.input(true, array.len());
-                #[cfg(test)]
-                let _build_cost = cost.scope(JoinPhase::BuildState);
-                let array = {
-                    #[cfg(test)]
-                    let _detach_cost = cost.scope(JoinPhase::BuildDetach);
-                    build_input.receive(array, metrics, context)?
-                };
-                let array = filters.select(&right.fields, array, context)?;
-                if !array.is_empty() {
-                    join.build(array, context, batch_rows)?;
-                }
-                Ok(())
-            },
+            spec,
+            pair.as_ref(),
+            probe_filters,
+            domain.as_ref(),
         )?;
-        #[cfg(test)]
-        drop(build_input_cost);
-        #[cfg(test)]
-        let seal_cost = cost.scope(JoinPhase::Seal);
-        join.finish_build(Some(&left.fields), context)?;
-        if let Some(filter) = filters.after_match {
-            join.restrict_output(&filter, context)?;
-        } else if !probe_filters.is_empty() {
-            // Ordinary detached batches and private resident replay both
-            // validated the retained decimal columns before publication.
-            let checked =
-                metrics.detaches_join_build() && !matches!(build_input, JoinBuildInput::Consume);
-            join.restrict_pairs(probe_filters, checked, context)?;
-        }
-        #[cfg(test)]
-        drop(seal_cost);
-        let mut left_filters = join.probe_runtime_filters(context)?;
-        left_filters.extend(filters.probe);
-        #[cfg(test)]
-        let join_cost_active = join_cost::is_active();
-        #[cfg(not(test))]
-        let join_cost_active = false;
-        context.check_cancelled()?;
-        let try_workers = context.cpu_lanes() > 1 && parameter.is_none() && !join_cost_active;
-        let input = source_path::Input::resolve(self, left, &left_filters, try_workers);
-        let mut join = if try_workers {
-            match scan_parallel::try_run_parallel_join(
-                self, &input, join, context, metrics, batch_rows, consume,
-            )? {
-                Some(returned) => returned,
-                None => return Ok(()),
-            }
+        if let Some(earlier) = earlier {
+            stages.probe_after(sealed, earlier, consume)
         } else {
-            join
-        };
-        #[cfg(test)]
-        let probe_input_cost = cost.scope(JoinPhase::ProbeInput);
-        self.run_input(
-            &input,
-            context,
-            metrics,
-            batch_rows,
-            parameter,
-            &mut |array| {
-                #[cfg(test)]
-                cost.input(false, array.len());
-                #[cfg(test)]
-                let _probe_cost = cost.scope(JoinPhase::ProbeMatch);
-                join.consume(array, context, batch_rows, consume)
-                    .map(|_| ())
-            },
-        )?;
-        #[cfg(test)]
-        drop(probe_input_cost);
-        #[cfg(test)]
-        let finish_cost = cost.scope(JoinPhase::OuterFinish);
-        join.finish(context, batch_rows, consume)?;
-        #[cfg(test)]
-        drop(finish_cost);
-        context.record_native_join_work(&join.join_work()?)
+            stages.probe(sealed, consume)
+        }
     }
 
     #[inline(never)]

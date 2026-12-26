@@ -531,6 +531,7 @@ impl<'n, 'p> ScanPath<'n, 'p> {
 pub(super) struct Input<'n, 'p> {
     pub(super) node: &'n Node,
     pub(super) filters: &'p [ProbeRuntimeFilter],
+    pub(super) group_domain: Option<&'p super::group_domain::Filter>,
     pub(super) scan: Option<ScanPath<'n, 'p>>,
 }
 
@@ -551,6 +552,7 @@ impl<'n, 'p> Input<'n, 'p> {
         Self {
             node,
             filters,
+            group_domain: None,
             scan,
         }
     }

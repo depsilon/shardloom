@@ -1,0 +1,238 @@
+//! Ordinary native join stages. A completed index may lend its necessary
+//! probe domain to a later build without duplicating either input or probe.
+
+use super::{
+    ArrayRef, JoinBuildInput, Metrics, NativeExecutionContext, Node, PreparedVortexRelational,
+    Result, join_probe, join_witnesses,
+    native_relational_join::{self, Join, Spec},
+    native_relational_probe_filter::ProbeRuntimeFilter,
+    scan_parallel, source_path,
+};
+#[cfg(test)]
+use super::{JoinPhase, join_cost};
+
+pub(super) struct Execution<'p, 'c, 'm> {
+    pub(super) prepared: &'p PreparedVortexRelational,
+    pub(super) context: &'p NativeExecutionContext<'c>,
+    pub(super) metrics: &'p Metrics<'m>,
+    pub(super) batch_rows: usize,
+    pub(super) parameter: Option<&'p ArrayRef>,
+}
+
+pub(super) struct Sealed<'a> {
+    left: &'a Node,
+    join: Join<'a>,
+    pub(super) filters: Vec<ProbeRuntimeFilter>,
+    #[cfg(test)]
+    cost: join_cost::Node,
+}
+
+impl Execution<'_, '_, '_> {
+    pub(super) fn build<'a>(
+        &self,
+        left: &'a Node,
+        right: &Node,
+        spec: &'a Spec,
+        pair: Option<&join_witnesses::Pair<'_>>,
+        probe_filters: &[ProbeRuntimeFilter],
+        domain: Option<&super::group_domain::Filter>,
+    ) -> Result<Sealed<'a>> {
+        let Self {
+            prepared,
+            context,
+            metrics,
+            batch_rows,
+            parameter,
+        } = *self;
+        #[cfg(test)]
+        let cost = {
+            use crate::relational_query::VortexRelationalJoinKind as Kind;
+            let kind = match spec.kind {
+                Kind::Inner => "inner",
+                Kind::Left => "left",
+                Kind::Right => "right",
+                Kind::Full => "full",
+                Kind::LeftSemi => "left_semi",
+                Kind::LeftAnti => "left_anti",
+                Kind::Cross => "cross",
+            };
+            join_cost::node(
+                kind,
+                spec.right_keys.len(),
+                matches!(spec.kind, Kind::LeftSemi | Kind::LeftAnti)
+                    && spec.condition.is_none()
+                    && !spec.right_keys.is_empty(),
+                spec.condition.is_some(),
+            )
+        };
+        #[cfg(test)]
+        let setup_cost = cost.scope(JoinPhase::Setup);
+        let mut join = native_relational_join::Join::bound(spec, &left.fields, context.memory())?;
+        let build_input = if let Some(pair) = pair {
+            join.exclude_ordered(
+                pair.predicate.clone(),
+                pair.op,
+                pair.reversed,
+                context.memory(),
+            )?;
+            // The two sets of bounds own their integers before the callback returns.
+            JoinBuildInput::Consume
+        } else {
+            prepared.join_build_input(&join, right, metrics)
+        };
+        let mut filters =
+            join_probe::input_filters(prepared, metrics, left, right, spec, probe_filters);
+        let build_filters = std::mem::take(&mut filters.build);
+        #[cfg(test)]
+        drop(setup_cost);
+        #[cfg(test)]
+        let build_input_cost = cost.scope(JoinPhase::BuildInput);
+        context.check_cancelled()?;
+        let mut input = source_path::Input::resolve(prepared, right, &build_filters, false);
+        // The second consumer is the grouped build itself. Never forward
+        // aggregate key evidence as a predicate on an arbitrary producer.
+        input.group_domain = domain;
+        prepared.run_input(
+            &input,
+            context,
+            metrics,
+            batch_rows,
+            parameter,
+            &mut |array| {
+                #[cfg(test)]
+                cost.input(true, array.len());
+                #[cfg(test)]
+                let _build_cost = cost.scope(JoinPhase::BuildState);
+                let array = {
+                    #[cfg(test)]
+                    let _detach_cost = cost.scope(JoinPhase::BuildDetach);
+                    build_input.receive(array, metrics, context)?
+                };
+                let array = filters.select(&right.fields, array, context)?;
+                if !array.is_empty() {
+                    join.build(array, context, batch_rows)?;
+                }
+                Ok(())
+            },
+        )?;
+        #[cfg(test)]
+        drop(build_input_cost);
+        #[cfg(test)]
+        let seal_cost = cost.scope(JoinPhase::Seal);
+        join.finish_build(Some(&left.fields), context)?;
+        if let Some(filter) = filters.after_match {
+            join.restrict_output(&filter, context)?;
+        } else if !probe_filters.is_empty() {
+            // Ordinary detached batches and private resident replay both
+            // validated the retained decimal columns before publication.
+            let checked =
+                metrics.detaches_join_build() && !matches!(build_input, JoinBuildInput::Consume);
+            join.restrict_pairs(probe_filters, checked, context)?;
+        }
+        #[cfg(test)]
+        drop(seal_cost);
+        let mut left_filters = join.probe_runtime_filters(context)?;
+        left_filters.extend(filters.probe);
+
+        Ok(Sealed {
+            left,
+            join,
+            filters: left_filters,
+            #[cfg(test)]
+            cost,
+        })
+    }
+
+    pub(super) fn probe(
+        &self,
+        sealed: Sealed<'_>,
+        consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
+    ) -> Result<()> {
+        let Self {
+            prepared,
+            context,
+            metrics,
+            batch_rows,
+            parameter,
+        } = *self;
+        let Sealed {
+            left,
+            join,
+            filters: left_filters,
+            #[cfg(test)]
+            cost,
+        } = sealed;
+        #[cfg(test)]
+        let join_cost_active = join_cost::is_active();
+        #[cfg(not(test))]
+        let join_cost_active = false;
+        context.check_cancelled()?;
+        let try_workers = context.cpu_lanes() > 1 && parameter.is_none() && !join_cost_active;
+        let input = source_path::Input::resolve(prepared, left, &left_filters, try_workers);
+        let join = if try_workers {
+            match scan_parallel::try_run_parallel_join(
+                prepared, &input, join, context, metrics, batch_rows, consume,
+            )? {
+                Some(returned) => returned,
+                None => return Ok(()),
+            }
+        } else {
+            join
+        };
+
+        self.complete(
+            join,
+            #[cfg(test)]
+            cost,
+            consume,
+            |accept| prepared.run_input(&input, context, metrics, batch_rows, parameter, accept),
+        )
+    }
+
+    pub(super) fn probe_after(
+        &self,
+        sealed: Sealed<'_>,
+        earlier: Sealed<'_>,
+        consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
+    ) -> Result<()> {
+        // The outer join preserves every earlier match. Its build may
+        // restrict aggregate keys, but can never prune the left input.
+        debug_assert!(sealed.filters.is_empty());
+        self.complete(
+            sealed.join,
+            #[cfg(test)]
+            sealed.cost,
+            consume,
+            |accept| self.probe(earlier, accept),
+        )
+    }
+
+    fn complete(
+        &self,
+        mut join: Join<'_>,
+        #[cfg(test)] cost: join_cost::Node,
+        consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
+        feed: impl FnOnce(&mut dyn FnMut(ArrayRef) -> Result<()>) -> Result<()>,
+    ) -> Result<()> {
+        let context = self.context;
+        let batch_rows = self.batch_rows;
+        #[cfg(test)]
+        let probe_input_cost = cost.scope(JoinPhase::ProbeInput);
+        feed(&mut |array| {
+            #[cfg(test)]
+            cost.input(false, array.len());
+            #[cfg(test)]
+            let _probe_cost = cost.scope(JoinPhase::ProbeMatch);
+            join.consume(array, context, batch_rows, consume)
+                .map(|_| ())
+        })?;
+        #[cfg(test)]
+        drop(probe_input_cost);
+        #[cfg(test)]
+        let finish_cost = cost.scope(JoinPhase::OuterFinish);
+        join.finish(context, batch_rows, consume)?;
+        #[cfg(test)]
+        drop(finish_cost);
+        context.record_native_join_work(&join.join_work()?)
+    }
+}

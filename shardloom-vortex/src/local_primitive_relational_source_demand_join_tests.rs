@@ -28,6 +28,9 @@ mod join_predicate_tests;
 #[path = "local_primitive_relational_grouped_join_demand_tests.rs"]
 mod grouped_join_demand_tests;
 
+#[path = "local_primitive_relational_group_domain_tests.rs"]
+mod group_domain_tests;
+
 #[cfg(debug_assertions)]
 #[path = "local_primitive_relational_source_demand_dictionary_tail_tests.rs"]
 mod dictionary_tail;

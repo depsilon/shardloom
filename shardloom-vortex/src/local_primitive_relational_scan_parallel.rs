@@ -568,11 +568,13 @@ impl Admitted<'_> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn run_parallel_aggregate(
     prepared: &PreparedVortexRelational,
     input: &Node,
     spec: &AggregateProgram,
     count_partial: bool,
+    domain: Option<&super::group_domain::Filter>,
     context: &NativeExecutionContext<'_>,
     metrics: &Metrics<'_>,
     batch_rows: usize,
@@ -595,7 +597,8 @@ pub(super) fn run_parallel_aggregate(
     if spec.mergeable {
         // Only a plain scan has a population estimate in the domain being
         // grouped. Never lend an upstream population to a selective operator.
-        let unfiltered = chain.plan.filter.is_none()
+        let unfiltered = domain.is_none()
+            && chain.plan.filter.is_none()
             && chain.plan.pushdown_predicate.is_none()
             && chain.plan.residual_predicate.is_none()
             && chain.plan.source_order_offset == 0
@@ -610,6 +613,7 @@ pub(super) fn run_parallel_aggregate(
         } else {
             0
         };
+        let domain = domain.cloned();
         return admitted
             .reduce(
                 &chain,
@@ -620,6 +624,10 @@ pub(super) fn run_parallel_aggregate(
                 spec,
                 true,
                 move |state, array, context, batch_rows| {
+                    let Some(array) = super::group_domain::select(domain.as_ref(), array, context)?
+                    else {
+                        return Ok(());
+                    };
                     state.consume_range_batch(
                         &array,
                         context,
@@ -638,7 +646,10 @@ pub(super) fn run_parallel_aggregate(
         context,
         metrics,
         batch_rows,
-        &mut |array| aggregate.consume_batch(&array, context, batch_rows, count_partial),
+        &mut |array| {
+            debug_assert!(domain.is_none());
+            aggregate.consume_batch(&array, context, batch_rows, count_partial)
+        },
     )?;
     Ok(Some(aggregate))
 }
