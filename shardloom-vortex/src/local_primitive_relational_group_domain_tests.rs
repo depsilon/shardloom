@@ -503,6 +503,59 @@ fn adjacent_equality_can_filter_one_build_component_without_changing_orders() {
 }
 
 #[test]
+fn parallel_aggregate_keeps_adjacent_dimension_restrictions_and_duplicate_keys() {
+    use super::super::track_a_tests::with_parallelism;
+    const ROWS: usize = 32_768;
+    let keys: Vec<_> = (0..ROWS)
+        .map(|i| Some(i64::try_from(i % 8).unwrap()))
+        .collect();
+    let detail = grouped_key_fixture(&keys, 4096);
+    let dimension = key_fixture(&[Some(3), None, Some(3), Some(8)]);
+    let build = grouped_key_fixture(&keys, 4096);
+    let files = [&detail, &dimension, &build];
+    let joined = adjacent_plan(
+        detail.scan(&["n", "other"], None),
+        dimension.scan(&["n", "other"], Some(equal("n", 3))),
+        build.scan(&["n", "other"], None),
+        Side::Right,
+    );
+    // The comparison requires ordinary assembly of both join columns.
+    let filter = VortexRelationalPlan::Filter(Box::new(VortexRelationalFilter {
+        input: joined,
+        predicate: Expression::new(
+            ExprId::new("take").unwrap(),
+            ExpressionKind::Compare {
+                left: Box::new(column("pos")),
+                op: ComparisonOp::Gt,
+                right: Box::new(column("dim")),
+            },
+        ),
+    }));
+    let request = aggregate(filter, false);
+    for lanes in [1, 4] {
+        let prepared = prepare_with_resources(&files, &request, with_parallelism(lanes, 256 << 20));
+        #[cfg(debug_assertions)]
+        let observed = Observation::start();
+        let out = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        assert_eq!(json_rows(&out), [json!({"rows": ROWS / 4})]);
+        assert!(out.execution.native_io_certificate.is_certified());
+        let input = out.execution.input.as_ref().unwrap();
+        assert_eq!(
+            input.persistent_aggregate_states,
+            if lanes > 1 { 4 } else { 0 }
+        );
+        #[cfg(debug_assertions)]
+        {
+            let observed = observed.finish();
+            assert_eq!(observed.adjacent_build_rows, ROWS as u64);
+            assert_eq!(observed.adjacent_build_kept, (ROWS / 8) as u64);
+        }
+    }
+}
+
+#[test]
 fn adjacent_evidence_requires_independent_sources_and_exact_inner_key_origin() {
     let fact = key_fixture(&[Some(2), None, Some(4)]);
     let d = key_fixture(&[Some(2), Some(3)]);

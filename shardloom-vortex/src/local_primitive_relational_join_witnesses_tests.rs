@@ -179,6 +179,49 @@ fn ordered_witness_ranges_capture_one_input_and_merge_before_the_probe() {
 }
 
 #[test]
+fn paired_membership_probes_reduce_on_replay_ranges_and_keep_the_exclusion() {
+    use super::super::track_a_tests::with_parallelism;
+    const ROWS: usize = 32_771;
+    let keys: Vec<_> = (0..ROWS)
+        .map(|row| Some(i64::try_from(row / 5).unwrap()))
+        .collect();
+    let fixture = grouped_key_fixture(&keys, 4096);
+    let scan = || fixture.scan(&["n", "other"], None);
+    let include = existence(scan(), scan(), JoinKind::LeftSemi, ComparisonOp::NotEq);
+    let exclude = existence(
+        include,
+        filtered(&fixture),
+        JoinKind::LeftAnti,
+        ComparisonOp::Lt,
+    );
+    let plan = aggregate(exclude, false);
+    // At key zero, row zero does not pass the build predicate, so two
+    // probes survive. The final singleton has no unequal witness.
+    let expected = vec![json!({"rows": ROWS / 5 + 1})];
+    for lanes in [1, 4] {
+        let prepared = fixture.prepare_with_policy(&plan, with_parallelism(lanes, 128 << 20));
+        let baseline = prepared.snapshot().reserved_without_source_segment_cache();
+        let result = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        assert_eq!(json_rows(&result), expected);
+        assert!(result.execution.native_io_certificate.is_certified());
+        let report = result.execution.input.as_ref().unwrap();
+        assert_eq!(report.replay_rows, ROWS as u64);
+        assert_eq!(report.columnar_rows_decoded, ROWS as u64);
+        assert_eq!(
+            report.persistent_aggregate_states,
+            if lanes > 1 { 4 } else { 0 }
+        );
+        drop(result);
+        assert_eq!(
+            prepared.snapshot().reserved_without_source_segment_cache(),
+            baseline
+        );
+    }
+}
+
+#[test]
 fn ordered_existence_reuses_one_native_file_scan_and_releases_after_cancellation() {
     let probe = ordered_file(&[(1, 3), (1, 4), (2, 9), (3, 2), (4, 0), (5, 8)]);
     let build = ordered_file(&[(1, 3), (1, 5), (2, 1), (2, 1), (3, 2), (5, 8), (5, 4)]);

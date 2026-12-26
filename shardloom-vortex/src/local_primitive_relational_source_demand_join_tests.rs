@@ -78,7 +78,15 @@ fn join_scans(
 }
 
 fn prepare(fixtures: &[&ParquetFixture], plan: &VortexRelationalPlan) -> PreparedVortexRelational {
-    prepare_relational_with_schema(policy(), |preparation| {
+    prepare_with_resources(fixtures, plan, policy())
+}
+
+fn prepare_with_resources(
+    fixtures: &[&ParquetFixture],
+    plan: &VortexRelationalPlan,
+    resources: VortexLocalPrimitiveExecutionPolicy,
+) -> PreparedVortexRelational {
+    prepare_relational_with_schema(resources, |preparation| {
         for fixture in fixtures {
             let source = LocalColumnarSource::admit(
                 &fixture.path(),
