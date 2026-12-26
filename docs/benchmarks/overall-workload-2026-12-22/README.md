@@ -1,7 +1,7 @@
 # Overall workload, December 22
 
-The [conditional join counts](conditional-counted-joins/README.md) build is the
-current four-input reference. The [timing table](conditional-counted-joins/timings.md)
+The [calculated join reductions](shared-join-reductions/README.md) build is the
+current four-input reference. The [timing table](shared-join-reductions/timings.md)
 covers all 111 statements per input, plus the 109 answers comparable
 across all four engines. Every row below keeps the original timing
 decision and links to its own parent and measurements.
@@ -26,6 +26,11 @@ decision and links to its own parent and measurements.
 | [Shared grouped inputs](shared-group-domains/README.md) | Join domain propagation | 8.612176 | 9.008318 | Retain |
 | [Selective nested join inputs](selective-probe-domains/README.md) | Shared grouped inputs | 8.318309 | 8.708758 | Retain |
 | [Conditional join counts](conditional-counted-joins/README.md) | Selective nested join inputs | 8.292971 | 8.687353 | Retain |
+| [Composite join domains](shared-join-components/README.md) | Conditional join counts | 8.271468 | 8.664197 | Retain |
+| [Filtered groups](shared-filtered-groups/README.md) | Composite join domains | 8.118421 | 8.513543 | Retain |
+| [Shared materialized sources](materialized-source-ownership/README.md) | Filtered groups | 7.939361 | 8.337198 | Retain |
+| [Resident replay ranges](shared-resident-ranges/README.md) | Shared materialized sources | 7.897156 | 8.290313 | Retain |
+| [Calculated join reductions](shared-join-reductions/README.md) | Resident replay ranges | 7.580511 | 7.976965 | Retain |
 
 ### Earlier observations
 
