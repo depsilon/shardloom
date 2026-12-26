@@ -13,6 +13,211 @@ use vortex::{
     encodings::decimal_byte_parts::DecimalByteParts,
 };
 
+fn composite(context: &NativeExecutionContext<'_>, reverse: bool) -> Result<ProbeRuntimeFilter> {
+    let mut downstream = spec(Kind::Inner);
+    downstream.left_keys = vec!["left_id".into(), "right_id".into()];
+    if reverse {
+        downstream.left_keys.reverse();
+    }
+    downstream.right_keys.push("id".into());
+    downstream.right_key_fields.push((
+        "id".into(),
+        DType::Primitive(PType::U32, Nullability::NonNullable),
+    ));
+    let mut join = Join::new(&downstream, context.memory())?;
+    // The upstream U32 column and the downstream U64 key must share
+    // numeric equality. The second row repeats a downstream key.
+    let (keys, ids) = if reverse {
+        ([9, 9, 11], [4, 4, 6])
+    } else {
+        ([4, 4, 6], [9, 9, 11])
+    };
+    join.build(input(&keys.map(Some), &ids), context, 3)?;
+    join.finish_build(None, context)?;
+    Ok(join.probe_runtime_filters(context)?.remove(0))
+}
+
+#[test]
+fn paired_membership_matches_materialized_keys_in_consumer_order() {
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            for reverse in [false, true] {
+                let filter = composite(context, reverse)?;
+                let binding = spec(Kind::Inner);
+                let mut join = Join::new(&binding, context.memory())?;
+                for ids in [&[1, 9, 9, 11, 22][..], &[7, 9, 11], &[14, 11, 99, 27]] {
+                    join.build(input(&vec![Some(7); ids.len()], ids), context, 3)?;
+                }
+                join.finish_build(None, context)?;
+                let probe = || input(&[Some(7), None, Some(7), Some(7)], &[4, 5, 6, 4]);
+                let mut expected = Vec::new();
+                join.consume(probe(), context, 64, &mut |out| {
+                    let mask =
+                        apply_membership_mask(&out, std::slice::from_ref(&filter), None, context)?
+                            .into_mask();
+                    expected.extend(
+                        pairs(&out)
+                            .into_iter()
+                            .enumerate()
+                            .filter_map(|(i, p)| mask.value(i).then_some(p)),
+                    );
+                    Ok(())
+                })?;
+                assert!(expected.len() < 20);
+                assert_eq!(
+                    expected
+                        .iter()
+                        .filter(|p| **p == (Some(4), Some(9)))
+                        .count(),
+                    6
+                );
+                assert_eq!(
+                    expected
+                        .iter()
+                        .filter(|p| **p == (Some(6), Some(11)))
+                        .count(),
+                    3
+                );
+                join.restrict_pairs(&[filter], false, context)?;
+                assert!(matches!(join.coverage, Some(Coverage::Paired(_))));
+                let join = join.into_shared(&[], context)?;
+                for rows in [1, 4, 64] {
+                    #[cfg(debug_assertions)]
+                    let observations =
+                        crate::local_primitives::native_relational_observation::Session::start();
+                    let mut actual = vec![];
+                    join.consume_shared(probe(), context, rows, &mut |out| {
+                        actual.extend(pairs(&out));
+                        Ok(())
+                    })?;
+                    assert_eq!(actual, expected);
+                    #[cfg(debug_assertions)]
+                    {
+                        let counts = observations.finish();
+                        assert_eq!(counts.join_output_rejections, 36 - expected.len() as u64);
+                        assert_eq!(counts.join_build_ordinal_writes, expected.len() as u64);
+                        assert_eq!(counts.join_probe_ordinal_writes, expected.len() as u64);
+                    }
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn pair_selection_requires_two_visible_sides_and_all_payload_proofs() {
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let filters = [composite(context, false)?];
+            let mut hidden = spec(Kind::Inner);
+            hidden.retained = Some(vec![true, false]);
+            let mut one_side = spec(Kind::Inner);
+            one_side.columns[1].0 = Side::Left;
+            let mut unsafe_hidden = spec(Kind::Inner);
+            unsafe_hidden.columns.push((Side::Left, "u".into()));
+            unsafe_hidden
+                .fields
+                .push(("untouched".into(), DType::Utf8(Nullability::NonNullable)));
+            unsafe_hidden.retained = Some(vec![true, true, false]);
+            for binding in [
+                hidden,
+                one_side,
+                unsafe_hidden,
+                spec(Kind::Left),
+                spec(Kind::Right),
+                spec(Kind::Full),
+            ] {
+                let mut join = Join::new(&binding, context.memory())?;
+                join.build(input(&[Some(7)], &[11]), context, 1)?;
+                assert!(join.restrict_pairs(&filters, true, context).is_err());
+                join.finish_build(None, context)?;
+                join.restrict_pairs(&filters, true, context)?;
+                assert!(!matches!(join.coverage, Some(Coverage::Paired(_))));
+            }
+            let binding = spec(Kind::Inner);
+            let mut join = Join::new(&binding, context.memory())?;
+            join.build(input(&[Some(7); 512], &[11; 512]), context, 8)?;
+            join.finish_build(None, context)?;
+            let m = context.memory().snapshot();
+            let held = context
+                .memory()
+                .reserve(m.limit_bytes - m.reserved_bytes - 1024)?;
+            join.restrict_pairs(&filters, false, context)?;
+            assert!(join.coverage.is_none());
+            drop(held);
+            join.restrict_pairs(&filters, false, context)?;
+            assert!(matches!(join.coverage, Some(Coverage::Paired(_))));
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn paired_membership_preserves_nulls_and_hidden_decimal_errors() {
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let filters = [composite(context, false)?];
+            let mut binding = spec(Kind::Inner);
+            binding.fields[1].1 = DType::Primitive(PType::U32, Nullability::Nullable);
+            binding.columns.push((Side::Right, "amount".into()));
+            binding.retained = Some(vec![true, true, false]);
+            for precision in [2, 15] {
+                let amount = DecimalByteParts::try_new(
+                    PrimitiveArray::from_iter([7_i32, 12_345]).into_array(),
+                    DecimalDType::new(precision, 0),
+                )
+                .unwrap()
+                .into_array();
+                binding.fields.truncate(2);
+                binding
+                    .fields
+                    .push(("amount".into(), amount.dtype().clone()));
+                let rows = StructArray::try_new(
+                    FieldNames::from(["key", "id", "amount"]),
+                    vec![
+                        PrimitiveArray::from_option_iter([Some(7_u64); 2]).into_array(),
+                        PrimitiveArray::from_option_iter([Some(9_u32), None]).into_array(),
+                        amount,
+                    ],
+                    2,
+                    Validity::NonNullable,
+                )
+                .unwrap()
+                .into_array();
+                let mut join = Join::new(&binding, context.memory())?;
+                join.build(rows, context, 2)?;
+                join.finish_build(None, context)?;
+                join.restrict_pairs(&filters, false, context)?;
+                assert_eq!(
+                    matches!(join.coverage, Some(Coverage::Paired(_))),
+                    precision == 15
+                );
+                let mut out = vec![];
+                let result = join.consume(input(&[Some(7)], &[4]), context, 2, &mut |array| {
+                    out.extend(pairs(&array));
+                    Ok(())
+                });
+                if precision == 15 {
+                    result?;
+                    assert_eq!(out, [(Some(4), Some(9))]);
+                } else {
+                    let e = result.unwrap_err();
+                    assert!(e.to_string().contains("precision"), "{e}");
+                    assert_eq!(out, Vec::<Pair>::new());
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+}
+
 fn restriction(context: &NativeExecutionContext<'_>) -> Result<ProbeRuntimeFilter> {
     let mut downstream = spec(Kind::Inner);
     downstream.left_keys = vec!["id".into()];

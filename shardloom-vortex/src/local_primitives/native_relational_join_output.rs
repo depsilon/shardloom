@@ -13,11 +13,15 @@ use super::{
     Side, Table, failed, logical_field_from_native_array,
 };
 
+#[path = "native_relational_join_paired.rs"]
+mod paired;
+
 /// Only outer joins track accepted matches for a build tail. An inner
 /// join may instead own an immutable selection over the same row space.
 pub(super) enum Coverage {
     Matched(RowCoverage),
     Possible(RowCoverage),
+    Paired(Box<paired::Keys>),
 }
 
 fn safe(dtype: &DType) -> bool {

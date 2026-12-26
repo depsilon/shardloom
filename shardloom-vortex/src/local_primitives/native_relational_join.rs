@@ -555,8 +555,19 @@ impl<'a> Join<'a> {
             && !self.spec.needs_build_columns();
         let mut pairs = Pairs::for_output(batch_rows, context.memory(), probe_only)?;
         let mut written = 0;
+        let mut selection = self.paired_probe(&left.array, context)?;
         let mut emit = |row, right| {
-            self.mark_accepted(right);
+            if let Some(filter) = &mut selection {
+                if !filter.possible(row, right, context)? {
+                    #[cfg(all(test, debug_assertions))]
+                    super::native_relational_observation::record(|counts| {
+                        counts.join_output_rejections += 1;
+                    });
+                    return Ok(());
+                }
+            } else {
+                self.mark_accepted(right);
+            }
             pairs.push(Some(row), right, context)?;
             if pairs.len() == pairs.limit {
                 self.select_output(&left.array, &mut pairs, context)?;

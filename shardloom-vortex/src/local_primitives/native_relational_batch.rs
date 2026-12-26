@@ -493,7 +493,7 @@ impl Table {
         Some(bytes)
     }
 
-    fn locate(&self, row: usize) -> Result<(usize, usize)> {
+    pub(super) fn locate(&self, row: usize) -> Result<(usize, usize)> {
         #[cfg(all(test, debug_assertions))]
         super::native_relational_observation::record(|counts| counts.row_location_searches += 1);
         if row >= self.rows {
