@@ -1,8 +1,9 @@
-//! The key of an inner equijoin is a necessary condition for every row on
-//! the preserving side of a later left join. If its build groups the same
-//! input by that key, we can use the completed dimension index twice.
-//! Never feed expanded matches to the aggregate. Repeated dimension keys
-//! multiply detail rows only at the original join.
+//! A successful inner or semi equijoin proves a necessary key domain on
+//! the preserving side of a later left join. A grouped build can use it
+//! to remove entire groups, even when the equality has more components.
+//! A later inner join on that same key may use the evidence to restrict
+//! its own build, including one component of a composite equality.
+//! Repeated dimension keys multiply rows only at the original join.
 
 use super::{
     ArrayRef, DType, LocalSelection, NativeExecutionContext, Node, NodeKind,
@@ -72,14 +73,15 @@ pub(super) fn column<'a>(node: &'a Node, name: &str) -> Option<&'a DType> {
 // i128. At most 18 coefficient digits plus 20 count digits fit decimal38.
 // Default averages add at most twelve digits to a mean within the input
 // range. Declared rounding, filters, floats and distincts remain barriers.
-fn key<'a>(program: &'a Program, input: &Node) -> Option<&'a str> {
-    let [(key, DType::Primitive(PType::I64, _))] = program.groups.as_ref() else {
-        return None;
-    };
+fn safe_groups(program: &Program, input: &Node) -> Option<()> {
     if !program.mergeable
         || program.prefix.is_some()
-        || program.group_names.as_ref() != [key.as_str()]
-        || program.fields.first()?.0 != *key
+        || program.group_names.len() != program.groups.len()
+        || program.groups.iter().enumerate().any(|(i, (name, t))| {
+            !matches!(t, DType::Primitive(PType::I64, _))
+                || program.group_names[i] != *name
+                || program.fields.get(i).is_none_or(|(field, _)| field != name)
+        })
         || program.measures.is_empty()
     {
         return None;
@@ -102,18 +104,22 @@ fn key<'a>(program: &'a Program, input: &Node) -> Option<&'a str> {
             _ => return None,
         }
     }
-    Some(key)
+    Some(())
 }
 
-pub(super) fn upstream<'a>(
-    prepared: &PreparedVortexRelational,
-    left: &'a Node,
-    right: &Node,
-    outer: &Spec,
-) -> Option<(&'a Node, &'a Node, &'a Spec)> {
-    if !plain(outer, Kind::Left) {
-        return None;
-    }
+/// Borrow the original inputs, the exact name on the consumer and the
+/// field that still owes a full decimal check. Nothing is rebound after
+/// the first build completes.
+pub(super) struct Earlier<'a> {
+    pub(super) detail: &'a Node,
+    pub(super) dimension: &'a Node,
+    pub(super) inner: &'a Spec,
+    target: &'a str,
+    join: bool,
+    validate: Option<(&'a str, &'a DType)>,
+}
+
+fn grouped<'a>(right: &'a Node, outer: &Spec) -> Option<(&'a Node, &'a Program)> {
     let NodeKind::Aggregate {
         input,
         spec,
@@ -123,6 +129,90 @@ pub(super) fn upstream<'a>(
     else {
         return None;
     };
+    safe_groups(spec, input)?;
+    // Every equality must compare a group key. Restrict whole groups,
+    // never just some of the contributions to a surviving group.
+    if outer.right_keys.len() != spec.group_names.len()
+        || !spec
+            .group_names
+            .iter()
+            .all(|k| outer.right_keys.contains(k))
+    {
+        return None;
+    }
+    Some((input, spec))
+}
+
+// Retain the original repeated-input proof. Two unrelated scans that
+// happen to use the same column name are not equivalent.
+fn repeated(
+    prepared: &PreparedVortexRelational,
+    detail: &Node,
+    dimension: &Node,
+    input: &Node,
+) -> Option<bool> {
+    let fact = source(prepared, detail, false)?;
+    if fact != source(prepared, input, false)? || fact == source(prepared, dimension, true)? {
+        return None;
+    }
+    Some(matches!(fact, Source::File(_)))
+}
+
+// Finish the filtered dimension as usual. Its full text condition
+// and match validation remain upstream of the second join.
+fn independent(
+    prepared: &PreparedVortexRelational,
+    detail: &Node,
+    dimension: &Node,
+    second: &ScanSource,
+) -> Option<bool> {
+    let first = super::probe_domain::scan(dimension, true)?;
+    let fact = super::probe_domain::scan(detail, false)?;
+    let independent = match (first, fact, second) {
+        (ScanSource::File(a), ScanSource::File(b), ScanSource::File(c)) => {
+            a != b && b != c && a != c
+        }
+        (
+            ScanSource::Batch { index: a, .. },
+            ScanSource::Batch { index: b, .. },
+            ScanSource::Batch { index: c, .. },
+        ) => {
+            a != b
+                && b != c
+                && a != c
+                && [a, b, c].into_iter().all(|i| {
+                    prepared
+                        .batch_sources
+                        .get(*i)
+                        .is_some_and(|s| !s.external() && !s.usage.requires_replay())
+                })
+        }
+        _ => false,
+    };
+
+    independent.then_some(matches!(second, ScanSource::File(_)))
+}
+
+// Both join keys must borrow the same signed representation. Resolve
+// the output alias back to its source before considering either build.
+fn producer<'a>(
+    left: &'a Node,
+    spec: &'a Spec,
+    downstream: &[ProbeRuntimeFilter],
+) -> Option<(&'a Node, &'a Node, &'a Spec, &'a str)> {
+    if !matches!(spec.kind, Kind::Inner | Kind::Left)
+        || (spec.kind == Kind::Left && !downstream.is_empty())
+        || spec.condition.is_some()
+        || spec.asof.is_some()
+        || spec.domains.is_some()
+        || spec.left_keys.is_empty()
+    {
+        return None;
+    }
+    let single = spec.left_keys.len() == 1;
+    if single && spec.kind != Kind::Left {
+        return None;
+    }
     let NodeKind::Join {
         left: detail,
         right: dimension,
@@ -131,79 +221,157 @@ pub(super) fn upstream<'a>(
     else {
         return None;
     };
-    let group = key(spec, input)?;
-    if !plain(inner, Kind::Inner)
-        || outer.right_keys[0] != group
-        || inner.left_keys[0] != group
-        || !matches!(column(detail, group)?, DType::Primitive(PType::I64, _))
+    if !(plain(inner, Kind::Inner)
+        || (!single && spec.kind == Kind::Left && plain(inner, Kind::LeftSemi)))
+        || !matches!(
+            column(detail, &inner.left_keys[0])?,
+            DType::Primitive(PType::I64, _)
+        )
         || !matches!(
             column(dimension, &inner.right_keys[0])?,
             DType::Primitive(PType::I64, _)
         )
+        || (!single
+            && !dimension
+                .fields
+                .iter()
+                .all(|(_, t)| t.is_int() || matches!(t, DType::Utf8(_))))
     {
         return None;
     }
-    // Resolve the join output name before trusting it. A same-named
-    // payload or an equality over other keys proves nothing.
-    let (_, side, name) = inner
-        .visible_columns()
-        .find(|(name, _, _)| *name == outer.left_keys[0])?;
-    let equivalent = match side {
-        Side::Left => group,
-        Side::Right => &inner.right_keys[0],
-    };
-    if name != equivalent {
+    Some((detail, dimension, inner, shared_component(inner, spec)?))
+}
+
+pub(super) fn schedule<'a>(
+    prepared: &PreparedVortexRelational,
+    left: &'a Node,
+    right: &'a Node,
+    spec: &'a Spec,
+    downstream: &[ProbeRuntimeFilter],
+) -> Option<Earlier<'a>> {
+    let (detail, dimension, inner, target) = producer(left, spec, downstream)?;
+    let single = spec.left_keys.len() == 1;
+    if !matches!(column(right, target)?, DType::Primitive(PType::I64, _)) {
         return None;
     }
-    let fact = source(prepared, detail, false)?;
-    if fact != source(prepared, input, false)? || fact == source(prepared, dimension, true)? {
-        return None;
+    let mut validate = None;
+    let join = spec.kind == Kind::Inner;
+    if join {
+        if !spec
+            .right_keys
+            .iter()
+            .all(|k| column(right, k).is_some_and(DType::is_int))
+            || !right
+                .fields
+                .iter()
+                .all(|(_, t)| t.is_int() || matches!(t, DType::Decimal(..)))
+        {
+            return None;
+        }
+        if independent(
+            prepared,
+            detail,
+            dimension,
+            super::probe_domain::scan(right, false)?,
+        )? {
+            for (name, t) in &right.fields {
+                if matches!(t, DType::Decimal(..)) && validate.replace((name.as_str(), t)).is_some()
+                {
+                    return None;
+                }
+            }
+        }
+    } else {
+        let (input, groups) = grouped(right, spec)?;
+        let held = if single {
+            if inner.left_keys[0] != target {
+                return None;
+            }
+            repeated(prepared, detail, dimension, input)?
+        } else {
+            independent(
+                prepared,
+                detail,
+                dimension,
+                super::probe_domain::group_input(input)?,
+            )?
+        };
+        if held {
+            for m in &groups.measures {
+                if m.decimal_source.is_some() {
+                    let name = m.column.as_deref()?;
+                    if validate.is_some_and(|(prior, _)| prior != name) {
+                        return None;
+                    }
+                    validate = Some((name, column(input, name)?));
+                }
+            }
+        }
     }
-    Some((detail, dimension, inner))
+    Some(Earlier {
+        detail,
+        dimension,
+        inner,
+        target,
+        join,
+        validate,
+    })
+}
+
+/// A key must come from the exact equality of the first inner or semi join.
+/// A same-named payload on either side is insufficient.
+fn shared_component<'a>(inner: &Spec, outer: &'a Spec) -> Option<&'a str> {
+    outer
+        .left_keys
+        .iter()
+        .zip(&outer.right_keys)
+        .find_map(|(key, build)| {
+            inner
+                .visible_columns()
+                .any(|(name, side, original)| {
+                    name == key
+                        && original
+                            == match side {
+                                Side::Left => &inner.left_keys[0],
+                                Side::Right => &inner.right_keys[0],
+                            }
+                })
+                .then_some(build.as_str())
+        })
 }
 
 #[derive(Clone)]
 pub(super) struct Filter {
+    join: bool,
     probe: ProbeRuntimeFilter,
     validate: Option<(String, DType)>,
 }
 
 impl Filter {
-    pub(super) fn bind(
-        prepared: &PreparedVortexRelational,
-        right: &Node,
-        filters: &[ProbeRuntimeFilter],
-    ) -> Option<Self> {
-        let NodeKind::Aggregate { input, spec, .. } = &right.kind else {
-            return None;
-        };
+    pub(super) fn for_join(&self) -> bool {
+        self.join
+    }
+}
+
+impl Earlier<'_> {
+    pub(super) fn bind(&self, filters: &[ProbeRuntimeFilter]) -> Option<Filter> {
         let [probe] = filters else {
             return None;
         };
-        if (!probe.empty_build && probe.membership.is_none())
+        if probe.probe_columns != self.inner.left_keys
+            || (!probe.empty_build && probe.membership.is_none())
             || !probe.selective_for_build()
-            || probe.probe_columns.as_slice() != [key(spec, input)?]
         {
             return None;
         }
-        let mut validate = None;
-        if matches!(source(prepared, input, false)?, Source::File(_)) {
-            for m in &spec.measures {
-                if m.decimal_source.is_some() {
-                    let name = m.column.as_deref()?;
-                    if let Some((prior, _)) = &validate {
-                        if prior != name {
-                            return None;
-                        }
-                    } else {
-                        validate = Some((name.to_owned(), column(input, name)?.clone()));
-                    }
-                }
-            }
-        }
-        Some(Self {
-            probe: probe.clone(),
-            validate,
+        Some(Filter {
+            join: self.join,
+            probe: if probe.probe_columns[0] == self.target {
+                probe.clone()
+            } else {
+                probe.with_columns(vec![self.target.to_owned()])
+            },
+            validate: self.validate.map(|(name, t)| (name.to_owned(), t.clone())),
         })
     }
 }
@@ -234,8 +402,13 @@ pub(super) fn select(
     };
     #[cfg(all(test, debug_assertions))]
     crate::local_primitives::native_relational_observation::record(|c| {
-        c.group_domain_rows += array.len() as u64;
-        c.group_domain_kept += mask.true_count() as u64;
+        if domain.join {
+            c.adjacent_build_rows += array.len() as u64;
+            c.adjacent_build_kept += mask.true_count() as u64;
+        } else {
+            c.group_domain_rows += array.len() as u64;
+            c.group_domain_kept += mask.true_count() as u64;
+        }
     });
     if mask.all_false() {
         return context.check_cancelled().map(|()| None);

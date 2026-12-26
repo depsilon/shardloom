@@ -93,7 +93,6 @@ impl Usage {
         })
     }
 
-    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
     pub(super) fn admits_independent_read(self) -> bool {
         self.uses == 1
             && !self.requires_replay()
@@ -1766,7 +1765,7 @@ pub(super) fn classify(
     plan: &VortexRelationalPlan,
     uri: &shardloom_core::DatasetUri,
 ) -> Result<Usage> {
-    let usage = source_usage(plan, uri, 0, false, false)?;
+    let usage = source_usage(plan, uri, 0, false, false)?.usage;
     if usage.uses == 0 {
         Err(failed(
             "streaming plan does not use its declared batch source",
@@ -1784,28 +1783,64 @@ pub(super) fn classify_dynamic(
     uri: &shardloom_core::DatasetUri,
     outer_scope: bool,
 ) -> Result<Usage> {
-    source_usage(plan, uri, 0, true, outer_scope)
+    Ok(source_usage(plan, uri, 0, true, outer_scope)?.usage)
+}
+
+/// Transient evidence used only while inspecting a static declaration.
+/// A completed materialization owns its result before a consumer can read
+/// the first row. Multiple references to that very definition can therefore
+/// share one producer pass. Independent definitions may contain equal scans.
+#[derive(Default)]
+struct Reads<'a> {
+    usage: Usage,
+    owner: Option<&'a std::sync::Arc<VortexRelationalPlan>>,
+}
+
+impl Reads<'_> {
+    fn raw(usage: Usage) -> Self {
+        Self { usage, owner: None }
+    }
+
+    fn same_owner(&self, other: &Self) -> bool {
+        matches!((self.owner, other.owner), (Some(a), Some(b)) if std::sync::Arc::ptr_eq(a, b))
+    }
+
+    fn combine(self, other: Self) -> Self {
+        if self.usage.uses == 0 {
+            return other;
+        }
+        if other.usage.uses == 0 || self.same_owner(&other) {
+            return self;
+        }
+        Self::raw(self.usage.combine(other.usage))
+    }
 }
 
 #[allow(clippy::too_many_lines)] // Keep the exhaustive plan variants under one source-replay admission rule.
-fn source_usage(
-    plan: &VortexRelationalPlan,
+fn source_usage<'a>(
+    plan: &'a VortexRelationalPlan,
     uri: &shardloom_core::DatasetUri,
     depth: usize,
     dynamic: bool,
     outer_scope: bool,
-) -> Result<Usage> {
+) -> Result<Reads<'a>> {
     if depth > 24 {
         return Err(failed("recursive streaming plan exceeds 24 levels"));
     }
     let operator = match plan {
         VortexRelationalPlan::Input(_) => "unbound declaration input",
         VortexRelationalPlan::Materialized(input) => {
-            return source_usage(input, uri, depth + 1, dynamic, outer_scope);
+            let mut reads = source_usage(input, uri, depth + 1, dynamic, outer_scope)?;
+            if !dynamic && !outer_scope && reads.usage.admits_independent_read() {
+                reads.owner = Some(input);
+            }
+            return Ok(reads);
         }
         VortexRelationalPlan::Recursive(recursive) => {
-            let anchor = source_usage(&recursive.anchor, uri, depth + 1, dynamic, outer_scope)?;
-            let mut step = source_usage(&recursive.step, uri, depth + 1, dynamic, outer_scope)?;
+            let anchor =
+                source_usage(&recursive.anchor, uri, depth + 1, dynamic, outer_scope)?.usage;
+            let mut step =
+                source_usage(&recursive.step, uri, depth + 1, dynamic, outer_scope)?.usage;
             if step.uses > 0 {
                 step.replay = step.replay.max(ReplayRequirement::Record);
                 if anchor.uses == 0 {
@@ -1819,14 +1854,14 @@ fn source_usage(
                 // frontier iterations never reopen it while it is active.
                 usage.replay = usage.replay.max(ReplayRequirement::Prefill);
             }
-            return Ok(usage);
+            return Ok(Reads::raw(usage));
         }
-        VortexRelationalPlan::RecursiveInput(_) => return Ok(Usage::default()),
+        VortexRelationalPlan::RecursiveInput(_) => return Ok(Reads::default()),
         VortexRelationalPlan::Scan(scan) => {
-            return Ok(Usage {
+            return Ok(Reads::raw(Usage {
                 uses: usize::from(&scan.source_uri == uri),
                 ..Usage::default()
-            });
+            }));
         }
         VortexRelationalPlan::Project(project) => {
             return source_usage(&project.input, uri, depth + 1, dynamic, outer_scope);
@@ -1877,14 +1912,20 @@ fn source_usage(
                     query.kind,
                     crate::relational_query::VortexRelationalSubqueryKind::Scalar
                 );
-            let mut input = source_usage(&query.input, uri, depth + 1, dynamic, outer_scope)?;
-            let mut inner = source_usage(
+            let input = source_usage(&query.input, uri, depth + 1, dynamic, outer_scope)?;
+            let inner = source_usage(
                 &query.relation,
                 uri,
                 depth + 1,
                 dynamic,
                 outer_scope || parameterized,
             )?;
+            if !parameterized && input.same_owner(&inner) {
+                // The outer producer has reached end-of-input before an
+                // inner read can start. Its aliases read the retained value.
+                return Ok(input);
+            }
+            let (mut input, mut inner) = (input.usage, inner.usage);
             if conditional {
                 input.detach_before_consume |= input.uses > 0;
                 inner.validate_if_unread |= inner.uses > 0;
@@ -1899,9 +1940,9 @@ fn source_usage(
             if shared {
                 usage.replay = ReplayRequirement::Prefill;
             }
-            return Ok(usage);
+            return Ok(Reads::raw(usage));
         }
-        VortexRelationalPlan::Outer if outer_scope => return Ok(Usage::default()),
+        VortexRelationalPlan::Outer if outer_scope => return Ok(Reads::default()),
         VortexRelationalPlan::Outer => "correlated source",
         VortexRelationalPlan::Unary(unary)
             if super::super::prepared_unary::supports(unary.request.kind)
@@ -1913,13 +1954,13 @@ fn source_usage(
             return source_usage(&unary.input, uri, depth + 1, dynamic, outer_scope);
         }
         VortexRelationalPlan::Unary(_) => "unary stateful operator",
-        VortexRelationalPlan::ExecutionResult(_) if dynamic => return Ok(Usage::default()),
+        VortexRelationalPlan::ExecutionResult(_) if dynamic => return Ok(Reads::default()),
         VortexRelationalPlan::DeferredSubquery(reference) if dynamic => {
             if let Some(sources) = &reference.sources {
-                return Ok(Usage {
+                return Ok(Reads::raw(Usage {
                     uses: usize::from(sources.contains(uri)),
                     ..Usage::default()
-                });
+                }));
             }
             "dynamic schema"
         }

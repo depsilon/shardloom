@@ -98,9 +98,13 @@ impl Execution<'_, '_, '_> {
         let build_input_cost = cost.scope(JoinPhase::BuildInput);
         context.check_cancelled()?;
         let mut input = source_path::Input::resolve(prepared, right, &build_filters, false);
-        // The second consumer is the grouped build itself. Never forward
-        // aggregate key evidence as a predicate on an arbitrary producer.
-        input.group_domain = domain;
+        // A grouped consumer receives evidence before reduction. A
+        // neighbouring join uses it only on checked build batches below.
+        let (grouped, sibling) = match domain {
+            Some(d) if d.for_join() => (None, domain),
+            _ => (domain, None),
+        };
+        input.group_domain = grouped;
         prepared.run_input(
             &input,
             context,
@@ -112,6 +116,9 @@ impl Execution<'_, '_, '_> {
                 cost.input(true, array.len());
                 #[cfg(test)]
                 let _build_cost = cost.scope(JoinPhase::BuildState);
+                let Some(array) = super::group_domain::select(sibling, array, context)? else {
+                    return Ok(());
+                };
                 let array = {
                     #[cfg(test)]
                     let _detach_cost = cost.scope(JoinPhase::BuildDetach);
@@ -216,12 +223,25 @@ impl Execution<'_, '_, '_> {
     pub(super) fn probe_after(
         &self,
         sealed: Sealed<'_>,
-        earlier: Sealed<'_>,
+        mut earlier: Sealed<'_>,
         consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
     ) -> Result<()> {
-        // The outer join preserves every earlier match. Its build may
-        // restrict aggregate keys, but can never prune the left input.
-        debug_assert!(sealed.filters.is_empty());
+        // Restore any later restrictions on the original probe fields.
+        // The earlier build is already sealed. Its rows remain available
+        // even if a later predicate would have pruned that build.
+        if !sealed.filters.is_empty()
+            && let super::NodeKind::Join { left, right, spec } = &sealed.left.kind
+        {
+            let mapped = join_probe::input_filters(
+                self.prepared,
+                self.metrics,
+                left,
+                right,
+                spec,
+                &sealed.filters,
+            );
+            earlier.filters.extend(mapped.into_proven_probes());
+        }
         self.complete(
             sealed.join,
             #[cfg(test)]

@@ -2705,8 +2705,8 @@ impl PreparedVortexRelational {
             Some(pair) => (pair.probe, pair.build, &pair.combined),
             None => (left, right, spec),
         };
-        let early = if parameter.is_none() && probe_filters.is_empty() && pair.is_none() {
-            group_domain::upstream(self, left, right, spec)
+        let early = if parameter.is_none() && pair.is_none() {
+            group_domain::schedule(self, left, right, spec, probe_filters)
         } else {
             None
         };
@@ -2717,17 +2717,23 @@ impl PreparedVortexRelational {
             batch_rows,
             parameter,
         };
-        // Only an inner equijoin can supply this necessary domain. Keep its
-        // single sealed index live for the ordinary duplicate-preserving probe.
-        let earlier = if let Some((detail, dimension, inner)) = early {
+        // The earlier inner or semi equijoin has a necessary key domain.
+        // Keep its sealed index live for the original probe and its multiplicity.
+        let (earlier, domain) = if let Some(choice) = early {
             native_pipeline::record_operator(metrics)?;
-            Some(stages.build(detail, dimension, inner, None, &[], None)?)
+            let stage = stages.build(
+                choice.detail,
+                choice.dimension,
+                choice.inner,
+                None,
+                &[],
+                None,
+            )?;
+            let domain = choice.bind(&stage.filters);
+            (Some(stage), domain)
         } else {
-            None
+            (None, None)
         };
-        let domain = earlier
-            .as_ref()
-            .and_then(|stage| group_domain::Filter::bind(self, right, &stage.filters));
         let sealed = stages.build(
             left,
             right,

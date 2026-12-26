@@ -10,6 +10,8 @@ pub(crate) struct Counts {
     pub(crate) source_probe_remaps: u64,
     pub(crate) source_probe_assessments: u64,
     pub(crate) source_ordinal_membership_rows: u64,
+    pub(crate) adjacent_build_rows: u64,
+    pub(crate) adjacent_build_kept: u64,
     pub(crate) group_domain_rows: u64,
     pub(crate) group_domain_kept: u64,
     pub(crate) captured_probe_rows: u64,

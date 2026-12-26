@@ -42,11 +42,22 @@ fn signed(input: &Node, key: &str) -> bool {
 // An effect, ordered prefix or computed projection must stay at its
 // declared position. The physical scan predicate and a row-local residual
 // are applied exactly once by the ordinary input owner.
-fn scan(input: &Node, filtered: bool) -> Option<&ScanSource> {
+pub(super) fn scan(input: &Node, filtered: bool) -> Option<&ScanSource> {
+    scan_source(input, Some(filtered))
+}
+
+// The aggregate consumes rows after all original predicates, including
+// row-local filters outside the physical scan. It doesn't require a
+// second pushed predicate to supply selectivity.
+pub(super) fn group_input(input: &Node) -> Option<&ScanSource> {
+    scan_source(input, None)
+}
+
+fn scan_source(input: &Node, filtered: Option<bool>) -> Option<&ScanSource> {
     let source = source_path::walk(&input.kind, &input.fields, |step| match step {
         Step::ProjectionKernel(_) => Some(()),
         Step::Filter(_, predicate)
-            if filtered && predicate.is_infallible_for_join_pushdown(true) =>
+            if filtered != Some(false) && predicate.is_infallible_for_join_pushdown(true) =>
         {
             Some(())
         }
@@ -65,7 +76,7 @@ fn scan(input: &Node, filtered: bool) -> Option<&ScanSource> {
         || plan.source_order_limit.is_some()
         || plan.residual_predicate.is_some()
         || !plan.embedded_derived_column_rewrites.is_empty()
-        || filtered != plan.pushdown_predicate.is_some()
+        || filtered.is_some_and(|want| want != plan.pushdown_predicate.is_some())
         || !matches!(source, ScanSource::File(_) | ScanSource::Batch { .. })
     {
         return None;

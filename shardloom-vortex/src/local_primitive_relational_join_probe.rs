@@ -169,6 +169,16 @@ pub(super) struct Filters {
 }
 
 impl Filters {
+    // A previously completed build did not run this filter's optional
+    // validation pass. Only unconditional evidence can cross it.
+    pub(super) fn into_proven_probes(self) -> Vec<ProbeRuntimeFilter> {
+        if self.check_text {
+            Vec::new()
+        } else {
+            self.probe
+        }
+    }
+
     /// Never use unproved build values to remove earlier matches. Invalid
     /// bytes may appear on a row that is never selected, so an inconclusive
     /// proof must leave both the original build and its diagnostics intact.

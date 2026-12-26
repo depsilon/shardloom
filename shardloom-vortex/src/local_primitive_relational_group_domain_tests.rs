@@ -45,16 +45,6 @@ fn request(
     VortexRelationalPlan::Join(result)
 }
 
-fn admits(plan: &PreparedVortexRelational) -> bool {
-    let PreparedRoot::Bound(root) = &plan.root else {
-        panic!("expected static root")
-    };
-    let NodeKind::Join { left, right, spec } = &root.kind else {
-        panic!("expected left join")
-    };
-    group_domain::upstream(plan, left, right, spec).is_some()
-}
-
 #[test]
 fn grouped_key_domain_preserves_duplicate_detail_and_build_rows_in_order() {
     let detail = key_fixture(&[Some(2), Some(7), None, Some(2), Some(-1), Some(2)]);
@@ -69,7 +59,7 @@ fn grouped_key_domain_preserves_duplicate_detail_and_build_rows_in_order() {
             key,
         );
         let prepared = prepare(&[&detail, &dim], &plan);
-        assert!(admits(&prepared));
+        assert!(scheduled(&prepared));
         let initial = prepared.snapshot().memory.reserved_bytes;
         for _ in 0..2 {
             #[cfg(debug_assertions)]
@@ -116,9 +106,9 @@ fn grouped_domain_checks_source_identity_key_pedigree_and_join_kind() {
         )
     };
     let other = prepare(&[&detail, &dim, &alt], &make(&alt));
-    assert!(!admits(&other));
+    assert!(!scheduled(&other));
     let plain = make(&detail);
-    assert!(admits(&prepare(&[&detail, &dim], &plain)));
+    assert!(scheduled(&prepare(&[&detail, &dim], &plain)));
     for change in 0..5 {
         let VortexRelationalPlan::Join(mut outer) = plain.clone() else {
             unreachable!()
@@ -139,11 +129,245 @@ fn grouped_domain_checks_source_identity_key_pedigree_and_join_kind() {
             }
         }
         let prepared = prepare(&[&detail, &dim], &VortexRelationalPlan::Join(outer));
-        assert!(!admits(&prepared), "change {change}");
+        assert!(!scheduled(&prepared), "change {change}");
         assert!(
             prepared
                 .collect_jsonl(&CancellationToken::default())
                 .is_ok()
+        );
+    }
+}
+
+fn grouped_pair(
+    detail: VortexRelationalPlan,
+    dimension: VortexRelationalPlan,
+    build: VortexRelationalPlan,
+    kind: JoinKind,
+    amount: &str,
+) -> VortexRelationalPlan {
+    let VortexRelationalPlan::Join(mut first) = join_scans(detail, dimension, kind) else {
+        unreachable!()
+    };
+    first.columns = vec![col(Side::Left, "n", "id"), col(Side::Left, "other", "pos")];
+    let grouped = VortexRelationalPlan::Aggregate(Box::new(VortexRelationalAggregate {
+        input: build,
+        group_by: vec![
+            ColumnRef::new("other").unwrap(),
+            ColumnRef::new("n").unwrap(),
+        ],
+        grouping_sets: None,
+        measures: vec![VortexSimpleAggregateMeasure::new(
+            "sum",
+            Some(ColumnRef::new(amount).unwrap()),
+            "total".into(),
+        )],
+    }));
+    let VortexRelationalPlan::Join(mut second) =
+        join_scans(VortexRelationalPlan::Join(first), grouped, JoinKind::Left)
+    else {
+        unreachable!()
+    };
+    let pair = |l, r| VortexRelationalJoinKey {
+        left: ColumnRef::new(l).unwrap(),
+        right: ColumnRef::new(r).unwrap(),
+    };
+    second.keys = vec![pair("id", "n"), pair("pos", "other")];
+    second.columns = vec![
+        col(Side::Left, "pos", "position"),
+        col(Side::Right, "total", "value"),
+    ];
+    VortexRelationalPlan::Join(second)
+}
+
+fn pairs(n: Vec<Option<i64>>, other: Vec<i64>) -> ParquetFixture {
+    let batch = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![
+            Field::new("n", DataType::Int64, true),
+            Field::new("other", DataType::Int64, false),
+        ])),
+        vec![
+            Arc::new(Int64Array::from(n)),
+            Arc::new(Int64Array::from(other)),
+        ],
+    )
+    .unwrap();
+    ParquetFixture::with_batch_rows(batch, EnabledStatistics::Chunk, 2)
+}
+
+#[test]
+fn partial_key_domain_keeps_every_contribution_and_outer_miss() {
+    let detail = pairs(
+        vec![Some(-2), Some(-2), None, Some(1), Some(-2), Some(-2)],
+        vec![8, 2, 2, 8, 2, 9],
+    );
+    let dim = key_fixture(&[Some(-2), Some(5), None, Some(-2)]);
+    let build = pairs(
+        vec![Some(-2), Some(4), Some(-2), None, Some(-2), Some(1)],
+        vec![2, 2, 8, 9, 2, 9],
+    );
+    let inputs = [&detail, &dim, &build];
+    for kind in [JoinKind::LeftSemi, JoinKind::Inner] {
+        for find in [-2, 8] {
+            let plan = grouped_pair(
+                detail.scan(&["n", "other"], None),
+                dim.scan(&["n"], Some(equal("n", find))),
+                build.scan(&["n", "other"], None),
+                kind,
+                "other",
+            );
+            let prepared = prepare(&inputs, &plan);
+            assert!(scheduled(&prepared));
+            let before = prepared.snapshot().memory.reserved_bytes;
+            let repeats = if kind == JoinKind::Inner { 2 } else { 1 };
+            let mut expected = Vec::new();
+            if find == -2 {
+                for (pos, sum) in [(8, Some(8.0)), (2, Some(4.0)), (2, Some(4.0)), (9, None)] {
+                    expected.extend(std::iter::repeat_n(
+                        json!({"position":pos,"value":sum}),
+                        repeats,
+                    ));
+                }
+            }
+            for _ in 0..2 {
+                #[cfg(debug_assertions)]
+                let obs = Observation::start();
+                let result = prepared
+                    .collect_jsonl(&CancellationToken::default())
+                    .unwrap();
+                assert_eq!(json_rows(&result), expected);
+                assert!(result.execution.native_io_certificate.is_certified());
+                assert!(
+                    result
+                        .execution
+                        .input
+                        .as_ref()
+                        .unwrap()
+                        .end_of_input_observed
+                );
+                #[cfg(debug_assertions)]
+                {
+                    let obs = obs.finish();
+                    assert_eq!(
+                        (obs.group_domain_rows, obs.group_domain_kept),
+                        (6, if find == -2 { 3 } else { 0 })
+                    );
+                }
+                drop(result);
+                prepared
+                    .session
+                    .shared_memory_pool()
+                    .reclaim_optional_memory();
+                assert_eq!(before, prepared.snapshot().memory.reserved_bytes);
+            }
+        }
+    }
+}
+
+#[test]
+fn partial_key_must_be_a_positive_witness_on_the_actual_group_column() {
+    let detail = key_fixture(&[Some(3), Some(8)]);
+    let dim = key_fixture(&[Some(3), Some(5)]);
+    let build = key_fixture(&[None, Some(3), Some(2)]);
+    for change in 0..6 {
+        let plan = grouped_pair(
+            detail.scan(&["n", "other"], None),
+            dim.scan(&["n"], (change != 3).then(|| equal("n", 3))),
+            if change == 4 {
+                detail.scan(&["n", "other"], None)
+            } else {
+                build.scan(&["n", "other"], None)
+            },
+            match change {
+                0 => JoinKind::LeftAnti,
+                1 => JoinKind::Left,
+                _ => JoinKind::LeftSemi,
+            },
+            "other",
+        );
+        let VortexRelationalPlan::Join(mut plan) = plan else {
+            unreachable!()
+        };
+        if change == 2 {
+            plan.keys[0].left = ColumnRef::new("pos").unwrap();
+        }
+        if change == 5 {
+            plan.keys[0].right = ColumnRef::new("other").unwrap();
+        }
+        let plan = VortexRelationalPlan::Join(plan);
+        let prepared = if change == 4 {
+            prepare(&[&detail, &dim], &plan)
+        } else {
+            prepare(&[&detail, &dim, &build], &plan)
+        };
+        assert!(!scheduled(&prepared), "change {change}");
+        prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+    }
+}
+
+#[test]
+fn grouped_pairs_validate_rejected_decimal_coefficients_before_selection() {
+    use vortex::array::{arrays::DecimalArray, dtype::DecimalDType};
+    let ints = |keys: &[i64]| PrimitiveArray::from_iter(keys.iter().copied()).into_array();
+    let file = |fields: &[(&str, ArrayRef)]| {
+        Fixture::new(StructArray::from_fields(fields).unwrap().into_array(), 2)
+    };
+    let detail = file(&[("n", ints(&[1, 2, 1, 1])), ("other", ints(&[4, 3, 2, 9]))]);
+    let dim = file(&[("n", ints(&[1, 2, 1]))]);
+    for last in [99, 10_000, -10_000] {
+        let build = file(&[
+            ("n", ints(&[1, 1, 2, 1, 1, 9])),
+            ("other", ints(&[2, 4, 2, 4, 4, 8])),
+            (
+                "amount",
+                DecimalArray::from_option_iter(
+                    [None, Some(70_i128), Some(20), None, Some(30), Some(last)],
+                    DecimalDType::new(4, 2),
+                )
+                .into_array(),
+            ),
+        ]);
+        let VortexRelationalPlan::Scan(mut filtered) = dim.scan() else {
+            unreachable!()
+        };
+        filtered.predicate = Some(equal("n", 1));
+        let plan = grouped_pair(
+            detail.scan(),
+            VortexRelationalPlan::Scan(filtered),
+            build.scan(),
+            JoinKind::LeftSemi,
+            "amount",
+        );
+        let prepared = prepare(&[], &plan);
+        assert!(scheduled(&prepared));
+        let before = prepared.snapshot().reserved_without_source_segment_cache();
+        #[cfg(debug_assertions)]
+        let obs = Observation::start();
+        let result = prepared.collect_jsonl(&CancellationToken::default());
+        if last == 99 {
+            let out = result.unwrap();
+            assert_eq!(
+                json_rows(&out),
+                [
+                    json!({"position":4,"value":"decimal128(38,2):100"}),
+                    json!({"position":2,"value":null}),
+                    json!({"position":9,"value":null}),
+                ]
+            );
+            #[cfg(debug_assertions)]
+            {
+                let obs = obs.finish();
+                assert_eq!((obs.group_domain_rows, obs.group_domain_kept), (6, 4));
+            }
+        } else {
+            let err = result.err().unwrap();
+            assert!(err.to_string().contains("precision"), "{err}");
+            assert_eq!(prepared.snapshot().completed_executions, 0);
+        }
+        assert_eq!(
+            before,
+            prepared.snapshot().reserved_without_source_segment_cache()
         );
     }
 }
@@ -161,7 +385,7 @@ fn empty_group_domain_still_completes_the_repeated_source() {
         Side::Right,
     );
     let prepared = prepare(&[&detail, &dim], &plan);
-    assert!(admits(&prepared));
+    assert!(scheduled(&prepared));
     let out = prepared
         .collect_jsonl(&CancellationToken::default())
         .unwrap();
@@ -176,6 +400,232 @@ fn empty_group_domain_still_completes_the_repeated_source() {
             .collect_jsonl(&CancellationToken::default())
             .is_err()
     );
+}
+
+fn adjacent_plan(
+    detail: VortexRelationalPlan,
+    dimension: VortexRelationalPlan,
+    build: VortexRelationalPlan,
+    origin: Side,
+) -> VortexRelationalPlan {
+    let VortexRelationalPlan::Join(mut first) = join_scans(detail, dimension, JoinKind::Inner)
+    else {
+        unreachable!()
+    };
+    first.columns = vec![
+        col(origin, "n", "shared"),
+        col(Side::Left, "other", "position"),
+        col(Side::Right, "other", "dimension"),
+    ];
+    let VortexRelationalPlan::Join(mut second) =
+        join_scans(VortexRelationalPlan::Join(first), build, JoinKind::Inner)
+    else {
+        unreachable!()
+    };
+    let pair = |l, r| VortexRelationalJoinKey {
+        left: ColumnRef::new(l).unwrap(),
+        right: ColumnRef::new(r).unwrap(),
+    };
+    second.keys = vec![pair("position", "other"), pair("shared", "n")];
+    second.columns = vec![
+        col(Side::Left, "dimension", "dim"),
+        col(Side::Right, "other", "pos"),
+    ];
+    VortexRelationalPlan::Join(second)
+}
+
+fn scheduled(prepared: &PreparedVortexRelational) -> bool {
+    let PreparedRoot::Bound(root) = &prepared.root else {
+        panic!("static join")
+    };
+    let NodeKind::Join { left, right, spec } = &root.kind else {
+        panic!("expected join")
+    };
+    group_domain::schedule(prepared, left, right, spec, &[]).is_some()
+}
+
+#[test]
+fn adjacent_equality_can_filter_one_build_component_without_changing_orders() {
+    let detail = key_fixture(&[Some(3), Some(8), Some(3), None, Some(3)]);
+    let dimension = key_fixture(&[Some(3), None, Some(3), Some(8)]);
+    let build = key_fixture(&[Some(3), Some(9), Some(3), None, Some(4), Some(3), Some(9)]);
+    let files = [&detail, &dimension, &build];
+    let make = |origin| {
+        adjacent_plan(
+            detail.scan(&["n", "other"], None),
+            dimension.scan(&["n", "other"], Some(equal("n", 3))),
+            build.scan(&["n", "other"], None),
+            origin,
+        )
+    };
+    for origin in [Side::Right, Side::Left] {
+        let plan = make(origin);
+        let prepared = prepare(&files, &plan);
+        assert!(scheduled(&prepared));
+        let before = prepared.snapshot().memory.reserved_bytes;
+        let token = CancellationToken::default();
+        let error = prepared
+            .for_each_batch(&token, |_, _| {
+                token.cancel();
+                Ok(())
+            })
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("cancelled"), "{error}");
+        for _ in 0..2 {
+            #[cfg(debug_assertions)]
+            let observed = Observation::start();
+            let out = prepared
+                .collect_jsonl(&CancellationToken::default())
+                .unwrap();
+            assert_eq!(
+                json_rows(&out),
+                [(0, 0), (2, 0), (0, 2), (2, 2)].map(|(dim, pos)| json!({"dim":dim,"pos":pos}))
+            );
+            assert!(out.execution.native_io_certificate.is_certified());
+            assert!(out.execution.input.as_ref().unwrap().end_of_input_observed);
+            #[cfg(debug_assertions)]
+            {
+                let counts = observed.finish();
+                assert_eq!(
+                    (counts.adjacent_build_rows, counts.adjacent_build_kept),
+                    (7, 3)
+                );
+            }
+            drop(out);
+            prepared
+                .session
+                .shared_memory_pool()
+                .reclaim_optional_memory();
+            assert_eq!(prepared.snapshot().memory.reserved_bytes, before);
+        }
+    }
+}
+
+#[test]
+fn adjacent_evidence_requires_independent_sources_and_exact_inner_key_origin() {
+    let fact = key_fixture(&[Some(2), None, Some(4)]);
+    let d = key_fixture(&[Some(2), Some(3)]);
+    let b = key_fixture(&[Some(4), Some(2), None]);
+    for change in 0..6 {
+        let plan = adjacent_plan(
+            fact.scan(&["n", "other"], None),
+            d.scan(&["n", "other"], (change != 3).then(|| equal("n", 2))),
+            if change == 4 {
+                fact.scan(&["n", "other"], None)
+            } else {
+                b.scan(&["n", "other"], None)
+            },
+            Side::Left,
+        );
+        let VortexRelationalPlan::Join(mut outer) = plan else {
+            unreachable!()
+        };
+        let VortexRelationalPlan::Join(inner) = &mut outer.left else {
+            unreachable!()
+        };
+        match change {
+            0 => outer.kind = JoinKind::Left,
+            1 => inner.kind = JoinKind::Left,
+            2 => outer.keys[1].left = ColumnRef::new("dimension").unwrap(),
+            5 => outer.keys.truncate(1),
+            _ => {}
+        }
+        let plan = VortexRelationalPlan::Join(outer);
+        let prepared = if change == 4 {
+            prepare(&[&fact, &d], &plan)
+        } else {
+            prepare(&[&fact, &d, &b], &plan)
+        };
+        assert!(!scheduled(&prepared), "change {change}");
+        prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+    }
+}
+
+#[test]
+fn held_text_dimension_can_lend_an_alias_to_a_checked_decimal_build() {
+    use vortex::array::{
+        arrays::{DecimalArray, VarBinArray},
+        dtype::DecimalDType,
+    };
+    let ints = |keys: &[i64]| PrimitiveArray::from_iter(keys.iter().copied()).into_array();
+    let file = |fields: &[(&str, ArrayRef)]| {
+        Fixture::new(StructArray::from_fields(fields).unwrap().into_array(), 2)
+    };
+    let detail = file(&[("n", ints(&[3, 1, 3, 3])), ("other", ints(&[9, 4, 9, 8]))]);
+    let dim = file(&[
+        ("n", ints(&[3, 1, 3, 2])),
+        ("other", ints(&[10, 20, 30, 40])),
+        (
+            "note",
+            VarBinArray::from(vec!["✓", "no", "✓", "no"]).into_array(),
+        ),
+    ]);
+    let VortexRelationalPlan::Scan(mut filtered) = dim.scan() else {
+        unreachable!()
+    };
+    filtered.predicate = Some(PredicateExpr::Compare {
+        column: ColumnRef::new("note").unwrap(),
+        op: ComparisonOp::Eq,
+        value: StatValue::Utf8("✓".into()),
+    });
+    let build = file(&[
+        ("n", ints(&[3, 2, 3, 1, 3, 1])),
+        ("other", ints(&[9, 4, 9, 4, 8, 9])),
+        (
+            "price",
+            DecimalArray::from_option_iter(
+                [Some(1_i128), None, Some(3), Some(4), Some(5), Some(6)],
+                DecimalDType::new(4, 2),
+            )
+            .into_array(),
+        ),
+    ]);
+    let plan = adjacent_plan(
+        detail.scan(),
+        VortexRelationalPlan::Scan(filtered),
+        build.scan(),
+        Side::Right,
+    );
+    let VortexRelationalPlan::Join(mut root) = plan else {
+        unreachable!()
+    };
+    root.columns.push(col(Side::Right, "price", "charge"));
+    let prepared = prepare(&[], &VortexRelationalPlan::Join(root));
+    assert!(scheduled(&prepared));
+    #[cfg(debug_assertions)]
+    let observation = Observation::start();
+    let result = prepared
+        .collect_jsonl(&CancellationToken::default())
+        .unwrap();
+    let expected = [
+        (10, 9, 1),
+        (10, 9, 3),
+        (30, 9, 1),
+        (30, 9, 3),
+        (10, 9, 1),
+        (10, 9, 3),
+        (30, 9, 1),
+        (30, 9, 3),
+        (10, 8, 5),
+        (30, 8, 5),
+    ]
+    .map(|(dim, pos, price)| {
+        json!({
+            "dim": dim, "pos": pos, "charge": format!("decimal128(4,2):{price}")
+        })
+    });
+    assert_eq!(json_rows(&result), expected);
+    #[cfg(debug_assertions)]
+    {
+        let counts = observation.finish();
+        assert_eq!(
+            (counts.adjacent_build_rows, counts.adjacent_build_kept),
+            (6, 3)
+        );
+    }
 }
 
 fn decimals(last: i128, precision: u8) -> Fixture {
@@ -225,7 +675,7 @@ fn held_decimal_domain_preserves_nulls_precision_and_failure_on_a_rejected_key()
     );
     let fact = decimals(9999, 4);
     let prepared = prepare(&[], &decimal_request(&fact, &dim));
-    assert!(admits(&prepared));
+    assert!(scheduled(&prepared));
     let before = prepared.snapshot().reserved_without_source_segment_cache();
     let token = CancellationToken::default();
     let error = prepared
@@ -256,11 +706,11 @@ fn held_decimal_domain_preserves_nulls_precision_and_failure_on_a_rejected_key()
 
     let wide = decimals(9999, 38);
     let untouched = prepare(&[], &decimal_request(&wide, &dim));
-    assert!(!admits(&untouched));
+    assert!(!scheduled(&untouched));
     for last in [10_000, -10_000] {
         let invalid = decimals(last, 4);
         let operation = prepare(&[], &decimal_request(&invalid, &dim));
-        assert!(admits(&operation));
+        assert!(scheduled(&operation));
         let before = operation.snapshot().reserved_without_source_segment_cache();
         let error = operation
             .collect_jsonl(&CancellationToken::default())
