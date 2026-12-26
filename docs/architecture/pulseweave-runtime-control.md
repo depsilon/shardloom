@@ -64,6 +64,17 @@ admitted when the next unit cannot fit. The policy report still describes
 the proposed work, including a blocked single task. No automatic SQL
 feedback controller is active.
 
+The [native execution context](../../shardloom-vortex/src/resident_execution_context.rs)
+owns the live CPU grant. A regular session can use its background lanes for
+provider progress or range work in successive stages. A session dedicated
+to a provider counts its resident threads against the same limit. Temporary
+drivers and range jobs hold their lanes until they join, including on errors.
+A callback executing on a worker has one CPU lane and retains the operation's
+I/O admission. A retained aggregate checks the available lanes again at
+execution, even when its lowering and source have not changed. Counts in
+an execution report describe admitted capacity. Process CPU time divided by
+elapsed time measures average cores used across the whole call.
+
 A shared pool may outlive a smaller operation. The [operation grant](../../shardloom-exec/src/compute_pool_group.rs)
 limits that operation's background jobs independently of the number
 of queued tasks and physical worker indices. The caller keeps its

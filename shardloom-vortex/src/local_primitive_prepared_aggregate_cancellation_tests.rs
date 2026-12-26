@@ -117,7 +117,7 @@ fn prepared_parent_cancellation_during_memory_scan_releases_attempt_and_allows_f
                 .expect("explicit fixture allocation"),
         )
         .unwrap();
-    assert!(prepared.binding.worker_pool);
+    assert_eq!(prepared.binding.cpu, AggregateCpu::Workers(()));
     assert!(prepared.binding.reuse.is_none());
     let parent = CancellationToken::default();
     let wrapped = Arc::new(CancelFirstSegment {
@@ -188,7 +188,7 @@ fn prepared_cache_pressure_replay_does_not_cancel_the_live_parent_scope() {
                 .expect("explicit fixture allocation"),
         )
         .unwrap();
-    assert!(prepared.binding.worker_pool);
+    assert_eq!(prepared.binding.cpu, AggregateCpu::Workers(()));
     assert!(
         prepared.binding.reuse.is_some(),
         "repeated filter-only field must admit segment reuse"

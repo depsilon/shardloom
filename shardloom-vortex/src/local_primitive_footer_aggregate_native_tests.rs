@@ -216,8 +216,8 @@ fn observed_prepare(
     )
     .unwrap();
     assert!(prepared.binding.lowering.plan.residual_predicate.is_none());
-    assert!(!prepared.binding.worker_pool);
-    assert!(!prepared.binding.temporary_provider_drivers);
+    assert_eq!(prepared.binding.cpu, AggregateCpu::OnDemand);
+    assert_eq!(prepared.snapshot().provider_background_workers, 0);
     assert!(prepared.binding.reuse.is_none());
     (prepared, observer)
 }
@@ -326,6 +326,12 @@ fn footer_aggregate_native_complete_scalar_values_avoid_actual_post_prepare_read
                 assert_eq!(result.runtime.completed_executions, execution);
                 assert_eq!(result.runtime.prepared_source_opens, 1);
                 if profile == "complete" {
+                    assert_eq!(result.runtime.provider_background_workers, 0);
+                    assert!(
+                        payload(&result.report)
+                            .get("aggregate_provider_background_workers")
+                            .is_none()
+                    );
                     assert_metadata(&result.report, fixture.signed.len(), 7);
                     assert!(
                         payload(&result.report)["metadata_aggregate"]["exact_statistics_consumed"]
@@ -335,6 +341,10 @@ fn footer_aggregate_native_complete_scalar_values_avoid_actual_post_prepare_read
                     );
                     assert_eq!(observer.snapshot().unwrap(), before);
                 } else {
+                    assert_eq!(
+                        result.runtime.provider_background_workers,
+                        prepared.snapshot().admitted_max_parallelism - 1
+                    );
                     assert!(payload(&result.report)["metadata_aggregate"].is_null());
                     assert!(
                         result.report.arrays_read_count > 0 && result.report.upstream_scan_called
@@ -455,6 +465,12 @@ fn footer_aggregate_native_pruned_completion_needs_only_bounded_evidence_credit(
         let before = observer.snapshot().unwrap();
         let result = prepared.execute().unwrap();
         assert!(result.native_io_certificate.is_certified());
+        assert_eq!(result.runtime.provider_background_workers, 0);
+        assert!(
+            payload(&result.report)
+                .get("aggregate_provider_background_workers")
+                .is_none()
+        );
         assert!(!result.report.upstream_scan_called && !result.report.data_read);
         assert_eq!(
             payload(&result.report)["values"],
@@ -623,18 +639,17 @@ fn footer_aggregate_native_generation_is_checked_before_and_after_metadata_compl
                     .file()
                     .unwrap()
                     .with_native_execution(|file, session, runtime| {
-                        let scan = read_lowered_vortex_simple_aggregate_scan_with_pool(
+                        let scan = read_lowered_vortex_simple_aggregate_scan(
                             request.source_uri.as_ref().unwrap(),
                             &request,
                             prepared.binding.policy,
                             runtime::aggregate_scan_source::AggregateScanSource::File(file),
                             session,
                             runtime,
-                            None,
+                            runtime::aggregate_scan_runtime::ScanCpu::Resident,
                             None,
                             &prepared.binding.lowering,
                             Instant::now(),
-                            None,
                             None,
                             None,
                         )?;

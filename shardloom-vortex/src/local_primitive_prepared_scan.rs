@@ -28,7 +28,7 @@ pub(super) fn read(
     configure: impl FnOnce(&vortex::array::dtype::DType) -> Result<LocalVortexScanPlan>,
 ) -> Result<LocalVortexScan> {
     let preparation_started = Instant::now();
-    let resident = ResidentVortexSession::new(
+    let resident = ResidentVortexSession::for_provider(
         policy.resource_envelope.memory_budget_bytes,
         policy.resource_envelope.max_parallelism,
     )?;

@@ -48,7 +48,7 @@ enum Gate<'a> {
     },
     Serving(Permit),
     Worker {
-        lanes: usize,
+        io_lanes: usize,
         queue_time: Duration,
         exclusive_coverage: bool,
     },
@@ -60,6 +60,29 @@ enum Gate<'a> {
 pub struct ResidentCallTiming {
     pub queue: Duration,
     pub service: Duration,
+}
+
+/// The caller always keeps one lane. Each lease covers only the other
+/// lanes and lives until the corresponding jobs have joined.
+#[cfg(all(feature = "vortex-local-primitives", unix))]
+pub(crate) struct BackgroundLanes<'a> {
+    borrowed: &'a AtomicUsize,
+    count: usize,
+}
+
+#[cfg(all(feature = "vortex-local-primitives", unix))]
+impl Drop for BackgroundLanes<'_> {
+    fn drop(&mut self) {
+        if self.count > 0 {
+            self.borrowed.fetch_sub(self.count, Ordering::Release);
+        }
+    }
+}
+
+#[cfg(all(feature = "vortex-local-primitives", unix))]
+pub(crate) struct ProviderDrivers<'a> {
+    _drivers: super::ResidentWorkerGroup,
+    _lanes: BackgroundLanes<'a>,
 }
 
 /// Borrowed CPU, cancellation and I/O ownership for one admitted native operation.
@@ -74,6 +97,8 @@ pub struct NativeExecutionContext<'a> {
     io: OnceLock<Arc<IoScope>>,
     admitted: Instant,
     gate: Gate<'a>,
+    #[cfg(feature = "vortex-local-primitives")]
+    background_lanes: AtomicUsize,
     opened_sources: Mutex<OpenedSources>,
     adaptive_work: Mutex<crate::native_work_sizing::Reports>,
     capability_decisions: Mutex<shardloom_core::native_io_decisions::NativeIoCapabilityDecisions>,
@@ -259,6 +284,8 @@ impl RuntimeOwner {
             io: io.map_or_else(OnceLock::new, OnceLock::from),
             admitted,
             gate,
+            #[cfg(feature = "vortex-local-primitives")]
+            background_lanes: AtomicUsize::new(0),
             opened_sources: Mutex::new(OpenedSources::default()),
             adaptive_work: Mutex::default(),
             capability_decisions: Mutex::default(),
@@ -729,8 +756,64 @@ impl NativeExecutionContext<'_> {
         match &self.gate {
             Gate::Exclusive { .. } => self.owner.cpu_limit(),
             Gate::Serving(permit) => permit.lanes,
-            Gate::Worker { lanes, .. } => *lanes,
+            // One range already occupies one lane of its parent. It cannot
+            // recursively allocate the parent's grant to nested operators.
+            Gate::Worker { .. } => 1,
         }
+    }
+
+    fn io_lanes(&self) -> usize {
+        match &self.gate {
+            Gate::Worker { io_lanes, .. } => *io_lanes,
+            _ => self.cpu_lanes(),
+        }
+    }
+
+    /// Lanes available to new CPU work at this point, including the caller.
+    /// The operation's I/O admission can be wider than this CPU window.
+    #[cfg(feature = "vortex-local-primitives")]
+    pub(crate) fn compute_lanes(&self) -> usize {
+        self.cpu_lanes()
+            .saturating_sub(self.owner.provider_background_workers)
+            .saturating_sub(self.background_lanes.load(Ordering::Acquire))
+            .max(1)
+    }
+
+    #[cfg(all(feature = "vortex-local-primitives", unix))]
+    pub(crate) fn lease_background(&self, count: usize) -> Result<BackgroundLanes<'_>> {
+        self.check_general_execution()?;
+        if count != 0 {
+            let limit = self
+                .cpu_lanes()
+                .saturating_sub(1 + self.owner.provider_background_workers);
+            self.background_lanes
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |used| {
+                    used.checked_add(count).filter(|&next| next <= limit)
+                })
+                .map_err(|_| {
+                    resident_error("native background workers exceed the available CPU grant")
+                })?;
+        }
+        Ok(BackgroundLanes {
+            borrowed: &self.background_lanes,
+            count,
+        })
+    }
+
+    #[cfg(all(feature = "vortex-local-primitives", unix))]
+    pub(crate) fn provider_drivers(&self, enabled: bool) -> Result<(ProviderDrivers<'_>, usize)> {
+        let additional = if enabled { self.compute_lanes() - 1 } else { 0 };
+        let lanes = self.lease_background(additional)?;
+        let drivers = super::ResidentWorkerGroup::new(&self.owner.runtime, additional)
+            .map_err(super::native_error)?;
+        // Struct fields drop in order. Do not return lanes until threads join.
+        Ok((
+            ProviderDrivers {
+                _drivers: drivers,
+                _lanes: lanes,
+            },
+            additional + self.owner.provider_background_workers,
+        ))
     }
 
     #[must_use]
@@ -789,17 +872,12 @@ impl NativeExecutionContext<'_> {
     }
 
     #[cfg(feature = "vortex-local-primitives")]
-    #[must_use]
-    pub(crate) fn provider_background_workers(&self) -> usize {
-        self.owner.provider_background_workers
-    }
-
-    #[cfg(feature = "vortex-local-primitives")]
     pub(crate) fn shared_compute_pool(
         &self,
         requested_parallelism: usize,
     ) -> Result<Option<Arc<shardloom_exec::compute_pool::ComputePool>>> {
-        self.owner.shared_compute_pool(requested_parallelism)
+        self.owner
+            .shared_compute_pool(requested_parallelism.min(self.compute_lanes()))
     }
 
     /// Prepare a source with this operation's session without entering its
@@ -921,7 +999,7 @@ impl NativeExecutionContext<'_> {
             identity: Arc::clone(&identity),
             allocator: self.owner.session.host_allocator(),
             handle: self.owner.runtime.handle(),
-            concurrency: self.cpu_lanes(),
+            concurrency: self.io_lanes(),
             scope: Some(Arc::clone(scope)),
             reader_owner: Some(
                 scope
@@ -1081,7 +1159,7 @@ impl NativeExecutionContext<'_> {
             identity: Arc::clone(identity),
             allocator: self.owner.session.host_allocator(),
             handle: self.owner.runtime.handle(),
-            concurrency: self.cpu_lanes(),
+            concurrency: self.io_lanes(),
             scope: Some(Arc::clone(scope)),
             reader_owner: None,
             #[cfg(all(feature = "vortex-local-primitives", unix))]
@@ -1727,7 +1805,7 @@ pub(crate) struct WorkerContextScope {
     class: CallClass,
     operation: u64,
     cancellation: CancellationToken,
-    lanes: usize,
+    io_lanes: usize,
     queue_time: Duration,
     exclusive_coverage: bool,
 }
@@ -1749,7 +1827,7 @@ impl WorkerContextScope {
             class: context.class,
             operation: context.operation,
             cancellation,
-            lanes: context.cpu_lanes(),
+            io_lanes: context.io_lanes(),
             queue_time: context.queue_time(),
             exclusive_coverage: matches!(
                 &context.gate,
@@ -1775,10 +1853,12 @@ impl WorkerContextScope {
             io: OnceLock::new(),
             admitted: Instant::now(),
             gate: Gate::Worker {
-                lanes: self.lanes,
+                io_lanes: self.io_lanes,
                 queue_time: self.queue_time,
                 exclusive_coverage: self.exclusive_coverage,
             },
+            #[cfg(feature = "vortex-local-primitives")]
+            background_lanes: AtomicUsize::new(0),
             opened_sources: Mutex::new(OpenedSources::default()),
             adaptive_work: Mutex::default(),
             capability_decisions: Mutex::default(),

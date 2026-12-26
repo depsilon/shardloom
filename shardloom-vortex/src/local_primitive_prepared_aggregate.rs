@@ -1,12 +1,13 @@
 //! One caller-retained aggregate request/source; every execution owns fresh state.
 //! The adapter retains no query-result arrays, aggregate partials or answers.
 
+use super::aggregate_scan_runtime::AggregateCpu;
 use super::{
     LocalVortexAggregateScan, Result, ShardLoomError, SimpleAggregateStates,
     VortexLocalPrimitiveExecutionPolicy, VortexLocalPrimitiveExecutionReport,
     VortexLocalPrimitivePhysicalPolicyReport, VortexQueryPrimitiveKind,
     VortexQueryPrimitiveRequest, aggregate_count_workers, aggregate_lowering::AggregateLowering,
-    local_primitive_native_io_certificate, read_lowered_vortex_simple_aggregate_scan_with_pool,
+    local_primitive_native_io_certificate, read_lowered_vortex_simple_aggregate_scan,
     required_simple_aggregate, simple_aggregate_report,
 };
 use crate::resident_session::{
@@ -132,6 +133,7 @@ impl PreparedAggregateSource {
         }
     }
 
+    #[cfg(test)]
     // Keep one fallible contract when the owned-source variant is feature-disabled.
     #[cfg_attr(not(feature = "vortex-write"), allow(clippy::unnecessary_wraps))]
     fn file(&self) -> Result<&PreparedVortexSource> {
@@ -415,17 +417,10 @@ pub(super) fn aggregate_session(
         super::admit_aggregate_state_policy(aggregate, policy.resource_envelope())?;
     }
     let (effective, _) = policy.with_physical_policy_for_request(request);
-    if external_workers(request, effective.resource_envelope()) {
-        ResidentVortexSession::for_external_cpu_pool(
-            effective.resource_envelope.memory_budget_bytes,
-            effective.resource_envelope.max_parallelism,
-        )
-    } else {
-        ResidentVortexSession::new(
-            effective.resource_envelope.memory_budget_bytes,
-            effective.resource_envelope.max_parallelism,
-        )
-    }
+    ResidentVortexSession::new(
+        effective.resource_envelope.memory_budget_bytes,
+        effective.resource_envelope.max_parallelism,
+    )
 }
 
 fn external_workers(
@@ -635,14 +630,93 @@ struct AggregateBinding {
     lowering: AggregateLowering,
     policy: VortexLocalPrimitiveExecutionPolicy,
     physical_policy: VortexLocalPrimitivePhysicalPolicyReport,
-    worker_pool: bool,
-    temporary_provider_drivers: bool,
+    cpu: AggregateCpu,
     reuse: Option<SegmentReusePolicy>,
     #[cfg(feature = "vortex-write")]
     spill: Option<spill::BoundSpill>,
 }
 
 impl AggregateBinding {
+    /// A retained lowering holds no right to occupy the lanes of a later
+    /// operation. Reprice once for all input owners, before opening any pool.
+    fn read(
+        &self,
+        request: &VortexQueryPrimitiveRequest,
+        source: &PreparedAggregateSource,
+        output: Option<&mut super::aggregate_owned::AggregateOutput>,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<LocalVortexAggregateScan> {
+        context.check_general_execution()?;
+        let available = match self.cpu {
+            AggregateCpu::Resident => context.cpu_lanes(),
+            AggregateCpu::OnDemand | AggregateCpu::Workers(()) => context.compute_lanes(),
+        };
+        let (policy, report) =
+            cap_session_cpu(self.policy, self.physical_policy.clone(), available);
+        let lanes = policy.resource_envelope.max_parallelism;
+        let shared_pool = if self.cpu == AggregateCpu::Workers(()) {
+            context.shared_compute_pool(lanes)?
+        } else {
+            None
+        };
+        // Worker kernels may return their grant to the provider for a scan
+        // or replay. Neither can lend these lanes to a downstream callback.
+        #[cfg(feature = "vortex-write")]
+        let spill = self.spill.is_some();
+        #[cfg(not(feature = "vortex-write"))]
+        let spill = false;
+        let occupied = match self.cpu {
+            AggregateCpu::Resident => 0,
+            // The spill owner explicitly leases its own progress drivers.
+            AggregateCpu::OnDemand if spill => 0,
+            AggregateCpu::OnDemand | AggregateCpu::Workers(()) => lanes - 1,
+        };
+        let _workers = context.lease_background(occupied)?;
+        let mut scan = match source {
+            PreparedAggregateSource::File(file) => {
+                self.read_file(request, file, output, context, policy, shared_pool.as_ref())?
+            }
+            #[cfg(feature = "vortex-write")]
+            PreparedAggregateSource::Owned(owned) => self.read_owned(
+                request,
+                owned,
+                output,
+                context,
+                policy,
+                shared_pool.as_ref(),
+            )?,
+        };
+        scan.physical_policy = Some(report);
+        Ok(scan)
+    }
+
+    #[cfg(feature = "vortex-write")]
+    fn read_owned(
+        &self,
+        request: &VortexQueryPrimitiveRequest,
+        source: &crate::owned_array_source::OwnedArraySource,
+        output: Option<&mut super::aggregate_owned::AggregateOutput>,
+        context: &NativeExecutionContext<'_>,
+        policy: VortexLocalPrimitiveExecutionPolicy,
+        shared_pool: Option<&std::sync::Arc<shardloom_exec::compute_pool::ComputePool>>,
+    ) -> Result<LocalVortexAggregateScan> {
+        source.session().validate_execution_context(context)?;
+        read_lowered_vortex_simple_aggregate_scan(
+            source.source_uri(),
+            request,
+            policy,
+            super::aggregate_scan_source::AggregateScanSource::Owned(source),
+            context.native_session(),
+            context.runtime(),
+            self.cpu.for_scan(context.memory(), shared_pool),
+            None,
+            &self.lowering,
+            std::time::Instant::now(),
+            output,
+            Some(context.cancellation()),
+        )
+    }
+
     fn bind(
         request: &VortexQueryPrimitiveRequest,
         policy: VortexLocalPrimitiveExecutionPolicy,
@@ -680,20 +754,20 @@ impl AggregateBinding {
                 &lowering.plan.projected_columns,
             )?);
         }
-        let worker_candidate = snapshot.provider_background_workers == 0
-            && external_workers(request, policy.resource_envelope());
-        let worker_pool = worker_candidate
+        let cpu = if snapshot.provider_background_workers > 0 {
+            AggregateCpu::Resident
+        } else if external_workers(request, policy.resource_envelope())
             && !aggregate_count_workers::restore_for_lowering(
                 request,
                 source.dtype(),
                 policy.resource_envelope(),
                 &lowering,
-            );
-        // A declined worker shape still returns CPU ownership to the provider
-        // on a one-lane grant. Its explicit background driver count is zero.
-        let temporary_provider_drivers = snapshot.provider_background_workers == 0
-            && (worker_candidate || parallelism > 1)
-            && !worker_pool;
+            )
+        {
+            AggregateCpu::Workers(())
+        } else {
+            AggregateCpu::OnDemand
+        };
         let reuse = match source {
             PreparedAggregateSource::File(source) => {
                 // Spill owns a single validated pass and cannot replay a partial run.
@@ -714,8 +788,7 @@ impl AggregateBinding {
             lowering,
             policy,
             physical_policy,
-            worker_pool,
-            temporary_provider_drivers,
+            cpu,
             reuse,
             #[cfg(feature = "vortex-write")]
             spill,
@@ -741,9 +814,19 @@ pub(super) fn read_file_once(
         .scan_concurrency_per_worker
         .min(parallelism);
     let binding = AggregateBinding::bind(request, policy, &session, &source, None, false)?;
-    let mut scan = binding.read_file(uri, request, source.file()?, &session, None, None)?;
-    scan.physical_policy = Some(binding.physical_policy);
-    Ok(scan)
+    if request.source_uri.as_ref() != Some(uri) {
+        return Err(failed("aggregate request URI differs from the bound file"));
+    }
+    let cancellation = required_simple_aggregate(request)?
+        .spill
+        .as_ref()
+        .map(|spill| {
+            CancellationToken::from_shared_flag(std::sync::Arc::clone(&spill.cancellation))
+        })
+        .unwrap_or_default();
+    session.with_sources_execution(source.files(), &cancellation, |context| {
+        binding.read(request, &source, None, context)
+    })
 }
 
 fn cap_session_cpu(
@@ -803,7 +886,7 @@ fn segment_reuse_policy(
 
 impl PreparedVortexAggregate {
     pub(crate) fn uses_worker_pool(&self) -> bool {
-        self.binding.worker_pool
+        self.binding.cpu == AggregateCpu::Workers(())
     }
 
     fn operation_cancellation(
@@ -865,7 +948,7 @@ impl PreparedVortexAggregate {
             context.cancellation().clone(),
             consume,
         )?;
-        let scan = self.read_with_output_in_context(Some(&mut output), Some(context))?;
+        let scan = self.read_with_output_in_context(Some(&mut output), context)?;
         context.check_cancelled()?;
         self.certify(&scan)
     }
@@ -1033,73 +1116,12 @@ impl PreparedVortexAggregate {
     fn read_with_output_in_context(
         &self,
         output: Option<&mut super::aggregate_owned::AggregateOutput>,
-        context: Option<&NativeExecutionContext<'_>>,
+        context: &NativeExecutionContext<'_>,
     ) -> Result<LocalVortexAggregateScan> {
-        if let Some(context) = context {
-            self.session.validate_execution_context(context)?;
-            context.enable_fsst_matcher_reuse();
-        }
-        #[cfg(feature = "vortex-write")]
-        if let PreparedAggregateSource::Owned(source) = &self.source {
-            return self.read_owned_source(source, output, context);
-        }
-        let source = self.source.file()?;
-        let uri = self
-            .request
-            .source_uri
-            .as_ref()
-            .ok_or_else(|| failed("prepared source URI is absent"))?;
+        self.session.validate_execution_context(context)?;
+        context.enable_fsst_matcher_reuse();
         self.binding
-            .read_file(uri, &self.request, source, &self.session, output, context)
-    }
-
-    #[cfg(feature = "vortex-write")]
-    fn read_owned_source(
-        &self,
-        source: &crate::owned_array_source::OwnedArraySource,
-        mut output: Option<&mut super::aggregate_owned::AggregateOutput>,
-        context: Option<&NativeExecutionContext<'_>>,
-    ) -> Result<LocalVortexAggregateScan> {
-        let shared_pool = if self.binding.worker_pool {
-            self.session
-                .shared_compute_pool(self.binding.policy.resource_envelope.max_parallelism)?
-        } else {
-            None
-        };
-        let mut execute = |context: &NativeExecutionContext<'_>| {
-            let (mut scan, drivers) = self.session.with_owned_execution_drivers(
-                context,
-                self.binding.temporary_provider_drivers,
-                || {
-                    read_lowered_vortex_simple_aggregate_scan_with_pool(
-                        source.source_uri(),
-                        &self.request,
-                        self.binding.policy,
-                        super::aggregate_scan_source::AggregateScanSource::Owned(source),
-                        context.native_session(),
-                        context.runtime(),
-                        self.binding.worker_pool.then(|| self.session.memory()),
-                        None,
-                        &self.binding.lowering,
-                        std::time::Instant::now(),
-                        output.as_deref_mut(),
-                        Some(context.cancellation()),
-                        shared_pool.as_ref(),
-                    )
-                },
-            )?;
-            if self.binding.temporary_provider_drivers {
-                annotate_restored_provider_drivers(&mut scan, drivers)?;
-            }
-            Ok(scan)
-        };
-        match context {
-            Some(context) => execute(context),
-            None => self.session.with_owned_execution(
-                &shardloom_exec::compute_pool::CancellationToken::default(),
-                execute,
-            ),
-        }
+            .read(&self.request, &self.source, output, context)
     }
 
     /// Execute fresh complete aggregate state, then construct the ordinary report
@@ -1173,7 +1195,7 @@ impl PreparedVortexAggregate {
         &self,
         context: &NativeExecutionContext<'_>,
     ) -> Result<ExecutedVortexAggregate> {
-        let scan = self.read_with_output_in_context(None, Some(context))?;
+        let scan = self.read_with_output_in_context(None, context)?;
         context.check_cancelled()?;
         self.certify(&scan)
     }
@@ -1197,8 +1219,7 @@ impl PreparedVortexAggregate {
         let execution =
             self.session
                 .with_sources_execution(self.source.files(), &cancellation, |context| {
-                    let scan =
-                        self.read_with_output_in_context(Some(&mut output), Some(context))?;
+                    let scan = self.read_with_output_in_context(Some(&mut output), context)?;
                     self.certify(&scan)?.finish_file_evidence(context)
                 })?;
         let (array, ownership) = output.into_array()?;
@@ -1245,8 +1266,7 @@ impl PreparedVortexAggregate {
     }
 
     fn certify(&self, scan: &LocalVortexAggregateScan) -> Result<ExecutedVortexAggregate> {
-        let report = simple_aggregate_report(&self.request, scan)?
-            .with_physical_policy(self.binding.physical_policy.clone());
+        let report = simple_aggregate_report(&self.request, scan)?;
         let mut runtime = self.session.snapshot();
         runtime.provider_background_workers = runtime
             .provider_background_workers
@@ -1275,20 +1295,6 @@ impl PreparedVortexAggregate {
             file_scan_metadata: None,
         })
     }
-}
-
-fn annotate_restored_provider_drivers(
-    scan: &mut LocalVortexAggregateScan,
-    drivers: usize,
-) -> Result<()> {
-    let mut summary: serde_json::Value =
-        serde_json::from_str(&scan.result_summary).map_err(|error| failed(&error.to_string()))?;
-    summary["aggregate_provider_background_workers"] = drivers.into();
-    summary["aggregate_provider_cpu_scope"] = "same_prepared_source;worker_schema_not_admitted;temporary_provider_drivers;no_concurrent_aggregate_worker_pool".into();
-    scan.result_summary = summary.to_string();
-    scan.restored_provider_background_workers =
-        scan.restored_provider_background_workers.max(drivers);
-    Ok(())
 }
 
 fn failed(reason: &str) -> ShardLoomError {

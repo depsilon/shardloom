@@ -255,11 +255,9 @@ pub(super) fn worker_limit(
     context: &NativeExecutionContext<'_>,
     lanes: usize,
 ) -> usize {
-    if context.provider_background_workers() != 0 {
-        1
-    } else {
-        shardloom_exec::compute_pool::bounded_cpu_parallelism(requested).min(lanes)
-    }
+    shardloom_exec::compute_pool::bounded_cpu_parallelism(requested)
+        .min(lanes)
+        .min(context.compute_lanes())
 }
 
 #[allow(clippy::too_many_arguments)]

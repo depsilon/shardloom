@@ -16,6 +16,7 @@ fn resources(lanes: usize) -> ExecutionResources {
 
 fn assert_provider_can_run_while_caller_waits(context: &NativeExecutionContext<'_>, lanes: usize) {
     assert_eq!(context.cpu_lanes(), bounded_cpu_parallelism(lanes));
+    assert_eq!(context.compute_lanes(), 1);
     if context.cpu_lanes() == 1 {
         return;
     }

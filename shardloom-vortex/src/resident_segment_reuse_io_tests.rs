@@ -577,7 +577,7 @@ fn temporary_provider_drivers_run_native_work_without_reopening_or_oversubscribi
     let fixture = Fixture::new();
     for permanent in [false, true] {
         let resident = if permanent {
-            ResidentVortexSession::new(8 << 20, 2)
+            ResidentVortexSession::for_provider(8 << 20, 2)
         } else {
             ResidentVortexSession::for_external_cpu_pool(8 << 20, 2)
         }

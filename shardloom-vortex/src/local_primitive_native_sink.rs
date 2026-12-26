@@ -455,7 +455,7 @@ pub(super) fn prepare(
     if request.source_order_limit == Some(0) {
         return Err(sink_error("source-order limit must be positive"));
     }
-    let session = ResidentVortexSession::new(
+    let session = ResidentVortexSession::for_provider(
         policy.resource_envelope().memory_budget_bytes,
         policy.max_parallelism,
     )?;

@@ -589,13 +589,13 @@ fn shared_parallel_controller_covers_vortex_file_owned_array_canonical_and_float
             res_distinct.execution.source_workers >= 2,
             "is_owned={is_owned}"
         );
-        if is_owned {
-            assert!(res_distinct.execution.operator_workers >= 2);
-        } else {
-            // This session already assigns its CPU grant to provider drivers.
-            // Preserve the fused Vortex provider's serial reduction ownership.
-            assert_eq!(res_distinct.execution.operator_workers, 1);
-        }
+        // The ordinary session now lends its grant to exact partial
+        // reductions on both owned and file-backed input.
+        assert_eq!(session.snapshot().provider_background_workers, 0);
+        assert!(
+            res_distinct.execution.operator_workers >= 2,
+            "is_owned={is_owned}"
+        );
 
         // Pure float SUM and combined float SUM + COUNT(DISTINCT) preserve
         // the serial reduction policy, including the existing Vortex aggregate

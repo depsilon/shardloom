@@ -314,7 +314,7 @@ fn aggregate_source_handoff_preserves_worker_ownership_and_generation() {
     let memory = session.memory().clone();
     assert_eq!(session.snapshot().provider_background_workers, 0);
     let prepared = prepare_aggregate_from_source(&request, policy, source).unwrap();
-    assert!(prepared.binding.worker_pool);
+    assert_eq!(prepared.binding.cpu, AggregateCpu::Workers(()));
     for execution in 1..=2 {
         let result = prepared
             .collect_jsonl(&shardloom_exec::compute_pool::CancellationToken::default())
@@ -455,7 +455,7 @@ fn prepared_admission_denial_reports_actual_drivers_and_releases_them_before_reu
             prepared.source.dtype(),
             prepared.binding.policy.resource_envelope(),
         ));
-        assert!(prepared.binding.worker_pool);
+        assert_eq!(prepared.binding.cpu, AggregateCpu::Workers(()));
         assert_eq!(prepared.snapshot().completed_executions, 0);
         for (index, pressure) in [false, true, false, true, false].into_iter().enumerate() {
             let denied_before = session.memory().snapshot().denied_reservations;
@@ -532,7 +532,7 @@ fn prepared_admission_denial_reports_actual_drivers_and_releases_them_before_reu
 #[test]
 fn supplied_provider_session_does_not_also_launch_an_aggregate_worker_pool() {
     let fixture = Fixture::new();
-    let session = ResidentVortexSession::new(16 << 20, 2).unwrap();
+    let session = ResidentVortexSession::for_provider(16 << 20, 2).unwrap();
     let request = fixture.request(VortexSimpleAggregateRequest::grouped(
         vec![ColumnRef::new("value").unwrap()],
         vec![measure("count", None, "count_alias")],
@@ -543,7 +543,7 @@ fn supplied_provider_session_does_not_also_launch_an_aggregate_worker_pool() {
         &session,
     )
     .unwrap();
-    assert!(!prepared.binding.worker_pool && !prepared.binding.temporary_provider_drivers);
+    assert_eq!(prepared.binding.cpu, AggregateCpu::Resident);
     let result = prepared.execute().unwrap();
     certified(&result, 1);
     assert_eq!(result.runtime.provider_background_workers, 1);
@@ -557,6 +557,50 @@ fn supplied_provider_session_does_not_also_launch_an_aggregate_worker_pool() {
         result.file_scan_metadata.as_ref().unwrap().bytes()
     );
     drop(result);
+    assert_eq!(session.snapshot().memory.reserved_bytes, 0);
+}
+
+#[test]
+fn retained_aggregate_obeys_the_current_operation_and_releases_its_lanes() {
+    let fixture = Fixture::new();
+    let session = ResidentVortexSession::new(32 << 20, 4).unwrap();
+    let request = fixture.request(VortexSimpleAggregateRequest::grouped(
+        vec![ColumnRef::new("value").unwrap()],
+        vec![measure("count", None, "n")],
+    ));
+    let prepared = prepare_aggregate_in_session(
+        &request,
+        VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(4, 4).unwrap(),
+        &session,
+    )
+    .unwrap();
+    let grant = session.snapshot().admitted_max_parallelism;
+    assert_eq!(prepared.binding.cpu, AggregateCpu::Workers(()));
+    let expected = payload(&prepared.execute().unwrap().report);
+    session
+        .with_sources_execution(
+            prepared.source.files(),
+            &CancellationToken::default(),
+            |ctx| {
+                for width in [1, grant.min(2), grant] {
+                    let busy = ctx.lease_background(grant - width)?;
+                    let result = prepared.execute_in_context(ctx)?;
+                    assert_eq!(payload(&result.report)["values"], expected["values"]);
+                    assert_eq!(result.report.resource_envelope.max_parallelism, width);
+                    assert_eq!(
+                        result.report.physical_policy.selected_max_parallelism,
+                        width
+                    );
+                    assert_eq!(result.report.physical_policy.requested_max_parallelism, 4);
+                    assert_eq!(ctx.compute_lanes(), width);
+                    drop(busy);
+                    assert_eq!(ctx.compute_lanes(), grant);
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+    drop(prepared);
     assert_eq!(session.snapshot().memory.reserved_bytes, 0);
 }
 
@@ -616,7 +660,7 @@ fn unsupported_two_key_worker_shape_restores_provider_lanes_on_the_same_source()
         .unwrap();
         // Non-struct primitive roots decline parallel workers and restore provider
         // background progress without losing exact grouped results.
-        assert!(!prepared.binding.worker_pool && prepared.binding.temporary_provider_drivers);
+        assert_eq!(prepared.binding.cpu, AggregateCpu::OnDemand);
         for execution in 1..=3 {
             let result = prepared.execute().unwrap();
             certified(&result, execution);
@@ -643,7 +687,7 @@ fn two_key_integer_count_uses_general_group_workers() {
         VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(2, 4).unwrap(),
     )
     .unwrap();
-    assert!(prepared.binding.worker_pool && !prepared.binding.temporary_provider_drivers);
+    assert_eq!(prepared.binding.cpu, AggregateCpu::Workers(()));
     let result = prepared.execute().unwrap();
     certified(&result, 1);
     let actual = payload(&result.report);
@@ -724,7 +768,7 @@ fn two_key_float_sum_declines_general_workers_and_restores_provider_lanes() {
         VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(2, 4).unwrap(),
     )
     .unwrap();
-    assert!(!prepared.binding.worker_pool && prepared.binding.temporary_provider_drivers);
+    assert_eq!(prepared.binding.cpu, AggregateCpu::OnDemand);
     let result = prepared.execute().unwrap();
     certified(&result, 1);
     let actual = payload(&result.report);
