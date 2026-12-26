@@ -157,6 +157,7 @@ fn alignment_is_infallible(source: &PreparedVortexSource, fields: &[(String, DTy
 }
 
 impl Files {
+    #[cfg(feature = "native-plan-observation")]
     pub(super) fn scans_files(&self) -> bool {
         matches!(self, Self::Many { scan: Some(_), .. })
     }
@@ -168,12 +169,10 @@ impl Files {
         context: &NativeExecutionContext<'_>,
         batch_rows: usize,
         consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
-    ) -> Result<(Report, NativeIoCertificate)> {
+    ) -> Result<(Report, NativeIoCertificate, u64)> {
         let sources = match self {
             Self::One(source) if request.kind == Kind::SortRows => {
-                // A single admission lends its own provider drivers to the
-                // same sort loop. Do not also grant a partition worker pool.
-                let (report, _) = native::prepared_dispatch::execute_sort_in_context(
+                let (report, _, workers) = native::prepared_dispatch::execute_sort_in_context(
                     request,
                     policy,
                     source,
@@ -181,7 +180,7 @@ impl Files {
                     context,
                 )?;
                 let certificate = native::local_primitive_native_io_certificate(request, &report)?;
-                return Ok((report, certificate));
+                return Ok((report, certificate, workers as u64));
             }
             Self::One(source) => std::slice::from_ref(source),
             Self::Many { sources, .. } => &sources.values[..],
@@ -199,7 +198,21 @@ impl Files {
         {
             let executed =
                 inputs.consume(request, policy, sources, context, batch_rows, consume)?;
-            return Ok((executed.report, executed.native_io_certificate));
+            let workers = if request.kind == Kind::SortRows && executed.report.arrays_read_count > 0
+            {
+                native::sort_input::worker_limit(
+                    executed.report.max_parallelism_requested,
+                    context,
+                    context.cpu_lanes(),
+                )
+            } else {
+                1
+            };
+            return Ok((
+                executed.report,
+                executed.native_io_certificate,
+                workers as u64,
+            ));
         }
         let count = request.kind == Kind::CountAll;
         let report = if count {
@@ -240,7 +253,7 @@ impl Files {
             certificate.sink_requirement_report.backpressure_policy =
                 "single_exact_u64_footer_count_no_row_stream".into();
         }
-        Ok((report, certificate))
+        Ok((report, certificate, 1))
     }
 }
 

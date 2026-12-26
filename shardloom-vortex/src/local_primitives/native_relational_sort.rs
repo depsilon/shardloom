@@ -6,7 +6,7 @@ mod tests;
 
 #[path = "native_relational_sort_streaming.rs"]
 mod streaming;
-pub(super) use streaming::StreamingPrefix;
+pub(super) use streaming::{CopyReport, PrefixProgram, StreamingPrefix};
 
 #[path = "native_relational_sort_numeric.rs"]
 mod numeric;
@@ -22,6 +22,7 @@ use super::{
     native_payload::CopyPolicy,
     native_relational_batch::{Batch, Gather, Table, failed},
     native_relational_order::{self, Ordinals, Rows},
+    native_relational_set::SharedRef,
     vortex_error,
 };
 #[cfg(test)]
@@ -37,6 +38,7 @@ use vortex::array::{
     validity::Validity,
 };
 
+#[derive(Clone)]
 pub(super) struct Spec {
     pub(super) fields: Vec<(String, DType)>,
     pub(super) keys: Vec<VortexRelationalOrderKey>,
@@ -46,14 +48,14 @@ pub(super) struct Spec {
 }
 
 pub(super) struct Sort<'a> {
-    spec: &'a Spec,
+    spec: SharedRef<'a, Spec>,
     table: Table,
 }
 
 impl<'a> Sort<'a> {
     pub(super) fn new(spec: &'a Spec, memory: &LiveMemoryPool) -> Result<Self> {
         Ok(Self {
-            spec,
+            spec: SharedRef::Borrowed(spec),
             table: Table::new(memory)?,
         })
     }

@@ -369,34 +369,28 @@ impl PreparedVortexRelational {
             && let Some(mut sort) =
                 native_relational_sort::StreamingPrefix::try_new(spec, *output_prefix, context)?
         {
-            // The coordinator owns the only prefix. A losing range can
-            // never retain a second copy of a large value as a local winner.
-            let input_rows = if parameter.is_none()
-                && batch_rows == super::BATCH_ROWS
-                && let NodeKind::Scan {
-                    source,
-                    predicate: None,
-                    residual: None,
-                    plan,
-                    ..
-                } = input.before_column_projections().semantic_kind()
-            {
-                // A provider batch is already bounded and held until its
-                // callback returns. Keep file delivery limits independent.
-                let held_rows = match source {
-                    super::ScanSource::File(_) => super::scan::scan_batch_rows(metrics, batch_rows),
-                    super::ScanSource::Batch { .. }
-                        if plan.source_order_limit.is_none() && plan.source_order_offset == 0 =>
-                    {
-                        super::scan::SCAN_ROWS
-                    }
-                    _ => batch_rows,
-                };
-                sort.admit_scan_batch(batch_rows, held_rows, context)
+            let input_rows = if parameter.is_none() && batch_rows == super::BATCH_ROWS {
+                sort.admit_scan_batch(
+                    batch_rows,
+                    prefix_input_rows(input, metrics, batch_rows),
+                    context,
+                )
             } else {
                 batch_rows
             };
-            let mut build = |array| metrics.build_ordering_prefix(&mut sort, array, context);
+            if parameter.is_none()
+                && super::scan_parallel::try_prefix(
+                    self, input, context, metrics, input_rows, &mut sort,
+                )?
+            {
+                return sort.finish(context, batch_rows, consume);
+            }
+            // Variable-width or unproven payloads keep one retention owner.
+            let mut build = |array| {
+                metrics
+                    .ordering
+                    .build_ordering_prefix(&mut sort, array, context)
+            };
             if parameter.is_some()
                 || !super::scan_parallel::try_ordered_scan(
                     self, input, context, metrics, input_rows, &mut build,
@@ -431,29 +425,6 @@ impl PreparedVortexRelational {
 }
 
 impl Metrics<'_> {
-    /// Adapters supply ranked keys or complete records. The same prefix
-    /// validates both. Only actual detachments count as copies.
-    pub(super) fn build_ordering_prefix(
-        &self,
-        sort: &mut native_relational_sort::StreamingPrefix<'_>,
-        array: ArrayRef,
-        context: &NativeExecutionContext<'_>,
-    ) -> Result<()> {
-        let rows = array.len() as u64;
-        let copied = sort.build(array, context)?;
-        if copied.rows != 0 || copied.buffer_bytes != 0 {
-            self.record_ordering_copy(copied.rows, copied.buffer_bytes)?;
-        }
-        add(&self.ordering_prefix_batches, 1)?;
-        add(&self.ordering_prefix_rows_validated, rows)?;
-        self.ordering_prefix_peak_retained_buffer_bytes.set(
-            self.ordering_prefix_peak_retained_buffer_bytes
-                .get()
-                .max(copied.retained_buffer_bytes),
-        );
-        Ok(())
-    }
-
     fn detach_ordering_input(
         &self,
         array: ArrayRef,
@@ -468,14 +439,89 @@ impl Metrics<'_> {
             unobserved_fields,
             context,
         )?;
-        self.record_ordering_copy(array.len(), detached.nbytes())?;
+        self.ordering
+            .record_ordering_copy(array.len(), detached.nbytes())?;
         Ok(detached)
+    }
+}
+
+impl super::OrderingMetrics {
+    pub(super) fn build_ordering_prefix(
+        &self,
+        sort: &mut native_relational_sort::StreamingPrefix<'_>,
+        array: ArrayRef,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<()> {
+        let rows = array.len() as u64;
+        let copied = sort.build(array, context)?;
+        add(&self.prefix_batches, 1)?;
+        add(&self.prefix_rows_validated, rows)?;
+        self.record_prefix_copy(&copied)
+    }
+
+    pub(super) fn record_prefix_copy(
+        &self,
+        copied: &native_relational_sort::CopyReport,
+    ) -> Result<()> {
+        if copied.rows != 0 || copied.buffer_bytes != 0 {
+            self.record_ordering_copy(copied.rows, copied.buffer_bytes)?;
+        }
+        self.prefix_peak_retained_buffer_bytes.set(
+            self.prefix_peak_retained_buffer_bytes
+                .get()
+                .max(copied.retained_buffer_bytes),
+        );
+        Ok(())
+    }
+
+    pub(super) fn merge(&self, partial: &Self) -> Result<()> {
+        add(&self.batches_detached, partial.batches_detached.get())?;
+        add(&self.rows_detached, partial.rows_detached.get())?;
+        add(
+            &self.payload_buffer_bytes_copied,
+            partial.payload_buffer_bytes_copied.get(),
+        )?;
+        add(&self.prefix_batches, partial.prefix_batches.get())?;
+        add(
+            &self.prefix_rows_validated,
+            partial.prefix_rows_validated.get(),
+        )?;
+        self.prefix_peak_retained_buffer_bytes.set(
+            self.prefix_peak_retained_buffer_bytes
+                .get()
+                .max(partial.prefix_peak_retained_buffer_bytes.get()),
+        );
+        Ok(())
     }
 
     pub(super) fn record_ordering_copy(&self, rows: usize, buffer_bytes: u64) -> Result<()> {
-        add(&self.ordering_batches_detached, 1)?;
-        add(&self.ordering_rows_detached, rows as u64)?;
-        add(&self.ordering_payload_buffer_bytes_copied, buffer_bytes)
+        add(&self.batches_detached, 1)?;
+        add(&self.rows_detached, rows as u64)?;
+        add(&self.payload_buffer_bytes_copied, buffer_bytes)
+    }
+}
+
+fn prefix_input_rows(input: &Node, metrics: &Metrics<'_>, batch_rows: usize) -> usize {
+    let NodeKind::Scan {
+        source,
+        predicate: None,
+        residual: None,
+        plan,
+        ..
+    } = input.before_column_projections().semantic_kind()
+    else {
+        return batch_rows;
+    };
+    // A provider batch is already bounded and held until its callback
+    // returns. File delivery and result batching have independent limits.
+    match source {
+        super::ScanSource::File(_) => super::scan::scan_batch_rows(metrics, batch_rows),
+        super::ScanSource::Batch { .. }
+            if plan.source_order_limit.is_none() && plan.source_order_offset == 0 =>
+        {
+            super::scan::SCAN_ROWS
+        }
+        _ => batch_rows,
     }
 }
 

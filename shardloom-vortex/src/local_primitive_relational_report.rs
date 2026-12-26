@@ -134,10 +134,10 @@ pub(super) fn certificate(
     let spilled = spill.is_some_and(|report| report.runs_written > 0);
     let ordering_proof = format!(
         "streaming_ordering_payload_buffer_bytes_copied={} streaming_ordering_prefix_batches={} streaming_ordering_prefix_rows_validated={} streaming_ordering_prefix_peak_retained_buffer_bytes={}",
-        metrics.ordering_payload_buffer_bytes_copied.get(),
-        metrics.ordering_prefix_batches.get(),
-        metrics.ordering_prefix_rows_validated.get(),
-        metrics.ordering_prefix_peak_retained_buffer_bytes.get(),
+        metrics.ordering.payload_buffer_bytes_copied.get(),
+        metrics.ordering.prefix_batches.get(),
+        metrics.ordering.prefix_rows_validated.get(),
+        metrics.ordering.prefix_peak_retained_buffer_bytes.get(),
     );
     let set_proof = format!(
         "ordered_set_stages={} ordered_set_input_rows={} ordered_set_groups={} ordered_set_output_rows={}",
@@ -284,8 +284,8 @@ pub(super) fn certificate(
                 metrics.unary_state_items.get(),
                 metrics.unary_population_retention.get(),
                 metrics.schema_discovery_stages.get(),
-                metrics.ordering_batches_detached.get(),
-                metrics.ordering_rows_detached.get(),
+                metrics.ordering.batches_detached.get(),
+                metrics.ordering.rows_detached.get(),
                 metrics.join_build_batches_detached.get(),
                 metrics.join_build_rows_detached.get(),
                 metrics.ordered_aggregate_stages.get(),

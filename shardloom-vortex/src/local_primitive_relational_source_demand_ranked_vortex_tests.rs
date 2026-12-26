@@ -51,6 +51,96 @@ fn native_rows(prepared: PreparedVortexRelational, batches: usize, rows: usize) 
 }
 
 #[test]
+fn parallel_prefix_operates_on_ipc_and_native_vortex_with_one_ordering_contract() {
+    use super::super::track_a_tests::with_parallelism;
+    let input = Indexed::new();
+    let output = Indexed::new();
+    let path = output.0.join("ranges.vortex");
+    let rows = 32_771_i64;
+    let score = |i: i64| (i % 113 != 0).then_some(i % 23);
+    let batches = (0..rows)
+        .step_by(4096)
+        .map(|start| {
+            let range = start..(start + 4096).min(rows);
+            RecordBatch::try_from_iter(vec![
+                (
+                    "id",
+                    Arc::new(Int64Array::from_iter_values(range.clone())) as arrow_array::ArrayRef,
+                ),
+                ("score", Arc::new(Int64Array::from_iter(range.map(score)))),
+            ])
+            .unwrap()
+        })
+        .collect::<Vec<_>>();
+    input.write("source.arrow", &batches, None);
+    input
+        .with_policy(with_parallelism(1, 256 << 20), |scan| scan)
+        .write(&path, Format::Vortex, false)
+        .unwrap();
+    let plan = |scan| {
+        limit(
+            sorted(
+                scan,
+                vec![
+                    key("score", true, NullOrder::Last),
+                    key("id", true, NullOrder::Last),
+                ],
+            ),
+            7,
+            103,
+        )
+    };
+    let mut order = (0..rows).collect::<Vec<_>>();
+    order.sort_by_key(|&i| (std::cmp::Reverse(score(i)), -i));
+    let expected = order[7..110]
+        .iter()
+        .map(|&i| json!({"id": i, "score":score(i)}))
+        .collect::<Vec<_>>();
+    for lanes in [1, 4] {
+        let policy = with_parallelism(lanes, 256 << 20);
+        let session =
+            crate::resident_session::ResidentVortexSession::for_external_cpu_pool(256 << 20, lanes)
+                .unwrap();
+        let resident =
+            crate::resident_session::ResidentVortexSession::new(256 << 20, lanes).unwrap();
+        let workers = shardloom_exec::compute_pool::bounded_cpu_parallelism(lanes) as u64;
+        for (prepared, operators) in [
+            (input.with_policy(policy, plan), workers),
+            (
+                crate::local_primitives::prepared_relational::prepare_relational_in_session(
+                    &plan(native_scan(&path)),
+                    policy,
+                    &resident,
+                )
+                .unwrap(),
+                1,
+            ),
+            (
+                crate::local_primitives::prepared_relational::prepare_relational_in_session(
+                    &plan(native_scan(&path)),
+                    policy,
+                    &session,
+                )
+                .unwrap(),
+                workers,
+            ),
+        ] {
+            let memory = prepared.session.shared_memory_pool();
+            let result = prepared
+                .collect_jsonl(&CancellationToken::default())
+                .unwrap();
+            assert_eq!(json_rows(&result), expected);
+            let cert = &result.execution.native_io_certificate;
+            assert!(cert.is_certified() && !cert.fallback_attempted);
+            assert_eq!(result.execution.operator_workers, operators);
+            assert_eq!(result.execution.source_workers, workers);
+            drop((prepared, result));
+            assert_eq!(memory.snapshot().reserved_bytes, 0);
+        }
+    }
+}
+
+#[test]
 fn direct_vortex_top_k_preserves_rich_values_across_import_boundaries() {
     let input = Indexed::new();
     let output = Indexed::new();

@@ -18,7 +18,10 @@ use vortex::array::{
 
 #[path = "local_primitive_relational_ranked_projection.rs"]
 mod projection;
+#[path = "local_primitive_relational_ranked_ranges.rs"]
+mod ranges;
 pub(super) use projection::orders_output;
+pub(super) use ranges::{KeyPartial, KeyProgram};
 
 impl PreparedVortexRelational {
     #[allow(clippy::too_many_arguments)] // Existing native operator callback contract.
@@ -207,7 +210,42 @@ struct Consumer<'a, 'm> {
     metrics: &'a Metrics<'m>,
 }
 
+fn positions(
+    array: &ArrayRef,
+    first_row: u64,
+    context: &NativeExecutionContext<'_>,
+) -> Result<ArrayRef> {
+    context.check_cancelled()?;
+    let dtype = DType::Primitive(PType::U64, Nullability::NonNullable);
+    result_batch::build_numeric_column::<u64>(
+        &dtype,
+        array.len(),
+        &context.native_session().host_allocator(),
+        |row| {
+            if row.is_multiple_of(1024) {
+                context.check_cancelled()?;
+            }
+            first_row
+                .checked_add(row as u64)
+                .map(Some)
+                .ok_or_else(|| failed("source position overflow"))
+        },
+    )
+}
+
 impl RankedConsumer for Consumer<'_, '_> {
+    fn key_program(&mut self, context: &NativeExecutionContext<'_>) -> Result<Option<KeyProgram>> {
+        KeyProgram::bind(self, context)
+    }
+
+    fn merge_keys(
+        &mut self,
+        partial: KeyPartial,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<()> {
+        partial.merge(self, context)
+    }
+
     fn can_reuse_keys(&self) -> bool {
         // Predicate-only fields are absent from the winning key record.
         self.predicate.is_none() && !self.program.computed()
@@ -219,22 +257,7 @@ impl RankedConsumer for Consumer<'_, '_> {
         first_row: u64,
         context: &NativeExecutionContext<'_>,
     ) -> Result<()> {
-        context.check_cancelled()?;
-        let dtype = DType::Primitive(PType::U64, Nullability::NonNullable);
-        let positions = result_batch::build_numeric_column::<u64>(
-            &dtype,
-            array.len(),
-            &context.native_session().host_allocator(),
-            |row| {
-                if row.is_multiple_of(1024) {
-                    context.check_cancelled()?;
-                }
-                first_row
-                    .checked_add(row as u64)
-                    .map(Some)
-                    .ok_or_else(|| failed("source position overflow"))
-            },
-        )?;
+        let positions = positions(array, first_row, context)?;
         let fields = array.dtype().as_struct_fields();
         let mut names: Vec<&str> = fields.names().iter().map(AsRef::as_ref).collect();
         let mut columns = names
@@ -292,7 +315,7 @@ impl RankedConsumer for Consumer<'_, '_> {
         }
         let ranked = record(&self.rank_spec.fields, columns, input.len())?;
         let rows = ranked.len() as u64;
-        self.metrics.build_ordering_prefix(
+        self.metrics.ordering.build_ordering_prefix(
             self.rank
                 .as_mut()
                 .ok_or_else(|| failed("ranking already completed"))?,
@@ -447,6 +470,7 @@ impl RankedConsumer for Consumer<'_, '_> {
         };
         let retained = native_payload::detach(&selected, context)?;
         self.metrics
+            .ordering
             .record_ordering_copy(retained.len(), retained.nbytes())?;
         self.result.build(retained, context)?;
         self.delivered = end_index;

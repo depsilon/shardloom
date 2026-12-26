@@ -475,20 +475,21 @@ impl Table {
         Ok(start..end)
     }
 
-    /// Move completed group batches together with their key reservations.
-    /// Only a repeated boundary needs a shorter view. Rebuild segment
-    /// coordinates in the receiving table, including a possible short head.
-    pub(super) fn append_groups(
+    /// Transfer validated batches with their key reservations. Rebuild the
+    /// segment coordinates in source order. Only an overlapping group
+    /// boundary needs a shorter view and a new membership key binding.
+    pub(super) fn append_owned(
         &mut self,
         mut source: Self,
-        shared: bool,
-        names: &[String],
+        shared_group: Option<&[String]>,
         context: &NativeExecutionContext<'_>,
     ) -> Result<()> {
         for segment in source.segments.values.drain(..) {
             context.check_cancelled()?;
             let mut batch = segment.batch;
-            if shared && segment.start == 0 {
+            if let Some(names) = shared_group
+                && segment.start == 0
+            {
                 if batch.array.len() == 1 {
                     continue;
                 }

@@ -65,7 +65,7 @@ fn assert_batch_rows(array: &ArrayRef, context: &NativeExecutionContext<'_>, see
     }
 }
 
-fn assert_execution(execution: &ExecutedVortexSort, lanes: usize, completed: u64) {
+fn assert_execution(execution: &ExecutedVortexSort, lanes: usize, completed: u64, shared: bool) {
     assert_native_certificate(&execution.report, &execution.native_io_certificate);
     let drivers = bounded_cpu_parallelism(lanes) - 1;
     assert_eq!(execution.runtime.provider_background_workers, drivers);
@@ -79,13 +79,26 @@ fn assert_execution(execution: &ExecutedVortexSort, lanes: usize, completed: u64
     let (_, values) = summary.split_once(" values=").unwrap();
     let values: serde_json::Value = serde_json::from_str(values).unwrap();
     assert_eq!(values["sort_provider_background_workers"], drivers);
-    assert_eq!(values["sort_provider_cpu_scope"], CPU_SCOPE);
+    if shared && drivers > 0 {
+        assert_eq!(
+            values["sort_provider_cpu_scope"],
+            "same_prepared_source;admitted_grant;key_workers_joined_before_payload_drivers;temporary_drivers_joined_before_return;not_measured_utilization_or_io_threads"
+        );
+        assert!(execution.report.arrays_read_count > 1);
+    } else {
+        assert_eq!(values["sort_provider_cpu_scope"], CPU_SCOPE);
+    }
 }
 
 #[test]
 fn configurable_prepared_sort_drives_native_tasks_under_each_operation_grant() {
-    let fixture = Fixture::new(CHUNK_ROWS + 1);
-    let controller = ConfigurableResidentSession::new(resources(2)).unwrap();
+    check_sort_grants(CHUNK_ROWS + 1, false);
+    check_sort_grants(8 * CHUNK_ROWS + 3, true);
+}
+
+fn check_sort_grants(rows: usize, shared: bool) {
+    let fixture = Fixture::new(rows);
+    let controller = ConfigurableResidentSession::new(resources(4)).unwrap();
     let request = sort_request(fixture.uri(), RESULT_ROWS);
     let cancellation = CancellationToken::default();
     let (source, memory) = controller
@@ -98,7 +111,7 @@ fn configurable_prepared_sort_drives_native_tasks_under_each_operation_grant() {
         })
         .unwrap();
     let mut completed = 0;
-    for lanes in [2, 1, 2, 1] {
+    for lanes in [4, 1, 2, 1] {
         controller
             .with_resources(resources(lanes), &cancellation, |session, admitted| {
                 let policy = VortexLocalPrimitiveExecutionPolicy::from_resources(admitted)?;
@@ -119,13 +132,13 @@ fn configurable_prepared_sort_drives_native_tasks_under_each_operation_grant() {
                 )?;
                 completed += 1;
                 assert_eq!(seen, RESULT_ROWS);
-                assert_execution(&streamed, lanes, completed);
+                assert_execution(&streamed, lanes, completed, shared);
                 assert_eq!(session.snapshot().provider_background_workers, 0);
 
                 let retained =
                     execute_sort_native_result(&request, policy, &source, &cancellation)?;
                 completed += 1;
-                assert_execution(&retained.execution, lanes, completed);
+                assert_execution(&retained.execution, lanes, completed, shared);
                 assert_every_row(
                     &retained.result,
                     &fixture.dtype,
@@ -146,7 +159,7 @@ fn configurable_prepared_sort_drives_native_tasks_under_each_operation_grant() {
 
 #[test]
 fn configurable_sort_consumer_errors_and_cancellation_release_ownership_and_allow_retry() {
-    let fixture = Fixture::new(CHUNK_ROWS + 1);
+    let fixture = Fixture::new(8 * CHUNK_ROWS + 1);
     let controller = ConfigurableResidentSession::new(resources(2)).unwrap();
     let request = sort_request(fixture.uri(), RESULT_ROWS);
     let (source, memory) = controller
@@ -214,7 +227,7 @@ fn configurable_sort_consumer_errors_and_cancellation_release_ownership_and_allo
                 let policy = VortexLocalPrimitiveExecutionPolicy::from_resources(admitted)?;
                 let before = session.snapshot().completed_executions;
                 let result = execute_sort_native_result(&request, policy, &source, &retry_token)?;
-                assert_execution(&result.execution, 2, before + 1);
+                assert_execution(&result.execution, 2, before + 1, true);
                 assert_every_row(
                     &result.result,
                     &fixture.dtype,

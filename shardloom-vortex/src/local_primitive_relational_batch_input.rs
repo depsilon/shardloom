@@ -670,6 +670,21 @@ pub(super) trait Input {
 
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 pub(super) trait RankedConsumer {
+    fn key_program(
+        &mut self,
+        _: &NativeExecutionContext<'_>,
+    ) -> Result<Option<super::ranked::KeyProgram>> {
+        Ok(None)
+    }
+
+    fn merge_keys(
+        &mut self,
+        _: super::ranked::KeyPartial,
+        _: &NativeExecutionContext<'_>,
+    ) -> Result<()> {
+        Err(failed("ranked consumer did not admit key partitions"))
+    }
+
     fn can_reuse_keys(&self) -> bool {
         false
     }
