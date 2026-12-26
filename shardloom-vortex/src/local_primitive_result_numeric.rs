@@ -20,13 +20,48 @@ pub(super) fn build_column<T: NativePType + HostBufferElement>(
     dtype: &DType,
     rows: usize,
     allocator: &HostAllocatorRef,
-    mut value: impl FnMut(usize) -> Result<Option<T>>,
+    value: impl FnMut(usize) -> Result<Option<T>>,
 ) -> Result<ArrayRef> {
     if !matches!(dtype, DType::Primitive(ptype, _) if *ptype == T::PTYPE) {
         return Err(failed(
             "typed numeric construction changed its declared dtype",
         ));
     }
+    build_typed(dtype, rows, allocator, value)
+}
+
+/// Keep signed decimal coefficients on the same credited output owner as
+/// primitive numerics. Callers must still supply the exact declared domain.
+pub(in crate::local_primitives) fn build_decimal(
+    dtype: &DType,
+    rows: usize,
+    allocator: &HostAllocatorRef,
+    mut value: impl FnMut(usize) -> Result<Option<i128>>,
+) -> Result<ArrayRef> {
+    let DType::Decimal(domain, _) = dtype else {
+        return Err(failed("decimal output changed its declared dtype"));
+    };
+    if !crate::native_payload_schema::admitted_decimal(*domain) {
+        return Err(failed(
+            "decimal payload exceeds admitted precision or scale",
+        ));
+    }
+    let limit = 10_u128.pow(u32::from(domain.precision()));
+    build_typed(dtype, rows, allocator, |row| {
+        let coefficient = value(row)?;
+        if coefficient.is_some_and(|v| v.unsigned_abs() >= limit) {
+            return Err(failed("value differs from the declared output dtype"));
+        }
+        Ok(coefficient)
+    })
+}
+
+fn build_typed<T: HostBufferElement>(
+    dtype: &DType,
+    rows: usize,
+    allocator: &HostAllocatorRef,
+    mut value: impl FnMut(usize) -> Result<Option<T>>,
+) -> Result<ArrayRef> {
     let mut validity = dtype
         .is_nullable()
         .then(|| allocate(allocator, rows.div_ceil(8), 1))

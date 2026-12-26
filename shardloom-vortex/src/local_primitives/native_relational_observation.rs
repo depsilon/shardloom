@@ -216,6 +216,7 @@ pub(crate) struct Counts {
     pub(crate) predicate_boolean_rows: u64,
     pub(crate) expression_output_reuses: u64,
     pub(crate) expression_variable_values: u64,
+    pub(crate) expression_decimal_rows: u64,
     pub(crate) expression_numeric_binary_batches: u64,
     pub(crate) expression_numeric_binary_rows: u64,
     pub(crate) expression_numeric_coalesce_batches: u64,
