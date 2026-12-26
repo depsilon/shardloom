@@ -163,7 +163,7 @@ impl Join<'_> {
     pub(in crate::local_primitives) fn supplies_positions(&self) -> bool {
         self.build_finished
             && self.spec.admits_positions()
-            && (self.spec.short_circuit() == self.existence.is_some())
+            && (self.spec.short_circuit() == self.summary.is_some())
     }
 
     /// Only a unique index allows eliding the duplicate iterator or
@@ -172,9 +172,9 @@ impl Join<'_> {
         self.build_finished
             && self.spec.admits_positions()
             && if self.spec.short_circuit() {
-                self.existence.is_some()
+                self.summary.is_some()
             } else {
-                self.existence.is_none() && !self.index.has_duplicates()
+                self.summary.is_none() && !self.index.has_duplicates()
             }
     }
 

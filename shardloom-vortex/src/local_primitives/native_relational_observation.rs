@@ -225,6 +225,7 @@ pub(crate) struct Counts {
     pub(crate) expression_numeric_scalar_batches: u64,
     pub(crate) expression_numeric_scalar_rows: u64,
     pub(crate) join_retained_right_rows: u64,
+    pub(crate) join_count_weights: u64,
     pub(crate) join_build_hash_rows: u64,
     pub(crate) join_match_iterators: u64,
     pub(crate) join_condition_batches: u64,

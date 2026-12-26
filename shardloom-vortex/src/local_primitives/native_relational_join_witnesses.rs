@@ -1,6 +1,7 @@
-//! One first-occurrence index for signed semi and anti joins. A plain
+//! One first-occurrence index for signed join summaries. A plain
 //! existence test pays only for the key. An ordered test adds its two
-//! extrema at that same ordinal. Neither retains a producer's buffers.
+//! extrema at that same ordinal. Grouped COUNT adds a frequency instead.
+//! None retains a producer's buffers.
 
 use super::super::{
     native_relational_keys::{Cell, KeyColumn, ordinal, signed_key_hash},
@@ -177,14 +178,14 @@ impl<T: Copy> Witnesses<T> {
     pub(super) fn value(&self, position: usize) -> &T {
         &self.entries.values[position].value
     }
-}
 
-impl Witnesses<()> {
     pub(super) fn build(
         &mut self,
         spec: &Spec,
         index: &mut RowIndex,
         array: ArrayRef,
+        initial: T,
+        update: impl Fn(&mut T, T) + Copy,
         context: &NativeExecutionContext<'_>,
     ) -> Result<()> {
         let batch = Batch::new(array, &spec.right_keys, context)?;
@@ -197,12 +198,14 @@ impl Witnesses<()> {
                 context.check_cancelled()?;
             }
             if let Some(k) = key(row)? {
-                self.observe(index, k, (), |(), ()| {}, context)?;
+                self.observe(index, k, initial, update, context)?;
             }
         }
         context.check_cancelled()
     }
+}
 
+impl Witnesses<()> {
     // No payload addresses the ordinal of a plain existence key. Once the
     // complete index proves membership, its order is the only owner needed.
     pub(super) fn seal(

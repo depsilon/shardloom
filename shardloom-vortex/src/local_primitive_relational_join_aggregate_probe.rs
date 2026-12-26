@@ -80,7 +80,9 @@ impl Execution {
             .values
             .iter()
             .try_fold(rows, |bound, stage| {
-                if stage.join.at_most_one_position() {
+                if let Some(limit) = stage.join.count_bound() {
+                    bound.checked_mul(limit)
+                } else if stage.join.at_most_one_position() {
                     Some(bound)
                 } else {
                     bound.checked_mul(u64::try_from(stage.join.right_table().rows()).ok()?)
@@ -210,6 +212,20 @@ impl Reduction {
         batch_rows: usize,
         work: &mut NativeJoinAggregateWork,
     ) -> Result<Option<ArrayRef>> {
+        if let [stage] = stages
+            && stage.join.count_bound().is_some()
+        {
+            stage.join.consume_counts(
+                &array,
+                &fields[stage.keys.values[0].column].0,
+                aggregate,
+                &self.dtype,
+                context,
+                batch_rows,
+                work,
+            )?;
+            return Ok(None);
+        }
         let Some(fact) = Source::try_new(fields, &std::iter::once(&array), context, |_| false)?
         else {
             return Ok(Some(array));
