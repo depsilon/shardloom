@@ -19,7 +19,7 @@ use std::{ops::Range, sync::Arc};
 use vortex::array::{ArrayRef, dtype::DType};
 
 #[derive(Default)]
-struct WorkerSourceStats {
+pub(super) struct WorkerSourceStats {
     batches: u64,
     rows: u64,
     input_logical_bytes: u64,
@@ -34,7 +34,7 @@ struct WorkerSourceStats {
 }
 
 impl WorkerSourceStats {
-    fn observe(
+    pub(super) fn observe(
         &mut self,
         source: &crate::resident_memory_source::ResidentMemorySource,
         context: &NativeExecutionContext<'_>,
@@ -95,7 +95,7 @@ impl WorkerSourceStats {
         Ok(())
     }
 
-    fn merge_into(
+    pub(super) fn merge_into(
         &self,
         report: &mut super::ExecutedVortexBatchInput,
         next_batch: &std::cell::Cell<u64>,
@@ -277,13 +277,29 @@ impl SourceRanges {
     }
 }
 
-fn merge_read(merged: &mut Option<ColumnarReadReport>, report: ColumnarReadReport) -> Result<()> {
+pub(super) fn merge_read(
+    merged: &mut Option<ColumnarReadReport>,
+    report: ColumnarReadReport,
+) -> Result<()> {
     if let Some(existing) = merged {
         existing.merge_range(&report)?;
     } else {
         *merged = Some(report);
     }
     Ok(())
+}
+
+pub(super) fn record_workers(
+    execution: &Execution<'_, '_>,
+    workers: u64,
+    tasks: u64,
+    operator_workers: u64,
+) -> Result<()> {
+    let mut summary = execution.report.borrow_mut();
+    summary.parallel_range_workers = summary.parallel_range_workers.max(workers);
+    summary.source_workers = summary.source_workers.max(workers);
+    summary.operator_workers = summary.operator_workers.max(operator_workers);
+    checked_add(&mut summary.parallel_range_tasks, tasks)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -298,13 +314,7 @@ fn record_ranges(
 ) -> Result<()> {
     let report = reads.ok_or_else(|| failed("parallel range scan yielded no report"))?;
     prepared.complete_region_selection(context)?;
-    {
-        let mut summary = execution.report.borrow_mut();
-        summary.parallel_range_workers = summary.parallel_range_workers.max(workers);
-        summary.source_workers = summary.source_workers.max(workers);
-        summary.operator_workers = summary.operator_workers.max(operator_workers);
-        checked_add(&mut summary.parallel_range_tasks, tasks)?;
-    }
+    record_workers(execution, workers, tasks, operator_workers)?;
     execution.record_columnar_input(report)
 }
 

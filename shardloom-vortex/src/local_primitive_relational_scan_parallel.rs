@@ -18,6 +18,12 @@ use super::{
 };
 use std::{ops::Range, sync::Arc};
 
+#[path = "local_primitive_relational_scan_prefix.rs"]
+mod prefix;
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+pub(super) use prefix::Partial as PrefixPartial;
+pub(super) use prefix::try_prefix;
+
 const SPLIT_ROWS: u64 = scan::SCAN_ROWS as u64;
 pub(super) const PER_WORKER_VORTEX_BUDGET_BYTES: u64 = 512 * 1024;
 

@@ -983,6 +983,21 @@ impl PulseWeaveReport {
     }
 }
 
+/// Capacity shared by the `FlowInventory` planner and live range admission.
+/// The caller supplies the bytes still available for independent units.
+/// A zero result means no unit fits. Only the advisory report rounds up
+/// to one so it can describe a blocked task.
+#[must_use]
+pub fn flow_inventory_capacity(
+    tasks: usize,
+    lanes: usize,
+    available_bytes: u64,
+    bytes_per_task: u64,
+) -> usize {
+    let by_memory = usize::try_from(available_bytes / bytes_per_task.max(1)).unwrap_or(usize::MAX);
+    tasks.min(lanes).min(by_memory)
+}
+
 /// Plan `FlowInventory` bounded WIP from local task evidence.
 ///
 /// # Errors
@@ -1002,23 +1017,18 @@ pub fn plan_flow_inventory(input: &PulseWeaveInput) -> Result<FlowInventoryRepor
     }
 
     let task_count = input.task_count();
-    let max_task_estimate = input.max_task_estimate_bytes().max(1);
-    let memory_safe_inflight = input
-        .memory_budget_bytes
-        .saturating_div(max_task_estimate)
-        .max(1);
-    let memory_safe_inflight = usize::try_from(memory_safe_inflight).unwrap_or(usize::MAX);
-    let sink_limit = if input.result_sink_requested {
+    let lanes = if input.result_sink_requested {
         input.max_parallelism.saturating_div(2).max(1)
     } else {
         input.max_parallelism
     };
-    let wip_limit = input
-        .max_parallelism
-        .min(memory_safe_inflight)
-        .min(sink_limit)
-        .min(task_count.max(1))
-        .max(1);
+    let wip_limit = flow_inventory_capacity(
+        task_count,
+        lanes,
+        input.memory_budget_bytes,
+        input.max_task_estimate_bytes(),
+    )
+    .max(1);
     let estimated_held_for_memory_count = input
         .task_shapes
         .iter()
@@ -1511,6 +1521,17 @@ mod tests {
         .with_native_io_certificate_status("certified")
         .with_memory_observations(3, 3, 0, 192 * 1024)
         .with_no_fallback_policy(false, false, false)
+    }
+
+    #[test]
+    fn flow_inventory_capacity_is_a_ceiling_and_can_decline_the_last_unit() {
+        assert_eq!(flow_inventory_capacity(9, 7, 24, 6), 4);
+        assert_eq!(flow_inventory_capacity(9, 3, 24, 6), 3);
+        assert_eq!(flow_inventory_capacity(2, 3, 24, 6), 2);
+        assert_eq!(flow_inventory_capacity(9, 7, 5, 6), 0);
+        assert_eq!(flow_inventory_capacity(9, 7, 0, 0), 0);
+        assert_eq!(flow_inventory_capacity(0, 7, u64::MAX, 1), 0);
+        assert_eq!(flow_inventory_capacity(9, 0, u64::MAX, 1), 0);
     }
 
     #[test]

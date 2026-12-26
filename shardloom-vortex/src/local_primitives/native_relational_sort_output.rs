@@ -47,7 +47,10 @@ pub(super) fn finish(
     Ok(())
 }
 
-fn cost(fields: &[(String, DType)], context: &NativeExecutionContext<'_>) -> Result<WorkCost> {
+pub(super) fn cost(
+    fields: &[(String, DType)],
+    context: &NativeExecutionContext<'_>,
+) -> Result<WorkCost> {
     let mut cost = crate::native_work_sizing::fields_cost(fields, 2, context)?;
     // Selected ordinals, touched segments, offsets, chunk references and their
     // replacement overlap remain a conservative bound for permutations.

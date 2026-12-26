@@ -423,7 +423,7 @@ impl<'a> RowSet<'a> {
             .take()
             .ok_or_else(|| failed("missing ordered groups"))?;
         self.table
-            .append_groups(groups.table, shared, &self.names, context)?;
+            .append_owned(groups.table, shared.then_some(&*self.names), context)?;
         self.index = Index::Ordered(combined);
         self.epoch_domain = None;
         debug_assert_eq!(self.rows(), combined.distinct_keys());

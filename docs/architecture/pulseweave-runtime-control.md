@@ -54,7 +54,15 @@ caps the request through `batch_window_size` and every live worker grant.
 advisory report, including while a narrower scope is active. The pool and
 scheduler tests exercise the v2 plan and a separate synthetic applied decision.
 The latter proves that an explicit caller can narrow the grant and release it.
-No automatic SQL feedback controller is active.
+SQL and DataFrame scans use the same
+[`FlowInventory` capacity calculation](../../shardloom-exec/src/pulseweave.rs)
+for readable units, CPU lanes and live memory. The
+[range owner](../../shardloom-vortex/src/local_primitive_relational_ranges.rs)
+also includes per-worker and coordinator state for eligible bounded sorts.
+A decision can reduce the number of workers before reading. No task is
+admitted when the next unit cannot fit. The policy report still describes
+the proposed work, including a blocked single task. No automatic SQL
+feedback controller is active.
 
 A shared pool may outlive a smaller operation. The [operation grant](../../shardloom-exec/src/compute_pool_group.rs)
 limits that operation's background jobs independently of the number

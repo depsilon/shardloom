@@ -1237,6 +1237,16 @@ impl JoinBuildInput {
 }
 
 #[derive(Default)]
+struct OrderingMetrics {
+    batches_detached: Cell<u64>,
+    rows_detached: Cell<u64>,
+    payload_buffer_bytes_copied: Cell<u64>,
+    prefix_batches: Cell<u64>,
+    prefix_rows_validated: Cell<u64>,
+    prefix_peak_retained_buffer_bytes: Cell<u64>,
+}
+
+#[derive(Default)]
 struct Metrics<'a> {
     pipeline: native_pipeline::Evidence,
     application: RefCell<Option<ReservedVec<application::Observation>>>,
@@ -1310,12 +1320,7 @@ struct Metrics<'a> {
     ordered_window_extrema_summary_rows: Cell<u64>,
     ordered_window_lookup_blocks: Cell<u64>,
     input: Option<&'a dyn batch_input::Input>,
-    ordering_batches_detached: Cell<u64>,
-    ordering_rows_detached: Cell<u64>,
-    ordering_payload_buffer_bytes_copied: Cell<u64>,
-    ordering_prefix_batches: Cell<u64>,
-    ordering_prefix_rows_validated: Cell<u64>,
-    ordering_prefix_peak_retained_buffer_bytes: Cell<u64>,
+    ordering: OrderingMetrics,
     join_build_batches_detached: Cell<u64>,
     join_build_rows_detached: Cell<u64>,
     window_batches_detached: Cell<u64>,
@@ -1866,14 +1871,14 @@ impl PreparedVortexRelational {
             if input.ranked_sources == 1 {
                 input.ranked_output = ranked::orders_output(root);
             }
-            input.ordering_batches_detached = metrics.ordering_batches_detached.get();
-            input.ordering_rows_detached = metrics.ordering_rows_detached.get();
+            input.ordering_batches_detached = metrics.ordering.batches_detached.get();
+            input.ordering_rows_detached = metrics.ordering.rows_detached.get();
             input.ordering_payload_buffer_bytes_copied =
-                metrics.ordering_payload_buffer_bytes_copied.get();
-            input.ordering_prefix_batches = metrics.ordering_prefix_batches.get();
-            input.ordering_prefix_rows_validated = metrics.ordering_prefix_rows_validated.get();
+                metrics.ordering.payload_buffer_bytes_copied.get();
+            input.ordering_prefix_batches = metrics.ordering.prefix_batches.get();
+            input.ordering_prefix_rows_validated = metrics.ordering.prefix_rows_validated.get();
             input.ordering_prefix_peak_retained_buffer_bytes =
-                metrics.ordering_prefix_peak_retained_buffer_bytes.get();
+                metrics.ordering.prefix_peak_retained_buffer_bytes.get();
             input.join_build_batches_detached = metrics.join_build_batches_detached.get();
             input.join_build_rows_detached = metrics.join_build_rows_detached.get();
             input.window_batches_detached = metrics.window_batches_detached.get();

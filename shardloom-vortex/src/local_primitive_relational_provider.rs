@@ -611,22 +611,13 @@ impl Prepared {
                     sources,
                     policy,
                 } = operation.as_ref();
-                let (report, certificate) =
+                let (report, certificate, operators) =
                     sources.consume(request, *policy, context, batch_rows, &mut emit)?;
                 let readers = if report.data_read {
-                    report.scan_concurrency_per_worker.max(1) as u64
-                } else {
-                    1
-                };
-                let operators = if request.kind == Kind::SortRows
-                    && sources.scans_files()
-                    && report.arrays_read_count > 0
-                {
-                    native::sort_input::worker_limit(
-                        report.max_parallelism_requested,
-                        context,
-                        context.cpu_lanes(),
-                    ) as u64
+                    report
+                        .scan_concurrency_per_worker
+                        .max(1)
+                        .min(context.cpu_lanes()) as u64
                 } else {
                     1
                 };
