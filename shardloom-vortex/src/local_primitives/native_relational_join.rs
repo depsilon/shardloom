@@ -8,7 +8,7 @@ use super::{
     },
     native_relational_expression::Expression,
     native_relational_index::{JoinKeys, RowIndex, Sequence},
-    native_relational_matches::ProbeRows,
+    native_relational_matches::{IntegerKey, ProbeRows},
     native_relational_probe_filter::BuildKeys,
     native_relational_set::{RowSet, SharedRef},
     native_row_coverage::RowCoverage,
@@ -254,17 +254,37 @@ impl<'a> Join<'a> {
             let (batch, offset) = self.right.locate_batch(start)?;
             debug_assert_eq!(offset, 0);
             let end = start + batch.array.len();
+            if start == 0 && self.spec.right_keys.len() == 1 {
+                self.index
+                    .admit_build_slots(batch.key(0)?, context.cancellation())?;
+            }
+            let keys = if self.index.has_build_slots() {
+                IntegerKey::bind(batch)?
+            } else {
+                None
+            };
             #[cfg(all(test, debug_assertions))]
-            super::native_relational_observation::record(|counts| {
-                counts.join_build_hash_rows += batch.array.len() as u64;
-            });
+            let mut hashed = 0;
             for row in start..end {
                 if row.is_multiple_of(1024) {
                     context.check_cancelled()?;
                 }
                 let local = row - start;
-                if let Some(hash) = batch.hash(local, false)? {
+                let key = keys.as_ref().and_then(|keys| keys.value(local));
+                if let Some(key) = key
+                    && let Some(position) = self.index.build_entry(key)
+                {
                     self.index
+                        .append_duplicate(position, row, context.cancellation())?;
+                    continue;
+                }
+                #[cfg(all(test, debug_assertions))]
+                {
+                    hashed += 1;
+                }
+                if let Some(hash) = batch.hash(local, false)? {
+                    let position = self
+                        .index
                         .insert(hash, row, context.cancellation(), |old| {
                             if old >= start {
                                 batch.equal(local, batch, old - start, false)
@@ -273,8 +293,15 @@ impl<'a> Join<'a> {
                                 batch.equal(local, old_batch, old_local, false)
                             }
                         })?;
+                    if let Some(key) = key {
+                        self.index.remember_build_entry(key, position);
+                    }
                 }
             }
+            #[cfg(all(test, debug_assertions))]
+            super::native_relational_observation::record(|counts| {
+                counts.join_build_hash_rows += hashed;
+            });
             start = end;
         }
         context.check_cancelled()

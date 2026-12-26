@@ -179,6 +179,54 @@ fn extrema_preserve_exact_candidate_semantics_for_both_operand_orders_and_owners
 }
 
 #[test]
+fn unordered_build_slots_update_both_extrema_in_place_after_hash_growth() {
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let mut rows = (0..4096)
+                .map(|n| (Some((n * 79) % 251), Some(0)))
+                .collect::<Vec<Row>>();
+            rows.extend([
+                (Some(0), Some(-4)),
+                (Some(0), Some(5)),
+                (Some(1), None),
+                (None, Some(4)),
+            ]);
+            let probe = [
+                (Some(0), Some(-3)),
+                (Some(0), Some(4)),
+                (Some(1), Some(0)),
+                (None, Some(4)),
+            ];
+            for op in [ComparisonOp::Lt, ComparisonOp::Gt] {
+                let spec = binding(Kind::LeftSemi, op, false);
+                let mut bound = Join::bound(&spec, &columns(), context.memory())?;
+                #[cfg(debug_assertions)]
+                let observation =
+                    crate::local_primitives::native_relational_observation::Session::start();
+                for (part, chunk) in rows.chunks(4096).enumerate() {
+                    bound.build(records(chunk, part != 0), context, 256)?;
+                }
+                #[cfg(debug_assertions)]
+                assert_eq!(observation.finish().row_index_lookups, 251);
+                assert!(bound.index.has_build_slots());
+                let mut output = Vec::new();
+                bound.consume(records(&probe, false), context, 1, &mut |array| {
+                    output.extend(pairs(&array));
+                    Ok(())
+                })?;
+                assert_eq!(output, [(Some(0), None), (Some(1), None)]);
+                assert!(!bound.index.has_build_slots());
+                assert_eq!(bound.index.unique_rows(), 251);
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn paired_extrema_match_independent_conditions_for_nulls_extremes_and_inversions() {
     use crate::local_primitives::native_relational_expression::compare;
     use ComparisonOp::{Gt, GtEq, Lt, LtEq, NotEq};

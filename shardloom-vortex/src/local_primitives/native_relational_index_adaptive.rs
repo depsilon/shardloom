@@ -1,4 +1,4 @@
-//! Optional adaptation of an immutable, fully validated native join build.
+//! Optional, separately granted adaptations during join build and after sealing.
 
 use super::super::native_capacity::{ReservedVec, bytes, has_headroom};
 use super::{EMPTY, Entries, RowIndex, failed, runs::Runs};
@@ -73,7 +73,7 @@ pub(super) struct State {
     sealed: bool,
     pub(super) consecutive_rows: usize,
     filter: Option<Arc<ProbeMembership>>,
-    hot: Option<Hot>,
+    directory: Directory,
     work: NativeJoinWork,
     runtime_filter_probe_rows: AtomicU64,
     runtime_filter_rejected_rows: AtomicU64,
@@ -81,6 +81,15 @@ pub(super) struct State {
     skew_range_visits: AtomicU64,
     skew_rows_visited: AtomicU64,
     overflow: AtomicBool,
+}
+
+// The build and probe phases never need these grants at the same time.
+#[derive(Default)]
+enum Directory {
+    #[default]
+    Empty,
+    Building(super::integer::BuildSlots),
+    Sealed(Hot),
 }
 
 struct Range {
@@ -95,6 +104,38 @@ struct Hot {
 }
 
 impl RowIndex {
+    pub(in super::super) fn admit_build_slots(
+        &mut self,
+        key: &super::super::native_relational_keys::KeyColumn,
+        cancellation: &CancellationToken,
+    ) -> Result<()> {
+        self.ensure_building()?;
+        if !self.has_build_slots()
+            && let Some(slots) =
+                super::integer::BuildSlots::prepare(key, &self.memory, cancellation)?
+        {
+            self.adaptive.directory = Directory::Building(slots);
+        }
+        Ok(())
+    }
+
+    pub(in super::super) fn has_build_slots(&self) -> bool {
+        matches!(self.adaptive.directory, Directory::Building(_))
+    }
+
+    pub(in super::super) fn build_entry(&self, key: i64) -> Option<usize> {
+        match &self.adaptive.directory {
+            Directory::Building(slots) => slots.entry(key),
+            _ => None,
+        }
+    }
+
+    pub(in super::super) fn remember_build_entry(&mut self, key: i64, entry: usize) {
+        if let Directory::Building(slots) = &mut self.adaptive.directory {
+            slots.remember(key, entry);
+        }
+    }
+
     pub(in super::super) fn ensure_building(&self) -> Result<()> {
         if self.adaptive.sealed {
             return Err(ShardLoomError::InvalidOperation(
@@ -201,6 +242,7 @@ impl RowIndex {
         if self.adaptive.sealed {
             return Ok(());
         }
+        self.adaptive.directory = Directory::Empty;
         if let JoinKeys::Runs(runs) = keys {
             return self.seal_runs(runs, cancellation);
         }
@@ -260,10 +302,10 @@ impl RowIndex {
                 let capacity = bytes::<Range>(groups)?
                     .checked_add(bytes::<usize>(rows)?)
                     .ok_or_else(failed)?;
-                if has_headroom(&self.memory, capacity) {
-                    state.hot = self.prepare_hot(groups, rows, cancellation)?;
-                }
-                if state.hot.is_some() {
+                if has_headroom(&self.memory, capacity)
+                    && let Some(hot) = self.prepare_hot(groups, rows, cancellation)?
+                {
+                    state.directory = Directory::Sealed(hot);
                     work.skew.admitted_groups = groups as u64;
                     work.skew.admitted_rows = rows as u64;
                 } else {
@@ -466,7 +508,7 @@ impl State {
     }
 
     pub(super) fn hot_rows(&self, entry: usize) -> Result<Option<&[usize]>> {
-        let Some(hot) = &self.hot else {
+        let Directory::Sealed(hot) = &self.directory else {
             return Ok(None);
         };
         let Ok(position) = hot

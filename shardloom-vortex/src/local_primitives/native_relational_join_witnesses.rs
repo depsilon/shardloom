@@ -87,6 +87,7 @@ impl<T: Copy> Witnesses<T> {
             if insert.insert_unique(position, |_| Ok(()))? != (position, true) {
                 return Err(failed("ordered existence keys changed before hashing"));
             }
+            index.remember_build_entry(entry.key, position);
         }
         self.sequence = None;
         Ok(())
@@ -138,12 +139,17 @@ impl<T: Copy> Witnesses<T> {
             }
         }
         let entries = &mut self.entries;
+        if let Some(position) = index.build_entry(key) {
+            update(&mut entries.values[position].value, value);
+            return Ok(());
+        }
         let insert =
             index.prepare_insert(signed_key_hash(key), context.cancellation(), |prior| {
                 Ok(entries.values[prior].key == key)
             })?;
         let (position, fresh) =
             insert.insert_unique(entries.values.len(), |_| entries.push(Entry { key, value }))?;
+        index.remember_build_entry(key, position);
         if !fresh {
             update(&mut entries.values[position].value, value);
         }
@@ -182,6 +188,9 @@ impl Witnesses<()> {
         context: &NativeExecutionContext<'_>,
     ) -> Result<()> {
         let batch = Batch::new(array, &spec.right_keys, context)?;
+        if self.len() == 0 {
+            index.admit_build_slots(batch.key(0)?, context.cancellation())?;
+        }
         let key = signed_values(batch.key(0)?);
         for row in 0..batch.array.len() {
             if row.is_multiple_of(1024) {

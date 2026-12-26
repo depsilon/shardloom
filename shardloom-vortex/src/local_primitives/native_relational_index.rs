@@ -82,24 +82,7 @@ impl Insertion<'_> {
             probe,
         } = self;
         if let Probe::Occupied(position) = probe {
-            let entry = index.entries.linked(position)?;
-            index.links.reserve_one()?;
-            cancellation.check()?;
-            let link = index.links.values.len();
-            let tail = entry.duplicate_tail;
-            // A circular duplicate list keeps its head in the tail link. The
-            // inline first row therefore needs no link, without growing Entry.
-            let next = if tail == EMPTY {
-                link
-            } else {
-                index.links.values[tail].next
-            };
-            index.links.values.push(Link { row, next });
-            if tail != EMPTY {
-                index.links.values[tail].next = link;
-            }
-            entry.duplicate_tail = link;
-            return Ok(position);
+            return index.append_duplicate(position, row, cancellation);
         }
         index.entries.reserve_one()?;
         let rebuilt = index.reserve_entry(cancellation)?;
@@ -128,6 +111,33 @@ impl Insertion<'_> {
 }
 
 impl RowIndex {
+    pub(super) fn append_duplicate(
+        &mut self,
+        position: usize,
+        row: usize,
+        cancellation: &CancellationToken,
+    ) -> Result<usize> {
+        self.ensure_building()?;
+        let entry = self.entries.linked(position)?;
+        self.links.reserve_one()?;
+        cancellation.check()?;
+        let link = self.links.values.len();
+        let tail = entry.duplicate_tail;
+        // A circular duplicate list keeps its head in the tail link. The
+        // inline first row therefore needs no link, without growing Entry.
+        let next = if tail == EMPTY {
+            link
+        } else {
+            self.links.values[tail].next
+        };
+        self.links.values.push(Link { row, next });
+        if tail != EMPTY {
+            self.links.values[tail].next = link;
+        }
+        entry.duplicate_tail = link;
+        Ok(position)
+    }
+
     pub(super) fn new(memory: &LiveMemoryPool) -> Result<Self> {
         Self::with_entries(memory, Entries::Linked(ReservedVec::new(memory)?))
     }
