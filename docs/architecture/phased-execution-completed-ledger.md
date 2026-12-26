@@ -23,6 +23,27 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 shared join and source work on December 26
+
+- [x] Five successive revisions each matched 444 answers and improved
+  the complete 111-case Parquet comparison against their own retained
+  parent. The [latest table](../benchmarks/overall-workload-2026-12-22/shared-join-reductions/timings.md)
+  keeps the four inputs separate and reuses the saved rivals.
+- [x] [Composite join domains](../benchmarks/overall-workload-2026-12-22/shared-join-components/README.md)
+  narrowed a checked build from 664,000 rows to 35,540. An
+  [earlier positive match](../benchmarks/overall-workload-2026-12-22/shared-filtered-groups/README.md)
+  reduced another grouped build before indexing. Original matches still
+  own ordering, duplicates and null extension.
+- [x] [Materialized sources](../benchmarks/overall-workload-2026-12-22/materialized-source-ownership/README.md)
+  count an immutable producer once across aliases.
+  [Resident replay](../benchmarks/overall-workload-2026-12-22/shared-resident-ranges/README.md)
+  lends complete ranges to independent consumers with separate predicates.
+- [x] [Calculated join reductions](../benchmarks/overall-workload-2026-12-22/shared-join-reductions/README.md)
+  keep exact updates with the probe. Each group merges before a single
+  build-tail traversal. Four local partials replaced serial aggregation
+  in three independent controls. Ordered sums preserve their original
+  update order.
+
 #### Item 20 shared join domains on December 26
 
 - [x] Retained four consecutive builds on the [complete comparison](../benchmarks/overall-workload-2026-12-22/README.md).

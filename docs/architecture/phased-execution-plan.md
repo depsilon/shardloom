@@ -334,57 +334,63 @@ That ledger preserves earlier results, decisions and exceptions.
     was slower overall. Check exact membership, multiplicity, validation
     order and resource accounting before admitting new join work.
   - **Shared trials by potential impact, December 26.** The
-    [ranked comparison](../benchmarks/overall-workload-2026-12-22/conditional-counted-joins/timings.md#where-to-investigate-first)
-    covers 109 common Parquet answers on `ce866d4c1`. ShardLoom took
-    8.225633 s from SQL to Arrow. Taking the fastest eligible local rival
-    on each request gives 2.293637 s. The 5.931996 s difference includes
+    [ranked comparison](../benchmarks/overall-workload-2026-12-22/shared-join-reductions/timings.md#where-to-investigate-first)
+    covers 109 common Parquet answers on `df60ce386`. ShardLoom took
+    7.517672 s from SQL to Arrow. Taking the fastest eligible local rival
+    on each request gives 2.293637 s. The 5.224035 s difference includes
     wins. These are whole requests. Their gaps cannot be assigned in
     full to individual operators. Recompute the order from the
     [workload record](../benchmarks/overall-workload-2026-12-22/README.md)
     after each retained change.
 
+    **Current priority across families (4, 5, 7, 9, 14, 15).** Measure
+    available lanes, process CPU divided by elapsed collection time and
+    the engine clock separately. Check automatic settings and a four-lane
+    cap. Target 90% useful occupancy where the work can divide. Keep
+    short, ordered, I/O-bound and memory-limited tasks bounded. Compare
+    completed work and total CPU to catch overhead from scheduling.
+    A worker count cannot show how long the workers were active.
+
     1. **Selective joins and late payloads (5, 9, 11).** Eleven cases
-       account for 1.941 s. Q09, Q14 and Q19 lead this group.
-       Test whether a filtered dimension can reduce a second composite
-       build before detaching any payloads. Keep Q05 and Q07 as controls
-       for correlations, required field checks and duplicate order.
-    2. **Repeated inputs and subqueries (5, 9, 12).** Nine cases account
-       for 1.137 s. The grouped Q17 input now receives fewer contributions.
-       Compare the source rows still read with the distinct keys needed
-       on Q15, Q17, Q18, Q20 and Q21. Test a different ownership model from the
-       [grouped partial trial](../benchmarks/overall-workload-2026-12-22/grouped-source-partials/README.md)
-       before revisiting that change. Preserve duplicates, NULLs, one-shot
-       inputs, spill limits and hidden field errors.
-    3. **Grouping and DISTINCT (7).** Thirty common cases account for
-       0.822 s. The [pair table](../benchmarks/overall-workload-2026-12-22/grouped-integer-pairs/README.md)
-       improved Q16 but lost the complete comparison. Prefer reducing key
-       remapping in the existing grouped index. Test late reversals,
-       sparse integer domains and skewed merges.
+       account for 1.654 s. Test carrying checked reductions through more
+       than one join without losing earlier key restrictions. Q09 is a
+       useful control for composite keys. Q12, Q14 and Q19 now exercise
+       calculated projections and independent aggregate states.
+    2. **Grouping and DISTINCT (7).** Thirty common cases account for
+       0.833 s. For sorted inputs, merge partial directories at shared
+       boundary keys. Preserve first occurrence and late reversals.
+       Check skew, sparse domains and mixed representations. The earlier
+       [pair table](../benchmarks/overall-workload-2026-12-22/grouped-integer-pairs/README.md)
+       lost the complete comparison.
+    3. **Repeated inputs and subqueries (5, 9, 12).** Nine cases account
+       for 0.768 s. Try collecting complete native ranges and reducing
+       signed existence checks on the same workers. Check Q18 and Q21
+       for per-batch handoffs. Compare raw reads, repeated scans and
+       completed materializations. Preserve predicates, row coordinates,
+       completion, hidden validation and reservations on every path.
     4. **Direct joins, outer joins and fanout (5, 14).** Twenty-two cases
-       account for 0.627 s. Q13 can reuse counts with checked right-only conditions.
-       Measure whether other exact reductions can consume matches without
-       copying joined rows. Preserve unmatched rows and float update order.
-    5. **Wide scans (10).** Four cases account for 0.453 s. Test projected
+       account for 0.630 s. Measure index construction separately from
+       probing. Preserve build tails, duplicate order and floating updates.
+    5. **Wide scans (10).** Four cases account for 0.463 s. Test projected
        reductions over encoded spans before allocating row buffers.
     6. **Top-K (8).** Nine cases account for 0.305 s. Verify sparse
        winner reads across source layouts, especially ORC and direct Vortex.
-    7. **Decimal and conditional reductions (7, 10).** Q06 and Q12
-       account for 0.265 s. Identify shared conditions before generating
+    7. **Lookups and filters (11).** Nineteen cases account for 0.235 s.
+       Compare segment pruning with actual rows and values touched.
+    8. **Decimal and conditional reductions (7, 10).** Q06 and Q12
+       account for 0.191 s. Identify shared conditions before generating
        temporary columns. Check selected decimal inputs that still require
        scalar work. DataFusion disagreed on Q01. Keep it outside
        four-engine totals.
-    8. **Lookups and filters (11).** Nineteen cases account for 0.233 s.
-       Compare segment pruning with actual rows and values touched.
-    9. **Sets (12).** Two cases account for 0.114 s. Check repeated
+    9. **Sets (12).** Two cases account for 0.109 s. Check repeated
        membership probes while preserving first occurrence and NULLs.
-    10. **Windows (13).** One case accounts for 0.035 s. Verify partition
+    10. **Windows (13).** One case accounts for 0.036 s. Verify partition
         and peer reuse on broader independent fixtures before more trials.
     11. **Shared request overhead (15).** Keep static binding parked.
         SQL declaration and other work in collection together cost
-        0.120 s on 111 calls. Only a fraction belongs to binding. Check
+        0.121 s on 111 calls. Only a fraction belongs to binding. Check
         first use and repeated calls separately. Setup stays outside the
-        decision clock.
-    For each item verify source generation and FileKernel demand against
+        decision clock.    For each item verify source generation and FileKernel demand against
     Chrysalis coverage before skipping work. Check PulseWeave assignment
     after pruning and Capillary reservations through last use (9, 14).
     Treat these as parts of the affected operator. Reorder when evidence

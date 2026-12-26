@@ -696,6 +696,36 @@ if loaded:
                 "ORC": (12_569_794_457, 12_949_644_002),
                 "IPC": (7_752_610_211, 8_130_638_544),
             }),
+            ("conditional-counted-joins", "shared-join-components", "retain", {
+                "ShardLoom": (8_271_468_341, 8_664_197_410),
+                "Vortex": (13_561_015_251, 14_065_086_288),
+                "ORC": (12_625_088_827, 13_006_414_206),
+                "IPC": (7_732_308_124, 8_111_851_538),
+            }),
+            ("shared-join-components", "shared-filtered-groups", "retain", {
+                "ShardLoom": (8_118_420_747, 8_513_543_331),
+                "Vortex": (13_466_064_793, 13_970_644_087),
+                "ORC": (12_466_011_758, 12_847_610_240),
+                "IPC": (7_581_794_048, 7_956_907_454),
+            }),
+            ("shared-filtered-groups", "materialized-source-ownership", "retain", {
+                "ShardLoom": (7_939_361_197, 8_337_198_298),
+                "Vortex": (13_488_377_871, 13_995_863_998),
+                "ORC": (12_276_722_376, 12_669_039_626),
+                "IPC": (7_465_346_126, 7_846_804_707),
+            }),
+            ("materialized-source-ownership", "shared-resident-ranges", "retain", {
+                "ShardLoom": (7_897_155_789, 8_290_313_414),
+                "Vortex": (13_567_451_583, 14_076_166_455),
+                "ORC": (12_293_003_040, 12_680_051_702),
+                "IPC": (7_379_725_632, 7_760_261_211),
+            }),
+            ("shared-resident-ranges", "shared-join-reductions", "retain", {
+                "ShardLoom": (7_580_510_877, 7_976_964_584),
+                "Vortex": (13_094_046_505, 13_602_466_459),
+                "ORC": (11_523_648_998, 11_908_134_916),
+                "IPC": (7_086_373_544, 7_467_485_080),
+            }),
         ]:
             with self.subTest(trial=name):
                 self.check_transition(root / parent, root / name, 110, 0)
