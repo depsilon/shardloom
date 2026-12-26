@@ -23,6 +23,27 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 shared TPC-H decisions on December 26
+
+- [x] Recorded [nine trials](../benchmarks/overall-workload-2026-12-22/README.md)
+  after the decimal blocks build. Each measured 111 statements on four
+  inputs with all 444 answers verified. The original Parquet workflow rule
+  retained six and rejected three. The [current measurements](../benchmarks/overall-workload-2026-12-22/join-match-screening/timings.md)
+  include the saved local competitors and separate setup costs.
+- [x] Retained [range consumers](../benchmarks/overall-workload-2026-12-22/shared-range-consumers/README.md),
+  [count weights](../benchmarks/overall-workload-2026-12-22/weighted-join-counts/README.md),
+  [selection before transfer](../benchmarks/overall-workload-2026-12-22/selected-join-output/README.md),
+  [typed decimal arithmetic](../benchmarks/overall-workload-2026-12-22/typed-decimal-arithmetic/README.md)
+  and [shared text alternatives](../benchmarks/overall-workload-2026-12-22/shared-text-alternatives/README.md).
+  The earlier [decimal selection](../benchmarks/overall-workload-2026-12-22/bounded-coefficients/README.md)
+  and [grouped pair table](../benchmarks/overall-workload-2026-12-22/grouped-integer-pairs/README.md)
+  did less work on individual statements but missed the full target.
+- [x] Kept the [page compaction loss](../benchmarks/overall-workload-2026-12-22/joined-key-selection/README.md)
+  separate from [filtering before position writes](../benchmarks/overall-workload-2026-12-22/join-match-screening/README.md).
+  Both used the same retained parent. The second design improved Q05
+  and the complete workflow on each input. Neither version changes the
+  exact downstream equality test.
+
 #### Item 20 shared execution decisions on December 25
 
 - [x] Reconciled the [last complete ClickBench pass](clickbench-shared-execution-review-2026-12-22.md#which-historical-run-was-last)

@@ -1,7 +1,7 @@
 # Overall workload, December 22
 
-The [exact decimal blocks](decimal-block-totals/README.md) are the
-current four-input reference. The [timing table](decimal-block-totals/timings.md)
+The [early composite match filtering](join-match-screening/README.md) build is the
+current four-input reference. The [timing table](join-match-screening/timings.md)
 covers all 111 statements per input, plus the 109 answers comparable
 across all four engines. Every row below keeps the original timing
 decision and links to its own parent and measurements.
@@ -13,6 +13,15 @@ decision and links to its own parent and measurements.
 | [Compact grouped totals](compact-grouped-totals/README.md) | Shared ownership | 10.436613 | 10.838481 | Retain |
 | [Ordered group boundaries](ordered-group-ranges/README.md) | Compact grouped totals | 10.155747 | 10.557342 | Retain |
 | [Exact decimal blocks](decimal-block-totals/README.md) | Ordered group boundaries | 9.862277 | 10.262310 | Retain |
+| [Shared range consumers](shared-range-consumers/README.md) | Exact decimal blocks | 9.794705 | 10.183822 | Retain |
+| [Bounded coefficient selection](bounded-coefficients/README.md) | Shared range consumers | 9.796709 | 10.193075 | Drop |
+| [Weighted join counts](weighted-join-counts/README.md) | Shared range consumers | 9.577241 | 9.969464 | Retain |
+| [Selected join output](selected-join-output/README.md) | Weighted join counts | 9.563081 | 9.957873 | Retain |
+| [Typed decimal arithmetic](typed-decimal-arithmetic/README.md) | Selected join output | 9.383148 | 9.773576 | Retain |
+| [Grouped integer pairs](grouped-integer-pairs/README.md) | Typed decimal arithmetic | 9.411279 | 9.806771 | Drop |
+| [Shared text alternatives](shared-text-alternatives/README.md) | Typed decimal arithmetic | 9.158833 | 9.552010 | Retain |
+| [Joined key selection](joined-key-selection/README.md) | Shared text alternatives | 9.170433 | 9.563692 | Drop |
+| [Early composite match filtering](join-match-screening/README.md) | Shared text alternatives | 9.084995 | 9.475088 | Retain |
 
 ### Earlier observations
 

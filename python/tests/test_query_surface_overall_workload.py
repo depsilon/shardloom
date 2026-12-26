@@ -618,6 +618,60 @@ if loaded:
                 "ORC": (14_139_872_199, 14_521_007_963),
                 "IPC": (9_252_787_833, 9_645_154_253),
             }),
+            ("decimal-block-totals", "shared-range-consumers", "retain", {
+                "ShardLoom": (9_794_705_377, 10_183_822_328),
+                "Vortex": (18_014_906_876, 18_521_090_005),
+                "ORC": (13_960_012_080, 14_337_496_244),
+                "IPC": (9_199_015_043, 9_572_082_786),
+            }),
+            ("shared-range-consumers", "bounded-coefficients", "drop", {
+                "ShardLoom": (9_796_709_046, 10_193_074_787),
+                "Vortex": (18_040_212_039, 18_551_359_828),
+                "ORC": (14_027_635_171, 14_407_405_039),
+                "IPC": (9_216_769_658, 9_593_457_708),
+            }),
+            ("shared-range-consumers", "weighted-join-counts", "retain", {
+                "ShardLoom": (9_577_240_752, 9_969_463_915),
+                "Vortex": (18_025_062_420, 18_528_943_120),
+                "ORC": (13_790_359_834, 14_168_055_334),
+                "IPC": (9_030_191_295, 9_403_778_077),
+            }),
+            ("weighted-join-counts", "selected-join-output", "retain", {
+                "ShardLoom": (9_563_080_577, 9_957_873_002),
+                "Vortex": (16_389_007_000, 16_895_964_458),
+                "ORC": (13_896_840_209, 14_277_740_131),
+                "IPC": (8_999_548_960, 9_374_270_216),
+            }),
+            ("selected-join-output", "typed-decimal-arithmetic", "retain", {
+                "ShardLoom": (9_383_147_879, 9_773_576_455),
+                "Vortex": (16_313_340_454, 16_820_128_335),
+                "ORC": (13_637_922_250, 14_017_951_208),
+                "IPC": (8_874_338_710, 9_248_996_917),
+            }),
+            ("typed-decimal-arithmetic", "grouped-integer-pairs", "drop", {
+                "ShardLoom": (9_411_278_925, 9_806_770_821),
+                "Vortex": (16_287_677_253, 16_795_340_042),
+                "ORC": (13_639_434_332, 14_021_001_337),
+                "IPC": (8_819_482_919, 9_195_828_379),
+            }),
+            ("typed-decimal-arithmetic", "shared-text-alternatives", "retain", {
+                "ShardLoom": (9_158_832_798, 9_552_009_795),
+                "Vortex": (16_115_738_502, 16_625_305_083),
+                "ORC": (13_447_042_547, 13_830_697_087),
+                "IPC": (8_608_225_256, 8_984_253_251),
+            }),
+            ("shared-text-alternatives", "joined-key-selection", "drop", {
+                "ShardLoom": (9_170_433_329, 9_563_692_377),
+                "Vortex": (15_369_172_791, 15_873_986_172),
+                "ORC": (13_356_127_291, 13_737_662_202),
+                "IPC": (8_590_065_203, 8_966_478_459),
+            }),
+            ("shared-text-alternatives", "join-match-screening", "retain", {
+                "ShardLoom": (9_084_994_675, 9_475_087_756),
+                "Vortex": (15_478_041_296, 15_981_073_378),
+                "ORC": (13_306_340_332, 13_685_695_592),
+                "IPC": (8_518_760_671, 8_894_631_120),
+            }),
         ]:
             with self.subTest(trial=name):
                 self.check_transition(root / parent, root / name, 110, 0)

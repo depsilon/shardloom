@@ -333,43 +333,47 @@ That ledger preserves earlier results, decisions and exceptions.
     trial at `273cacce8` restored the restriction on all four inputs but
     was slower overall. Check exact membership, multiplicity, validation
     order and resource accounting before admitting new join work.
-  - **Shared trials by potential impact, December 25.** The
-    [ranked comparison](../benchmarks/overall-workload-2026-12-22/decimal-block-totals/timings.md#where-to-investigate-first)
-    covers 109 common Parquet answers on `cf8e3499a`. ShardLoom took
-    9.703081 s from SQL to Arrow. Taking the fastest eligible local rival
-    on each request gives 2.293637 s. The 7.409444 s difference includes
+  - **Shared trials by potential impact, December 26.** The
+    [ranked comparison](../benchmarks/overall-workload-2026-12-22/join-match-screening/timings.md#where-to-investigate-first)
+    covers 109 common Parquet answers on `bf06f05ac`. ShardLoom took
+    9.018783 s from SQL to Arrow. Taking the fastest eligible local rival
+    on each request gives 2.293637 s. The 6.725146 s difference includes
     wins. These are whole requests. Their gaps cannot be assigned in
     full to individual operators. Recompute the order from the
     [workload record](../benchmarks/overall-workload-2026-12-22/README.md)
     after each retained change.
 
     1. **Selective joins and late payloads (5, 9, 11).** Eleven cases
-       account for 2.207 s. Check whether probe demand reaches the input
-       before converting wide values. Compare actual key and payload
-       positions, prior validation and effects on memory ownership.
+       account for 2.053 s. Measure whether correlated disjunctions can
+       restrict both small builds after value validation. Track Q07 on
+       direct Vortex and the large Q02 and Q09 joins on all inputs.
+       Keep Q05 as a control for composite membership and fanout.
     2. **Repeated inputs and subqueries (5, 9, 12).** Nine cases account
-       for 2.063 s. Resolve repeated unordered keys once during the build
-       when the input admits a compact range. Track which parts of the
-       first read, reduction and second delivery remain on Q18.
-       The [grouped partial trial](../benchmarks/overall-workload-2026-12-22/grouped-source-partials/README.md)
-       removed a pass but missed the full workflow target. Preserve
-       duplicates, NULLs, one-shot inputs and hidden field errors.
-    3. **Direct joins, outer joins and fanout (5, 14).** Twenty-two cases
-       account for 0.899 s. Carry matches and multiplicities into reductions
-       without expanding payloads. Check misses and ordered float updates.
-    4. **Grouping and DISTINCT (7).** Thirty common cases account for
-       0.825 s. Test compact ordinal mappings and high-cardinality merging
-       against the ordered groups already in place. Check late reversals,
-       domain changes and memory pressure.
-    5. **Wide scans (10).** Four cases account for 0.449 s. Test projected
+       for 1.779 s. Q18 no longer transfers every rejected position.
+       Compare the source rows still read with the distinct keys needed
+       on Q17, Q18 and Q21. Test a different ownership model from the
+       [grouped partial trial](../benchmarks/overall-workload-2026-12-22/grouped-source-partials/README.md)
+       before revisiting that change. Preserve duplicates, NULLs, one-shot
+       inputs, spill limits and hidden field errors.
+    3. **Grouping and DISTINCT (7).** Thirty common cases account for
+       0.826 s. The [pair table](../benchmarks/overall-workload-2026-12-22/grouped-integer-pairs/README.md)
+       improved Q16 but lost the complete comparison. Prefer reducing key
+       remapping in the existing grouped index. Test late reversals,
+       sparse integer domains and skewed merges.
+    4. **Direct joins, outer joins and fanout (5, 14).** Twenty-two cases
+       account for 0.664 s. Check whether the same build frequencies can
+       supply other exact reductions. Measure matching positions, value
+       copies and rejected residuals. Preserve float update order.
+    5. **Wide scans (10).** Four cases account for 0.455 s. Test projected
        reductions over encoded spans before allocating row buffers.
-    6. **Top-K (8).** Nine cases account for 0.309 s. Verify sparse
+    6. **Top-K (8).** Nine cases account for 0.304 s. Verify sparse
        winner reads across source layouts, especially ORC and direct Vortex.
     7. **Decimal and conditional reductions (7, 10).** Q06 and Q12
-       account for 0.269 s. Test where selected decimal inputs still
-       require scalar work before the bounded reducer sees them.
-       DataFusion disagreed on Q01. Keep it outside four-engine totals.
-    8. **Lookups and filters (11).** Nineteen cases account for 0.239 s.
+       account for 0.264 s. Identify shared conditions before generating
+       temporary columns. Check selected decimal inputs that still require
+       scalar work. DataFusion disagreed on Q01. Keep it outside
+       four-engine totals.
+    8. **Lookups and filters (11).** Nineteen cases account for 0.230 s.
        Compare segment pruning with actual rows and values touched.
     9. **Sets (12).** Two cases account for 0.113 s. Check repeated
        membership probes while preserving first occurrence and NULLs.
@@ -377,17 +381,16 @@ That ledger preserves earlier results, decisions and exceptions.
         and peer reuse on broader independent fixtures before more trials.
     11. **Shared request overhead (15).** Keep static binding parked.
         SQL declaration and other work in collection together cost
-        0.128 s on 111 calls. Only a fraction belongs to binding. Check
+        0.120 s on 111 calls. Only a fraction belongs to binding. Check
         first use and repeated calls separately. Setup stays outside the
         decision clock.
-
     For each item verify source generation and FileKernel demand against
     Chrysalis coverage before skipping work. Check PulseWeave assignment
     after pruning and Capillary reservations through last use (9, 14).
     Treat these as parts of the affected operator. Reorder when evidence
     supports a larger opportunity. The numbers in parentheses refer to
     the original checks below. Closed checks and measured trials are in
-    the [decision ledger](phased-execution-completed-ledger.md#item-20-shared-execution-decisions-on-december-25).
+    the [decision ledger](phased-execution-completed-ledger.md#item-20-shared-tpc-h-decisions-on-december-26).
   - Execution checklist: retain the original item numbers to track these checks.
     - [ ] Compare the remaining join, lookup and grouping differences by
       input. Count source rows read, validated and forwarded separately.
