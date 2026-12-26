@@ -279,6 +279,65 @@ fn ordered_group_ranges_preserve_every_partial_decimal_contribution() {
     assert_eq!(session.memory().snapshot().reserved_bytes, 0);
 }
 
+#[cfg(debug_assertions)]
+#[test]
+fn ordered_partials_share_one_boundary_then_allow_late_reversals() {
+    use crate::local_primitives::native_relational_observation::Session;
+    let session = ResidentVortexSession::new(16 << 20, 1).unwrap();
+    let program = decimal_program(true, &[Function::Sum, Function::Avg]);
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            for descending in [false, true] {
+                let mut combined = program.start(ctx.memory())?;
+                let mut serial = program.start(ctx.memory())?;
+                let observations = Session::start();
+                // Repeated boundary key, a whole worker of that key, an
+                // independent suffix and finally a reversal onto an old key.
+                for (part, range) in [0..128, 127..128, 127..256, 281..401, 100..228]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let mut worker = program.start(ctx.memory())?;
+                    for ordinals in range.collect::<Vec<i64>>().chunks(67) {
+                        let repeat = if ordinals.len() == 1 { 151 } else { 4 };
+                        let mut keys = Vec::new();
+                        let mut values = Vec::new();
+                        for &ordinal in ordinals {
+                            let key = match ordinal {
+                                0 => i64::MIN,
+                                400 => i64::MAX,
+                                n => n - 173,
+                            };
+                            for i in 0..repeat {
+                                keys.push(if descending { !key } else { key });
+                                values.push(
+                                    (ordinal % 11 != 0 && i % 3 != 1)
+                                        .then_some(i128::from(ordinal) * 27 - 6800 + part as i128),
+                                );
+                            }
+                        }
+                        let input = decimal_batch(&keys, &values);
+                        worker.consume(&input, ctx, 31)?;
+                        serial.consume(&input, ctx, 117)?;
+                    }
+                    combined.merge_from(worker, ctx, 19)?;
+                    for column in 0..3 {
+                        assert_eq!(
+                            collect_scalars(&combined, ctx, column),
+                            collect_scalars(&serial, ctx, column)
+                        );
+                    }
+                }
+                let counts = observations.finish();
+                assert_eq!(counts.ordered_group_boundaries, 2);
+                assert_eq!(counts.ordered_groups_appended, 128 + 120);
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+}
+
 #[test]
 fn merge_from_merges_decimal_sum_and_avg_identically_to_serial() {
     let session = ResidentVortexSession::new(8 << 20, 1).unwrap();

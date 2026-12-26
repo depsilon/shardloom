@@ -141,7 +141,7 @@ impl Sequence {
         Some(true)
     }
 
-    /// Append a second proven sequence of compact witness keys. A shared
+    /// Append a proven sequence of distinct group or witness keys. A shared
     /// boundary may occur once in each input. A direction change within
     /// either sequence or across the boundary requires exact index lookup.
     pub(in super::super) fn append_unique(&mut self, next: &Self) -> Option<bool> {
