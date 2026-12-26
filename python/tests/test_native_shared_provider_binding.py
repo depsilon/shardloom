@@ -3245,6 +3245,13 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
             from native_regional_aggregate_cases import check_owned_outputs
         check_owned_outputs(self)
 
+    def test_text_membership_and_substring_on_all_five_surfaces(self):
+        if __package__:
+            from .native_dictionary_text_cases import check_text_alternatives
+        else:
+            from native_dictionary_text_cases import check_text_alternatives
+        check_text_alternatives(self)
+
     def test_dictionary_text_consumers_all_five_surfaces(self):
         if __package__:
             from .native_dictionary_text_cases import check_surfaces

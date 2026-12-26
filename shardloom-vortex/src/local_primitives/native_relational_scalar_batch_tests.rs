@@ -79,6 +79,10 @@ fn original(
 
 fn agrees(source: ArrayRef, function: Function, admitted: bool) {
     let expression = expression(function, source.dtype());
+    check_expression(source, &expression, admitted);
+}
+
+fn check_expression(source: ArrayRef, expression: &Expression, admitted: bool) {
     let input = StructArray::from_fields(&[("value", source)])
         .unwrap()
         .into_array();
@@ -87,7 +91,7 @@ fn agrees(source: ArrayRef, function: Function, admitted: bool) {
     session
         .with_native_execution_context(&CancellationToken::default(), |context| {
             let before = memory.snapshot().reserved_bytes;
-            let expected = original(&expression, &input, context);
+            let expected = original(expression, &input, context);
             #[cfg(debug_assertions)]
             let observation =
                 crate::local_primitives::native_relational_observation::Session::start();
@@ -130,6 +134,48 @@ fn agrees(source: ArrayRef, function: Function, admitted: bool) {
         .unwrap();
     drop((input, session));
     assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn character_slices_use_live_dictionary_values_and_preserve_invalid_bounds() {
+    let words = VarBinViewArray::from_iter_nullable_str([
+        Some("aλ東京z"),
+        Some("another long string past inline"),
+        Some(""),
+        None,
+    ])
+    .into_array();
+    let dict = DictArray::try_new(
+        PrimitiveArray::from_option_iter(
+            (0..2053).map(|i| [Some(1_u16), None, Some(0), Some(3), Some(2)][i % 5]),
+        )
+        .into_array(),
+        words.clone(),
+    )
+    .unwrap()
+    .into_array();
+    let all_null = VarBinViewArray::from_iter_nullable_str([None::<&str>; 6]).into_array();
+    for source in [words, dict.slice(1..2052).unwrap(), all_null] {
+        for (function, args, admit) in [
+            (Function::Left, vec![3_i64], true),
+            (Function::Right, vec![2], true),
+            (Function::Substr, vec![2, 2], true),
+            (Function::Substr, vec![4, 0], true),
+            (Function::Substr, vec![i64::MAX, i64::MAX], true),
+            (Function::Substr, vec![0, 2], false),
+            (Function::Left, vec![-1], false),
+        ] {
+            let mut expr = expression(function, source.dtype());
+            let Kind::Function { args: columns, .. } = &mut expr.kind else {
+                unreachable!()
+            };
+            columns.extend(args.into_iter().map(|i| {
+                let value = Scalar::from(i);
+                Expression::new(value.dtype().clone(), Kind::Literal(value))
+            }));
+            check_expression(source.clone(), &expr, admit);
+        }
+    }
 }
 
 #[test]

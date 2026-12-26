@@ -48,7 +48,53 @@ impl Function {
             // into the non-null result would silently drop that bucket.
             return expression.build(rows, context, value).map(Some);
         }
+        if matches!(self, Self::Substr | Self::Left | Self::Right) {
+            return self.prepared_window(expression, columns, rows, context);
+        }
         self.prepared_text(expression, columns, rows, context)
+    }
+
+    // A dictionary can share one transformed value per code only when
+    // every live row uses exactly the same valid character bounds.
+    fn prepared_window(
+        &self,
+        expression: &Expression,
+        columns: &[KeyColumn],
+        rows: usize,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Option<ArrayRef>> {
+        let (Kind::Function { args, .. }, [KeyColumn::Variable(values), ..]) =
+            (&expression.kind, columns)
+        else {
+            return Ok(None);
+        };
+        let width = if matches!(self, Self::Substr) { 3 } else { 2 };
+        if rows == 0
+            || !values.is_utf8()
+            || columns.len() != width
+            || args.len() != width
+            || !args[1..].iter().all(|arg| {
+                matches!(&arg.kind, Kind::Literal(value) if value.is_valid() && value.dtype().is_int())
+            })
+        {
+            return Ok(None);
+        }
+        let Ok(window) = self.text_window(|index| super::integer(&columns[index].cell(0)?)) else {
+            return Ok(None);
+        };
+        #[cfg(all(test, debug_assertions))]
+        super::super::super::native_relational_observation::record(|counts| {
+            counts.expression_prepared_utf8_batches += 1;
+        });
+        dictionary::Output::prepare(values, rows, context)?
+            .build(expression, context, |row| {
+                record_row();
+                Ok(match values.utf8_at(row)? {
+                    None => Value::Null,
+                    Some(text) => Value::Text(Cow::Borrowed(window.apply(text))),
+                })
+            })
+            .map(Some)
     }
 
     fn prepared_text(

@@ -222,6 +222,7 @@ pub(crate) struct Counts {
     pub(crate) expression_numeric_coalesce_batches: u64,
     pub(crate) expression_numeric_coalesce_rows: u64,
     pub(crate) expression_prepared_utf8_batches: u64,
+    pub(crate) expression_text_membership_batches: u64,
     pub(crate) expression_prepared_utf8_rows: u64,
     pub(crate) expression_numeric_scalar_batches: u64,
     pub(crate) expression_numeric_scalar_rows: u64,
