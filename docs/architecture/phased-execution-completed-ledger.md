@@ -23,6 +23,14 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 retained join records on December 26
+
+- [x] [Prepared join keys and owned records on admitted workers](../benchmarks/overall-workload-2026-12-22/shared-build-ranges/README.md)
+  for ordinary joins and joins feeding aggregates. Four workers
+  participated on controls that reported one before. Verified 444
+  answers. Parquet SQL through Arrow fell from 7.583848 to 7.358045 s.
+  Process CPU needs a separate measurement.
+
 #### Item 20 operation grants and workflow scaling on December 26
 
 - [x] [Repaired the grant](../benchmarks/overall-workload-2026-12-22/shared-worker-grants/README.md)
