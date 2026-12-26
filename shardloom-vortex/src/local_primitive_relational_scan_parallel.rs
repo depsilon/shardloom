@@ -19,7 +19,7 @@ use super::{
 use std::{ops::Range, sync::Arc};
 
 const SPLIT_ROWS: u64 = scan::SCAN_ROWS as u64;
-const PER_WORKER_VORTEX_BUDGET_BYTES: u64 = 512 * 1024;
+pub(super) const PER_WORKER_VORTEX_BUDGET_BYTES: u64 = 512 * 1024;
 
 enum Target<'a> {
     File(&'a PreparedVortexSource),

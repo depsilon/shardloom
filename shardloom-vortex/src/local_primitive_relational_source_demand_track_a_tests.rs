@@ -539,6 +539,131 @@ fn a1_parquet_records_shared_self_join_before_the_result_limit() {
 }
 
 #[test]
+fn completed_batch_ranges_reduce_each_consumers_own_selection_without_reading_again() {
+    use crate::relational_query::VortexRelationalSet;
+    const ROWS: usize = 32_771;
+    let fixture = ParquetFixture::with_batch_rows(rich_batch(ROWS), EnabledStatistics::Chunk, 4096);
+    let partition = |flag| {
+        aggregate(
+            fixture.scan(&["g_int", "n", "flag"], Some(equal("flag", flag))),
+            &["g_int"],
+            vec![
+                measure("count", Some("n"), "cnt"),
+                measure("sum", Some("n"), "sum"),
+            ],
+        )
+    };
+    let plan = VortexRelationalPlan::Set(Box::new(VortexRelationalSet {
+        left: partition(0),
+        right: partition(1),
+        kind: VortexRelationalSetKind::UnionAll,
+    }));
+    let prepare = |lanes| prepare_with_policy(&fixture, with_parallelism(lanes, 128 << 20), &plan);
+    let serial = prepare(1)
+        .collect_jsonl(&CancellationToken::default())
+        .unwrap();
+    let expected = json_rows(&serial);
+    assert_eq!(expected.len(), 34);
+    assert_ne!(&expected[..17], &expected[17..]);
+    let prepared = prepare(4);
+    let initial = prepared.snapshot().reserved_without_source_segment_cache();
+    let pool = prepared.session.shared_compute_pool(4).unwrap().unwrap();
+    for throttled in [false, true] {
+        let _limit = throttled.then(|| pool.scope_active_worker_limit(1));
+        let result = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        assert_eq!(json_rows(&result), expected);
+        assert!(result.execution.native_io_certificate.is_certified());
+        let report = result.execution.input.as_ref().unwrap();
+        assert_eq!(report.rows, ROWS as u64);
+        assert_eq!(
+            (
+                report.replay_sources,
+                report.replay_passes,
+                report.replay_rows
+            ),
+            (1, 1, ROWS as u64)
+        );
+        assert_eq!(report.operator_workers, if throttled { 2 } else { 4 });
+        assert_eq!(report.persistent_aggregate_states, report.operator_workers);
+        assert_eq!(report.aggregate_final_groups, 17);
+        assert_eq!(
+            report.columnar_rows_decoded,
+            if throttled { 0 } else { ROWS as u64 }
+        );
+        drop(result);
+        assert_eq!(
+            prepared.snapshot().reserved_without_source_segment_cache(),
+            initial
+        );
+    }
+}
+
+#[test]
+fn resident_replay_probe_cancellation_drains_workers_and_releases_the_directory() {
+    let rows = 32_771;
+    let input = rich_batch(rows);
+    let fixture = ParquetFixture::with_batch_rows(input, EnabledStatistics::Chunk, 4096);
+    let key = || ColumnRef::new("g_int").unwrap();
+    let plan = VortexRelationalPlan::Join(Box::new(VortexRelationalJoin {
+        left: fixture.scan(&["g_int", "n", "flag"], Some(equal("flag", 1))),
+        right: fixture.scan(&["g_int", "n", "flag"], Some(equal("flag", 0))),
+        kind: VortexRelationalJoinKind::LeftSemi,
+        keys: vec![VortexRelationalJoinKey {
+            left: key(),
+            right: key(),
+        }],
+        condition: None,
+        columns: vec![VortexRelationalJoinColumn {
+            side: VortexRelationalSide::Left,
+            column: ColumnRef::new("n").unwrap(),
+            output_column: "selected".into(),
+        }],
+    }));
+    let prepared = prepare_with_policy(&fixture, with_parallelism(4, 128 << 20), &plan);
+    let pool = prepared.session.shared_compute_pool(4).unwrap().unwrap();
+    let memory = prepared.session.shared_memory_pool();
+    let cancel = CancellationToken::default();
+    let mut calls = 0;
+    let stopped = prepared.for_each_batch(&cancel, |_, _| {
+        calls += 1;
+        cancel.cancel();
+        Ok(())
+    });
+    assert!(
+        stopped
+            .err()
+            .is_some_and(|e| e.to_string().contains("cancel"))
+    );
+    assert_eq!(calls, 1);
+    assert_eq!(pool.snapshot().queued_jobs, 0);
+    assert_eq!(pool.snapshot().queued_bytes, 0);
+    let fresh = prepared
+        .collect_jsonl(&CancellationToken::default())
+        .unwrap();
+    let received = json_rows(&fresh);
+    assert_eq!(received.len(), rows.div_ceil(2));
+    for (i, row) in received.iter().enumerate() {
+        let n = 2 * i;
+        let value = (!n.is_multiple_of(11)).then(|| i64::try_from(n % 97).unwrap() - 31);
+        assert_eq!(row, &serde_json::json!({"selected":value}));
+    }
+    let report = fresh.execution.input.as_ref().unwrap();
+    assert_eq!(
+        (report.rows, report.replay_rows),
+        (rows as u64, rows as u64)
+    );
+    assert_eq!(report.operator_workers, 4);
+    assert!(fresh.execution.native_io_certificate.is_certified());
+    drop(fresh);
+    drop(prepared);
+    drop(pool);
+    memory.reclaim_optional_memory();
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn ordered_group_bounds_reduce_real_parquet_partials_before_range_merge() {
     use crate::relational_query::{VortexRelationalOrderKey, VortexRelationalSort};
     let rows = 262_144_i64;
