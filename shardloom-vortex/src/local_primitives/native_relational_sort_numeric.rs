@@ -3,7 +3,7 @@
 
 use super::{Batch, NativeExecutionContext, Ordering, Result, Sort, failed};
 use crate::local_primitives::{
-    aggregate_dense_pages::allocate,
+    aggregate_dense_pages::try_allocate,
     native_capacity::bytes,
     native_numeric_owner::{BoundNumericColumn, NativeNumericOwner},
     native_order,
@@ -164,10 +164,10 @@ pub(super) fn try_prefix(
         return Ok(false);
     }
     // Tuple fields drop in declaration order: metadata storage before its credit.
-    let Some(mut keys) = allocate(key_count, context.memory(), failed)? else {
+    let Some(mut keys) = try_allocate(key_count, context.memory(), failed)? else {
         return Ok(false);
     };
-    let Some(mut heap) = allocate(ordinals.len(), context.memory(), failed)? else {
+    let Some(mut heap) = try_allocate(ordinals.len(), context.memory(), failed)? else {
         return Ok(false);
     };
     for (_, batch) in sort.table.batches() {

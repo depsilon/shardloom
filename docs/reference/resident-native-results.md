@@ -596,6 +596,29 @@ The count route reports zero row reads, decoding, and row materialization. Its
 file I/O scope is source-generation checks plus the initial footer open. It does
 not fabricate a row-execution report or independent correctness certificate.
 
+### Memory pressure with retained results
+
+Keeping a native result alive can leave enough memory to prepare the next
+query and too little to run it. If the query needs more space for its state,
+it stops with `SL_RESOURCE_BUDGET_EXCEEDED`. Check the admitted memory limit
+and the bytes still reserved. Release results you no longer need, or supply
+a larger grant within the session limit, then start a new execution. Previously
+returned values stay valid. Python objects and library allocations outside
+the native pool have separate lifetimes.
+
+The [installed SQL checks](../../python/tests/test_native_retained_pressure_binding.py)
+keep a previous result alive across a failed group, join or window. After
+releasing it they run the same plan under the original limit, check every
+value and verify that the last owner returns the remaining native credits.
+The [worker check](../../shardloom-vortex/src/local_primitive_relational_ranges_tests.rs)
+also verifies that a worker can handle a memory denial and cancellation,
+drain its queued work and complete a new operation in the same session.
+
+A plan can rule out a task before asking for a reservation. That decision
+leaves the pool's denied-reservation count unchanged. A failed reservation
+increases the count even if a replayable operator can finish with a smaller
+representation. Use the returned diagnostic to identify a failed query.
+
 ### Shared-session serving scope
 
 The default exclusive batch session serializes admission. A metadata count

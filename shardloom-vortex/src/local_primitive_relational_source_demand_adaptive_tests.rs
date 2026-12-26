@@ -443,10 +443,18 @@ fn columnar_adaptive_decoder_denial_or_cancellation_refunds_and_preserves_the_er
                     }
                     reader.next_native(&session, context).map(|_| ())
                 })
-                .unwrap_err()
-                .to_string();
+                .unwrap_err();
+            assert_eq!(
+                error.to_diagnostic().code.as_str(),
+                if cancel {
+                    "SL_CANCELLED"
+                } else {
+                    "SL_RESOURCE_BUDGET_EXCEEDED"
+                },
+                "{route}: {error}"
+            );
             assert!(
-                error.contains(if cancel {
+                error.to_string().contains(if cancel {
                     "cancelled"
                 } else {
                     "minimum workspace does not fit"

@@ -535,20 +535,6 @@ fn grow<T: Copy + Default>(
     width: usize,
     context: &NativeExecutionContext<'_>,
 ) -> Result<()> {
-    if !try_grow(values, groups, width, context)? {
-        return Err(failed(
-            "compact grouped aggregate state capacity could not be admitted",
-        ));
-    }
-    Ok(())
-}
-
-fn try_grow<T: Copy + Default>(
-    values: &mut DensePages<T>,
-    groups: usize,
-    width: usize,
-    context: &NativeExecutionContext<'_>,
-) -> Result<bool> {
     let count = groups
         .checked_mul(width)
         .ok_or_else(|| failed("compact aggregate state cardinality overflow"))?;
@@ -556,11 +542,8 @@ fn try_grow<T: Copy + Default>(
         if values.len().is_multiple_of(1024) {
             context.check_cancelled()?;
         }
-        if !values.reserve_one(context.memory(), failed)? {
-            return Ok(false);
-        }
+        values.reserve_one(context.memory(), failed)?;
         values.push(T::default());
     }
-    context.check_cancelled()?;
-    Ok(true)
+    context.check_cancelled()
 }

@@ -465,7 +465,9 @@ impl AdaptiveWorkSizer {
 fn require_selected(owner: &str, decision: WorkDecision) -> Result<WorkShape> {
     match decision {
         WorkDecision::Selected(shape) => Ok(shape),
-        WorkDecision::Declined(denial) => Err(failed(
+        // Selection can refuse the minimum before the pool attempts a
+        // reservation. Preserve that distinction in both message and counters.
+        WorkDecision::Declined(denial) => Err(ShardLoomError::MemoryReservationDenied(diagnostic(
             owner,
             &format!(
                 "memory reservation denied at adaptive preflight: minimum workspace does not fit: required_additional_bytes={}, accounted_headroom_bytes={}, reserved_bytes={}, ceiling_bytes={}; release retained owners or use an admitted spill/smaller source workspace",
@@ -474,7 +476,7 @@ fn require_selected(owner: &str, decision: WorkDecision) -> Result<WorkShape> {
                 denial.reserved_bytes,
                 denial.ceiling_bytes,
             ),
-        )),
+        ))),
     }
 }
 
@@ -491,9 +493,11 @@ pub(crate) const fn grow_target(current: u64, maximum: u64) -> u64 {
 }
 
 fn failed(owner: &str, reason: &str) -> ShardLoomError {
-    ShardLoomError::InvalidOperation(format!(
-        "native adaptive work owner={owner}: {reason}; no fallback execution was attempted"
-    ))
+    ShardLoomError::InvalidOperation(diagnostic(owner, reason))
+}
+
+fn diagnostic(owner: &str, reason: &str) -> String {
+    format!("native adaptive work owner={owner}: {reason}; no fallback execution was attempted")
 }
 
 #[cfg(test)]

@@ -228,26 +228,31 @@ fn minimum_workspace_and_overflow_fail_without_credit_or_progress() {
             },
             limits(8192, 1),
         )
-        .unwrap_err()
-        .to_string();
+        .unwrap_err();
+    assert!(matches!(error, ShardLoomError::MemoryReservationDenied(_)));
+    assert_eq!(
+        error.to_diagnostic().code.as_str(),
+        "SL_RESOURCE_BUDGET_EXCEEDED"
+    );
+    let error = error.to_string();
     assert!(error.contains("owner=orc_stripe"));
     assert!(error.contains("memory reservation denied at adaptive preflight"));
     assert!(error.contains("required_additional_bytes=101"));
     assert!(error.contains("accounted_headroom_bytes=100"));
     assert!(error.contains("ceiling_bytes=100"));
-    assert!(
-        sizing
-            .select(
-                "merge",
-                pool.snapshot(),
-                WorkCost {
-                    fixed_bytes: u64::MAX,
-                    bytes_per_unit: 1
-                },
-                limits(1, 1)
-            )
-            .is_err()
-    );
+    assert_eq!(pool.snapshot().denied_reservations, 0);
+    assert!(matches!(
+        sizing.select(
+            "merge",
+            pool.snapshot(),
+            WorkCost {
+                fixed_bytes: u64::MAX,
+                bytes_per_unit: 1
+            },
+            limits(1, 1)
+        ),
+        Err(ShardLoomError::InvalidOperation(_))
+    ));
     assert_eq!(sizing.report(), AdaptiveWorkReport::default());
     assert_eq!(pool.snapshot().reserved_bytes, 0);
 }
@@ -353,6 +358,23 @@ fn physical_candidates_preserve_metadata_cost_and_shared_growth_feedback() {
     };
     assert_eq!(denial.required_additional_bytes, 80);
     assert_eq!(denial.headroom_bytes, 79);
+    let failure = sizing
+        .select_candidates("run", pool.snapshot(), limits(8, 1), candidates())
+        .unwrap_err();
+    assert_eq!(
+        failure,
+        WorkDecision::Declined(denial)
+            .require_selected("run")
+            .unwrap_err()
+    );
+    assert!(matches!(
+        failure,
+        ShardLoomError::MemoryReservationDenied(_)
+    ));
+    assert_eq!(
+        pool.snapshot().denied_reservations,
+        snapshot.denied_reservations
+    );
     drop(too_much);
     assert_eq!(pool.snapshot().reserved_bytes, snapshot.reserved_bytes);
     assert_eq!(sizing.report().completed_windows, 6);

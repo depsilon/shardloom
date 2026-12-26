@@ -281,6 +281,129 @@ fn summary_ranges_can_make_progress_together_under_the_same_grant() {
     assert_eq!(memory.snapshot().reserved_bytes, 0);
 }
 
+#[derive(Clone, Copy)]
+enum WorkerAttempt {
+    Deny,
+    Cancel,
+    Retry,
+}
+
+impl WorkerAttempt {
+    fn perform(self, ctx: &NativeExecutionContext<'_>, stop: &CancellationToken) -> Result<()> {
+        match self {
+            Self::Deny => {
+                // A mandatory dense page cannot take the entire grant while
+                // a result and task slots are live.
+                use crate::local_primitives::aggregate_dense_pages::allocate;
+                let _page = allocate::<u64>(1 << 20, ctx.memory(), failed)?;
+                Ok(())
+            }
+            Self::Cancel => {
+                stop.cancel();
+                ctx.check_cancelled()
+            }
+            Self::Retry => Ok(()),
+        }
+    }
+}
+
+#[test]
+fn retained_output_survives_worker_denial_and_cancellation_then_reuses_the_same_lane() {
+    use crate::resident_memory_source::ResidentMemorySource;
+    use shardloom_core::ShardLoomError;
+    use std::thread;
+
+    let session = ResidentVortexSession::for_external_cpu_pool(8 << 20, 2).unwrap();
+    let memory = session.memory().clone();
+    let Some(pool) = session.shared_compute_pool(2).unwrap() else {
+        assert_eq!(session.parallelism(), 1);
+        return;
+    };
+    assert_eq!(pool.worker_count(), 1);
+    let retained = ResidentMemorySource::from_int64_range(&session, "n", 7, 3, 4)
+        .unwrap()
+        .prepare_projection(&["n"], None, None)
+        .unwrap()
+        .execute_arrays()
+        .unwrap();
+    let live = memory.snapshot();
+    assert!(live.reserved_bytes > 0);
+    let mut worker = None;
+    for attempt in [
+        WorkerAttempt::Deny,
+        WorkerAttempt::Cancel,
+        WorkerAttempt::Retry,
+    ] {
+        let token = CancellationToken::default();
+        let stop = token.clone();
+        let (send, seen) = mpsc::channel();
+        let mut merged = Vec::new();
+        let previous = pool.snapshot();
+        let result = session.with_owned_execution(&token, |context| {
+            let plan = admit(&session, 32_768, 2, TASK_RESERVATION_BYTES, 1, context)?
+                .expect("two task slots fit alongside the retained result");
+            assert!(Arc::ptr_eq(&plan.pool, &pool));
+            plan.run::<(), _, _>(
+                &session,
+                context,
+                move |range, ctx, _| {
+                    if range.start == 0 {
+                        send.send(thread::current().id()).unwrap();
+                        attempt.perform(ctx, &stop)?;
+                    }
+                    Ok(range)
+                },
+                None,
+                |range| {
+                    merged.push(range);
+                    Ok(())
+                },
+            )
+        });
+        let id = seen.try_recv().expect("first range ran on a pool worker");
+        assert_ne!(id, thread::current().id());
+        assert_eq!(*worker.get_or_insert(id), id);
+        match attempt {
+            WorkerAttempt::Deny => assert!(matches!(
+                result,
+                Err(ShardLoomError::MemoryReservationDenied(_))
+            )),
+            WorkerAttempt::Cancel => assert!(matches!(result, Err(ShardLoomError::Cancelled(_)))),
+            WorkerAttempt::Retry => result.unwrap(),
+        }
+        let success = matches!(attempt, WorkerAttempt::Retry);
+        assert_eq!(
+            token.is_cancelled(),
+            matches!(attempt, WorkerAttempt::Cancel)
+        );
+        assert_eq!(
+            session.snapshot().completed_executions,
+            1 + u64::from(success)
+        );
+        assert_eq!(merged, if success { vec![0..1, 1..2] } else { vec![] });
+        let pool_state = pool.snapshot();
+        assert_eq!(pool_state.completed_jobs, previous.completed_jobs + 1);
+        assert_eq!(pool_state.workers_created, 1);
+        assert!(!pool_state.queue_closed);
+        assert_eq!(pool_state.active_workers, 0);
+        assert_eq!((pool_state.queued_jobs, pool_state.queued_bytes), (0, 0));
+        assert_eq!(memory.snapshot().reserved_bytes, live.reserved_bytes);
+        assert_eq!(
+            memory.snapshot().denied_reservations,
+            live.denied_reservations + 1
+        );
+    }
+    eprintln!("retained worker control ran on {worker:?} across denial, cancellation and retry");
+    drop((session, pool));
+    let values = retained.to_bounded_json(&["n".into()], 4096).unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(values.value()).unwrap(),
+        serde_json::json!([{"n":7},{"n":10},{"n":13},{"n":16}])
+    );
+    drop((retained, values));
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
 #[test]
 fn summary_range_failures_preserve_source_order_and_do_not_poison_the_caller() {
     let session = ResidentVortexSession::new(32 << 20, 2).unwrap();

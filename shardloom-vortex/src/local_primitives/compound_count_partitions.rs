@@ -4,7 +4,7 @@
 
 use super::{
     aggregate_chunk_jobs::ChunkWorkerContext,
-    aggregate_dense_pages::DensePages,
+    aggregate_dense_pages::{self, DensePages},
     compound_count_partial::{self, CompoundPartial, Key, Work, failed},
     string_count_entry_credits::{Claim, EntryBlock, EntryCredits},
 };
@@ -130,7 +130,7 @@ impl CompoundPartitions {
         let Some(total) = metadata.checked_add(selection) else {
             return Ok(None);
         };
-        let Ok(mut lease) = memory.reserve(total) else {
+        let Some(mut lease) = aggregate_dense_pages::optional(memory.reserve(total))? else {
             return Ok(None);
         };
         let mut partitions = Vec::new();
@@ -549,7 +549,7 @@ impl Partition {
             self.group_slots = slots;
             self.groups_lease = lease;
         }
-        if !self.groups.reserve_one(&shared.memory, failed)? {
+        if !self.groups.try_reserve_one(&shared.memory, failed)? {
             return Ok(false);
         }
         let Some((offset, len)) = self.intern(bytes, shared, worker)? else {
@@ -617,7 +617,7 @@ impl Partition {
             self.text_slots = slots;
             self.text_lease = lease;
         }
-        if !self.text.reserve_one(&shared.memory, failed)? {
+        if !self.text.try_reserve_one(&shared.memory, failed)? {
             return Ok(None);
         }
         let needed = self
@@ -671,7 +671,7 @@ impl Partition {
     }
 }
 fn allocate<T>(capacity: usize, memory: &LiveMemoryPool) -> Result<Option<(Vec<T>, MemoryLease)>> {
-    super::aggregate_dense_pages::allocate(capacity, memory, failed)
+    aggregate_dense_pages::try_allocate(capacity, memory, failed)
 }
 fn add(counter: &AtomicU64, value: u64) -> Result<()> {
     counter

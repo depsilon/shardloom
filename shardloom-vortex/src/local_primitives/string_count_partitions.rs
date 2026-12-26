@@ -4,7 +4,7 @@
 
 use super::{
     aggregate_chunk_jobs::ChunkWorkerContext,
-    aggregate_dense_pages::DensePages,
+    aggregate_dense_pages::{self, DensePages},
     string_count_partial::{StringCountPartial, StringCountPartialWork},
 };
 use shardloom_core::{Result, ShardLoomError};
@@ -173,7 +173,7 @@ impl StringCountPartitions {
         let Some(total) = metadata_bytes.checked_add(selection_bytes) else {
             return Ok(None);
         };
-        let Ok(mut lease) = memory.reserve(total) else {
+        let Some(mut lease) = aggregate_dense_pages::optional(memory.reserve(total))? else {
             return Ok(None);
         };
         let mut partitions = Vec::new();
@@ -807,7 +807,7 @@ impl Partition {
             self.slots_lease = lease;
             vacant = None;
         }
-        if !self.records.reserve_one(memory, failed)? {
+        if !self.records.try_reserve_one(memory, failed)? {
             return Ok(false);
         }
         let needed = self
@@ -922,7 +922,7 @@ fn hash_bucket(hash: u64, capacity: usize) -> Result<usize> {
 }
 
 fn allocate<T>(capacity: usize, memory: &LiveMemoryPool) -> Result<Option<(Vec<T>, MemoryLease)>> {
-    super::aggregate_dense_pages::allocate(capacity, memory, |reason| {
+    aggregate_dense_pages::try_allocate(capacity, memory, |reason| {
         failed(&format!("owned {reason}"))
     })
 }
