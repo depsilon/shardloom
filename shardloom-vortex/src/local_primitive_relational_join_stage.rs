@@ -6,7 +6,7 @@ use super::{
     Result, join_probe, join_witnesses,
     native_relational_join::{self, Join, Spec},
     native_relational_probe_filter::ProbeRuntimeFilter,
-    scan_parallel, source_path,
+    probe_domain, scan_parallel, source_path,
 };
 #[cfg(test)]
 use super::{JoinPhase, join_cost};
@@ -22,9 +22,32 @@ pub(super) struct Execution<'p, 'c, 'm> {
 pub(super) struct Sealed<'a> {
     left: &'a Node,
     join: Join<'a>,
+    captured: Option<probe_domain::Captured>,
     pub(super) filters: Vec<ProbeRuntimeFilter>,
     #[cfg(test)]
     cost: join_cost::Node,
+}
+
+#[cfg(test)]
+fn cost_node(spec: &Spec) -> join_cost::Node {
+    use crate::relational_query::VortexRelationalJoinKind as Kind;
+    let kind = match spec.kind {
+        Kind::Inner => "inner",
+        Kind::Left => "left",
+        Kind::Right => "right",
+        Kind::Full => "full",
+        Kind::LeftSemi => "left_semi",
+        Kind::LeftAnti => "left_anti",
+        Kind::Cross => "cross",
+    };
+    join_cost::node(
+        kind,
+        spec.right_keys.len(),
+        matches!(spec.kind, Kind::LeftSemi | Kind::LeftAnti)
+            && spec.condition.is_none()
+            && !spec.right_keys.is_empty(),
+        spec.condition.is_some(),
+    )
 }
 
 impl Execution<'_, '_, '_> {
@@ -45,26 +68,7 @@ impl Execution<'_, '_, '_> {
             parameter,
         } = *self;
         #[cfg(test)]
-        let cost = {
-            use crate::relational_query::VortexRelationalJoinKind as Kind;
-            let kind = match spec.kind {
-                Kind::Inner => "inner",
-                Kind::Left => "left",
-                Kind::Right => "right",
-                Kind::Full => "full",
-                Kind::LeftSemi => "left_semi",
-                Kind::LeftAnti => "left_anti",
-                Kind::Cross => "cross",
-            };
-            join_cost::node(
-                kind,
-                spec.right_keys.len(),
-                matches!(spec.kind, Kind::LeftSemi | Kind::LeftAnti)
-                    && spec.condition.is_none()
-                    && !spec.right_keys.is_empty(),
-                spec.condition.is_some(),
-            )
-        };
+        let cost = cost_node(spec);
         #[cfg(test)]
         let setup_cost = cost.scope(JoinPhase::Setup);
         let mut join = native_relational_join::Join::bound(spec, &left.fields, context.memory())?;
@@ -82,7 +86,12 @@ impl Execution<'_, '_, '_> {
         };
         let mut filters =
             join_probe::input_filters(prepared, metrics, left, right, spec, probe_filters);
-        let build_filters = std::mem::take(&mut filters.build);
+        let mut build_filters = std::mem::take(&mut filters.build);
+        let captured = if pair.is_none() && parameter.is_none() && domain.is_none() {
+            self.capture_probe(left, right, spec, &mut build_filters)?
+        } else {
+            None
+        };
         #[cfg(test)]
         drop(setup_cost);
         #[cfg(test)]
@@ -131,12 +140,17 @@ impl Execution<'_, '_, '_> {
         }
         #[cfg(test)]
         drop(seal_cost);
-        let mut left_filters = join.probe_runtime_filters(context)?;
+        let mut left_filters = if captured.is_none() {
+            join.probe_runtime_filters(context)?
+        } else {
+            Vec::new()
+        };
         left_filters.extend(filters.probe);
 
         Ok(Sealed {
             left,
             join,
+            captured,
             filters: left_filters,
             #[cfg(test)]
             cost,
@@ -158,10 +172,20 @@ impl Execution<'_, '_, '_> {
         let Sealed {
             left,
             join,
+            captured,
             filters: left_filters,
             #[cfg(test)]
             cost,
         } = sealed;
+        if let Some(probe) = captured {
+            return self.complete(
+                join,
+                #[cfg(test)]
+                cost,
+                consume,
+                |accept| probe.run(metrics, context, accept),
+            );
+        }
         #[cfg(test)]
         let join_cost_active = join_cost::is_active();
         #[cfg(not(test))]

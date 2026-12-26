@@ -158,9 +158,11 @@ impl Binder<'_> {
         } else {
             Vec::new()
         };
+        let mut extents = [false; crate::relational_query::NATIVE_SOURCE_LIMIT];
         let complete = definitions(
             root,
             retained,
+            Some(&mut extents),
             &mut |source, columns, predicate, plan, rows| {
                 if let ScanSource::Batch { index, .. } = source {
                     // External producers still owe end-of-input and all failures.
@@ -219,13 +221,24 @@ impl Binder<'_> {
             return Ok(());
         }
         #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-        self.prepare_local_demand(root, demands)?;
+        self.prepare_local_demand(root, demands, &extents)?;
         Ok(())
     }
 
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-    fn prepare_local_demand(&mut self, root: &mut Node, demands: Vec<SourceDemand>) -> Result<()> {
-        for (source, demand) in self.batch_sources.values.iter_mut().zip(demands) {
+    fn prepare_local_demand(
+        &mut self,
+        root: &mut Node,
+        demands: Vec<SourceDemand>,
+        extents: &[bool],
+    ) -> Result<()> {
+        for ((source, demand), &extent) in self
+            .batch_sources
+            .values
+            .iter_mut()
+            .zip(demands)
+            .zip(extents)
+        {
             if let Some(local) = &source.local {
                 self.cancellation.check()?;
                 if demand.predicates.is_empty() {
@@ -233,9 +246,14 @@ impl Binder<'_> {
                         "declared local source is not referenced by the bound plan",
                     ));
                 }
-                let local = local
+                let mut local = local
                     .source
                     .prepare(&demand, self.session, &self.cancellation)?;
+                // Use the existing held directory, including for an indexed
+                // input whose footer alone cannot establish its row count.
+                if extent {
+                    local.hold_complete_extent(self.session, &self.cancellation)?;
+                }
                 source.schema = local.empty_schema(self.session, &self.cancellation)?;
                 source.local = Some(local);
             }
@@ -243,6 +261,7 @@ impl Binder<'_> {
         definitions(
             root,
             &self.retained.values,
+            None,
             &mut |source, columns, predicate, plan, _| {
                 if let ScanSource::Batch { index, .. } = source
                     && !self.batch_sources.values[*index].external()
@@ -298,13 +317,20 @@ type VisitScan<'a> = dyn FnMut(
 fn definitions(
     root: &mut Node,
     retained: &[super::super::retained::Binding],
+    mut extents: Option<&mut [bool]>,
     visit: &mut VisitScan<'_>,
 ) -> Result<bool> {
-    let mut complete = scans(root, None, visit)?.complete;
+    let mut complete = scans(root, None, extents.as_deref_mut(), visit)?.complete;
     // One node per retained identity, even for a diamond of references. Its
     // own limits may narrow its input. Consumers never cap the definition.
     for definition in retained {
-        complete &= scans(&mut *definition.node()?, None, visit)?.complete;
+        complete &= scans(
+            &mut *definition.node()?,
+            None,
+            extents.as_deref_mut(),
+            visit,
+        )?
+        .complete;
     }
     Ok(complete)
 }
@@ -331,11 +357,54 @@ fn scan_rows(
     Ok(None)
 }
 
+fn mark_join_extents(node: &Node, flags: &mut [bool]) {
+    if let NodeKind::Join { left, right, spec } = &node.kind
+        && let Some(
+            [
+                ScanSource::Batch { index: a, .. },
+                ScanSource::Batch { index: b, .. },
+                ScanSource::Batch { index: c, .. },
+            ],
+        ) = super::super::probe_domain::candidates(left, right, spec)
+    {
+        for &index in [a, b, c] {
+            if let Some(flag) = flags.get_mut(index) {
+                *flag = true;
+            }
+        }
+    }
+}
+
+fn pipeline_range(
+    stages: &[super::super::PipelineStage],
+    mut rows: Option<Range<usize>>,
+) -> Result<(Option<Range<usize>>, usize)> {
+    let mut transparent = stages.len();
+    for (index, stage) in stages.iter().enumerate().rev() {
+        match &stage.kind {
+            PipelineKind::Project(expressions) if column_projection(expressions) => {}
+            PipelineKind::Limit { offset, count } => {
+                rows = Some(source_rows(rows, *offset, *count)?);
+            }
+            _ => {
+                rows = None;
+                transparent = index;
+            }
+        }
+    }
+
+    Ok((rows, transparent))
+}
+
 fn scans(
     node: &mut Node,
     rows: Option<Range<usize>>,
+    mut extents: Option<&mut [bool]>,
     visit: &mut VisitScan<'_>,
 ) -> Result<Coverage> {
+    if let Some(flags) = extents.as_deref_mut() {
+        mark_join_extents(node, flags);
+    }
     match &mut node.kind {
         NodeKind::Unadmitted | NodeKind::FileKernel(_) => Err(failed(
             "source demand must be bound before native pipeline compilation",
@@ -360,7 +429,7 @@ fn scans(
             })
         }
         NodeKind::Project { input, expressions } if column_projection(expressions) => {
-            scans(input, rows, visit)
+            scans(input, rows, extents, visit)
         }
         NodeKind::Limit {
             input,
@@ -368,7 +437,7 @@ fn scans(
             count,
         } => {
             let wanted = source_rows(rows, *offset, *count)?;
-            let coverage = scans(input, Some(wanted), visit)?;
+            let coverage = scans(input, Some(wanted), extents, visit)?;
             if coverage.positioned {
                 // The reader already skipped these rows. Keep the bound limit
                 // in place as an ordering barrier for probes and later stages.
@@ -377,21 +446,8 @@ fn scans(
             Ok(coverage)
         }
         NodeKind::Pipeline { input, stages } => {
-            let mut rows = rows;
-            let mut transparent = stages.len();
-            for (index, stage) in stages.iter().enumerate().rev() {
-                match &stage.kind {
-                    PipelineKind::Project(expressions) if column_projection(expressions) => {}
-                    PipelineKind::Limit { offset, count } => {
-                        rows = Some(source_rows(rows, *offset, *count)?);
-                    }
-                    _ => {
-                        rows = None;
-                        transparent = index;
-                    }
-                }
-            }
-            let mut coverage = scans(input, rows, visit)?;
+            let (rows, transparent) = pipeline_range(stages, rows)?;
+            let mut coverage = scans(input, rows, extents, visit)?;
             if coverage.positioned {
                 for stage in &mut stages[..transparent] {
                     if let PipelineKind::Limit { offset, .. } = &mut stage.kind {
@@ -408,9 +464,9 @@ fn scans(
         | NodeKind::Filter { input, .. }
         | NodeKind::Sort { input, .. }
         | NodeKind::GapFill { input, .. }
-        | NodeKind::Window { input, .. } => {
-            Ok(Coverage::barrier(scans(input, None, visit)?.complete))
-        }
+        | NodeKind::Window { input, .. } => Ok(Coverage::barrier(
+            scans(input, None, extents, visit)?.complete,
+        )),
         NodeKind::Join { left, right, .. }
         | NodeKind::Set { left, right, .. }
         | NodeKind::Recursive {
@@ -418,16 +474,16 @@ fn scans(
             step: right,
             ..
         } => {
-            let left = scans(left, None, visit)?;
-            let right = scans(right, None, visit)?;
+            let left = scans(left, None, extents.as_deref_mut(), visit)?;
+            let right = scans(right, None, extents, visit)?;
             Ok(Coverage::barrier(left.complete && right.complete))
         }
         NodeKind::Subquery {
             input, relation, ..
         } => {
-            let input = scans(input, None, visit)?;
+            let input = scans(input, None, extents.as_deref_mut(), visit)?;
             let complete = match relation {
-                SubqueryRelation::Bound(node) => scans(node, None, visit)?.complete,
+                SubqueryRelation::Bound(node) => scans(node, None, extents, visit)?.complete,
                 SubqueryRelation::Dynamic(_) => false,
             };
             Ok(Coverage::barrier(input.complete && complete))

@@ -66,8 +66,8 @@ impl Join<'_> {
             match side {
                 Side::Left if matches!(dtype, DType::Utf8(_) | DType::Decimal(..)) => {}
                 Side::Right
-                    if matches!(dtype, DType::Decimal(..))
-                        && narrow_build(&self.right, name, dtype, context)? => {}
+                    if matches!(dtype, DType::Decimal(..) | DType::Utf8(_))
+                        && checked_build(&self.right, name, dtype, context, true)? => {}
                 _ => return Ok(()),
             }
         }
@@ -122,8 +122,8 @@ impl Join<'_> {
         }
         context.check_cancelled()?;
         // The signed and unrestricted temporal domains have no failing
-        // values. The build's narrow physical width was checked before
-        // publication. Validate all other fields before changing positions.
+        // values. Build fields were checked before publication. Validate
+        // all other fields before changing positions.
         let mut indices = None;
         for ((side, name), (_, dtype)) in self.spec.columns.iter().zip(&self.spec.fields) {
             if *side == Side::Left && !safe(dtype) {
@@ -169,16 +169,32 @@ fn narrow_build(
     dtype: &DType,
     context: &NativeExecutionContext<'_>,
 ) -> Result<bool> {
+    checked_build(table, name, dtype, context, false)
+}
+
+fn checked_build(
+    table: &Table,
+    name: &str,
+    dtype: &DType,
+    context: &NativeExecutionContext<'_>,
+    allow_validation: bool,
+) -> Result<bool> {
     for (_, batch) in table.batches() {
         context.check_cancelled()?;
         if batch.array.is_empty() {
             continue;
         }
         let values = logical_field_from_native_array(&batch.array, name)?;
-        if values.dtype() != dtype
-            || values.len() != batch.array.len()
-            || !native_payload::narrow_coefficients(&values)
+        if values.dtype() != dtype || values.len() != batch.array.len() {
+            return Ok(false);
+        }
+        // Unmatched rows do not owe selected-value validation. If a
+        // complete proof fails, leave every match and error in place.
+        if !(matches!(dtype, DType::Decimal(..)) && native_payload::narrow_coefficients(&values))
+            && (!allow_validation
+                || native_payload::validate_selection(&values, None, dtype, context).is_err())
         {
+            context.check_cancelled()?;
             return Ok(false);
         }
     }

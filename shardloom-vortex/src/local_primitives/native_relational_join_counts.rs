@@ -40,7 +40,7 @@ impl Counts {
             .ok_or_else(|| failed("join build cardinality overflow"))?;
         let before = self.keys.len();
         self.keys
-            .build(spec, index, array, 1, |a, b| *a += b, context)?;
+            .build(&spec.right_keys, index, array, 1, |a, b| *a += b, context)?;
         Ok((self.keys.len() - before) as u64)
     }
 

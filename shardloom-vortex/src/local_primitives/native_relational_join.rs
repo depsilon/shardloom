@@ -73,6 +73,7 @@ mod matches;
 #[path = "native_relational_join_witnesses.rs"]
 mod witnesses;
 pub(super) use matches::{BuildRows, NullableBuild};
+pub(super) use witnesses::probe_domain;
 #[cfg(feature = "vortex-write")]
 #[path = "native_relational_join_spill.rs"]
 pub(super) mod spill;
@@ -209,7 +210,14 @@ impl<'a> Join<'a> {
                 }
                 Summary::Signed(keys) => {
                     let old = keys.len();
-                    keys.build(&self.spec, &mut self.index, array, (), |(), ()| {}, context)?;
+                    keys.build(
+                        &self.spec.right_keys,
+                        &mut self.index,
+                        array,
+                        (),
+                        |(), ()| {},
+                        context,
+                    )?;
                     (keys.len() - old) as u64
                 }
                 Summary::Counts(counts) => {

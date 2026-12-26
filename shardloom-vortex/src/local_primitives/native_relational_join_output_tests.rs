@@ -510,3 +510,78 @@ fn coefficient_proof_requires_the_entire_physical_domain_to_fit() {
     .into_array();
     assert!(!native_payload::narrow_coefficients(&nullable));
 }
+
+#[test]
+fn build_proof_preserves_hidden_text_errors_only_on_real_matches() {
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let filter = restriction(context)?;
+            let mut binding = spec(Kind::Inner);
+            binding
+                .fields
+                .push(("unused".to_owned(), DType::Utf8(Nullability::NonNullable)));
+            binding.columns.push((Side::Right, "hidden".into()));
+            binding.retained = Some(vec![true, true, false]);
+            for invalid in [false, true] {
+                let binary = VarBinArray::from(vec![
+                    &b"ok"[..],
+                    if invalid { &b"\xff"[..] } else { &b"ok"[..] },
+                ]);
+                let slots = binary.slots().iter().cloned().collect();
+                let text = VarBinArray::try_from_parts(ArrayParts::new(
+                    VarBin,
+                    DType::Utf8(Nullability::NonNullable),
+                    2,
+                    binary.into_data(),
+                    slots,
+                ))
+                .unwrap()
+                .into_array();
+                let right = StructArray::try_new(
+                    FieldNames::from(["key", "id", "hidden"]),
+                    vec![
+                        PrimitiveArray::from_option_iter([Some(1_u64), Some(2)]).into_array(),
+                        PrimitiveArray::from_iter([11_u32, 2]).into_array(),
+                        text,
+                    ],
+                    2,
+                    Validity::NonNullable,
+                )
+                .unwrap()
+                .into_array();
+                let mut join = Join::new(&binding, context.memory())?;
+                join.build(right.clone(), context, 8)?;
+                join.finish_build(None, context)?;
+                join.restrict_output(&filter, context)?;
+                assert_eq!(
+                    matches!(join.coverage, Some(Coverage::Possible(_))),
+                    !invalid
+                );
+                let mut out = Vec::new();
+                join.consume(input(&[Some(1)], &[4]), context, 8, &mut |page| {
+                    out.extend(pairs(&page));
+                    Ok(())
+                })?;
+                assert_eq!(out, [(Some(4), Some(11))]);
+                let result = join.consume(input(&[Some(2)], &[5]), context, 8, &mut |_| {
+                    panic!("discarded or invalid row emitted")
+                });
+                if invalid {
+                    let mut reference = Join::new(&binding, context.memory())?;
+                    reference.build(right, context, 8)?;
+                    let error = reference
+                        .consume(input(&[Some(2)], &[5]), context, 8, &mut |_| {
+                            panic!("invalid value emitted")
+                        })
+                        .unwrap_err();
+                    assert!(error.to_string().contains("utf-8"), "{error}");
+                    assert_eq!(result.unwrap_err().to_string(), error.to_string());
+                } else {
+                    result?;
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+}

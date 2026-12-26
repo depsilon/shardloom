@@ -95,6 +95,8 @@ mod observation;
 #[cfg(feature = "native-plan-observation")]
 #[path = "local_primitive_native_plan_observation.rs"]
 mod plan_observation;
+#[path = "local_primitive_relational_probe_domain.rs"]
+mod probe_domain;
 #[path = "local_primitive_relational_provider.rs"]
 mod provider;
 #[path = "local_primitive_relational_ranges.rs"]

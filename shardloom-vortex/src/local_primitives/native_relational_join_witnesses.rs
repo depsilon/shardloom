@@ -181,14 +181,14 @@ impl<T: Copy> Witnesses<T> {
 
     pub(super) fn build(
         &mut self,
-        spec: &Spec,
+        columns: &[String],
         index: &mut RowIndex,
         array: ArrayRef,
         initial: T,
         update: impl Fn(&mut T, T) + Copy,
         context: &NativeExecutionContext<'_>,
     ) -> Result<()> {
-        let batch = Batch::new(array, &spec.right_keys, context)?;
+        let batch = Batch::new(array, columns, context)?;
         if self.len() == 0 {
             index.admit_build_slots(batch.key(0)?, context.cancellation())?;
         }
@@ -229,6 +229,41 @@ impl Witnesses<()> {
         }
         Ok(())
     }
+}
+
+/// Build necessary membership for the opposite input. The original
+/// records, including NULL keys and all repeats, stay with the replay owner.
+/// Only the immutable membership can outlive this temporary directory.
+pub(in crate::local_primitives) fn probe_domain(
+    spec: &Spec,
+    records: &[ArrayRef],
+    context: &NativeExecutionContext<'_>,
+) -> Result<Vec<super::super::native_relational_probe_filter::ProbeRuntimeFilter>> {
+    let mut keys = Witnesses::new(context.memory())?;
+    let mut index = RowIndex::for_set(context.memory())?;
+    for record in records {
+        context.check_cancelled()?;
+        keys.build(
+            &spec.left_keys,
+            &mut index,
+            record.clone(),
+            (),
+            |(), ()| {},
+            context,
+        )?;
+    }
+    keys.seal(&mut index, context)?;
+    let filters = super::super::native_relational_probe_filter::build_probe_filters(
+        spec.kind,
+        spec.asof.is_some(),
+        spec.right_keys.iter(),
+        true,
+        &keys,
+        &index,
+        context,
+    )?;
+    context.record_native_join_work(&index.join_work()?)?;
+    Ok(filters)
 }
 
 impl<T> BuildKeys for Witnesses<T> {

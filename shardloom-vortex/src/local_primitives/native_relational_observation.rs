@@ -12,6 +12,8 @@ pub(crate) struct Counts {
     pub(crate) source_ordinal_membership_rows: u64,
     pub(crate) group_domain_rows: u64,
     pub(crate) group_domain_kept: u64,
+    pub(crate) captured_probe_rows: u64,
+    pub(crate) captured_probe_filters: u64,
     pub(crate) local_selection_capacity_bytes: u64,
     pub(crate) take_index_bytes: u64,
     pub(crate) raw_index_rows_validated: u64,

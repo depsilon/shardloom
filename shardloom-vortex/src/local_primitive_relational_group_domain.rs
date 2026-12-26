@@ -17,7 +17,7 @@ use crate::{
 };
 use vortex::array::dtype::PType;
 
-fn plain(join: &Spec, kind: Kind) -> bool {
+pub(super) fn plain(join: &Spec, kind: Kind) -> bool {
     join.kind == kind
         && join.asof.is_none()
         && join.condition.is_none()
@@ -61,7 +61,7 @@ fn source(prepared: &PreparedVortexRelational, node: &Node, filtered: bool) -> O
     }
 }
 
-fn column<'a>(node: &'a Node, name: &str) -> Option<&'a DType> {
+pub(super) fn column<'a>(node: &'a Node, name: &str) -> Option<&'a DType> {
     node.fields
         .iter()
         .find(|(field, _)| field == name)
