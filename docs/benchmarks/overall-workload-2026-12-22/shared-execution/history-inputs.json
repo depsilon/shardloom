@@ -1,0 +1,49 @@
+{
+  "receipts": {
+    "baseline-04ad4b6d1.json": "dfcd091efda975561cbd603b4f31600d03c55e2de0497528a203e5ce00ed5c09",
+    "candidate.json": "9f12c0fadd611e325d1d5fb6302009f0dd24775523f0a25d31af1deb6b98fd66",
+    "full43-dynamic-r1-acceptance.json": "9c4c1c72c40d9496140d7e2a611ff33d662a9002468b890505d1862527644d67",
+    "full43-vortex-dynamic-r2-acceptance.json": "d2e1362457c9f3f83651195de65b326d6069d82eac2fc9f92ae92afcff29a119",
+    "full43_20261102T082248915063Z/summary.json": "5de7187d3f135fe2dc453989d86d7890ef07a630519af6740f382f9e99328633",
+    "full43_20261102T105924347923Z/summary.json": "e46b4b61836ee58e1a73175e8d3b1b00a3383da65a97060793c801df3c949511",
+    "full43_20261103T013202197994Z/summary.json": "cc6e0994ed2a9f506688c11090cf41ee8a6b4cd273d4579acddf2da0d8fdc91c",
+    "manifest.json": "84657c3af53a41888cbbcce3bb77eb4469f3a0e1008dcba05ceb973902185729",
+    "native-adaptive-prepared-full43-2026-11-02.json": "14a40620a17bc667dfe6eb1047a85abe4a0b81291e24c1948411a0fea4f0620b",
+    "native-preparation-contracts-2026-11-02/acceptance.json": "a3e1a50d44105efd4881d4f676c935a07b7451e599002b3c3d8d8978f5d17004",
+    "native-source-strategy-probe-2026-11-02/acceptance.json": "655df41c5c1c1bbb1aae423d046ee6c6c4d8516dfa12608bc18f355dc3465b2d",
+    "perf-34q-main-complete.json": "ca5c7a30b459ba73adaba135f18f7bcbeb8f966647e2df192485fa5dfa01da4e",
+    "preparation-contracts-full43-acceptance.json": "f9e81e89d2f3558102403f316c372fdde9834d9992b3d21eb36630ab7e1521ce",
+    "source-aware-24q-main.json": "47838f291c4df64307166d65d4e3f872b893c2f8af5d9ddbdc4745071d496348"
+  },
+  "clickbench": [
+    {
+      "source": "448653dd2fd5be79283ef1896c98912e35f884e7",
+      "summary_sha256": "5de7187d3f135fe2dc453989d86d7890ef07a630519af6740f382f9e99328633"
+    },
+    {
+      "source": "f0bf6d46e0f589511dcbcfb77491fc227f9c8399",
+      "summary_sha256": "e46b4b61836ee58e1a73175e8d3b1b00a3383da65a97060793c801df3c949511"
+    },
+    {
+      "source": "d8c433fe8951acacd8785df50b5c21836835c575",
+      "summary_sha256": "cc6e0994ed2a9f506688c11090cf41ee8a6b4cd273d4579acddf2da0d8fdc91c"
+    }
+  ],
+  "source_aware": [
+    {
+      "role": "baseline-04ad4b6d1",
+      "cli_sha256": "14a64fb177613caa462b59d8dc2b65c2cbae59dba83cbd1686f02e608c90614e",
+      "extension_sha256": "a295ce55f3241c7e5b646f0f4b261d92f754275b14be25992adb6e4d7465689d"
+    },
+    {
+      "role": "candidate",
+      "cli_sha256": "7802176bf6ee247081ba6e2b6e09b91c43f578aa87616d03fe7e50b1e9588440",
+      "extension_sha256": "6c330e8f7de6e7c2a70d4869d0ab440c1f954ec9c2e91a6594bb03b4af973a1c"
+    },
+    {
+      "role": "main-post-1724",
+      "cli_sha256": "5dd4a59c7d22f73bd1573763e91837b57fd8dbe576666e17f5e31b635c5aa218",
+      "extension_sha256": "a959029a5a7cb5fdcce0d1c0ed1f0515f7a2d9e47e65ac2e03c2d9ae3393c9c8"
+    }
+  ]
+}

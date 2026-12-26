@@ -3049,6 +3049,13 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
                 self.assertEqual(table.schema, tables[0].schema)
                 self.assertEqual(table.to_pylist(), [dict(bucket=k, n=groups[k]) for k in ranked])
 
+    def test_group_counts_and_late_contributions_match_all_five_surfaces(self):
+        if __package__:
+            from .native_group_reach_cases import check_group_reach
+        else:
+            from native_group_reach_cases import check_group_reach
+        check_group_reach(self)
+
     def test_renamed_grouped_count_filter_selects_shared_provider_on_every_surface(self):
         import shardloom as sl
         native, session, pa = self.native, self.session, self.pa

@@ -16,19 +16,67 @@ cost of producing another set of joined values. Start by investigating the
 projection and validation boundaries around those joins. Use the operator
 trace to price that work before choosing the implementation order.
 
-## Last verified ClickBench run
+## Which historical run was last?
 
-The [November 2 prepared Vortex record](../benchmarks/evidence/native-adaptive-prepared-full43-2026-11-02.json)
-covers 43 statements in 40.592222712 s of engine execution. The
-[per-query strategy extract](../benchmarks/overall-workload-2026-12-22/shared-execution/last-full43-strategies.csv)
-matches the archived summary hash, query order and all 43 clocks. The
-reports mark 26 filter pushdowns, exact footer completion on Q7,
-different DISTINCT reductions on Q9–12 and Q14, deferred measures on
-Q22–23 and Q31–33, and final-winner materialization on Q24–27.
-Q1 has a separate metadata proof. A blank strategy field supplies no
-evidence that a physical kernel ran. Use these facts to guide controls
-for the current operators. The 111 statements have different inputs
-and semantics, so this run cannot serve as their timing baseline.
+The later preparation-contract run finished on **November 3 UTC**.
+The earlier strategy extract covers the fastest prepared run among these
+three. The [complete records](../benchmarks/overall-workload-2026-12-22/shared-execution/full43-history.csv)
+give the individual clocks and result digests. Each pass executed each
+statement once over 99,997,497 input rows with a 24 GiB limit and up to
+12 workers. Every result digest agrees across the three archived
+summaries, with 381 delivered rows per pass.
+
+| Input and revision | Full43 engine, s | Under 1 s | Under 100 ms |
+| --- | ---: | ---: | ---: |
+| Direct Parquet `448653dd2` | 528.630235292 | 13 | 4 |
+| [Prepared Vortex `f0bf6d46e`](../benchmarks/evidence/native-adaptive-prepared-full43-2026-11-02.json) | 40.592222712 | 25 | 10 |
+| [Later prepared Vortex `d8c433fe8`](../benchmarks/evidence/native-preparation-contracts-2026-11-02/acceptance.json) | 44.580467538 | 24 | 10 |
+
+The [later decision](../benchmarks/native-preparation-contracts-2026-11-02.md)
+included preparation. Q6 crossed one second, from 0.982684208 to
+1.002637667 s. The runtimes differ. The submitted text differed from
+the stored corpus on 35 direct and two prepared statements, including
+the prepared byte differences on Q28 and Q29. Do not divide these
+totals to estimate a format effect or compare them to today's 111.
+
+The [strategy extract](../benchmarks/overall-workload-2026-12-22/shared-execution/last-full43-strategies.csv)
+matches the **earlier** prepared record. The reports mark 26 filter
+pushdowns, Q1 metadata, Q7 footer completion, different DISTINCT
+reductions on Q9–12 and Q14, deferred measures on Q22–23 and Q31–33,
+and final-winner materialization on Q24–27. The two prepared runs agree
+on the recorded output strategies and partition counts. Seven requests
+report 64 partitions. Q19 changes its projected time field to a prepared
+minute value. Empty fields do not prove a kernel ran.
+
+For a tighter source comparison, the [same-build probe](../benchmarks/evidence/native-source-strategy-probe-2026-11-02/acceptance.json)
+checked seven statements and 46 output rows per input. It took
+98.624293789 Parquet and 9.732908874 prepared Vortex engine seconds.
+Q19 and Q34 account for 74.8% of the net difference. Q3 went the
+other way. Check the derived field and complete-key ownership
+separately. A partition label or a fast fixture cannot prove either
+in an ordinary request.
+
+The [history inputs](../benchmarks/overall-workload-2026-12-22/shared-execution/history-inputs.json)
+record source revisions and checksums. The [offline tests](../../python/tests/test_query_surface_historical_evidence.py)
+reconcile the prepared results against checked-in receipts, including
+all 43 answer digests, and the direct total against the reference
+observation. The original direct per-request summary is local. No
+historical pass was rerun. The [shared group controls](../../python/tests/native_group_reach_cases.py)
+use independent generated data, ordinary source names, late winning
+groups, a derived minute and signed totals. They check full answers and
+requested source fields through five public entry points on Parquet,
+IPC, ORC, direct and prepared Vortex. All 125 results agreed. For
+ranked counts, filtered counts and counts grouped by a derived minute,
+both Vortex inputs reported the native `SimpleAggregate` certificate.
+Its identifier includes `scalar` even for these grouped results. The
+other inputs reported relational batches. First-occurrence groups and
+mixed measures reported relational batches on all five inputs. Each
+layout and shape agreed across entry points.
+
+This difference matters for the next transfer. A faster relational
+group index can help only when that consumer runs. Test its eligibility
+at the shared key or measure owner and verify which provider uses it.
+A matching result does not establish use of a historical kernel.
 
 ## How to use a prior implementation
 
