@@ -596,6 +596,110 @@ fn streaming_subqueries_skipped_inner_failure_prevents_completion_and_releases_o
     assert_eq!(prepared.snapshot().memory.reserved_bytes, baseline);
 }
 
+fn scalar_reuse(mode: u8) -> VortexRelationalPlan {
+    use std::sync::Arc;
+    let definition = Arc::new(input_scan(0));
+    let outer = VortexRelationalPlan::Materialized(Arc::clone(&definition));
+    let inner = match mode {
+        0 => VortexRelationalPlan::Materialized(definition),
+        1 => VortexRelationalPlan::Materialized(Arc::new(input_scan(0))),
+        _ => input_scan(0),
+    };
+    VortexRelationalPlan::Subquery(Box::new(query(
+        outer,
+        limit(project(inner, "n"), 1),
+        Kind::Scalar,
+    )))
+}
+
+#[test]
+fn only_identical_materializations_own_one_completed_input_in_a_scalar_subquery() {
+    for mode in 0..3 {
+        let plan = scalar_reuse(mode);
+        let prepared = prepare_sources(&plan, 1, 8 << 20).unwrap();
+        let uri = DatasetUri::new(URIS[0]).unwrap();
+        assert!(
+            batch_input::classify_dynamic(&plan, &uri, false)
+                .unwrap()
+                .requires_replay()
+        );
+        let baseline = prepared.snapshot().memory.reserved_bytes;
+        for (index, rows) in [LEFT.as_slice(), &[], LEFT.as_slice()]
+            .into_iter()
+            .enumerate()
+        {
+            let mut inputs = Inputs::new(rows, &[], 2);
+            let result = prepared
+                .with_batch_input(&mut |session| inputs.next(&uri, inputs.calls[0], session))
+                .unwrap()
+                .collect_jsonl(&CancellationToken::default())
+                .unwrap();
+            let expected_rows = if rows.is_empty() {
+                vec![]
+            } else {
+                expected(&vec![json!(1); 4])
+            };
+            assert_eq!(json_rows(&result), expected_rows);
+            let input = result.execution.input.as_ref().unwrap();
+            assert!(input.end_of_input_observed && input.output_ownership_detached);
+            assert_eq!(inputs.calls[0], if rows.is_empty() { 2 } else { 4 });
+            assert_eq!(input.replay_prefilled_sources, u64::from(mode != 0));
+            if mode == 0 {
+                assert_eq!(
+                    (
+                        input.replay_sources,
+                        input.replay_passes,
+                        input.replay_rows_detached,
+                        input.replay_buffer_bytes_copied
+                    ),
+                    (0, 0, 0, 0)
+                );
+                assert_eq!(input.subquery_outer_batches_detached, 0);
+                let state = &result.execution.composition;
+                assert_eq!(state.materialized_rows, rows.len() as u64);
+                assert_eq!(state.materialized_relations, 1);
+                assert_eq!(state.materialized_reuses, u64::from(!rows.is_empty()));
+            }
+            assert_eq!(
+                result.execution.runtime.completed_executions,
+                index as u64 + 1
+            );
+            drop(result);
+            assert_eq!(prepared.snapshot().memory.reserved_bytes, baseline);
+        }
+    }
+}
+
+#[test]
+fn retained_source_must_finish_before_an_alias_can_publish_or_observe_it() {
+    let plan = scalar_reuse(0);
+    let prepared = prepare_sources(&plan, 1, 8 << 20).unwrap();
+    let baseline = prepared.snapshot().memory.reserved_bytes;
+    let uri = DatasetUri::new(URIS[0]).unwrap();
+    let mut inputs = Inputs::new(&LEFT, &[], 2);
+    let mut published = 0;
+    let error = prepared
+        .with_batch_input(&mut |session| {
+            if inputs.calls[0] == 3 {
+                return Err(batch_input::failed("late input failure"));
+            }
+            inputs.next(&uri, inputs.calls[0], session)
+        })
+        .unwrap()
+        .for_each_batch(&CancellationToken::default(), |_, _| {
+            published += 1;
+            Ok(())
+        })
+        .err()
+        .unwrap();
+    assert!(error.to_string().contains("late input failure"), "{error}");
+    assert_eq!(
+        (published, prepared.snapshot().completed_executions),
+        (0, 0)
+    );
+    assert_eq!(prepared.snapshot().memory.reserved_bytes, baseline);
+}
+
 #[test]
 fn streaming_subqueries_shared_scalar_reenters_completed_replay_without_reopening_producer() {
     let plan = VortexRelationalPlan::Subquery(Box::new(query(
