@@ -2717,17 +2717,23 @@ impl PreparedVortexRelational {
             batch_rows,
             parameter,
         };
-        // Only an inner equijoin can supply this necessary domain. Keep its
-        // single sealed index live for the ordinary duplicate-preserving probe.
-        let earlier = if let Some((detail, dimension, inner)) = early {
+        // The earlier inner or semi equijoin has a necessary key domain.
+        // Keep its sealed index live for the original probe and its multiplicity.
+        let (earlier, domain) = if let Some(choice) = early {
             native_pipeline::record_operator(metrics)?;
-            Some(stages.build(detail, dimension, inner, None, &[], None)?)
+            let stage = stages.build(
+                choice.detail,
+                choice.dimension,
+                choice.inner,
+                None,
+                &[],
+                None,
+            )?;
+            let domain = choice.bind(&stage.filters);
+            (Some(stage), domain)
         } else {
-            None
+            (None, None)
         };
-        let domain = earlier
-            .as_ref()
-            .and_then(|stage| group_domain::Filter::bind(self, left, right, spec, &stage.filters));
         let sealed = stages.build(
             left,
             right,
