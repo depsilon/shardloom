@@ -1,7 +1,7 @@
 # Overall workload, December 22
 
-The [shared join chains](shared-chain-reductions/README.md) build is the
-current four-input reference. The [timing table](shared-chain-reductions/timings.md)
+The [shared prefix workers](shared-prefix-workers/README.md) build is the
+current four-input reference. The [timing table](shared-prefix-workers/timings.md)
 covers all 111 statements per input, plus the 109 answers comparable
 across all four engines. Every row below keeps the original timing
 decision and links to its own parent and measurements.
@@ -34,6 +34,7 @@ decision and links to its own parent and measurements.
 | [Parallel ordered witnesses](shared-witness-ranges/README.md) | Calculated join reductions | 7.514381 | 7.908729 | Retain |
 | [Ordered decimal groups](shared-ordered-partials/README.md) | Parallel ordered witnesses | 7.512482 | 7.904900 | Retain |
 | [Shared join chains](shared-chain-reductions/README.md) | Ordered decimal groups | 7.189656 | 7.584264 | Retain |
+| [Shared prefix workers](shared-prefix-workers/README.md) | Shared join chains | 7.077431 | 7.473341 | Retain |
 
 ### CPU and parallelism
 

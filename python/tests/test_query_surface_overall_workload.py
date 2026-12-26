@@ -45,14 +45,37 @@ def fixture():
 
 
 class OverallWorkloadTests(unittest.TestCase):
+    def test_scaling_rejects_wrong_grants_and_sibling_engine_requests(self):
+        from query_surface.overall_workload.cpu import cpu_study
+        self.assertEqual(tuple(cpu_study.policies("ShardLoom", True)), ("one", "four", "auto"))
+        for engine in ("Polars", "DuckDB", "DataFusion"):
+            self.assertEqual(tuple(cpu_study.policies(engine, False)), ("four", "auto"))
+            with self.assertRaises(ValueError):
+                cpu_study.policies(engine, True)
+        for mode, workers in (("one", 1), ("four", 4), ("auto", 10)):
+            origin = "automatic" if mode == "auto" else "context"
+            fields = dict(execution_resource_admitted_max_parallelism=workers,
+                          execution_resource_admitted_memory_bytes=256 << 20,
+                          execution_resource_observed_native_peak_reserved_bytes=256 << 20,
+                          native_relational_source_workers=workers, native_relational_operator_workers=1,
+                          execution_resource_parallelism_origin=origin)
+            cpu_study.validate_grant(fields, mode, 10, 256)
+            for field, bad in (("native_relational_source_workers", workers + 1),
+                               ("native_relational_operator_workers", 0),
+                               ("native_relational_operator_workers", workers + 1),
+                               ("execution_resource_admitted_max_parallelism", workers + 1),
+                               ("execution_resource_admitted_memory_bytes", 257 << 20),
+                               ("execution_resource_observed_native_peak_reserved_bytes", (256 << 20) + 1),
+                               ("execution_resource_parallelism_origin", "call")):
+                with self.subTest(mode=mode, field=field, bad=bad), self.assertRaises(ValueError):
+                    cpu_study.validate_grant({**fields, field: bad}, mode, 10, 256)
+
     def test_unscored_cpu_requests_reconcile_with_sessions_and_complete_workload(self):
         report = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
         folder = report / "worker-occupancy"
-        harness = ROOT / "benchmarks/traditional_analytics/query_surface/overall_workload/cpu"
+        from query_surface.overall_workload.cpu.cpu_study import PAIRED_DIAGNOSTIC
         identity = json.loads((folder / "identity.json").read_text())
-        self.assertEqual(identity["diagnostic"], {
-            name: packet.digest(harness / name) for name in ("cpu_study.py", "cpu_worker.py")
-        })
+        self.assertEqual(identity["diagnostic"], PAIRED_DIAGNOSTIC)
         receipts = identity["receipts"]
         self.assertEqual(len(receipts), 7)
         runs = {(r["engine"], r["format"], mode) for r in receipts for mode in ("four", "auto")}
@@ -824,6 +847,12 @@ if loaded:
                 "Vortex": (12_171_218_834, 12_678_324_623),
                 "ORC": (11_404_382_002, 11_814_639_291),
                 "IPC": (7_049_990_796, 7_456_223_918),
+            }),
+            ("shared-chain-reductions", "shared-prefix-workers", "retain", {
+                "ShardLoom": (7_077_430_741, 7_473_340_959),
+                "Vortex": (12_069_416_917, 12_575_490_540),
+                "ORC": (10_508_607_417, 10_893_378_791),
+                "IPC": (6_730_805_545, 7_112_605_589),
             }),
         ]:
             with self.subTest(trial=name):

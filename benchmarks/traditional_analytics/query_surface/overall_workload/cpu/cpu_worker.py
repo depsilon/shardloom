@@ -45,10 +45,11 @@ class Clocks:
         return pieces
 
 
-def automatic(engine, module, paths, budget, stack, control, clock):
-    """Remove only explicit parallelism overrides from the frozen registrations."""
+def register_control(engine, module, paths, budget, stack, control, clock, mode):
+    """Only the CPU policy changes from the frozen registrations."""
     if engine == "ShardLoom":
-        ctx = stack.enter_context(module.context(engine="auto", memory_bytes=budget * 1024**2, timeout=5))
+        options = {"max_parallelism": 1} if mode == "one" else {}
+        ctx = stack.enter_context(module.context(engine="auto", memory_bytes=budget * 1024**2, timeout=5, **options))
         created = clock.perf_counter_ns()
         read = getattr(ctx, worker.READERS[control][1])
         sources = {key: read(path) for key, path in paths.items()}
@@ -82,7 +83,7 @@ def automatic(engine, module, paths, budget, stack, control, clock):
 def receive(job):
     engine, control = job["engine"], job["control"]
     mode = os.environ["SL_CPU_POLICY"]
-    if mode not in ("four", "auto") or (control and engine != "ShardLoom"):
+    if mode not in ("one", "four", "auto") or ((control or mode == "one") and engine != "ShardLoom"):
         raise ValueError("unexpected diagnostic job")
     if mode == "auto":
         for key in ("POLARS_MAX_THREADS", "RAYON_NUM_THREADS"):
@@ -101,7 +102,7 @@ def receive(job):
         if mode == "four":
             created, declare = worker.register(engine, module, paths, job["budget_mib"], stack, control=control)
         else:
-            created, declare = automatic(engine, module, paths, job["budget_mib"], stack, control, setup)
+            created, declare = register_control(engine, module, paths, job["budget_mib"], stack, control, setup, mode)
         ready = setup.perf_counter_ns()
         cpu = setup.split(("import", "context", "registration"), "setup")
         print(json.dumps(dict(import_ns=loaded - start, context_ns=created - loaded,

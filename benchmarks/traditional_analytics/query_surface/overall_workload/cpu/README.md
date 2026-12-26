@@ -5,6 +5,27 @@ This diagnostic runs only after separate authorization. It leaves the scored
 [December 26 report](../../../../docs/benchmarks/overall-workload-2026-12-22/worker-occupancy/README.md)
 covers the two settings and all 111 cases.
 
+## Worker scaling
+
+Add `--scaling` only to an approved ShardLoom diagnostic. This runs the
+same inputs in three fresh groups of six sessions, with one worker, four
+workers, then automatic. The one-worker call sets only `max_parallelism=1`
+in the public context. It retains the pinned environment of the four-worker
+call so a pool ignoring the public cap remains visible. In automatic mode
+both the explicit setting and environment overrides are absent. Check the
+effective CPU and memory grants, their origins, reported source and operator
+counts, memory peaks and results for every request. The counts describe
+admission. Measure CPU with process time divided by elapsed time on the
+same call boundary. Report the caller separately. A cap does not establish
+that tasks ran concurrently or that every process thread was idle outside it.
+
+For the offline scaling export, use `--scaling` with the four ShardLoom
+receipts in Parquet, Vortex, ORC and IPC order. Do not insert previous
+rival receipts in this run. The original comparison still accepts the
+recorded pair of diagnostic hashes from the
+[initial harness](https://github.com/depsilon/shardloom/tree/6c25444a70f3fab1dbea8e19673e8666c60bea46/benchmarks/traditional_analytics/query_surface/overall_workload/cpu).
+All inputs in any one export must share the same diagnostic.
+
 ## Measure
 
 Use the clean measured revision and the frozen archive, installed wheel,

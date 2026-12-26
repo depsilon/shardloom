@@ -23,6 +23,18 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 bounded ordering and source handoff on December 26
+
+- [x] The [ordering trial](../benchmarks/overall-workload-2026-12-22/shared-prefix-workers/README.md)
+  improved the 111-query Parquet workflow and checked 444 answers.
+  The wide sorts now reduce selected rows across the shared workers.
+  Complete payload validation and exact source coordinates stay with
+  the original operator and reader.
+- [x] PulseWeave's capacity calculation bounds admitted work. The
+  Vortex reader uses the capillary row target when a large layout split
+  would leave lanes idle. Worker counts were checked on 48 separate
+  public calls. Process CPU scaling remains a separate diagnostic.
+
 #### Item 20 join workers and decimal groups on December 26
 
 - [x] All three [trials](../benchmarks/overall-workload-2026-12-22/shared-chain-reductions/timings.md)
