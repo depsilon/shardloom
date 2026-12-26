@@ -23,12 +23,30 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 shared join domains on December 26
+
+- [x] Retained four consecutive builds on the [complete comparison](../benchmarks/overall-workload-2026-12-22/README.md).
+  Each matched all 444 answers. Each improved the 111-statement Parquet
+  workflow against its own parent. The [latest table](../benchmarks/overall-workload-2026-12-22/conditional-counted-joins/timings.md)
+  keeps the four inputs and 109 common competitor cases separate.
+- [x] Used [necessary text predicates](../benchmarks/overall-workload-2026-12-22/join-domain-propagation/README.md)
+  on either side of a disjunction, retaining the correlated condition.
+  Reused [sealed dimension keys](../benchmarks/overall-workload-2026-12-22/shared-group-domains/README.md)
+  before grouping a repeated input. The independent case reduced
+  contributions from 4,881,060 to 4,823 while preserving duplicates.
+- [x] Used a [filtered probe](../benchmarks/overall-workload-2026-12-22/selective-probe-domains/README.md)
+  to restrict an earlier inner join. The independent case transferred
+  2,464 matches instead of 664,000. Allowed [checked conditions](../benchmarks/overall-workload-2026-12-22/conditional-counted-joins/README.md)
+  on grouped left counts. Direct Vortex preserved the same 1,248,349
+  logical matches across 61 batches instead of 620. Unproved values
+  keep evaluation in the original matched positions.
+
 #### Item 20 shared TPC-H decisions on December 26
 
 - [x] Recorded [nine trials](../benchmarks/overall-workload-2026-12-22/README.md)
   after the decimal blocks build. Each measured 111 statements on four
   inputs with all 444 answers verified. The original Parquet workflow rule
-  retained six and rejected three. The [current measurements](../benchmarks/overall-workload-2026-12-22/join-match-screening/timings.md)
+  retained six and rejected three. The [measurements at that step](../benchmarks/overall-workload-2026-12-22/join-match-screening/timings.md)
   include the saved local competitors and separate setup costs.
 - [x] Retained [range consumers](../benchmarks/overall-workload-2026-12-22/shared-range-consumers/README.md),
   [count weights](../benchmarks/overall-workload-2026-12-22/weighted-join-counts/README.md),

@@ -1,7 +1,7 @@
 # Overall workload, December 22
 
-The [early composite match filtering](join-match-screening/README.md) build is the
-current four-input reference. The [timing table](join-match-screening/timings.md)
+The [conditional join counts](conditional-counted-joins/README.md) build is the
+current four-input reference. The [timing table](conditional-counted-joins/timings.md)
 covers all 111 statements per input, plus the 109 answers comparable
 across all four engines. Every row below keeps the original timing
 decision and links to its own parent and measurements.
@@ -22,6 +22,10 @@ decision and links to its own parent and measurements.
 | [Shared text alternatives](shared-text-alternatives/README.md) | Typed decimal arithmetic | 9.158833 | 9.552010 | Retain |
 | [Joined key selection](joined-key-selection/README.md) | Shared text alternatives | 9.170433 | 9.563692 | Drop |
 | [Early composite match filtering](join-match-screening/README.md) | Shared text alternatives | 9.084995 | 9.475088 | Retain |
+| [Join domain propagation](join-domain-propagation/README.md) | Early composite match filtering | 8.783626 | 9.172740 | Retain |
+| [Shared grouped inputs](shared-group-domains/README.md) | Join domain propagation | 8.612176 | 9.008318 | Retain |
+| [Selective nested join inputs](selective-probe-domains/README.md) | Shared grouped inputs | 8.318309 | 8.708758 | Retain |
+| [Conditional join counts](conditional-counted-joins/README.md) | Selective nested join inputs | 8.292971 | 8.687353 | Retain |
 
 ### Earlier observations
 
