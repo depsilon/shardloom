@@ -43,6 +43,21 @@ pub(super) struct Schema {
 }
 
 impl Schema {
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+    pub(super) fn range_recorder(
+        &self,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Recorder<'static, 'static>> {
+        Ok(Recorder {
+            resident: ReservedVec::new(context.memory())?,
+            copy_rows: COPY_ROWS,
+            copy_schema_bytes: self.metadata.bytes(),
+            capture: None,
+            ordering: None,
+            _scope: std::marker::PhantomData,
+        })
+    }
+
     /// The producer drains ranges while holding all earlier replay blocks.
     /// Leave room for those blocks, the ordered readers and downstream work
     /// before scheduling. Actual storage still requires a live reservation.
@@ -317,6 +332,21 @@ impl<'p, 's> Recorder<'p, 's> {
             self.retain(capture.finish(context)?, context)?;
         }
         Ok(())
+    }
+
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+    pub(super) fn finish_range(
+        mut self,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<ReservedVec<ArrayRef>> {
+        context.check_cancelled()?;
+        self.flush_capture(context)?;
+        if self.ordering.is_some() {
+            return Err(failed(
+                "ordered spill cannot publish resident range batches",
+            ));
+        }
+        Ok(self.resident)
     }
 
     pub(super) fn finish(mut self, context: &NativeExecutionContext<'_>) -> Result<Completed> {

@@ -452,6 +452,76 @@ fn ordered_witnesses_share_exact_source_membership_and_survive_late_inversion() 
 }
 
 #[test]
+fn signed_witness_partials_merge_boundary_ties_inversions_and_paired_masks() {
+    use ComparisonOp::{Gt, Lt, NotEq};
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    let col = |s: &str| Box::new(Expression::new(dtype(), Expr::Column(s.to_owned())));
+    let predicate = std::sync::Arc::new(Expression::new(
+        DType::Bool(Nullability::Nullable),
+        Expr::Compare(col("value"), Gt, col("key")),
+    ));
+    let groups = [
+        vec![
+            (Some(-2), Some(i64::MIN)),
+            (Some(-1), Some(3)),
+            (Some(2), Some(4)),
+        ],
+        vec![(None, Some(1)), (Some(1), None)],
+        vec![(Some(2), Some(-7)), (Some(3), Some(4)), (Some(7), Some(9))],
+        vec![
+            (Some(8), Some(1)),
+            (Some(7), Some(2)),
+            (Some(-1), Some(i64::MAX)),
+        ],
+        vec![(Some(4), Some(2)), (Some(3), Some(3)), (Some(4), Some(-1))],
+    ];
+    let probes = [i64::MIN, -7, 0, 3, 9, i64::MAX]
+        .into_iter()
+        .flat_map(|v| (-2..=9).map(move |key| (Some(key), Some(v))))
+        .collect::<Vec<_>>();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            for paired in [true, false] {
+                for reverse in [true, false] {
+                    let spec = binding(Kind::LeftSemi, NotEq, reverse);
+                    let mut serial = Join::bound(&spec, &columns(), ctx.memory())?;
+                    let mut target = Join::bound(&spec, &columns(), ctx.memory())?;
+                    if paired {
+                        for join in [&mut serial, &mut target] {
+                            join.exclude_ordered(predicate.clone(), Lt, reverse, ctx.memory())?;
+                        }
+                    }
+                    let program = target.witness_build().unwrap();
+                    for (i, group) in groups.iter().enumerate() {
+                        let mut part = program.begin(ctx.memory())?;
+                        let array = records(group, i % 2 == 0);
+                        serial.build(array.clone(), ctx, 2)?;
+                        program.consume(&mut part, array, ctx)?;
+                        target.merge_witnesses(part, ctx)?;
+                    }
+                    let mut results = Vec::new();
+                    for join in [serial, target] {
+                        let shared = join.into_shared(&columns(), ctx)?;
+                        let mut matched = Vec::new();
+                        shared.consume_shared(records(&probes, true), ctx, 3, &mut |batch| {
+                            matched.extend(pairs(&batch));
+                            Ok(())
+                        })?;
+                        results.push(matched);
+                    }
+                    assert_ne!(results[0], Vec::<Pair>::new());
+                    assert_eq!(results[0], results[1]);
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn extrema_empty_invalid_and_different_key_domains_do_not_invent_matches() {
     let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
     let memory = session.memory().clone();

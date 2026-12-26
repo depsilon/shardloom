@@ -52,6 +52,25 @@ fn cost_node(spec: &Spec) -> join_cost::Node {
 }
 
 impl Execution<'_, '_, '_> {
+    fn build_input(
+        &self,
+        join: &mut Join<'_>,
+        right: &Node,
+        pair: Option<&join_witnesses::Pair<'_>>,
+    ) -> Result<JoinBuildInput> {
+        let Some(pair) = pair else {
+            return Ok(self.prepared.join_build_input(join, right, self.metrics));
+        };
+        join.exclude_ordered(
+            pair.predicate.clone(),
+            pair.op,
+            pair.reversed,
+            self.context.memory(),
+        )?;
+        // Both sets of bounds own their integers before the callback returns.
+        Ok(JoinBuildInput::Consume)
+    }
+
     pub(super) fn build<'a>(
         &self,
         left: &'a Node,
@@ -73,18 +92,7 @@ impl Execution<'_, '_, '_> {
         #[cfg(test)]
         let setup_cost = cost.scope(JoinPhase::Setup);
         let mut join = native_relational_join::Join::bound(spec, &left.fields, context.memory())?;
-        let build_input = if let Some(pair) = pair {
-            join.exclude_ordered(
-                pair.predicate.clone(),
-                pair.op,
-                pair.reversed,
-                context.memory(),
-            )?;
-            // The two sets of bounds own their integers before the callback returns.
-            JoinBuildInput::Consume
-        } else {
-            prepared.join_build_input(&join, right, metrics)
-        };
+        let build_input = self.build_input(&mut join, right, pair)?;
         let mut filters =
             join_probe::input_filters(prepared, metrics, left, right, spec, probe_filters);
         let mut build_filters = std::mem::take(&mut filters.build);
@@ -98,40 +106,48 @@ impl Execution<'_, '_, '_> {
         #[cfg(test)]
         let build_input_cost = cost.scope(JoinPhase::BuildInput);
         context.check_cancelled()?;
-        let mut input = source_path::Input::resolve(prepared, right, &build_filters, false);
-        // A grouped consumer receives evidence before reduction. A
-        // neighbouring join uses it only on checked build batches below.
-        let (grouped, sibling) = match domain {
-            Some(d) if d.for_join() => (None, domain),
-            _ => (domain, None),
-        };
-        input.group_domain = grouped;
-        prepared.run_input(
-            &input,
-            context,
-            metrics,
-            batch_rows,
-            parameter,
-            &mut |array| {
-                #[cfg(test)]
-                cost.input(true, array.len());
-                #[cfg(test)]
-                let _build_cost = cost.scope(JoinPhase::BuildState);
-                let Some(array) = super::group_domain::select(sibling, array, context)? else {
-                    return Ok(());
-                };
-                let array = {
+        let parallel = matches!(build_input, JoinBuildInput::Consume)
+            && domain.is_none()
+            && build_filters.is_empty()
+            && probe_filters.is_empty()
+            && spec.condition.is_some()
+            && scan_parallel::try_build_witnesses(self, right, &mut join)?;
+        if !parallel {
+            let mut input = source_path::Input::resolve(prepared, right, &build_filters, false);
+            // A grouped consumer receives evidence before reduction. A
+            // neighbouring join uses it only on checked build batches below.
+            let (grouped, sibling) = match domain {
+                Some(d) if d.for_join() => (None, domain),
+                _ => (domain, None),
+            };
+            input.group_domain = grouped;
+            prepared.run_input(
+                &input,
+                context,
+                metrics,
+                batch_rows,
+                parameter,
+                &mut |array| {
                     #[cfg(test)]
-                    let _detach_cost = cost.scope(JoinPhase::BuildDetach);
-                    build_input.receive(array, metrics, context)?
-                };
-                let array = filters.select(&right.fields, array, context)?;
-                if !array.is_empty() {
-                    join.build(array, context, batch_rows)?;
-                }
-                Ok(())
-            },
-        )?;
+                    cost.input(true, array.len());
+                    #[cfg(test)]
+                    let _build_cost = cost.scope(JoinPhase::BuildState);
+                    let Some(array) = super::group_domain::select(sibling, array, context)? else {
+                        return Ok(());
+                    };
+                    let array = {
+                        #[cfg(test)]
+                        let _detach_cost = cost.scope(JoinPhase::BuildDetach);
+                        build_input.receive(array, metrics, context)?
+                    };
+                    let array = filters.select(&right.fields, array, context)?;
+                    if !array.is_empty() {
+                        join.build(array, context, batch_rows)?;
+                    }
+                    Ok(())
+                },
+            )?;
+        }
         #[cfg(test)]
         drop(build_input_cost);
         #[cfg(test)]
