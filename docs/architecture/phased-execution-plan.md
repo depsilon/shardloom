@@ -291,6 +291,27 @@ That ledger preserves earlier results, decisions and exceptions.
     applies across the entire checklist. Check actual column demand, row
     positions and generation identity at each consumer. A plan label alone
     cannot prove a read, copy or validation was skipped.
+  - Of the [six shared execution designs](shared-work-elimination-2026-12-25.md#six-mechanisms-to-try-in-order),
+    the engine now uses ordered group boundaries and independent lanes
+    for exact arithmetic. Keep the rejected direct join reduction separate.
+    Check repeated reads and unordered build keys next. Measure actual
+    fanout before factoring join reductions. Consider compact group
+    mappings, witness traversal direction and unstarted range transfers
+    when ownership and work counts justify them.
+    The [historical source checks](source-aware-execution-review-2026-12-13.md#what-the-original-source-aware-trials-measured)
+    and [ClickBench comparison](clickbench-shared-execution-review-2026-12-22.md#which-historical-run-was-last)
+    are controls for new trials. No query-specific strategies are enabled.
+    - **ShardLoom technique review:** Admit ordered ranges and exact
+      arithmetic inside the shared native aggregate. Use metadata to
+      reject impossible domains, verify values locally and keep capillary
+      credits through ordered merge. PulseWeave can shape future grants
+      only with evidence from the executing owner. For each input and plan
+      require the same primitive certificate, `fallback_attempted=false`
+      and `external_engine_invoked=false` across SQL, DataFrame, typed,
+      workflow and CLI entry points. A native Vortex grouped count may bind
+      directly to `SimpleAggregate`. The [five-surface test](../../python/tests/native_group_reach_cases.py)
+      checks this distinction and projected fields. Keep diagnostic work
+      counts out of scoring.
   - **Decision rule.** Use the [retained reference and original observations](../benchmarks/overall-workload-2026-12-22/README.md).
     Compare one execution of each of the 111 Parquet statements with the
     immediate retained parent. A lower total from SQL declaration through
@@ -306,12 +327,12 @@ That ledger preserves earlier results, decisions and exceptions.
     answers are comparable across all four engines. The earlier 89, 110,
     489 and scale cohorts keep their original decisions. CSV, TSV and Avro
     timing stays paused. Keep result delivery out of the optimization queue.
-  - **Before the next trial** verify that an earlier join build still receives
-    any restriction established by a later join. The
+  - **Keep the join restriction as a control.** The
     [decimal reduction fixture](../benchmarks/overall-workload-2026-12-22/selected-decimal-reductions/README.md)
-    exposed 6,681 extra indexed keys. Its timings remain excluded. Preserve
-    exact membership, multiplicity, validation order and resource accounting
-    before measuring a different implementation.
+    exposed 6,681 extra indexed keys. Its timings remain excluded. A later
+    trial at `273cacce8` restored the restriction on all four inputs but
+    was slower overall. Check exact membership, multiplicity, validation
+    order and resource accounting before admitting new join work.
   - **Shared trials by potential impact, December 24.** Start with the
     largest remaining absolute gaps on the [retained build](../benchmarks/overall-workload-2026-12-22/shared-witness-index/README.md).
     The [report](../../benchmarks/traditional_analytics/query_surface/overall_workload/README.md#prioritizing-shared-work)

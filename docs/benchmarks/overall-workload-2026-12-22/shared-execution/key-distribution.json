@@ -1,0 +1,146 @@
+{
+  "c_custkey": {
+    "adjacency_hits": 0,
+    "distinct": 124500,
+    "first": 1,
+    "inversions": 0,
+    "last": 124500,
+    "longest": 1,
+    "max": 124500,
+    "min": 1,
+    "rows": 124500,
+    "runs": 124500,
+    "source": "2e0d08f95e2f0534905316426bec9a93823b25530dde10341e46e82796dd37e1",
+    "splits": {
+      "1024": 0,
+      "32768": 0,
+      "8192": 0
+    }
+  },
+  "l_orderkey": {
+    "adjacency_hits": 3661060,
+    "distinct": 1220000,
+    "first": 1,
+    "inversions": 0,
+    "last": 4880000,
+    "longest": 7,
+    "max": 4880000,
+    "min": 1,
+    "rows": 4881060,
+    "runs": 1220000,
+    "source": "cb680708527ea2adda1df2083b47ba4619fdbcd41edb1c74c38c799a51685aee",
+    "splits": {
+      "1024": 3593,
+      "32768": 120,
+      "8192": 446
+    }
+  },
+  "l_partkey": {
+    "adjacency_hits": 33,
+    "distinct": 166000,
+    "first": 128808,
+    "inversions": 2440164,
+    "last": 75349,
+    "longest": 2,
+    "max": 166000,
+    "min": 1,
+    "rows": 4881060,
+    "runs": 4881027,
+    "source": "cb680708527ea2adda1df2083b47ba4619fdbcd41edb1c74c38c799a51685aee",
+    "splits": {
+      "1024": 0,
+      "32768": 0,
+      "8192": 0
+    }
+  },
+  "l_suppkey": {
+    "adjacency_hits": 565,
+    "distinct": 8300,
+    "first": 6399,
+    "inversions": 2439402,
+    "last": 6902,
+    "longest": 2,
+    "max": 8300,
+    "min": 1,
+    "rows": 4881060,
+    "runs": 4880495,
+    "source": "cb680708527ea2adda1df2083b47ba4619fdbcd41edb1c74c38c799a51685aee",
+    "splits": {
+      "1024": 1,
+      "32768": 1,
+      "8192": 1
+    }
+  },
+  "o_custkey": {
+    "adjacency_hits": 12,
+    "distinct": 82997,
+    "first": 30628,
+    "inversions": 610106,
+    "last": 59209,
+    "longest": 2,
+    "max": 124499,
+    "min": 1,
+    "rows": 1220000,
+    "runs": 1219988,
+    "source": "3171628aa823b74f26017c1a8c996bcb274822866db474104ddb20f968284acc",
+    "splits": {
+      "1024": 0,
+      "32768": 0,
+      "8192": 0
+    }
+  },
+  "o_orderkey": {
+    "adjacency_hits": 0,
+    "distinct": 1220000,
+    "first": 1,
+    "inversions": 0,
+    "last": 4880000,
+    "longest": 1,
+    "max": 4880000,
+    "min": 1,
+    "rows": 1220000,
+    "runs": 1220000,
+    "source": "3171628aa823b74f26017c1a8c996bcb274822866db474104ddb20f968284acc",
+    "splits": {
+      "1024": 0,
+      "32768": 0,
+      "8192": 0
+    }
+  },
+  "ps_partkey": {
+    "adjacency_hits": 498000,
+    "distinct": 166000,
+    "first": 1,
+    "inversions": 0,
+    "last": 166000,
+    "longest": 4,
+    "max": 166000,
+    "min": 1,
+    "rows": 664000,
+    "runs": 166000,
+    "source": "40fdf962418c31c497cc47d54d782010ea3ab684d203837aaf205f512557b6cf",
+    "splits": {
+      "1024": 0,
+      "32768": 0,
+      "8192": 0
+    }
+  },
+  "ps_suppkey": {
+    "adjacency_hits": 0,
+    "distinct": 8300,
+    "first": 2,
+    "inversions": 166019,
+    "last": 6283,
+    "longest": 1,
+    "max": 8300,
+    "min": 1,
+    "rows": 664000,
+    "runs": 664000,
+    "source": "40fdf962418c31c497cc47d54d782010ea3ab684d203837aaf205f512557b6cf",
+    "splits": {
+      "1024": 0,
+      "32768": 0,
+      "8192": 0
+    }
+  }
+}

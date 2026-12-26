@@ -3351,6 +3351,40 @@ reduced Parquet copies and improved Top 100, but missed the full decision.
 Keep the existing input owner and the shared operator. A field projection,
 a validated selection and a completed read are different observations.
 
+## What the original source-aware trials measured
+
+The [24-request history](../benchmarks/overall-workload-2026-12-22/shared-execution/source-aware-history.csv)
+keeps six independent sets of engine clocks. Each set used the same
+one-million-row fact and 50,000-row dimension fixtures, four workers
+and a 2 GiB limit. Every set has 24 results under one second and 19
+under 100 ms. Each row below sums 24 engine clocks once per session.
+
+| Build | Fresh CLI engine, s | Resident engine, s |
+| --- | ---: | ---: |
+| Parent `04ad4b6d1` | 1.977698827 | 1.893274827 |
+| Candidate | 1.555910083 | 1.553448878 |
+| Main after #1724 | 1.637177745 | 1.611111537 |
+
+In the candidate and merged results, both selective Parquet examples
+decoded one million keys. They decoded payloads for only 50,000 and
+10,000 selected rows. The multi-join aggregate recorded one pushed
+filter on each input. Parquet updated 50,011 rows in 32 direct batches.
+Vortex declined all 489 batches. Filter admission and direct updates
+are different observations. Verify both before declaring parity.
+
+The [build and input digests](../benchmarks/overall-workload-2026-12-22/shared-execution/history-inputs.json)
+identify three distinct native builds. [Evidence checks](../../python/tests/test_query_surface_historical_evidence.py)
+cover request order, archived result counts and the recorded work
+counters. These saved summaries record the original checks against
+the oracle but lack per-result digests. Rechecking their arithmetic
+cannot independently revalidate every value. Keep this history separate
+from the larger ClickBench runs and the current 111 requests.
+
+The [original work list](native-source-aware-engine-2026-11-26.md#4-queued-scope-remaining-in-item-20-orders-67)
+covered the first five orders. The remaining two concern guidance to
+the writer from operator demand and how the runtime schedules skewed
+joins and pipelines. These observations alone cannot close either one.
+
 ## What an ordinary request can use
 
 The [component inventory](native-shared-capability-owner-map-2026-11-17.md)
