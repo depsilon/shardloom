@@ -334,26 +334,36 @@ That ledger preserves earlier results, decisions and exceptions.
     was slower overall. Check exact membership, multiplicity, validation
     order and resource accounting before admitting new join work.
   - **Shared trials by potential impact, December 26.** The
-    [ranked comparison](../benchmarks/overall-workload-2026-12-22/shared-prefix-workers/timings.md#where-to-investigate-first)
-    covers 109 common Parquet answers on `1813b5c63`. ShardLoom took
-    7.014181 s from SQL to Arrow. Taking the fastest eligible local rival
-    on each request gives 2.293637 s. The 4.720544 s difference includes
+    [ranked comparison](../benchmarks/overall-workload-2026-12-22/shared-worker-grants/timings.md#where-to-investigate-first)
+    covers 109 common Parquet answers on `bd8e1a045`. ShardLoom took
+    7.121887 s from SQL to Arrow. Taking the fastest eligible local rival
+    on each request gives 2.293637 s. The 4.828250 s difference includes
     wins. These are whole requests. Their gaps cannot be assigned in
     full to individual operators. Recompute the order from the
     [workload record](../benchmarks/overall-workload-2026-12-22/README.md)
     after each retained change.
 
-    **Current priority across families (4, 5, 7, 8, 9, 14, 15).** The
-    [full CPU check](../benchmarks/overall-workload-2026-12-22/worker-occupancy/README.md)
-    found 22 Parquet requests that slowed down and used more CPU on
-    automatic settings. Nineteen were outside TPC-H. Verify session
-    overrides through source, worker and output ownership. Keep the
-    caller inside the grant. The [bounded ordering trial](../benchmarks/overall-workload-2026-12-22/shared-prefix-workers/README.md)
-    now uses shared range admission. Verify CPU scaling and test
-    shared group ownership for repeated state. Check every input, small budgets and narrow requests after
-    wider ones. Target 90% useful occupancy on divisible work. Track
-    elapsed time and CPU work across all families. Do not increase
-    fanout on a metadata answer to improve an occupancy ratio.
+    **CPU and worker scaling come first (4, 5, 7, 8, 9, 14, 15).**
+    The [scaling check](../benchmarks/overall-workload-2026-12-22/worker-scaling/README.md)
+    covers every family on four inputs. At ten available cores the
+    process used 3.93 to 5.55 on average from SQL through Arrow. Of the
+    22 Parquet calls that took longer and used more CPU than at four,
+    18 were outside TPC-H. Target 90% useful occupancy on divisible work.
+    Keep elapsed time, CPU cost and answers together. Avoid unnecessary
+    tasks on a metadata answer or an input smaller than a single page.
+
+    - [ ] Prepare retained join keys on source workers. Merge only in
+      input order and keep the exact index, late NULLs and unmatched rows.
+    - [ ] Reduce the number of partial groups arriving at a single
+      consumer. Start with bounded keys and skewed groups. Test short and
+      wide calls under the same grant and the original memory ceiling.
+    - [ ] Check how many independent reads a source can supply. Trace
+      ordering, backpressure and the caller's work before adding readers.
+      Count useful work on all inputs, including ORC stripes and direct
+      Vortex segments, and check shared set and window ownership.
+    - [ ] Reconcile the resulting CPU and elapsed-time changes across
+      the full workload. Keep the four-worker decision clock separate
+      from the additional process and caller timers.
 
     **Carry prepared Vortex work into the shared engine (4, 5, 7, 8, 14).**
     Review each worker change against the
@@ -371,50 +381,50 @@ That ledger preserves earlier results, decisions and exceptions.
       Check whether PulseWeave's work limits and the capillary row target
       control actual tasks. Preserve pruning and encoded values when a
       reader lends a range. Keep source-specific checks in the reader.
-    - [ ] Verify one, four and automatic worker grants across SQL and
+    - [x] Verify one, four and automatic worker grants across SQL and
       DataFrame calls, including narrow grants after wide ones. Require the
       same answers, generation checks, bounded ownership and cancellation.
       Use the existing four-input controls and the 111-query decision clock
       for new mechanisms. Record observed work and any remaining gaps.
 
     1. **Selective joins and late payloads (5, 9, 11).** Eleven cases
-       account for 1.397 s. Q07, Q09 and Q21 now reduce chains on workers.
+       account for 1.447 s. Q07, Q09 and Q21 now reduce chains on workers.
        Check where a large build precedes a selective probe. Test moving
        a proven key restriction ahead of index construction. Q03, Q05 and
        Q10 retained a single consumer on the independent controls.
     2. **Grouping and DISTINCT (7).** Thirty common cases account for
-       0.831 s. Ordered decimal groups now merge at shared boundaries.
+       0.843 s. Ordered decimal groups now merge at shared boundaries.
        Check shard ownership and serial finalization on high-cardinality
        and skewed inputs. The earlier
        [pair table](../benchmarks/overall-workload-2026-12-22/grouped-integer-pairs/README.md)
        lost the complete comparison.
     3. **Repeated inputs and subqueries (5, 9, 12).** Nine cases account
-       for 0.668 s. Replay and conditional existence checks can now use
+       for 0.671 s. Replay and conditional existence checks can now use
        range workers. Test reducing state before key output for selective
        group filters. Preserve the validation of discarded values, group
        identity and overflow. Q18 is a control for high discard rates.
     4. **Direct joins, outer joins and fanout (5, 14).** Twenty-two cases
-       account for 0.625 s. Measure index construction separately from
+       account for 0.633 s. Measure index construction separately from
        probing. Preserve build tails, duplicate order and floating updates.
-    5. **Wide scans (10).** Four cases account for 0.457 s. Test projected
+    5. **Wide scans (10).** Four cases account for 0.464 s. Test projected
        reductions over encoded spans before allocating row buffers.
-    6. **Lookups and filters (11).** Nineteen cases account for 0.234 s.
+    6. **Lookups and filters (11).** Nineteen cases account for 0.251 s.
        Compare segment pruning with actual rows and values touched.
     7. **Decimal and conditional reductions (7, 10).** Q06 and Q12
-       account for 0.191 s. Identify shared conditions before generating
+       account for 0.190 s. Identify shared conditions before generating
        temporary columns. Check selected decimal inputs that still require
        scalar work. DataFusion disagreed on Q01. Keep it outside
        four-engine totals.
-    8. **Top-K (8).** Nine cases account for 0.173 s. Key workers now
+    8. **Top-K (8).** Nine cases account for 0.182 s. Key workers now
        cover the wide integer sorts. Investigate filtered inputs and the
        remaining cost of collecting sparse winners on direct Vortex.
-    9. **Sets (12).** Two cases account for 0.110 s. Check repeated
+    9. **Sets (12).** Two cases account for 0.112 s. Check repeated
        membership probes while preserving first occurrence and NULLs.
     10. **Windows (13).** One case accounts for 0.036 s. Verify partition
         and peer reuse on broader independent fixtures before more trials.
     11. **Shared request overhead (15).** Keep static binding parked.
         SQL declaration and other work in collection together cost
-        0.120 s on 111 calls. Only a fraction belongs to binding. Check
+        0.132 s on 111 calls. Only a fraction belongs to binding. Check
         first use and repeated calls separately. Setup stays outside the
         decision clock.    For each item verify source generation and FileKernel demand against
     Chrysalis coverage before skipping work. Check PulseWeave assignment

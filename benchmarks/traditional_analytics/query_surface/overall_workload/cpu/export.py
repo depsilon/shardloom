@@ -109,8 +109,12 @@ def main():
     requests, setups, proof = observations(
         args.receipts, read(args.archive), strict_json(args.answers.read_bytes()), args.scaling
     )
+    tables = {"requests": requests, "sessions": setups}
+    if args.scaling:
+        from query_surface.overall_workload.cpu.scaling import breakdown
+        tables["families"] = list(breakdown(requests))
     args.output.mkdir()
-    for name, rows in (("requests", requests), ("sessions", setups)):
+    for name, rows in tables.items():
         with (args.output / (name + ".csv")).open("x", newline="") as stream:
             writer = csv.DictWriter(stream, fieldnames=list(rows[0]), lineterminator="\n")
             writer.writeheader()

@@ -11,6 +11,9 @@ import sys
 TOP = Path.cwd()
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(TOP / "scripts"), str(TOP / "benchmarks/traditional_analytics")]
+if __name__ == "__main__":
+    # Resolve the wheel before the source-only protocol helpers change sys.path.
+    from query_surface.overall_workload import run
 from query_surface.overall_workload import inputs, score
 from query_surface.overall_workload.packet import ENGINES, read, key, digest
 from native_workflow_protocol import strict_json
@@ -90,8 +93,6 @@ def verify(packet, answers, seal, rows, sessions, samples, mode, available):
 
 
 def main():
-    from query_surface.overall_workload import run
-
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path)
     parser.add_argument("root", type=Path)
