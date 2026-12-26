@@ -189,12 +189,31 @@ impl<T: Copy> Witnesses<T> {
         context: &NativeExecutionContext<'_>,
     ) -> Result<()> {
         let batch = Batch::new(array, columns, context)?;
+        self.build_rows(
+            index,
+            &batch,
+            0..batch.array.len(),
+            initial,
+            update,
+            context,
+        )
+    }
+
+    pub(super) fn build_rows(
+        &mut self,
+        index: &mut RowIndex,
+        batch: &Batch,
+        rows: impl Iterator<Item = usize>,
+        initial: T,
+        update: impl Fn(&mut T, T) + Copy,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<()> {
         if self.len() == 0 {
             index.admit_build_slots(batch.key(0)?, context.cancellation())?;
         }
         let key = signed_values(batch.key(0)?);
-        for row in 0..batch.array.len() {
-            if row.is_multiple_of(1024) {
+        for (position, row) in rows.enumerate() {
+            if position.is_multiple_of(1024) {
                 context.check_cancelled()?;
             }
             if let Some(k) = key(row)? {

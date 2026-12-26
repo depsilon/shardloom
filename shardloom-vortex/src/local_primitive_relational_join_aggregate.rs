@@ -136,7 +136,7 @@ impl<'a> Plan<'a> {
             _ => false,
         };
         if stage.spec.kind != Kind::Left
-            || stage.spec.condition.is_some()
+            || !stage.spec.admits_count_condition()
             || group.source != 0
             || stage.probe.values.as_slice() != [*group]
             || !signed(&self.fact.fields[group.column].1)
@@ -427,8 +427,9 @@ impl<'a> Plan<'a> {
                 return Err(failed("join stage requires its bound probe input"));
             };
             let mut join = Join::bound(stage.spec, &left.fields, context.memory())?;
+            let mut deferred = None;
             if let Some(target) = target {
-                join.bind_counts(target, context)?;
+                deferred = join.bind_counts(target, context)?;
             }
             let build_input = prepared.join_build_input(&join, stage.right, metrics);
             prepared.run(
@@ -438,13 +439,18 @@ impl<'a> Plan<'a> {
                 batch_rows,
                 None,
                 &mut |array| {
-                    join.build(
-                        build_input.receive(array, metrics, context)?,
-                        context,
-                        batch_rows,
-                    )
+                    let input = build_input.receive(array, metrics, context)?;
+                    if deferred.is_some() {
+                        join.hold_build(input, context)?;
+                        Ok(())
+                    } else {
+                        join.build(input, context, batch_rows)
+                    }
                 },
             )?;
+            if let Some(target) = deferred {
+                join.resolve_count_condition(target, context, batch_rows)?;
+            }
             join.finish_build(Some(&left.fields), context)?;
             joins.values.push(join);
         }

@@ -172,7 +172,7 @@ fn narrow_build(
     checked_build(table, name, dtype, context, false)
 }
 
-fn checked_build(
+pub(super) fn checked_build(
     table: &Table,
     name: &str,
     dtype: &DType,

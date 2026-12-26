@@ -16,6 +16,29 @@ mod tokens;
 #[path = "native_relational_scalar_batch_tests.rs"]
 mod tests;
 
+/// Two literal spans in source order, separated and surrounded by
+/// arbitrary text. The earliest first match leaves the largest possible
+/// suffix. Do not interpret flags, escapes or other regex operators here.
+fn ordered_literals(pattern: &str) -> Option<impl Fn(&str) -> bool + '_> {
+    let middle = pattern
+        .strip_prefix(r"\A(?s:.*)")?
+        .strip_suffix(r"(?s:.*)\z")?;
+    let (first, second) = middle.split_once("(?s:.*)")?;
+    for span in [first, second] {
+        if span.is_empty() || span.bytes().any(|b| br"\.^$|?*+()[]{}".contains(&b)) {
+            return None;
+        }
+    }
+    let before = memchr::memmem::Finder::new(first.as_bytes());
+    let after = memchr::memmem::Finder::new(second.as_bytes());
+    Some(move |text: &str| {
+        let bytes = text.as_bytes();
+        before
+            .find(bytes)
+            .is_some_and(|start| after.find(&bytes[start + first.len()..]).is_some())
+    })
+}
+
 impl Function {
     pub(in crate::local_primitives) fn evaluate_prepared(
         &self,
@@ -175,13 +198,18 @@ impl Function {
             }),
             Self::Regex(regex) => {
                 let pattern = pattern.expect("regex keeps its prepared pattern argument");
+                let ordered = ordered_literals(regex.as_str());
                 build!(
                     row,
                     text,
                     Ok(if pattern.is_null(row)? {
                         Value::Null
                     } else {
-                        Value::Bool(regex.is_match(text))
+                        Value::Bool(
+                            ordered
+                                .as_ref()
+                                .map_or_else(|| regex.is_match(text), |matches| matches(text)),
+                        )
                     })
                 )
             }

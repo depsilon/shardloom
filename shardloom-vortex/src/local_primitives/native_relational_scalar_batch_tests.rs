@@ -24,6 +24,48 @@ mod dictionary_tests;
 #[path = "local_primitive_relational_token_tests.rs"]
 mod token_tests;
 
+#[test]
+fn ordered_regex_literals_match_general_evaluation_without_overlap() {
+    for (first, second) in [
+        ("aa", "aa"),
+        ("a", "ba"),
+        ("猫", "猫"),
+        ("ab", "a\nb"),
+        ("λ", "\0"),
+    ] {
+        let pattern = format!(r"\A(?s:.*){first}(?s:.*){second}(?s:.*)\z");
+        let general = regex::Regex::new(&pattern).unwrap();
+        let test = ordered_literals(&pattern).unwrap();
+        for text in [
+            "",
+            "aaa",
+            "aaaa",
+            "aba",
+            "猫",
+            "猫猫",
+            "猫🐾猫",
+            "a\n\nba",
+            "ab\na\nb",
+            "λ\0",
+            "\0λ",
+        ] {
+            assert_eq!(test(text), general.is_match(text), "{pattern:?} {text:?}");
+        }
+    }
+    for pattern in [
+        r"\A(?s:.*)a(?s:.*)b(?s:.*)c(?s:.*)\z",
+        r"\A(?s:.*)(?s:.*)b(?s:.*)\z",
+        r"\A(?s:.*)a(?s:.*)(?s:.*)\z",
+        r"\A(?s:.*)a.(?s:.*)b(?s:.*)\z",
+        r"\A(?s:.*)a(?s:.*)b\?(?s:.*)\z",
+        r"\A(?i)(?s:.*)a(?s:.*)b(?s:.*)\z",
+        r"\A(?s:.*)a(?s:.*)b\z",
+        r"\A(?s:.*)a(?s:.*)b|c(?s:.*)\z",
+    ] {
+        assert!(ordered_literals(pattern).is_none(), "{pattern:?}");
+    }
+}
+
 fn functions() -> Vec<Function> {
     vec![
         Function::Lower,
@@ -31,6 +73,7 @@ fn functions() -> Vec<Function> {
         Function::Trim,
         Function::Length,
         Function::ByteLength,
+        Function::Regex(regex::Regex::new(r"\A(?s:.*)λ(?s:.*)東京(?s:.*)\z").unwrap()),
         Function::Regex(regex::Regex::new(r"(?i)λ|東京|\s$").unwrap()),
     ]
 }

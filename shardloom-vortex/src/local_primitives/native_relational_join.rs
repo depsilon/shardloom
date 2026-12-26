@@ -232,16 +232,7 @@ impl<'a> Join<'a> {
             let _ = retained;
             return context.check_cancelled();
         }
-        let batch = Batch::new(array, &self.spec.right_keys, context)?;
-        if let Some(Coverage::Matched(matched)) = &mut self.coverage {
-            let rows = self
-                .right
-                .rows()
-                .checked_add(batch.array.len())
-                .ok_or_else(|| failed("join build cardinality overflow"))?;
-            matched.grow(rows)?;
-        }
-        let rows = self.right.push(batch)?;
+        let rows = self.hold_build(array, context)?;
         #[cfg(all(test, debug_assertions))]
         super::native_relational_observation::record(|counts| {
             counts.join_retained_right_rows += (rows.end - rows.start) as u64;
@@ -261,6 +252,29 @@ impl<'a> Join<'a> {
             }
         }
         context.check_cancelled()
+    }
+
+    /// Retain the original, credited record before choosing whether the
+    /// consumer needs every position or only its key's multiplicity.
+    pub(in crate::local_primitives) fn hold_build(
+        &mut self,
+        array: ArrayRef,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<std::ops::Range<usize>> {
+        context.check_cancelled()?;
+        if self.build_finished || self.summary.is_some() {
+            return Err(failed("join cannot retain positions for this build"));
+        }
+        let batch = Batch::new(array, &self.spec.right_keys, context)?;
+        if let Some(Coverage::Matched(matched)) = &mut self.coverage {
+            let rows = self
+                .right
+                .rows()
+                .checked_add(batch.array.len())
+                .ok_or_else(|| failed("join build cardinality overflow"))?;
+            matched.grow(rows)?;
+        }
+        self.right.push(batch)
     }
 
     fn hash_from(&mut self, mut start: usize, context: &NativeExecutionContext<'_>) -> Result<()> {

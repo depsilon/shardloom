@@ -2,6 +2,12 @@
 
 use super::*;
 use serde_json::Value;
+use shardloom_core::{ComparisonOp, ScalarValue};
+use vortex::array::{
+    ArrayParts,
+    arrays::{VarBin, VarBinArray},
+    dtype::Nullability,
+};
 
 fn basis(keys: &[Option<i64>], name: &str, nonnull: bool) -> Fixture {
     let ids = 0..i32::try_from(keys.len()).unwrap();
@@ -41,6 +47,169 @@ fn grouped(left: &Fixture, right: &Fixture, target: Option<&str>) -> VortexRelat
             .collect(),
     }));
     aggregate(join, &["bucket"], vec![measure("count", target, "n")])
+}
+
+fn with_filter(left: &Fixture, right: &Fixture, target: Option<&str>) -> VortexRelationalPlan {
+    let mut plan = grouped(left, right, target);
+    let VortexRelationalPlan::Aggregate(aggregate) = &mut plan else {
+        unreachable!()
+    };
+    let VortexRelationalPlan::Join(join) = &mut aggregate.input else {
+        unreachable!()
+    };
+    join.condition = Some(Expression::new(
+        ExprId::new("accepted").unwrap(),
+        ExpressionKind::Compare {
+            left: Box::new(Expression::column(
+                ExprId::new("condition").unwrap(),
+                ColumnRef::new("right.note").unwrap(),
+            )),
+            op: ComparisonOp::NotEq,
+            right: Box::new(Expression::literal(
+                ExprId::new("excluded").unwrap(),
+                ScalarValue::Utf8("no".into()),
+            )),
+        },
+    ));
+    plan
+}
+
+fn noted(keys: Vec<Option<i64>>, notes: ArrayRef, nullable: bool) -> Fixture {
+    let range = 0..i64::try_from(keys.len()).unwrap();
+    let ids = if nullable {
+        PrimitiveArray::from_option_iter(range.map(Some)).into_array()
+    } else {
+        PrimitiveArray::from_iter(range).into_array()
+    };
+    Fixture::new(
+        StructArray::from_fields(&[
+            ("key", PrimitiveArray::from_option_iter(keys).into_array()),
+            ("id", ids),
+            ("note", notes),
+        ])
+        .unwrap()
+        .into_array(),
+        2,
+    )
+}
+
+#[test]
+fn grouped_counts_accept_only_true_right_conditions_across_batches() {
+    let left = basis(&[Some(2), Some(3), Some(2), Some(4), None], "group", true);
+    let right = noted(
+        vec![Some(2), Some(3), Some(2), None, Some(2), Some(3), Some(9)],
+        VarBinArray::from(vec![
+            Some("λ"),
+            None,
+            Some("no"),
+            Some("λ"),
+            Some("yes"),
+            Some("no"),
+            Some("ok"),
+        ])
+        .into_array(),
+        false,
+    );
+    for (target, expected) in [
+        (None, [4, 1, 1, 1]),
+        (Some("bucket"), [4, 1, 1, 0]),
+        (Some("payload"), [4, 0, 0, 0]),
+        (Some("matched"), [4, 0, 0, 0]),
+    ] {
+        let plan = with_filter(&left, &right, target);
+        for plan in [plan.clone(), plan.compact_streaming()] {
+            let prepared = prepare_relational(&plan, policy()).unwrap();
+            let before = prepared.snapshot().reserved_without_source_segment_cache();
+            let want = [Some(2), Some(3), Some(4), None]
+                .into_iter()
+                .zip(expected)
+                .map(|(k, n)| json!({"bucket":k,"n":n}))
+                .collect::<Vec<_>>();
+            for limit in [1, 3, 32] {
+                #[cfg(debug_assertions)]
+                let observed =
+                    crate::local_primitives::native_relational_observation::Session::start();
+                let mut rows = Vec::new();
+                let result = prepared
+                    .for_each_json_batch(&CancellationToken::default(), limit, 1 << 20, |batch| {
+                        rows.extend(
+                            serde_json::from_str::<Vec<Value>>(batch.values_json.value()).unwrap(),
+                        );
+                        Ok(())
+                    })
+                    .unwrap();
+                assert_eq!(rows, want);
+                assert_eq!(
+                    result
+                        .native_io_certificate
+                        .join_work
+                        .direct_aggregate
+                        .match_rows,
+                    7
+                );
+                assert!(!result.native_io_certificate.fallback_attempted);
+                #[cfg(debug_assertions)]
+                {
+                    let counts = observed.finish();
+                    assert_eq!(counts.join_count_weights, 5);
+                    assert_eq!(counts.join_condition_rows, 7);
+                    assert_eq!(counts.join_retained_right_rows, 2);
+                    assert_eq!(counts.join_output_rows, 0);
+                }
+                drop(result);
+                assert_eq!(
+                    prepared.snapshot().reserved_without_source_segment_cache(),
+                    before
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn conditional_counts_preserve_intake_errors_even_on_unmatched_rows() {
+    let notes = || {
+        let data = VarBinArray::from(vec![&b"ok"[..], &b"\xff"[..], &b"no"[..]]);
+        let slots = data.slots().iter().cloned().collect();
+        VarBinArray::try_from_parts(ArrayParts::new(
+            VarBin,
+            DType::Utf8(Nullability::NonNullable),
+            3,
+            data.into_data(),
+            slots,
+        ))
+        .unwrap()
+        .into_array()
+    };
+    let right = |nullable| noted(vec![Some(2), Some(9), Some(2)], notes(), nullable);
+    let ordinary = right(true);
+    let candidate = right(false);
+    for key in [2, 9] {
+        let left = basis(&[Some(key)], "group", true);
+        let run = |source: &Fixture| {
+            let plan = with_filter(&left, source, Some("payload"));
+            let prepared = prepare_relational(&plan, policy()).unwrap();
+            let before = prepared.snapshot().reserved_without_source_segment_cache();
+            #[cfg(debug_assertions)]
+            let observed = crate::local_primitives::native_relational_observation::Session::start();
+            let rows = prepared
+                .collect_jsonl(&CancellationToken::default())
+                .map(|result| json_rows(&result))
+                .map_err(|error| error.to_string());
+            #[cfg(debug_assertions)]
+            assert_eq!(observed.finish().join_count_weights, 0);
+            assert_eq!(
+                prepared.snapshot().reserved_without_source_segment_cache(),
+                before
+            );
+            rows
+        };
+        let actual = run(&candidate);
+        assert_eq!(actual, run(&ordinary));
+        // This fixture's scan validates the whole physical field before
+        // the join. The unchecked in-memory case is covered at the join.
+        assert!(actual.unwrap_err().contains("invalid utf-8:"));
+    }
 }
 
 #[test]
