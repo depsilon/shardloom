@@ -1,0 +1,61 @@
+# Workflow CPU diagnostic
+
+This diagnostic runs only after separate authorization. It leaves the scored
+[overall workload](../README.md) and its decision files unchanged. The
+[December 26 report](../../../../docs/benchmarks/overall-workload-2026-12-22/worker-occupancy/README.md)
+covers the two settings and all 111 cases.
+
+## Measure
+
+Use the clean measured revision and the frozen archive, installed wheel,
+answer file and four input generations from the parent procedure. Verify the
+original local rival package hashes. The supplemental manifests pin the
+prepared input bytes. Use only unsynced storage with the normal resource guard.
+
+Copy the two diagnostic programs into a new local directory outside the
+checkout. The driver saves receipts beside its worker. From the root of the
+measured checkout, use the parent runner's pinned thread environment. Set
+`AVAILABLE` to the host's available CPU count. Check the automatic settings
+in a fresh child before timing. On the recorded Mac they were ten lanes,
+threads or target partitions. Keep the existing environment for four.
+The automatic worker removes the explicit Polars and Rayon thread counts
+before importing any measured package. It omits the native maximum, DuckDB
+thread setting and DataFusion partition target, preserving the memory
+budgets, other options and timeout checks. The receipt's parent protocol
+describes the four-worker control. Its diagnostic policy and each child
+record identify the actual setting.
+
+```bash
+cp benchmarks/traditional_analytics/query_surface/overall_workload/cpu/cpu_{study,worker}.py "$DIAGNOSTIC/"
+"$PYTHON" -IB "$DIAGNOSTIC/cpu_study.py" "$ARCHIVE" "$ROOT" ShardLoom parquet104 "$SOURCE" "$AVAILABLE" \
+  --library "$LIBRARY_SHA" --cli "$CLI_SHA"
+```
+
+Use a fresh alphanumeric label for each engine and input. Add `--check`
+to validate admission without executing a query. Run sequentially. For
+Polars, DuckDB and DataFusion substitute the pinned interpreter and engine,
+and omit both ShardLoom binary flags. For the three supplemental ShardLoom
+runs add `--format` with `vortex`, `orc` or `ipc` and `--manifest` with
+the appropriate SHA-256 digest. The child measures the same declaration and
+Arrow return calls as the original runner. CPU samples use process and
+calling-thread clocks at each elapsed-time boundary. Each observation
+includes the cost of reading clocks.
+
+## Verify offline
+
+Export into a fresh directory. This command runs no queries and accepts
+only complete verified pairs in the order below. It checks raw receipt
+hashes, worker identities, input generations, every answer, session and
+component clocks and the configured native budgets.
+
+```bash
+"$PYTHON" -IB benchmarks/traditional_analytics/query_surface/overall_workload/cpu/export.py \
+  "$ARCHIVE" "$ROOT/answers.json" "$OUTPUT" \
+  "$DIAGNOSTIC"/{parquet,polars,duckdb,datafusion,vortex,orc,ipc}104
+```
+
+Keep the known cast difference and DataFusion Q01 precision difference
+visible in the raw data. Exclude both and the 256 MiB cases from the
+four-engine comparison. Use the same cases on both sides and divide summed
+CPU by summed elapsed time. Never treat these instrumented calls as a scored
+replacement or infer useful parallel work from a reported thread count.

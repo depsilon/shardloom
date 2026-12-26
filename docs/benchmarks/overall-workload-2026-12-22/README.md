@@ -1,7 +1,7 @@
 # Overall workload, December 22
 
-The [calculated join reductions](shared-join-reductions/README.md) build is the
-current four-input reference. The [timing table](shared-join-reductions/timings.md)
+The [shared join chains](shared-chain-reductions/README.md) build is the
+current four-input reference. The [timing table](shared-chain-reductions/timings.md)
 covers all 111 statements per input, plus the 109 answers comparable
 across all four engines. Every row below keeps the original timing
 decision and links to its own parent and measurements.
@@ -31,6 +31,16 @@ decision and links to its own parent and measurements.
 | [Shared materialized sources](materialized-source-ownership/README.md) | Filtered groups | 7.939361 | 8.337198 | Retain |
 | [Resident replay ranges](shared-resident-ranges/README.md) | Shared materialized sources | 7.897156 | 8.290313 | Retain |
 | [Calculated join reductions](shared-join-reductions/README.md) | Resident replay ranges | 7.580511 | 7.976965 | Retain |
+| [Parallel ordered witnesses](shared-witness-ranges/README.md) | Calculated join reductions | 7.514381 | 7.908729 | Retain |
+| [Ordered decimal groups](shared-ordered-partials/README.md) | Parallel ordered witnesses | 7.512482 | 7.904900 | Retain |
+| [Shared join chains](shared-chain-reductions/README.md) | Ordered decimal groups | 7.189656 | 7.584264 | Retain |
+
+### CPU and parallelism
+
+The [December 26 CPU diagnostic](worker-occupancy/README.md) measures
+all 111 calls with four workers and automatic settings across the four
+ShardLoom inputs. It includes fresh local CPU baselines for Polars,
+DuckDB and DataFusion. Its clocks remain separate from trial decisions.
 
 ### Earlier observations
 

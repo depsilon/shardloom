@@ -1,0 +1,166 @@
+{
+  "host": {
+    "python": "3.13.13 (main, Apr  7 2026, 18:19:01) [Clang 21.0.0 (clang-2100.0.123.102)]",
+    "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+    "cpu": "Apple M5",
+    "affinity": null,
+    "machine": "arm64",
+    "threads": {
+      "OPENBLAS_NUM_THREADS": "1",
+      "OMP_NUM_THREADS": "1",
+      "RAYON_NUM_THREADS": "4",
+      "MKL_NUM_THREADS": "1",
+      "POLARS_MAX_THREADS": "4"
+    },
+    "packages": {
+      "numpy": {
+        "version": "2.5.5",
+        "sha256": "66fb9090f8372cfce27f73827ffd56f2b13458cbe32fcdf03cca8a6b8533141c"
+      },
+      "pyarrow": {
+        "version": "26.0.1",
+        "sha256": "c800ced6b589617f0d0855b77284e2bc7f50c7ee3d04467cd83687273789ea7f"
+      }
+    },
+    "programs": {
+      "benchmarks/traditional_analytics/query_surface/overall_workload/worker.py": "3b3ab4d6379111f64bc4e72b66228cb1ebc98d8538b6f7594be7d23e1af0b549",
+      "benchmarks/traditional_analytics/query_surface/overall_workload/run.py": "f39c924dc052ca76911e9ca5850453181edbe6c0c03285f3d6b4c669519c4464",
+      "benchmarks/traditional_analytics/query_surface/overall_workload/packet.py": "b36e428387f050e9892fbc7f0c6b64ff8216e1207d934bc6282df81f8a226637",
+      "benchmarks/traditional_analytics/query_surface/overall_workload/score.py": "351f938fd48269eea2bddec30ecf3d5162194a252212bf0433291b484a2f62d7",
+      "benchmarks/traditional_analytics/query_surface/overall_workload/answers.py": "dac8f7e2d8abec1928a3901992e7202dcc7e20644a3b7687a6564120787d8445",
+      "benchmarks/traditional_analytics/query_surface/overall_workload/inputs.py": "86cc2a053ab87af4e376b0ce82c943c0ddb6006f6945b1bda94a510690745ced",
+      "benchmarks/traditional_analytics/resources.py": "68a44a5c837bf6d639cc7f506a9f9fabcee3f1ab24db436fc081fa97d7efcdd0",
+      "benchmarks/traditional_analytics/query_surface/evidence.py": "bc0216b9d4bcfb88742d719cb0712b69927d4726d5567824918aa47eafcca36f",
+      "benchmarks/traditional_analytics/query_surface/format_inputs.py": "58d0d304e54e52151b373d8fbecf9a9a996142b89359a1375ca98e2338bd67f1",
+      "scripts/query_timing_report.py": "1b0fd51d1ef359ee6603f8ffddad9223df3b10e2ee5195f17acaf4a3ad86d5d1",
+      "benchmarks/traditional_analytics/query_surface/arrow_comparison/worker.py": "6f9bde0d9c878328ac383ba72c6a313849bc74c5575d5a4b4f4a601ce5532ac2",
+      "benchmarks/traditional_analytics/query_surface/arrow_comparison/report.py": "147910cac0c24970d67b0dba61247e5ebf4775689350d63a653cce5f4a082bb7",
+      "benchmarks/traditional_analytics/query_surface/arrow_comparison/fixture.py": "dd0552b787b61000133947e723a4510aa605c65a732695693bc4704e1378ef29",
+      "benchmarks/traditional_analytics/query_surface/arrow_comparison/run.py": "5231573cfb8b34229d270b59fb3ba87cd5aa5d23f12d4c739ea52a860293dcef"
+    },
+    "automatic": 10
+  },
+  "receipts": [
+    {
+      "engine": "ShardLoom",
+      "format": "Parquet",
+      "build": {
+        "source": "9b401c4b6279922f65662bc09f7e7527da58cc03",
+        "tree": "ccfc248d48a2c36c12ddb765cac1c1debe22ebdf",
+        "library_sha256": "ee7e2b517a3a1706ac054bfaf87bda8c8fd96b359ebd5d1d311292cc3ce1d399",
+        "cli_sha256": "8d21a448106f0e50c87fb17b7253f2a888f246d2a3d039aa60c1e19b7b967d0a",
+        "package": {
+          "version": "1.4.0",
+          "sha256": "7bf2b7957609051b65ba358ec39e40776e986a35fe647156b4aee9f33e80db72"
+        },
+        "harness": "9b401c4b6279922f65662bc09f7e7527da58cc03"
+      },
+      "manifest": null,
+      "receipt_sha256": "048dfd1c8828a413aed6d5be5604968e2c5cf2ed348cbf017a3ef8bf04b7a621"
+    },
+    {
+      "engine": "Polars",
+      "format": "Parquet",
+      "build": {
+        "packages": {
+          "polars": {
+            "version": "2.2.0",
+            "sha256": "4482d0d0901b8ddf5d7b6c263cdd68d6337f977ba0f63080c98e376f8d288ed4"
+          },
+          "polars-runtime-32": {
+            "version": "2.2.0",
+            "sha256": "028e26f1c6343deabf646ca8880864969b31ea2def6ef37c69a9117c397ce119"
+          }
+        },
+        "harness": "9b401c4b6279922f65662bc09f7e7527da58cc03"
+      },
+      "manifest": null,
+      "receipt_sha256": "48af5f461f37f7e053206355d904920692a7391be9e6f29f5d3eceb329c4c038"
+    },
+    {
+      "engine": "DuckDB",
+      "format": "Parquet",
+      "build": {
+        "packages": {
+          "duckdb": {
+            "version": "2.0.1",
+            "sha256": "9a2f3c604a2e88ef052905fc27d39b68b14db3ca694754f496b56b49943d0a6f"
+          }
+        },
+        "harness": "9b401c4b6279922f65662bc09f7e7527da58cc03"
+      },
+      "manifest": null,
+      "receipt_sha256": "47510ac09234b3d5533e3f88715a82145e01ef249434258161112ce8e822f748"
+    },
+    {
+      "engine": "DataFusion",
+      "format": "Parquet",
+      "build": {
+        "packages": {
+          "datafusion": {
+            "version": "55.0.0",
+            "sha256": "9db57bf16f2cc1da519e80c2709aa58fc425138a241b95a427a5098a20295ffa"
+          }
+        },
+        "harness": "9b401c4b6279922f65662bc09f7e7527da58cc03"
+      },
+      "manifest": null,
+      "receipt_sha256": "cccdae2354db7e1ffaf6766799b609a3096723926659cb6155a3729f06b05401"
+    },
+    {
+      "engine": "ShardLoom",
+      "format": "Direct Vortex",
+      "build": {
+        "source": "9b401c4b6279922f65662bc09f7e7527da58cc03",
+        "tree": "ccfc248d48a2c36c12ddb765cac1c1debe22ebdf",
+        "library_sha256": "ee7e2b517a3a1706ac054bfaf87bda8c8fd96b359ebd5d1d311292cc3ce1d399",
+        "cli_sha256": "8d21a448106f0e50c87fb17b7253f2a888f246d2a3d039aa60c1e19b7b967d0a",
+        "package": {
+          "version": "1.4.0",
+          "sha256": "7bf2b7957609051b65ba358ec39e40776e986a35fe647156b4aee9f33e80db72"
+        },
+        "harness": "9b401c4b6279922f65662bc09f7e7527da58cc03"
+      },
+      "manifest": "3e9e6aef2b2009d2a1d70ea9c44480fc1d2134004e7beb7a8405d59cc58496d6",
+      "receipt_sha256": "0ce1851e366e5ca587c6b992c8e0af6e5f9a4b082bbc47c0279c4a0ebc659d54"
+    },
+    {
+      "engine": "ShardLoom",
+      "format": "ORC",
+      "build": {
+        "source": "9b401c4b6279922f65662bc09f7e7527da58cc03",
+        "tree": "ccfc248d48a2c36c12ddb765cac1c1debe22ebdf",
+        "library_sha256": "ee7e2b517a3a1706ac054bfaf87bda8c8fd96b359ebd5d1d311292cc3ce1d399",
+        "cli_sha256": "8d21a448106f0e50c87fb17b7253f2a888f246d2a3d039aa60c1e19b7b967d0a",
+        "package": {
+          "version": "1.4.0",
+          "sha256": "7bf2b7957609051b65ba358ec39e40776e986a35fe647156b4aee9f33e80db72"
+        },
+        "harness": "9b401c4b6279922f65662bc09f7e7527da58cc03"
+      },
+      "manifest": "96caed81adf1c2b0a863748adb3f9706bb096133906d11fa70a5679dfdf9d831",
+      "receipt_sha256": "2324108fb4ad9a6f56bc0a614a4097bce6fbfa2b7b3f46c330faf204e00344ea"
+    },
+    {
+      "engine": "ShardLoom",
+      "format": "Arrow IPC",
+      "build": {
+        "source": "9b401c4b6279922f65662bc09f7e7527da58cc03",
+        "tree": "ccfc248d48a2c36c12ddb765cac1c1debe22ebdf",
+        "library_sha256": "ee7e2b517a3a1706ac054bfaf87bda8c8fd96b359ebd5d1d311292cc3ce1d399",
+        "cli_sha256": "8d21a448106f0e50c87fb17b7253f2a888f246d2a3d039aa60c1e19b7b967d0a",
+        "package": {
+          "version": "1.4.0",
+          "sha256": "7bf2b7957609051b65ba358ec39e40776e986a35fe647156b4aee9f33e80db72"
+        },
+        "harness": "9b401c4b6279922f65662bc09f7e7527da58cc03"
+      },
+      "manifest": "c42cc977ea43ca253b660e37cad7c544e74fb4d047f188a4c8c377354487b4b5",
+      "receipt_sha256": "842000316e38fd36f9dbb9ae7a0777bbadfe82b6ff872e6bb5ec54e8aed9158e"
+    }
+  ],
+  "diagnostic": {
+    "cpu_worker.py": "d6091621e9e77a742d4d6b1efa29a25bfcb5321b84f4cca93a4536af4515ef07",
+    "cpu_study.py": "d27a46846ecf23bbd1dd73a270a1e8a311e334b40675d9b40cc52ce2682a0de6"
+  }
+}

@@ -23,6 +23,21 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 join workers and decimal groups on December 26
+
+- [x] All three [trials](../benchmarks/overall-workload-2026-12-22/shared-chain-reductions/timings.md)
+  improved the 111-case Parquet workflow against their own parent.
+  Each verified 444 results. The final step reduced all four TPC-H
+  totals. The full Arrow IPC engine total increased on that step.
+- [x] [Conditional membership](../benchmarks/overall-workload-2026-12-22/shared-witness-ranges/README.md)
+  builds partial state alongside a reusable source scan. The same
+  order proof lets [decimal groups](../benchmarks/overall-workload-2026-12-22/shared-ordered-partials/README.md)
+  merge the common endpoint and transfer the independent suffix.
+- [x] [Join chains](../benchmarks/overall-workload-2026-12-22/shared-chain-reductions/README.md)
+  now install earlier restrictions before sealing each build. Workers
+  consume eligible probes through the final aggregate. The coordinator
+  combines exact states and emits any unmatched build rows once.
+
 #### Item 20 shared join and source work on December 26
 
 - [x] Five successive revisions each matched 444 answers and improved

@@ -45,6 +45,87 @@ def fixture():
 
 
 class OverallWorkloadTests(unittest.TestCase):
+    def test_unscored_cpu_requests_reconcile_with_sessions_and_complete_workload(self):
+        report = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
+        folder = report / "worker-occupancy"
+        harness = ROOT / "benchmarks/traditional_analytics/query_surface/overall_workload/cpu"
+        identity = json.loads((folder / "identity.json").read_text())
+        self.assertEqual(identity["diagnostic"], {
+            name: packet.digest(harness / name) for name in ("cpu_study.py", "cpu_worker.py")
+        })
+        receipts = identity["receipts"]
+        self.assertEqual(len(receipts), 7)
+        runs = {(r["engine"], r["format"], mode) for r in receipts for mode in ("four", "auto")}
+        self.assertEqual(len(runs), 14)
+
+        def read(path):
+            with path.open(newline="") as stream:
+                return list(csv.DictReader(stream))
+
+        def metadata(r):
+            return r["profile"], r["budget_mib"], r["case"], r["family"]
+
+        def reconcile(r, total, parts):
+            for measure in ("_wall_ns", "_process_ns", "_caller_ns"):
+                values = [int(r[p + measure]) for p in parts]
+                self.assertGreaterEqual(min(values), 0)
+                self.assertEqual(int(r[total + measure]), sum(values))
+
+        cases = list(map(metadata, read(report / "shared-chain-reductions" / "cases.csv")))
+        requests = read(folder / "requests.csv")
+        sessions = read(folder / "sessions.csv")
+        self.assertEqual((len(requests), len(sessions)), (1554, 84))
+        for engine, source, mode in runs:
+            def subset(rows):
+                return [v for v in rows if (v["engine"], v["format"], v["policy"]) == (engine, source, mode)]
+
+            samples = subset(requests)
+            self.assertEqual(list(map(metadata, samples)), cases)
+            setup = subset(sessions)
+            self.assertEqual([(r["profile"], r["budget_mib"]) for r in setup],
+                             list(dict.fromkeys(c[:2] for c in cases)))
+            for r in setup:
+                reconcile(r, "setup", ("import", "context", "registration"))
+            for r in samples:
+                reconcile(r, "sql_to_arrow", ("declaration", "execution_to_arrow"))
+                self.assertEqual(r["lanes"], "4" if mode == "four" else "10")
+                if r["case"] == "monthly_like":
+                    self.assertEqual(r["status"], "semantics")
+                    rounding = "nearest-even" if engine == "DuckDB" else "truncating"
+                    self.assertEqual(r["detail"], f"verified {rounding} cast")
+                elif engine == "DataFusion" and r["case"] == "q01":
+                    self.assertEqual(r["status"], "mismatch")
+                else:
+                    self.assertEqual(r["status"], "pass")
+                if engine in ("ShardLoom", "Polars"):
+                    reconcile(r, "execution_to_arrow", ("collect", "arrow_export"))
+                else:
+                    self.assertFalse(r["collect_wall_ns"] or r["arrow_export_wall_ns"])
+                if engine == "ShardLoom":
+                    self.assertEqual(r["admitted"], r["lanes"])
+                    for key in ("source_workers", "operator_workers"):
+                        self.assertTrue(1 <= int(r[key]) <= int(r["admitted"]))
+                    self.assertTrue(0 < int(r["engine_ns"]) <= int(r["collect_wall_ns"]))
+                    self.assertLessEqual(int(r["reserved_peak_bytes"]), int(r["budget_mib"]) * 1024**2)
+                else:
+                    self.assertFalse(r["engine_ns"] or r["admitted"])
+            if engine == "ShardLoom" and source == "Parquet":
+                self.assertEqual([sum(int(r["sql_to_arrow_" + field]) for r in samples)
+                                  for field in ("wall_ns", "process_ns")],
+                                 [7_744_242_958, 21_689_334_000] if mode == "four"
+                                 else [6_292_313_421, 32_115_638_000])
+        trace = read(folder / "collection.csv")
+        self.assertEqual(len(trace), 72)
+        expected = {(v["profile"], v["case"]) for v in trace}
+        self.assertEqual(len(expected), 18)
+        for build in ("before", "after"):
+            for policy in ("four", "auto"):
+                group = [v for v in trace if v["build"] == build and v["policy"] == policy]
+                self.assertEqual({(v["profile"], v["case"]) for v in group}, expected)
+                for r in group:
+                    self.assertTrue(0 < int(r["engine_ns"]) <= int(r["collect_ns"]) <= int(r["sql_to_arrow_ns"]))
+                    self.assertTrue(0 < int(r["collect_cpu_ns"]) <= int(r["sql_to_arrow_cpu_ns"]))
+
     def test_isolated_worker_leaves_imports_inside_the_setup_clock(self):
         check = """import runpy, sys
 runpy.run_path(sys.argv[1])
@@ -725,6 +806,24 @@ if loaded:
                 "Vortex": (13_094_046_505, 13_602_466_459),
                 "ORC": (11_523_648_998, 11_908_134_916),
                 "IPC": (7_086_373_544, 7_467_485_080),
+            }),
+            ("shared-join-reductions", "shared-witness-ranges", "retain", {
+                "ShardLoom": (7_514_381_082, 7_908_728_753),
+                "Vortex": (13_010_393_658, 13_518_414_253),
+                "ORC": (11_474_110_833, 11_853_620_210),
+                "IPC": (7_011_962_791, 7_388_292_749),
+            }),
+            ("shared-witness-ranges", "shared-ordered-partials", "retain", {
+                "ShardLoom": (7_512_482_081, 7_904_899_539),
+                "Vortex": (13_021_574_205, 13_527_382_416),
+                "ORC": (11_458_733_911, 11_843_338_796),
+                "IPC": (7_007_698_746, 7_383_068_800),
+            }),
+            ("shared-ordered-partials", "shared-chain-reductions", "retain", {
+                "ShardLoom": (7_189_656_369, 7_584_263_758),
+                "Vortex": (12_171_218_834, 12_678_324_623),
+                "ORC": (11_404_382_002, 11_814_639_291),
+                "IPC": (7_049_990_796, 7_456_223_918),
             }),
         ]:
             with self.subTest(trial=name):
