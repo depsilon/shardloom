@@ -42,7 +42,7 @@ fn signed(input: &Node, key: &str) -> bool {
 // An effect, ordered prefix or computed projection must stay at its
 // declared position. The physical scan predicate and a row-local residual
 // are applied exactly once by the ordinary input owner.
-fn scan(input: &Node, filtered: bool) -> Option<&ScanSource> {
+pub(super) fn scan(input: &Node, filtered: bool) -> Option<&ScanSource> {
     let source = source_path::walk(&input.kind, &input.fields, |step| match step {
         Step::ProjectionKernel(_) => Some(()),
         Step::Filter(_, predicate)
