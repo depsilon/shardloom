@@ -23,6 +23,23 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 shared execution decisions on December 25
+
+- [x] Reconciled the [last complete ClickBench pass](clickbench-shared-execution-review-2026-12-22.md#which-historical-run-was-last)
+  and [144 source-aware observations](source-aware-execution-review-2026-12-13.md#what-the-original-source-aware-trials-measured)
+  with current execution. Checked 125 combinations of entry point, input
+  and grouped query shape on the installed build.
+- [x] Established the [shared ownership control](../benchmarks/overall-workload-2026-12-22/shared-ownership/README.md).
+  It spans several changes and preserves the loss in its original comparison.
+  The [rejected direct reduction](../benchmarks/overall-workload-2026-12-22/validated-join-extrema/README.md)
+  restored the expected input restrictions and lost the full comparison.
+- [x] Retained [compact grouped totals](../benchmarks/overall-workload-2026-12-22/compact-grouped-totals/README.md),
+  [ordered group boundaries](../benchmarks/overall-workload-2026-12-22/ordered-group-ranges/README.md)
+  and [bounded decimal blocks](../benchmarks/overall-workload-2026-12-22/decimal-block-totals/README.md).
+  Each verified all 444 answers and improved the complete 111-call Parquet
+  workflow against the preceding retained build. The ordered group entry
+  records a slower direct Vortex cohort.
+
 #### Release and shared integrations through December 25
 
 - [x] **Installed technical preview.** The [1.4.0 publication record](../release/v1.4.0-publication-verification.md)

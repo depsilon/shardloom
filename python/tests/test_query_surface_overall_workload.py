@@ -583,6 +583,46 @@ if loaded:
         self.check_reader_pair("grouped-validation", "vortex", (
             (23_089_546_126, 23_597_784_749), (23_739_791_210, 24_258_268_591)))
 
+    def test_shared_group_and_join_work_replays_actual_parents(self):
+        root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
+        # A correctness reset retains its generated timing loss. The rejected
+        # join strategy never becomes the parent of the grouped reducer.
+        for parent, name, verdict, expected in [
+            ("shared-witness-index", "shared-ownership", "drop", {
+                "ShardLoom": (10_737_499_497, 11_157_397_334),
+                "Vortex": (19_334_903_498, 19_873_011_623),
+                "ORC": (15_043_818_625, 15_443_864_088),
+                "IPC": (11_000_454_950, 11_487_483_043),
+            }),
+            ("shared-ownership", "validated-join-extrema", "drop", {
+                "ShardLoom": (10_858_916_657, 11_288_636_416),
+                "Vortex": (18_926_548_791, 19_446_791_042),
+                "ORC": (14_986_127_588, 15_396_491_624),
+                "IPC": (10_231_014_506, 10_641_916_916),
+            }),
+            ("shared-ownership", "compact-grouped-totals", "retain", {
+                "ShardLoom": (10_436_612_627, 10_838_480_577),
+                "Vortex": (18_891_400_082, 19_411_354_128),
+                "ORC": (14_835_162_332, 15_234_295_585),
+                "IPC": (10_213_658_422, 10_627_218_544),
+            }),
+            ("compact-grouped-totals", "ordered-group-ranges", "retain", {
+                "ShardLoom": (10_155_746_581, 10_557_341_747),
+                "Vortex": (23_068_741_625, 23_645_732_784),
+                "ORC": (14_432_233_215, 14_833_467_624),
+                "IPC": (10_033_249_913, 10_453_779_169),
+            }),
+            ("ordered-group-ranges", "decimal-block-totals", "retain", {
+                "ShardLoom": (9_862_277_496, 10_262_309_664),
+                "Vortex": (17_925_640_504, 18_441_541_994),
+                "ORC": (14_139_872_199, 14_521_007_963),
+                "IPC": (9_252_787_833, 9_645_154_253),
+            }),
+        ]:
+            with self.subTest(trial=name):
+                self.check_transition(root / parent, root / name, 110, 0)
+                self.check_four_inputs(root / name, verdict, expected)
+
     def test_grouped_partials_and_disturbed_decimal_run_preserve_the_same_parent(self):
         root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
         parent = root / "shared-witness-index"

@@ -1,7 +1,23 @@
 # Overall workload, December 22
 
-The [ordered witness build](shared-witness-index/README.md) is the
-current four-input reference. All 444 answers verified. The Parquet
+The [exact decimal blocks](decimal-block-totals/README.md) are the
+current four-input reference. The [timing table](decimal-block-totals/timings.md)
+covers all 111 statements per input, plus the 109 answers comparable
+across all four engines. Every row below keeps the original timing
+decision and links to its own parent and measurements.
+
+| Change | Parent | Parquet engine, s | Parquet SQL through Arrow, s | Outcome |
+| --- | --- | ---: | ---: | --- |
+| [Shared ownership checks](shared-ownership/README.md) | Ordered witnesses | 10.737499 | 11.157397 | Correctness control, generated loss preserved |
+| [Direct join extrema](validated-join-extrema/README.md) | Shared ownership | 10.858917 | 11.288636 | Drop |
+| [Compact grouped totals](compact-grouped-totals/README.md) | Shared ownership | 10.436613 | 10.838481 | Retain |
+| [Ordered group boundaries](ordered-group-ranges/README.md) | Compact grouped totals | 10.155747 | 10.557342 | Retain |
+| [Exact decimal blocks](decimal-block-totals/README.md) | Ordered group boundaries | 9.862277 | 10.262310 | Retain |
+
+### Earlier observations
+
+The [ordered witness build](shared-witness-index/README.md) was the
+four-input reference before the ownership changes. All 444 answers verified. The Parquet
 workflow fell from 10.656180 to 10.555496 s. The
 [timing tables](shared-witness-index/timings.md) separate all 111 calls
 from the 109 common competitor answers.
