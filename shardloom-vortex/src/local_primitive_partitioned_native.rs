@@ -250,7 +250,7 @@ impl<'a> PartitionedNativeOperation<'a> {
                 })?);
                 Ok(())
             };
-        let mut report = completed_result::write_stream(
+        let pending = completed_result::stage_stream(
             plan,
             self.request,
             path,
@@ -259,8 +259,11 @@ impl<'a> PartitionedNativeOperation<'a> {
             self.policy,
             &mut producer,
             cancellation,
+            None,
         )?;
         let execution = executed.ok_or_else(|| failed("result producer did not complete"))?;
+        cancellation.check()?;
+        let mut report = pending.publish()?;
         if let Some(rows) = execution.sort_pre_limit_rows {
             report.pre_limit_result_row_count = rows;
             if let Some(evidence) = &mut report.evidence.native_array_sink {
@@ -270,23 +273,7 @@ impl<'a> PartitionedNativeOperation<'a> {
             super::prepared_aggregate::annotate_output_count(&mut report, self.request);
         }
         let execution = execution.report;
-        report.rows_scanned = execution.rows_scanned;
-        report.arrays_read_count = execution.arrays_read_count;
-        report.max_chunk_rows = execution.max_chunk_rows;
-        report.state_budget = execution.state_budget;
-        report.physical_policy = execution.physical_policy;
-        report.source_order_limit_requested = execution.source_order_limit_requested;
-        report.evidence.upstream_scan_called = execution.upstream_scan_called;
-        report.evidence.side_effects.data_read |= execution.data_read;
-        report.evidence.side_effects.data_decoded |= execution.data_decoded;
-        report.evidence.side_effects.data_materialized |= execution.data_materialized;
-        report.evidence.side_effects.row_read |= execution.row_read;
-        report.evidence.pushdown = super::VortexLocalPrimitiveRowExportPushdownEvidence {
-            filter_pushdown_applied: execution.filter_pushdown_applied,
-            projection_pushdown_applied: execution.projection_pushdown_applied,
-            source_order_limit_applied: execution.source_order_limit_applied,
-        };
-        Ok(report)
+        Ok(report.with_producer(execution))
     }
 }
 

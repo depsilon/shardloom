@@ -123,25 +123,17 @@ pub fn write_count_result_controlled(
     }
     // Consume the completed value once. Registering it as an input would
     // create a second plan, scan and successful query completion.
-    let mut result = Some(result);
-    let mut reports =
-        super::output_fanout::write(&targets, overwrite, validate, |staged, format| {
-            super::completed_result::write_completed_controlled(
-                result
-                    .take()
-                    .ok_or_else(|| failed("count writer already consumed its result"))?,
-                request,
-                staged,
-                format,
-                false,
-                policy,
-                cancellation,
-            )
-        })?;
-    let mut report = reports
-        .pop()
-        .ok_or_else(|| failed("count writer produced no report"))?;
-    report.output_path = output.display().to_string();
+    let pending = super::completed_result::stage_completed(
+        result,
+        request,
+        output,
+        format,
+        overwrite,
+        policy,
+        cancellation,
+    )?;
+    validate(output)?;
+    let mut report = pending.publish()?;
     report.primitive_kind = request.kind;
     report.physical_policy = policy
         .with_writer_sink_physical_policy_for_request(request)
@@ -153,17 +145,8 @@ pub fn write_count_result_controlled(
     report.evidence.upstream_scan_called = false;
     report.evidence.side_effects.data_read = false;
     if let Some(execution) = execution {
-        report.rows_scanned = execution.rows_scanned;
-        report.arrays_read_count = execution.arrays_read_count;
-        report.max_chunk_rows = execution.max_chunk_rows;
-        report.evidence.pushdown.filter_pushdown_applied = execution.filter_pushdown_applied;
-        report.evidence.pushdown.projection_pushdown_applied =
-            execution.projection_pushdown_applied;
-        report.evidence.upstream_scan_called = execution.upstream_scan_called;
-        report.evidence.side_effects.data_read = execution.data_read;
-        report.evidence.side_effects.data_decoded |= execution.data_decoded;
-        report.evidence.side_effects.data_materialized |= execution.data_materialized;
-        report.evidence.side_effects.row_read |= execution.row_read;
+        report.record_producer(&execution);
+        report.state_budget = execution.state_budget;
     }
     Ok(report)
 }

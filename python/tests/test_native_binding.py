@@ -1518,6 +1518,11 @@ assert later.row_count == 2
             streaming = sl.from_batches(producer, schema={"id": "int64"}, streaming=True, client=client)
             with self.assertRaises(ShardLoomCommandError):
                 streaming.fanout([("vortex", root / "stream"), ("jsonl", existing)])
+            # A destination cannot also be another destination's directory.
+            # Both factory contracts must reject the whole declaration first.
+            for source in (frame, streaming):
+                with self.assertRaises(ShardLoomCommandError):
+                    source.fanout({"vortex": root / "nested", "jsonl": root / "nested" / "out"})
             self.assertEqual(events, [])
             self.assertEqual(list(root.iterdir()), [existing])
             outputs = {"vortex": root / "complete.vortex", "jsonl": root / "complete.jsonl"}

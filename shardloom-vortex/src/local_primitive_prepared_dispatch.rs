@@ -16,8 +16,8 @@ pub(super) fn annotate_projection_output(
     request: &VortexQueryPrimitiveRequest,
     source_rows: u64,
     report: &mut super::VortexLocalPrimitiveRowExportReport,
-) -> Result<()> {
-    structured::annotate_report(request, source_rows, report)
+) {
+    structured::annotate_report(request, source_rows, report);
 }
 
 /// Lower the structured primitive over an already declared native input. Its

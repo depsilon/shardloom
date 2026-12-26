@@ -129,6 +129,7 @@ fn target_created_after_preflight_never_becomes_an_overwrite_admission() {
         .unwrap();
         let temporary = output.temporary.clone();
         output.file.write_all(b"candidate bytes").unwrap();
+        output.checksum().unwrap();
         assert!(output.commit().is_err());
         assert_eq!(fs::read(&target).unwrap(), b"independent creator bytes");
         drop(output);
@@ -168,6 +169,7 @@ fn overwrite_permission_still_allows_atomic_creation_of_an_absent_target() {
     let mut output = OwnedOutput::new(&target, true).unwrap();
     output.file.write_all(b"complete output").unwrap();
     let temporary = output.temporary.clone();
+    output.checksum().unwrap();
     output.commit().unwrap();
     drop(output);
     assert_eq!(fs::read(target).unwrap(), b"complete output");
@@ -704,6 +706,7 @@ fn failed_temporary_unlink_never_removes_the_published_destination() {
     let mut output = OwnedOutput::new(&target, false).unwrap();
     output.file.write_all(b"complete output").unwrap();
     let temporary = output.temporary.clone();
+    output.checksum().unwrap();
     let error = output
         .commit_with_unlink(|_| Err(std::io::Error::other("injected unlink failure")))
         .unwrap_err();
@@ -718,6 +721,7 @@ fn failed_temporary_unlink_never_removes_the_published_destination() {
     let temporary = output.temporary.clone();
     let replacement = fixture.0.join("replacement.vortex");
     fs::write(&replacement, b"another writer's output").unwrap();
+    output.checksum().unwrap();
     let error = output
         .commit_with_unlink(|_| {
             fs::rename(&replacement, &target)?;
@@ -919,6 +923,7 @@ fn owned_staging_rejects_new_destination_and_preserves_replaced_temporary() {
     let fixture = Fixture::new();
     let target = fixture.0.join("target.vortex");
     let mut output = OwnedOutput::new(&target, false).unwrap();
+    output.checksum().unwrap();
     fs::write(&target, b"concurrent destination").unwrap();
     assert!(output.commit().is_err());
     let saved = fixture.0.join("saved-temporary");
@@ -1150,4 +1155,119 @@ fn native_sink_writes_compressed_multi_zone_layout_and_prunes_filters() {
     )
     .unwrap();
     assert_eq!(filtered.rows_written, 4_576);
+}
+
+#[test]
+fn publication_generation_does_not_create_staging_in_a_replaced_parent() {
+    let fixture = Fixture::new();
+    let parent = fixture.0.join("approved");
+    fs::create_dir(&parent).unwrap();
+    let target = parent.join("output.vortex");
+    let result = OwnedOutput::new_with_after_preflight(&target, false, || {
+        fs::rename(&parent, fixture.0.join("previous")).unwrap();
+        fs::create_dir(&parent).unwrap();
+        Ok(())
+    });
+    let error = result.err().expect("directory changed before creation");
+    assert!(
+        error
+            .to_string()
+            .contains("parent directory identity changed")
+    );
+    assert_eq!(fs::read_dir(&parent).unwrap().count(), 0);
+    assert_eq!(fs::read_dir(fixture.0.join("previous")).unwrap().count(), 0);
+}
+
+#[test]
+fn publication_generation_does_not_publish_unverified_or_multiply_linked_files() {
+    let fixture = Fixture::new();
+    let target = fixture.0.join("unverified");
+    let mut output = OwnedOutput::new(&target, false).unwrap();
+    let path = output.temporary.clone();
+    assert!(
+        output
+            .commit()
+            .unwrap_err()
+            .to_string()
+            .contains("unverified")
+    );
+    output.checksum().unwrap();
+    let alias = fixture.0.join("alias");
+    fs::hard_link(&path, &alias).unwrap();
+    let error = output.commit().unwrap_err();
+    assert!(error.to_string().contains("single link"), "{error}");
+    drop(output);
+    assert!(!path.exists());
+    assert!(!target.exists());
+    assert!(alias.exists());
+}
+
+#[test]
+fn publication_generation_requires_the_same_bytes_through_readback_and_checksum() {
+    let fixture = Fixture::new();
+    let target = fixture.0.join("validated.vortex");
+    let mut output = OwnedOutput::new(&target, false).unwrap();
+    fs::write(&output.temporary, "original").unwrap();
+    let readback = output.before_readback().unwrap();
+    fs::write(&output.temporary, "changed").unwrap();
+    let error = output.checksum_for(readback).unwrap_err().to_string();
+    assert!(error.contains("generation changed"), "{error}");
+    assert!(output.commit().is_err());
+    drop(output);
+    assert_eq!(fs::read_dir(&fixture.0).unwrap().count(), 0);
+}
+
+#[test]
+fn publication_generation_rejects_changes_after_checksum() {
+    use std::io::Write as _;
+    for same_length in [false, true] {
+        let fixture = Fixture::new();
+        let target = fixture.0.join("verified.vortex");
+        let mut output = OwnedOutput::new(&target, false).unwrap();
+        output.file.write_all(b"good").unwrap();
+        let _digest = output.checksum().unwrap();
+        let path = output.temporary.clone();
+        let mut editor = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        if same_length {
+            let modified = editor.metadata().unwrap().modified().unwrap();
+            editor.write_all(b"oops").unwrap();
+            editor
+                .set_modified(modified + std::time::Duration::from_secs(5))
+                .unwrap();
+        } else {
+            editor.set_len(2).unwrap();
+        }
+        let failure = output.commit().unwrap_err().to_string();
+        assert!(failure.contains("generation changed"), "{failure}");
+        drop(output);
+        assert!(!target.exists());
+        assert!(!path.exists());
+    }
+}
+
+#[test]
+fn publication_generation_rechecks_successful_unlink_before_reporting_a_file() {
+    use std::io::Write as _;
+    for replace in [false, true] {
+        let fixture = Fixture::new();
+        let target = fixture.0.join("published.vortex");
+        let mut output = OwnedOutput::new(&target, false).unwrap();
+        output.file.write_all(b"verified").unwrap();
+        output.checksum().unwrap();
+        let failure = output
+            .commit_with_unlink(|temporary| {
+                fs::remove_file(temporary)?;
+                if replace {
+                    fs::remove_file(&target)?;
+                }
+                fs::write(&target, b"foreign")
+            })
+            .unwrap_err()
+            .to_string();
+        assert!(failure.contains("published"), "{failure}");
+        assert!(failure.contains(target.to_str().unwrap()), "{failure}");
+        drop(output);
+        assert_eq!(fs::read(target).unwrap(), b"foreign");
+        assert_eq!(fs::read_dir(&fixture.0).unwrap().count(), 1);
+    }
 }

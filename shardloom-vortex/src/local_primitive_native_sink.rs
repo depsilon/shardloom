@@ -21,12 +21,9 @@ use crate::resident_session::{
 };
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 use crate::universal_format_io::demanded::LocalColumnarSource;
-use sha2::{Digest, Sha256};
 use shardloom_exec::compute_pool::CancellationToken;
 use std::{
-    fmt::Write as _,
     fs,
-    io::{Read as _, Seek as _, SeekFrom},
     path::{Path, PathBuf},
 };
 #[cfg(feature = "vortex-write")]
@@ -903,7 +900,7 @@ impl NativeSinkPlan {
         allow_overwrite: bool,
         policy: VortexLocalPrimitiveExecutionPolicy,
     ) -> Result<VortexLocalPrimitiveRowExportReport> {
-        self.write_produced(
+        self.stage(
             request,
             output_path,
             allow_overwrite,
@@ -911,7 +908,8 @@ impl NativeSinkPlan {
             None,
             &CancellationToken::default(),
             None,
-        )
+        )?
+        .publish()
     }
 
     #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
@@ -975,7 +973,7 @@ impl NativeSinkPlan {
 
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     #[cfg(feature = "vortex-write")]
-    pub(super) fn write_produced(
+    pub(super) fn stage(
         self,
         request: &VortexQueryPrimitiveRequest,
         output_path: &Path,
@@ -984,7 +982,7 @@ impl NativeSinkPlan {
         producer: Option<&mut ArrayProducer<'_>>,
         cancellation: &CancellationToken,
         admitted: Option<&NativeExecutionContext<'_>>,
-    ) -> Result<VortexLocalPrimitiveRowExportReport> {
+    ) -> Result<PendingOutput<VortexLocalPrimitiveRowExportReport>> {
         self.validate_destination(output_path)?;
         let max_chunks = if self.source.is_produced() {
             usize::try_from(self.row_count)
@@ -1045,7 +1043,7 @@ impl NativeSinkPlan {
         #[cfg(feature = "native-binary-objects")]
         let mut object_metadata_bytes = 0_u64;
         let mut zoned_btrblocks_used = false;
-        self.source.with_native_execution_or_admitted(
+        let generation = self.source.with_native_execution_or_admitted(
             cancellation,
             admitted,
             |file, execution| {
@@ -1219,6 +1217,7 @@ impl NativeSinkPlan {
                 if self.durable_sync {
                     output.file.sync_all().map_err(vortex_error)?;
                 }
+                let generation = output.before_readback()?;
                 let reopened = runtime
                     .block_on(session.open_options().open_path(&output.temporary))
                     .map_err(vortex_error)?;
@@ -1229,15 +1228,14 @@ impl NativeSinkPlan {
                 }
                 #[cfg(all(test, feature = "vortex-write"))]
                 overlap_timing::record("sync_and_reopen", started);
-                Ok(())
+                Ok(generation)
             },
         )?;
         #[cfg(all(test, feature = "vortex-write"))]
         let started = overlap_timing::clock();
-        let checksum = output.checksum()?;
+        let checksum = output.checksum_for(generation)?;
         cancellation.check()?;
         self.source.validate_generation()?;
-        output.commit()?;
         let metadata_bytes = metadata
             .lock()
             .map_err(|_| sink_error("metadata owner poisoned"))?
@@ -1245,7 +1243,7 @@ impl NativeSinkPlan {
         #[cfg(feature = "native-binary-objects")]
         let metadata_bytes = metadata_bytes.saturating_add(object_metadata_bytes);
         #[cfg(all(test, feature = "vortex-write"))]
-        overlap_timing::record("checksum_and_commit", started);
+        overlap_timing::record("checksum_and_source_validation", started);
         // An unfiltered footer proves the pre-limit count without reading all
         // rows. Otherwise early limit termination proves only the matches
         // already observed; exhausting the stream proves the exact count.
@@ -1302,7 +1300,7 @@ impl NativeSinkPlan {
             },
             compatibility: None,
         });
-        Ok(VortexLocalPrimitiveRowExportReport {
+        let result = VortexLocalPrimitiveRowExportReport {
             status: VortexLocalPrimitiveExecutionStatus::Executed,
             primitive_kind: request.kind,
             output_path: output_path.display().to_string(),
@@ -1321,142 +1319,19 @@ impl NativeSinkPlan {
             state_budget: VortexLocalPrimitiveStateBudgetReport::not_required(),
             evidence,
             diagnostics: Vec::new(),
+        };
+        Ok(PendingOutput {
+            owner: output,
+            result,
         })
     }
 }
 
-pub(crate) struct OwnedOutput {
-    target: PathBuf,
-    pub(crate) temporary: PathBuf,
-    pub(crate) file: fs::File,
-    identity: (u64, u64),
-    committed: bool,
-}
-impl OwnedOutput {
-    /// Transfer an already completed file from an operation-owned private
-    /// staging directory to this same create-if-absent publication owner.
-    pub(super) fn from_completed_staging(target: &Path, temporary: &Path) -> Result<Self> {
-        use std::os::unix::fs::MetadataExt as _;
-        let owned_identity = identity(temporary)?;
-        let file = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(temporary)
-            .map_err(vortex_error)?;
-        let metadata = file.metadata().map_err(vortex_error)?;
-        if (metadata.dev(), metadata.ino()) != owned_identity {
-            return Err(sink_error(
-                "completed output identity changed during adoption",
-            ));
-        }
-        Ok(Self {
-            target: target.to_path_buf(),
-            temporary: temporary.to_path_buf(),
-            file,
-            identity: owned_identity,
-            committed: false,
-        })
-    }
+#[path = "local_primitive_output_publication.rs"]
+mod publication;
+pub(crate) use publication::OwnedOutput;
+pub(super) use publication::{PendingOutput, parent_identity};
 
-    pub(crate) fn new(target: &Path, allow_overwrite: bool) -> Result<Self> {
-        Self::new_with_after_preflight(target, allow_overwrite, || Ok(()))
-    }
-
-    fn new_with_after_preflight(
-        target: &Path,
-        allow_overwrite: bool,
-        after_preflight: impl FnOnce() -> Result<()>,
-    ) -> Result<Self> {
-        use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
-        let temporary = temporary_output_path(target)?;
-        // POSIX rename cannot compare an expected destination generation as
-        // part of replacement. A preceding stat or an advisory lock would not
-        // protect another writer's output. Admit only atomic create-if-absent,
-        // even when the caller permits overwrite; never redirect to a weaker
-        // publication path. Check here so the shared preflight does not suggest
-        // enabling allow_overwrite for a capability this sink cannot provide.
-        match fs::symlink_metadata(target) {
-            Ok(_) => {
-                return Err(sink_error(
-                    "atomic generation-conditional replacement is unavailable for an existing destination; choose a new output path",
-                ));
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(vortex_error(error)),
-        }
-        prepare_output_target(target, &temporary, allow_overwrite)?;
-        after_preflight()?;
-        let file = fs::OpenOptions::new()
-            .create_new(true)
-            .read(true)
-            .write(true)
-            .mode(0o600)
-            .open(&temporary)
-            .map_err(vortex_error)?;
-        let metadata = file.metadata().map_err(vortex_error)?;
-        let owned_identity = (metadata.dev(), metadata.ino());
-        Ok(Self {
-            target: target.to_path_buf(),
-            temporary,
-            file,
-            identity: owned_identity,
-            committed: false,
-        })
-    }
-    pub(crate) fn checksum(&mut self) -> Result<String> {
-        self.file.rewind().map_err(vortex_error)?;
-        let mut digest = Sha256::new();
-        // Covered by the operation's existing 128 KiB metadata/scratch lease.
-        let mut block = vec![0_u8; 64 * 1024].into_boxed_slice();
-        loop {
-            let count = self.file.read(&mut block).map_err(vortex_error)?;
-            if count == 0 {
-                break;
-            }
-            digest.update(&block[..count]);
-        }
-        self.file.seek(SeekFrom::End(0)).map_err(vortex_error)?;
-        let mut encoded = String::with_capacity(64);
-        for byte in digest.finalize() {
-            write!(&mut encoded, "{byte:02x}").expect("writing digest hex cannot fail");
-        }
-        Ok(encoded)
-    }
-    pub(crate) fn commit(&mut self) -> Result<()> {
-        self.commit_with_unlink(|path| fs::remove_file(path))
-    }
-
-    fn commit_with_unlink(
-        &mut self,
-        unlink_temporary: impl FnOnce(&Path) -> std::io::Result<()>,
-    ) -> Result<()> {
-        if identity(&self.temporary)? != self.identity {
-            return Err(sink_error("native output temporary identity changed"));
-        }
-        fs::hard_link(&self.temporary, &self.target).map_err(vortex_error)?;
-        if let Err(error) = unlink_temporary(&self.temporary) {
-            // The complete file was published. Do not attempt a stat-then-unlink
-            // rollback: that would have the same destination race as overwrite.
-            // Drop still attempts cleanup of our staging file, but never removes
-            // the destination. Report the partial commit for explicit recovery.
-            return Err(sink_error(&format!(
-                "output was published at {} but temporary unlink failed ({error}); destination preserved; inspect the output before retrying with a new path",
-                self.target.display()
-            )));
-        }
-        self.committed = true;
-        Ok(())
-    }
-}
-impl Drop for OwnedOutput {
-    fn drop(&mut self) {
-        if !self.committed
-            && identity(&self.temporary).is_ok_and(|identity| identity == self.identity)
-        {
-            let _ = fs::remove_file(&self.temporary);
-        }
-    }
-}
 fn identity(path: &Path) -> Result<(u64, u64)> {
     use std::os::unix::fs::MetadataExt as _;
     let metadata = fs::symlink_metadata(path).map_err(vortex_error)?;

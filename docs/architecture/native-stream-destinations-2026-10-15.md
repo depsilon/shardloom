@@ -68,6 +68,16 @@ it does not add a transport, alternate execution path or new Python API.
 
 ## Ownership, admission and publication
 
+The December 25 implementation extends the checks below. Built-in Vortex,
+columnar and text writers keep each staged file open from validation through
+publication. The same owner checks the held file and its path against the
+verified generation. Creating and removing its own links changes the inode
+status time. Across that transition the owner checks device, inode, size and
+modification time, then checks the full generation again. These checks detect
+observed changes without locking out independent writers. A path-only adapter
+must hand off a completed regular file in its original private directory.
+See [local file publication and recovery](../reference/resident-native-results.md#local-file-publication-and-recovery).
+
 Validate target count, duplicate/existing paths, workspace policy, resources and
 cancellation before producer demand. Prepare every statically known output
 schema before execution; schema discovery may consume input before a downstream
@@ -92,8 +102,9 @@ After all inputs end, finish the replay owner and stage every adapter from it.
 Release replay readers/owners and complete owned spill cleanup before constructing
 the successful execution certificate. Only then publish the staged outputs.
 Revalidate original source generations and destinations immediately before
-publication. Writer, source, cancellation, quota, corruption and cleanup errors
-must discard owned staging and leave final targets absent.
+publication. If an error occurs before the first link, discard owned staging
+and leave all final targets unpublished. Reject declarations where one
+destination must also serve as another destination's directory.
 
 Local multi-file publication is not group-atomic. Preserve the existing
 create-if-absent order and partial-commit diagnostic: previously published

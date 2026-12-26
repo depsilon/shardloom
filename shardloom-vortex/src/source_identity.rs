@@ -41,6 +41,16 @@ pub(crate) struct FileGeneration {
 }
 
 impl FileGeneration {
+    /// Creating or removing a hard link changes the inode's status time.
+    /// Only this transition may ignore it. All ordinary checks use equality.
+    #[cfg(all(feature = "vortex-local-primitives", unix))]
+    pub(crate) fn same_data_after_link(&self, other: &Self) -> bool {
+        self.device == other.device
+            && self.inode == other.inode
+            && self.len == other.len
+            && self.modified == other.modified
+    }
+
     #[cfg(unix)]
     pub(crate) fn read(metadata: &Metadata) -> Result<Self> {
         use std::os::unix::fs::MetadataExt as _;

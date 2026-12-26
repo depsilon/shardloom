@@ -3,7 +3,7 @@
 //! cannot be committed as one atomic group, so late publication failures retain
 //! complete published files and identify them for recovery.
 
-use super::native_sink::OwnedOutput;
+use super::native_sink::{OwnedOutput, PendingOutput, parent_identity};
 use super::{Result, ShardLoomError, VortexLocalPrimitiveRowExportFormat as Format};
 use crate::resident_session::{PreparedVortexSource, ResidentVortexSession};
 use shardloom_exec::compute_pool::CancellationToken;
@@ -131,7 +131,8 @@ pub(super) fn write_primitive_with_source(
 }
 
 /// Write a bounded set of outputs using the supplied existing native adapter.
-/// Query execution is replayed once per target; no result rows are cached.
+/// The supplied callback runs once for each private file. Built-in query
+/// writers use one native result and retain their verified handles directly.
 /// # Errors
 /// Rejects duplicate, existing or unsafe destinations before adapter work.
 /// Adapter failures leave final targets absent. A late publication failure
@@ -155,19 +156,51 @@ pub(super) struct Staged<T> {
 pub(super) fn stage<T>(
     targets: &[(PathBuf, Format)],
     overwrite: bool,
-    mut validate: impl FnMut(&Path) -> Result<()>,
-    mut write: impl FnMut(&Path, Format) -> Result<T>,
+    validate: impl FnMut(&Path) -> Result<()>,
+    write: impl FnMut(&Path, Format) -> Result<T>,
 ) -> Result<Staged<T>> {
-    let plans = plan_targets(targets, overwrite, &mut validate)?;
+    stage_with(targets, overwrite, validate, write, |path, result| {
+        let owner = OwnedOutput::from_completed_staging(path)?;
+        Ok(PendingOutput { owner, result })
+    })
+}
+
+/// Internal adapters return the original verified handle. Only path-only
+/// callbacks need to adopt an already completed file.
+#[cfg(feature = "vortex-write")]
+pub(super) fn stage_owned<T>(
+    targets: &[(PathBuf, Format)],
+    overwrite: bool,
+    validate: impl FnMut(&Path) -> Result<()>,
+    write: impl FnMut(&Path, Format) -> Result<PendingOutput<T>>,
+) -> Result<Staged<T>> {
+    stage_with(targets, overwrite, validate, write, |_, pending| {
+        Ok(pending)
+    })
+}
+
+fn stage_with<T, R>(
+    targets: &[(PathBuf, Format)],
+    overwrite: bool,
+    validate: impl FnMut(&Path) -> Result<()>,
+    mut write: impl FnMut(&Path, Format) -> Result<R>,
+    adopt: impl Fn(&Path, R) -> Result<PendingOutput<T>>,
+) -> Result<Staged<T>> {
+    let plans = plan_targets(targets, overwrite, validate)?;
     let mut staged = Vec::with_capacity(targets.len());
     let mut results = Vec::with_capacity(targets.len());
     for (plan, (_, format)) in plans.iter().zip(targets) {
         let directory = Directory::new(&plan.parent_path)?;
+        let parent = parent_identity(&plan.target_path)?;
         let path = directory.path.join("payload");
-        let result = write(&path, *format)?;
-        let output = OwnedOutput::from_completed_staging(&plan.target_path, &path)?;
+        let completed = write(&path, *format)?;
+        // Reject a moved or substituted directory before a path-only callback
+        // can transfer ownership of someone else's file to cleanup.
+        directory.validate()?;
+        let PendingOutput { mut owner, result } = adopt(&path, completed)?;
+        owner.bind_destination(&path, &plan.target_path, parent)?;
         results.push(result);
-        staged.push((output, directory));
+        staged.push((owner, directory));
     }
     Ok(Staged {
         plans,
@@ -186,35 +219,78 @@ impl<T> Staged<T> {
         for plan in &self.plans {
             validate(&plan.target_path)?;
         }
-        for (index, (output, _directory)) in self.outputs.iter_mut().enumerate() {
-            // The preceding publication may have raced cancellation or a
-            // generation change. Recheck before exposing another target and
-            // preserve the same partial-publication evidence on either error.
-            let ready = if index == 0 {
-                Ok(())
-            } else {
+        // Do this after the last callback. Even the final validation can
+        // reveal a conflict or change an earlier staged output.
+        for (plan, (output, directory)) in self.plans.iter().zip(&self.outputs) {
+            directory
+                .validate()
+                .and_then(|()| output.check_ready())
+                .map_err(|error| {
+                    failed(&format!(
+                        "cannot publish {}: {error}",
+                        plan.target_path.display()
+                    ))
+                })?;
+        }
+        for index in 0..self.outputs.len() {
+            if index > 0 {
                 validate(&self.plans[index].target_path)
-            };
-            if let Err(error) = ready.and_then(|()| output.commit()) {
-                let published = self.plans[..index]
-                    .iter()
-                    .map(|plan| plan.target_path.display().to_string())
-                    .collect::<Vec<_>>();
-                let message = format!(
-                    "fanout publication failed at {}: {error}; previously published complete outputs are preserved: {published:?}; inspect the failing target before retrying",
-                    self.plans[index].target_path.display()
-                );
-                return Err(match error {
-                    ShardLoomError::MemoryReservationDenied(_) => {
-                        ShardLoomError::MemoryReservationDenied(message)
-                    }
-                    ShardLoomError::Timeout(_) => ShardLoomError::Timeout(message),
-                    ShardLoomError::Cancelled(_) => ShardLoomError::Cancelled(message),
-                    _ => failed(&message),
-                });
+                    .map_err(|error| self.publication_error(index, &error))?;
+                self.validate_published(index)?;
             }
+            let (output, directory) = &mut self.outputs[index];
+            directory
+                .validate()
+                .and_then(|()| output.commit())
+                .map_err(|error| self.publication_error(index, &error))?;
+        }
+        // A single commit already checked its own name. For a group, a
+        // failure now needs to identify every link, including the last one.
+        if self.outputs.len() > 1 {
+            self.validate_published(self.outputs.len())?;
         }
         Ok(self.results)
+    }
+
+    fn published_paths(&self, count: usize) -> Vec<String> {
+        self.plans[..count]
+            .iter()
+            .map(|plan| plan.target_path.display().to_string())
+            .collect()
+    }
+
+    fn validate_published(&self, count: usize) -> Result<()> {
+        for (output, _) in &self.outputs[..count] {
+            if let Err(error) = output.validate_published() {
+                return Err(failed(&format!(
+                    "fanout publication cannot be confirmed: {error}; inspect previously published paths before retrying: {:?}",
+                    self.published_paths(count)
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    fn publication_error(&self, index: usize, error: &ShardLoomError) -> ShardLoomError {
+        let prior = match self.validate_published(index) {
+            Ok(()) => format!(
+                "previously published complete outputs are preserved: {:?}",
+                self.published_paths(index)
+            ),
+            Err(changed) => changed.to_string(),
+        };
+        let message = format!(
+            "fanout publication failed at {}: {error}; {prior}; inspect the failing target before retrying",
+            self.plans[index].target_path.display()
+        );
+        match error {
+            ShardLoomError::MemoryReservationDenied(_) => {
+                ShardLoomError::MemoryReservationDenied(message)
+            }
+            ShardLoomError::Timeout(_) => ShardLoomError::Timeout(message),
+            ShardLoomError::Cancelled(_) => ShardLoomError::Cancelled(message),
+            _ => failed(&message),
+        }
     }
 }
 
@@ -253,10 +329,22 @@ fn plan_targets(
                 "atomic generation-conditional replacement is unavailable for an existing destination; choose a new output path",
             ));
         }
-        if !seen.insert(plan.target_path.to_string_lossy().to_lowercase()) {
+        let key = PathBuf::from(plan.target_path.to_string_lossy().to_lowercase());
+        if !seen.insert(key) {
             return Err(failed("output fanout destinations must be distinct"));
         }
         plans.push(plan);
+    }
+    // No ordering can publish both a file and one of its descendants.
+    // Compare components so sibling names such as "one" and "one-more" work.
+    if seen.iter().any(|path| {
+        path.ancestors()
+            .skip(1)
+            .any(|ancestor| seen.contains(ancestor))
+    }) {
+        return Err(failed(
+            "an output fanout destination cannot be another target's directory",
+        ));
     }
     Ok(plans)
 }
@@ -280,18 +368,27 @@ impl Directory {
             .create(&path)
             .map_err(|error| io_error(&error))?;
         let metadata = fs::symlink_metadata(&path).map_err(|error| io_error(&error))?;
+        if !metadata.is_dir() {
+            return Err(failed("staging path is not a private directory"));
+        }
         Ok(Self {
             path,
             identity: (metadata.dev(), metadata.ino()),
         })
     }
+
+    fn validate(&self) -> Result<()> {
+        let metadata = fs::symlink_metadata(&self.path).map_err(|error| io_error(&error))?;
+        if !metadata.is_dir() || (metadata.dev(), metadata.ino()) != self.identity {
+            return Err(failed("staging directory identity changed"));
+        }
+        Ok(())
+    }
 }
 
 impl Drop for Directory {
     fn drop(&mut self) {
-        if fs::symlink_metadata(&self.path).is_ok_and(|metadata| {
-            metadata.is_dir() && (metadata.dev(), metadata.ino()) == self.identity
-        }) {
+        if self.validate().is_ok() {
             // OwnedOutput removes only the payload generation it adopted.
             // Preserve unknown files or a replaced payload, even in our directory.
             let _ = fs::remove_dir(&self.path);

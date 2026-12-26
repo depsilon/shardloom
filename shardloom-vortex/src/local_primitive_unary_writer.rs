@@ -38,7 +38,7 @@ impl PreparedVortexUnary {
             .transpose()
             .map_err(super::vortex_error)?;
         if self.bound.pivot.is_some() {
-            return self.session.with_sources_execution(
+            let (pending, execution) = self.session.with_sources_execution(
                 std::slice::from_ref(&self.source),
                 cancellation,
                 |context| {
@@ -78,7 +78,7 @@ impl PreparedVortexUnary {
                         delivered = true;
                         Ok(())
                     };
-                    let report = super::super::completed_result::write_stream_admitted(
+                    let pending = super::super::completed_result::stage_stream(
                         plan,
                         &self.bound.request,
                         path,
@@ -92,9 +92,12 @@ impl PreparedVortexUnary {
                     if !delivered {
                         return Err(failed("pivot result producer did not complete"));
                     }
-                    Ok(self.writer_report(report, completed.execution.report))
+                    Ok((pending, completed.execution.report))
                 },
-            );
+            )?;
+            self.source.validate_generation()?;
+            cancellation.check()?;
+            return Ok(self.writer_report(pending.publish()?, execution));
         }
         let upper_rows = self.upper_output_rows()?;
         let plan = super::super::native_sink::NativeSinkPlan::produced(
@@ -117,7 +120,7 @@ impl PreparedVortexUnary {
                 })?);
                 Ok(())
             };
-        let report = super::super::completed_result::write_stream(
+        let pending = super::super::completed_result::stage_stream(
             plan,
             &self.bound.request,
             path,
@@ -126,11 +129,13 @@ impl PreparedVortexUnary {
             self.policy,
             &mut producer,
             cancellation,
+            None,
         )?;
         let execution = executed
             .ok_or_else(|| failed("result producer did not complete"))?
             .report;
-        Ok(self.writer_report(report, execution))
+        cancellation.check()?;
+        Ok(self.writer_report(pending.publish()?, execution))
     }
 
     fn writer_report(
@@ -138,29 +143,13 @@ impl PreparedVortexUnary {
         mut report: VortexLocalPrimitiveRowExportReport,
         execution: super::VortexLocalPrimitiveExecutionReport,
     ) -> VortexLocalPrimitiveRowExportReport {
-        report.rows_scanned = execution.rows_scanned;
-        report.arrays_read_count = execution.arrays_read_count;
-        report.max_chunk_rows = execution.max_chunk_rows;
         report.pre_limit_result_row_count = execution
             .source_order_limit_input_rows
             .unwrap_or(report.rows_written);
         if let Some(evidence) = report.evidence.native_array_sink.as_mut() {
             evidence.pre_limit_result_row_count_exact = self.bound.exact_count();
         }
-        report.state_budget = execution.state_budget;
-        report.physical_policy = execution.physical_policy;
-        report.source_order_limit_requested = execution.source_order_limit_requested;
-        report.evidence.upstream_scan_called = execution.upstream_scan_called;
-        report.evidence.side_effects.data_read |= execution.data_read;
-        report.evidence.side_effects.data_decoded |= execution.data_decoded;
-        report.evidence.side_effects.data_materialized |= execution.data_materialized;
-        report.evidence.side_effects.row_read |= execution.row_read;
-        report.evidence.pushdown = super::super::VortexLocalPrimitiveRowExportPushdownEvidence {
-            filter_pushdown_applied: execution.filter_pushdown_applied,
-            projection_pushdown_applied: execution.projection_pushdown_applied,
-            source_order_limit_applied: execution.source_order_limit_applied,
-        };
-        report
+        report.with_producer(execution)
     }
 
     fn upper_output_rows(&self) -> Result<u64> {

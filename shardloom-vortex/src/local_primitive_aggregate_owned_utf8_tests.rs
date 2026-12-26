@@ -322,8 +322,12 @@ fn owned_utf8_count_exact_interned_counts_keep_u64_and_reject_unfinished_sketche
 
 #[test]
 fn owned_utf8_count_cloned_children_and_slices_outlive_source_and_result() {
+    use vortex::array::VortexSessionExecute as _;
+
     let fixture = Fixture::new();
-    let path = text_source(&fixture, vec![strings(&["東京", "é", "東京", "", "é"])]);
+    let values = ["東京", "é", "東京", "", "é"];
+    let expected = text_oracle(&values, 0, 3);
+    let path = text_source(&fixture, vec![strings(&values)]);
     let query = text_request(&path, 0, 3, false);
     let prepared = prepare_aggregate(
         &query,
@@ -334,17 +338,26 @@ fn owned_utf8_count_cloned_children_and_slices_outlive_source_and_result() {
     let result = prepared.execute_owned().unwrap();
     let array = result.result.arrays()[0].clone();
     let fields = array.as_opt::<Struct>().unwrap();
-    assert_eq!(
-        native_rows(&array, KEY, COUNT),
-        text_oracle(&["東京", "é", "東京", "", "é"], 0, 3)
-    );
+    assert_eq!(native_rows(&array, KEY, COUNT), expected);
     let child = fields.unmasked_field(0).clone();
     let retained_child = child.clone();
     assert!(ArrayRef::ptr_eq(&child, &retained_child));
     let slice = child.slice(1..3).unwrap();
     drop(prepared);
     fs::remove_file(path).unwrap();
-    drop(result);
+    // Consume the original result while a separate reader retains a slice.
+    let target = fixture.0.join("retained.vortex");
+    let report = result
+        .write(
+            &target,
+            runtime::VortexLocalPrimitiveRowExportFormat::Vortex,
+            false,
+        )
+        .unwrap();
+    assert_eq!(report.rows_written, 3);
+    let sink = report.evidence.native_array_sink.unwrap();
+    assert!(sink.dtype_and_row_count_validated && sink.source_generation_validated);
+    assert_eq!(sink.scalar_values_materialized, 0);
     drop(array);
     let bytes = child.nbytes();
     assert!(memory.snapshot().reserved_bytes >= bytes);
@@ -353,8 +366,28 @@ fn owned_utf8_count_cloned_children_and_slices_outlive_source_and_result() {
     drop(retained_child);
     assert!(memory.snapshot().reserved_bytes >= bytes);
     assert_eq!(slice.len(), 2);
+    let session = VortexSession::default();
+    let mut context = session.create_execution_ctx();
+    for (row, (key, _)) in expected[1..].iter().enumerate() {
+        let value = slice.execute_scalar(row, &mut context).unwrap();
+        assert_eq!(value.as_utf8().value().unwrap().as_str(), key.as_str());
+    }
     drop(slice);
     assert_eq!(memory.snapshot().reserved_bytes, 0);
+
+    let reader = ResidentVortexSession::new(16 << 20, 1).unwrap();
+    let reopened = reader
+        .prepare_file(&target)
+        .unwrap()
+        .prepare_projection(&[KEY, COUNT], 8, 64 << 10)
+        .unwrap()
+        .execute()
+        .unwrap();
+    let rows = expected
+        .into_iter()
+        .map(|(key, count)| serde_json::json!({KEY:key, COUNT:count}))
+        .collect::<Vec<_>>();
+    assert_eq!(rendered(&reopened), serde_json::json!(rows));
 }
 
 #[test]

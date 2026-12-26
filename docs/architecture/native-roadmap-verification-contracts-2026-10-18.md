@@ -142,7 +142,18 @@ Protect complete retained native output and failure-safe publication foundations
 ```sh
 cargo test -p shardloom-vortex --features release-user-surfaces --lib owned_count_native_sink_preserves_all_values_after_source_drop_and_existing_destination -- --nocapture > "$SHARDLOOM_ROADMAP_EVIDENCE_ROOT/perf-07-retention.log" 2>&1
 cargo test -p shardloom-vortex --features release-user-surfaces --lib corrupt_or_cancelled_publication_removes_owned_staging_and_preserves_generation -- --nocapture > "$SHARDLOOM_ROADMAP_EVIDENCE_ROOT/perf-07-publication.log" 2>&1
+cargo test -p shardloom-vortex --features release-user-surfaces --lib publication_generation_ -- --nocapture > "$SHARDLOOM_ROADMAP_EVIDENCE_ROOT/perf-07-generation.log" 2>&1
+cargo test -p shardloom-vortex --features release-user-surfaces --lib owned_utf8_count_cloned_children_and_slices_outlive_source_and_result -- --nocapture > "$SHARDLOOM_ROADMAP_EVIDENCE_ROOT/perf-07-slices.log" 2>&1
+cargo test -p shardloom-vortex --features release-user-surfaces --lib result_stream_public_exact_distinct_spill_writes_native_columns_and_cleans_runs -- --nocapture > "$SHARDLOOM_ROADMAP_EVIDENCE_ROOT/perf-07-spill.log" 2>&1
+cargo test -p shardloom-vortex --features release-user-surfaces --lib fanout_cancellation_between_commits_leaves_a_reopenable_vortex_result -- --nocapture > "$SHARDLOOM_ROADMAP_EVIDENCE_ROOT/perf-07-partial.log" 2>&1
 ```
+
+Check that the generation filter runs the single-file, mixed-format and failure
+cases. Reopen every file on the success path. On partial publication, verify the
+contents of the earlier file and the absence of later targets. Check spill
+ownership in both the execution and writer reports, including cleanup of runs.
+The [recovery guide](../reference/resident-native-results.md#local-file-publication-and-recovery)
+describes what a caller can establish from each outcome.
 
 Deliver `perf-07-acceptance.json` with complete write/reopen values, source/result drop and slice lifetime, copy/decode counters, late failure/cancel cleanup, competing-writer and generation-conditional replacement cases. Distinguish single-file visibility/durability from multi-output recovery or group atomicity. Existing new-target publication does not prove replacement.
 

@@ -627,35 +627,25 @@ impl PreparedCompatibilityExport {
         output: &Path,
         overwrite: bool,
     ) -> Result<CompletedCompatibilityExport> {
-        self.write_controlled(output, overwrite, &CancellationToken::default())
+        self.write_observed(output, overwrite, |_| Ok(()))
     }
 
-    #[cfg(feature = "vortex-write")]
-    pub(super) fn write_controlled(
+    pub(super) fn stage(
         &self,
         output: &Path,
         overwrite: bool,
-        cancellation: &CancellationToken,
-    ) -> Result<CompletedCompatibilityExport> {
-        self.write_produced_observed(output, overwrite, None, cancellation, None, |_| Ok(()))
-    }
-
-    pub(super) fn write_produced(
-        &self,
-        output: &Path,
-        overwrite: bool,
-        producer: &mut native_sink::ArrayProducer<'_>,
+        producer: Option<&mut native_sink::ArrayProducer<'_>>,
         cancellation: &CancellationToken,
         admitted: Option<&crate::resident_session::NativeExecutionContext<'_>>,
-    ) -> Result<CompletedCompatibilityExport> {
-        self.write_produced_observed(
-            output,
-            overwrite,
-            Some(producer),
-            cancellation,
-            admitted,
-            |_| Ok(()),
-        )
+    ) -> Result<native_sink::PendingOutput<VortexLocalPrimitiveRowExportReport>> {
+        let pending =
+            self.stage_observed(output, overwrite, producer, cancellation, admitted, |_| {
+                Ok(())
+            })?;
+        Ok(native_sink::PendingOutput {
+            owner: pending.owner,
+            result: pending.result.report,
+        })
     }
 
     #[cfg(all(test, feature = "vortex-write"))]
@@ -665,18 +655,19 @@ impl PreparedCompatibilityExport {
         overwrite: bool,
         after_batch: impl FnMut(u64) -> Result<()>,
     ) -> Result<CompletedCompatibilityExport> {
-        self.write_produced_observed(
+        self.stage_observed(
             output,
             overwrite,
             None,
             &CancellationToken::default(),
             None,
             after_batch,
-        )
+        )?
+        .publish()
     }
 
     #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
-    fn write_produced_observed(
+    fn stage_observed(
         &self,
         output_path: &Path,
         overwrite: bool,
@@ -684,7 +675,7 @@ impl PreparedCompatibilityExport {
         cancellation: &CancellationToken,
         admitted: Option<&crate::resident_session::NativeExecutionContext<'_>>,
         mut after_batch: impl FnMut(u64) -> Result<()>,
-    ) -> Result<CompletedCompatibilityExport> {
+    ) -> Result<native_sink::PendingOutput<CompletedCompatibilityExport>> {
         cancellation.check()?;
         self.limits.check()?;
         self.plan.validate_destination(output_path)?;
@@ -709,7 +700,7 @@ impl PreparedCompatibilityExport {
         let mut arrays = 0_usize;
         let mut max_rows = 0_usize;
         let mut stopped = false;
-        self.plan.source.with_native_execution_or_admitted(
+        let generation = self.plan.source.with_native_execution_or_admitted(
             cancellation,
             admitted,
             |file, execution| {
@@ -791,6 +782,7 @@ impl PreparedCompatibilityExport {
                 writer.finish()?;
                 self.limits.check()?;
                 output.file.sync_all().map_err(vortex_error)?;
+                let generation = output.before_readback()?;
                 validate_reopen(
                     &output.temporary,
                     self.format,
@@ -798,15 +790,14 @@ impl PreparedCompatibilityExport {
                     rows,
                     &self.limits,
                 )?;
-                Ok(())
+                Ok(generation)
             },
         )?;
-        work.output_bytes = output.file.metadata().map_err(vortex_error)?.len();
-        let checksum = output.checksum()?;
+        work.output_bytes = generation.len;
+        let checksum = output.checksum_for(generation)?;
         self.limits.check()?;
         cancellation.check()?;
         self.plan.source.validate_generation()?;
-        output.commit()?;
         let before_limit = if self.plan.source.is_produced() {
             rows
         } else if self.plan.metadata_pruned {
@@ -866,7 +857,7 @@ impl PreparedCompatibilityExport {
             },
             compatibility: Some(work.clone()),
         });
-        Ok(CompletedCompatibilityExport {
+        let result = CompletedCompatibilityExport {
             report: VortexLocalPrimitiveRowExportReport {
                 status: VortexLocalPrimitiveExecutionStatus::Executed,
                 primitive_kind: self.kind,
@@ -889,6 +880,10 @@ impl PreparedCompatibilityExport {
             },
             #[cfg(all(test, feature = "vortex-write"))]
             work,
+        };
+        Ok(native_sink::PendingOutput {
+            owner: output,
+            result,
         })
     }
 }

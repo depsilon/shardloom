@@ -379,6 +379,7 @@ fn native_relational_spill_writes_complete_ordered_output_through_all_eight_sink
         );
         let spill = written.execution.spill.as_ref().unwrap();
         assert!(spill.runs_written > 1);
+        assert!(written.output.evidence.side_effects.spill_io_performed);
         assert!(spill.owned_cleanup_completed);
         assert!(spill.peak_disk_bytes <= spill.quota_bytes);
         if format == Format::Csv {
@@ -730,6 +731,125 @@ fn native_relational_every_writer_checks_original_preparation_source_through_com
             assert_eq!(fs::read_dir(&source.0).unwrap().count(), 1);
         }
     }
+}
+
+#[test]
+fn publication_generation_single_and_mixed_writers_wait_for_reports_and_cancellation() {
+    for count in [1, 3] {
+        for cancel in [false, true] {
+            let fixture = Fixture::new(keyed(&[Some(2), None, Some(1)], &[10, 11, 12]), 1);
+            let prepared = prepare_relational(&fixture.scan(), policy()).unwrap();
+            let baseline = prepared.snapshot().reserved_without_source_segment_cache();
+            let targets = [Format::Vortex, Format::Parquet, Format::Jsonl]
+                .map(|format| (fixture.0.join(format.as_str()), format));
+            let targets = &targets[..count];
+            let token = CancellationToken::default();
+            let mut attempts = 0;
+            let result =
+                prepared.write_many_with_completion(targets, false, &token, None, |execution| {
+                    attempts += 1;
+                    assert_eq!(execution.output_rows, 3);
+                    if cancel {
+                        token.cancel();
+                        Ok(())
+                    } else {
+                        Err(shardloom_core::ShardLoomError::MemoryReservationDenied(
+                            "injected report denial".into(),
+                        ))
+                    }
+                });
+            let error = result
+                .err()
+                .expect("reports must succeed before publication");
+            assert_eq!(attempts, 1);
+            if cancel {
+                assert_eq!(error.to_diagnostic().code.as_str(), "SL_CANCELLED");
+            } else {
+                assert!(
+                    matches!(
+                        error,
+                        shardloom_core::ShardLoomError::MemoryReservationDenied(_)
+                    ),
+                    "{error}"
+                );
+            }
+            assert!(
+                targets.iter().all(|(path, _)| !path.exists()),
+                "{count}: {error}"
+            );
+            assert_eq!(fs::read_dir(&fixture.0).unwrap().count(), 1);
+            assert_eq!(
+                prepared.snapshot().reserved_without_source_segment_cache(),
+                baseline
+            );
+        }
+    }
+}
+
+#[test]
+fn publication_generation_mixed_replay_keeps_original_writer_files_through_completion() {
+    use sha2::{Digest as _, Sha256};
+    let fixture = Fixture::new(keyed(&[Some(2), None, Some(1)], &[10, 11, 12]), 1);
+    let prepared = prepare_relational(&fixture.scan(), policy()).unwrap();
+    let dtype = prepared.output_dtype().unwrap();
+    let targets = [Format::Vortex, Format::Parquet, Format::Jsonl]
+        .map(|format| (fixture.0.join(format.as_str()), format));
+    let (result, ()) = prepared
+        .write_many_with_completion(
+            &targets,
+            false,
+            &CancellationToken::default(),
+            None,
+            |execution| {
+                assert_eq!(execution.output_rows, 3);
+                assert!(targets.iter().all(|(path, _)| !path.exists()));
+                let mut count = 0;
+                for entry in fs::read_dir(&fixture.0).unwrap() {
+                    let dir = entry.unwrap().path();
+                    if !dir.is_dir() {
+                        continue;
+                    }
+                    // No intermediate payload link, reopen or second unlink.
+                    let files = fs::read_dir(&dir)
+                        .unwrap()
+                        .map(|entry| entry.unwrap().path())
+                        .collect::<Vec<_>>();
+                    assert_eq!(files.len(), 1);
+                    assert_eq!(
+                        files[0],
+                        crate::local_primitives::temporary_output_path(&dir.join("payload"))
+                            .unwrap()
+                    );
+                    count += 1;
+                }
+                assert_eq!(count, targets.len());
+                Ok(())
+            },
+        )
+        .unwrap();
+    assert_eq!(result.replay.unwrap().replays, targets.len());
+    assert_eq!(prepared.snapshot().completed_executions, 1);
+    assert_eq!(result.outputs.len(), targets.len());
+    for ((path, format), output) in targets.iter().zip(result.outputs) {
+        let evidence = output.evidence.native_array_sink.unwrap();
+        assert_eq!(output.output_path, path.display().to_string());
+        let mut digest = String::with_capacity(64);
+        for byte in Sha256::digest(fs::read(path).unwrap()) {
+            use std::fmt::Write as _;
+            write!(&mut digest, "{byte:02x}").unwrap();
+        }
+        assert_eq!(digest, evidence.output_sha256);
+        assert!(!output.evidence.side_effects.fallback_attempted);
+        assert_eq!(
+            read_rows(path, *format, &dtype),
+            [
+                serde_json::json!({"entity":2,"amount":10}),
+                serde_json::json!({"entity":null,"amount":11}),
+                serde_json::json!({"entity":1,"amount":12}),
+            ],
+        );
+    }
+    assert_eq!(fs::read_dir(&fixture.0).unwrap().count(), targets.len() + 1);
 }
 
 #[test]

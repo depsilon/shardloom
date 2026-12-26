@@ -34,23 +34,9 @@ impl WrittenVortexRelational {
 }
 
 impl ExecutedVortexRelational {
-    pub(in crate::local_primitives) fn annotate_output(
-        &self,
-        report: &mut VortexLocalPrimitiveRowExportReport,
-    ) {
+    fn annotate_output(&self, report: &mut VortexLocalPrimitiveRowExportReport) {
         let source = &self.native_io_certificate.side_effects;
-        let output = &mut report.evidence.side_effects;
-        output.data_read |= source.data_read;
-        output.data_decoded |= source.data_decoded;
-        output.data_materialized |= source.data_materialized;
-        output.row_read |= source.row_read;
-        output.arrow_converted |= source.arrow_converted;
-        output.object_store_io |= source.object_store_io;
-        output.write_io |= source.write_io;
-        output.spill_io_performed |= source.spill_io_performed;
-        output.external_effects_executed |= source.external_effects_executed;
-        output.fallback_attempted |= source.fallback_attempted;
-        output.fallback_execution_allowed |= source.fallback_execution_allowed;
+        report.record_effects(source);
         report.evidence.upstream_scan_called |= source.data_read;
     }
 }
@@ -133,9 +119,25 @@ impl PreparedVortexRelational {
     ) -> Result<WrittenVortexRelational> {
         #[cfg(feature = "vortex-write")]
         let cancellation = &super::BoundSpill::token(self.spill.as_ref(), cancellation);
+        self.write_one_with_completion(path, format, overwrite, cancellation, input, |_| Ok(()))
+            .map(|(written, ())| written)
+    }
+
+    /// A direct stream and a one-element fanout share the same commit point.
+    /// Keep the file private through I/O drain, report admission and final validation.
+    #[allow(clippy::too_many_arguments)]
+    fn write_one_with_completion<T>(
+        &self,
+        path: &std::path::Path,
+        format: VortexLocalPrimitiveRowExportFormat,
+        overwrite: bool,
+        cancellation: &CancellationToken,
+        input: Option<super::batch_input::Provider<'_>>,
+        prepare_reports: impl FnOnce(&ExecutedVortexRelational) -> Result<T>,
+    ) -> Result<(WrittenVortexRelational, T)> {
         let sampling = self.begin_sampling_call()?;
         self.validate_batch_provider(input.is_some())?;
-        let mut written =
+        let (mut execution, pending) =
             self.session
                 .with_sources_execution(&self.sources, cancellation, |context| {
                     self.with_bound_root(context, input, |root, metrics| {
@@ -190,7 +192,7 @@ impl PreparedVortexRelational {
                 )?);
                 Ok(())
             };
-                        let mut output = super::super::completed_result::write_stream_admitted(
+                        let mut pending = super::super::completed_result::stage_stream(
                             plan,
                             &request,
                             path,
@@ -205,18 +207,21 @@ impl PreparedVortexRelational {
                             .ok_or_else(|| failed("relational producer did not complete"))?;
                         let mut execution = execution.finish_file_evidence(context)?;
                         execution.written_schema = Some(schema);
-                        debug_assert_eq!(execution.output_rows, output.rows_written);
-                        output.rows_scanned = execution.scan_rows_delivered;
-                        output.arrays_read_count = arrays_read;
-                        Ok(WrittenVortexRelational { execution, output })
+                        debug_assert_eq!(execution.output_rows, pending.result.rows_written);
+                        pending.result.rows_scanned = execution.scan_rows_delivered;
+                        pending.result.arrays_read_count = arrays_read;
+                        Ok((execution, pending))
                     })
                 })?;
-        written.execution.runtime = self.snapshot();
+        execution.runtime = self.snapshot();
+        let reports = prepare_reports(&execution)?;
+        self.validate_writer_destination(path, cancellation)?;
+        let mut output = pending.publish()?;
+        execution.annotate_output(&mut output);
         sampling.complete();
-        Ok(written)
+        Ok((WrittenVortexRelational { execution, output }, reports))
     }
 
-    #[cfg(feature = "vortex-write")]
     fn validate_writer_destination(
         &self,
         path: &std::path::Path,
