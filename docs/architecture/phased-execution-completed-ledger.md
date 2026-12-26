@@ -23,6 +23,62 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 shared join domains on December 26
+
+- [x] Retained four consecutive builds on the [complete comparison](../benchmarks/overall-workload-2026-12-22/README.md).
+  Each matched all 444 answers. Each improved the 111-statement Parquet
+  workflow against its own parent. The [latest table](../benchmarks/overall-workload-2026-12-22/conditional-counted-joins/timings.md)
+  keeps the four inputs and 109 common competitor cases separate.
+- [x] Used [necessary text predicates](../benchmarks/overall-workload-2026-12-22/join-domain-propagation/README.md)
+  on either side of a disjunction, retaining the correlated condition.
+  Reused [sealed dimension keys](../benchmarks/overall-workload-2026-12-22/shared-group-domains/README.md)
+  before grouping a repeated input. The independent case reduced
+  contributions from 4,881,060 to 4,823 while preserving duplicates.
+- [x] Used a [filtered probe](../benchmarks/overall-workload-2026-12-22/selective-probe-domains/README.md)
+  to restrict an earlier inner join. The independent case transferred
+  2,464 matches instead of 664,000. Allowed [checked conditions](../benchmarks/overall-workload-2026-12-22/conditional-counted-joins/README.md)
+  on grouped left counts. Direct Vortex preserved the same 1,248,349
+  logical matches across 61 batches instead of 620. Unproved values
+  keep evaluation in the original matched positions.
+
+#### Item 20 shared TPC-H decisions on December 26
+
+- [x] Recorded [nine trials](../benchmarks/overall-workload-2026-12-22/README.md)
+  after the decimal blocks build. Each measured 111 statements on four
+  inputs with all 444 answers verified. The original Parquet workflow rule
+  retained six and rejected three. The [measurements at that step](../benchmarks/overall-workload-2026-12-22/join-match-screening/timings.md)
+  include the saved local competitors and separate setup costs.
+- [x] Retained [range consumers](../benchmarks/overall-workload-2026-12-22/shared-range-consumers/README.md),
+  [count weights](../benchmarks/overall-workload-2026-12-22/weighted-join-counts/README.md),
+  [selection before transfer](../benchmarks/overall-workload-2026-12-22/selected-join-output/README.md),
+  [typed decimal arithmetic](../benchmarks/overall-workload-2026-12-22/typed-decimal-arithmetic/README.md)
+  and [shared text alternatives](../benchmarks/overall-workload-2026-12-22/shared-text-alternatives/README.md).
+  The earlier [decimal selection](../benchmarks/overall-workload-2026-12-22/bounded-coefficients/README.md)
+  and [grouped pair table](../benchmarks/overall-workload-2026-12-22/grouped-integer-pairs/README.md)
+  did less work on individual statements but missed the full target.
+- [x] Kept the [page compaction loss](../benchmarks/overall-workload-2026-12-22/joined-key-selection/README.md)
+  separate from [filtering before position writes](../benchmarks/overall-workload-2026-12-22/join-match-screening/README.md).
+  Both used the same retained parent. The second design improved Q05
+  and the complete workflow on each input. Neither version changes the
+  exact downstream equality test.
+
+#### Item 20 shared execution decisions on December 25
+
+- [x] Reconciled the [last complete ClickBench pass](clickbench-shared-execution-review-2026-12-22.md#which-historical-run-was-last)
+  and [144 source-aware observations](source-aware-execution-review-2026-12-13.md#what-the-original-source-aware-trials-measured)
+  with current execution. Checked 125 combinations of entry point, input
+  and grouped query shape on the installed build.
+- [x] Established the [shared ownership control](../benchmarks/overall-workload-2026-12-22/shared-ownership/README.md).
+  It spans several changes and preserves the loss in its original comparison.
+  The [rejected direct reduction](../benchmarks/overall-workload-2026-12-22/validated-join-extrema/README.md)
+  restored the expected input restrictions and lost the full comparison.
+- [x] Retained [compact grouped totals](../benchmarks/overall-workload-2026-12-22/compact-grouped-totals/README.md),
+  [ordered group boundaries](../benchmarks/overall-workload-2026-12-22/ordered-group-ranges/README.md)
+  and [bounded decimal blocks](../benchmarks/overall-workload-2026-12-22/decimal-block-totals/README.md).
+  Each verified all 444 answers and improved the complete 111-call Parquet
+  workflow against the preceding retained build. The ordered group entry
+  records a slower direct Vortex cohort.
+
 #### Release and shared integrations through December 25
 
 - [x] **Installed technical preview.** The [1.4.0 publication record](../release/v1.4.0-publication-verification.md)

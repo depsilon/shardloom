@@ -583,6 +583,124 @@ if loaded:
         self.check_reader_pair("grouped-validation", "vortex", (
             (23_089_546_126, 23_597_784_749), (23_739_791_210, 24_258_268_591)))
 
+    def test_shared_group_and_join_work_replays_actual_parents(self):
+        root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
+        # A correctness reset retains its generated timing loss. The rejected
+        # join strategy never becomes the parent of the grouped reducer.
+        for parent, name, verdict, expected in [
+            ("shared-witness-index", "shared-ownership", "drop", {
+                "ShardLoom": (10_737_499_497, 11_157_397_334),
+                "Vortex": (19_334_903_498, 19_873_011_623),
+                "ORC": (15_043_818_625, 15_443_864_088),
+                "IPC": (11_000_454_950, 11_487_483_043),
+            }),
+            ("shared-ownership", "validated-join-extrema", "drop", {
+                "ShardLoom": (10_858_916_657, 11_288_636_416),
+                "Vortex": (18_926_548_791, 19_446_791_042),
+                "ORC": (14_986_127_588, 15_396_491_624),
+                "IPC": (10_231_014_506, 10_641_916_916),
+            }),
+            ("shared-ownership", "compact-grouped-totals", "retain", {
+                "ShardLoom": (10_436_612_627, 10_838_480_577),
+                "Vortex": (18_891_400_082, 19_411_354_128),
+                "ORC": (14_835_162_332, 15_234_295_585),
+                "IPC": (10_213_658_422, 10_627_218_544),
+            }),
+            ("compact-grouped-totals", "ordered-group-ranges", "retain", {
+                "ShardLoom": (10_155_746_581, 10_557_341_747),
+                "Vortex": (23_068_741_625, 23_645_732_784),
+                "ORC": (14_432_233_215, 14_833_467_624),
+                "IPC": (10_033_249_913, 10_453_779_169),
+            }),
+            ("ordered-group-ranges", "decimal-block-totals", "retain", {
+                "ShardLoom": (9_862_277_496, 10_262_309_664),
+                "Vortex": (17_925_640_504, 18_441_541_994),
+                "ORC": (14_139_872_199, 14_521_007_963),
+                "IPC": (9_252_787_833, 9_645_154_253),
+            }),
+            ("decimal-block-totals", "shared-range-consumers", "retain", {
+                "ShardLoom": (9_794_705_377, 10_183_822_328),
+                "Vortex": (18_014_906_876, 18_521_090_005),
+                "ORC": (13_960_012_080, 14_337_496_244),
+                "IPC": (9_199_015_043, 9_572_082_786),
+            }),
+            ("shared-range-consumers", "bounded-coefficients", "drop", {
+                "ShardLoom": (9_796_709_046, 10_193_074_787),
+                "Vortex": (18_040_212_039, 18_551_359_828),
+                "ORC": (14_027_635_171, 14_407_405_039),
+                "IPC": (9_216_769_658, 9_593_457_708),
+            }),
+            ("shared-range-consumers", "weighted-join-counts", "retain", {
+                "ShardLoom": (9_577_240_752, 9_969_463_915),
+                "Vortex": (18_025_062_420, 18_528_943_120),
+                "ORC": (13_790_359_834, 14_168_055_334),
+                "IPC": (9_030_191_295, 9_403_778_077),
+            }),
+            ("weighted-join-counts", "selected-join-output", "retain", {
+                "ShardLoom": (9_563_080_577, 9_957_873_002),
+                "Vortex": (16_389_007_000, 16_895_964_458),
+                "ORC": (13_896_840_209, 14_277_740_131),
+                "IPC": (8_999_548_960, 9_374_270_216),
+            }),
+            ("selected-join-output", "typed-decimal-arithmetic", "retain", {
+                "ShardLoom": (9_383_147_879, 9_773_576_455),
+                "Vortex": (16_313_340_454, 16_820_128_335),
+                "ORC": (13_637_922_250, 14_017_951_208),
+                "IPC": (8_874_338_710, 9_248_996_917),
+            }),
+            ("typed-decimal-arithmetic", "grouped-integer-pairs", "drop", {
+                "ShardLoom": (9_411_278_925, 9_806_770_821),
+                "Vortex": (16_287_677_253, 16_795_340_042),
+                "ORC": (13_639_434_332, 14_021_001_337),
+                "IPC": (8_819_482_919, 9_195_828_379),
+            }),
+            ("typed-decimal-arithmetic", "shared-text-alternatives", "retain", {
+                "ShardLoom": (9_158_832_798, 9_552_009_795),
+                "Vortex": (16_115_738_502, 16_625_305_083),
+                "ORC": (13_447_042_547, 13_830_697_087),
+                "IPC": (8_608_225_256, 8_984_253_251),
+            }),
+            ("shared-text-alternatives", "joined-key-selection", "drop", {
+                "ShardLoom": (9_170_433_329, 9_563_692_377),
+                "Vortex": (15_369_172_791, 15_873_986_172),
+                "ORC": (13_356_127_291, 13_737_662_202),
+                "IPC": (8_590_065_203, 8_966_478_459),
+            }),
+            ("shared-text-alternatives", "join-match-screening", "retain", {
+                "ShardLoom": (9_084_994_675, 9_475_087_756),
+                "Vortex": (15_478_041_296, 15_981_073_378),
+                "ORC": (13_306_340_332, 13_685_695_592),
+                "IPC": (8_518_760_671, 8_894_631_120),
+            }),
+            ("join-match-screening", "join-domain-propagation", "retain", {
+                "ShardLoom": (8_783_625_710, 9_172_739_714),
+                "Vortex": (14_615_729_710, 15_118_610_125),
+                "ORC": (12_979_810_129, 13_360_237_633),
+                "IPC": (8_256_344_908, 8_634_175_876),
+            }),
+            ("join-domain-propagation", "shared-group-domains", "retain", {
+                "ShardLoom": (8_612_175_667, 9_008_318_252),
+                "Vortex": (14_509_970_830, 15_018_375_625),
+                "ORC": (12_963_737_206, 13_341_636_750),
+                "IPC": (8_049_915_254, 8_422_511_968),
+            }),
+            ("shared-group-domains", "selective-probe-domains", "retain", {
+                "ShardLoom": (8_318_309_409, 8_708_757_950),
+                "Vortex": (13_910_538_620, 14_412_661_461),
+                "ORC": (12_744_874_290, 13_127_455_125),
+                "IPC": (7_809_310_668, 8_186_508_754),
+            }),
+            ("selective-probe-domains", "conditional-counted-joins", "retain", {
+                "ShardLoom": (8_292_970_705, 8_687_353_336),
+                "Vortex": (13_615_202_922, 14_120_495_789),
+                "ORC": (12_569_794_457, 12_949_644_002),
+                "IPC": (7_752_610_211, 8_130_638_544),
+            }),
+        ]:
+            with self.subTest(trial=name):
+                self.check_transition(root / parent, root / name, 110, 0)
+                self.check_four_inputs(root / name, verdict, expected)
+
     def test_grouped_partials_and_disturbed_decimal_run_preserve_the_same_parent(self):
         root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
         parent = root / "shared-witness-index"

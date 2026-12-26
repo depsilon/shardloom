@@ -1,7 +1,36 @@
 # Overall workload, December 22
 
-The [ordered witness build](shared-witness-index/README.md) is the
-current four-input reference. All 444 answers verified. The Parquet
+The [conditional join counts](conditional-counted-joins/README.md) build is the
+current four-input reference. The [timing table](conditional-counted-joins/timings.md)
+covers all 111 statements per input, plus the 109 answers comparable
+across all four engines. Every row below keeps the original timing
+decision and links to its own parent and measurements.
+
+| Change | Parent | Parquet engine, s | Parquet SQL through Arrow, s | Outcome |
+| --- | --- | ---: | ---: | --- |
+| [Shared ownership checks](shared-ownership/README.md) | Ordered witnesses | 10.737499 | 11.157397 | Correctness control, generated loss preserved |
+| [Direct join extrema](validated-join-extrema/README.md) | Shared ownership | 10.858917 | 11.288636 | Drop |
+| [Compact grouped totals](compact-grouped-totals/README.md) | Shared ownership | 10.436613 | 10.838481 | Retain |
+| [Ordered group boundaries](ordered-group-ranges/README.md) | Compact grouped totals | 10.155747 | 10.557342 | Retain |
+| [Exact decimal blocks](decimal-block-totals/README.md) | Ordered group boundaries | 9.862277 | 10.262310 | Retain |
+| [Shared range consumers](shared-range-consumers/README.md) | Exact decimal blocks | 9.794705 | 10.183822 | Retain |
+| [Bounded coefficient selection](bounded-coefficients/README.md) | Shared range consumers | 9.796709 | 10.193075 | Drop |
+| [Weighted join counts](weighted-join-counts/README.md) | Shared range consumers | 9.577241 | 9.969464 | Retain |
+| [Selected join output](selected-join-output/README.md) | Weighted join counts | 9.563081 | 9.957873 | Retain |
+| [Typed decimal arithmetic](typed-decimal-arithmetic/README.md) | Selected join output | 9.383148 | 9.773576 | Retain |
+| [Grouped integer pairs](grouped-integer-pairs/README.md) | Typed decimal arithmetic | 9.411279 | 9.806771 | Drop |
+| [Shared text alternatives](shared-text-alternatives/README.md) | Typed decimal arithmetic | 9.158833 | 9.552010 | Retain |
+| [Joined key selection](joined-key-selection/README.md) | Shared text alternatives | 9.170433 | 9.563692 | Drop |
+| [Early composite match filtering](join-match-screening/README.md) | Shared text alternatives | 9.084995 | 9.475088 | Retain |
+| [Join domain propagation](join-domain-propagation/README.md) | Early composite match filtering | 8.783626 | 9.172740 | Retain |
+| [Shared grouped inputs](shared-group-domains/README.md) | Join domain propagation | 8.612176 | 9.008318 | Retain |
+| [Selective nested join inputs](selective-probe-domains/README.md) | Shared grouped inputs | 8.318309 | 8.708758 | Retain |
+| [Conditional join counts](conditional-counted-joins/README.md) | Selective nested join inputs | 8.292971 | 8.687353 | Retain |
+
+### Earlier observations
+
+The [ordered witness build](shared-witness-index/README.md) was the
+four-input reference before the ownership changes. All 444 answers verified. The Parquet
 workflow fell from 10.656180 to 10.555496 s. The
 [timing tables](shared-witness-index/timings.md) separate all 111 calls
 from the 109 common competitor answers.
