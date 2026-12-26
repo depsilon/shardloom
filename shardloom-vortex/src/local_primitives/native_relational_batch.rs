@@ -475,6 +475,34 @@ impl Table {
         Ok(start..end)
     }
 
+    /// Move completed group batches together with their key reservations.
+    /// Only a repeated boundary needs a shorter view. Rebuild segment
+    /// coordinates in the receiving table, including a possible short head.
+    pub(super) fn append_groups(
+        &mut self,
+        mut source: Self,
+        shared: bool,
+        names: &[String],
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<()> {
+        for segment in source.segments.values.drain(..) {
+            context.check_cancelled()?;
+            let mut batch = segment.batch;
+            if shared && segment.start == 0 {
+                if batch.array.len() == 1 {
+                    continue;
+                }
+                let tail = batch
+                    .array
+                    .slice(1..batch.array.len())
+                    .map_err(vortex_error)?;
+                batch = Batch::for_membership(tail, names, context)?;
+            }
+            self.push(batch)?;
+        }
+        Ok(())
+    }
+
     /// An owned batch followed by temporary inputs can keep its exact
     /// prefix without gathering. Compare source positions, never key values.
     /// Return the surviving byte count, excluding any pending tiny batches

@@ -12,6 +12,7 @@ use super::{
     RowIndex, Sequence, Spec, failed,
 };
 
+#[derive(Clone, Copy)]
 struct Entry<T> {
     key: i64,
     value: T,
@@ -153,6 +154,44 @@ impl<T: Copy> Witnesses<T> {
         index.remember_build_entry(key, position);
         if !fresh {
             update(&mut entries.values[position].value, value);
+        }
+        Ok(())
+    }
+
+    pub(super) fn merge(
+        &mut self,
+        index: &mut RowIndex,
+        other: &Self,
+        update: fn(&mut T, T),
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<()> {
+        context.check_cancelled()?;
+        if let (Some(current), Some(incoming)) = (&mut self.sequence, &other.sequence)
+            && let Some(shared) = current.append_unique(incoming)
+        {
+            let (boundary, tail) = other.entries.values.split_at(usize::from(shared));
+            if let [first] = boundary {
+                let last = self
+                    .entries
+                    .values
+                    .last_mut()
+                    .ok_or_else(|| failed("ordered witness boundary is absent"))?;
+                update(&mut last.value, first.value);
+            }
+            self.entries.reserve(tail.len())?;
+            for block in tail.chunks(8192) {
+                context.check_cancelled()?;
+                self.entries.values.extend_from_slice(block);
+            }
+            return Ok(());
+        }
+        // When either owner saw an inversion, replay just the distinct
+        // contributions in first-occurrence order through the same index.
+        for (offset, entry) in other.entries.values.iter().enumerate() {
+            if offset.is_multiple_of(1024) {
+                context.check_cancelled()?;
+            }
+            self.observe(index, entry.key, entry.value, update, context)?;
         }
         Ok(())
     }

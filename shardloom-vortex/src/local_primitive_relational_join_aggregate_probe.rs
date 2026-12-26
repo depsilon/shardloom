@@ -26,7 +26,8 @@ struct BoundStage {
     validation: ReservedVec<Origin>,
 }
 
-pub(super) struct Execution {
+pub(in super::super) struct Execution {
+    pub(super) position_plan: bool,
     stages: ReservedVec<BoundStage>,
     after: WorkerSteps,
     fields: Vec<(String, DType)>,
@@ -63,6 +64,7 @@ impl Execution {
             producer = stage.node;
         }
         Ok(Self {
+            position_plan: true,
             stages: shared,
             after: WorkerSteps::projections(input, producer)?,
             fields: fact.fields.clone(),
@@ -71,7 +73,36 @@ impl Execution {
         })
     }
 
-    pub(super) fn bounded_matches(&self, rows: u64) -> bool {
+    /// Joins that require assembled rows still use the same stages, bound
+    /// predicates, worker consumer and unmatched-build barrier. They have
+    /// no position keys and never claim a declined direct reduction.
+    pub(in super::super) fn from_values(
+        mut joins: ReservedVec<Join<'static>>,
+        fact: &Node,
+        after: WorkerSteps,
+        count_partial: bool,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Self> {
+        let mut stages = ReservedVec::with_capacity(context.memory(), joins.values.len())?;
+        for join in joins.values.drain(..).rev() {
+            stages.values.push(BoundStage {
+                join,
+                before: WorkerSteps::default(),
+                keys: ReservedVec::new(context.memory())?,
+                validation: ReservedVec::new(context.memory())?,
+            });
+        }
+        Ok(Self {
+            position_plan: false,
+            stages,
+            after,
+            fields: fact.fields.clone(),
+            reduction: None,
+            count_partial,
+        })
+    }
+
+    pub(in super::super) fn bounded_matches(&self, rows: u64) -> bool {
         self.stages
             .values
             .iter()
@@ -79,7 +110,7 @@ impl Execution {
             .is_some()
     }
 
-    pub(super) fn consume(
+    pub(in super::super) fn consume(
         &self,
         aggregate: &mut Aggregate<'static>,
         array: ArrayRef,
@@ -103,10 +134,12 @@ impl Execution {
         } else {
             array
         };
-        work.merge(NativeJoinAggregateWork {
-            source_batches_declined: 1,
-            ..Default::default()
-        })?;
+        if self.position_plan {
+            work.merge(NativeJoinAggregateWork {
+                source_batches_declined: 1,
+                ..Default::default()
+            })?;
+        }
         ordinary_pages(array, &self.fields, batch_rows, context, &mut |array| {
             Self::ordinary(
                 &self.stages.values,
@@ -152,7 +185,7 @@ impl Execution {
         })
     }
 
-    pub(super) fn finish(
+    pub(in super::super) fn finish(
         &self,
         aggregate: &mut Aggregate<'static>,
         context: &NativeExecutionContext<'_>,

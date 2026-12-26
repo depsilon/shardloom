@@ -610,6 +610,9 @@ impl<'a> Aggregate<'a> {
             *self = other;
             return context.check_cancelled().map(|()| other_count);
         }
+        if batch_rows != 0 && self.append_ordered_totals(&mut other, other_rows, context)? {
+            return context.check_cancelled().map(|()| other_count);
+        }
         let other_groups = other
             .groups
             .as_ref()
@@ -720,6 +723,67 @@ impl<'a> Aggregate<'a> {
         context.check_cancelled().map(|()| other_count)
     }
 
+    fn only_decimal_totals(&self) -> bool {
+        self.decimal_width != 0
+            && self.decimal_width == self.spec.measures.len()
+            && self
+                .spec
+                .measures
+                .iter()
+                .all(|measure| matches!(measure.function, Function::Sum | Function::Avg))
+    }
+
+    /// Compact group ordinals and decimal states have the same order. If both
+    /// workers already proved it, concatenate closed totals and combine only
+    /// the open boundary. Other measures keep their ordinary state merge.
+    fn append_ordered_totals(
+        &mut self,
+        other: &mut Self,
+        source_rows: usize,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<bool> {
+        if !self.only_decimal_totals() {
+            return Ok(false);
+        }
+        let groups = self
+            .groups
+            .as_mut()
+            .ok_or_else(|| failed("ordered target groups absent"))?;
+        let rows = groups.rows();
+        let Some(shared) = groups.append_ordered_groups(&mut other.groups, context)? else {
+            return Ok(false);
+        };
+        let width = self.decimal_width;
+        let (Some(target), Some(source)) = (&mut self.decimal_totals, &other.decimal_totals) else {
+            return Err(failed("ordered decimal partial state absent"));
+        };
+        if rows.checked_mul(width) != Some(target.values.len())
+            || source_rows.checked_mul(width) != Some(source.values.len())
+        {
+            return Err(failed("ordered decimal state extent changed"));
+        }
+        let incoming = if shared {
+            let (first, rest) = source.values.split_at(width);
+            for (open, next) in target.values[(rows - 1) * width..].iter_mut().zip(first) {
+                open.merge(next)?;
+            }
+            rest
+        } else {
+            &source.values[..]
+        };
+        target.reserve(incoming.len())?;
+        for block in incoming.chunks(4096) {
+            context.check_cancelled()?;
+            target.values.extend_from_slice(block);
+        }
+        #[cfg(all(test, debug_assertions))]
+        super::native_relational_observation::record(|counts| {
+            counts.ordered_groups_appended += (source_rows - usize::from(shared)) as u64;
+            counts.ordered_group_boundaries += u64::from(shared);
+        });
+        Ok(true)
+    }
+
     /// Input batches and remapped worker groups use the same storage decision.
     /// Only an input batch can establish a new typed representation.
     fn reserve_group_states(
@@ -730,14 +794,7 @@ impl<'a> Aggregate<'a> {
     ) -> Result<()> {
         // Plain decimal sums and means update, merge and finalize exclusively
         // from decimal_totals. DISTINCT needs the ordinary ordinal slots too.
-        if self.decimal_width != 0
-            && self.decimal_width == self.spec.measures.len()
-            && self
-                .spec
-                .measures
-                .iter()
-                .all(|measure| matches!(measure.function, Function::Sum | Function::Avg))
-        {
+        if self.only_decimal_totals() {
             return Ok(());
         }
         let count = groups

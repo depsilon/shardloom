@@ -393,6 +393,43 @@ impl<'a> RowSet<'a> {
         }))
     }
 
+    /// Two strictly monotone group directories can meet at only one key.
+    /// Decline without consuming the source if the combined order is unproven.
+    pub(super) fn append_ordered_groups(
+        &mut self,
+        source: &mut Option<Self>,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Option<bool>> {
+        let Some(other) = source.as_ref() else {
+            return Ok(None);
+        };
+        let (Index::Ordered(prefix), Index::Ordered(suffix)) = (&self.index, &other.index) else {
+            return Ok(None);
+        };
+        if !self.nulls_equal
+            || !other.nulls_equal
+            || self.rows() != prefix.distinct_keys()
+            || other.rows() != suffix.distinct_keys()
+            || *self.fields != *other.fields
+            || *self.names != *other.names
+        {
+            return Err(failed("ordered partial group ownership changed"));
+        }
+        let mut combined = *prefix;
+        let Some(shared) = combined.append_unique(suffix) else {
+            return Ok(None);
+        };
+        let groups = source
+            .take()
+            .ok_or_else(|| failed("missing ordered groups"))?;
+        self.table
+            .append_groups(groups.table, shared, &self.names, context)?;
+        self.index = Index::Ordered(combined);
+        self.epoch_domain = None;
+        debug_assert_eq!(self.rows(), combined.distinct_keys());
+        Ok(Some(shared))
+    }
+
     /// Share only exact, stable ordinals with another null-equal partial.
     /// No references to the worker or its dictionary escape the comparison.
     pub(super) fn match_partial_groups(
