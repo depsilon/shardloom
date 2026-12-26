@@ -420,6 +420,68 @@ fn typed_values() -> Vec<(&'static str, ArrayRef, Vec<Value>, Value, Value)> {
 }
 
 #[test]
+fn grouped_decimal_totals_match_across_resident_and_ordered_spill() {
+    let fixture = Fixture::new(
+        StructArray::new(
+            FieldNames::from(["g", "amount"]),
+            vec![
+                PrimitiveArray::from_iter([2_i64, 1, 3, 2, 1]).into_array(),
+                DecimalArray::from_option_iter(
+                    [
+                        Some(9_007_199_254_740_993_i128),
+                        Some(301),
+                        None,
+                        Some(-9_007_199_254_740_992),
+                        Some(-100),
+                    ],
+                    DecimalDType::new(20, 2),
+                )
+                .into_array(),
+            ],
+            5,
+            Validity::NonNullable,
+        )
+        .into_array(),
+        2,
+    );
+    let plan = aggregate(
+        fixture.scan(),
+        &["g"],
+        vec![
+            measure("sum", Some("amount"), "total"),
+            measure("avg", Some("amount"), "mean"),
+        ],
+    );
+    let expected = vec![
+        json!({"g":2, "total":"decimal128(38,2):1", "mean":"decimal128(38,12):5000000000"}),
+        json!({"g":1, "total":"decimal128(38,2):201", "mean":"decimal128(38,12):1005000000000"}),
+        json!({"g":3, "total":null, "mean":null}),
+    ];
+    let resident = prepare_relational(&plan, policy()).unwrap();
+    let spilled = ordered(&fixture, &plan, "decimal_groups");
+    assert_eq!(
+        resident.output_dtype().unwrap(),
+        spilled.output_dtype().unwrap()
+    );
+    let result = resident
+        .collect_jsonl(&CancellationToken::default())
+        .unwrap();
+    assert_eq!(json_rows(&result), expected);
+    let baseline = spilled.snapshot().reserved_without_source_segment_cache();
+    for batch_rows in [1, 3] {
+        let (rows, report) = complete(&spilled, batch_rows);
+        assert_eq!(rows, expected);
+        assert_eq!(report.ordered_aggregate_stages, 1);
+        assert_eq!(report.ordered_aggregate_input_rows, 5);
+        drop(report);
+        assert_eq!(
+            spilled.snapshot().reserved_without_source_segment_cache(),
+            baseline
+        );
+    }
+}
+
+#[test]
 fn ordered_aggregate_typed_nested_grouping_distinct_and_extrema_preserve_metadata() {
     for (name, array, group_values, minimum, maximum) in typed_values() {
         let fixture = Fixture::new(single("kind", array), 2);

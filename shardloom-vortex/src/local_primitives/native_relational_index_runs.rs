@@ -99,9 +99,9 @@ impl Runs {
     }
 }
 
-/// No directory is published until the complete build has proved ordering.
-/// A reversal leaves the source records available for ordinary hashing.
-#[derive(Default)]
+/// Joins certify the complete build before publishing a directory. Groups
+/// checkpoint the same proof at each batch and retain every distinct key.
+#[derive(Clone, Copy, Default)]
 pub(in super::super) struct Sequence {
     first: Option<i64>,
     last: i64,
@@ -110,6 +110,18 @@ pub(in super::super) struct Sequence {
 }
 
 impl Sequence {
+    pub(in super::super) fn distinct_keys(&self) -> usize {
+        self.keys
+    }
+
+    pub(in super::super) fn last_key(&self) -> Option<i64> {
+        self.first.map(|_| self.last)
+    }
+
+    pub(in super::super) fn descending(&self) -> bool {
+        self.first.is_some_and(|first| self.last < first)
+    }
+
     /// A repeated key extends the preceding range. A reversal invalidates
     /// the entire prefix. An existence join stores only the first position.
     pub(in super::super) fn observe(&mut self, value: i64) -> Option<bool> {

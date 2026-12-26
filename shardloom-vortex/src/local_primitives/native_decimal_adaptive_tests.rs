@@ -38,6 +38,36 @@ fn assert_wide(total: &Total) {
     assert!(matches!(total.sum, DecimalValue::I256(_)), "{total:?}");
 }
 
+#[cfg(unix)]
+#[test]
+fn decimal_blocks_check_both_narrow_boundaries_restored_width_and_count() {
+    for prior in [i128::MIN, i128::MAX, i128::MIN + 1, i128::MAX - 1] {
+        let total = Total {
+            sum: DecimalValue::I128(prior),
+            count: 1,
+        };
+        assert!(!total.admits_partial(2, 1));
+    }
+    let mut total = Total {
+        sum: DecimalValue::I128(-8),
+        count: u64::MAX - 5,
+    };
+    assert!(total.admits_partial(i128::MAX as u128 - 8, 5));
+    assert!(!total.admits_partial(i128::MAX as u128 - 7, 5));
+    assert!(!total.admits_partial(0, 6));
+    assert!(!total.admits_partial(u128::MAX, 2));
+    total.merge_partial(8, 5).unwrap();
+    assert_eq!(total.count(), u64::MAX);
+    let before = total;
+    assert!(total.merge_partial(0, 1).is_err());
+    assert_eq!(before, total);
+    let wide = Total {
+        sum: DecimalValue::I256(i256::ZERO),
+        count: 2,
+    };
+    assert!(!wide.admits_partial(1, 1));
+}
+
 #[test]
 fn native_decimal_reduction_promotes_both_signs_without_demoting() {
     let dtype = DecimalDType::new(38, 6);

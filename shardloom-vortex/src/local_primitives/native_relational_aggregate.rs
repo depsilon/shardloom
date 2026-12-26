@@ -230,6 +230,8 @@ struct NativeExtreme {
     key: KeyColumn,
 }
 
+#[path = "native_relational_aggregate_decimal_blocks.rs"]
+mod decimal_blocks;
 #[path = "native_relational_aggregate_ordinals.rs"]
 mod ordinals;
 use ordinals::{CountValidity, GroupOrdinals};
@@ -718,36 +720,71 @@ impl<'a> Aggregate<'a> {
         context.check_cancelled().map(|()| other_count)
     }
 
-    fn reserve_states_for_merged(
+    /// Input batches and remapped worker groups use the same storage decision.
+    /// Only an input batch can establish a new typed representation.
+    fn reserve_group_states(
         &mut self,
         groups: usize,
+        input: Option<&DType>,
         context: &NativeExecutionContext<'_>,
     ) -> Result<()> {
-        let memory = context.memory();
+        // Plain decimal sums and means update, merge and finalize exclusively
+        // from decimal_totals. DISTINCT needs the ordinary ordinal slots too.
+        if self.decimal_width != 0
+            && self.decimal_width == self.spec.measures.len()
+            && self
+                .spec
+                .measures
+                .iter()
+                .all(|measure| matches!(measure.function, Function::Sum | Function::Avg))
+        {
+            return Ok(());
+        }
         let count = groups
             .checked_mul(self.spec.measures.len())
             .ok_or_else(|| failed("aggregate state cardinality overflow"))?;
         if let Some(table) = &mut self.compact {
             table.reserve_groups(groups, context)?;
+        } else if self.specialize
+            && self.states.values.is_empty()
+            && let Some(dtype) = input
+            && let Some(table) =
+                compact::Table::specialize_dtype(&self.spec, dtype, groups, context)?
+        {
+            self.compact = Some(table);
         } else if let Some(table) =
             compact::Table::promote(&self.spec, &self.states.values, groups, context)?
         {
             self.compact = Some(table);
-            self.states = ReservedVec::new(memory)?;
+            // The new pages own complete old totals before these credits drop.
+            self.states = ReservedVec::new(context.memory())?;
         } else {
             self.states.reserve(count - self.states.values.len())?;
             self.states.values.resize_with(count, State::default);
         }
+        Ok(())
+    }
+
+    fn reserve_decimal_totals(&mut self, groups: usize) -> Result<()> {
         if let Some(totals) = &mut self.decimal_totals {
-            let decimal_count = groups
+            let count = groups
                 .checked_mul(self.decimal_width)
                 .ok_or_else(|| failed("decimal aggregate state cardinality overflow"))?;
-            totals.reserve(decimal_count - totals.values.len())?;
+            totals.reserve(count - totals.values.len())?;
             totals
                 .values
-                .resize(decimal_count, native_decimal_reduce::Total::default());
+                .resize(count, native_decimal_reduce::Total::default());
         }
         Ok(())
+    }
+
+    fn reserve_states_for_merged(
+        &mut self,
+        groups: usize,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<()> {
+        self.reserve_group_states(groups, None, context)?;
+        self.reserve_decimal_totals(groups)
     }
 
     fn extract_group_state(&self, measure_index: usize, group: usize) -> Result<State> {
@@ -804,30 +841,9 @@ impl<'a> Aggregate<'a> {
         let _cost = super::native_relational_grouped_cost::scope(
             super::native_relational_grouped_cost::Phase::StateReservation,
         );
-        let memory = context.memory();
-        if let Some(groups) = &self.groups {
-            let count = groups
-                .rows()
-                .checked_mul(self.spec.measures.len())
-                .ok_or_else(|| failed("aggregate state cardinality overflow"))?;
-            if let Some(table) = &mut self.compact {
-                table.reserve_groups(groups.rows(), context)?;
-            } else if self.specialize
-                && self.states.values.is_empty()
-                && let Some(table) =
-                    compact::Table::specialize_dtype(&self.spec, dtype, groups.rows(), context)?
-            {
-                self.compact = Some(table);
-            } else if let Some(table) =
-                compact::Table::promote(&self.spec, &self.states.values, groups.rows(), context)?
-            {
-                self.compact = Some(table);
-                // The new pages own complete old totals before these credits drop.
-                self.states = ReservedVec::new(memory)?;
-            } else {
-                self.states.reserve(count - self.states.values.len())?;
-                self.states.values.resize_with(count, State::default);
-            }
+        let groups = self.groups.as_ref().map_or(1, RowSet::rows);
+        if self.groups.is_some() {
+            self.reserve_group_states(groups, Some(dtype), context)?;
         }
         if let Some(extrema) = &mut self.nested_extrema {
             extrema.reserve(self.states.values.len() - extrema.values.len())?;
@@ -835,29 +851,18 @@ impl<'a> Aggregate<'a> {
                 .values
                 .resize_with(self.states.values.len(), || None);
         }
-        if let Some(totals) = &mut self.decimal_totals {
-            let count = self
-                .groups
-                .as_ref()
-                .map_or(1, RowSet::rows)
-                .checked_mul(self.decimal_width)
-                .ok_or_else(|| failed("decimal aggregate state cardinality overflow"))?;
-            totals.reserve(count - totals.values.len())?;
-            totals
-                .values
-                .resize(count, native_decimal_reduce::Total::default());
-        }
+        self.reserve_decimal_totals(groups)?;
         if let Some(statistics) = &mut self.statistics {
-            statistics.reserve_groups(self.groups.as_ref().map_or(1, RowSet::rows))?;
+            statistics.reserve_groups(groups)?;
         }
         if let Some(quantiles) = &mut self.quantiles {
-            quantiles.reserve_groups(self.groups.as_ref().map_or(1, RowSet::rows))?;
+            quantiles.reserve_groups(groups)?;
         }
         if let Some(selections) = &mut self.selections {
-            selections.reserve_groups(self.groups.as_ref().map_or(1, RowSet::rows))?;
+            selections.reserve_groups(groups)?;
         }
         if let Some(collections) = &mut self.collections {
-            collections.reserve_groups(self.groups.as_ref().map_or(1, RowSet::rows), memory)?;
+            collections.reserve_groups(groups, context.memory())?;
         }
         Ok(())
     }
@@ -1489,7 +1494,7 @@ impl<'a> Aggregate<'a> {
                     .decimal_totals
                     .as_mut()
                     .ok_or_else(|| failed("decimal aggregate state absent"))?;
-                accumulate_decimal(
+                decimal_blocks::accumulate(
                     &mut totals.values,
                     ordinals,
                     values.ok_or_else(|| failed("decimal aggregate input absent"))?,
@@ -1685,30 +1690,6 @@ fn accumulate_numeric(
             context.float_policy(),
         )
     })
-}
-
-fn accumulate_decimal(
-    totals: &mut [native_decimal_reduce::Total],
-    ordinals: &GroupOrdinals,
-    values: &KeyColumn,
-    width: usize,
-    index: usize,
-    source: DecimalDType,
-    context: &NativeExecutionContext<'_>,
-) -> Result<()> {
-    for (row, group) in ordinals.iter() {
-        if row.is_multiple_of(1024) {
-            context.check_cancelled()?;
-        }
-        match values.raw_cell(row)? {
-            Cell::Null => {}
-            Cell::Decimal(value, dtype) if dtype == source => {
-                totals[group * width + index].add(value, source)?;
-            }
-            _ => return Err(failed("decimal aggregate input domain changed")),
-        }
-    }
-    Ok(())
 }
 
 fn update_native_extreme(
@@ -2212,322 +2193,5 @@ mod ownership_tests {
 }
 
 #[cfg(all(test, feature = "vortex-write", feature = "universal-format-io"))]
-mod track_a_merge_tests {
-    use super::*;
-    use crate::resident_session::ResidentVortexSession;
-    use shardloom_exec::compute_pool::CancellationToken;
-    use vortex::array::{
-        arrays::{DecimalArray, PrimitiveArray, StructArray, struct_::StructArrayExt as _},
-        dtype::{DecimalDType, FieldNames, Nullability},
-        scalar::Scalar,
-        validity::Validity,
-    };
-    use vortex::buffer::Buffer;
-
-    fn collect_scalars(
-        aggregate: &Aggregate<'_>,
-        context: &NativeExecutionContext<'_>,
-        column: usize,
-    ) -> Vec<Scalar> {
-        let mut execution = vortex::session::VortexSession::empty().create_execution_ctx();
-        let mut values = Vec::new();
-        aggregate
-            .finish(context, 1024, &mut |batch| {
-                let struct_array = batch.as_opt::<vortex::array::arrays::Struct>().unwrap();
-                let col = struct_array.unmasked_field(column);
-                for row in 0..col.len() {
-                    values.push(
-                        col.execute_scalar(row, &mut execution)
-                            .map_err(vortex_error)?,
-                    );
-                }
-                Ok(())
-            })
-            .unwrap();
-        values
-    }
-
-    #[test]
-    fn merge_from_preserves_first_seen_negative_zero_versus_positive_zero_bits() {
-        let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
-        let float_dtype = DType::Primitive(PType::F64, Nullability::Nullable);
-        for function in [Function::Min, Function::Max] {
-            for (first_bits, second_bits) in [
-                ((-0.0_f64).to_bits(), 0.0_f64.to_bits()),
-                (0.0_f64.to_bits(), (-0.0_f64).to_bits()),
-            ] {
-                let mk_measure = || Measure {
-                    function,
-                    column: Some("v".into()),
-                    secondary_column: None,
-                    quantile_level: None,
-                    separator: None,
-                    filter_column: None,
-                    selection: None,
-                    dtype: float_dtype.clone(),
-                    input_ptype: Some(PType::F64),
-                    decimal_source: None,
-                    decimal_output: None,
-                    distinct_fields: Arc::default(),
-                };
-                let scalar_spec = Program::new(Spec {
-                    fields: vec![("ext".into(), float_dtype.clone())],
-                    groups: Arc::default(),
-                    group_names: Arc::default(),
-                    measures: vec![mk_measure()],
-                });
-                let batch_from = |value: f64| {
-                    StructArray::try_new(
-                        FieldNames::from(["g", "v"]),
-                        vec![
-                            PrimitiveArray::from_iter([1_i64]).into_array(),
-                            PrimitiveArray::from_iter([value]).into_array(),
-                        ],
-                        1,
-                        Validity::NonNullable,
-                    )
-                    .unwrap()
-                    .into_array()
-                };
-                session
-                    .with_native_execution_context(&CancellationToken::default(), |context| {
-                        let b0 = batch_from(f64::from_bits(first_bits));
-                        let b1 = batch_from(f64::from_bits(second_bits));
-                        let mut a0 = scalar_spec.start(context.memory())?;
-                        let mut a1 = scalar_spec.start(context.memory())?;
-                        a0.consume(&b0, context, 1024)?;
-                        a1.consume(&b1, context, 1024)?;
-                        a0.merge_from(a1, context, 1024)?;
-                        let actual = collect_scalars(&a0, context, 0)[0]
-                            .as_primitive()
-                            .typed_value::<f64>()
-                            .unwrap();
-                        assert_eq!(actual.to_bits(), first_bits);
-
-                        let grouped_spec = Program::new(Spec {
-                            fields: vec![
-                                (
-                                    "g".into(),
-                                    DType::Primitive(PType::I64, Nullability::NonNullable),
-                                ),
-                                ("ext".into(), float_dtype.clone()),
-                            ],
-                            groups: vec![(
-                                "g".into(),
-                                DType::Primitive(PType::I64, Nullability::NonNullable),
-                            )]
-                            .into(),
-                            group_names: vec!["g".into()].into(),
-                            measures: vec![mk_measure()],
-                        });
-                        let mut g0 = grouped_spec.start(context.memory())?;
-                        let mut g1 = grouped_spec.start(context.memory())?;
-                        g0.consume(&b0, context, 1024)?;
-                        g1.consume(&b1, context, 1024)?;
-                        g0.merge_from(g1, context, 1024)?;
-                        let actual_grouped = collect_scalars(&g0, context, 1)[0]
-                            .as_primitive()
-                            .typed_value::<f64>()
-                            .unwrap();
-                        assert_eq!(actual_grouped.to_bits(), first_bits);
-                        Ok(())
-                    })
-                    .unwrap();
-            }
-        }
-    }
-
-    #[test]
-    #[allow(clippy::too_many_lines)]
-    fn merge_from_merges_decimal_sum_and_avg_identically_to_serial() {
-        let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
-        let src = DecimalDType::new(10, 2);
-        let sum_out = DType::Decimal(DecimalDType::new(38, 2), Nullability::Nullable);
-        let avg_out = DType::Decimal(DecimalDType::new(38, 6), Nullability::Nullable);
-        let mk_measure = |function, dtype| Measure {
-            function,
-            column: Some("d".into()),
-            secondary_column: None,
-            quantile_level: None,
-            separator: None,
-            filter_column: None,
-            selection: None,
-            dtype,
-            input_ptype: None,
-            decimal_source: Some(src),
-            decimal_output: None,
-            distinct_fields: Arc::default(),
-        };
-        let grouped_spec = Program::new(Spec {
-            fields: vec![
-                (
-                    "g".into(),
-                    DType::Primitive(PType::I64, Nullability::NonNullable),
-                ),
-                ("s".into(), sum_out.clone()),
-                ("a".into(), avg_out.clone()),
-            ],
-            groups: vec![(
-                "g".into(),
-                DType::Primitive(PType::I64, Nullability::NonNullable),
-            )]
-            .into(),
-            group_names: vec!["g".into()].into(),
-            measures: vec![
-                mk_measure(Function::Sum, sum_out.clone()),
-                mk_measure(Function::Avg, avg_out.clone()),
-            ],
-        });
-        let scalar_spec = Program::new(Spec {
-            fields: vec![("s".into(), sum_out.clone()), ("a".into(), avg_out.clone())],
-            groups: Arc::default(),
-            group_names: Arc::default(),
-            measures: vec![
-                mk_measure(Function::Sum, sum_out),
-                mk_measure(Function::Avg, avg_out),
-            ],
-        });
-        let mk_batch = |keys: &[i64], decimals: &[Option<i128>]| {
-            let valid = Validity::from_iter(decimals.iter().map(Option::is_some));
-            let values: Vec<i128> = decimals.iter().map(|v| v.unwrap_or(0)).collect();
-            StructArray::try_new(
-                FieldNames::from(["g", "d"]),
-                vec![
-                    PrimitiveArray::from_iter(keys.iter().copied()).into_array(),
-                    DecimalArray::try_new(Buffer::from(values), src, valid)
-                        .unwrap()
-                        .into_array(),
-                ],
-                keys.len(),
-                Validity::NonNullable,
-            )
-            .unwrap()
-            .into_array()
-        };
-        let b0 = mk_batch(&[2, 1, 2, 1], &[Some(200), None, Some(300), Some(50)]);
-        let b1 = mk_batch(&[1, 3, 2, 3], &[Some(150), Some(400), Some(400), Some(600)]);
-        let empty = mk_batch(&[], &[]);
-
-        session
-            .with_native_execution_context(&CancellationToken::default(), |context| {
-                // Grouped: empty <- b0 <- empty <- b1 vs serial(b0, b1).
-                let mut serial = grouped_spec.start(context.memory())?;
-                serial.consume(&b0, context, 1024)?;
-                serial.consume(&b1, context, 1024)?;
-
-                let mut par = grouped_spec.start(context.memory())?;
-                let mut w0 = grouped_spec.start(context.memory())?;
-                w0.consume(&b0, context, 1024)?;
-                let w_empty = grouped_spec.start(context.memory())?;
-                let mut w1 = grouped_spec.start(context.memory())?;
-                w1.consume(&b1, context, 1024)?;
-                par.merge_from(w0, context, 1024)?;
-                par.merge_from(w_empty, context, 1024)?;
-                par.merge_from(w1, context, 1024)?;
-
-                for col in 0..3 {
-                    assert_eq!(
-                        collect_scalars(&par, context, col),
-                        collect_scalars(&serial, context, col)
-                    );
-                }
-
-                // Scalar: b0 <- b1 vs serial(b0, b1).
-                let mut scalar_serial = scalar_spec.start(context.memory())?;
-                scalar_serial.consume(&b0, context, 1024)?;
-                scalar_serial.consume(&b1, context, 1024)?;
-                let mut s0 = scalar_spec.start(context.memory())?;
-                s0.consume(&b0, context, 1024)?;
-                let mut s1 = scalar_spec.start(context.memory())?;
-                s1.consume(&b1, context, 1024)?;
-                let s_empty = scalar_spec.start(context.memory())?;
-                s0.merge_from(s1, context, 1024)?;
-                s0.merge_from(s_empty, context, 1024)?;
-                for col in 0..2 {
-                    assert_eq!(
-                        collect_scalars(&s0, context, col),
-                        collect_scalars(&scalar_serial, context, col)
-                    );
-                }
-                let _ = empty;
-                Ok(())
-            })
-            .unwrap();
-    }
-
-    #[test]
-    #[allow(clippy::cast_precision_loss)]
-    fn merge_from_falls_back_to_restore_on_typed_compact_i128_overflow() {
-        let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
-        let spec = Program::new(Spec {
-            fields: vec![
-                (
-                    "g".into(),
-                    DType::Primitive(PType::I64, Nullability::NonNullable),
-                ),
-                (
-                    "s".into(),
-                    DType::Primitive(PType::F64, Nullability::Nullable),
-                ),
-            ],
-            groups: vec![(
-                "g".into(),
-                DType::Primitive(PType::I64, Nullability::NonNullable),
-            )]
-            .into(),
-            group_names: vec!["g".into()].into(),
-            measures: vec![Measure {
-                function: Function::Sum,
-                column: Some("n".into()),
-                secondary_column: None,
-                quantile_level: None,
-                separator: None,
-                filter_column: None,
-                selection: None,
-                dtype: DType::Primitive(PType::F64, Nullability::Nullable),
-                input_ptype: Some(PType::I64),
-                decimal_source: None,
-                decimal_output: None,
-                distinct_fields: Arc::default(),
-            }],
-        });
-        let batch = StructArray::try_new(
-            FieldNames::from(["g", "n"]),
-            vec![
-                PrimitiveArray::from_iter([1_i64, 2_i64]).into_array(),
-                PrimitiveArray::from_iter([10_i64, 20_i64]).into_array(),
-            ],
-            2,
-            Validity::NonNullable,
-        )
-        .unwrap()
-        .into_array();
-        session
-            .with_native_execution_context(&CancellationToken::default(), |context| {
-                let mut left = spec.start(context.memory())?;
-                let mut right = spec.start(context.memory())?;
-                left.consume(&batch, context, 1024)?;
-                right.consume(&batch, context, 1024)?;
-                assert!(left.compact.is_some());
-                assert!(right.compact.is_some());
-                // Simulate right holding an exact i128 sum just below i128::MAX so
-                // left.merge_from(right) overflows i128 and exercises compact::Table::restore.
-                right
-                    .compact
-                    .as_mut()
-                    .unwrap()
-                    .restore(&right.spec, &mut right.states, context)?;
-                right.compact = None;
-                right.states.values[0].sum = NumericAggregateSum::exact_integer(i128::MAX - 5);
-                left.merge_from(right, context, 1024)?;
-                assert!(left.compact.is_none());
-                let total = collect_scalars(&left, context, 1)[0]
-                    .as_primitive()
-                    .typed_value::<f64>()
-                    .unwrap();
-                assert_eq!(total, (i128::MAX - 5) as f64 + 10.0);
-                Ok(())
-            })
-            .unwrap();
-    }
-}
+#[path = "native_relational_aggregate_merge_tests.rs"]
+mod track_a_merge_tests;

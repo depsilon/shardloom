@@ -28,6 +28,43 @@ def write_columnar_inputs(test, root, table, *, parquet_group_rows=16384):
         yield suffix, path
 
 
+def check_ordered_ranges(test):
+    """A split key, a late local reversal and a returning key keep every contribution."""
+    import shardloom as sl
+    from collections import Counter
+
+    pa, native = test.pa, test.native
+    with tempfile.TemporaryDirectory() as root, sl.context(
+        transport="native", memory_bytes=128 << 20, max_parallelism=2,
+    ) as ctx:
+        for reverse in (False, True):
+            # Five per key splits the first 4096, 8192 and 16384 rows.
+            keys = [i // 5 - 1803 for i in range(18030)]
+            if reverse:
+                keys.reverse()
+                keys.extend([keys[0], keys[70], keys[-1], keys[0]])
+            counts, totals = Counter(keys), Counter()
+            units = [(i % 127) - 62 for i in range(len(keys))]
+            for key, value in zip(keys, units):
+                totals[key] += value
+            wanted = [{"g": key, "hits": counts[key], "total": float(totals[key])}
+                      for key in sorted(counts)]
+            table = pa.table({"g": keys, "units": units})
+            folder = Path(root) / str(reverse)
+            folder.mkdir()
+            for suffix, path in write_columnar_inputs(test, folder, table, parquet_group_rows=2053):
+                with test.subTest(layout=suffix, returning=reverse):
+                    frame = (ctx.read(path).group_by("g")
+                             .agg(hits="COUNT(*)", total="SUM(units)").sort("g"))
+                    relation = (native.Relation.scan(str(path)).aggregate(["g"], [
+                        ("count", None, "hits"), ("sum", "units", "total"),
+                    ]).sort([("g", False, None)]))
+                    sql = (f"SELECT g, COUNT(*) AS hits, SUM(units) AS total "
+                           f"FROM '{path}' GROUP BY g ORDER BY g")
+                    for result in test.all_surfaces(frame, relation, sql):
+                        test.assertEqual(result.to_pylist(), wanted)
+
+
 def check_integer_distinct(test):
     import shardloom as sl
     from shardloom import functions as f

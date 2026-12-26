@@ -1130,6 +1130,31 @@ impl DecimalColumn {
         Ok(Cell::Decimal(Self::coefficient(value, limit)?, self.dtype))
     }
 
+    pub(super) fn maximum_coefficient(&self, source: DecimalDType) -> Option<u128> {
+        (self.dtype == source).then(|| 10_u128.pow(u32::from(source.precision())) - 1)
+    }
+
+    /// Preserve the scalar accessor's first error and skip null storage.
+    /// Dispatch once for the borrowed Vortex coefficient buffer.
+    pub(super) fn visit_coefficients(
+        &self,
+        rows: std::ops::Range<usize>,
+        mut visit: impl FnMut(usize, i128),
+    ) -> Result<()> {
+        let limit = 10_u128.pow(u32::from(self.dtype.precision()));
+        let all_valid = self.valid.all_true();
+        vortex::array::match_each_decimal_value_type!(self.values.values_type(), |D| {
+            let values = self.values.buffer::<D>();
+            for row in rows {
+                if all_valid || self.valid.value(row) {
+                    let value = Self::coefficient(DecimalValue::from(values[row]), limit)?;
+                    visit(row, value);
+                }
+            }
+        });
+        Ok(())
+    }
+
     /// Dispatch once per predicate word and check only live coefficients. A
     /// null slot can contain arbitrary physical bytes, including a wide value.
     pub(super) fn matching_word(

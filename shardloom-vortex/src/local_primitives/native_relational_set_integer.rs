@@ -4,7 +4,9 @@ use super::{Batch, NativeExecutionContext, ReservedVec, Result, RowIndex, Rows, 
 use crate::local_primitives::{
     NativeNumericOwner,
     native_capacity::{bytes, has_headroom},
+    native_local_selection::OrderedSelection,
     native_numeric_owner::BoundNumericColumn,
+    native_relational_index::Sequence,
     native_relational_keys::{KeyColumn, ordinal},
 };
 use shardloom_exec::live_memory::LiveMemoryPool;
@@ -51,6 +53,7 @@ pub(super) enum Index {
         next_review: Review,
     },
     Direct(Directory),
+    Ordered(Sequence),
 }
 
 #[derive(Clone, Copy)]
@@ -385,7 +388,7 @@ impl Index {
     pub(super) fn ensure_building(&self) -> Result<()> {
         match self {
             Self::Hash { index, .. } => index.ensure_building(),
-            Self::Direct(_) => Ok(()),
+            Self::Direct(_) | Self::Ordered(_) => Ok(()),
         }
     }
 
@@ -408,7 +411,110 @@ impl Index {
         match self {
             Self::Hash { index, .. } => index.unique_rows(),
             Self::Direct(directory) => directory.rows,
+            Self::Ordered(proof) => proof.distinct_keys(),
         }
+    }
+
+    /// A monotone prefix has only one open group. An incoming worker can
+    /// share the last ordinal, then append consecutive new ones. Check *all*
+    /// the incoming keys before changing the caller's selection or mapping.
+    /// The retained table remains the authority if any later batch reverses.
+    pub(super) fn ordered_groups(
+        &mut self,
+        batch: &Batch,
+        selected: &mut OrderedSelection,
+        mapping: &mut ReservedVec<usize>,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<bool> {
+        const SAMPLE: usize = 128;
+        let prefix = match self {
+            Self::Ordered(prefix) => *prefix,
+            Self::Hash { index, .. } if index.unique_rows() == 0 && batch.len() >= SAMPLE => {
+                Sequence::default()
+            }
+            _ => return Ok(false),
+        };
+        let Some(keys) = Columns::bind(batch)
+            .filter(|columns| columns.second.is_none())
+            .and_then(|columns| columns.first.i64_values())
+        else {
+            return Ok(false);
+        };
+        if keys.len() != batch.len() {
+            return Err(failed("ordered keys differ from the group input extent"));
+        }
+        if prefix.distinct_keys().checked_add(keys.len()).is_none() {
+            return Ok(false);
+        }
+        let mut proof = prefix;
+        for (row, &value) in keys.iter().enumerate() {
+            if row.is_multiple_of(1024) {
+                context.check_cancelled()?;
+            }
+            if proof.observe(value).is_none() {
+                return Ok(false);
+            }
+            // Avoid a full scan just to decline a mostly unique sample.
+            // Once admitted, a worker may append entirely unique keys.
+            if row + 1 == SAMPLE
+                && prefix.distinct_keys() == 0
+                && proof.distinct_keys() > SAMPLE - SAMPLE / 8
+            {
+                return Ok(false);
+            }
+        }
+        let mut previous = prefix.last_key();
+        let mut groups = prefix.distinct_keys();
+        for (row, &value) in keys.iter().enumerate() {
+            if row.is_multiple_of(1024) {
+                context.check_cancelled()?;
+            }
+            if previous != Some(value) {
+                selected.append(row, keys.len() - row, context)?;
+                groups += 1;
+                previous = Some(value);
+            }
+            mapping.values.push(groups - 1);
+        }
+        debug_assert_eq!(groups, proof.distinct_keys());
+        *self = Self::Ordered(proof);
+        Ok(true)
+    }
+
+    // The table itself is a strict ordered index. Check actual retained
+    // values, including holes and both signed endpoints, without owning a
+    // second copy of the keys.
+    pub(super) fn ordered_contains(
+        proof: &Sequence,
+        table: &Table,
+        keys: &Bound<'_>,
+        row: usize,
+    ) -> Result<bool> {
+        if keys.second.is_some() {
+            return Err(failed("integer membership arity changed"));
+        }
+        let Some(value) = ordinal(keys.first, row)? else {
+            return Ok(false);
+        };
+        let (mut first, mut end) = (0, table.rows());
+        while first < end {
+            let mid = first + (end - first) / 2;
+            let (batch, offset) = table.locate_batch(mid)?;
+            let key = Columns::bind(batch)
+                .and_then(|columns| columns.first.i64_values())
+                .and_then(|values| values.get(offset))
+                .ok_or_else(|| failed("retained ordered key changed"))?;
+            let current = i128::from(*key);
+            if current == value {
+                return Ok(true);
+            }
+            if (current < value) == proof.descending() {
+                end = mid;
+            } else {
+                first = mid + 1;
+            }
+        }
+        Ok(false)
     }
 
     // Re-index only previously published keys. They are already unique,
@@ -480,6 +586,17 @@ impl Index {
         context: &NativeExecutionContext<'_>,
     ) -> Result<Option<Columns<'a>>> {
         match self {
+            Self::Ordered(_) => {
+                // The entire current batch is still pending. Index only
+                // distinct published representatives in first-seen order.
+                if let Some(columns) = batch.and_then(Columns::bind)
+                    && let Some(directory) = Directory::build(table, columns, None, 0, context)?
+                {
+                    *self = Self::Direct(directory);
+                    return Ok(Some(columns));
+                }
+                *self = Self::reindex(table, context)?;
+            }
             Self::Direct(directory) => {
                 if let Some(columns) = batch.and_then(Columns::bind) {
                     if directory.covers(columns, context)? {

@@ -169,6 +169,13 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
             from native_decimal_output_cases import check_decimal_bounds
         check_decimal_bounds(self)
 
+    def test_decimal_group_storage_on_all_five_surfaces(self):
+        if __package__:
+            from .native_decimal_output_cases import check_decimal_group_storage
+        else:
+            from native_decimal_output_cases import check_decimal_group_storage
+        check_decimal_group_storage(self)
+
     def test_filtered_decimal_join_reuses_selected_values_on_all_five_surfaces(self):
         if __package__:
             from .native_decimal_output_cases import check_selected_join
@@ -469,6 +476,13 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
         else:
             from native_group_dictionary_cases import check_mixed_groups
         check_mixed_groups(self)
+
+    def test_ordered_group_ranges_across_all_inputs_and_surfaces(self):
+        if __package__:
+            from .native_group_dictionary_cases import check_ordered_ranges
+        else:
+            from native_group_dictionary_cases import check_ordered_ranges
+        check_ordered_ranges(self)
 
     def test_scalar_integer_distinct_with_outliers_across_all_inputs_and_surfaces(self):
         if __package__:
