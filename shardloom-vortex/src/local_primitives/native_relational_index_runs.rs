@@ -141,6 +141,26 @@ impl Sequence {
         Some(true)
     }
 
+    /// Append a proven sequence of distinct group or witness keys. A shared
+    /// boundary may occur once in each input. A direction change within
+    /// either sequence or across the boundary requires exact index lookup.
+    pub(in super::super) fn append_unique(&mut self, next: &Self) -> Option<bool> {
+        if self.rows != 0 || next.rows != 0 {
+            return None;
+        }
+        let Some(first) = next.first else {
+            return Some(false);
+        };
+        let mut joined = *self;
+        let shared = !joined.observe(first)?;
+        if next.keys > 1 {
+            joined.observe(next.last)?;
+            joined.keys = joined.keys.checked_add(next.keys - 2)?;
+        }
+        *self = joined;
+        Some(shared)
+    }
+
     pub(in super::super) fn extend(
         &mut self,
         batch: &Batch,

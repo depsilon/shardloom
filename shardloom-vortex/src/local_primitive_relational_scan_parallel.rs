@@ -4,7 +4,7 @@
 
 use super::super::{
     native_relational_aggregate::{Aggregate, Program as AggregateProgram},
-    native_relational_join::Join,
+    native_relational_join::{Join, WitnessBuild, WitnessRange},
     native_relational_probe_filter::ProbeRuntimeFilter,
 };
 #[cfg(feature = "vortex-write")]
@@ -42,8 +42,18 @@ impl ScanPath<'_, '_> {
         context: &NativeExecutionContext<'_>,
         metrics: &Metrics<'_>,
     ) -> Result<Option<Admitted<'a>>> {
+        self.admit_ranges(prepared, context, metrics, false)
+    }
+
+    fn admit_ranges<'a>(
+        &self,
+        prepared: &'a PreparedVortexRelational,
+        context: &NativeExecutionContext<'_>,
+        metrics: &Metrics<'_>,
+        complete: bool,
+    ) -> Result<Option<Admitted<'a>>> {
         #[cfg(not(all(feature = "vortex-write", feature = "universal-format-io")))]
-        let _ = metrics;
+        let _ = (metrics, complete);
         if self.plan.source_order_limit.is_some()
             || matches!(self.file_probe, scan::FileProbe::Exclude)
         {
@@ -85,6 +95,7 @@ impl ScanPath<'_, '_> {
                     self.plan.pushdown_predicate.as_ref(),
                     self.residual.is_some(),
                     &self.probes,
+                    complete && metrics.spill.is_none(),
                     context,
                 )?
                 .map(|(ranges, input)| (ranges, Target::Batch(input)))
@@ -295,6 +306,25 @@ where
         _: &mut dyn FnMut(ArrayRef) -> Result<()>,
     ) -> Result<()> {
         (self.reduce)(state, array, context, batch_rows)
+    }
+}
+
+impl Operator for WitnessBuild {
+    type State = WitnessRange;
+
+    fn begin(&self, context: &NativeExecutionContext<'_>) -> Result<Self::State> {
+        self.begin(context.memory())
+    }
+
+    fn consume(
+        &self,
+        state: &mut Self::State,
+        array: ArrayRef,
+        context: &NativeExecutionContext<'_>,
+        _: usize,
+        _: &mut dyn FnMut(ArrayRef) -> Result<()>,
+    ) -> Result<()> {
+        self.consume(state, array, context)
     }
 }
 
@@ -662,6 +692,47 @@ pub(super) fn run_parallel_aggregate(
         },
     )?;
     Ok(Some(aggregate))
+}
+
+/// An ordered existence build is a blocking, exact reduction. Keep one
+/// set of extrema per range and seal just once after the ordered merge.
+pub(super) fn try_build_witnesses(
+    stage: &super::join_stage::Execution<'_, '_, '_>,
+    right: &Node,
+    join: &mut Join<'_>,
+) -> Result<bool> {
+    let context = stage.context;
+    #[cfg(test)]
+    if super::join_cost::is_active() {
+        return Ok(false);
+    }
+    if context.cpu_lanes() < 2 || stage.parameter.is_some() {
+        return Ok(false);
+    }
+    let Some(build) = join.witness_build() else {
+        return Ok(false);
+    };
+    let Some(chain) = ScanPath::build(stage.prepared, right, &[]) else {
+        return Ok(false);
+    };
+    let Some(admitted) = chain.admit_ranges(stage.prepared, context, stage.metrics, true)? else {
+        return Ok(false);
+    };
+    if !build.has_headroom(admitted.source_rows(), context.memory()) {
+        return Ok(false);
+    }
+    super::native_pipeline::record_operator(stage.metrics)?;
+    admitted.execute(
+        &chain,
+        stage.prepared,
+        context,
+        stage.metrics,
+        stage.batch_rows,
+        build,
+        None,
+        |partial, _| join.merge_witnesses(partial, context),
+    )?;
+    Ok(true)
 }
 
 #[allow(clippy::too_many_arguments)]

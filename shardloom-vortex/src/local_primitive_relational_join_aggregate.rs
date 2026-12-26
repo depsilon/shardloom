@@ -33,6 +33,7 @@ mod measure_bind;
 
 #[path = "local_primitive_relational_join_aggregate_probe.rs"]
 mod probe;
+pub(super) use probe::Execution as Probe;
 use probe::{Execution, Reduction};
 
 struct Stage<'a> {
@@ -378,23 +379,9 @@ impl<'a> Plan<'a> {
             && let Some(admitted) = chain.admit(prepared, context, metrics)?
             && execution.bounded_matches(admitted.source_rows())
         {
-            let shared = Arc::new(execution);
-            let worker = Arc::clone(&shared);
-            let mut aggregate = admitted.reduce(
-                chain,
-                prepared,
-                context,
-                metrics,
-                batch_rows,
-                spec,
-                false, // The join may still supply unmatched rows after the scan.
-                move |state, array, ctx, rows| {
-                    let mut work = NativeJoinAggregateWork::default();
-                    worker.consume(state, array, ctx, rows, &mut work)?;
-                    record_work(ctx, work)
-                },
+            let aggregate = execution.reduce(
+                chain, admitted, prepared, spec, context, metrics, batch_rows,
             )?;
-            shared.finish(&mut aggregate, context, batch_rows)?;
             record_work(context, work)?;
             return Ok(aggregate);
         }
@@ -456,6 +443,44 @@ impl<'a> Plan<'a> {
         }
         joins.values.reverse();
         Ok(joins)
+    }
+}
+
+impl Execution {
+    /// All probes use the same worker and completion barriers. Only a
+    /// position plan owes a direct-aggregation work report.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn reduce(
+        self,
+        chain: &source_path::ScanPath<'_, '_>,
+        admitted: super::scan_parallel::Admitted<'_>,
+        prepared: &PreparedVortexRelational,
+        spec: &Program,
+        context: &NativeExecutionContext<'_>,
+        metrics: &Metrics<'_>,
+        batch_rows: usize,
+    ) -> Result<Aggregate<'static>> {
+        let shared = Arc::new(self);
+        let worker = Arc::clone(&shared);
+        let mut aggregate = admitted.reduce(
+            chain,
+            prepared,
+            context,
+            metrics,
+            batch_rows,
+            spec,
+            false, // The join may still supply unmatched rows after the scan.
+            move |state, array, ctx, rows| {
+                let mut work = NativeJoinAggregateWork::default();
+                worker.consume(state, array, ctx, rows, &mut work)?;
+                if worker.position_plan {
+                    record_work(ctx, work)?;
+                }
+                Ok(())
+            },
+        )?;
+        shared.finish(&mut aggregate, context, batch_rows)?;
+        Ok(aggregate)
     }
 }
 

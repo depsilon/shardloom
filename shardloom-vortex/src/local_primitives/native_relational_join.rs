@@ -63,6 +63,7 @@ mod counts;
 pub(super) use counts::CountTarget;
 #[path = "native_relational_join_extrema.rs"]
 mod extrema;
+pub(super) use extrema::{WitnessBuild, WitnessRange};
 #[path = "native_relational_join_integer.rs"]
 mod integer;
 #[path = "native_relational_join_output.rs"]

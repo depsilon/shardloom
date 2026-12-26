@@ -1089,6 +1089,18 @@ impl Execution<'_, '_> {
         Ok(())
     }
 
+    fn record_copied(
+        &self,
+        copied: &replay::CopyStats,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<()> {
+        record_replay_capture(copied, context)?;
+        let mut report = self.report.borrow_mut();
+        checked_add(&mut report.replay_batches_detached, copied.batches)?;
+        checked_add(&mut report.replay_rows_detached, copied.rows)?;
+        checked_add(&mut report.replay_buffer_bytes_copied, copied.buffer_bytes)
+    }
+
     fn finish_producer(
         &self,
         state: &SourceState,
@@ -1341,11 +1353,7 @@ impl Execution<'_, '_> {
         if let Some(recorder) = recorder.as_mut() {
             let mut copied = replay::CopyStats::default();
             recorder.build(array, &mut copied, context)?;
-            record_replay_capture(&copied, context)?;
-            let mut report = self.report.borrow_mut();
-            checked_add(&mut report.replay_batches_detached, copied.batches)?;
-            checked_add(&mut report.replay_rows_detached, copied.rows)?;
-            checked_add(&mut report.replay_buffer_bytes_copied, copied.buffer_bytes)?;
+            self.record_copied(&copied, context)?;
         }
         if consumption == Consumption::Query && usage.detach_before_consume {
             let detached = super::super::native_payload::detach_with_policy(

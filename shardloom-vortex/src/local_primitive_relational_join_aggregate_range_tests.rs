@@ -702,6 +702,95 @@ fn joined_decimal_ranges_widen_before_cancellation_and_append_the_build_tail_onc
 }
 
 #[test]
+fn decimal_join_chain_keeps_fanout_and_one_unmatched_tail_after_all_ranges() {
+    use vortex::array::{arrays::DecimalArray, dtype::DecimalDType};
+    let source = sources(
+        DecimalArray::from_option_iter(
+            (0..ROWS).map(|row| amount(row).map(i128::from)),
+            DecimalDType::new(24, 2),
+        )
+        .into_array(),
+    );
+    let VortexRelationalPlan::Aggregate(group) = request(&source, JoinKind::Inner) else {
+        unreachable!()
+    };
+    let dim = Fixture::new(
+        StructArray::from_fields(&[
+            (
+                "k",
+                PrimitiveArray::from_option_iter([
+                    Some(303_i64),
+                    Some(303),
+                    Some(101),
+                    Some(808),
+                    None,
+                ])
+                .into_array(),
+            ),
+            (
+                "key",
+                PrimitiveArray::from_iter([50_i64, 50, 60, 70, 80]).into_array(),
+            ),
+        ])
+        .unwrap()
+        .into_array(),
+        2,
+    );
+    let joined = VortexRelationalPlan::Join(Box::new(VortexRelationalJoin {
+        left: group.input,
+        right: dim.scan(),
+        kind: JoinKind::Full,
+        condition: None,
+        keys: vec![VortexRelationalJoinKey {
+            left: ColumnRef::new("tag").unwrap(),
+            right: ColumnRef::new("k").unwrap(),
+        }],
+        columns: vec![
+            column(Side::Left, "value", "amount"),
+            column(Side::Right, "key", "group"),
+        ],
+    }));
+    let plan = aggregate(
+        joined,
+        &["group"],
+        vec![
+            measure("count", None, "rows"),
+            measure("sum", Some("amount"), "total"),
+        ],
+    );
+    let expected = prepare_relational(&plan, with_lanes(1))
+        .unwrap()
+        .collect_jsonl(&CancellationToken::default())
+        .unwrap();
+    let rows = json_rows(&expected);
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[0]["rows"], 2 * (ROWS - 3));
+    assert_eq!(rows[0]["total"], "decimal128(38,2):2");
+    assert_eq!(rows[1]["total"], "decimal128(38,2):7");
+    assert_eq!(rows[2]["rows"], 1);
+    assert_eq!(rows[3]["rows"], 1);
+    for request in [plan.clone(), plan.compact_streaming()] {
+        let prepared = prepare_relational(&request, with_lanes(4)).unwrap();
+        let before = prepared.snapshot().reserved_without_source_segment_cache();
+        let actual = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        assert_eq!(json_rows(&actual), rows);
+        assert_eq!(actual.execution.operator_workers, 2);
+        let proof = &actual.execution.native_io_certificate;
+        assert!(proof.is_certified());
+        assert!(!proof.fallback_attempted);
+        assert_eq!(proof.join_work.direct_aggregate.chains_considered, 0);
+        assert_eq!(proof.join_work.direct_aggregate.source_batches_declined, 0);
+        drop(actual);
+        assert_eq!(
+            prepared.snapshot().reserved_without_source_segment_cache(),
+            before
+        );
+    }
+}
+
+#[test]
 fn filtered_join_reduces_calculated_values_and_respects_ordered_limits() {
     use crate::relational_query::{VortexRelationalFilter, VortexRelationalLimit};
     use shardloom_core::{BinaryOp, ComparisonOp};

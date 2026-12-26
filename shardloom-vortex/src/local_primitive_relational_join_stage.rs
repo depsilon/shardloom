@@ -52,7 +52,78 @@ fn cost_node(spec: &Spec) -> join_cost::Node {
 }
 
 impl Execution<'_, '_, '_> {
-    pub(super) fn build<'a>(
+    fn build_input(
+        &self,
+        join: &mut Join<'_>,
+        right: &Node,
+        pair: Option<&join_witnesses::Pair<'_>>,
+    ) -> Result<JoinBuildInput> {
+        let Some(pair) = pair else {
+            return Ok(self.prepared.join_build_input(join, right, self.metrics));
+        };
+        join.exclude_ordered(
+            pair.predicate.clone(),
+            pair.op,
+            pair.reversed,
+            self.context.memory(),
+        )?;
+        // Both sets of bounds own their integers before the callback returns.
+        Ok(JoinBuildInput::Consume)
+    }
+
+    /// Build in the same order for streaming output and range-local
+    /// reduction. A previously scheduled dimension still owns its original
+    /// multiplicity. Only its proven domain may change the next build.
+    pub(super) fn schedule<'a>(
+        &self,
+        left: &'a Node,
+        right: &'a Node,
+        spec: &'a Spec,
+        pair: Option<&join_witnesses::Pair<'_>>,
+        probe_filters: &[ProbeRuntimeFilter],
+    ) -> Result<(Sealed<'a>, Option<Sealed<'a>>)> {
+        let early = if self.parameter.is_none() && pair.is_none() {
+            super::group_domain::schedule(self.prepared, left, right, spec, probe_filters)
+        } else {
+            None
+        };
+        let (mut earlier, domain) = if let Some(choice) = early {
+            native_pipeline::record_operator(self.metrics)?;
+            let stage = self.build(
+                choice.detail,
+                choice.dimension,
+                choice.inner,
+                None,
+                &[],
+                None,
+            )?;
+            let domain = choice.bind(&stage.filters);
+            (Some(stage), domain)
+        } else {
+            (None, None)
+        };
+        let sealed = self.build(left, right, spec, pair, probe_filters, domain.as_ref())?;
+        // Restore any later restrictions on the original probe fields.
+        // The earlier build is already sealed. Its rows remain available
+        // even if a later predicate would have pruned that build.
+        if let Some(earlier) = &mut earlier
+            && !sealed.filters.is_empty()
+            && let super::NodeKind::Join { left, right, spec } = &sealed.left.kind
+        {
+            let mapped = join_probe::input_filters(
+                self.prepared,
+                self.metrics,
+                left,
+                right,
+                spec,
+                &sealed.filters,
+            );
+            earlier.filters.extend(mapped.into_proven_probes());
+        }
+        Ok((sealed, earlier))
+    }
+
+    fn build<'a>(
         &self,
         left: &'a Node,
         right: &Node,
@@ -73,18 +144,7 @@ impl Execution<'_, '_, '_> {
         #[cfg(test)]
         let setup_cost = cost.scope(JoinPhase::Setup);
         let mut join = native_relational_join::Join::bound(spec, &left.fields, context.memory())?;
-        let build_input = if let Some(pair) = pair {
-            join.exclude_ordered(
-                pair.predicate.clone(),
-                pair.op,
-                pair.reversed,
-                context.memory(),
-            )?;
-            // The two sets of bounds own their integers before the callback returns.
-            JoinBuildInput::Consume
-        } else {
-            prepared.join_build_input(&join, right, metrics)
-        };
+        let build_input = self.build_input(&mut join, right, pair)?;
         let mut filters =
             join_probe::input_filters(prepared, metrics, left, right, spec, probe_filters);
         let mut build_filters = std::mem::take(&mut filters.build);
@@ -98,40 +158,48 @@ impl Execution<'_, '_, '_> {
         #[cfg(test)]
         let build_input_cost = cost.scope(JoinPhase::BuildInput);
         context.check_cancelled()?;
-        let mut input = source_path::Input::resolve(prepared, right, &build_filters, false);
-        // A grouped consumer receives evidence before reduction. A
-        // neighbouring join uses it only on checked build batches below.
-        let (grouped, sibling) = match domain {
-            Some(d) if d.for_join() => (None, domain),
-            _ => (domain, None),
-        };
-        input.group_domain = grouped;
-        prepared.run_input(
-            &input,
-            context,
-            metrics,
-            batch_rows,
-            parameter,
-            &mut |array| {
-                #[cfg(test)]
-                cost.input(true, array.len());
-                #[cfg(test)]
-                let _build_cost = cost.scope(JoinPhase::BuildState);
-                let Some(array) = super::group_domain::select(sibling, array, context)? else {
-                    return Ok(());
-                };
-                let array = {
+        let parallel = matches!(build_input, JoinBuildInput::Consume)
+            && domain.is_none()
+            && build_filters.is_empty()
+            && probe_filters.is_empty()
+            && spec.condition.is_some()
+            && scan_parallel::try_build_witnesses(self, right, &mut join)?;
+        if !parallel {
+            let mut input = source_path::Input::resolve(prepared, right, &build_filters, false);
+            // A grouped consumer receives evidence before reduction. A
+            // neighbouring join uses it only on checked build batches below.
+            let (grouped, sibling) = match domain {
+                Some(d) if d.for_join() => (None, domain),
+                _ => (domain, None),
+            };
+            input.group_domain = grouped;
+            prepared.run_input(
+                &input,
+                context,
+                metrics,
+                batch_rows,
+                parameter,
+                &mut |array| {
                     #[cfg(test)]
-                    let _detach_cost = cost.scope(JoinPhase::BuildDetach);
-                    build_input.receive(array, metrics, context)?
-                };
-                let array = filters.select(&right.fields, array, context)?;
-                if !array.is_empty() {
-                    join.build(array, context, batch_rows)?;
-                }
-                Ok(())
-            },
-        )?;
+                    cost.input(true, array.len());
+                    #[cfg(test)]
+                    let _build_cost = cost.scope(JoinPhase::BuildState);
+                    let Some(array) = super::group_domain::select(sibling, array, context)? else {
+                        return Ok(());
+                    };
+                    let array = {
+                        #[cfg(test)]
+                        let _detach_cost = cost.scope(JoinPhase::BuildDetach);
+                        build_input.receive(array, metrics, context)?
+                    };
+                    let array = filters.select(&right.fields, array, context)?;
+                    if !array.is_empty() {
+                        join.build(array, context, batch_rows)?;
+                    }
+                    Ok(())
+                },
+            )?;
+        }
         #[cfg(test)]
         drop(build_input_cost);
         #[cfg(test)]
@@ -165,16 +233,42 @@ impl Execution<'_, '_, '_> {
         })
     }
 
-    /// An ordinary join may have a calculated projection, predicate or
-    /// decimal measure that needs its output values, rather than positions.
-    /// Keep that work on the probe's owner through the exact reduction.
+    /// Check the entire probe side before consuming a single-use build.
+    /// Only the last join may append unmatched build rows after the workers.
+    /// A paired witness is a single membership predicate with no fanout.
+    fn range_chain(mut left: &Node, spec: &Spec, paired: bool) -> bool {
+        use crate::relational_query::VortexRelationalJoinKind as Kind;
+        if !paired
+            && (!matches!(
+                spec.kind,
+                Kind::Inner | Kind::Left | Kind::Right | Kind::Full
+            ) || !spec.admits_positions())
+        {
+            return false;
+        }
+        while let NodeKind::Join {
+            left: input, spec, ..
+        } = &left.kind
+        {
+            if spec.kind != Kind::Inner || !spec.admits_positions() {
+                return false;
+            }
+            left = input;
+        }
+        source_path::bounded_by_scan(left)
+    }
+
+    /// Use the same sealed builds, domain decisions and final aggregate as
+    /// serial output. A chain may require assembled values at every stage.
     pub(super) fn reduce_probe(
         &self,
         node: &Node,
         program: &Program,
         count_partial: bool,
     ) -> Result<Option<Aggregate<'static>>> {
-        use crate::relational_query::VortexRelationalJoinKind as Kind;
+        use super::join_aggregate::Probe;
+        use crate::local_primitives::native_capacity::ReservedVec;
+        use shardloom_core::native_join_work::NativeJoinAggregateWork;
         #[cfg(test)]
         if join_cost::is_active() {
             return Ok(None);
@@ -184,16 +278,6 @@ impl Execution<'_, '_, '_> {
         else {
             return Ok(None);
         };
-        // Do not bypass a nested join's domain, paired witnesses, or a
-        // cyclic membership plan. The scan can remove rows but cannot expand.
-        if !matches!(
-            spec.kind,
-            Kind::Inner | Kind::Left | Kind::Right | Kind::Full
-        ) || !spec.admits_positions()
-            || !source_path::bounded_by_scan(left)
-        {
-            return Ok(None);
-        }
         let Self {
             prepared,
             context,
@@ -201,56 +285,72 @@ impl Execution<'_, '_, '_> {
             batch_rows,
             ..
         } = *self;
-        context.check_cancelled()?;
-        native_pipeline::record_operator(metrics)?;
-        let sealed = self.build(left, right, spec, None, &[], None)?;
-        let output = move |state: &mut Aggregate<'static>,
-                           array: ArrayRef,
-                           ctx: &NativeExecutionContext<'_>,
-                           rows: usize| {
-            after.apply(array, ctx, &mut |array| {
-                state.consume_batch(&array, ctx, rows, count_partial)
-            })
+        let pair = join_witnesses::Pair::admit(prepared, left, right, spec);
+        let (mut fact, mut build, mut current) = match &pair {
+            Some(p) => (p.probe, p.build, &p.combined),
+            None => (left.as_ref(), right.as_ref(), spec),
         };
-        if sealed.captured.is_none()
-            && let Some(chain) = source_path::ScanPath::build(prepared, left, &sealed.filters)
-            && let Some(admitted) = chain.admit(prepared, context, metrics)?
-            && sealed.join.match_bound(admitted.source_rows()).is_some()
-        {
-            let join = std::sync::Arc::new(sealed.join.into_shared(&left.fields, context)?);
-            let worker = std::sync::Arc::clone(&join);
-            let output = std::sync::Arc::new(output);
-            let apply = std::sync::Arc::clone(&output);
-            let mut state = admitted.reduce(
-                &chain,
-                prepared,
-                context,
-                metrics,
-                batch_rows,
-                program,
-                false,
-                move |state, array, ctx, rows| {
-                    worker
-                        .consume_shared(array, ctx, rows, &mut |joined| {
-                            apply(state, joined, ctx, rows)
-                        })
-                        .map(|_| ())
-                },
-            )?;
-            // All ranges have published their match bits. Only the caller
-            // appends unmatched build rows and finalizes the result.
-            join.finish(context, batch_rows, &mut |array| {
-                output(&mut state, array, context, batch_rows)
-            })?;
-            context.record_native_join_work(&join.join_work()?)?;
-            return Ok(Some(state));
+        if !Self::range_chain(fact, current, pair.is_some()) {
+            return Ok(None);
         }
-        // The build may have consumed a single-use input. Keep that index
-        // and any captured probe if the source cannot lend independent ranges.
+        let mut witnesses = pair.as_ref();
+        let mut joins = ReservedVec::new(context.memory())?;
+        let mut filters = Vec::new();
+        let capture = loop {
+            context.check_cancelled()?;
+            native_pipeline::record_operator(metrics)?;
+            let (sealed, earlier) =
+                self.schedule(fact, build, current, witnesses.take(), &filters)?;
+            joins.push(sealed.join.into_shared(&fact.fields, context)?)?;
+            let captured;
+            if let Some(inner) = earlier {
+                // An early build replaced exactly the next scheduled stage.
+                // Its original probe, including restored filters, stays live.
+                fact = inner.left;
+                joins.push(inner.join.into_shared(&fact.fields, context)?)?;
+                filters = inner.filters;
+                captured = inner.captured;
+            } else {
+                filters = sealed.filters;
+                captured = sealed.captured;
+            }
+            let NodeKind::Join { left, right, spec } = &fact.kind else {
+                break captured;
+            };
+            fact = left;
+            build = right;
+            current = spec;
+        };
+        let execution = Probe::from_values(joins, fact, after, count_partial, context)?;
+        let input = source_path::Input::resolve(prepared, fact, &filters, capture.is_none());
+        if capture.is_none()
+            && let Some(chain) = &input.scan
+            && let Some(admitted) = chain.admit(prepared, context, metrics)?
+            && execution.bounded_matches(admitted.source_rows())
+        {
+            return execution
+                .reduce(
+                    chain, admitted, prepared, program, context, metrics, batch_rows,
+                )
+                .map(Some);
+        }
+        // A decline cannot start any of the builds again.
         let mut state = program.start(context.memory())?;
-        self.probe(sealed, &mut |array| {
-            output(&mut state, array, context, batch_rows)
-        })?;
+        let mut consume = |array| {
+            execution.consume(
+                &mut state,
+                array,
+                context,
+                batch_rows,
+                &mut NativeJoinAggregateWork::default(),
+            )
+        };
+        if let Some(held) = capture {
+            held.run(metrics, context, &mut consume)?;
+        } else {
+            prepared.run_input(&input, context, metrics, batch_rows, None, &mut consume)?;
+        }
+        execution.finish(&mut state, context, batch_rows)?;
         Ok(Some(state))
     }
 
@@ -313,25 +413,9 @@ impl Execution<'_, '_, '_> {
     pub(super) fn probe_after(
         &self,
         sealed: Sealed<'_>,
-        mut earlier: Sealed<'_>,
+        earlier: Sealed<'_>,
         consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
     ) -> Result<()> {
-        // Restore any later restrictions on the original probe fields.
-        // The earlier build is already sealed. Its rows remain available
-        // even if a later predicate would have pruned that build.
-        if !sealed.filters.is_empty()
-            && let super::NodeKind::Join { left, right, spec } = &sealed.left.kind
-        {
-            let mapped = join_probe::input_filters(
-                self.prepared,
-                self.metrics,
-                left,
-                right,
-                spec,
-                &sealed.filters,
-            );
-            earlier.filters.extend(mapped.into_proven_probes());
-        }
         self.complete(
             sealed.join,
             #[cfg(test)]
