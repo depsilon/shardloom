@@ -584,7 +584,17 @@ pub(super) fn run_parallel_aggregate(
     }
 
     let Some(chain) = ScanPath::build(prepared, input, &[]) else {
-        return Ok(None);
+        if domain.is_some() || !spec.merges_exact_ranges() {
+            return Ok(None);
+        }
+        return super::join_stage::Execution {
+            prepared,
+            context,
+            metrics,
+            batch_rows,
+            parameter: None,
+        }
+        .reduce_probe(input, spec, count_partial);
     };
     // A borrowed producer must release its batch on the consuming thread.
     // Ordered reductions over those batches use the ordinary streaming scan.

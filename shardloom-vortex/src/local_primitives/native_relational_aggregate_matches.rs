@@ -34,11 +34,14 @@ impl Spec {
 impl super::Program {
     /// A checked scan or a join with a proven fanout bound supplies at
     /// most `u64::MAX` inputs. Every partial sum of signed 64-bit or narrower
-    /// unsigned values then fits i128. Never reorder a floating sum.
+    /// unsigned values then fits i128. Decimal128 totals widen before
+    /// overflow. Even `u64::MAX` such values fit i256 and public precision
+    /// is checked only at finalization. Never reorder a floating sum.
     pub(in crate::local_primitives) fn merges_exact_ranges(&self) -> bool {
         self.mergeable
             && self.measures.iter().all(|measure| {
                 !matches!(measure.function, Function::Sum | Function::Avg)
+                    || measure.decimal_source.is_some()
                     || measure
                         .input_ptype
                         .is_some_and(|ptype| ptype.is_int() && ptype != PType::U64)

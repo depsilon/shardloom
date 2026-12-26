@@ -178,6 +178,18 @@ impl Join<'_> {
             }
     }
 
+    /// A repeating build has at least two rows. That fanout also covers
+    /// one missing match for a preserved probe. Build tails run once later.
+    pub(in crate::local_primitives) fn match_bound(&self, rows: u64) -> Option<u64> {
+        if let Some(limit) = self.count_bound() {
+            rows.checked_mul(limit)
+        } else if self.at_most_one_position() {
+            Some(rows)
+        } else {
+            rows.checked_mul(u64::try_from(self.right_table().rows()).ok()?.max(1))
+        }
+    }
+
     pub(in crate::local_primitives) fn right_table(&self) -> &Table {
         &self.right
     }
