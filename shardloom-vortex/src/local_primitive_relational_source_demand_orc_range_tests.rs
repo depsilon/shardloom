@@ -318,3 +318,53 @@ fn orc_ranges_keep_prefix_single_stripe_and_pressure_on_the_ordered_reader() {
     assert_eq!(input.columnar_rows_decoded, rows as u64);
     assert!(input.columnar_data_read_bytes < 1024 * 1024);
 }
+
+#[test]
+fn reducing_long_stripes_keeps_one_cursor_and_state_per_unit() {
+    use super::super::super::aggregate_tests::{aggregate, measure};
+    const ROWS: usize = 2 * 131_073;
+    let batch = RecordBatch::try_from_iter([(
+        "n",
+        Arc::new(Int64Array::from_iter_values(
+            0..i64::try_from(ROWS).unwrap(),
+        )) as arrow_array::ArrayRef,
+    )])
+    .unwrap();
+    let fixture = Fixture::striped(batch, true, ROWS / 2);
+    let path = &fixture.path;
+    let plan = || {
+        aggregate(
+            scan(path, None),
+            &[],
+            vec![measure("sum", Some("n"), "total")],
+        )
+    };
+    let serial = prepare_lanes(path, plan(), 1, 128 << 20)
+        .collect_jsonl(&CancellationToken::default())
+        .unwrap();
+    let expected = vec![json!({"total": 34_360_131_585.0})];
+    assert_eq!(json_rows(&serial), expected);
+    let baseline = serial.execution.input.as_ref().unwrap();
+    let prepared = prepare_lanes(path, plan(), 4, 128 << 20);
+    let initial = prepared.snapshot().memory.reserved_bytes;
+    for _ in 0..2 {
+        let result = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        assert_eq!(json_rows(&result), expected);
+        let input = result.execution.input.as_ref().unwrap();
+        assert_eq!(input.parallel_range_tasks, 2);
+        assert_eq!(input.persistent_aggregate_states, 2);
+        assert_eq!((input.source_workers, input.operator_workers), (2, 2));
+        assert_eq!(
+            input.columnar_data_read_bytes,
+            baseline.columnar_data_read_bytes
+        );
+        assert_eq!(
+            input.columnar_data_read_requests,
+            baseline.columnar_data_read_requests
+        );
+        drop(result);
+        assert_eq!(prepared.snapshot().memory.reserved_bytes, initial);
+    }
+}

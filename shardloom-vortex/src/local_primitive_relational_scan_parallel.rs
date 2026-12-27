@@ -255,6 +255,44 @@ trait Operator<Output = ArrayRef>: Send + Sync + 'static {
     const ORDERED_CONSUMER: bool = false;
     type State: Send + 'static;
     fn begin(&self, context: &NativeExecutionContext<'_>) -> Result<Self::State>;
+
+    fn run_range(
+        &self,
+        work: &WorkerScan,
+        reader: &Reader,
+        range: Range<usize>,
+        ctx: &NativeExecutionContext<'_>,
+        batch_rows: usize,
+        emit: &mut dyn FnMut(Output) -> Result<()>,
+    ) -> Result<(Read, Option<Self::State>)> {
+        // Only the reducing half of a paired range owns state.
+        #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+        let deferred = matches!(reader, Reader::Batch(input) if input.is_paired(range.start));
+        #[cfg(not(all(feature = "vortex-write", feature = "universal-format-io")))]
+        let deferred = false;
+        let mut state = if deferred {
+            None
+        } else {
+            Some(self.begin(ctx)?)
+        };
+        let read = work.read(reader, range, ctx, &mut |array| {
+            let state = match &mut state {
+                Some(state) => state,
+                None => state.insert(self.begin(ctx)?),
+            };
+            self.consume(state, array, ctx, batch_rows, emit)
+        })?;
+        #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+        if read.input.as_ref().is_some_and(|r| !r.reduce) {
+            debug_assert!(state.is_none());
+            return Ok((read, None));
+        }
+        let state = match state {
+            Some(state) => state,
+            None => self.begin(ctx)?,
+        };
+        Ok((read, Some(self.seal(state, ctx, batch_rows)?)))
+    }
     fn seal(
         &self,
         state: Self::State,
@@ -373,6 +411,32 @@ impl Admitted<'_> {
         self.ranges.rows
     }
 
+    fn reduction_plan(self, context: &NativeExecutionContext<'_>, spec: &AggregateProgram) -> Self {
+        #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+        {
+            let mut plan = self;
+            if spec.merges_exact_ranges()
+                && let Target::Batch(input) = &mut plan.target
+            {
+                input.pipeline(&mut plan.ranges, context);
+            }
+            plan
+        }
+        #[cfg(not(all(feature = "vortex-write", feature = "universal-format-io")))]
+        {
+            let _ = (context, spec);
+            self
+        }
+    }
+
+    fn summary_count(&self) -> usize {
+        #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+        if let Target::Batch(input) = &self.target {
+            return self.ranges.task_count() - input.paired_ranges();
+        }
+        self.ranges.task_count()
+    }
+
     /// One merge protocol for a scan with or without a sealed join.
     /// Only the batch consumer differs. Both return range-owned state.
     #[allow(clippy::too_many_arguments)]
@@ -396,8 +460,9 @@ impl Admitted<'_> {
         + 'static,
     ) -> Result<Aggregate<'static>> {
         let mut merged: Option<Aggregate<'static>> = None;
-        let mut remaining = self.ranges.task_count();
-        self.execute(
+        let plan = self.reduction_plan(context, spec);
+        let mut remaining = plan.summary_count();
+        plan.execute(
             chain,
             prepared,
             context,
@@ -458,14 +523,13 @@ impl Admitted<'_> {
         consume: Option<&mut dyn FnMut(B) -> Result<()>>,
         mut merge: impl FnMut(O::State, &mut Totals) -> Result<()>,
     ) -> Result<()> {
+        let summaries = self.summary_count();
+        let workers = self.ranges.workers.min(summaries) as u64;
         let Self {
             target,
             ranges,
             transforms,
         } = self;
-        let workers = ranges.workers as u64;
-        #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-        let tasks = ranges.task_count() as u64;
         let run = |reader: Reader,
                    probes: Arc<[ProbeRuntimeFilter]>,
                    ctx: &NativeExecutionContext<'_>|
@@ -485,16 +549,15 @@ impl Admitted<'_> {
                 &prepared.session,
                 ctx,
                 move |range, ctx, emit| {
-                    let mut state = operator.begin(ctx)?;
-                    let read = work.read(&reader, range, ctx, &mut |array| {
-                        operator.consume(&mut state, array, ctx, batch_rows, emit)
-                    })?;
-                    Ok((read, operator.seal(state, ctx, batch_rows)?))
+                    operator.run_range(&work, &reader, range, ctx, batch_rows, emit)
                 },
                 consume,
                 |(read, state)| {
                     totals.merge(read)?;
-                    merge(state, &mut totals)
+                    if let Some(state) = state {
+                        merge(state, &mut totals)?;
+                    }
+                    Ok(())
                 },
             )?;
             totals.counts.merge_into(metrics)?;
@@ -543,7 +606,7 @@ impl Admitted<'_> {
                 let provider = metrics
                     .input
                     .ok_or_else(|| failed("admitted input provider disappeared"))?;
-                reader.execute(provider, workers, tasks, context, |source| {
+                reader.execute(provider, workers, summaries as u64, context, |source| {
                     let probes = source.probes();
                     Ok(run(Reader::Batch(source), probes, context)?.input)
                 })?;

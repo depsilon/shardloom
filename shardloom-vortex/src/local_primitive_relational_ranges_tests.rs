@@ -103,6 +103,48 @@ fn a_provider_or_nested_worker_cannot_spend_the_same_lanes_twice() {
     assert_eq!(memory.snapshot().reserved_bytes, 0);
 }
 
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+#[test]
+fn pipeline_only_lends_spare_lanes_to_indivisible_ranges() {
+    let session = ResidentVortexSession::new(64 << 20, 5).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            let Some(mut plan) = admit(&session, 1 << 20, 3, 4096, 1, ctx)? else {
+                return Ok(());
+            };
+            let physical = plan.workers;
+            let pairs = plan.pipeline_readers(ctx);
+            let expected = if physical < 3 {
+                2..3
+            } else {
+                0..ctx.compute_lanes().saturating_sub(3).min(3)
+            };
+            assert_eq!(pairs, expected);
+            assert_eq!(plan.workers, ctx.compute_lanes().min(6));
+            assert_eq!(
+                plan.ranges
+                    .iter()
+                    .map(ExactSizeIterator::len)
+                    .sum::<usize>(),
+                3 + pairs.len()
+            );
+            let mut ranges = plan.ranges.clone();
+            ranges.dedup();
+            assert_eq!(ranges.into_iter().flatten().collect::<Vec<_>>(), [0, 1, 2]);
+            let mut short = admit(&session, 65_536, 3, 4096, 1, ctx)?.unwrap();
+            assert!(short.pipeline_readers(ctx).is_empty());
+            let mut plan = admit(&session, 1 << 20, 3, 4096, 1, ctx)?.unwrap();
+            let pool = Arc::clone(&plan.pool);
+            if ctx.compute_lanes() == 2 {
+                return Ok(());
+            }
+            let _limit = pool.scope_active_worker_limit(1);
+            assert!(plan.pipeline_readers(ctx).is_empty());
+            Ok(())
+        })
+        .unwrap();
+}
+
 #[test]
 fn reduction_budget_includes_the_caller_and_repartitions_every_source_unit() {
     let session = ResidentVortexSession::new(32 << 20, 5).unwrap();

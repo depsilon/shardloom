@@ -18,6 +18,9 @@ use shardloom_core::{PredicateExpr, Result};
 use std::{ops::Range, sync::Arc};
 use vortex::array::{ArrayRef, dtype::DType};
 
+#[path = "local_primitive_relational_range_pipeline.rs"]
+mod pipeline;
+
 #[derive(Default)]
 pub(super) struct WorkerSourceStats {
     batches: u64,
@@ -368,6 +371,8 @@ pub(in crate::local_primitives::prepared_relational) struct OperatorInput {
     declaration: Arc<PreparedColumnarSource>,
     projection: Arc<PreparedMemoryProjection>,
     source: Units,
+    first_pair: usize,
+    pairs: Box<[pipeline::Pair<OwnedSourceBatch>]>,
 }
 
 // Only physical reads acquire a source cursor. A completed replay has
@@ -530,6 +535,8 @@ pub(in crate::local_primitives::prepared_relational) fn admit_operator(
                 declaration: Arc::clone(prepared),
                 projection: Arc::clone(projection),
                 source,
+                first_pair: 0,
+                pairs: Box::default(),
             },
         ));
         Ok(())
@@ -569,9 +576,10 @@ impl Capture {
 }
 
 pub(in crate::local_primitives::prepared_relational) struct Receipt {
-    capture: Option<Box<Capture>>,
+    pub(in crate::local_primitives::prepared_relational) reduce: bool,
     stats: WorkerSourceStats,
     read: Option<ColumnarReadReport>,
+    capture: Option<Box<Capture>>,
 }
 
 #[derive(Default)]
@@ -676,6 +684,36 @@ impl Completion {
 }
 
 impl OperatorInput {
+    pub(in crate::local_primitives::prepared_relational) fn pipeline(
+        &mut self,
+        ranges: &mut ranges::Admission,
+        context: &NativeExecutionContext<'_>,
+    ) {
+        if matches!(
+            self.source,
+            Units::Physical {
+                recording: None,
+                ..
+            }
+        ) {
+            let pairs = ranges.pipeline_readers(context);
+            self.first_pair = pairs.start;
+            self.pairs = pairs.map(|_| pipeline::Pair::default()).collect();
+        }
+    }
+
+    pub(in crate::local_primitives::prepared_relational) fn paired_ranges(&self) -> usize {
+        self.pairs.len()
+    }
+
+    fn pair(&self, index: usize) -> Option<&pipeline::Pair<OwnedSourceBatch>> {
+        self.pairs.get(index.checked_sub(self.first_pair)?)
+    }
+
+    pub(in crate::local_primitives::prepared_relational) fn is_paired(&self, index: usize) -> bool {
+        self.pair(index).is_some()
+    }
+
     pub(in crate::local_primitives::prepared_relational) fn probes(
         &self,
     ) -> Arc<[ProbeRuntimeFilter]> {
@@ -724,6 +762,7 @@ impl OperatorInput {
                     )?;
                 }
                 return Ok(Receipt {
+                    reduce: true,
                     stats,
                     read: None,
                     capture: None,
@@ -736,7 +775,8 @@ impl OperatorInput {
             .transpose()?;
         let mut copied = replay::CopyStats::default();
         let mut positions: Option<Range<u64>> = None;
-        let read = groups.read(range, context, &mut |batch| {
+        let mut accept = |batch: OwnedSourceBatch| {
+            context.check_cancelled()?;
             let source = batch.source;
             if !source.belongs_to_session(&groups.session) || source.dtype() != dtype {
                 return Err(failed(
@@ -767,7 +807,13 @@ impl OperatorInput {
             deliver(source.batch_array(context)?)?;
             drop(source);
             verify_released(&released)
-        })?;
+        };
+        let (read, reduce) = if let Some(pair) = self.pair(range.start) {
+            let outcome = pair.run(|send| groups.read(range, context, send), &mut accept)?;
+            (outcome.read, outcome.reduce)
+        } else {
+            (Some(groups.read(range, context, &mut accept)?), true)
+        };
         let capture = if let Some(recorder) = recorder {
             Some(Box::new(Capture {
                 batches: recorder.finish_range(context)?,
@@ -778,8 +824,9 @@ impl OperatorInput {
             None
         };
         Ok(Receipt {
+            reduce,
             stats,
-            read: Some(read),
+            read,
             capture,
         })
     }
