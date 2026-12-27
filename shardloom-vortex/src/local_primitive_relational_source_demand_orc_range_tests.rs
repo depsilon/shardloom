@@ -43,6 +43,58 @@ fn prepare_lanes(
 }
 
 #[test]
+fn record_then_reduce_stripes_keeps_the_first_predicate_local() {
+    use super::super::super::aggregate_tests::{aggregate, measure};
+    let fixture = striped();
+    let path = &fixture.path;
+    let total = |group| {
+        aggregate(
+            scan(path, Some(equal("g", group))),
+            &[],
+            vec![
+                measure("count", Some("n"), "hits"),
+                measure("sum", Some("n"), "total"),
+            ],
+        )
+    };
+    let plan = VortexRelationalPlan::Set(Box::new(VortexRelationalSet {
+        left: total(0),
+        right: total(1),
+        kind: VortexRelationalSetKind::UnionAll,
+    }));
+    let token = CancellationToken::default();
+    let serial = prepare_lanes(path, plan.clone(), 1, 128 << 20)
+        .collect_jsonl(&token)
+        .unwrap();
+    let prepared = prepare_lanes(path, plan, 4, 128 << 20);
+    let initial = prepared.snapshot().memory.reserved_bytes;
+    let result = prepared.collect_jsonl(&token).unwrap();
+    let rows = 4 * STRIPE + 17;
+    let expected = json_rows(&serial);
+    assert_eq!(expected[0]["hits"], STRIPE);
+    assert_eq!(expected[1]["hits"], rows - STRIPE);
+    assert_eq!(json_rows(&result), expected);
+    let input = result.execution.input.as_ref().unwrap();
+    assert_eq!(
+        (input.replay_sources, input.replay_passes, input.replay_rows),
+        (1, 1, rows as u64)
+    );
+    assert_eq!(input.persistent_aggregate_states, 8);
+    assert_eq!(
+        input.columnar_data_read_bytes,
+        serial
+            .execution
+            .input
+            .as_ref()
+            .unwrap()
+            .columnar_data_read_bytes
+    );
+    assert_work(&result, 5, rows as u64);
+    drop(result);
+    assert_eq!(prepared.snapshot().memory.reserved_bytes, initial);
+}
+
+#[test]
 fn ordered_replay_applies_each_consumer_to_the_same_read_of_the_stripes() {
     let fixture = striped();
     let path = &fixture.path;

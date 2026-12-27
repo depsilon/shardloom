@@ -521,6 +521,56 @@ fn private_signed_membership_consumes_keys_once_with_or_without_direct_aggregati
 }
 
 #[test]
+fn record_then_reduce_keeps_runtime_membership_out_of_the_shared_read() {
+    let keys = (0..32_771)
+        .map(|id| (id % 17 != 0).then_some(id % 251))
+        .collect::<Vec<_>>();
+    let probe = grouped_key_fixture(&keys, 4096);
+    let subset = (40..80).map(Some).collect::<Vec<_>>();
+    let build = grouped_key_fixture(&subset, subset.len());
+    let plan = VortexRelationalPlan::Set(Box::new(VortexRelationalSet {
+        left: aggregate(joined(&probe, &build, JoinKind::Inner), false),
+        right: aggregate(probe.scan(&["n"], None), false),
+        kind: VortexRelationalSetKind::UnionAll,
+    }));
+    let hits = keys
+        .iter()
+        .filter(|key| key.is_some_and(|k| (40..80).contains(&k)))
+        .count();
+    let expected = vec![json!({"rows":hits}), json!({"rows":keys.len()})];
+    let prepare = |lanes| {
+        prepare_with_resources(
+            &[&probe, &build],
+            &plan,
+            super::track_a_tests::with_parallelism(lanes, 128 << 20),
+        )
+    };
+    let token = CancellationToken::default();
+    assert_eq!(
+        json_rows(&prepare(1).collect_jsonl(&token).unwrap()),
+        expected
+    );
+    let prepared = prepare(4);
+    let initial = prepared.snapshot().reserved_without_source_segment_cache();
+    let result = prepared.collect_jsonl(&token).unwrap();
+    assert_eq!(json_rows(&result), expected);
+    let input = result.execution.input.as_ref().unwrap();
+    assert_eq!(
+        (input.replay_sources, input.replay_passes, input.replay_rows),
+        (1, 1, keys.len() as u64)
+    );
+    assert_eq!(input.columnar_key_filter_rows_decoded, 0);
+    assert_eq!(input.persistent_aggregate_states, 8);
+    let work = &result.execution.native_io_certificate.join_work;
+    assert_eq!(work.direct_aggregate.probe_filters_pushed, 1, "{work:?}");
+    drop(result);
+    assert_eq!(
+        prepared.snapshot().reserved_without_source_segment_cache(),
+        initial
+    );
+}
+
+#[test]
 fn parquet_dense_probe_interval_applies_membership_once_and_keeps_duplicate_matches() {
     // One physical group so the debug observer sees the complete input.
     let probe = (0..8209)

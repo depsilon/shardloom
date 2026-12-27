@@ -114,7 +114,9 @@ pub(in crate::local_primitives::prepared_relational) fn try_prefix(
             .bytes_per_unit
             .saturating_mul(super::scan::SCAN_ROWS as u64),
     );
-    let Some(mut admitted) = chain.admit(prepared, context, metrics)? else {
+    let Some(mut admitted) =
+        chain.admit_ranges(prepared, context, metrics, super::RangeSink::Blocking)?
+    else {
         return Ok(false);
     };
     let state = bytes.saturating_add(page);

@@ -589,13 +589,58 @@ fn completed_batch_ranges_reduce_each_consumers_own_selection_without_reading_ag
             (1, 1, ROWS as u64)
         );
         assert_eq!(report.operator_workers, if throttled { 2 } else { 4 });
-        assert_eq!(report.persistent_aggregate_states, report.operator_workers);
-        assert_eq!(report.aggregate_final_groups, 17);
+        // Each branch reduces on the workers. The raw input remains
+        // complete even when the first predicate removes half the rows.
+        assert_eq!(
+            report.persistent_aggregate_states,
+            2 * report.operator_workers
+        );
+        assert_eq!(report.aggregate_final_groups, 34);
+        assert_eq!(report.parallel_range_tasks, report.operator_workers);
         assert_eq!(
             report.columnar_rows_decoded,
             if throttled { 0 } else { ROWS as u64 }
         );
         drop(result);
+        assert_eq!(
+            prepared.snapshot().reserved_without_source_segment_cache(),
+            initial
+        );
+    }
+}
+
+#[test]
+fn record_then_reduce_rejects_an_unreadable_tail_even_for_an_empty_first_selection() {
+    use crate::relational_query::VortexRelationalSet;
+    let fixture =
+        ParquetFixture::with_batch_rows(rich_batch(32_768), EnabledStatistics::Chunk, 4096);
+    fixture.corrupt_chunk(7, 2);
+    let total = |flag| {
+        aggregate(
+            fixture.scan(&["n", "flag"], Some(equal("flag", flag))),
+            &[],
+            vec![measure("sum", Some("n"), "total")],
+        )
+    };
+    let plan = VortexRelationalPlan::Set(Box::new(VortexRelationalSet {
+        left: total(2),
+        right: total(1),
+        kind: VortexRelationalSetKind::UnionAll,
+    }));
+    let prepared = prepare_with_policy(&fixture, with_parallelism(4, 128 << 20), &plan);
+    let initial = prepared.snapshot().reserved_without_source_segment_cache();
+    let pool = prepared.session.shared_compute_pool(4).unwrap().unwrap();
+    for _ in 0..2 {
+        let mut calls = 0;
+        let result = prepared.for_each_batch(&CancellationToken::default(), |_, _| {
+            calls += 1;
+            Ok(())
+        });
+        assert!(result.is_err());
+        assert_eq!(calls, 0);
+        assert_eq!(prepared.snapshot().completed_executions, 0);
+        assert_eq!(pool.snapshot().queued_jobs, 0);
+        assert_eq!(pool.snapshot().queued_bytes, 0);
         assert_eq!(
             prepared.snapshot().reserved_without_source_segment_cache(),
             initial
