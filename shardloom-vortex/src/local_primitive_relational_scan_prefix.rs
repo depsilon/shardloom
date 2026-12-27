@@ -132,7 +132,7 @@ pub(in crate::local_primitives::prepared_relational) fn try_prefix(
         admitted.share_tail(prepared, state, state, context);
     }
     let ranking = Ranking {
-        program: sort.share(),
+        program: sort.share(context)?,
         handoff,
     };
     // The same caller receives both early and final partials in source

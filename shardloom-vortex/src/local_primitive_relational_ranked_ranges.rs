@@ -53,7 +53,7 @@ impl KeyProgram {
             })
             .collect::<Result<Vec<_>>>()?;
         Ok(Some(Self {
-            prefix: sort.share(),
+            prefix: sort.share(context)?,
             physical,
             workspace,
         }))
