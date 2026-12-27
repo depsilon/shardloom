@@ -18,8 +18,14 @@ struct Entry<T> {
     value: T,
 }
 
+enum Build {
+    Ordered(Sequence),
+    Direct { low: i64, high: i64 },
+    Hashed,
+}
+
 pub(super) struct Witnesses<T> {
-    sequence: Option<Sequence>,
+    build: Build,
     entries: ReservedVec<Entry<T>>,
 }
 
@@ -62,12 +68,30 @@ impl<T: Copy> Witnesses<T> {
     pub(super) fn new(memory: &LiveMemoryPool) -> Result<Self> {
         Ok(Self {
             entries: ReservedVec::new(memory)?,
-            sequence: Some(Sequence::default()),
+            build: Build::Ordered(Sequence::default()),
         })
     }
 
     pub(super) fn len(&self) -> usize {
         self.entries.values.len()
+    }
+
+    pub(super) fn prepare(
+        &mut self,
+        index: &mut RowIndex,
+        key: &KeyColumn,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<()> {
+        if self.len() == 0 {
+            index.admit_build_slots(key, context.cancellation())?;
+            if index.has_build_slots() {
+                self.build = Build::Direct {
+                    low: i64::MAX,
+                    high: i64::MIN,
+                };
+            }
+        }
+        Ok(())
     }
 
     fn index_prefix(
@@ -87,11 +111,11 @@ impl<T: Copy> Witnesses<T> {
                 |prior| Ok(self.entries.values[prior].key == entry.key),
             )?;
             if insert.insert_unique(position, |_| Ok(()))? != (position, true) {
-                return Err(failed("ordered existence keys changed before hashing"));
+                return Err(failed("join summary keys changed before hashing"));
             }
             index.remember_build_entry(entry.key, position);
         }
-        self.sequence = None;
+        self.build = Build::Hashed;
         Ok(())
     }
 
@@ -100,13 +124,22 @@ impl<T: Copy> Witnesses<T> {
         index: &mut RowIndex,
         context: &NativeExecutionContext<'_>,
     ) -> Result<JoinKeys> {
-        if let Some(sequence) = &self.sequence {
-            if let Some(keys) = sequence
-                .completed_unique(self.entries.values.iter().map(|entry| entry.key), context)?
-            {
-                return Ok(keys);
+        match &self.build {
+            Build::Ordered(sequence) => {
+                if let Some(keys) = sequence
+                    .completed_unique(self.entries.values.iter().map(|entry| entry.key), context)?
+                {
+                    return Ok(keys);
+                }
+                self.index_prefix(index, context)?;
             }
-            self.index_prefix(index, context)?;
+            Build::Direct { low, high } => {
+                if let Some(keys) = index.take_summary_keys(self.len(), (*low, *high))? {
+                    return Ok(keys);
+                }
+                self.index_prefix(index, context)?;
+            }
+            Build::Hashed => {}
         }
         // Repeated keys can invert the input even when first occurrences
         // still span the full interval. Check the actual compact order.
@@ -125,7 +158,25 @@ impl<T: Copy> Witnesses<T> {
         update: impl FnOnce(&mut T, T),
         context: &NativeExecutionContext<'_>,
     ) -> Result<()> {
-        if let Some(sequence) = &mut self.sequence {
+        if let Build::Direct { low, high } = &mut self.build {
+            if let Some(slot) = index.build_slot(key) {
+                if *slot == u32::MAX {
+                    // Direct ordinals cannot exceed the bounded slot count.
+                    // Publish the position only after its payload is owned.
+                    let position = u32::try_from(self.entries.values.len())
+                        .map_err(|_| failed("join summary ordinal overflow"))?;
+                    self.entries.push(Entry { key, value })?;
+                    *slot = position;
+                    *low = (*low).min(key);
+                    *high = (*high).max(key);
+                } else {
+                    update(&mut self.entries.values[*slot as usize].value, value);
+                }
+                return Ok(());
+            }
+            // An outlier ends the completeness proof for the whole build.
+            self.index_prefix(index, context)?;
+        } else if let Build::Ordered(sequence) = &mut self.build {
             match sequence.observe(key) {
                 Some(true) => return self.entries.push(Entry { key, value }),
                 Some(false) => {
@@ -166,7 +217,7 @@ impl<T: Copy> Witnesses<T> {
         context: &NativeExecutionContext<'_>,
     ) -> Result<()> {
         context.check_cancelled()?;
-        if let (Some(current), Some(incoming)) = (&mut self.sequence, &other.sequence)
+        if let (Build::Ordered(current), Build::Ordered(incoming)) = (&mut self.build, &other.build)
             && let Some(shared) = current.append_unique(incoming)
         {
             let (boundary, tail) = other.entries.values.split_at(usize::from(shared));
@@ -227,9 +278,7 @@ impl<T: Copy> Witnesses<T> {
         update: impl Fn(&mut T, T) + Copy,
         context: &NativeExecutionContext<'_>,
     ) -> Result<()> {
-        if self.len() == 0 {
-            index.admit_build_slots(batch.key(0)?, context.cancellation())?;
-        }
+        self.prepare(index, batch.key(0)?, context)?;
         let key = signed_values(batch.key(0)?);
         for (position, row) in rows.enumerate() {
             if position.is_multiple_of(1024) {

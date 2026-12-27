@@ -123,6 +123,35 @@ impl RowIndex {
         matches!(self.adaptive.directory, Directory::Building(_))
     }
 
+    pub(in super::super) fn build_slot(&mut self, key: i64) -> Option<&mut u32> {
+        match &mut self.adaptive.directory {
+            Directory::Building(slots) => slots.slot(key),
+            _ => None,
+        }
+    }
+
+    // Only a summary that populated every ordinal directly can transfer
+    // this directory. Keep at most sixteen bytes per distinct key.
+    pub(in super::super) fn take_summary_keys(
+        &mut self,
+        count: usize,
+        bounds: (i64, i64),
+    ) -> Result<Option<JoinKeys>> {
+        if self.unique_rows() != 0 {
+            return Err(failed());
+        }
+        let Directory::Building(slots) = &self.adaptive.directory else {
+            return Err(failed());
+        };
+        if count < FILTER_MIN_KEYS || slots.capacity() > count.saturating_mul(4) {
+            return Ok(None);
+        }
+        let Directory::Building(slots) = std::mem::take(&mut self.adaptive.directory) else {
+            return Err(failed());
+        };
+        Ok(Some(Runs::summary(slots, count, bounds)))
+    }
+
     pub(in super::super) fn build_entry(&self, key: i64) -> Option<usize> {
         match &self.adaptive.directory {
             Directory::Building(slots) => slots.entry(key),
@@ -202,7 +231,7 @@ impl RowIndex {
         work.runtime_filter.considered = 1;
         work.runtime_filter.build_keys = runs.len() as u64;
         work.runtime_filter.admitted = 1;
-        if runs.positions().is_none() {
+        if runs.physically_ordered() {
             work.runtime_filter.ordered_range_builds = 1;
             work.runtime_filter.ordered_range_rows = runs.rows() as u64;
             work.runtime_filter.ordered_range_bytes = runs.retained_bytes()?;

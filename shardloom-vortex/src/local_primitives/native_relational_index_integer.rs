@@ -1,5 +1,5 @@
-//! Direct addressing by exact entry number. During build only positive hits
-//! are authoritative. A sealed directory can also prove absence.
+//! Direct addressing by exact entry number. A partial directory supplies
+//! positive hits. A complete directory can also prove absence.
 
 use super::super::{
     native_capacity::{bytes, has_headroom},
@@ -74,9 +74,17 @@ impl BuildSlots {
         (entry != u32::MAX).then_some(entry as usize)
     }
 
+    pub(super) fn slot(&mut self, key: i64) -> Option<&mut u32> {
+        let offset = self.offset(key)?;
+        self.entries.values.get_mut(offset)
+    }
+
+    pub(super) fn capacity(&self) -> usize {
+        self.entries.values.capacity()
+    }
+
     pub(super) fn remember(&mut self, key: i64, entry: usize) {
-        if let Some(offset) = self.offset(key)
-            && let Some(slot) = self.entries.values.get_mut(offset)
+        if let Some(slot) = self.slot(key)
             && let Ok(entry) = u32::try_from(entry)
         {
             *slot = entry;
