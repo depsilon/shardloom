@@ -23,6 +23,9 @@ use std::{
 const TASK_RESERVATION_BYTES: u64 = 4096;
 const BOUNDED_CHANNEL_DEPTH: usize = 2;
 
+#[path = "local_primitive_relational_range_claims.rs"]
+mod claims;
+
 /// Each ordered reader can have queued handles, one sender waiting for
 /// space and one batch at the consuming operator. Buffer allocations
 /// themselves remain charged to the shared memory pool until release.
@@ -41,6 +44,8 @@ pub(crate) struct Admission {
     // A reduction may yield owned partials before completing its range.
     // Ordinary streams need the caller free to drain the ordered consumer.
     yield_partials: bool,
+    // Only independently mergeable summaries may leave work unassigned.
+    claim_tail: bool,
 }
 
 pub(in crate::local_primitives) fn worker_capacity(
@@ -114,6 +119,7 @@ pub(in crate::local_primitives) fn admit_with_budget(
         mean_rows: usize::try_from(rows.div_ceil(count as u64)).unwrap_or(usize::MAX),
         ranges: split(units, count),
         yield_partials: false,
+        claim_tail: false,
         workspace,
     }))
 }
@@ -137,16 +143,18 @@ enum Completion<T> {
     Caller(Box<Result<Budgeted<T>>>),
 }
 
+fn guarded<T>(run: impl FnOnce() -> Result<T>) -> Result<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).unwrap_or_else(|_| {
+        // Match the existing ComputePool panic boundary.
+        Err(shardloom_core::ShardLoomError::InvalidOperation(
+            "compute worker task panicked; fallback execution was not attempted".into(),
+        ))
+    })
+}
+
 impl<T> Completion<T> {
     fn caller(lease: MemoryLease, run: impl FnOnce() -> Result<T>) -> Self {
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run))
-            .unwrap_or_else(|_| {
-                // Match the existing ComputePool panic boundary.
-                Err(shardloom_core::ShardLoomError::InvalidOperation(
-                    "compute worker task panicked; fallback execution was not attempted".into(),
-                ))
-            })
-            .map(|value| Budgeted::new(value, lease));
+        let result = guarded(run).map(|value| Budgeted::new(value, lease));
         #[cfg(all(test, debug_assertions))]
         if result.is_ok() {
             crate::local_primitives::native_relational_observation::record(|counts| {
@@ -471,7 +479,7 @@ impl Admission {
     /// No output channel is allocated for a worker returning only a partial.
     /// Worker failures travel through the task result, in source order.
     pub(in crate::local_primitives) fn run<B, T, W>(
-        self,
+        mut self,
         session: &ResidentVortexSession,
         context: &NativeExecutionContext<'_>,
         worker: W,
@@ -506,6 +514,7 @@ impl Admission {
         // stream or runs a reduction. A one-unit tail runs entirely inline
         // and never submits to the pool.
         let background = self.workers.saturating_sub(1).max(1);
+        let tail = self.take_tail(context, consume.is_some())?;
         let pool = ComputePoolGroup::new(self.pool, background)?;
         let worker = Arc::new(worker);
         let mut ranges = self.ranges.into_iter().enumerate();
@@ -535,10 +544,11 @@ impl Admission {
             };
             let scope = scope.clone();
             let worker = Arc::clone(&worker);
+            let claims = tail.clone();
             #[cfg(all(test, feature = "vortex-write", feature = "universal-format-io"))]
             let observer = tests::HANDOFFS.with_borrow(Clone::clone);
             let run = move || {
-                scope.with_context(|ctx| {
+                let initial = scope.with_context(|ctx| {
                     worker(range, ctx, &mut |batch| {
                         #[cfg(all(
                             test,
@@ -554,7 +564,17 @@ impl Admission {
                             .send(batch)
                             .map_err(|_| failed("native range consumer stopped early"))
                     })
-                })
+                })?;
+                if let Some(claims) = claims {
+                    claims.run(|unit| {
+                        scope.with_context(|ctx| {
+                            worker(unit, ctx, &mut |_| {
+                                Err(failed("summary range produced a batch"))
+                            })
+                        })
+                    });
+                }
+                Ok(initial)
             };
             // Start the other lanes before working on the last range of an
             // admitted window. Do not merge it or report a failure until
@@ -583,6 +603,9 @@ impl Admission {
         }
         while !active.tasks.is_empty() {
             active.finish_next(context, &mut consume, &mut merge)?;
+        }
+        if let Some(tail) = tail {
+            tail.publish(context, &mut merge)?;
         }
         Ok(())
     }

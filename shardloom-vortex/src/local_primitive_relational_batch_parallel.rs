@@ -713,6 +713,18 @@ impl Completion {
 }
 
 impl OperatorInput {
+    pub(in crate::local_primitives::prepared_relational) fn permits_claims(&self) -> bool {
+        !self.split_batches
+            && self.pairs.is_empty()
+            && !matches!(
+                self.source,
+                Units::Physical {
+                    recording: Some(_),
+                    ..
+                }
+            )
+    }
+
     pub(in crate::local_primitives::prepared_relational) fn pipeline(
         &mut self,
         ranges: &mut ranges::Admission,

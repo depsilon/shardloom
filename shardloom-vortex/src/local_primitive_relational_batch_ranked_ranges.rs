@@ -51,7 +51,7 @@ impl Execution<'_, '_> {
             let Some(program) = consumer.key_program(context)? else {
                 return Ok(None);
             };
-            if !admission.fit_reduction(program.workspace, context) {
+            if !admission.fit_ranked_keys(self.prepared, program.workspace, context) {
                 return Ok(None);
             }
             merge = Some(consumer);
