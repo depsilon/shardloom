@@ -23,6 +23,14 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 nested input workers on December 26
+
+- [x] [Let nested consumers share one completed source](../benchmarks/overall-workload-2026-12-22/shared-prefilled-ranges/README.md)
+  under the active worker and memory grants. Verified 444 answers.
+  Parquet SQL through Arrow fell from 6.835060 to 6.763222 s. Direct
+  Vortex rose by 48.520 ms. The workload clock does not measure CPU.
+  Keep the CPU target open until both settings have measured evidence.
+
 #### Item 20 CPU recheck and shared sets on December 26
 
 - [x] [Verify all 1,332 calls at three worker settings](../benchmarks/overall-workload-2026-12-22/worker-scaling-joins/README.md)
