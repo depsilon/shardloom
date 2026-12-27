@@ -45,6 +45,20 @@ def fixture():
 
 
 class OverallWorkloadTests(unittest.TestCase):
+    def test_worker_reports_reproduce_unused_capacity_from_their_own_requests(self):
+        from query_surface.overall_workload.cpu.scaling import capacity_table
+
+        root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
+        for folder in sorted(root.glob("worker-scaling-*")):
+            if folder.name == "worker-scaling-joins":  # Predates the capacity breakdown.
+                continue
+            with self.subTest(folder=folder.name):
+                with (folder / "requests.csv").open(newline="") as file:
+                    requests = list(csv.DictReader(file))
+                self.assertEqual(len(requests), 3 * 4 * 111)
+                table = capacity_table(requests)
+                self.assertIn(table, (folder / "README.md").read_text())
+
     def test_cpu_scaling_pairs_by_input_and_budget_and_uses_weighted_clocks(self):
         from query_surface.overall_workload.cpu.scaling import breakdown, paired
 
@@ -999,6 +1013,18 @@ if loaded:
                 "Vortex": (10_842_327_791, 11_354_790_620),
                 "ORC": (8_906_732_913, 9_292_677_753),
                 "IPC": (5_804_653_628, 6_189_327_002),
+            }),
+            ("shared-batch-reductions", "shared-group-delivery", "drop", {
+                "ShardLoom": (6_065_730_540, 6_467_273_912),
+                "Vortex": (10_797_509_461, 11_314_251_289),
+                "ORC": (8_890_957_375, 9_274_464_410),
+                "IPC": (5_789_902_709, 6_174_052_209),
+            }),
+            ("shared-batch-reductions", "shared-window-ranges", "retain", {
+                "ShardLoom": (5_991_949_080, 6_390_502_121),
+                "Vortex": (10_847_347_038, 11_358_992_664),
+                "ORC": (8_870_127_170, 9_255_703_284),
+                "IPC": (5_740_368_917, 6_127_430_251),
             }),
         ]:
             with self.subTest(trial=name):

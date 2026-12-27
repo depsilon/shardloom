@@ -52,3 +52,37 @@ def breakdown(requests):
             groups[a["format"], a["family"]].append((a, b))
         for (source, family), rows in sorted(groups.items()):
             yield dict(format=source, family=family, before=before, after=after, **totals(rows))
+
+
+def capacity_table(requests):
+    """Reconstruct the published idle-capacity table from verified request clocks."""
+    labels = ("Collection, full worker count", "Collection, intermediate count",
+              "Collection, one worker", "Declaration and export", "Whole calls")
+    calls = list(paired(requests, "four", "auto"))
+    columns = []
+    for settings in zip(*calls):
+        lanes, = {int(row["lanes"]) for row in settings}
+        if lanes < 2:
+            raise ValueError("capacity comparison requires parallel settings")
+        counts = [0] * len(labels)
+        unused = [0] * len(labels)
+        for row in settings:
+            workers = int(row["operator_workers"])
+            if not 1 <= workers <= lanes:
+                raise ValueError("operator worker count exceeds available lanes")
+            bucket = 0 if workers == lanes else 2 if workers == 1 else 1
+            collect, total = (int(row[f"{stage}_wall_ns"]) * lanes - int(row[f"{stage}_process_ns"])
+                              for stage in ("collect", "sql_to_arrow"))
+            for i, cost in ((bucket, collect), (3, total - collect), (4, total)):
+                counts[i] += 1
+                unused[i] += cost
+        columns.append([(str(count), f"{cost / (lanes * 1_000_000_000):.3f}")
+                        for count, cost in zip(counts, unused)])
+    lines = ["| Interval or reported operator count | Calls at four | Unused at four, s | Calls on auto | Unused on auto, s |",
+             "| --- | ---: | ---: | ---: | ---: |"]
+    for label, left, right in zip(labels, *columns):
+        fields = [label, *left, *right]
+        if label == labels[-1]:
+            fields = [f"**{value}**" for value in fields]
+        lines.append("| " + " | ".join(fields) + " |")
+    return "\n".join(lines)
