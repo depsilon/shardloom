@@ -23,6 +23,14 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 worker group limits on December 26
+
+- [x] [Reduce fully ordered groups on workers](../benchmarks/overall-workload-2026-12-22/shared-group-prefixes/README.md)
+  before combining their totals. The mixed-key control sent 28 groups
+  per worker with 23 requested rows and an offset of five. Verified
+  444 answers. Parquet SQL through Arrow fell from 7.358045 to 7.199101 s.
+  Ordering by a measure still needs all contributions.
+
 #### Item 20 retained join records on December 26
 
 - [x] [Prepared join keys and owned records on admitted workers](../benchmarks/overall-workload-2026-12-22/shared-build-ranges/README.md)
