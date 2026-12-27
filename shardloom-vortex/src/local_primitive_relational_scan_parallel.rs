@@ -20,6 +20,9 @@ use super::{
 };
 use std::{ops::Range, sync::Arc};
 
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+#[path = "local_primitive_relational_scan_assist.rs"]
+mod assist;
 #[path = "local_primitive_relational_scan_build.rs"]
 mod build;
 pub(super) use build::try_build_records;
@@ -233,7 +236,7 @@ fn row_range(splits: Range<usize>, rows: u64) -> Range<u64> {
 struct WorkUnit {
     range: Range<usize>,
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-    batch: Option<crate::universal_format_io::demanded::OwnedSourceBatch>,
+    batch: Option<columnar::Payload>,
 }
 
 impl From<Range<usize>> for WorkUnit {
@@ -279,11 +282,11 @@ impl WorkerScan {
                 let report = ranges.reduce_stream(
                     &prepared.session,
                     ctx,
-                    |send| cursor.read_one(ctx, send),
+                    |send| cursor.read_range(0..1, ctx, send),
                     move |batch, ctx| {
                         let unit = WorkUnit {
                             range: 0..1,
-                            batch: Some(batch),
+                            batch: Some(columnar::Payload::One(batch)),
                         };
                         operator.run_range(&self, &shared, unit, ctx, batch_rows, &mut |_| {
                             Err(failed("batch reduction emitted output"))
@@ -293,6 +296,20 @@ impl WorkerScan {
                 )?;
                 totals.input.merge(report)?;
                 (1, workers.min(totals.input.partials))
+            }
+            #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+            Reader::Batch(input) if input.helpers.is_some() => {
+                let helpers = self.run_assisted(
+                    input,
+                    ranges,
+                    prepared,
+                    ctx,
+                    batch_rows,
+                    operator,
+                    &mut accept,
+                )?;
+                totals.input.helpers_used = helpers;
+                (workers, workers + helpers)
             }
             reader => {
                 ranges.run(
@@ -372,6 +389,17 @@ trait Operator<Output = ArrayRef>: Send + Sync + 'static {
     const ORDERED_CONSUMER: bool = false;
     type State: Send + 'static;
     fn begin(&self, context: &NativeExecutionContext<'_>) -> Result<Self::State>;
+
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+    fn combine(
+        &self,
+        _left: &mut Self::State,
+        _right: Self::State,
+        _context: &NativeExecutionContext<'_>,
+        _batch_rows: usize,
+    ) -> Result<()> {
+        Err(failed("operator does not admit shared reduction"))
+    }
 
     fn run_range(
         &self,
@@ -462,6 +490,17 @@ where
 {
     type State = Aggregate<'static>;
 
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+    fn combine(
+        &self,
+        left: &mut Self::State,
+        right: Self::State,
+        context: &NativeExecutionContext<'_>,
+        batch_rows: usize,
+    ) -> Result<()> {
+        left.merge_from(right, context, batch_rows).map(|_| ())
+    }
+
     fn seal(
         &self,
         state: Self::State,
@@ -549,20 +588,30 @@ impl Admitted<'_> {
         self.ranges.rows
     }
 
-    fn reduction_plan(self, context: &NativeExecutionContext<'_>, spec: &AggregateProgram) -> Self {
+    fn reduction_plan(
+        self,
+        context: &NativeExecutionContext<'_>,
+        spec: &AggregateProgram,
+        target_rows: usize,
+    ) -> Self {
         #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
         {
             let mut plan = self;
             if spec.merges_exact_ranges()
                 && let Target::Batch(input) = &mut plan.target
             {
-                input.pipeline(&mut plan.ranges, context);
+                input.pipeline(
+                    &mut plan.ranges,
+                    target_rows,
+                    spec.fixed_summary_bytes(),
+                    context,
+                );
             }
             plan
         }
         #[cfg(not(all(feature = "vortex-write", feature = "universal-format-io")))]
         {
-            let _ = (context, spec);
+            let _ = (context, spec, target_rows);
             self
         }
     }
@@ -570,7 +619,7 @@ impl Admitted<'_> {
     fn summary_count(&self) -> usize {
         #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
         if let Target::Batch(input) = &self.target {
-            return self.ranges.task_count() - input.paired_ranges();
+            return self.ranges.task_count() - input.auxiliary_ranges();
         }
         self.ranges.task_count()
     }
@@ -598,7 +647,11 @@ impl Admitted<'_> {
         + 'static,
     ) -> Result<Reduction> {
         let mut merged: Option<Aggregate<'static>> = None;
-        let mut plan = self.reduction_plan(context, spec);
+        let mut plan = self.reduction_plan(
+            context,
+            spec,
+            prepared.policy.resource_envelope.capillary_unit_target_rows,
+        );
         if let Some(bytes) = spec.fixed_summary_bytes() {
             plan.share_tail(prepared, bytes, bytes, context);
         }

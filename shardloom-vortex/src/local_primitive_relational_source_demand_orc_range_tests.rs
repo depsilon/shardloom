@@ -414,6 +414,65 @@ fn orc_ranges_keep_prefix_single_stripe_and_pressure_on_the_ordered_reader() {
 }
 
 #[test]
+fn long_indivisible_ranges_share_exact_reductions_and_keep_the_source_read_once() {
+    use super::super::super::aggregate_tests::{aggregate, measure};
+    const UNIT: usize = 327_683;
+    const ROWS: usize = 3 * UNIT + 131_101;
+    let batch = RecordBatch::try_from_iter([(
+        "n",
+        Arc::new(Int64Array::from_iter((0..ROWS).map(|i| {
+            (!i.is_multiple_of(13)).then_some(i64::try_from(i).unwrap() - 711)
+        }))) as arrow_array::ArrayRef,
+    )])
+    .unwrap();
+    // The fixture statistics writer accepts nonnegative bounds only.
+    let fixture = Fixture::striped(batch, false, UNIT);
+    let path = &fixture.path;
+    let plan = || {
+        aggregate(
+            scan(path, None),
+            &[],
+            vec![
+                measure("sum", Some("n"), "total"),
+                measure("count", Some("n"), "hits"),
+            ],
+        )
+    };
+    let serial = prepare_lanes(path, plan(), 1, 256 << 20)
+        .collect_jsonl(&CancellationToken::default())
+        .unwrap();
+    let baseline = serial.execution.input.as_ref().unwrap();
+    for lanes in [3, 4, 6] {
+        let prepared = prepare_lanes(path, plan(), lanes, 256 << 20);
+        let initial = prepared.snapshot().memory.reserved_bytes;
+        let cancelled = CancellationToken::default();
+        cancelled.cancel();
+        assert!(prepared.collect_jsonl(&cancelled).is_err());
+        let result = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        assert_eq!(json_rows(&result), json_rows(&serial));
+        let input = result.execution.input.as_ref().unwrap();
+        assert_eq!(
+            input.columnar_data_read_bytes,
+            baseline.columnar_data_read_bytes
+        );
+        assert_eq!(
+            input.columnar_data_read_requests,
+            baseline.columnar_data_read_requests
+        );
+        assert_eq!(input.columnar_rows_decoded, ROWS as u64);
+        assert_eq!(input.aggregate_batches_consumed, input.payload_batches);
+        assert_eq!(input.source_workers, lanes.min(4) as u64);
+        assert!((input.source_workers..=lanes as u64).contains(&input.operator_workers));
+        assert_eq!(input.parallel_range_tasks, input.source_workers);
+        assert_eq!(input.persistent_aggregate_states, input.source_workers);
+        drop(result);
+        assert_eq!(prepared.snapshot().memory.reserved_bytes, initial);
+    }
+}
+
+#[test]
 fn reducing_long_stripes_keeps_one_cursor_and_state_per_unit() {
     use super::super::super::aggregate_tests::{aggregate, measure};
     const ROWS: usize = 2 * 131_073;
