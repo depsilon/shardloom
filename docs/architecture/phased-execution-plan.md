@@ -289,9 +289,9 @@ That ledger preserves earlier results, decisions and exceptions.
 - [ ] **First priority within item 20 — measured CPU use and worker scaling.**
   Keep other development on hold until both automatic and explicit
   settings average about 90% across the whole workload. The retained build’s
-  [process CPU measurement](../benchmarks/overall-workload-2026-12-22/worker-scaling-completion/README.md)
-  is 83.4% with four requested workers and 64.3% with ten available on
-  automatic. The unscored check used the ordered completion build.
+  [process CPU measurement](../benchmarks/overall-workload-2026-12-22/worker-scaling-elastic/README.md)
+  is 83.6% with four requested workers and 66.9% with ten available on
+  automatic. The unscored check used the adaptive admission build.
   - Divide summed process CPU time by summed SQL-through-Arrow time
     times the available lanes. Use all 111 requests on each of Parquet,
     direct Vortex, ORC and Arrow IPC, once per setting. Report each
@@ -302,7 +302,9 @@ That ledger preserves earlier results, decisions and exceptions.
     narrower grants, memory limits, ownership, early failure and
     cancellation. Avoid redundant tasks, busy waiting and narrowing
     the automatic denominator to increase the percentage.
-  - Start with serial work after joins and imbalanced source ranges.
+  - Finish the work identified by the [worker trace](../benchmarks/overall-workload-2026-12-22/worker-stage-study/README.md).
+    Split serial validation and conditional builds, redistribute unclaimed
+    work at safe boundaries and address blocked delivery separately.
     Compare process CPU cost, caller work and time to answer. Verify
     all 1,332 answers per scaling study. Keep process CPU diagnostics
     separate from the [111-call performance decision](../skills/benchmarking.md#overall-parquet-workload-from-december-22).
@@ -356,21 +358,21 @@ That ledger preserves earlier results, decisions and exceptions.
     was slower overall. Check exact membership, multiplicity, validation
     order and resource accounting before admitting new join work.
   - **Shared trials by potential impact, December 27.** The
-    [ranked comparison](../benchmarks/overall-workload-2026-12-22/shared-ordered-completion/timings.md#where-to-investigate-first)
-    covers 109 common Parquet answers on `d43991c58`. ShardLoom took
-    5.877141 s from SQL to Arrow. Taking the fastest eligible local rival
-    on each request gives 2.293637 s. The 3.583504 s difference includes
+    [ranked comparison](../benchmarks/overall-workload-2026-12-22/shared-adaptive-grants/timings.md#where-to-investigate-first)
+    covers 109 common Parquet answers on `093491703`. ShardLoom took
+    5.861133 s from SQL to Arrow. Taking the fastest eligible local rival
+    on each request gives 2.293637 s. The 3.567496 s difference includes
     wins. These are whole requests. Their gaps cannot be assigned in
     full to individual operators. Recompute the order from the
     [workload record](../benchmarks/overall-workload-2026-12-22/README.md)
     after each retained change.
 
     **CPU and worker scaling come first (4, 5, 7, 8, 9, 14, 15).**
-    The [ordered completion check](../benchmarks/overall-workload-2026-12-22/worker-scaling-completion/README.md)
-    covers 444 calls on `d43991c58`. Average CPU use was 83.4%
-    at four workers and 64.3% on automatic.
-    Outside TPC-H the figures were 85.6% and 68.3%. Automatic finished
-    25.3% sooner than four workers and used 44.1% more process CPU.
+    The [worker admission check](../benchmarks/overall-workload-2026-12-22/worker-scaling-elastic/README.md)
+    covers 444 calls on `093491703`. Average CPU use was 83.6%
+    at four workers and 66.9% on automatic.
+    Outside TPC-H the figures were 85.9% and 69.9%. Automatic finished
+    26.6% sooner than four workers and used 46.9% more process CPU.
     Keep small calls and metadata answers in both denominators. The
     overall goal remains about 90% at both settings.
 
@@ -404,11 +406,22 @@ That ledger preserves earlier results, decisions and exceptions.
     - [x] [Overlap decoding with exact reductions](../benchmarks/overall-workload-2026-12-22/shared-range-balance/README.md).
       Preserve one read and one ordered summary per long physical unit.
       Allow a late peer to decline the handoff without blocking.
-    - [ ] Check imbalance and ordered completion inside calls that
-      reach the worker limit. The 331 automatic calls reaching ten
-      operator workers averaged 7.31 active cores in collection.
-      Check which filter and validation boundaries still force one
-      worker, then inspect final merge and uneven source ranges.
+    - [x] [Trace work inside individual calls](../benchmarks/overall-workload-2026-12-22/worker-stage-study/README.md).
+      All 160 answers passed. At ten, 47.5% of the unused capacity was
+      outside measured range work, 27.6% was unfilled inside stages,
+      15.4% was task time without CPU and 9.5% came from smaller grants.
+    - [x] [Use the workers that fit the shared budget](../benchmarks/overall-workload-2026-12-22/shared-adaptive-grants/README.md).
+      On automatic the ORC case with a lost first reduction now takes
+      77.4 ms of engine time, down from 237.5 ms.
+    - [ ] Evaluate build-only conditions and exact key counts in parallel.
+      Retain source positions until every range passes. Preserve errors
+      on unmatched rows and validate the same results at one and many lanes.
+    - [ ] Reuse credited replay for retained joins, including the first
+      physical recording, without copying or issuing a second read.
+    - [ ] Return independent, unclaimed units to available workers before
+      the slowest lane finishes. Keep one bound on active and pending state.
+    - [ ] Measure and address delivery blocking separately from imbalance.
+      Keep ordering, cancellation and the actual shared allocation limit.
     - [ ] Check skew and aggregate-ranked groups that cannot use a
       key cutoff. Verify short and wide calls under the same grant
       and the original memory ceiling.
@@ -443,8 +456,10 @@ That ledger preserves earlier results, decisions and exceptions.
     - [x] Test [bounded ready work](../benchmarks/overall-workload-2026-12-22/shared-ready-ranges/README.md)
       independently of the worker grant. Drop the policy. On Parquet the
       extra ranges mostly reached calls with high occupancy already.
-    - [ ] Keep the first reduction on workers when it saves raw input
-      for another consumer. Require independent predicates and one read.
+    - [x] [Keep the first reduction on workers while recording input](../benchmarks/overall-workload-2026-12-22/shared-recording-workers/README.md).
+      Preserve one read, independent predicates and the original timing loss.
+    - [x] [Complete adjacent exact group ranges on workers](../benchmarks/overall-workload-2026-12-22/shared-ordered-completion/README.md).
+      Preserve source order, shared edges, invalid values and bounded output.
     - [ ] Balance work when the source has fewer independent ranges
       than workers or a short final group. Check issued reads, order,
       bounded state, cancellation and work remaining on the caller.
@@ -472,45 +487,45 @@ That ledger preserves earlier results, decisions and exceptions.
       for new mechanisms. Record observed work and any remaining gaps.
 
     1. **Selective joins and late payloads (5, 9, 11).** Eleven cases
-       account for 1.061 s. Q07, Q09 and Q21 now reduce chains on workers.
+       account for 1.047 s. Q07, Q09 and Q21 now reduce chains on workers.
        Check where a large build precedes a selective probe. Test moving
        a proven key restriction ahead of index construction. Q03, Q05 and
        Q10 now report four operator workers on independent fixtures.
        [Range preparation](../benchmarks/overall-workload-2026-12-22/shared-build-ranges/README.md)
        does not yet eliminate unnecessary build keys.
     2. **Direct joins, outer joins and fanout (5, 14).** Twenty-two cases
-       account for 0.572 s. Measure index construction separately from
+       account for 0.574 s. Measure index construction separately from
        probing. Preserve build tails, duplicate order and floating updates.
     3. **Grouping and DISTINCT (7).** Thirty common cases account for
-       0.550 s. Ordered decimal groups now merge at shared boundaries.
+       0.553 s. Ordered decimal groups now merge at shared boundaries.
        Check shard ownership and serial finalization on high-cardinality
        and skewed inputs. The earlier
        [pair table](../benchmarks/overall-workload-2026-12-22/grouped-integer-pairs/README.md)
        lost the complete comparison.
-    4. **Wide scans (10).** Four cases account for 0.448 s. Test projected
+    4. **Wide scans (10).** Four cases account for 0.453 s. Test projected
        reductions over encoded spans before allocating row buffers.
     5. **Repeated inputs and subqueries (5, 9, 12).** Nine cases account
-       for 0.437 s. Replay and conditional existence checks can now use
+       for 0.429 s. Replay and conditional existence checks can now use
        range workers. Test reducing state before key output for selective
        group filters. Preserve the validation of discarded values, group
        identity and overflow. Q18 is a control for high discard rates.
     6. **Lookups and filters (11).** Nineteen cases account for 0.218 s.
        Compare segment pruning with actual rows and values touched.
     7. **Decimal and conditional reductions (7, 10).** Q06 and Q12
-       account for 0.176 s. Identify shared conditions before generating
+       account for 0.173 s. Identify shared conditions before generating
        temporary columns. Check selected decimal inputs that still require
        scalar work. DataFusion disagreed on Q01. Keep it outside
        four-engine totals.
-    8. **Top-K (8).** Nine cases account for 0.097 s. Integer ranks now
+    8. **Top-K (8).** Nine cases account for 0.096 s. Integer ranks now
        include text and binary payloads. Check the remaining cost of
        gathering sparse winners on direct Vortex.
-    9. **Sets (12).** Two cases account for 0.016 s after the shared
+    9. **Sets (12).** Two cases account for 0.015 s after the shared
         count change. Preserve first occurrence for row outputs.
-    10. **Windows (13).** One case accounts for 0.009 s. Verify partition
+    10. **Windows (13).** One case accounts for 0.008 s. Verify partition
        and peer reuse on broader independent fixtures before more trials.
     11. **Shared request overhead (15).** Keep static binding parked.
         SQL declaration and other work in collection together cost
-        0.121 s on 111 calls. Only a fraction belongs to binding. Check
+        0.120 s on 111 calls. Only a fraction belongs to binding. Check
         first use and repeated calls separately. Setup stays outside the
         decision clock.    For each item verify source generation and FileKernel demand against
     Chrysalis coverage before skipping work. Check PulseWeave assignment
