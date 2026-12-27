@@ -55,11 +55,11 @@ predict time savings.
 
 | Interval or reported operator count | Calls at four | Unused at four, s | Calls on auto | Unused on auto, s |
 | --- | ---: | ---: | ---: | ---: |
-| Collection, full worker count | 399 | 4.052 | 327 | 4.868 |
-| Collection, intermediate count | 4 | 0.128 | 76 | 1.595 |
-| Collection, one worker | 41 | 0.598 | 41 | 0.823 |
-| Declaration and export | 444 | 0.957 | 444 | 1.139 |
-| **Whole calls** | **444** | **5.736** | **444** | **8.424** |
+| Collection, full worker count | 403 | 4.122 | 331 | 5.021 |
+| Collection, intermediate count | 4 | 0.128 | 76 | 1.612 |
+| Collection, one worker | 37 | 0.437 | 37 | 0.621 |
+| Declaration and export | 444 | 0.959 | 444 | 1.140 |
+| **Whole calls** | **444** | **5.646** | **444** | **8.394** |
 
 The four window calls took 111 ms at four workers and 112 ms on
 automatic, down from 219 ms at each setting. All four inputs reached

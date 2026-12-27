@@ -53,9 +53,9 @@ decision and links to its own parent and measurements.
 
 ### CPU and parallelism
 
-The [nested input check](worker-scaling-nested/README.md) verified
-1,332 calls. Four workers averaged 79.9% and automatic averaged
-61.7%. Most unused capacity occurred during collection on calls
+The [window ordering check](worker-scaling-windows/README.md) verified
+1,332 calls. Four workers averaged 82.9% and automatic averaged
+65.8%. Most unused capacity occurred during collection on calls
 that reached the full operator worker limit at some point.
 
 The [worker recheck](worker-scaling-joins/README.md) covers the same

@@ -45,6 +45,20 @@ def fixture():
 
 
 class OverallWorkloadTests(unittest.TestCase):
+    def test_worker_reports_reproduce_unused_capacity_from_their_own_requests(self):
+        from query_surface.overall_workload.cpu.scaling import capacity_table
+
+        root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
+        for folder in sorted(root.glob("worker-scaling-*")):
+            if folder.name == "worker-scaling-joins":  # Predates the capacity breakdown.
+                continue
+            with self.subTest(folder=folder.name):
+                with (folder / "requests.csv").open(newline="") as file:
+                    requests = list(csv.DictReader(file))
+                self.assertEqual(len(requests), 3 * 4 * 111)
+                table = capacity_table(requests)
+                self.assertIn(table, (folder / "README.md").read_text())
+
     def test_cpu_scaling_pairs_by_input_and_budget_and_uses_weighted_clocks(self):
         from query_surface.overall_workload.cpu.scaling import breakdown, paired
 
