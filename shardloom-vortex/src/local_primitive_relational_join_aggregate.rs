@@ -473,7 +473,7 @@ impl Execution {
     ) -> Result<Aggregate<'static>> {
         let shared = Arc::new(self);
         let worker = Arc::clone(&shared);
-        let mut aggregate = admitted.reduce(
+        let reduced = admitted.reduce(
             chain,
             prepared,
             context,
@@ -490,6 +490,11 @@ impl Execution {
                 Ok(())
             },
         )?;
+        let super::group_completion::Reduction::Single(mut aggregate) = reduced else {
+            return Err(failed(
+                "a join cannot finalize groups before its unmatched tail",
+            ));
+        };
         shared.finish(&mut aggregate, context, batch_rows)?;
         Ok(aggregate)
     }

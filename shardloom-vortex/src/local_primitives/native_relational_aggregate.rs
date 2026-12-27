@@ -59,6 +59,10 @@ mod distinct_merge;
 #[path = "native_relational_aggregate_distinct_merge_tests.rs"]
 mod distinct_merge_tests;
 
+#[path = "native_relational_aggregate_runs.rs"]
+mod runs;
+pub(super) use runs::{CompletedGroups, OrderedGroups};
+
 #[path = "native_relational_aggregate_matches.rs"]
 mod matches;
 
@@ -558,7 +562,6 @@ impl<'a> Aggregate<'a> {
         })
     }
 
-    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
     pub(crate) fn partial_group_count(&self) -> u64 {
         self.groups
             .as_ref()

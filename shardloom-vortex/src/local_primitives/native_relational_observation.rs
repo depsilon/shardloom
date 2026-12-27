@@ -77,6 +77,8 @@ pub(crate) struct Counts {
     pub(crate) key_inline_cache_batches: u64,
     pub(crate) key_inline_cache_hits: u64,
     pub(crate) ordered_groups_appended: u64,
+    pub(crate) ordered_range_output_groups: u64,
+    pub(crate) ordered_range_shared_groups: u64,
     pub(crate) ordered_group_boundaries: u64,
     pub(crate) key_exact_lookups: u64,
     pub(crate) key_merged_hash_reuses: u64,

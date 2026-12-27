@@ -127,6 +127,11 @@ impl PreparedVortexRelational {
                 )
             }
             NodeKind::Filter { input, predicate } => {
+                if self.try_group_filter(
+                    input, predicate, context, metrics, batch_rows, parameter, consume,
+                )? {
+                    return Ok(());
+                }
                 let child_filters = Step::Filter(fields, predicate).probes(probe_filters);
                 if let NodeKind::Retained(binding) = input.semantic_kind()
                     && !binding.definition.recursive()
@@ -215,33 +220,53 @@ impl PreparedVortexRelational {
         }
         let child_filters = source_path::pipeline_probes(stages, probe_filters);
         let mut state = prepare_pipeline_state(stages, metrics, batch_rows, context)?;
-        if let NodeKind::Retained(binding) = input.semantic_kind()
-            && !binding.definition.recursive()
-            && let Some(PipelineStage {
-                kind: PipelineKind::Filter(first_pred),
-                ..
-            }) = stages.first()
+        let rows = state.batch_rows;
+        // The producing operator may consume only the first row-local filter.
+        // Observations, effects and positional stages stay in source order.
+        let filtered = if let Some(PipelineStage {
+            kind: PipelineKind::Filter(predicate),
+            ..
+        }) = stages.first()
         {
-            self.run_retained_filtered(
-                binding,
-                Some(first_pred),
-                &input.fields,
-                context,
-                metrics,
-                state.batch_rows,
-                &child_filters,
-                &mut |array| {
-                    self.execute_pipeline_stages(
-                        stages, 1, array, context, metrics, &mut state, consume,
-                    )
-                },
-            )?;
+            let mut deliver = |array| {
+                self.execute_pipeline_stages(
+                    stages, 1, array, context, metrics, &mut state, consume,
+                )
+            };
+            if let NodeKind::Retained(binding) = input.semantic_kind()
+                && !binding.definition.recursive()
+            {
+                self.run_retained_filtered(
+                    binding,
+                    Some(predicate),
+                    &input.fields,
+                    context,
+                    metrics,
+                    rows,
+                    &child_filters,
+                    &mut deliver,
+                )?;
+                true
+            } else {
+                self.try_group_filter(
+                    input,
+                    predicate,
+                    context,
+                    metrics,
+                    rows,
+                    parameter,
+                    &mut deliver,
+                )?
+            }
         } else {
+            false
+        };
+        if !filtered {
             self.run_with_probe_filters(
                 input,
                 context,
                 metrics,
-                state.batch_rows,
+                rows,
                 parameter,
                 &child_filters,
                 &mut |array| {
