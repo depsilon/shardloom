@@ -1,7 +1,7 @@
 # Overall workload, December 22
 
-The [shared probe partitions](shared-probe-partitions/README.md) build is the
-current four-input reference. The [timing table](shared-probe-partitions/timings.md)
+The [shared recording workers](shared-recording-workers/README.md) build is the
+current four-input reference. The [timing table](shared-recording-workers/timings.md)
 covers all 111 statements per input, plus the 109 answers comparable
 across all four engines. Every row below keeps the original timing
 decision and links to its own parent and measurements.
@@ -53,13 +53,15 @@ decision and links to its own parent and measurements.
 | [Shared range pipeline](shared-range-pipeline/README.md) | Shared window ranges | 6.021288 | 6.418030 | Drop |
 | [Shared batch builds](shared-batch-builds/README.md) | Shared window ranges | 6.026619 | 6.429653 | Drop |
 | [Shared probe partitions](shared-probe-partitions/README.md) | Shared window ranges | 5.953661 | 6.351414 | Retain |
+| [Shared ready ranges](shared-ready-ranges/README.md) | Shared probe partitions | 6.017929 | 6.421414 | Drop |
+| [Shared recording workers](shared-recording-workers/README.md) | Shared probe partitions | 5.953511 | 6.351976 | Retain CPU change, timing loss preserved |
 
 ### CPU and parallelism
 
-The [membership probe check](worker-scaling-probes/README.md) verified
-1,332 calls. Four workers averaged 82.9% and automatic averaged
-65.5%. The 331 calls that reached ten operator workers averaged
-7.31 active cores during collection.
+The [first read and reduction check](worker-scaling-recording/README.md)
+verified 1,332 calls. Four workers averaged 83.5% and automatic averaged
+66.5%. An independent [Parquet control](worker-scaling-recording/explicit-ten.csv)
+found identical worker counts on 111 automatic and explicit ten pairs.
 
 The [worker recheck](worker-scaling-joins/README.md) covers the same
 111 calls on each of four inputs after four retained changes. With four

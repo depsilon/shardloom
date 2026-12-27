@@ -319,6 +319,13 @@ Advance the comparison parent to the repaired build. Optional performance
 changes still need the complete workflow comparison. See the
 [worker grant correction](../benchmarks/overall-workload-2026-12-22/shared-worker-grants/README.md).
 
+On December 27 the maintainer chose to retain the verified
+[shared worker handoff](../benchmarks/overall-workload-2026-12-22/shared-recording-workers/README.md)
+as part of the CPU work. Keep the original timing decision, the reason
+for retaining the change and the new comparison parent together. The
+[worker measurements](../benchmarks/overall-workload-2026-12-22/worker-scaling-recording/README.md)
+stay separate from the scored observation.
+
 Keep the generated timing verdict separate from a decision to restore
 coverage. On December 23 the maintainer retained the [combined build](../benchmarks/overall-workload-2026-12-22/shared-ranges/README.md)
 as the next parent for its seven additional direct Vortex answers. Its
