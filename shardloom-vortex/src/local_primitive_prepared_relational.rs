@@ -1196,6 +1196,23 @@ enum FileScanBatching {
     Output,
 }
 
+/// The reader decides whether an ordinary record can outlive its callback.
+/// Both serial and range builds use this policy before preparing any keys.
+#[derive(Clone, Copy)]
+enum BuildRetention {
+    Native,
+    Detach,
+}
+
+impl BuildRetention {
+    fn hold(self, array: ArrayRef, context: &NativeExecutionContext<'_>) -> Result<ArrayRef> {
+        match self {
+            Self::Native => super::native_payload::compact_retained_record(array, context),
+            Self::Detach => detach_batch(&array, context),
+        }
+    }
+}
+
 /// A build may consume signed witnesses immediately, hold fields from
 /// resident replay, or take the ordinary ownership and validation boundary.
 #[derive(Clone, Copy)]
@@ -1419,18 +1436,25 @@ impl Metrics<'_> {
         self.input.is_some()
     }
 
+    fn build_retention(&self) -> BuildRetention {
+        if self.detaches_join_build() {
+            BuildRetention::Detach
+        } else {
+            BuildRetention::Native
+        }
+    }
+
     fn detach_join_build(
         &self,
         array: ArrayRef,
         context: &NativeExecutionContext<'_>,
     ) -> Result<ArrayRef> {
-        if !self.detaches_join_build() {
-            return super::native_payload::compact_retained_record(array, context);
+        let held = self.build_retention().hold(array, context)?;
+        if self.detaches_join_build() {
+            add(&self.join_build_batches_detached, 1)?;
+            add(&self.join_build_rows_detached, held.len() as u64)?;
         }
-        let detached = detach_batch(&array, context)?;
-        add(&self.join_build_batches_detached, 1)?;
-        add(&self.join_build_rows_detached, array.len() as u64)?;
-        Ok(detached)
+        Ok(held)
     }
 }
 

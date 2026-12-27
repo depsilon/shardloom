@@ -56,6 +56,9 @@ pub(super) struct Condition {
 
 #[path = "native_relational_asof_join.rs"]
 pub(super) mod asof;
+#[path = "native_relational_join_build.rs"]
+mod build;
+pub(super) use build::BuildRange;
 #[path = "native_relational_join_condition.rs"]
 mod condition;
 #[path = "native_relational_join_counts.rs"]
@@ -234,25 +237,10 @@ impl<'a> Join<'a> {
             return context.check_cancelled();
         }
         let rows = self.hold_build(array, context)?;
-        #[cfg(all(test, debug_assertions))]
-        super::native_relational_observation::record(|counts| {
-            counts.join_retained_right_rows += (rows.end - rows.start) as u64;
-        });
-        if !self.spec.right_keys.is_empty() && !rows.is_empty() {
-            if let Some(prefix) = &mut self.sequence {
-                let (batch, _) = self.right.locate_batch(rows.start)?;
-                if prefix.extend(batch, rows.start, rows.end, context)? {
-                    return context.check_cancelled();
-                }
-                // No entry has been published. An inversion, NULL or
-                // incompatible key gives the original index the full prefix.
-                self.sequence = None;
-                self.hash_from(0, context)?;
-            } else {
-                self.hash_from(rows.start, context)?;
-            }
-        }
-        context.check_cancelled()
+        self.index_retained(rows.clone(), context, |prefix, right| {
+            let (batch, _) = right.locate_batch(rows.start)?;
+            prefix.extend(batch, rows.start, rows.end, context)
+        })
     }
 
     /// Retain the original, credited record before choosing whether the
@@ -263,18 +251,8 @@ impl<'a> Join<'a> {
         context: &NativeExecutionContext<'_>,
     ) -> Result<std::ops::Range<usize>> {
         context.check_cancelled()?;
-        if self.build_finished || self.summary.is_some() {
-            return Err(failed("join cannot retain positions for this build"));
-        }
         let batch = Batch::new(array, &self.spec.right_keys, context)?;
-        if let Some(Coverage::Matched(matched)) = &mut self.coverage {
-            let rows = self
-                .right
-                .rows()
-                .checked_add(batch.array.len())
-                .ok_or_else(|| failed("join build cardinality overflow"))?;
-            matched.grow(rows)?;
-        }
+        self.build_positions(batch.array.len())?;
         self.right.push(batch)
     }
 

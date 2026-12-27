@@ -184,14 +184,25 @@ impl Admission {
         state_bytes: u64,
         context: &NativeExecutionContext<'_>,
     ) -> bool {
+        self.fit_retained(state_bytes, state_bytes, context)
+    }
+
+    /// A transferred table is retained once across all workers. Only
+    /// transient pages and the reader workspace grow with lane count.
+    pub(super) fn fit_retained(
+        &mut self,
+        shared_bytes: u64,
+        lane_bytes: u64,
+        context: &NativeExecutionContext<'_>,
+    ) -> bool {
         let budget = context.memory().snapshot();
         let available = budget
             .limit_bytes
             .saturating_sub(budget.reserved_bytes)
-            .saturating_sub(state_bytes);
+            .saturating_sub(shared_bytes);
         let per_lane = self
             .workspace
-            .saturating_add(state_bytes)
+            .saturating_add(lane_bytes)
             .saturating_add(TASK_RESERVATION_BYTES);
         let workers = flow_inventory_capacity(self.ranges.len(), self.workers, available, per_lane);
         if workers < 2 {

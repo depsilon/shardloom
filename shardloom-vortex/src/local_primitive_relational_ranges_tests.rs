@@ -114,6 +114,9 @@ fn reduction_budget_includes_the_caller_and_repartitions_every_source_unit() {
             };
             let available = memory.snapshot().limit_bytes - memory.snapshot().reserved_bytes;
             let initial = plan.workers;
+            assert!(!plan.fit_retained(available, 1, context));
+            assert!(plan.fit_retained(available / 2, 1, context));
+            assert_eq!(plan.workers, initial);
             assert!(!plan.fit_reduction(available / 2, context));
             assert_eq!(plan.workers, initial);
             assert!(plan.fit_reduction(available / 4, context));

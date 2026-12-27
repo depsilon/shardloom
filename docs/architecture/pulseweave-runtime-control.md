@@ -59,6 +59,13 @@ SQL and DataFrame scans use the same
 for readable units, CPU lanes and live memory. The
 [range owner](../../shardloom-vortex/src/local_primitive_relational_ranges.rs)
 also includes per-worker and coordinator state for eligible bounded sorts.
+For a [retained join build](../../shardloom-vortex/src/local_primitive_relational_scan_build.rs),
+the estimate counts the full build once and transient pages per worker.
+Workers prepare checked records and key-order proofs. The coordinator
+accepts ranges in original order and assigns final positions. A NULL or
+an inversion switches the unpublished prefix to exact hash lookup.
+Both joined rows and aggregate consumers use this admission. The reader
+still decides whether payload must detach before its callback ends.
 A decision can reduce the number of workers before reading. No task is
 admitted when the next unit cannot fit. The policy report still describes
 the proposed work, including a blocked single task. No automatic SQL

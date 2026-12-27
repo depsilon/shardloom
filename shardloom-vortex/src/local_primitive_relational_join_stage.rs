@@ -158,12 +158,17 @@ impl Execution<'_, '_, '_> {
         #[cfg(test)]
         let build_input_cost = cost.scope(JoinPhase::BuildInput);
         context.check_cancelled()?;
-        let parallel = matches!(build_input, JoinBuildInput::Consume)
-            && domain.is_none()
+        let parallel = domain.is_none()
             && build_filters.is_empty()
-            && probe_filters.is_empty()
-            && spec.condition.is_some()
-            && scan_parallel::try_build_witnesses(self, right, &mut join)?;
+            && match build_input {
+                JoinBuildInput::Consume if probe_filters.is_empty() && spec.condition.is_some() => {
+                    scan_parallel::try_build_witnesses(self, right, &mut join)?
+                }
+                JoinBuildInput::Ordinary if !filters.requires_build_callback() => {
+                    scan_parallel::try_build_records(self, build_input, right, &mut join)?
+                }
+                _ => false,
+            };
         if !parallel {
             let mut input = source_path::Input::resolve(prepared, right, &build_filters, false);
             // A grouped consumer receives evidence before reduction. A

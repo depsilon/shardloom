@@ -7,6 +7,9 @@ const HALF: usize = 8192;
 const ROWS: usize = 2 * HALF;
 const LARGE: i64 = 1 << 60;
 
+#[path = "local_primitive_relational_join_build_range_tests.rs"]
+mod build_tests;
+
 #[path = "local_primitive_relational_join_chain_range_tests.rs"]
 mod chain_tests;
 

@@ -2896,6 +2896,13 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
             from native_join_selection_cases import check_surfaces
         check_surfaces(self)
 
+    def test_range_workers_retain_join_builds_on_all_five_surfaces(self):
+        if __package__:
+            from .native_join_selection_cases import check_retained_build
+        else:
+            from native_join_selection_cases import check_retained_build
+        check_retained_build(self)
+
     def test_ordered_witnesses_reuse_signed_ranges_on_all_five_surfaces(self):
         if __package__:
             from .native_join_selection_cases import check_ordered_witnesses

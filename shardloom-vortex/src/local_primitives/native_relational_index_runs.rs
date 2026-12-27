@@ -148,6 +148,23 @@ impl Sequence {
         if self.rows != 0 || next.rows != 0 {
             return None;
         }
+        self.append_keys(next)
+    }
+
+    /// Both ranges have checked every row and retained their duplicates.
+    /// Combine only their distinct-key proofs, keeping both row counts.
+    pub(in super::super) fn append_rows(&mut self, next: &Self) -> bool {
+        let Some(rows) = self.rows.checked_add(next.rows) else {
+            return false;
+        };
+        if self.append_keys(next).is_none() {
+            return false;
+        }
+        self.rows = rows;
+        true
+    }
+
+    fn append_keys(&mut self, next: &Self) -> Option<bool> {
         let Some(first) = next.first else {
             return Some(false);
         };

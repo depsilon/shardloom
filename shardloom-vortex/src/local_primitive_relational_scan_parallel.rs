@@ -18,6 +18,9 @@ use super::{
 };
 use std::{ops::Range, sync::Arc};
 
+#[path = "local_primitive_relational_scan_build.rs"]
+mod build;
+pub(super) use build::try_build_records;
 #[path = "local_primitive_relational_scan_prefix.rs"]
 mod prefix;
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
