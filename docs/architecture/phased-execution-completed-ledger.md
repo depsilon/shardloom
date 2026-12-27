@@ -23,6 +23,16 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 shared ordered publication on December 27
+
+- [x] [Protect ordered publication across readers](../benchmarks/overall-workload-2026-12-22/shared-ordered-publication/README.md).
+  Keep `a72e7e23c` as a correctness fix. Record the original
+  Parquet loss of 28.425 ms. All 444 workflow checks and the
+  [1,332 CPU checks](../benchmarks/overall-workload-2026-12-22/worker-scaling-publication/README.md)
+  passed. Four workers averaged 84.6% and automatic averaged 68.0%.
+  One dispatcher owns task credit, ordered delivery and cleanup
+  after a refusal. A later batch cannot replace an earlier failure.
+
 #### Item 20 shared reduction ownership on December 27
 
 - [x] [Move an open table between workers](../benchmarks/overall-workload-2026-12-22/shared-reduction-ownership/README.md).
