@@ -23,6 +23,16 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 shared reduction claims on December 27
+
+- [x] [Reassign remaining independent units](../benchmarks/overall-workload-2026-12-22/shared-reduction-claims/README.md).
+  Retain `fbe4a4eb6` for the CPU work by maintainer direction. All
+  444 answers passed. Keep the Parquet timing loss of 31.311 ms.
+- [x] [Check utilization and CPU cost](../benchmarks/overall-workload-2026-12-22/worker-scaling-claims/README.md).
+  All 1,332 answers passed. Four workers averaged 84.1% and automatic
+  averaged 67.7%. Most unused capacity was in calls that reported a
+  peak of ten workers. Check work between stages and work per input.
+
 #### Item 20 conditional join counts on December 27
 
 - [x] [Build conditional count directories on shared workers](../benchmarks/overall-workload-2026-12-22/shared-conditional-ranges/README.md).
