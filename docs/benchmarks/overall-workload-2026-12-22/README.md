@@ -1,7 +1,7 @@
 # Overall workload, December 22
 
-The [shared recording workers](shared-recording-workers/README.md) build is the
-current four-input reference. The [timing table](shared-recording-workers/timings.md)
+The [ordered group completion](shared-ordered-completion/README.md) build is the
+current four-input reference. The [timing table](shared-ordered-completion/timings.md)
 covers all 111 statements per input, plus the 109 answers comparable
 across all four engines. Every row below keeps the original timing
 decision and links to its own parent and measurements.
@@ -55,13 +55,14 @@ decision and links to its own parent and measurements.
 | [Shared probe partitions](shared-probe-partitions/README.md) | Shared window ranges | 5.953661 | 6.351414 | Retain |
 | [Shared ready ranges](shared-ready-ranges/README.md) | Shared probe partitions | 6.017929 | 6.421414 | Drop |
 | [Shared recording workers](shared-recording-workers/README.md) | Shared probe partitions | 5.953511 | 6.351976 | Retain CPU change, timing loss preserved |
+| [Ordered group completion](shared-ordered-completion/README.md) | Shared recording workers | 5.934364 | 6.337345 | Retain |
 
 ### CPU and parallelism
 
-The [first read and reduction check](worker-scaling-recording/README.md)
-verified 1,332 calls. Four workers averaged 83.5% and automatic averaged
-66.5%. An independent [Parquet control](worker-scaling-recording/explicit-ten.csv)
-found identical worker counts on 111 automatic and explicit ten pairs.
+The [ordered completion check](worker-scaling-completion/README.md)
+verified 1,332 calls. Four workers averaged 83.4% and automatic averaged
+64.3%. The [matched control on the parent](worker-scaling-recording/README.md#matching-automatic-and-explicit-parallelism)
+reported identical worker counts on 111 automatic and explicit ten pairs.
 
 The [worker recheck](worker-scaling-joins/README.md) covers the same
 111 calls on each of four inputs after four retained changes. With four

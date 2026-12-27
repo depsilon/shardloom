@@ -289,9 +289,9 @@ That ledger preserves earlier results, decisions and exceptions.
 - [ ] **First priority within item 20 — measured CPU use and worker scaling.**
   Keep other development on hold until both automatic and explicit
   settings average about 90% across the whole workload. The retained build’s
-  [process CPU measurement](../benchmarks/overall-workload-2026-12-22/worker-scaling-recording/README.md)
-  is 83.5% with four requested workers and 66.5% with ten available on
-  automatic. The unscored check used the shared recording build.
+  [process CPU measurement](../benchmarks/overall-workload-2026-12-22/worker-scaling-completion/README.md)
+  is 83.4% with four requested workers and 64.3% with ten available on
+  automatic. The unscored check used the ordered completion build.
   - Divide summed process CPU time by summed SQL-through-Arrow time
     times the available lanes. Use all 111 requests on each of Parquet,
     direct Vortex, ORC and Arrow IPC, once per setting. Report each
@@ -356,21 +356,21 @@ That ledger preserves earlier results, decisions and exceptions.
     was slower overall. Check exact membership, multiplicity, validation
     order and resource accounting before admitting new join work.
   - **Shared trials by potential impact, December 27.** The
-    [ranked comparison](../benchmarks/overall-workload-2026-12-22/shared-recording-workers/timings.md#where-to-investigate-first)
-    covers 109 common Parquet answers on `00fb14a19`. ShardLoom took
-    5.892616 s from SQL to Arrow. Taking the fastest eligible local rival
-    on each request gives 2.293637 s. The 3.598979 s difference includes
+    [ranked comparison](../benchmarks/overall-workload-2026-12-22/shared-ordered-completion/timings.md#where-to-investigate-first)
+    covers 109 common Parquet answers on `d43991c58`. ShardLoom took
+    5.877141 s from SQL to Arrow. Taking the fastest eligible local rival
+    on each request gives 2.293637 s. The 3.583504 s difference includes
     wins. These are whole requests. Their gaps cannot be assigned in
     full to individual operators. Recompute the order from the
     [workload record](../benchmarks/overall-workload-2026-12-22/README.md)
     after each retained change.
 
     **CPU and worker scaling come first (4, 5, 7, 8, 9, 14, 15).**
-    The [first read and reduction check](../benchmarks/overall-workload-2026-12-22/worker-scaling-recording/README.md)
-    covers 444 calls on `00fb14a19`. Average CPU use was 83.5%
-    at four workers and 66.5% on automatic.
-    Outside TPC-H the figures were 85.7% and 70.2%. Automatic finished
-    25.8% sooner than four workers and used 47.8% more process CPU.
+    The [ordered completion check](../benchmarks/overall-workload-2026-12-22/worker-scaling-completion/README.md)
+    covers 444 calls on `d43991c58`. Average CPU use was 83.4%
+    at four workers and 64.3% on automatic.
+    Outside TPC-H the figures were 85.6% and 68.3%. Automatic finished
+    25.3% sooner than four workers and used 44.1% more process CPU.
     Keep small calls and metadata answers in both denominators. The
     overall goal remains about 90% at both settings.
 
@@ -472,36 +472,36 @@ That ledger preserves earlier results, decisions and exceptions.
       for new mechanisms. Record observed work and any remaining gaps.
 
     1. **Selective joins and late payloads (5, 9, 11).** Eleven cases
-       account for 1.062 s. Q07, Q09 and Q21 now reduce chains on workers.
+       account for 1.061 s. Q07, Q09 and Q21 now reduce chains on workers.
        Check where a large build precedes a selective probe. Test moving
        a proven key restriction ahead of index construction. Q03, Q05 and
        Q10 now report four operator workers on independent fixtures.
        [Range preparation](../benchmarks/overall-workload-2026-12-22/shared-build-ranges/README.md)
        does not yet eliminate unnecessary build keys.
     2. **Direct joins, outer joins and fanout (5, 14).** Twenty-two cases
-       account for 0.573 s. Measure index construction separately from
+       account for 0.572 s. Measure index construction separately from
        probing. Preserve build tails, duplicate order and floating updates.
     3. **Grouping and DISTINCT (7).** Thirty common cases account for
-       0.558 s. Ordered decimal groups now merge at shared boundaries.
+       0.550 s. Ordered decimal groups now merge at shared boundaries.
        Check shard ownership and serial finalization on high-cardinality
        and skewed inputs. The earlier
        [pair table](../benchmarks/overall-workload-2026-12-22/grouped-integer-pairs/README.md)
        lost the complete comparison.
-    4. **Wide scans (10).** Four cases account for 0.454 s. Test projected
+    4. **Wide scans (10).** Four cases account for 0.448 s. Test projected
        reductions over encoded spans before allocating row buffers.
     5. **Repeated inputs and subqueries (5, 9, 12).** Nine cases account
-       for 0.440 s. Replay and conditional existence checks can now use
+       for 0.437 s. Replay and conditional existence checks can now use
        range workers. Test reducing state before key output for selective
        group filters. Preserve the validation of discarded values, group
        identity and overflow. Q18 is a control for high discard rates.
-    6. **Lookups and filters (11).** Nineteen cases account for 0.217 s.
+    6. **Lookups and filters (11).** Nineteen cases account for 0.218 s.
        Compare segment pruning with actual rows and values touched.
     7. **Decimal and conditional reductions (7, 10).** Q06 and Q12
-       account for 0.175 s. Identify shared conditions before generating
+       account for 0.176 s. Identify shared conditions before generating
        temporary columns. Check selected decimal inputs that still require
        scalar work. DataFusion disagreed on Q01. Keep it outside
        four-engine totals.
-    8. **Top-K (8).** Nine cases account for 0.095 s. Integer ranks now
+    8. **Top-K (8).** Nine cases account for 0.097 s. Integer ranks now
        include text and binary payloads. Check the remaining cost of
        gathering sparse winners on direct Vortex.
     9. **Sets (12).** Two cases account for 0.016 s after the shared
