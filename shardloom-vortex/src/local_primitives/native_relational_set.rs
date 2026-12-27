@@ -393,6 +393,21 @@ impl<'a> RowSet<'a> {
         }))
     }
 
+    /// Extend a provisional global order without moving any table. Until
+    /// every range passes, the ordinary merge still owns all contributions.
+    pub(super) fn extend_group_order(
+        &self,
+        order: &mut super::native_relational_index::Sequence,
+    ) -> Result<Option<bool>> {
+        let Index::Ordered(keys) = &self.index else {
+            return Ok(None);
+        };
+        if !self.nulls_equal || self.rows() != keys.distinct_keys() {
+            return Err(failed("ordered partial group ownership changed"));
+        }
+        Ok(order.append_unique(keys))
+    }
+
     /// Two strictly monotone group directories can meet at only one key.
     /// Decline without consuming the source if the combined order is unproven.
     pub(super) fn append_ordered_groups(

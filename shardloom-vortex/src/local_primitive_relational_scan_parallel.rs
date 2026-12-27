@@ -3,7 +3,7 @@
 //! join is sealed. The readers own only layout-specific operations and proof.
 
 use super::super::{
-    native_relational_aggregate::{Aggregate, Program as AggregateProgram},
+    native_relational_aggregate::{Aggregate, OrderedGroups, Program as AggregateProgram},
     native_relational_join::{Join, WitnessBuild, WitnessRange},
     native_relational_probe_filter::ProbeRuntimeFilter,
 };
@@ -13,7 +13,9 @@ use super::LocalVortexScanPlan;
 use super::batch_input::parallel as columnar;
 use super::{
     ArrayRef, DType, MaterializedPredicateEvaluator, Metrics, NativeExecutionContext, Node,
-    PreparedVortexRelational, PreparedVortexSource, Result, ScanSource, failed, ranges, scan,
+    PreparedVortexRelational, PreparedVortexSource, Result, ScanSource, failed,
+    group_completion::Reduction,
+    ranges, scan,
     source_path::{self, ScanPath, WorkerSteps},
 };
 use std::{ops::Range, sync::Arc};
@@ -553,7 +555,7 @@ impl Admitted<'_> {
         + Send
         + Sync
         + 'static,
-    ) -> Result<Aggregate<'static>> {
+    ) -> Result<Reduction> {
         let mut merged: Option<Aggregate<'static>> = None;
         let plan = self.reduction_plan(context, spec);
         // A cursor's physical row count does not predict its last batch.
@@ -563,6 +565,13 @@ impl Admitted<'_> {
         if matches!(&plan.target, Target::Batch(input) if input.split_batches) {
             remaining = None;
         }
+        // A join may owe unmatched rows after probing. A cursor may
+        // produce more summaries than a bounded directory can hold.
+        let mut ordered = if terminal && plan.source_rows() >= ranges::MIN_PARALLEL_ROWS {
+            OrderedGroups::admit(spec, remaining.unwrap_or(0), context)?
+        } else {
+            None
+        };
         plan.execute(
             chain,
             prepared,
@@ -580,6 +589,29 @@ impl Admitted<'_> {
                 if let Some(n) = &mut remaining {
                     *n -= 1;
                 }
+                let partial = if let Some(mut runs) = ordered.take() {
+                    let prior = runs.len();
+                    if let Some(unordered) = runs.offer(spec, partial)? {
+                        merged = runs.merge(context, batch_rows)?;
+                        unordered
+                    } else {
+                        #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+                        totals.input.record_groups(
+                            emitted,
+                            if prior == 0 { 0 } else { emitted },
+                            runs.len() as u64,
+                        )?;
+                        #[cfg(not(all(
+                            feature = "vortex-write",
+                            feature = "universal-format-io"
+                        )))]
+                        let _ = prior;
+                        ordered = Some(runs);
+                        return Ok(());
+                    }
+                } else {
+                    partial
+                };
                 if remaining == Some(0)
                     && terminal
                     && let Some(existing) = &merged
@@ -610,8 +642,13 @@ impl Admitted<'_> {
                 Ok(())
             },
         )?;
+        if let Some(runs) = ordered {
+            return runs.seal(context).map(Reduction::Ordered);
+        }
         // Empty, excluded inputs still owe scalar COUNT and other empty results.
-        merged.map_or_else(|| spec.start(context.memory()), Ok)
+        merged
+            .map_or_else(|| spec.start(context.memory()), Ok)
+            .map(Reduction::Single)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -783,7 +820,7 @@ pub(super) fn run_parallel_aggregate(
     context: &NativeExecutionContext<'_>,
     metrics: &Metrics<'_>,
     batch_rows: usize,
-) -> Result<Option<Aggregate<'static>>> {
+) -> Result<Option<Reduction>> {
     if context.cpu_lanes() <= 1 {
         return Ok(None);
     }
@@ -799,7 +836,8 @@ pub(super) fn run_parallel_aggregate(
             batch_rows,
             parameter: None,
         }
-        .reduce_probe(input, spec, count_partial);
+        .reduce_probe(input, spec, count_partial)
+        .map(|state| state.map(Reduction::Single));
     };
     // A borrowed producer must release its batch on the consuming thread.
     // Ordered reductions over those batches use the ordinary streaming scan.
@@ -866,7 +904,7 @@ pub(super) fn run_parallel_aggregate(
             aggregate.consume_batch(&array, context, batch_rows, count_partial)
         },
     )?;
-    Ok(Some(aggregate))
+    Ok(Some(Reduction::Single(aggregate)))
 }
 
 /// A signed join summary is a blocking, exact reduction. Merge in

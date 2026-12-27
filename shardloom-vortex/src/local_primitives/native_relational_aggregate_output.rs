@@ -84,6 +84,18 @@ impl Aggregate<'_> {
             || Rows::all(self.groups.as_ref().map_or(1, RowSet::rows)),
             |order| order.rows(),
         );
+        self.finish_rows(rows, context, batch_rows, consume)
+    }
+
+    /// Subranges are only lent for exact scalar measures. Ordered and
+    /// collection measures always finish through their complete directory.
+    pub(super) fn finish_rows(
+        &self,
+        rows: Rows<'_>,
+        context: &NativeExecutionContext<'_>,
+        batch_rows: usize,
+        consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
+    ) -> Result<()> {
         let count = rows.len();
         let collection_comparisons_prevalidated = if let Some(collections) = &self.collections {
             collections.order_domains_prevalidated(&self.spec, &self.distinct.values, context)?

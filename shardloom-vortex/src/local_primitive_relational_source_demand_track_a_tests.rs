@@ -17,6 +17,9 @@ use shardloom_core::{
     ScalarValue,
 };
 
+#[path = "local_primitive_relational_source_demand_group_range_tests.rs"]
+mod group_range_tests;
+
 #[path = "local_primitive_relational_source_demand_mixed_group_tests.rs"]
 mod mixed_group_tests;
 

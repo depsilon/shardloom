@@ -79,6 +79,8 @@ pub use dynamic::{
 mod correlated;
 #[path = "local_primitive_relational_cyclic_exists.rs"]
 mod cyclic_exists;
+#[path = "local_primitive_relational_group_completion.rs"]
+mod group_completion;
 #[path = "local_primitive_relational_group_domain.rs"]
 mod group_domain;
 #[path = "local_primitive_relational_join_stage.rs"]
@@ -1352,6 +1354,17 @@ struct Metrics<'a> {
 }
 
 impl Metrics<'_> {
+    #[cfg(feature = "vortex-write")]
+    fn record_ordered_aggregate(
+        &self,
+        report: &super::native_relational_aggregate_spill::Report,
+    ) -> Result<()> {
+        add(&self.ordered_aggregate_stages, 1)?;
+        add(&self.ordered_aggregate_input_rows, report.input_rows)?;
+        add(&self.ordered_aggregate_distinct_rows, report.distinct_rows)?;
+        add(&self.ordered_aggregate_quantile_rows, report.quantile_rows)
+    }
+
     fn record_subquery(&self, report: &super::native_relational_subquery::Report) -> Result<()> {
         add(&self.spillable_subquery_stages, report.stages)?;
         add(&self.spilled_subquery_stages, report.spilled_stages)?;
@@ -2160,6 +2173,7 @@ impl PreparedVortexRelational {
                 expansion.as_deref(),
                 *count_partial,
                 input_domain,
+                None,
                 context,
                 metrics,
                 batch_rows,
@@ -2390,6 +2404,7 @@ impl PreparedVortexRelational {
         expansion: Option<&grouping::Spec>,
         count_partial: bool,
         domain: Option<&group_domain::Filter>,
+        predicate: Option<&BoundPredicate>,
         context: &NativeExecutionContext<'_>,
         metrics: &Metrics<'_>,
         batch_rows: usize,
@@ -2435,20 +2450,12 @@ impl PreparedVortexRelational {
                 produce,
                 consume,
             )?;
-            add(&metrics.ordered_aggregate_stages, 1)?;
-            add(&metrics.ordered_aggregate_input_rows, report.input_rows)?;
-            add(
-                &metrics.ordered_aggregate_distinct_rows,
-                report.distinct_rows,
-            )?;
-            add(
-                &metrics.ordered_aggregate_quantile_rows,
-                report.quantile_rows,
-            )?;
-            return Ok(());
+            return metrics.record_ordered_aggregate(&report);
         }
         let mut finish = |aggregate: native_relational_aggregate::Aggregate<'_>| {
-            aggregate.finish_with_prefix(spec.prefix.as_ref(), context, batch_rows, consume)
+            group_completion::finish_single(
+                &aggregate, spec, predicate, context, batch_rows, consume,
+            )
         };
         if expansion.is_none() && parameter.is_none() {
             if !count_partial
@@ -2481,7 +2488,14 @@ impl PreparedVortexRelational {
                 metrics,
                 input_rows,
             )? {
-                return finish(aggregate);
+                return match aggregate {
+                    group_completion::Reduction::Single(state) => finish(state),
+                    group_completion::Reduction::Ordered(groups) => {
+                        group_completion::finish_ordered(
+                            self, groups, spec, predicate, context, metrics, batch_rows, consume,
+                        )
+                    }
+                };
             }
         }
         let mut aggregate = spec.start(context.memory())?;
