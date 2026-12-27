@@ -23,6 +23,10 @@ use std::{
 const TASK_RESERVATION_BYTES: u64 = 4096;
 const BOUNDED_CHANNEL_DEPTH: usize = 2;
 
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+#[path = "local_primitive_relational_range_assist.rs"]
+pub(super) mod assist;
+
 #[path = "local_primitive_relational_range_claims.rs"]
 mod claims;
 
@@ -316,6 +320,47 @@ impl Admission {
                 usize::try_from(self.rows.div_ceil(workers as u64)).unwrap_or(usize::MAX);
         }
         true
+    }
+
+    /// Keep a single physical owner per reader. Extra admitted lanes begin
+    /// empty, and a reader can join them when its own range has finished.
+    /// A full second wave already has enough independent work to schedule.
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+    pub(super) fn assist_readers(
+        &mut self,
+        target_rows: usize,
+        state_bytes: u64,
+        context: &NativeExecutionContext<'_>,
+    ) -> Option<usize> {
+        let units = self.ranges.last()?.end;
+        let readers = self.workers;
+        if self.yield_partials
+            || self.claim_tail
+            || self.ranges.len() != readers
+            || units < readers
+            || units >= readers.saturating_mul(2)
+            || target_rows == 0
+            || self.rows / (units as u64) < (target_rows as u64).max(MIN_PARALLEL_ROWS * 8)
+        {
+            return None;
+        }
+        // Each reader can overlap a local summary with an earlier reply.
+        // All payloads remain charged to their original allocation owners.
+        let lanes = worker_capacity(
+            readers.saturating_mul(2),
+            self.workspace
+                .saturating_add(TASK_RESERVATION_BYTES)
+                .saturating_add(state_bytes.saturating_mul(3)),
+            u64::MAX,
+            context,
+        )
+        .min(self.pool.active_worker_limit().saturating_add(1));
+        if lanes < readers {
+            return None;
+        }
+        self.workers = lanes;
+        self.ranges = split(units, lanes);
+        Some(lanes.saturating_sub(units))
     }
 
     /// A reduction with fewer large physical units than lanes can overlap

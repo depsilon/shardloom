@@ -7,6 +7,7 @@ use super::{
     Consumption, Execution, Metrics, ResidentMemorySource, SourceState, checked_add, failed,
     replay, verify_released,
 };
+use crate::local_primitives::native_capacity::ReservedVec;
 use crate::local_primitives::native_relational_probe_filter::ProbeRuntimeFilter;
 use crate::native_work_sizing::{Owner, Rows};
 use crate::resident_session::{NativeExecutionContext, ResidentVortexSession};
@@ -37,6 +38,44 @@ pub(super) struct WorkerSourceStats {
 }
 
 impl WorkerSourceStats {
+    fn combine(&mut self, stats: &Self) -> Result<()> {
+        let merged_stats = self;
+        checked_add(&mut merged_stats.batches, stats.batches)?;
+        checked_add(&mut merged_stats.rows, stats.rows)?;
+        checked_add(
+            &mut merged_stats.input_logical_bytes,
+            stats.input_logical_bytes,
+        )?;
+        checked_add(
+            &mut merged_stats.intake_payload_bytes_copied,
+            stats.intake_payload_bytes_copied,
+        )?;
+        checked_add(
+            &mut merged_stats.intake_columnar_buffer_bytes_copied,
+            stats.intake_columnar_buffer_bytes_copied,
+        )?;
+        merged_stats
+            .intake_columnar_copy_reasons
+            .merge(&stats.intake_columnar_copy_reasons);
+        checked_add(
+            &mut merged_stats.intake_columnar_buffer_bytes_transferred,
+            stats.intake_columnar_buffer_bytes_transferred,
+        )?;
+        checked_add(
+            &mut merged_stats.intake_columnar_buffer_regions_transferred,
+            stats.intake_columnar_buffer_regions_transferred,
+        )?;
+        checked_add(
+            &mut merged_stats.intake_columnar_allocation_bytes_transferred,
+            stats.intake_columnar_allocation_bytes_transferred,
+        )?;
+        merged_stats.max_batch_rows = merged_stats.max_batch_rows.max(stats.max_batch_rows);
+        merged_stats.max_batch_logical_bytes = merged_stats
+            .max_batch_logical_bytes
+            .max(stats.max_batch_logical_bytes);
+        Ok(())
+    }
+
     pub(super) fn observe(
         &mut self,
         source: &crate::resident_memory_source::ResidentMemorySource,
@@ -380,6 +419,7 @@ pub(in crate::local_primitives::prepared_relational) struct OperatorInput {
     projection: Arc<PreparedMemoryProjection>,
     source: Units,
     pub(in crate::local_primitives::prepared_relational) split_batches: bool,
+    pub(in crate::local_primitives::prepared_relational) helpers: Option<usize>,
     first_pair: usize,
     pairs: Box<[pipeline::Pair<OwnedSourceBatch>]>,
 }
@@ -550,6 +590,7 @@ pub(in crate::local_primitives::prepared_relational) fn admit_operator(
                 projection: Arc::clone(projection),
                 source,
                 split_batches,
+                helpers: None,
                 first_pair: 0,
                 pairs: Box::default(),
             },
@@ -609,6 +650,32 @@ pub(in crate::local_primitives::prepared_relational) struct Receipt {
     capture: Option<Box<Capture>>,
 }
 
+impl Receipt {
+    pub(in crate::local_primitives::prepared_relational) fn append_reduction(
+        &mut self,
+        other: &Self,
+    ) -> Result<()> {
+        if other.read.is_some() || other.capture.is_some() || !other.reduce {
+            return Err(failed("assisted reduction changed its source ownership"));
+        }
+        self.stats.combine(&other.stats)
+    }
+}
+
+pub(in crate::local_primitives::prepared_relational) enum Payload {
+    One(OwnedSourceBatch),
+    Portion(ReservedVec<OwnedSourceBatch>),
+}
+
+impl Payload {
+    fn deliver(self, mut accept: impl FnMut(OwnedSourceBatch) -> Result<()>) -> Result<()> {
+        match self {
+            Self::One(batch) => accept(batch),
+            Self::Portion(portion) => portion.values.into_iter().try_for_each(accept),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(in crate::local_primitives::prepared_relational) struct Completion {
     capture: Option<Box<Capture>>,
@@ -616,6 +683,7 @@ pub(in crate::local_primitives::prepared_relational) struct Completion {
     stats: WorkerSourceStats,
     groups: Option<(u64, u64, u64)>,
     pub(in crate::local_primitives::prepared_relational) partials: u64,
+    pub(in crate::local_primitives::prepared_relational) helpers_used: u64,
 }
 
 impl Completion {
@@ -659,42 +727,7 @@ impl Completion {
                 self.capture = Some(next);
             }
         }
-        let stats = receipt.stats;
-        let merged_stats = &mut self.stats;
-        checked_add(&mut merged_stats.batches, stats.batches)?;
-        checked_add(&mut merged_stats.rows, stats.rows)?;
-        checked_add(
-            &mut merged_stats.input_logical_bytes,
-            stats.input_logical_bytes,
-        )?;
-        checked_add(
-            &mut merged_stats.intake_payload_bytes_copied,
-            stats.intake_payload_bytes_copied,
-        )?;
-        checked_add(
-            &mut merged_stats.intake_columnar_buffer_bytes_copied,
-            stats.intake_columnar_buffer_bytes_copied,
-        )?;
-        merged_stats
-            .intake_columnar_copy_reasons
-            .merge(&stats.intake_columnar_copy_reasons);
-        checked_add(
-            &mut merged_stats.intake_columnar_buffer_bytes_transferred,
-            stats.intake_columnar_buffer_bytes_transferred,
-        )?;
-        checked_add(
-            &mut merged_stats.intake_columnar_buffer_regions_transferred,
-            stats.intake_columnar_buffer_regions_transferred,
-        )?;
-        checked_add(
-            &mut merged_stats.intake_columnar_allocation_bytes_transferred,
-            stats.intake_columnar_allocation_bytes_transferred,
-        )?;
-        merged_stats.max_batch_rows = merged_stats.max_batch_rows.max(stats.max_batch_rows);
-        merged_stats.max_batch_logical_bytes = merged_stats
-            .max_batch_logical_bytes
-            .max(stats.max_batch_logical_bytes);
-        Ok(())
+        self.stats.combine(&receipt.stats)
     }
 
     pub(in crate::local_primitives::prepared_relational) fn record_groups(
@@ -715,6 +748,7 @@ impl Completion {
 impl OperatorInput {
     pub(in crate::local_primitives::prepared_relational) fn permits_claims(&self) -> bool {
         !self.split_batches
+            && self.helpers.is_none()
             && self.pairs.is_empty()
             && !matches!(
                 self.source,
@@ -728,6 +762,8 @@ impl OperatorInput {
     pub(in crate::local_primitives::prepared_relational) fn pipeline(
         &mut self,
         ranges: &mut ranges::Admission,
+        target_rows: usize,
+        state_bytes: Option<u64>,
         context: &NativeExecutionContext<'_>,
     ) {
         if !self.split_batches
@@ -739,14 +775,20 @@ impl OperatorInput {
                 }
             )
         {
+            if let Some(state_bytes) = state_bytes
+                && let Some(helpers) = ranges.assist_readers(target_rows, state_bytes, context)
+            {
+                self.helpers = Some(helpers);
+                return;
+            }
             let pairs = ranges.pipeline_readers(context);
             self.first_pair = pairs.start;
             self.pairs = pairs.map(|_| pipeline::Pair::default()).collect();
         }
     }
 
-    pub(in crate::local_primitives::prepared_relational) fn paired_ranges(&self) -> usize {
-        self.pairs.len()
+    pub(in crate::local_primitives::prepared_relational) fn auxiliary_ranges(&self) -> usize {
+        self.helpers.unwrap_or(self.pairs.len())
     }
 
     fn pair(&self, index: usize) -> Option<&pipeline::Pair<OwnedSourceBatch>> {
@@ -775,8 +817,9 @@ impl OperatorInput {
         }
     }
 
-    pub(in crate::local_primitives::prepared_relational) fn read_one(
+    pub(in crate::local_primitives::prepared_relational) fn read_range(
         &self,
+        range: Range<usize>,
         context: &NativeExecutionContext<'_>,
         send: &mut dyn FnMut(OwnedSourceBatch) -> Result<()>,
     ) -> Result<Receipt> {
@@ -791,14 +834,14 @@ impl OperatorInput {
         Ok(Receipt {
             reduce: false,
             stats: WorkerSourceStats::default(),
-            read: Some(groups.read(0..1, context, send)?),
+            read: Some(groups.read(range, context, send)?),
             capture: None,
         })
     }
 
     pub(in crate::local_primitives::prepared_relational) fn read(
         &self,
-        (range, batch): (Range<usize>, Option<OwnedSourceBatch>),
+        (range, batch): (Range<usize>, Option<Payload>),
         scan_rows: usize,
         delivery: scan::Delivery<'_>,
         context: &NativeExecutionContext<'_>,
@@ -883,7 +926,7 @@ impl OperatorInput {
             verify_released(&released)
         };
         let (read, reduce) = if let Some(batch) = batch {
-            accept(batch)?;
+            batch.deliver(accept)?;
             (None, true)
         } else if let Some(pair) = self.pair(range.start) {
             let outcome = pair.run(|send| groups.read(range, context, send), &mut accept)?;
@@ -1005,7 +1048,7 @@ impl OperatorInput {
                 if split_batches {
                     workers.min(completed.partials)
                 } else {
-                    workers
+                    workers + completed.helpers_used
                 },
                 completed.read.take(),
                 context,

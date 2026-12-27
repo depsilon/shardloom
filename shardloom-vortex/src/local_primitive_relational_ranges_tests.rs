@@ -181,6 +181,36 @@ fn one_cursor_obeys_lane_credits_orders_errors_and_releases_pending_batches() {
 
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 #[test]
+fn assistance_keeps_every_source_unit_once_and_respects_work_and_memory_limits() {
+    let session = ResidentVortexSession::new(64 << 20, 6).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            let Some(mut plan) = admit(&session, 2_000_000, 3, 4096, 1, ctx)? else {
+                return Ok(());
+            };
+            let original = plan.ranges.clone();
+            assert_eq!(plan.assist_readers(0, 512, ctx), None);
+            assert_eq!(plan.assist_readers(1_000_000, 512, ctx), None);
+            assert_eq!(plan.assist_readers(262_144, 64 << 20, ctx), None);
+            assert_eq!(plan.ranges, original);
+            let grant = ctx.compute_lanes().min(6);
+            assert_eq!(
+                plan.assist_readers(262_144, 512, ctx),
+                Some(grant.saturating_sub(3))
+            );
+            assert_eq!(plan.workers, grant);
+            assert_eq!(plan.ranges.len(), grant);
+            assert!(plan.ranges.clone().into_iter().flatten().eq(0..3));
+            assert!(plan.ranges.iter().skip(3).all(Range::is_empty));
+            let mut many = admit(&session, 20_000_000, 32, 4096, 1, ctx)?.unwrap();
+            assert_eq!(many.assist_readers(262_144, 512, ctx), None);
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+#[test]
 fn pipeline_only_lends_spare_lanes_to_indivisible_ranges() {
     let session = ResidentVortexSession::new(64 << 20, 5).unwrap();
     session
