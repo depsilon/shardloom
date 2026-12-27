@@ -3,6 +3,9 @@
 use super::*;
 use crate::relational_query::{VortexRelationalLimit, VortexRelationalSort};
 
+#[path = "local_primitive_relational_window_rank_worker_tests.rs"]
+mod rank_worker_tests;
+
 fn data(rows: i32, partitions: i32) -> Fixture {
     let batches = StructArray::from_fields(&[
         ("id", PrimitiveArray::from_iter(0..rows).into_array()),

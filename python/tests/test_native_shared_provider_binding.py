@@ -175,6 +175,13 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
             from native_optimization_breadth_cases import check_cast_comparisons
         check_cast_comparisons(self)
 
+    def test_partition_order_workers_match_all_five_surfaces(self):
+        if __package__:
+            from .native_optimization_breadth_cases import check_partition_workers
+        else:
+            from native_optimization_breadth_cases import check_partition_workers
+        check_partition_workers(self)
+
     def test_window_order_restores_source_rows_on_all_surfaces_and_formats(self):
         if __package__:
             from .native_optimization_breadth_cases import check_window_order

@@ -11,6 +11,9 @@ use crate::{
 use shardloom_core::{Result, ShardLoomError};
 use std::{cmp::Ordering, hash::Hasher};
 
+#[path = "native_relational_window_integer_order.rs"]
+mod integer_order;
+
 #[cfg(test)]
 #[path = "native_relational_window_partition_tests.rs"]
 mod tests;
@@ -135,6 +138,9 @@ fn reorder(
     // Admission failure must leave the entire original permutation
     // available to the shared sort.
     debug_assert!(ordinals.values.iter().copied().eq(0..window.table.rows()));
+    if integer_order::try_order(window, group, &mut ordinals.values, context)? {
+        return Ok(true);
+    }
     let Some(partitions) = sorted_partitions(window, group, context)? else {
         return Ok(false);
     };
