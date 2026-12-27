@@ -2,7 +2,7 @@
 //! Independently readable units and input ownership for ordered local reads.
 //! The operator, worker admission and scheduling are shared with native scans.
 
-use super::super::{PreparedMemoryProjection, ranges, scan};
+use super::super::{PreparedMemoryProjection, ranges, scan, scan_parallel::RangeSink};
 use super::{
     Consumption, Execution, Metrics, ResidentMemorySource, SourceState, checked_add, failed,
     replay, verify_released,
@@ -410,7 +410,6 @@ enum Units {
     },
     Resident {
         batches: Arc<super::ReservedVec<ArrayRef>>,
-        probes: Arc<[ProbeRuntimeFilter]>,
         rows: u64,
     },
 }
@@ -418,7 +417,6 @@ enum Units {
 fn admit_resident(
     execution: &Execution<'_, '_>,
     state: &SourceState,
-    probes: &[ProbeRuntimeFilter],
     context: &NativeExecutionContext<'_>,
 ) -> Result<Option<(ranges::Admission, Units)>> {
     let usage = state.usage.get();
@@ -463,7 +461,6 @@ fn admit_resident(
             ranges,
             Units::Resident {
                 batches: Arc::clone(batches),
-                probes: Arc::from(probes),
                 rows,
             },
         )
@@ -478,8 +475,7 @@ pub(in crate::local_primitives::prepared_relational) fn admit_operator(
     mandatory: Option<&PredicateExpr>,
     residual_present: bool,
     probes: &[ProbeRuntimeFilter],
-    complete: bool,
-    independent_batches: bool,
+    sink: RangeSink,
     context: &NativeExecutionContext<'_>,
 ) -> Result<Option<(ranges::Admission, OperatorInput)>> {
     let Some(input) = metrics.input else {
@@ -511,7 +507,7 @@ pub(in crate::local_primitives::prepared_relational) fn admit_operator(
         }
         let mut split_batches = false;
         let (admission, source) = if state.started() {
-            let Some(admitted) = admit_resident(execution, state, probes, context)? else {
+            let Some(admitted) = admit_resident(execution, state, context)? else {
                 return Ok(());
             };
             admitted
@@ -519,15 +515,16 @@ pub(in crate::local_primitives::prepared_relational) fn admit_operator(
             if state.local_reader.borrow().is_some() {
                 return Ok(());
             }
-            let recording = (complete
+            let recording = (sink != RangeSink::Streaming
+                && metrics.spill.is_none()
                 && state.usage.get().records_complete_read()
-                && mandatory.is_none()
-                && !residual_present
-                && probes.is_empty()
                 && prepared.supports_ordered_replay())
             .then(|| replay::Schema::new(dtype, context))
             .transpose()?;
-            let consumer = if independent_batches && recording.is_none() {
+            let consumer = if sink == RangeSink::ExactReduction
+                && metrics.spill.is_none()
+                && recording.is_none()
+            {
                 Consumer::BatchReduction
             } else {
                 Consumer::Operator(recording.as_ref())
@@ -539,13 +536,20 @@ pub(in crate::local_primitives::prepared_relational) fn admit_operator(
             };
             split_batches =
                 matches!(consumer, Consumer::BatchReduction) && source.row_group_count() == 1;
+            // Capture owns the complete source. Only this consumer sees its
+            // predicates, and only after the raw batch has been recorded.
+            // Independent reads still let the reader discharge those checks.
+            let filters = recording.is_none();
+            let reader_probes = if filters { probes } else { &[] };
             let groups = SourceRanges {
                 source,
                 session: execution.prepared.session.clone(),
-                mandatory: mandatory.map(|pred| (pred.clone(), !residual_present)),
-                runtime: scan::admitted_runtime_predicate(probes, dtype),
-                probes: Arc::from(probes),
-                residual_present,
+                mandatory: mandatory
+                    .filter(|_| filters)
+                    .map(|pred| (pred.clone(), !residual_present)),
+                runtime: scan::admitted_runtime_predicate(reader_probes, dtype),
+                probes: Arc::from(reader_probes),
+                residual_present: filters && residual_present,
             };
             (
                 admission,
@@ -583,6 +587,18 @@ struct Capture {
 }
 
 impl Capture {
+    fn observe(positions: &mut Option<Range<u64>>, batch: &OwnedSourceBatch) -> Result<()> {
+        if batch.filter_status.mandatory_predicate_satisfied
+            || batch.filter_status.probe_filters_satisfied
+        {
+            return Err(failed("source replay cannot record a filtered batch"));
+        }
+        let span = positions.get_or_insert_with(|| batch.selection.first_row()..0);
+        batch
+            .selection
+            .advance(batch.source.row_count(), &mut span.end)
+    }
+
     fn append(&mut self, mut next: Self) -> Result<()> {
         if let Some(span) = next.positions {
             if let Some(prior) = &mut self.positions {
@@ -747,12 +763,21 @@ impl OperatorInput {
         self.pair(index).is_some()
     }
 
-    pub(in crate::local_primitives::prepared_relational) fn probes(
+    pub(in crate::local_primitives::prepared_relational) fn consumer_probes(
         &self,
+        probes: &[ProbeRuntimeFilter],
     ) -> Arc<[ProbeRuntimeFilter]> {
         match &self.source {
-            Units::Physical { groups, .. } => Arc::clone(&groups.probes),
-            Units::Resident { probes, .. } => Arc::clone(probes),
+            Units::Physical {
+                groups,
+                recording: None,
+                ..
+            } => Arc::clone(&groups.probes),
+            // A raw read and its subsequent consumers can have different probes.
+            Units::Resident { .. }
+            | Units::Physical {
+                recording: Some(_), ..
+            } => Arc::from(probes),
         }
     }
 
@@ -831,6 +856,9 @@ impl OperatorInput {
         let mut positions: Option<Range<u64>> = None;
         let mut accept = |batch: OwnedSourceBatch| {
             context.check_cancelled()?;
+            if recorder.is_some() {
+                Capture::observe(&mut positions, &batch)?;
+            }
             let source = batch.source;
             if !source.belongs_to_session(&groups.session) || source.dtype() != dtype {
                 return Err(failed(
@@ -851,8 +879,6 @@ impl OperatorInput {
                 )
             };
             if let Some(recorder) = &mut recorder {
-                let span = positions.get_or_insert_with(|| batch.selection.first_row()..0);
-                batch.selection.advance(source.row_count(), &mut span.end)?;
                 if recorder.accepts_local_batch(&source) {
                     return deliver(recorder.record_local_batch(source, context)?);
                 }

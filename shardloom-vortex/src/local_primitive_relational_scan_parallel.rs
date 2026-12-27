@@ -44,16 +44,17 @@ pub(super) struct Admitted<'a> {
     transforms: WorkerSteps,
 }
 
-impl ScanPath<'_, '_> {
-    pub(super) fn admit<'a>(
-        &self,
-        prepared: &'a PreparedVortexRelational,
-        context: &NativeExecutionContext<'_>,
-        metrics: &Metrics<'_>,
-    ) -> Result<Option<Admitted<'a>>> {
-        self.admit_ranges(prepared, context, metrics, false, false)
-    }
+/// Publication determines whether a source may be recorded on the workers.
+/// A streaming sink can stop early. A blocking sink must consume every unit
+/// before it publishes, even if no rows survive this consumer's predicates.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum RangeSink {
+    Streaming,
+    Blocking,
+    ExactReduction,
+}
 
+impl ScanPath<'_, '_> {
     pub(super) fn admit_reduction<'a>(
         &self,
         prepared: &'a PreparedVortexRelational,
@@ -61,13 +62,12 @@ impl ScanPath<'_, '_> {
         metrics: &Metrics<'_>,
         spec: &AggregateProgram,
     ) -> Result<Option<Admitted<'a>>> {
-        self.admit_ranges(
-            prepared,
-            context,
-            metrics,
-            false,
-            spec.merges_exact_ranges(),
-        )
+        let sink = if spec.merges_exact_ranges() {
+            RangeSink::ExactReduction
+        } else {
+            RangeSink::Streaming
+        };
+        self.admit_ranges(prepared, context, metrics, sink)
     }
 
     fn admit_ranges<'a>(
@@ -75,11 +75,10 @@ impl ScanPath<'_, '_> {
         prepared: &'a PreparedVortexRelational,
         context: &NativeExecutionContext<'_>,
         metrics: &Metrics<'_>,
-        complete: bool,
-        independent_batches: bool,
+        sink: RangeSink,
     ) -> Result<Option<Admitted<'a>>> {
         #[cfg(not(all(feature = "vortex-write", feature = "universal-format-io")))]
-        let _ = (metrics, complete, independent_batches);
+        let _ = (metrics, sink);
         if self.plan.source_order_limit.is_some()
             || matches!(self.file_probe, scan::FileProbe::Exclude)
         {
@@ -117,8 +116,7 @@ impl ScanPath<'_, '_> {
                 self.plan.pushdown_predicate.as_ref(),
                 self.residual.is_some(),
                 &self.probes,
-                complete && metrics.spill.is_none(),
-                independent_batches && metrics.spill.is_none(),
+                sink,
                 context,
             )?
             .map(|(ranges, input)| (ranges, Target::Batch(input))),
@@ -698,7 +696,7 @@ impl Admitted<'_> {
                     .input
                     .ok_or_else(|| failed("admitted input provider disappeared"))?;
                 reader.execute(provider, workers, summaries as u64, context, |source| {
-                    let probes = source.probes();
+                    let probes = source.consumer_probes(&chain.probes);
                     Ok(run(Reader::Batch(source), probes, context)?.input)
                 })?;
             }
@@ -744,7 +742,8 @@ pub(super) fn try_ordered_scan(
     if !has_headroom(context.memory(), estimate) {
         return Ok(false);
     }
-    let Some(admitted) = chain.admit(prepared, context, metrics)? else {
+    let Some(admitted) = chain.admit_ranges(prepared, context, metrics, RangeSink::Streaming)?
+    else {
         return Ok(false);
     };
     admitted.ordered(&chain, prepared, context, metrics, batch_rows, consume)?;
@@ -882,7 +881,7 @@ pub(super) fn try_build_witnesses(
         return Ok(false);
     };
     let Some(mut admitted) =
-        chain.admit_ranges(stage.prepared, context, stage.metrics, true, false)?
+        chain.admit_ranges(stage.prepared, context, stage.metrics, RangeSink::Blocking)?
     else {
         return Ok(false);
     };
@@ -920,7 +919,8 @@ pub(super) fn try_run_parallel_join<'a>(
     let Some(chain) = input.scan.as_ref() else {
         return Ok(Some(join));
     };
-    let Some(admitted) = chain.admit(prepared, context, metrics)? else {
+    let Some(admitted) = chain.admit_ranges(prepared, context, metrics, RangeSink::Streaming)?
+    else {
         return Ok(Some(join));
     };
     let join = Arc::new(join.into_shared(&input.node.fields, context)?);

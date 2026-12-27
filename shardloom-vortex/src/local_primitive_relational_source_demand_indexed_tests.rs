@@ -159,6 +159,79 @@ pub(super) fn plain(start: i64, rows: usize) -> RecordBatch {
 }
 
 #[test]
+fn record_then_reduce_indexed_ranges_preserves_empty_blocks_and_nulls() {
+    use super::super::aggregate_tests::{aggregate, measure};
+    let files = Indexed::new();
+    let headers = files.write(
+        "values.arrow",
+        &[
+            plain(0, 5_000),
+            plain(5_000, 0),
+            plain(5_000, 9_000),
+            plain(14_000, 7_000),
+        ],
+        None,
+    );
+    let plan = |input: VortexRelationalPlan| {
+        let total = |group| {
+            let mut source = input.clone();
+            let VortexRelationalPlan::Scan(scan) = &mut source else {
+                unreachable!()
+            };
+            scan.predicate = Some(equal("g", group));
+            aggregate(
+                source,
+                &[],
+                vec![
+                    measure("count", Some("v"), "hits"),
+                    measure("sum", Some("id"), "total"),
+                ],
+            )
+        };
+        VortexRelationalPlan::Set(Box::new(VortexRelationalSet {
+            left: total(0),
+            right: total(1),
+            kind: VortexRelationalSetKind::UnionAll,
+        }))
+    };
+    let prepare = |lanes| {
+        files.with_policy(
+            super::track_a_tests::with_parallelism(lanes, 128 << 20),
+            plan,
+        )
+    };
+    let token = CancellationToken::default();
+    let serial = prepare(1).collect_jsonl(&token).unwrap();
+    let prepared = prepare(4);
+    let initial = prepared.snapshot().memory.reserved_bytes;
+    let result = prepared.collect_jsonl(&token).unwrap();
+    let input = result.execution.input.as_ref().unwrap();
+    let reference = serial.execution.input.as_ref().unwrap();
+    let expected = json_rows(&serial);
+    assert_eq!(expected.len(), 2);
+    assert_ne!(expected[0], expected[1]);
+    assert_eq!(json_rows(&result), expected);
+    assert_eq!(
+        (input.replay_sources, input.replay_passes, input.replay_rows),
+        (1, 1, 21_000)
+    );
+    assert_eq!(input.parallel_range_tasks, 4);
+    assert_eq!(input.columnar_rows_decoded, 21_000);
+    assert_eq!(
+        input.columnar_metadata_read_bytes,
+        reference.columnar_metadata_read_bytes + headers
+    );
+    assert_eq!(
+        input.columnar_data_read_bytes,
+        reference.columnar_data_read_bytes
+    );
+    assert!(input.persistent_aggregate_states >= 6);
+    assert!(result.execution.native_io_certificate.is_certified());
+    drop(result);
+    assert_eq!(prepared.snapshot().memory.reserved_bytes, initial);
+}
+
+#[test]
 fn ordered_replay_uses_a_single_indexed_directory_in_source_order() {
     let files = Indexed::new();
     let headers = files.write(

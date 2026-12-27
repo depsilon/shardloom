@@ -53,7 +53,13 @@ pub(in crate::local_primitives::prepared_relational) fn try_build_records(
     let Some(keys) = join.range_keys(&right.fields) else {
         return Ok(false);
     };
-    let Some(mut admitted) = chain.admit(stage.prepared, context, stage.metrics)? else {
+    let Some(mut admitted) = chain.admit_ranges(
+        stage.prepared,
+        context,
+        stage.metrics,
+        super::RangeSink::Blocking,
+    )?
+    else {
         return Ok(false);
     };
     // Allow for the full projected table, a key owner and a possible
