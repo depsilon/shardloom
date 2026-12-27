@@ -23,6 +23,14 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 text payload ranking on December 26
+
+- [x] [Rank integer keys carrying text or binary payloads on bounded workers](../benchmarks/overall-workload-2026-12-22/text-prefix-workers/README.md)
+  and transfer winners in stable order. The 48 independent controls
+  used one, two or four operator workers under the corresponding cap.
+  Verified 444 answers. Parquet SQL through Arrow fell from 7.199101 to
+  6.901606 s. Verify CPU occupancy separately from worker counts.
+
 #### Item 20 worker group limits on December 26
 
 - [x] [Reduce fully ordered groups on workers](../benchmarks/overall-workload-2026-12-22/shared-group-prefixes/README.md)
