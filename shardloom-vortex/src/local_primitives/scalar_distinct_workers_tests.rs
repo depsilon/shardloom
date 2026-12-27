@@ -373,6 +373,19 @@ fn scalar_distinct_workers_decline_other_shapes_before_allocating() {
 }
 
 #[cfg(all(feature = "vortex-write", unix))]
+fn payload(report: &crate::VortexLocalPrimitiveExecutionReport) -> serde_json::Value {
+    assert!(!report.has_errors());
+    assert!(!report.fallback_execution_allowed);
+    let (_, values) = report
+        .result_summary
+        .as_ref()
+        .unwrap()
+        .split_once(" values=")
+        .unwrap();
+    serde_json::from_str(values).unwrap()
+}
+
+#[cfg(all(feature = "vortex-write", unix))]
 #[test]
 fn scalar_distinct_workers_file_prepared_owned_and_serial_values_agree() {
     use crate::{
@@ -417,20 +430,6 @@ fn scalar_distinct_workers_file_prepared_owned_and_serial_values_agree() {
         DatasetUri::new(path.display().to_string()).unwrap(),
         request(),
     );
-    let payload = |report: &crate::VortexLocalPrimitiveExecutionReport| {
-        assert!(!report.has_errors());
-        assert!(!report.fallback_execution_allowed);
-        serde_json::from_str::<serde_json::Value>(
-            report
-                .result_summary
-                .as_ref()
-                .unwrap()
-                .split_once(" values=")
-                .unwrap()
-                .1,
-        )
-        .unwrap()
-    };
     for parallelism in [1, 2, 4] {
         let report =
             execute_vortex_local_primitive_with_policy(&query, policy(parallelism)).unwrap();
@@ -438,14 +437,15 @@ fn scalar_distinct_workers_file_prepared_owned_and_serial_values_agree() {
         assert_eq!(value["values"]["n"], 3);
         assert_eq!(
             value.get("aggregate_scalar_distinct_workers").is_some(),
-            parallelism > 1
+            shardloom_exec::compute_pool::bounded_cpu_parallelism(parallelism) > 1
         );
     }
-    for external in [false, true] {
-        let session = if external {
-            ResidentVortexSession::for_external_cpu_pool(MEMORY, 2)
-        } else {
+    let lanes = shardloom_exec::compute_pool::bounded_cpu_parallelism(2);
+    for shared in [false, true] {
+        let session = if shared {
             ResidentVortexSession::new(MEMORY, 2)
+        } else {
+            ResidentVortexSession::for_provider(MEMORY, 2)
         }
         .unwrap();
         let memory = session.memory().clone();
@@ -453,11 +453,19 @@ fn scalar_distinct_workers_file_prepared_owned_and_serial_values_agree() {
         let result = prepared.execute().unwrap();
         let value = payload(&result.report);
         assert_eq!(value["values"]["n"], 3);
-        assert_eq!(
-            value.get("aggregate_scalar_distinct_workers").is_some(),
-            external
-        );
+        let retained = if shared { 0 } else { lanes - 1 };
+        assert_eq!(result.runtime.provider_background_workers, retained);
+        assert_eq!(result.runtime.admitted_max_parallelism, lanes);
+        if shared && lanes > 1 {
+            let jobs = &value["aggregate_scalar_distinct_workers"];
+            assert_eq!(jobs["parallelism_including_caller"], lanes);
+            assert_eq!(jobs["cardinality"], 3);
+            assert!(jobs["chunks"].as_u64().unwrap() > 0);
+        } else {
+            assert!(value.get("aggregate_scalar_distinct_workers").is_none());
+        }
         let owned = prepared.execute_owned().unwrap();
+        assert_eq!(session.snapshot().provider_background_workers, retained);
         drop((result, prepared, session));
         let json = owned.result.to_bounded_json(&["n".into()], 1024).unwrap();
         assert_eq!(
@@ -700,20 +708,8 @@ fn scalar_distinct_workers_filtered_numeric_and_provider_restore() {
 
     let p1 = execute_vortex_local_primitive_with_policy(&filtered, policy(1)).unwrap();
     let p2 = execute_vortex_local_primitive_with_policy(&filtered, policy(2)).unwrap();
-    let extract_payload = |report: &crate::VortexLocalPrimitiveExecutionReport| {
-        serde_json::from_str::<serde_json::Value>(
-            report
-                .result_summary
-                .as_ref()
-                .unwrap()
-                .split_once(" values=")
-                .unwrap()
-                .1,
-        )
-        .unwrap()
-    };
-    let v1 = extract_payload(&p1);
-    let v2 = extract_payload(&p2);
+    let v1 = payload(&p1);
+    let v2 = payload(&p2);
     assert_eq!(v1["values"]["n"], 2);
     assert_eq!(v2["values"]["n"], 2);
     assert_eq!(
@@ -725,7 +721,7 @@ fn scalar_distinct_workers_filtered_numeric_and_provider_restore() {
     let mem = resident.memory().clone();
     let prepared = prepare_aggregate_in_session(&filtered, policy(2), &resident).unwrap();
     let exec = prepared.execute().unwrap();
-    let ev = extract_payload(&exec.report);
+    let ev = payload(&exec.report);
     assert_eq!(ev["values"]["n"], 2);
     assert_eq!(
         ev["aggregate_scalar_distinct_workers"]["strategy"],

@@ -218,21 +218,22 @@ fn winner_distinct_native_ordinary_prepared_and_owned_result_share_complete_valu
         3 * (ROWS / 16)
     );
     assert_eq!(ordinary.rows_selected, Some(ROWS as u64));
-    // A caller-supplied session with provider workers preserves its existing
-    // serial aggregate path; never add a second concurrent CPU pool.
-    let provider_session = ResidentVortexSession::new(64 << 20, 2).unwrap();
+    // A dedicated provider already owns its background lane.
+    let provider_session = ResidentVortexSession::for_provider(64 << 20, 2).unwrap();
     let provider_prepared =
         prepare_aggregate_in_session(&request, policy(), &provider_session).unwrap();
-    let provider_work = payload(&provider_prepared.execute().unwrap().report);
+    let provider = provider_prepared.execute().unwrap();
+    let lanes = shardloom_exec::compute_pool::bounded_cpu_parallelism(2);
+    assert_eq!(provider.runtime.provider_background_workers, lanes - 1);
+    let provider_work = payload(&provider.report);
     assert_eq!(provider_work["values"], expected);
     assert!(
         provider_work
             .get("aggregate_mixed_distinct_workers")
             .is_none()
     );
-    drop(provider_prepared);
-    drop(provider_session);
-    let session = ResidentVortexSession::for_external_cpu_pool(64 << 20, 2).unwrap();
+    drop((provider, provider_prepared, provider_session));
+    let session = ResidentVortexSession::new(64 << 20, 2).unwrap();
     let memory = session.memory().clone();
     let prepared = prepare_aggregate_in_session(&request, policy(), &session).unwrap();
     for completed in 1..=2 {
@@ -240,6 +241,8 @@ fn winner_distinct_native_ordinary_prepared_and_owned_result_share_complete_valu
         assert!(executed.native_io_certificate.is_certified());
         assert!(!executed.native_io_certificate.fallback_attempted);
         assert_eq!(executed.runtime.completed_executions, completed);
+        assert_eq!(executed.runtime.admitted_max_parallelism, lanes);
+        assert_eq!(session.snapshot().provider_background_workers, 0);
         assert_eq!(payload(&executed.report)["values"], expected);
         assert_mixed_workers(&payload(&executed.report));
         assert_pass_evidence(&executed.native_io_certificate.file_scans);
