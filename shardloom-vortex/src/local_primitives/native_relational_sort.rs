@@ -8,6 +8,9 @@ mod tests;
 mod streaming;
 pub(super) use streaming::{CopyReport, PrefixProgram, StreamingPrefix};
 
+#[path = "native_relational_sort_cutoff.rs"]
+mod cutoff;
+
 #[path = "native_relational_sort_numeric.rs"]
 mod numeric;
 

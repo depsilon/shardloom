@@ -4,6 +4,9 @@ use super::*;
 use crate::local_primitives::native_payload;
 use vortex::array::arrays::DictArray;
 
+#[path = "native_relational_sort_cutoff_tests.rs"]
+mod cutoff_tests;
+
 fn readings(score: Vec<i64>, secondary: Vec<Option<u64>>, start: u64) -> ArrayRef {
     let len = score.len();
     StructArray::new(

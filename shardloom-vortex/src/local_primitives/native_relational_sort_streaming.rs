@@ -2,7 +2,7 @@
 
 use super::{
     ArrayRef, CopyPolicy, NativeExecutionContext, ReservedVec, Result, Rows, SharedRef, Sort, Spec,
-    Table, failed, output,
+    Table, cutoff::Cutoff, failed, output,
 };
 use crate::local_primitives::{
     native_local_selection::LocalSelection, native_order, native_payload,
@@ -18,6 +18,7 @@ pub(in crate::local_primitives) struct CopyReport {
 /// Every range uses the same bound comparator, stable tie rule and validation page size.
 pub(in crate::local_primitives) struct PrefixProgram {
     spec: Arc<Spec>,
+    cutoff: Option<Arc<Cutoff>>,
     cap: usize,
     validation_rows: usize,
 }
@@ -34,6 +35,7 @@ impl PrefixProgram {
     ) -> Result<StreamingPrefix<'static>> {
         Ok(StreamingPrefix {
             cap: self.cap,
+            cutoff: self.cutoff.clone(),
             validation_rows: self.validation_rows,
             sort: Sort {
                 spec: SharedRef::Shared(Arc::clone(&self.spec)),
@@ -49,6 +51,7 @@ pub(in crate::local_primitives) struct StreamingPrefix<'a> {
     cap: usize,
     validation_rows: usize,
     sort: Sort<'a>,
+    cutoff: Option<Arc<Cutoff>>,
     positions: ReservedVec<usize>,
     retained_buffer_bytes: u64,
 }
@@ -73,6 +76,7 @@ impl<'a> StreamingPrefix<'a> {
         Ok(Some(Self {
             cap,
             validation_rows: usize::MAX,
+            cutoff: None,
             sort: Sort::new(spec, context.memory())?,
             positions: ReservedVec::new(context.memory())?,
             retained_buffer_bytes: 0,
@@ -150,17 +154,21 @@ impl<'a> StreamingPrefix<'a> {
         ))
     }
 
-    pub(in crate::local_primitives) fn share(&mut self) -> PrefixProgram {
+    pub(in crate::local_primitives) fn share(
+        &mut self,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<PrefixProgram> {
         let spec = match &self.sort.spec {
             SharedRef::Borrowed(spec) => Arc::new((*spec).clone()),
             SharedRef::Shared(spec) => Arc::clone(spec),
         };
         self.sort.spec = SharedRef::Shared(Arc::clone(&spec));
-        PrefixProgram {
+        Ok(PrefixProgram {
+            cutoff: Cutoff::bind(&spec, self.cap, context)?,
             spec,
             cap: self.cap,
             validation_rows: self.validation_rows,
-        }
+        })
     }
 
     /// Keep source order when combining range winners. Equal keys retain
@@ -192,7 +200,7 @@ impl<'a> StreamingPrefix<'a> {
         let (rows, buffer_bytes) = if pending > self.cap * 4
             || (pending > self.cap && handoff.is_some_and(|limit| retained > limit))
         {
-            self.compact(context)?
+            self.compact(context, None)?
         } else {
             self.retained_buffer_bytes = retained;
             (0, 0)
@@ -214,10 +222,8 @@ impl<'a> StreamingPrefix<'a> {
     ) -> Result<CopyReport> {
         context.check_cancelled()?;
         let input_rows = array.len();
-        let next_rows = self
-            .sort
-            .table
-            .rows()
+        let prior = self.sort.table.rows();
+        let next_rows = prior
             .checked_add(input_rows)
             .ok_or_else(|| failed("streaming ordering row count overflow"))?;
         let (copied, buffer_bytes) = if next_rows <= self.cap * 4 {
@@ -238,7 +244,7 @@ impl<'a> StreamingPrefix<'a> {
             let fields = &spec.fields;
             // Only compaction establishes K winners in one sorted batch.
             // A set of tiny owned inputs can have K rows in arbitrary order.
-            let settled = !self.positions.values.is_empty();
+            let settled = self.cap != 0 && self.positions.values.len() == self.cap;
             // Only the exact, immutable integer record can cross validation
             // pages as a unit. Keep ordinary key checks and the same lifetime
             // for payloads. Rich or deferred pages still fail in source order.
@@ -256,9 +262,15 @@ impl<'a> StreamingPrefix<'a> {
                     native_payload::validate_record(&page, fields, context)?;
                 }
                 let batch = self.sort.checked_batch(page, context)?;
-                if !settled || !super::numeric::outside_prefix(&self.sort, &batch, context)? {
-                    self.sort.table.push(batch)?;
+                if let Some(cutoff) = &self.cutoff
+                    && cutoff.excludes(&batch, context)?
+                {
+                    return Ok(());
                 }
+                if settled && super::numeric::outside_prefix(&self.sort, &batch, context)? {
+                    return Ok(());
+                }
+                self.sort.table.push(batch)?;
                 Ok(())
             };
             if !covered && input_rows > self.validation_rows {
@@ -272,10 +284,10 @@ impl<'a> StreamingPrefix<'a> {
             } else {
                 check_page(array)?;
             }
-            if settled && self.sort.table.rows() == self.cap {
+            if self.sort.table.rows() == prior {
                 (0, 0)
             } else {
-                self.compact(context)?
+                self.compact(context, Some(prior))?
             }
         };
         #[cfg(all(test, debug_assertions))]
@@ -300,9 +312,21 @@ impl<'a> StreamingPrefix<'a> {
         })
     }
 
-    fn compact(&mut self, context: &NativeExecutionContext<'_>) -> Result<(usize, u64)> {
+    fn compact(
+        &mut self,
+        context: &NativeExecutionContext<'_>,
+        first_new: Option<usize>,
+    ) -> Result<(usize, u64)> {
         self.sort
             .select_prefix_into(context, self.cap, &mut self.positions)?;
+        if let (Some(cutoff), Some(first_new)) = (&self.cutoff, first_new) {
+            cutoff.refine(
+                &self.sort.table,
+                &mut self.positions.values,
+                first_new,
+                context,
+            )?;
+        }
         let ordinals = &self.positions.values;
         // Payload and keys have already been validated, even for losers.
         // Drop the incoming owner before requesting the next batch.
@@ -337,11 +361,11 @@ impl<'a> StreamingPrefix<'a> {
         if batch_rows == 0 {
             return Err(failed("sort output batch rows must be positive"));
         }
-        // A compaction leaves exactly K rows in stable order. Tiny later
+        // A compaction leaves at most K rows in stable order. Tiny later
         // batches may still need comparison against that prefix. Finish in
         // the same K slots even when the final table contains fewer than 4*K.
-        let rows = if self.sort.table.rows() == self.cap {
-            Rows::all(self.cap)
+        let rows = if self.sort.table.rows() == self.positions.values.len() {
+            Rows::all(self.positions.values.len())
         } else {
             self.sort
                 .select_prefix_into(context, self.cap, &mut self.positions)?;
