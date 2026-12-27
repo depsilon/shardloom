@@ -23,6 +23,16 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 filtered join workers on December 26
+
+- [x] [Keep proven filters and compact summaries on workers](../benchmarks/overall-workload-2026-12-22/shared-filtered-build-workers/README.md)
+  on `2eb8588ea`. All 444 answers verified. The Parquet decision clock
+  fell from 6.681169 to 6.680262 s. The change is too small to establish
+  a general speedup from one observation.
+- [x] [Verify one, four and automatic settings](../benchmarks/overall-workload-2026-12-22/worker-scaling-filters/README.md).
+  All 1,332 answers passed. Average CPU use was 80.9% at four workers
+  and 63.0% on automatic. Keep both targets open.
+
 #### Item 20 worker-built integer positions on December 26
 
 - [x] [Index mixed keys over retained batches](../benchmarks/overall-workload-2026-12-22/shared-integer-build-positions/README.md)

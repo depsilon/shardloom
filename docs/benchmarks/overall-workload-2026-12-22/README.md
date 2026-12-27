@@ -1,7 +1,7 @@
 # Overall workload, December 22
 
-The [shared integer build positions](shared-integer-build-positions/README.md) build is the
-current four-input reference. The [timing table](shared-integer-build-positions/timings.md)
+The [shared filtered build workers](shared-filtered-build-workers/README.md) build is the
+current four-input reference. The [timing table](shared-filtered-build-workers/timings.md)
 covers all 111 statements per input, plus the 109 answers comparable
 across all four engines. Every row below keeps the original timing
 decision and links to its own parent and measurements.
@@ -44,6 +44,7 @@ decision and links to its own parent and measurements.
 | [Shared nested reads](shared-prefilled-ranges/README.md) | Shared witness partials | 6.361249 | 6.763222 | Retain |
 | [Shared join directories](shared-join-directories/README.md) | Shared nested reads | 6.375128 | 6.777490 | Drop |
 | [Shared integer build positions](shared-integer-build-positions/README.md) | Shared nested reads | 6.282434 | 6.681169 | Retain |
+| [Shared filtered build workers](shared-filtered-build-workers/README.md) | Shared integer build positions | 6.281238 | 6.680262 | Retain |
 
 ### CPU and parallelism
 
