@@ -26,15 +26,14 @@ impl Execution<'_, '_> {
             return Ok(None);
         }
         let session = &self.prepared.session;
-        let workspace = source
-            .phase
-            .max_selected_row_group_workspace_estimate()
-            .saturating_mul(ranges::ORDERED_BATCHES_PER_READER);
-        let Some(mut admission) = ranges::admit(
+        let budget = ranges::Budget::ordered(
+            source.phase.max_selected_row_group_workspace_estimate(),
+            u64::MAX,
+        );
+        let Some(mut admission) = budget.admit(
             session,
             source.phase.total_selected_rows(),
             source.phase.row_group_count(),
-            workspace,
             if payload { 2 } else { 1 },
             context,
         )?

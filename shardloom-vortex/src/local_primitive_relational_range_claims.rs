@@ -5,8 +5,8 @@
 //! in source order.
 
 use super::{
-    Admission, MIN_PARALLEL_ROWS, NativeExecutionContext, Result, Schedule, TASK_RESERVATION_BYTES,
-    WorkerExecutionDelta, failed, flow_inventory_capacity, guarded, split,
+    Admission, MIN_PARALLEL_ROWS, NativeExecutionContext, Result, Schedule, WorkerExecutionDelta,
+    failed, guarded, split,
 };
 use crate::local_primitives::native_capacity::ReservedVec;
 use std::{
@@ -55,8 +55,6 @@ impl Admission {
         }
         self.share_tail(
             prepared.policy.resource_envelope.capillary_unit_target_rows,
-            bytes,
-            bytes,
             context,
         );
         true
@@ -69,8 +67,6 @@ impl Admission {
     pub(in crate::local_primitives) fn share_tail(
         &mut self,
         target_rows: usize,
-        state: u64,
-        retained: u64,
         context: &NativeExecutionContext<'_>,
     ) {
         let lanes = self.workers;
@@ -90,23 +86,9 @@ impl Admission {
         if tail < lanes {
             return;
         }
-        // The working set belongs to a lane, the completed summary to
-        // one ordinal. Price the receiver and every first-round state
-        // before asking PulseWeave how many tail slots are affordable.
-        let live = context.memory().snapshot();
-        let per_lane = self
-            .workspace
-            .saturating_add(TASK_RESERVATION_BYTES)
-            .saturating_add(state);
-        let available = live
-            .limit_bytes
-            .saturating_sub(live.reserved_bytes)
-            .saturating_sub(retained)
-            .saturating_sub(per_lane.saturating_mul(lanes as u64));
-        let per_slot = state
-            .saturating_add(size_of::<Slot<()>>() as u64)
-            .saturating_add(TASK_RESERVATION_BYTES);
-        let slots = flow_inventory_capacity(tail, tail, available, per_slot);
+        let slots = self
+            .budget
+            .tail_slots(lanes, tail, size_of::<Slot<()>>() as u64, context);
         if slots < lanes {
             return;
         }

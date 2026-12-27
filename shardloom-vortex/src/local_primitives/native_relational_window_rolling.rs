@@ -225,12 +225,10 @@ pub(super) fn try_evaluate(
     });
     if let Some(grant) = window.grant.as_ref()
         && context.cpu_lanes() > 1
-        && let Some(admission) = ranges::admit_with_budget(
+        && let Some(admission) = ranges::Budget::bounded(0, workspace, budget).admit(
             grant.session,
             rows as u64,
             rolling.span,
-            workspace,
-            budget,
             1,
             context,
         )?

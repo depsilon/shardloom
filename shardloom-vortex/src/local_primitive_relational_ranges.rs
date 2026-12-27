@@ -8,7 +8,6 @@ use crate::resident_session::{ResidentVortexSession, WorkerContextScope, WorkerE
 use shardloom_exec::{
     compute_pool::{CancellationToken, ComputePool, ComputePoolGroup, ComputeTask, WorkerContext},
     live_memory::{Budgeted, MemoryLease},
-    pulseweave::flow_inventory_capacity,
 };
 use std::{
     collections::VecDeque,
@@ -29,6 +28,10 @@ pub(super) mod assist;
 
 #[path = "local_primitive_relational_range_claims.rs"]
 mod claims;
+
+#[path = "local_primitive_relational_range_budget.rs"]
+mod budget;
+pub(in crate::local_primitives) use budget::Budget;
 
 /// Each ordered reader can have queued handles, one sender waiting for
 /// space and one batch at the consuming operator. Buffer allocations
@@ -61,25 +64,9 @@ pub(crate) struct Admission {
     pub(super) rows: u64,
     // This is a sizing estimate only. Actual units can have unequal lengths.
     pub(super) mean_rows: usize,
-    workspace: u64,
+    budget: Budget,
     ranges: Vec<Range<usize>>,
     pub(super) schedule: Schedule,
-}
-
-pub(in crate::local_primitives) fn worker_capacity(
-    units: usize,
-    workspace: u64,
-    reader_budget: u64,
-    context: &NativeExecutionContext<'_>,
-) -> usize {
-    let budget = context.memory().snapshot();
-    let available = budget.limit_bytes.saturating_sub(budget.reserved_bytes);
-    flow_inventory_capacity(
-        units,
-        context.compute_lanes(),
-        available.min(reader_budget),
-        workspace,
-    )
 }
 
 pub(crate) fn admit(
@@ -90,55 +77,7 @@ pub(crate) fn admit(
     ranges_per_worker: usize,
     context: &NativeExecutionContext<'_>,
 ) -> Result<Option<Admission>> {
-    admit_with_budget(
-        session,
-        rows,
-        units,
-        workspace,
-        u64::MAX,
-        ranges_per_worker,
-        context,
-    )
-}
-
-/// A reader may have a tighter budget than the whole request. Keep the
-/// source extent intact and reduce the lane count before partitioning.
-/// The ceiling is an estimate, not a replacement for live reservations.
-pub(in crate::local_primitives) fn admit_with_budget(
-    session: &ResidentVortexSession,
-    rows: u64,
-    units: usize,
-    workspace: u64,
-    reader_budget: u64,
-    ranges_per_worker: usize,
-    context: &NativeExecutionContext<'_>,
-) -> Result<Option<Admission>> {
-    if units < 2 || rows < MIN_PARALLEL_ROWS || context.compute_lanes() <= 1 {
-        return Ok(None);
-    }
-    let workers = worker_capacity(units, workspace, reader_budget, context);
-    if workers < 2 {
-        return Ok(None);
-    }
-    session.validate_execution_context(context)?;
-    let Some(pool) = context.shared_compute_pool(workers)? else {
-        return Ok(None);
-    };
-    // The calling lane drains and merges while the shared pool reads.
-    let workers = workers.min(pool.active_worker_limit().saturating_add(1));
-    if workers < 2 {
-        return Ok(None);
-    }
-    let count = workers.saturating_mul(ranges_per_worker.max(1)).min(units);
-    Ok(Some(Admission {
-        pool,
-        workers,
-        rows,
-        mean_rows: usize::try_from(rows.div_ceil(count as u64)).unwrap_or(usize::MAX),
-        ranges: split(units, count),
-        schedule: Schedule::Ranges,
-        workspace,
-    }))
+    Budget::new(workspace, u64::MAX).admit(session, rows, units, ranges_per_worker, context)
 }
 
 fn split(units: usize, count: usize) -> Vec<Range<usize>> {
@@ -323,19 +262,12 @@ impl Admission {
         if self.schedule != Schedule::Ranges {
             return false;
         }
-        let budget = context.memory().snapshot();
-        let available = budget
-            .limit_bytes
-            .saturating_sub(budget.reserved_bytes)
-            .saturating_sub(shared_bytes);
-        let per_lane = self
-            .workspace
-            .saturating_add(lane_bytes)
-            .saturating_add(TASK_RESERVATION_BYTES);
-        let workers = flow_inventory_capacity(self.ranges.len(), self.workers, available, per_lane);
+        let budget = self.budget.with_state(shared_bytes, lane_bytes);
+        let workers = budget.capacity(self.workers, context);
         if workers < 2 {
             return false;
         }
+        self.budget = budget;
         if workers < self.workers {
             let units = self
                 .ranges
@@ -394,18 +326,14 @@ impl Admission {
             // No helper builds a private copy, even with a narrow grant.
             None => (Ownership::Move, 0),
         };
-        let lanes = worker_capacity(
-            readers.saturating_mul(2),
-            self.workspace
-                .saturating_add(TASK_RESERVATION_BYTES)
-                .saturating_add(overlap),
-            u64::MAX,
-            context,
-        )
-        .min(self.pool.active_worker_limit().saturating_add(1));
+        let budget = self.budget.with_state(fixed.unwrap_or(0), overlap);
+        let lanes = budget
+            .capacity(readers.saturating_mul(2), context)
+            .min(self.pool.active_worker_limit().saturating_add(1));
         if lanes < readers {
             return;
         }
+        self.budget = budget;
         self.workers = lanes;
         self.ranges = split(units, lanes);
         self.schedule = Schedule::Assist {

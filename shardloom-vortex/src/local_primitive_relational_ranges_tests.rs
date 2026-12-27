@@ -212,7 +212,7 @@ fn assistance_keeps_every_source_unit_once_and_respects_work_and_memory_limits()
                 assert!(plan.ranges.clone().into_iter().flatten().eq(0..3));
                 assert!(plan.ranges.iter().skip(3).all(Range::is_empty));
                 // A selected schedule cannot be resplit by a second proof.
-                plan.share_tail(1, 1, 1, ctx);
+                plan.share_tail(1, ctx);
                 assert!(!plan.fit_yielding_reduction(1, ctx));
                 plan.assist_readers(1, Some(1), ctx);
                 assert_eq!(
@@ -261,7 +261,7 @@ fn movable_state_respects_reader_supply_pool_limits_and_existing_batch_ownership
             let mut cursor = admit(&session, 1 << 20, 3, 4096, 1, ctx)?.unwrap();
             cursor.schedule = Schedule::Batches;
             cursor.assist_readers(1, None, ctx);
-            cursor.share_tail(1, 0, 0, ctx);
+            cursor.share_tail(1, ctx);
             assert_eq!(cursor.schedule, Schedule::Batches);
             assert!(!cursor.fit_yielding_reduction(1, ctx));
             if ctx.compute_lanes() > 2 {
@@ -281,7 +281,7 @@ fn a_fixed_reader_budget_never_turns_more_lanes_into_an_all_or_nothing_decline()
     session
         .with_native_execution_context(&CancellationToken::default(), |ctx| {
             let workspace = 512 << 10;
-            let grant = |bytes| admit_with_budget(&session, 131_073, 23, workspace, bytes, 2, ctx);
+            let grant = |bytes| Budget::new(workspace, bytes).admit(&session, 131_073, 23, 2, ctx);
             assert!(grant(2 * workspace - 1)?.is_none());
             assert!(grant(0)?.is_none());
             if ctx.compute_lanes() < 2 {
@@ -304,6 +304,93 @@ fn a_fixed_reader_budget_never_turns_more_lanes_into_an_all_or_nothing_decline()
 }
 
 #[test]
+fn reader_credit_and_request_credit_limit_different_parts_of_the_same_grant() {
+    let session = ResidentVortexSession::new(64 << 20, 10).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            let reader = 512 << 10;
+            let private = 131_072;
+            let shared = 196_608;
+            let budget = Budget::new(reader, reader * 3).with_state(shared, private);
+            let lane = reader + private + TASK_RESERVATION_BYTES;
+            let memory = ctx.memory();
+            let before = memory.snapshot();
+            assert_eq!(budget.capacity(19, ctx), 3.min(ctx.compute_lanes()));
+            let limit = shared + 2 * (private + TASK_RESERVATION_BYTES);
+            assert_eq!(
+                Budget::bounded(shared, private, limit).capacity(19, ctx),
+                2.min(ctx.compute_lanes())
+            );
+            assert_eq!(
+                Budget::bounded(shared, private, limit - 1).capacity(19, ctx),
+                1
+            );
+            let pressure =
+                memory.reserve(before.limit_bytes - before.reserved_bytes - shared - 2 * lane)?;
+            assert_eq!(budget.capacity(19, ctx), 2.min(ctx.compute_lanes()));
+            if ctx.compute_lanes() >= 2 {
+                let grant = budget.admit(&session, 262_144, 19, 1, ctx)?.unwrap();
+                assert_eq!(grant.ranges, [0..10, 10..19]);
+            }
+            let extra = memory.reserve(1)?;
+            assert!(budget.admit(&session, 262_144, 19, 1, ctx)?.is_none());
+            assert_eq!(budget.capacity(19, ctx), 1);
+            assert_eq!(budget.with_state(u64::MAX, 0).capacity(19, ctx), 0);
+            assert_eq!(budget.with_state(0, u64::MAX).capacity(19, ctx), 0);
+            assert_eq!(Budget::ordered(u64::MAX, u64::MAX).capacity(19, ctx), 0);
+            drop((extra, pressure));
+            assert_eq!(memory.snapshot().reserved_bytes, before.reserved_bytes);
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+#[test]
+fn one_cursor_and_independent_ranges_leave_the_same_space_for_fixed_summaries() {
+    let session = ResidentVortexSession::new(64 << 20, 6).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            let rows = 262_145;
+            let batch = 65_536;
+            let reader = batch * ORDERED_BATCHES_PER_READER;
+            let fixed = 8192;
+            let budget = super::super::scan_parallel::RangeSink::ExactReduction(Some(fixed))
+                .budget(Budget::ordered(batch, 2 * reader));
+            assert!(budget.admit_batches(&session, 65_535, 8192, ctx)?.is_none());
+            assert!(budget.admit_batches(&session, rows, 0, ctx)?.is_none());
+            if ctx.compute_lanes() < 2 {
+                return Ok(());
+            }
+            let before = ctx.memory().snapshot();
+            let pressure = ctx.memory().reserve(
+                before.limit_bytes
+                    - before.reserved_bytes
+                    - fixed
+                    - 2 * (reader + fixed + TASK_RESERVATION_BYTES),
+            )?;
+            let mut ranges = budget.admit(&session, rows, 3, 1, ctx)?.unwrap();
+            let cursor = budget.admit_batches(&session, rows, 8192, ctx)?.unwrap();
+            assert_eq!(ranges.workers, 2);
+            assert_eq!(cursor.workers, 2);
+            assert_eq!(cursor.schedule, Schedule::Batches);
+            assert_eq!(ranges.schedule, Schedule::Ranges);
+            assert!(ranges.fit_retained(0, 0, ctx));
+            let extra = ctx.memory().reserve(1)?;
+            assert!(!ranges.fit_retained(0, 0, ctx));
+            assert!(budget.admit_batches(&session, rows, 8192, ctx)?.is_none());
+            assert!(budget.admit(&session, rows, 3, 1, ctx)?.is_none());
+            drop((extra, pressure));
+            assert_eq!(
+                ctx.memory().snapshot().reserved_bytes,
+                before.reserved_bytes
+            );
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
 fn reduction_budget_includes_the_caller_and_repartitions_every_source_unit() {
     let session = ResidentVortexSession::new(32 << 20, 5).unwrap();
     let memory = session.memory().clone();
@@ -319,7 +406,9 @@ fn reduction_budget_includes_the_caller_and_repartitions_every_source_unit() {
             assert_eq!(plan.workers, initial);
             assert!(!plan.fit_reduction(available / 2, context));
             assert_eq!(plan.workers, initial);
-            assert!(plan.fit_reduction(available / 4, context));
+            // An earlier shared estimate survives a smaller state estimate.
+            assert!(!plan.fit_reduction(available / 4, context));
+            assert!(plan.fit_reduction(available / 5, context));
             assert_eq!(plan.workers, 2);
             assert_eq!(plan.mean_rows, 32_769);
             assert_eq!(plan.ranges, [0..9, 9..17]);
@@ -431,7 +520,8 @@ fn memory_limited_ranges_keep_the_callers_lane_on_a_larger_pool() {
     session
         .with_native_execution_context(&CancellationToken::default(), |context| {
             let available = memory.snapshot().limit_bytes - memory.snapshot().reserved_bytes;
-            let plan = admit(&session, 32_768, 20, available / 2, 2, context)?.unwrap();
+            let reader = available / 2 - TASK_RESERVATION_BYTES;
+            let plan = admit(&session, 32_768, 20, reader, 2, context)?.unwrap();
             assert_eq!(plan.workers, 2);
             assert_eq!(plan.task_count(), 4);
             let before = memory.snapshot().reserved_bytes;

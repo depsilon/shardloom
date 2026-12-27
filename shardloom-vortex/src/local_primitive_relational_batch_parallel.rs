@@ -198,8 +198,11 @@ impl Execution<'_, '_> {
 /// unfiltered stream. A consumer that can stop early cannot publish replay.
 #[derive(Clone, Copy)]
 pub(super) enum Consumer<'a> {
-    Operator(Option<&'a replay::Schema>),
-    BatchReduction,
+    Operator {
+        sink: RangeSink,
+        recording: Option<&'a replay::Schema>,
+        spilling: bool,
+    },
     Ordered(Option<&'a replay::Schema>),
 }
 
@@ -213,55 +216,47 @@ pub(super) fn admit_ranges(
     if state.directory_read.get() || context.cpu_lanes() <= 1 {
         return Ok(None);
     }
+    let (sink, schema, ordered, lends_batches) = match consumer {
+        Consumer::Ordered(schema) => (RangeSink::Streaming, schema, true, false),
+        Consumer::Operator {
+            sink,
+            recording,
+            spilling,
+        } => (
+            sink,
+            recording,
+            false,
+            matches!(sink, RangeSink::ExactReduction(_)) && recording.is_none() && !spilling,
+        ),
+    };
     let usage = state.usage.get();
     let replay = if usage.admits_independent_read() {
         None
-    } else if let Consumer::Ordered(Some(schema)) | Consumer::Operator(Some(schema)) = consumer
-        && (usage.records_complete_read()
-            || (usage.prefills() && matches!(consumer, Consumer::Ordered(_))))
+    } else if let Some(schema) = schema
+        && (usage.records_complete_read() || (usage.prefills() && ordered))
         && prepared.supports_ordered_replay()
     {
         Some(schema)
     } else {
         return Ok(None);
     };
-    let ranges_per_worker = match consumer {
-        Consumer::Operator(_) | Consumer::BatchReduction => 1,
-        Consumer::Ordered(_) => 2,
-    };
     let mut directory_bytes = 0;
-    let workspace = |bytes: u64| {
-        bytes
-            .max(64 * 1024)
-            .saturating_mul(ranges::ORDERED_BATCHES_PER_READER)
-    };
-    if matches!(consumer, Consumer::BatchReduction)
+    let budget =
+        |bytes: u64, limit| sink.budget(ranges::Budget::ordered(bytes.max(64 * 1024), limit));
+    if lends_batches
         && prepared.has_bound_regions()
         && prepared.row_group_count() == 1
         && prepared.max_rows().is_none()
     {
-        // One physical cursor, multiple ordered summaries. The payloads
-        // keep their allocation owners and use the same workspace rule.
+        // One physical cursor can supply owned batches. The scheduler
+        // sets the minimum useful work and the number of live summaries.
         let rows = prepared.total_selected_rows();
-        if rows < ranges::MIN_PARALLEL_ROWS * 4 {
-            return Ok(None);
-        }
-        let batches = usize::try_from(rows.div_ceil(scan::SCAN_ROWS as u64)).unwrap_or(usize::MAX);
-        return Ok(ranges::admit(
-            &execution.prepared.session,
-            rows,
-            batches,
-            workspace(prepared.bound_workspace(context)?),
-            1,
-            context,
-        )?
-        .map(|mut plan| {
-            plan.schedule = ranges::Schedule::Batches;
-            (plan, Arc::clone(prepared))
-        }));
+        return Ok(budget(prepared.bound_workspace(context)?, u64::MAX)
+            .admit_batches(&execution.prepared.session, rows, scan::SCAN_ROWS, context)?
+            .map(|plan| (plan, Arc::clone(prepared))));
     }
     let read = prepared.independent_read(context, &mut directory_bytes, |units, bytes| {
-        ranges::worker_capacity(units, workspace(bytes), u64::MAX, context) >= 2
+        budget(bytes, u64::MAX).capacity(units, context) >= 2
     })?;
     execution.record_directory(state, directory_bytes)?;
     let Some(read) = read else {
@@ -271,13 +266,11 @@ pub(super) fn admit_ranges(
     let reader_budget = replay.map_or(u64::MAX, |schema| {
         schema.parallel_reader_budget(rows, context)
     });
-    let admission = ranges::admit_with_budget(
+    let admission = budget(read.workspace, reader_budget).admit(
         &execution.prepared.session,
         rows,
         read.source.row_group_count(),
-        workspace(read.workspace),
-        reader_budget,
-        ranges_per_worker,
+        if ordered { 2 } else { 1 },
         context,
     )?;
     if directory_bytes != 0 && admission.is_none() {
@@ -437,6 +430,7 @@ enum Units {
 fn admit_resident(
     execution: &Execution<'_, '_>,
     state: &SourceState,
+    sink: RangeSink,
     context: &NativeExecutionContext<'_>,
 ) -> Result<Option<(ranges::Admission, Units)>> {
     let usage = state.usage.get();
@@ -464,15 +458,11 @@ fn admit_resident(
     // Keep room for downstream state, in addition to the bounded working
     // set of each scan. Actual buffers remain subject to their own grants.
     let workspace = super::super::scan_parallel::PER_WORKER_VORTEX_BUDGET_BYTES;
-    let admission = ranges::admit_with_budget(
-        &execution.prepared.session,
-        rows,
-        units,
+    let budget = sink.budget(ranges::Budget::new(
         workspace,
         crate::owned_buffers::optional_headroom(context.memory()),
-        1,
-        context,
-    )?;
+    ));
+    let admission = budget.admit(&execution.prepared.session, rows, units, 1, context)?;
     Ok(admission.map(|ranges| {
         (
             ranges,
@@ -523,7 +513,7 @@ pub(in crate::local_primitives::prepared_relational) fn admit_operator(
             execution.prefill_if_needed(index, state, context, metrics)?;
         }
         let (admission, source) = if state.started() {
-            let Some(admitted) = admit_resident(execution, state, context)? else {
+            let Some(admitted) = admit_resident(execution, state, sink, context)? else {
                 return Ok(());
             };
             admitted
@@ -537,13 +527,10 @@ pub(in crate::local_primitives::prepared_relational) fn admit_operator(
                 && prepared.supports_ordered_replay())
             .then(|| replay::Schema::new(dtype, context))
             .transpose()?;
-            let consumer = if sink == RangeSink::ExactReduction
-                && metrics.spill.is_none()
-                && recording.is_none()
-            {
-                Consumer::BatchReduction
-            } else {
-                Consumer::Operator(recording.as_ref())
+            let consumer = Consumer::Operator {
+                sink,
+                recording: recording.as_ref(),
+                spilling: metrics.spill.is_some(),
             };
             let Some((admission, source)) =
                 admit_ranges(execution, state, prepared, consumer, context)?

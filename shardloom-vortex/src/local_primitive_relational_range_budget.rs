@@ -1,0 +1,159 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Size the live work before opening a range. Source limits constrain
+//! reader buffers only. The request must also fit the receiver, state
+//! that is private to each lane, and credit for every submitted task.
+//! These estimates never replace reservations in the live pool.
+
+use super::{
+    Admission, MIN_PARALLEL_ROWS, NativeExecutionContext, ResidentVortexSession, Result, Schedule,
+    TASK_RESERVATION_BYTES, split,
+};
+use shardloom_exec::pulseweave::flow_inventory_capacity;
+
+#[derive(Clone, Copy)]
+pub(in crate::local_primitives) struct Budget {
+    reader: u64,
+    reader_limit: u64,
+    limit: u64,
+    shared: u64,
+    private: u64,
+}
+
+impl Budget {
+    pub(in crate::local_primitives) fn new(reader: u64, reader_limit: u64) -> Self {
+        Self {
+            reader,
+            reader_limit,
+            limit: u64::MAX,
+            shared: 0,
+            private: 0,
+        }
+    }
+
+    pub(in crate::local_primitives) fn ordered(batch: u64, reader_limit: u64) -> Self {
+        Self::new(
+            batch.saturating_mul(super::ORDERED_BATCHES_PER_READER),
+            reader_limit,
+        )
+    }
+
+    /// A bounded operator can have a tighter working set than the parent.
+    /// Include the task in that limit as well as the live pool check.
+    pub(in crate::local_primitives) fn bounded(shared: u64, private: u64, limit: u64) -> Self {
+        Self {
+            limit,
+            shared,
+            private,
+            ..Self::new(0, u64::MAX)
+        }
+    }
+
+    // Preserve prior ceilings and simultaneous state when refining a grant.
+    pub(in crate::local_primitives) fn with_state(mut self, shared: u64, private: u64) -> Self {
+        self.shared = self.shared.max(shared);
+        self.private = self.private.max(private);
+        self
+    }
+
+    fn available(self, context: &NativeExecutionContext<'_>) -> u64 {
+        let live = context.memory().snapshot();
+        live.limit_bytes
+            .saturating_sub(live.reserved_bytes)
+            .min(self.limit)
+            .saturating_sub(self.shared)
+    }
+
+    fn lane(self) -> u64 {
+        self.reader
+            .saturating_add(self.private)
+            .saturating_add(TASK_RESERVATION_BYTES)
+    }
+
+    pub(in crate::local_primitives) fn capacity(
+        self,
+        units: usize,
+        context: &NativeExecutionContext<'_>,
+    ) -> usize {
+        let lanes = context.compute_lanes();
+        let readers = if self.reader_limit == u64::MAX {
+            lanes
+        } else {
+            flow_inventory_capacity(units, lanes, self.reader_limit, self.reader)
+        };
+        flow_inventory_capacity(units, readers, self.available(context), self.lane())
+    }
+
+    /// Keep all first-round states live. A completed child retains its
+    /// own summary and slot, but no second reader or receiver.
+    pub(super) fn tail_slots(
+        self,
+        lanes: usize,
+        tasks: usize,
+        slot: u64,
+        context: &NativeExecutionContext<'_>,
+    ) -> usize {
+        let remaining = self
+            .available(context)
+            .saturating_sub(self.lane().saturating_mul(lanes as u64));
+        let cost = self
+            .private
+            .saturating_add(slot)
+            .saturating_add(TASK_RESERVATION_BYTES);
+        flow_inventory_capacity(tasks, tasks, remaining, cost)
+    }
+
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+    pub(in crate::local_primitives) fn admit_batches(
+        self,
+        session: &ResidentVortexSession,
+        rows: u64,
+        batch_rows: usize,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Option<Admission>> {
+        if rows < MIN_PARALLEL_ROWS * 4 || batch_rows == 0 {
+            return Ok(None);
+        }
+        let batches = usize::try_from(rows.div_ceil(batch_rows as u64)).unwrap_or(usize::MAX);
+        let Some(mut plan) = self.admit(session, rows, batches, 1, context)? else {
+            return Ok(None);
+        };
+        plan.schedule = Schedule::Batches;
+        Ok(Some(plan))
+    }
+
+    pub(in crate::local_primitives) fn admit(
+        self,
+        session: &ResidentVortexSession,
+        rows: u64,
+        units: usize,
+        ranges_per_worker: usize,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Option<Admission>> {
+        if units < 2 || rows < MIN_PARALLEL_ROWS || context.compute_lanes() <= 1 {
+            return Ok(None);
+        }
+        let workers = self.capacity(units, context);
+        if workers < 2 {
+            return Ok(None);
+        }
+        session.validate_execution_context(context)?;
+        let Some(pool) = context.shared_compute_pool(workers)? else {
+            return Ok(None);
+        };
+        // The calling lane drains and merges while the shared pool reads.
+        let workers = workers.min(pool.active_worker_limit().saturating_add(1));
+        if workers < 2 {
+            return Ok(None);
+        }
+        let count = workers.saturating_mul(ranges_per_worker.max(1)).min(units);
+        Ok(Some(Admission {
+            pool,
+            workers,
+            rows,
+            mean_rows: usize::try_from(rows.div_ceil(count as u64)).unwrap_or(usize::MAX),
+            ranges: split(units, count),
+            schedule: Schedule::Ranges,
+            budget: self,
+        }))
+    }
+}

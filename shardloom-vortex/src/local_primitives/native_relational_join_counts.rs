@@ -247,11 +247,6 @@ impl super::Condition {
         // The retained table is already charged. The total directory
         // allowance includes partials, the merged keys and growth overlap.
         let directory = super::witness_ranges::directory_bytes(rows, size_of::<u64>());
-        let memory = context.memory().snapshot();
-        let budget = memory
-            .limit_bytes
-            .saturating_sub(memory.reserved_bytes)
-            .saturating_sub(directory);
         let Ok(cost) = crate::native_work_sizing::fields_cost(&self.fields, 4, context) else {
             return Ok(None);
         };
@@ -259,7 +254,9 @@ impl super::Condition {
             .fixed_bytes
             .saturating_add(cost.bytes_per_unit.saturating_mul(batch_rows as u64))
             .saturating_add(64 * 1024);
-        ranges::admit_with_budget(session, rows, units, scratch, budget, 1, context)
+        ranges::Budget::new(scratch, u64::MAX)
+            .with_state(directory, 0)
+            .admit(session, rows, units, 1, context)
     }
 
     fn try_count_rows<'a>(

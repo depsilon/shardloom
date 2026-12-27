@@ -19,7 +19,8 @@ fn unassigned_tail_keeps_source_order_and_the_original_worker_and_memory_grants(
             let pool = Arc::clone(&plan.pool);
             let memory = ctx.memory();
             let baseline = memory.snapshot().reserved_bytes;
-            plan.share_tail(65_536, 1024, 4096, ctx);
+            assert!(plan.fit_retained(4096, 1024, ctx));
+            plan.share_tail(65_536, ctx);
             assert_eq!(plan.workers, 2);
             assert_eq!(plan.ranges, [0..8, 8..16, 16..20, 20..24, 24..28, 28..31]);
             let (tx, rx) = mpsc::channel();
@@ -82,7 +83,8 @@ fn claims_preserve_prior_failures_and_release_completed_and_unclaimed_state() {
                 };
                 let memory = ctx.memory();
                 let before = memory.snapshot().reserved_bytes;
-                plan.share_tail(65_536, 1024, 4096, ctx);
+                assert!(plan.fit_retained(4096, 1024, ctx));
+                plan.share_tail(65_536, ctx);
                 assert_eq!(plan.schedule, Schedule::Claims);
                 assert!(!plan.fit_yielding_reduction(1, ctx));
                 assert!(!plan.fit_retained(0, 0, ctx));
@@ -146,7 +148,8 @@ fn cancelling_a_claim_drains_every_lane_and_releases_the_shared_credits() {
     let trigger = parent.clone();
     let result = session.with_native_execution_context(&parent, |ctx| {
         let mut plan = admit(&session, 1_048_576, 24, 4096, 1, ctx)?.unwrap();
-        plan.share_tail(65_536, 1024, 4096, ctx);
+        assert!(plan.fit_retained(4096, 1024, ctx));
+        plan.share_tail(65_536, ctx);
         let result = plan.run::<(), _, _>(
             &session,
             ctx,
@@ -197,7 +200,9 @@ fn a_tail_requires_whole_units_sufficient_work_and_room_for_every_summary() {
                     assert!(plan.fit_yielding_reduction(1024, ctx));
                 }
                 let before = plan.ranges.clone();
-                plan.share_tail(65_536, state, retained, ctx);
+                if plan.fit_retained(retained, state, ctx) {
+                    plan.share_tail(65_536, ctx);
+                }
                 assert_ne!(plan.schedule, Schedule::Claims);
                 assert_eq!(plan.ranges, before);
             }

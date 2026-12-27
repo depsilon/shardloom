@@ -58,7 +58,18 @@ pub(super) struct Admitted<'a> {
 pub(super) enum RangeSink {
     Streaming,
     Blocking,
-    ExactReduction,
+    ExactReduction(Option<u64>),
+}
+
+impl RangeSink {
+    /// Each reader's fixed summary can overlap the receiver's state.
+    /// Dynamic groups and DISTINCT retain their allocation owners.
+    pub(super) fn budget(self, reader: ranges::Budget) -> ranges::Budget {
+        match self {
+            Self::ExactReduction(Some(bytes)) => reader.with_state(bytes, bytes),
+            _ => reader,
+        }
+    }
 }
 
 impl ScanPath<'_, '_> {
@@ -70,7 +81,7 @@ impl ScanPath<'_, '_> {
         spec: &AggregateProgram,
     ) -> Result<Option<Admitted<'a>>> {
         let sink = if spec.merges_exact_ranges() {
-            RangeSink::ExactReduction
+            RangeSink::ExactReduction(spec.fixed_summary_bytes())
         } else {
             RangeSink::Streaming
         };
@@ -89,8 +100,7 @@ impl ScanPath<'_, '_> {
             context,
             metrics,
             sink,
-            PER_WORKER_VORTEX_BUDGET_BYTES,
-            u64::MAX,
+            ranges::Budget::new(PER_WORKER_VORTEX_BUDGET_BYTES, u64::MAX),
         )
     }
 
@@ -100,11 +110,10 @@ impl ScanPath<'_, '_> {
         context: &NativeExecutionContext<'_>,
         metrics: &Metrics<'_>,
         sink: RangeSink,
-        native_workspace: u64,
-        native_budget: u64,
+        reader: ranges::Budget,
     ) -> Result<Option<Admitted<'a>>> {
         #[cfg(not(all(feature = "vortex-write", feature = "universal-format-io")))]
-        let _ = (metrics, sink);
+        let _ = metrics;
         if self.plan.source_order_limit.is_some()
             || matches!(self.file_probe, scan::FileProbe::Exclude)
         {
@@ -112,15 +121,8 @@ impl ScanPath<'_, '_> {
         }
         let vortex = |rows: u64| {
             let splits = usize::try_from(rows.div_ceil(SPLIT_ROWS)).unwrap_or(usize::MAX);
-            ranges::admit_with_budget(
-                &prepared.session,
-                rows,
-                splits,
-                native_workspace,
-                native_budget,
-                1,
-                context,
-            )
+            sink.budget(reader)
+                .admit(&prepared.session, rows, splits, 1, context)
         };
         let Some((ranges, target)) = (match self.source {
             ScanSource::File(index) => {
@@ -547,8 +549,6 @@ impl Admitted<'_> {
     fn share_tail(
         &mut self,
         prepared: &PreparedVortexRelational,
-        state: u64,
-        retained: u64,
         context: &NativeExecutionContext<'_>,
     ) {
         #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
@@ -557,8 +557,6 @@ impl Admitted<'_> {
         }
         self.ranges.share_tail(
             prepared.policy.resource_envelope.capillary_unit_target_rows,
-            state,
-            retained,
             context,
         );
     }
@@ -620,8 +618,8 @@ impl Admitted<'_> {
             spec,
             prepared.policy.resource_envelope.capillary_unit_target_rows,
         );
-        if let Some(bytes) = spec.fixed_summary_bytes() {
-            plan.share_tail(prepared, bytes, bytes, context);
+        if spec.fixed_summary_bytes().is_some() {
+            plan.share_tail(prepared, context);
         }
         // A cursor's physical row count does not predict its last batch.
         // Only fixed ranges can use the terminal merge shortcut.
@@ -845,15 +843,13 @@ pub(super) fn try_ordered_scan(
     let estimate = cost
         .fixed_bytes
         .saturating_add(cost.bytes_per_unit.saturating_mul(rows as u64))
-        .max(PER_WORKER_VORTEX_BUDGET_BYTES)
-        .saturating_mul(ranges::ORDERED_BATCHES_PER_READER);
+        .max(PER_WORKER_VORTEX_BUDGET_BYTES);
     let Some(admitted) = chain.admit_with_limits(
         prepared,
         context,
         metrics,
         RangeSink::Streaming,
-        estimate,
-        optional_headroom(context.memory()),
+        ranges::Budget::ordered(estimate, optional_headroom(context.memory())),
     )?
     else {
         return Ok(false);
@@ -1002,7 +998,7 @@ pub(super) fn try_build_witnesses(
     if !admitted.ranges.fit_retained(directory_bytes, 0, context) {
         return Ok(false);
     }
-    admitted.share_tail(stage.prepared, 0, directory_bytes, context);
+    admitted.share_tail(stage.prepared, context);
     super::native_pipeline::record_operator(stage.metrics)?;
     admitted.execute(
         chain,

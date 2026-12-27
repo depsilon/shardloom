@@ -129,7 +129,7 @@ pub(in crate::local_primitives::prepared_relational) fn try_prefix(
         return Ok(false);
     }
     if handoff.is_none() {
-        admitted.share_tail(prepared, state, state, context);
+        admitted.share_tail(prepared, context);
     }
     let ranking = Ranking {
         program: sort.share(context)?,
