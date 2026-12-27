@@ -23,6 +23,15 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 shared reduction ownership on December 27
+
+- [x] [Move an open table between workers](../benchmarks/overall-workload-2026-12-22/shared-reduction-ownership/README.md).
+  Retain `1b45840df` by explicit decision. Preserve the original
+  Parquet loss of 62.581 ms. All 444 workflow checks and the separate
+  [1,332 CPU checks](../benchmarks/overall-workload-2026-12-22/worker-scaling-ownership/README.md)
+  passed. Average CPU use was 84.5% at four and 67.8% on automatic.
+  The earlier fixed reader pair has been removed.
+
 #### Item 20 shared row progress on December 27
 
 - [x] [Check progress at bounded batch and collision boundaries](../benchmarks/overall-workload-2026-12-22/shared-batch-progress/README.md).
