@@ -1,7 +1,7 @@
 # Overall workload, December 22
 
-The [shared claims](shared-reduction-claims/README.md) build is the
-current four-input reference. The [timing table](shared-reduction-claims/timings.md)
+The [shared ordering bound](shared-ranking-cutoff/README.md) build is the
+current four-input reference. The [timing table](shared-ranking-cutoff/timings.md)
 covers all 111 statements per input, plus the 109 answers comparable
 across all four engines. Every row below keeps the original timing
 decision and links to its own parent and measurements.
@@ -60,12 +60,13 @@ decision and links to its own parent and measurements.
 | [Conditional counts](shared-conditional-ranges/README.md) | Elastic admission | 5.957628 | 6.358557 | Retain CPU change, timing loss preserved |
 | [Shared claims](shared-reduction-claims/README.md) | Conditional counts | 5.984129 | 6.389868 | Retain CPU change, timing loss preserved |
 | [Range handoffs](shared-range-handoff/README.md) | Shared claims | 5.997128 | 6.400982 | Drop |
+| [Shared ordering bound](shared-ranking-cutoff/README.md) | Shared claims | 6.002024 | 6.410201 | Retain CPU change, timing loss preserved |
 
 ### CPU and parallelism
 
-The [shared reduction check](worker-scaling-claims/README.md)
-verified 1,332 calls. Four workers averaged 84.1% and automatic averaged
-67.7%. The [full worker trace](worker-entire-study/README.md) separates
+The [shared ordering check](worker-scaling-cutoff/README.md)
+verified 1,332 calls. Four workers averaged 83.8% and automatic averaged
+65.7%. The [full worker trace](worker-entire-study/README.md) separates
 limited grants, idle workers, time in tasks without CPU and work
 outside the measured stages. The [handoff trial](worker-scaling-handoff/README.md)
 increased the peak number of workers on 59 ORC calls without a
