@@ -198,7 +198,17 @@ fn walk_until<'a>(
 /// Workers keep handles to the same programs as the declaration. Both
 /// the source reader and a declined join must replay in producer order.
 #[derive(Default)]
-pub(super) struct WorkerSteps(Vec<PipelineStage>);
+pub(super) struct WorkerSteps {
+    local: Vec<PipelineStage>,
+    membership: Option<Box<Membership>>,
+}
+
+/// Membership cannot be pushed through its producer. Execute the original
+/// transforms on either side of the marker, with one immutable index.
+struct Membership {
+    before: WorkerSteps,
+    index: super::native_relational_subquery::Subquery<'static>,
+}
 
 impl WorkerSteps {
     fn push(&mut self, step: Step<'_>) {
@@ -211,20 +221,20 @@ impl WorkerSteps {
                 (fields, PipelineKind::Filter(Arc::clone(predicate)))
             }
         };
-        self.0.push(PipelineStage {
+        self.local.push(PipelineStage {
             fields: fields.to_vec(),
             kind,
         });
     }
 
-    /// Stop at the ordinary join. Only complete, row-local consumers can
+    /// Stop at a join or subquery. Only complete, row-local consumers can
     /// move with its probe. An ordered limit, observation or effect stays put.
-    pub(super) fn after_join(node: &Node) -> Option<(&NodeKind, Self)> {
+    pub(super) fn after_probe(node: &Node) -> Option<(&NodeKind, Self)> {
         let mut steps = Self::default();
         let source = walk_until(
             &node.kind,
             &node.fields,
-            |kind| matches!(kind, NodeKind::Join { .. }),
+            |kind| matches!(kind, NodeKind::Join { .. } | NodeKind::Subquery { .. }),
             |step| {
                 if matches!(step, Step::ProjectionKernel(_)) {
                     return None;
@@ -233,7 +243,7 @@ impl WorkerSteps {
                 Some(())
             },
         )?;
-        steps.0.reverse();
+        steps.local.reverse();
         Some((source.kind, steps))
     }
 
@@ -258,8 +268,16 @@ impl WorkerSteps {
         if !source.is_some_and(|source| std::ptr::eq(source.kind, target)) {
             return Err(super::failed("direct join projection contract changed"));
         }
-        steps.0.reverse();
+        steps.local.reverse();
         Ok(steps)
+    }
+
+    pub(super) fn prepend_membership(
+        &mut self,
+        before: Self,
+        index: super::native_relational_subquery::Subquery<'static>,
+    ) {
+        self.membership = Some(Box::new(Membership { before, index }));
     }
 
     pub(super) fn apply(
@@ -268,14 +286,24 @@ impl WorkerSteps {
         context: &NativeExecutionContext<'_>,
         consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
     ) -> Result<()> {
-        apply(
-            self.0
-                .iter()
-                .map(|stage| Step::pipeline(stage).expect("worker transforms are row-local")),
-            array,
-            context,
-            consume,
-        )
+        let mut local = |array| {
+            apply(
+                self.local
+                    .iter()
+                    .map(|stage| Step::pipeline(stage).expect("worker transforms are row-local")),
+                array,
+                context,
+                consume,
+            )
+        };
+        if let Some(membership) = &self.membership {
+            membership.before.apply(array, context, &mut |array| {
+                context.check_cancelled()?;
+                local(membership.index.probe_batch(array, context)?)
+            })
+        } else {
+            local(array)
+        }
     }
 }
 

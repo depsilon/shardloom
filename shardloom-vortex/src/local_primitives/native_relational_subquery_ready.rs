@@ -66,20 +66,9 @@ impl<'a> Ready<'a> {
         row: usize,
         context: &NativeExecutionContext<'_>,
     ) -> Result<()> {
-        self.push_bound_result(values, left, row, None, context)
-    }
-
-    fn push_bound_result(
-        &mut self,
-        values: &mut Results,
-        left: &Batch,
-        row: usize,
-        key: Option<&super::IntegerKey<'_>>,
-        context: &NativeExecutionContext<'_>,
-    ) -> Result<()> {
         match (self, values) {
             (Self::Resident(resident), Results::Predicate(values)) => {
-                values.set(row, resident.result(left, row, key, context)?)?;
+                values.set(row, resident.result(left, row, None, context)?)?;
             }
             (Self::Resident(resident), Results::Scalar(values)) => {
                 values.values[row] = resident.scalar_value(context)?;
@@ -96,12 +85,33 @@ impl<'a> Ready<'a> {
         Ok(())
     }
 
-    fn spec(&self) -> &'a Spec {
-        match self {
-            Self::Resident(resident) => resident.spec,
+    /// Transfer a complete resident predicate to row-local workers. Binding
+    /// already paid for the declaration and every row remains owned once.
+    pub(in crate::local_primitives) fn into_shared(
+        self,
+        spec: &std::sync::Arc<Spec>,
+    ) -> Result<Subquery<'static>> {
+        let resident = match self {
+            Self::Resident(resident) => resident,
             #[cfg(feature = "vortex-write")]
-            Self::Ordered(ordered) => ordered.spec,
+            Self::Ordered(_) => return Err(super::failed("ordered membership cannot be shared")),
+        };
+        if !std::ptr::eq(
+            std::ptr::from_ref(&*resident.spec),
+            std::sync::Arc::as_ptr(spec),
+        ) {
+            return Err(super::failed(
+                "membership declaration changed before sharing",
+            ));
         }
+        Ok(Subquery {
+            spec: super::SharedRef::Shared(std::sync::Arc::clone(spec)),
+            right: resident.right,
+            matches: resident.matches,
+            correlation: resident.correlation,
+            nullable: resident.nullable,
+            integer: resident.integer,
+        })
     }
 
     pub(in crate::local_primitives) fn consume(
@@ -110,7 +120,12 @@ impl<'a> Ready<'a> {
         context: &NativeExecutionContext<'_>,
         consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
     ) -> Result<()> {
-        let selected = self.spec().selected_rows(&array, context)?;
+        let spec = match &*self {
+            Self::Resident(resident) => &*resident.spec,
+            #[cfg(feature = "vortex-write")]
+            Self::Ordered(ordered) => ordered.spec,
+        };
+        let selected = spec.selected_rows(&array, context)?;
         self.consume_selected(array, &selected, context, consume)
     }
 
@@ -121,28 +136,23 @@ impl<'a> Ready<'a> {
         context: &NativeExecutionContext<'_>,
         consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
     ) -> Result<()> {
-        let spec = self.spec();
-        if let (Self::Resident(resident), Kind::Scalar { column }) = (&*self, &spec.kind) {
-            consume(resident.broadcast_scalar(column, &array, selected, context)?)?;
-            return context.check_cancelled();
-        }
-        let left = Batch::new(array, &spec.left_keys, context)?;
-        let mut values = Results::new(spec, left.array.len(), context)?;
-        let key = match &mut *self {
-            Self::Resident(resident) if !selected.is_empty() => {
-                resident.bind_membership(&left, context)?
-            }
-            Self::Resident(_) => None,
+        let output = match self {
+            Self::Resident(resident) => resident.evaluate_batch(array, selected, context)?,
             #[cfg(feature = "vortex-write")]
-            Self::Ordered(_) => None,
-        };
-        for row in selected.iter() {
-            if row.is_multiple_of(1024) {
-                context.check_cancelled()?;
+            Self::Ordered(ordered) => {
+                let spec = ordered.spec;
+                let left = Batch::new(array, &spec.left_keys, context)?;
+                let mut values = Results::new(spec, left.array.len(), context)?;
+                for row in selected.iter() {
+                    if row.is_multiple_of(1024) {
+                        context.check_cancelled()?;
+                    }
+                    self.push_result(&mut values, &left, row, context)?;
+                }
+                values.finish(spec, &left.array, context)?
             }
-            self.push_bound_result(&mut values, &left, row, key.as_ref(), context)?;
-        }
-        consume(values.finish(spec, &left.array, context)?)?;
+        };
+        consume(output)?;
         context.check_cancelled()
     }
 
@@ -156,5 +166,46 @@ impl<'a> Ready<'a> {
             #[cfg(feature = "vortex-write")]
             Self::Ordered(ordered) => ordered.finish(context),
         }
+    }
+}
+
+impl Subquery<'_> {
+    /// The builder owns and validates every key before publication. During
+    /// probing only the output selection and marker belong to each worker.
+    pub(in crate::local_primitives) fn probe_batch(
+        &self,
+        array: ArrayRef,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<ArrayRef> {
+        let selected = self.spec.selected_rows(&array, context)?;
+        self.evaluate_batch(array, &selected, context)
+    }
+
+    fn evaluate_batch(
+        &self,
+        array: ArrayRef,
+        selected: &LocalSelection,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<ArrayRef> {
+        if let Kind::Scalar { column } = &self.spec.kind {
+            return self.broadcast_scalar(column, &array, selected, context);
+        }
+        let left = Batch::new(array, &self.spec.left_keys, context)?;
+        let mut values = Results::new(&self.spec, left.array.len(), context)?;
+        let Results::Predicate(output) = &mut values else {
+            return Err(super::failed("membership requires a predicate marker"));
+        };
+        let key = if selected.is_empty() {
+            None
+        } else {
+            self.bind_membership(&left, context)?
+        };
+        for row in selected.iter() {
+            if row.is_multiple_of(1024) {
+                context.check_cancelled()?;
+            }
+            output.set(row, self.result(&left, row, key.as_ref(), context)?)?;
+        }
+        values.finish(&self.spec, &left.array, context)
     }
 }

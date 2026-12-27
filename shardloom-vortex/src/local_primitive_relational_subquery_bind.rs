@@ -95,7 +95,7 @@ impl Binder<'_> {
             kind: NodeKind::Subquery {
                 input,
                 relation,
-                spec,
+                spec: std::sync::Arc::new(spec),
                 parameterized,
                 initialize_on_demand,
             },

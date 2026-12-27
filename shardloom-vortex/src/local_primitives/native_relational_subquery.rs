@@ -11,6 +11,7 @@ use super::{
         integer::{Admission, Directory},
     },
     native_relational_matches::IntegerKey,
+    native_relational_set::SharedRef,
     result_batch, vortex_error,
 };
 use crate::{
@@ -19,7 +20,7 @@ use crate::{
 };
 use shardloom_core::{ComparisonOp, Result};
 use shardloom_exec::live_memory::LiveMemoryPool;
-use std::cmp::Ordering;
+use std::{cmp::Ordering, sync::OnceLock};
 use vortex::array::{
     ArrayRef,
     arrays::StructArray,
@@ -59,12 +60,12 @@ pub(super) struct Spec {
 }
 
 pub(super) struct Subquery<'a> {
-    spec: &'a Spec,
+    spec: SharedRef<'a, Spec>,
     right: Table,
     correlation: RowIndex,
     matches: RowIndex,
     nullable: ReservedVec<usize>,
-    integer: Option<Admission>,
+    integer: OnceLock<Result<Admission>>,
 }
 
 /// Per-outer-batch results. Scalar values remain native columns in outer order;
@@ -135,12 +136,12 @@ impl Results {
 impl<'a> Subquery<'a> {
     pub(super) fn new(spec: &'a Spec, memory: &LiveMemoryPool) -> Result<Self> {
         Ok(Self {
-            spec,
+            spec: SharedRef::Borrowed(spec),
             right: Table::new(memory)?,
             correlation: RowIndex::new(memory)?,
             matches: RowIndex::new(memory)?,
             nullable: ReservedVec::new(memory)?,
-            integer: None,
+            integer: OnceLock::new(),
         })
     }
 
@@ -162,7 +163,7 @@ impl<'a> Subquery<'a> {
             self.right.push(Batch::new(array, &[], context)?)?;
             return context.check_cancelled();
         }
-        self.integer = None;
+        self.integer.take();
         let batch = Batch::new(array, &self.spec.right_keys, context)?;
         let rows = self.right.push(batch)?;
         for row in rows {
@@ -236,10 +237,10 @@ impl<'a> Subquery<'a> {
             .map(Some)
     }
 
-    /// Wait for a real outer batch. Parameterized single-row consumers never
-    /// pay for a directory, and an inactive guard cannot trigger admission.
+    /// Do not reserve a directory for an inactive guard or an empty probe.
+    /// The first real key can prepare it once for every reader of this build.
     fn bind_membership<'b>(
-        &mut self,
+        &self,
         left: &'b Batch,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Option<IntegerKey<'b>>> {
@@ -247,22 +248,27 @@ impl<'a> Subquery<'a> {
             || self.spec.correlation != 0
             || self.spec.left_keys.len() != 1
             || self.spec.right_keys.len() != 1
-            || !matches!(self.integer, None | Some(Admission::Admitted(_)))
+            || matches!(self.integer.get(), Some(Ok(decision)) if !matches!(decision, Admission::Admitted(_)))
         {
             return Ok(None);
         }
         let Some(key) = IntegerKey::bind(left)? else {
             return Ok(None);
         };
-        if self.integer.is_none() {
-            self.integer = Some(Directory::prepare(&self.right, &self.matches, context)?);
-            #[cfg(all(test, debug_assertions))]
-            super::native_relational_observation::record(|work| {
-                work.membership_directories +=
-                    u64::from(matches!(self.integer, Some(Admission::Admitted(_))));
-            });
-        }
-        Ok(matches!(self.integer, Some(Admission::Admitted(_))).then_some(key))
+        let decision = self
+            .integer
+            .get_or_init(|| {
+                let admission = Directory::prepare(&self.right, &self.matches, context)?;
+                #[cfg(all(test, debug_assertions))]
+                super::native_relational_observation::record(|work| {
+                    work.membership_directories +=
+                        u64::from(matches!(admission, Admission::Admitted(_)));
+                });
+                Ok(admission)
+            })
+            .as_ref()
+            .map_err(Clone::clone)?;
+        Ok(matches!(decision, Admission::Admitted(_)).then_some(key))
     }
 
     fn result(
@@ -276,7 +282,8 @@ impl<'a> Subquery<'a> {
         if matches!(self.spec.kind, Kind::Scalar { .. }) {
             return Err(failed("scalar subquery cannot produce a predicate value"));
         }
-        let value = if let (Some(key), Some(Admission::Admitted(directory))) = (key, &self.integer)
+        let value = if let (Some(key), Some(Ok(Admission::Admitted(directory)))) =
+            (key, self.integer.get())
         {
             // A directory proves a nonempty, complete single-column domain.
             // One null on either side makes a miss UNKNOWN, never a match.

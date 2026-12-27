@@ -180,7 +180,7 @@ impl PreparedVortexRelational {
     }
 
     #[allow(clippy::too_many_arguments)] // One bound inner node and its existing execution context.
-    fn complete_subquery<'a>(
+    pub(super) fn complete_subquery<'a>(
         &self,
         spec: &'a native_relational_subquery::Spec,
         relation: &Node,

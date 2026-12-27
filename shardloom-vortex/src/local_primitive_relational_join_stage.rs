@@ -20,6 +20,18 @@ pub(super) struct Execution<'p, 'c, 'm> {
     pub(super) parameter: Option<&'p ArrayRef>,
 }
 
+struct ProbePlan<'n> {
+    producer: &'n NodeKind,
+    membership: Option<MembershipPlan<'n>>,
+    after: source_path::WorkerSteps,
+}
+
+struct MembershipPlan<'n> {
+    spec: &'n std::sync::Arc<super::native_relational_subquery::Spec>,
+    relation: &'n Node,
+    before: source_path::WorkerSteps,
+}
+
 pub(super) struct Sealed<'a> {
     left: &'a Node,
     join: Join<'a>,
@@ -283,6 +295,59 @@ impl Execution<'_, '_, '_> {
         source_path::bounded_by_scan(left)
     }
 
+    /// Resolve all worker transforms before the first build. The resident
+    /// predicate is sealed only after the remaining chain has been admitted.
+    fn probe_plan<'n>(&self, node: &'n Node) -> Option<ProbePlan<'n>> {
+        use super::{SubqueryRelation, native_relational_subquery, source_path::WorkerSteps};
+        if self.parameter.is_some() {
+            return None;
+        }
+        let (kind, after) = WorkerSteps::after_probe(node)?;
+        // Validate both sides of the boundary before starting a single-use
+        // build. A guard, a parameter or an ordered spill keeps its owner.
+        let (producer, membership) = match kind {
+            NodeKind::Subquery {
+                input,
+                relation: SubqueryRelation::Bound(relation),
+                spec,
+                parameterized: false,
+                initialize_on_demand: false,
+            } if spec.guard.is_none()
+                && spec.correlation == 0
+                && matches!(spec.kind, native_relational_subquery::Kind::In) =>
+            {
+                #[cfg(feature = "vortex-write")]
+                if self.metrics.spill.is_some() {
+                    return None;
+                }
+                let (producer, before) = if source_path::bounded_by_scan(input) {
+                    (kind, WorkerSteps::default())
+                } else if let Some((join, before)) = WorkerSteps::after_probe(input)
+                    && matches!(join, NodeKind::Join { .. })
+                {
+                    (join, before)
+                } else {
+                    return None;
+                };
+                (
+                    producer,
+                    Some(MembershipPlan {
+                        spec,
+                        relation,
+                        before,
+                    }),
+                )
+            }
+            NodeKind::Join { .. } => (kind, None),
+            _ => return None,
+        };
+        Some(ProbePlan {
+            producer,
+            membership,
+            after,
+        })
+    }
+
     /// Use the same sealed builds, domain decisions and final aggregate as
     /// serial output. A chain may require assembled values at every stage.
     pub(super) fn reduce_probe(
@@ -293,13 +358,15 @@ impl Execution<'_, '_, '_> {
     ) -> Result<Option<Aggregate<'static>>> {
         use super::join_aggregate::Probe;
         use crate::local_primitives::native_capacity::ReservedVec;
-        use shardloom_core::native_join_work::NativeJoinAggregateWork;
         #[cfg(test)]
         if join_cost::is_active() {
             return Ok(None);
         }
-        let Some((NodeKind::Join { left, right, spec }, after)) =
-            source_path::WorkerSteps::after_join(node)
+        let Some(ProbePlan {
+            producer,
+            membership,
+            mut after,
+        }) = self.probe_plan(node)
         else {
             return Ok(None);
         };
@@ -310,54 +377,100 @@ impl Execution<'_, '_, '_> {
             batch_rows,
             ..
         } = *self;
-        let pair = join_witnesses::Pair::admit(prepared, left, right, spec);
-        let (mut fact, mut build, mut current) = match &pair {
-            Some(p) => (p.probe, p.build, &p.combined),
-            None => (left.as_ref(), right.as_ref(), spec),
+        let pair = match producer {
+            NodeKind::Join { left, right, spec } => {
+                join_witnesses::Pair::admit(prepared, left, right, spec)
+            }
+            _ => None,
         };
-        if !Self::range_chain(fact, current, pair.is_some()) {
+        let (mut fact, pending) = match (&pair, producer) {
+            (Some(p), _) => (p.probe, Some((p.build, &p.combined))),
+            (None, NodeKind::Join { left, right, spec }) => {
+                (left.as_ref(), Some((right.as_ref(), spec)))
+            }
+            (None, NodeKind::Subquery { input, .. }) => (input.as_ref(), None),
+            _ => return Ok(None),
+        };
+        if let Some((_, spec)) = pending
+            && !Self::range_chain(fact, spec, pair.is_some())
+        {
             return Ok(None);
+        }
+        if let Some(MembershipPlan {
+            spec,
+            relation,
+            before,
+        }) = membership
+        {
+            context.check_cancelled()?;
+            native_pipeline::record_operator(metrics)?;
+            let index = prepared
+                .complete_subquery(spec, relation, context, metrics, batch_rows, None)?
+                .into_shared(spec)?;
+            after.prepend_membership(before, index);
         }
         let mut witnesses = pair.as_ref();
         let mut joins = ReservedVec::new(context.memory())?;
         let mut filters = Vec::new();
-        let capture = loop {
-            context.check_cancelled()?;
-            native_pipeline::record_operator(metrics)?;
-            let (sealed, earlier) =
-                self.schedule(fact, build, current, witnesses.take(), &filters)?;
-            joins.push(sealed.join.into_shared(&fact.fields, context)?)?;
-            let captured;
-            if let Some(inner) = earlier {
-                // An early build replaced exactly the next scheduled stage.
-                // Its original probe, including restored filters, stays live.
-                fact = inner.left;
-                joins.push(inner.join.into_shared(&fact.fields, context)?)?;
-                filters = inner.filters;
-                captured = inner.captured;
-            } else {
-                filters = sealed.filters;
-                captured = sealed.captured;
+        let capture = if let Some((mut build, mut current)) = pending {
+            loop {
+                context.check_cancelled()?;
+                native_pipeline::record_operator(metrics)?;
+                let (sealed, earlier) =
+                    self.schedule(fact, build, current, witnesses.take(), &filters)?;
+                joins.push(sealed.join.into_shared(&fact.fields, context)?)?;
+                let captured;
+                if let Some(inner) = earlier {
+                    // An early build replaced exactly the next scheduled stage.
+                    // Its original probe, including restored filters, stays live.
+                    fact = inner.left;
+                    joins.push(inner.join.into_shared(&fact.fields, context)?)?;
+                    filters = inner.filters;
+                    captured = inner.captured;
+                } else {
+                    filters = sealed.filters;
+                    captured = sealed.captured;
+                }
+                let NodeKind::Join { left, right, spec } = &fact.kind else {
+                    break captured;
+                };
+                fact = left;
+                build = right;
+                current = spec;
             }
-            let NodeKind::Join { left, right, spec } = &fact.kind else {
-                break captured;
-            };
-            fact = left;
-            build = right;
-            current = spec;
+        } else {
+            None
         };
         let execution = Probe::from_values(joins, fact, after, count_partial, context)?;
-        let input = source_path::Input::resolve(prepared, fact, &filters, capture.is_none());
+        self.reduce_sealed(fact, &filters, capture, execution, program)
+            .map(Some)
+    }
+
+    fn reduce_sealed(
+        &self,
+        fact: &Node,
+        filters: &[ProbeRuntimeFilter],
+        capture: Option<probe_domain::Captured>,
+        execution: super::join_aggregate::Probe,
+        program: &Program,
+    ) -> Result<Aggregate<'static>> {
+        use shardloom_core::native_join_work::NativeJoinAggregateWork;
+        let Self {
+            prepared,
+            context,
+            metrics,
+            batch_rows,
+            ..
+        } = *self;
+        let input = source_path::Input::resolve(prepared, fact, filters, capture.is_none());
         if capture.is_none()
             && let Some(chain) = &input.scan
             && let Some(admitted) = chain.admit_reduction(prepared, context, metrics, program)?
             && execution.bounded_matches(admitted.source_rows())
         {
-            return execution
-                .reduce(
-                    chain, admitted, prepared, program, context, metrics, batch_rows,
-                )
-                .map(Some);
+            return execution.reduce(
+                chain, admitted, prepared, program, context, metrics, batch_rows,
+            );
         }
         // A decline cannot start any of the builds again.
         let mut state = program.start(context.memory())?;
@@ -376,7 +489,7 @@ impl Execution<'_, '_, '_> {
             prepared.run_input(&input, context, metrics, batch_rows, None, &mut consume)?;
         }
         execution.finish(&mut state, context, batch_rows)?;
-        Ok(Some(state))
+        Ok(state)
     }
 
     pub(super) fn probe(
