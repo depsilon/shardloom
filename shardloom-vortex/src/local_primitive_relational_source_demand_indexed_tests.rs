@@ -487,6 +487,52 @@ fn compressed_ipc_ranges_fit_the_decoded_grant_before_scheduling() {
 }
 
 #[test]
+fn exact_reductions_claim_indexed_tail_batches_without_a_second_read() {
+    use super::super::aggregate_tests::{aggregate, measure};
+    let files = Indexed::new();
+    let batches = (0..13_i64)
+        .map(|i| plain(i * 8192, if i == 5 { 0 } else { 8192 }))
+        .collect::<Vec<_>>();
+    files.write("many.arrow", &batches, Some(CompressionType::ZSTD));
+    drop(batches);
+    let token = CancellationToken::default();
+    let plan = |scan| {
+        aggregate(
+            scan,
+            &[],
+            vec![
+                measure("count", Some("v"), "hits"),
+                measure("sum", Some("v"), "total"),
+            ],
+        )
+    };
+    let serial = files.prepare(plan).collect_jsonl(&token).unwrap();
+    let expected = serial.execution.input.as_ref().unwrap();
+    for (target, tasks) in [(262_144, 2), (32_768, 5)] {
+        let mut policy = VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(2, 1).unwrap();
+        policy.resource_envelope.capillary_unit_target_rows = target;
+        let prepared = files.with_policy(policy, plan);
+        let before = prepared.snapshot().memory.reserved_bytes;
+        let result = prepared.collect_jsonl(&token).unwrap();
+        assert_eq!(json_rows(&result), json_rows(&serial));
+        let report = result.execution.input.as_ref().unwrap();
+        assert_eq!(report.parallel_range_workers, 2);
+        assert_eq!(report.parallel_range_tasks, tasks);
+        assert_eq!(report.persistent_aggregate_states, tasks);
+        assert_eq!(report.columnar_row_groups_read, 13);
+        assert_eq!(report.columnar_rows_decoded, 12 * 8192);
+        assert_eq!(
+            report.columnar_data_read_bytes,
+            expected.columnar_data_read_bytes
+        );
+        assert!(result.execution.native_io_certificate.is_certified());
+        assert!(!result.execution.native_io_certificate.fallback_attempted);
+        drop(result);
+        assert_eq!(prepared.snapshot().memory.reserved_bytes, before);
+    }
+}
+
+#[test]
 fn paired_tail_keeps_ordered_groups_and_reads_each_indexed_batch_once() {
     use super::super::aggregate_tests::{aggregate, measure};
     let files = Indexed::new();

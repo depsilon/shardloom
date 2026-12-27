@@ -32,6 +32,39 @@ impl Spec {
 }
 
 impl super::Program {
+    /// Return the storage that can wait for an earlier source range.
+    /// Scalar totals have fixed width. A retained value, membership
+    /// table or group directory does not have this bound.
+    pub(in crate::local_primitives) fn fixed_summary_bytes(&self) -> Option<u64> {
+        use super::{Distinct, ReservedVec, State, native_decimal_reduce::Total};
+        if !self.groups.is_empty()
+            || self.set_count.is_some()
+            || self.measures.is_empty()
+            || !self.merges_exact_ranges()
+            || self
+                .measures
+                .iter()
+                .any(|m| !matches!(m.function, Function::Count | Function::Sum | Function::Avg))
+        {
+            return None;
+        }
+        let width = ReservedVec::<State>::initial_capacity(self.measures.len()).ok()?;
+        let decimals = self
+            .measures
+            .iter()
+            .filter(|m| m.decimal_source.is_some())
+            .count();
+        let totals = ReservedVec::<Total>::initial_capacity(decimals)
+            .ok()?
+            .checked_mul(size_of::<Total>())?;
+        let bytes = size_of::<State>()
+            .checked_add(size_of::<Option<Distinct<'_>>>())?
+            .checked_mul(width)?
+            .checked_add(totals)?
+            .checked_add(size_of::<Aggregate<'_>>())?;
+        u64::try_from(bytes).ok()
+    }
+
     /// A checked scan or a join with a proven fanout bound supplies at
     /// most `u64::MAX` inputs. Every partial sum of signed 64-bit or narrower
     /// unsigned values then fits i128. Decimal128 totals widen before

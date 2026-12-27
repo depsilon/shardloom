@@ -524,6 +524,27 @@ impl Operator for Arc<Join<'static>> {
 }
 
 impl Admitted<'_> {
+    // A cursor, a paired read and the first recording of a source
+    // already have an owner for their in-flight batches.
+    fn share_tail(
+        &mut self,
+        prepared: &PreparedVortexRelational,
+        state: u64,
+        retained: u64,
+        context: &NativeExecutionContext<'_>,
+    ) {
+        #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+        if matches!(&self.target, Target::Batch(input) if !input.permits_claims()) {
+            return;
+        }
+        self.ranges.share_tail(
+            prepared.policy.resource_envelope.capillary_unit_target_rows,
+            state,
+            retained,
+            context,
+        );
+    }
+
     pub(super) fn source_rows(&self) -> u64 {
         self.ranges.rows
     }
@@ -577,7 +598,10 @@ impl Admitted<'_> {
         + 'static,
     ) -> Result<Reduction> {
         let mut merged: Option<Aggregate<'static>> = None;
-        let plan = self.reduction_plan(context, spec);
+        let mut plan = self.reduction_plan(context, spec);
+        if let Some(bytes) = spec.fixed_summary_bytes() {
+            plan.share_tail(prepared, bytes, bytes, context);
+        }
         // A cursor's physical row count does not predict its last batch.
         // Only fixed ranges can use the terminal merge shortcut.
         let mut remaining = Some(plan.summary_count());
@@ -950,6 +974,7 @@ pub(super) fn try_build_witnesses(
     if !admitted.ranges.fit_retained(directory_bytes, 0, context) {
         return Ok(false);
     }
+    admitted.share_tail(stage.prepared, 0, directory_bytes, context);
     super::native_pipeline::record_operator(stage.metrics)?;
     admitted.execute(
         chain,
