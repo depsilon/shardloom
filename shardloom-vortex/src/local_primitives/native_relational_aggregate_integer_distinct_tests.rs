@@ -170,6 +170,133 @@ fn scalar_integer_distinct_preserves_each_physical_width_and_unsigned_extremes()
 }
 
 #[test]
+fn grouped_integer_blocks_remap_filter_and_count_only_new_members() {
+    let session = ResidentVortexSession::new(32 << 20, 4).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let mut spec = specification(true);
+            spec.measures.truncate(3);
+            spec.fields.truncate(4);
+            for measure in &mut spec.measures {
+                measure.input_ptype = Some(PType::I64);
+                Arc::make_mut(&mut measure.distinct_fields)[1].1 =
+                    DType::Primitive(PType::I64, Nullability::Nullable);
+            }
+            let plan = Program::new(spec);
+            assert!(plan.mergeable);
+            let mut target = plan.start(context.memory())?;
+            assert!(matches!(
+                target.distinct.values[0],
+                Some(Distinct::GroupedInteger(_))
+            ));
+            assert!(target.distinct.values[1].is_none());
+            let mut order = Vec::new();
+            let mut expected = std::collections::BTreeMap::new();
+            for part in [0, 1, 2, 1, 7, 0] {
+                let mut groups = Vec::new();
+                let mut values = Vec::new();
+                let mut keep = Vec::new();
+                for row in 0..4096_i64 {
+                    let g = (row + part) % 19;
+                    let group = (g != 0).then_some(g);
+                    let value = match (g, row % 211) {
+                        (18, _) | (_, 0) => None,
+                        (_, 1) => Some(i64::MIN),
+                        (_, 2) => Some(i64::MAX),
+                        (_, 3) => Some(-1),
+                        _ => Some((row + 17 * part) % 521 - 260),
+                    };
+                    let selected = (row % 23 != 0).then_some((row + part) % 3 == 0);
+                    groups.push(group);
+                    values.push(value);
+                    keep.push(selected);
+                    let pair = expected.entry(group).or_insert_with(|| {
+                        order.push(group);
+                        (BTreeSet::new(), BTreeSet::new())
+                    });
+                    if let Some(v) = value {
+                        pair.0.insert(v);
+                        if selected == Some(true) {
+                            pair.1.insert(v);
+                        }
+                    }
+                }
+                let batch = input(
+                    &groups,
+                    PrimitiveArray::from_option_iter(values).into_array(),
+                    &keep,
+                );
+                let mut local = plan.start(context.memory())?;
+                local.consume(&batch, context, 193)?;
+                target.merge_from(local, context, 193)?;
+                let wanted = order
+                    .iter()
+                    .map(|g| {
+                        let (all, filtered) = &expected[g];
+                        let mut row = reference(all.len(), filtered.len()).pop().unwrap();
+                        row.insert(
+                            0,
+                            g.map_or(Cell::Null, |v| {
+                                Cell::NonnegativeInteger(u64::try_from(v).unwrap())
+                            }),
+                        );
+                        row
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(output(&target, context)?, wanted);
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn grouped_integer_union_declines_unmapped_ordinals_and_refunds_growth() {
+    let session = ResidentVortexSession::new(8 << 20, 2).unwrap();
+    let memory = session.memory().clone();
+    let token = CancellationToken::default();
+    let result = session.with_native_execution_context(&token, |context| {
+        let plan = program(PType::U64);
+        let make = || {
+            let Some(Distinct::GroupedInteger(set)) =
+                Distinct::for_integer(&plan.measures[0], true, context.memory()).unwrap()
+            else {
+                panic!("missing grouped integer owner")
+            };
+            set
+        };
+        let mut target = make();
+        let mut source = make();
+        let values = PrimitiveArray::from_iter([u64::MAX, u64::MAX - 1, 0, 1, 2, 2]).into_array();
+        let raw = keys(&values, context)?;
+        let mut groups = ReservedVec::with_capacity(context.memory(), values.len())?;
+        groups.values.extend([0, 0, 0, 0, 0, 0]);
+        let ordinals = GroupOrdinals::Grouped(groups);
+        source.consume(&raw, &ordinals, context, |_, _| Ok(()))?;
+        assert!(target.merge(&source, &[], context, |_, _| Ok(())).is_err());
+        let available = memory.snapshot().limit_bytes - memory.snapshot().reserved_bytes;
+        let pressure = memory.reserve(available)?;
+        assert!(target.merge(&source, &[1], context, |_, _| Ok(())).is_err());
+        drop(pressure);
+        let mut seen = Vec::new();
+        for _ in 0..2 {
+            target.merge(&source, &[1], context, |g, n| {
+                seen.push((g, n));
+                Ok(())
+            })?;
+        }
+        seen.sort_unstable();
+        assert_eq!(seen, [(1, 2), (1, 3)]);
+        token.cancel();
+        target.merge(&source, &[1], context, |_, _| Ok(()))
+    });
+    assert!(result.unwrap_err().to_string().contains("cancel"));
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn scalar_integer_distinct_admits_coverage_before_pressure_and_refunds_sparse_growth() {
     let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
     let memory = session.memory().clone();
@@ -178,7 +305,7 @@ fn scalar_integer_distinct_admits_coverage_before_pressure_and_refunds_sparse_gr
         let plan = program(PType::U64);
         let make = || {
             let Some(Distinct::Integer(set)) =
-                Distinct::for_scalar(&plan.measures[0], context.memory()).unwrap()
+                Distinct::for_integer(&plan.measures[0], false, context.memory()).unwrap()
             else {
                 panic!("missing exact integer set")
             };

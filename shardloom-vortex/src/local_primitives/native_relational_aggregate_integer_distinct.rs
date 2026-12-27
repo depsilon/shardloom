@@ -1,6 +1,6 @@
-//! A scalar COUNT(DISTINCT integer) observes only membership. The bound
+//! COUNT(DISTINCT integer) observes only membership within each group. The bound
 //! integer type makes every original coefficient an exact 64-bit key.
-//! No group column, first-row payload or ordering information escapes.
+//! Scalar state has one domain. Grouped state carries local ordinals.
 
 use super::{
     DType, KeyColumn, Measure, NativeExecutionContext, NativeNumericOwner, PType, Result, RowSet,
@@ -18,19 +18,33 @@ use shardloom_exec::live_memory::LiveMemoryPool;
 pub(super) enum Distinct<'a> {
     Rows(RowSet<'a>),
     Integer(IntegerSet),
+    GroupedInteger(super::grouped_integer_distinct::GroupedSet),
     SetCount(super::set_membership::State),
 }
 
 impl Distinct<'_> {
-    pub(super) fn for_scalar(measure: &Measure, memory: &LiveMemoryPool) -> Result<Option<Self>> {
+    pub(super) fn integer_type(measure: &Measure) -> Option<PType> {
         if !super::distinct_merge::admitted(measure) {
-            return Ok(None);
+            return None;
         }
         let DType::Primitive(ptype, _) = measure.distinct_fields[1].1 else {
+            return None;
+        };
+        (ptype.is_int() && measure.input_ptype == Some(ptype)).then_some(ptype)
+    }
+
+    pub(super) fn for_integer(
+        measure: &Measure,
+        grouped: bool,
+        memory: &LiveMemoryPool,
+    ) -> Result<Option<Self>> {
+        let Some(ptype) = Self::integer_type(measure) else {
             return Ok(None);
         };
-        if !ptype.is_int() || measure.input_ptype != Some(ptype) {
-            return Ok(None);
+        if grouped {
+            return Ok(Some(Self::GroupedInteger(
+                super::grouped_integer_distinct::GroupedSet::new(ptype, memory)?,
+            )));
         }
         Ok(Some(Self::Integer(IntegerSet {
             ptype,
@@ -54,13 +68,13 @@ impl Domain {
         owner: &NativeNumericOwner,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Option<Self>> {
-        // Bound the optional bitmap by four bytes per observed input and
+        // Bound the optional bitmap by one u64 per observed input and
         // 512 KiB total. A very sparse input declines during the range scan.
         let rows = owner.len();
         if rows < 1024 {
             return Ok(None);
         }
-        let limit = rows.saturating_mul(32).min(1 << 22);
+        let limit = rows.saturating_mul(u64::BITS as usize).min(1 << 22);
         let Some((lo, span)) = owner.bounded_integer_range(limit, context.cancellation())? else {
             return Ok(None);
         };

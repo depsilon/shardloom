@@ -1071,7 +1071,7 @@ fn shared_provider_having_nullable_keys_and_empty_scalar_reductions_keep_typed_f
 }
 
 #[test]
-fn shared_provider_having_on_empty_scalar_counts_keeps_the_provider() {
+fn shared_empty_scalar_having_keeps_metadata_counts_and_binds_integer_distinct() {
     let fixture = having_fixture();
     for function in ["count", "count_distinct"] {
         let empty = filter(
@@ -1086,7 +1086,39 @@ fn shared_provider_having_on_empty_scalar_counts_keeps_the_provider() {
             ComparisonOp::Lt,
             ScalarValue::UInt64(1),
         );
-        assert_provider_matches_general(&plan, VortexQueryPrimitiveKind::SimpleAggregate);
+        if function == "count" {
+            assert_provider_matches_general(&plan, VortexQueryPrimitiveKind::SimpleAggregate);
+        } else {
+            assert_typed_having_rows(&plan, &[serde_json::json!({"value":0})]);
+        }
+    }
+}
+
+#[test]
+fn raw_vortex_integer_distinct_uses_the_shared_owner_for_scalars_groups_and_aliases() {
+    let fixture = having_fixture();
+    for groups in [&[][..], &["amount"][..]] {
+        let source = project(
+            fixture.scan(),
+            vec![("v", column("entity")), ("amount", column("amount"))],
+        );
+        let plan = aggregate(
+            source,
+            groups,
+            vec![measure("count_distinct", Some("v"), "n")],
+        );
+        let expected = if groups.is_empty() {
+            vec![serde_json::json!({"n":3})]
+        } else {
+            vec![
+                serde_json::json!({"amount":1, "n":0}),
+                serde_json::json!({"amount":2, "n":2}),
+                serde_json::json!({"amount":3, "n":1}),
+                serde_json::json!({"amount":4, "n":0}),
+            ]
+        };
+        assert_typed_having_rows(&plan, &expected);
+        assert_typed_having_rows(&plan.compact_streaming(), &expected);
     }
 }
 

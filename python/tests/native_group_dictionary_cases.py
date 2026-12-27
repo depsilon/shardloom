@@ -76,7 +76,17 @@ def check_integer_distinct(test):
     wanted = [dict(unique_count=len({v for v in values if v is not None}),
                    accepted=len({v for v, k in zip(values, keep) if k and v is not None}))]
     native = test.native
-    table = test.pa.table({"v": values, "keep": keep})
+    groups = [None if i % 19 == 0 else ((i // 4096) + i) % 13 for i in range(len(values))]
+    grouped = {}
+    for group, value, selected in zip(groups, values, keep):
+        distinct, accepted = grouped.setdefault(group, (set(), set()))
+        if value is not None:
+            distinct.add(value)
+            if selected:
+                accepted.add(value)
+    expected = [dict(g=g, unique_count=len(all_keys), accepted=len(accepted))
+                for g, (all_keys, accepted) in grouped.items()]
+    table = test.pa.table({"g": groups, "v": values, "keep": keep})
     with tempfile.TemporaryDirectory() as root, \
             sl.context(transport="native", memory_bytes=128 << 20, max_parallelism=2) as ctx:
         for suffix, path in write_columnar_inputs(test, root, table):
@@ -95,6 +105,18 @@ def check_integer_distinct(test):
                 test.assertEqual(len(tables), 5)
                 for actual in tables:
                     test.assertEqual(actual.to_pylist(), wanted)
+                by_group = ctx.read(path).group_by("g").agg(
+                    f.count_distinct("v").alias("unique_count"),
+                    f.count_distinct("v").filter(f.col("keep")).alias("accepted"),
+                )
+                measures = [
+                    native.AggregateMeasure("count_distinct", "v", "unique_count"),
+                    native.AggregateMeasure("count_distinct", "v", "accepted", filter_column="keep"),
+                ]
+                relation = native.Relation.scan(str(path)).aggregate(["g"], measures)
+                statement = sql.replace("SELECT ", "SELECT g, ") + " GROUP BY g"
+                for actual in test.all_surfaces(by_group, relation, statement):
+                    test.assertEqual(actual.to_pylist(), expected)
 
 
 def check_mixed_groups(test):

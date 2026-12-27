@@ -45,8 +45,12 @@ mod count_weights;
 #[path = "native_relational_aggregate_count_partial.rs"]
 mod count_partial;
 
+#[path = "native_relational_aggregate_grouped_integer_distinct.rs"]
+mod grouped_integer_distinct;
 #[path = "native_relational_aggregate_integer_distinct.rs"]
 mod integer_distinct;
+#[path = "native_relational_aggregate_membership_blocks.rs"]
+mod membership_blocks;
 use integer_distinct::Distinct;
 #[path = "native_relational_aggregate_set_membership.rs"]
 mod set_membership;
@@ -163,6 +167,17 @@ pub(super) struct Spec {
 }
 
 impl Spec {
+    /// The same exact integer membership owner can count a scalar or
+    /// grouped domain. A mixed request retains its complete binding.
+    pub(in crate::local_primitives) fn owns_integer_distinct(&self) -> bool {
+        !self.measures.is_empty()
+            && self
+                .measures
+                .iter()
+                .all(|measure| Distinct::integer_type(measure).is_some())
+            && self.admits_parallel_range_merge()
+    }
+
     pub(super) fn admits_count_partial(&self, fields: &[(String, DType)]) -> bool {
         count_partial::admitted(self, |name| {
             fields
@@ -494,9 +509,7 @@ impl<'a> Aggregate<'a> {
                         count, memory,
                     )?))
                 } else if track_distinct && measure.function.is_distinct() && is_leader {
-                    if groups.is_none()
-                        && let Some(set) = Distinct::for_scalar(measure, memory)?
-                    {
+                    if let Some(set) = Distinct::for_integer(measure, groups.is_some(), memory)? {
                         Some(set)
                     } else {
                         Some(Distinct::Rows(RowSet::new_shared(
@@ -1534,6 +1547,21 @@ impl<'a> Aggregate<'a> {
                             context,
                         )?;
                         add_count(&mut states[measure_index], added)?;
+                        continue;
+                    }
+                    Distinct::GroupedInteger(set) => {
+                        if batch_rows == 0 || matches!(ordinals, GroupOrdinals::Scalar(_)) {
+                            return Err(failed("invalid grouped distinct input"));
+                        }
+                        let width = self.spec.measures.len();
+                        set.consume(
+                            values.ok_or_else(|| failed("distinct input is absent"))?,
+                            ordinals,
+                            context,
+                            |group, added| {
+                                distinct_merge::record(states, width, measure_index, group, added)
+                            },
+                        )?;
                         continue;
                     }
                     Distinct::Rows(set) => set,
