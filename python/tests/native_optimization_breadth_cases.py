@@ -139,6 +139,60 @@ def check_cast_comparisons(test):
                     test.assertEqual(table.to_pylist(), expected.to_pylist())
 
 
+def check_partition_workers(test):
+    """Ranking, ties and source publication share one order over disjoint pieces."""
+    import shardloom as sl
+    from shardloom import functions as f
+    if __package__:
+        from .native_group_dictionary_cases import write_columnar_inputs
+    else:
+        from native_group_dictionary_cases import write_columnar_inputs
+
+    n = 18239
+    records = range(n)
+    parts = [None if i % 41 == 0 else (i * 797) % 227 - 107 for i in records]
+    orders = [None if i % 17 == 0 else i % 13 for i in records]
+    data = test.pa.table({"id": records, "bucket": parts, "priority": orders})
+    groups = {}
+    for i, key in enumerate(parts):
+        groups.setdefault(key, []).append(i)
+    positions, ranks = [0] * n, [0] * n
+    for members in groups.values():
+        first = {}
+        members.sort(key=lambda i: (orders[i] is None, -(orders[i] or 0)))
+        for pos, i in enumerate(members, 1):
+            positions[i] = pos
+            ranks[i] = first.setdefault(orders[i], pos)
+    expected = test.pa.table({"id": records, "pos": positions, "ranking": ranks})
+
+    def check(get):
+        admitted = int(get("execution_resource_admitted_max_parallelism"))
+        test.assertEqual(int(get("native_relational_operator_workers")), admitted)
+
+    with tempfile.TemporaryDirectory() as folder, sl.context(
+        transport="native", memory_bytes=128 << 20, max_parallelism=2,
+    ) as ctx:
+        for suffix, path in write_columnar_inputs(test, folder, data, parquet_group_rows=3023):
+            with test.subTest(format=suffix):
+                by_key = sl.Window.partition_by("bucket").order_by("priority", descending=True, nulls="last")
+                frame = ctx.read(path).select(
+                    "id", f.row_number().over(by_key).alias("pos"), f.rank().over(by_key).alias("ranking"))
+                relation = test.native.Relation.scan(str(path)).window(["id"], [
+                    test.native.WindowExpression(kind, name, partition_by=["bucket"],
+                                                 order_by=[("priority", True, "last")])
+                    for kind, name in [("row_number", "pos"), ("rank", "ranking")]
+                ])
+                clause = "PARTITION BY bucket ORDER BY priority DESC NULLS LAST"
+                sql = (f"SELECT id, ROW_NUMBER() OVER ({clause}) AS pos, "
+                       f"RANK() OVER ({clause}) AS ranking FROM '{path}'")
+                results = test.all_surfaces(frame, relation, sql, report_check=check)
+                test.assertEqual(len(results), 5)
+                for actual in results:
+                    test.assertEqual(actual.column_names, expected.column_names)
+                    for name in expected.column_names:
+                        test.assertTrue(actual[name].equals(expected[name]), name)
+
+
 def check_window_order(test):
     """A reverse order, interleaved nullable groups and long ties share one source."""
     import shardloom as sl
