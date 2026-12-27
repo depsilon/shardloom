@@ -108,7 +108,24 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
                     [("priority", True, "last"), ("id", True, "last")]
                 ).limit(51)
 
+                with sl.context(transport="native", memory_bytes=128 << 20) as automatic:
+                    query = automatic.sql(f"SELECT * FROM events {order}",
+                                          relations={"events": getattr(automatic, read)(path)})
+                    result = query.collect(reuse=False, check=True)
+                    fields = result.envelope.field
+                    self.assertEqual(fields("execution_resource_parallelism_origin"), "automatic")
+                    # Automatic declarations use the native process CPU capacity.
+                    granted = int(fields("execution_resource_declared_max_parallelism"))
+                    self.assertEqual(int(fields("execution_resource_admitted_max_parallelism")), granted)
+                    self.assertGreaterEqual(granted, 1)
+                    for kind in ("source", "operator"):
+                        workers = int(fields(f"native_relational_{kind}_workers"))
+                        self.assertGreaterEqual(workers, min(2, granted))
+                        self.assertLessEqual(workers, granted)
+                    self.assertEqual(result.to_arrow().to_pylist(), expected)
+
                 def check(get, lanes=2):
+                    lanes = min(lanes, granted)
                     self.assertEqual(int(get("native_relational_source_workers")), lanes)
                     self.assertEqual(int(get("native_relational_operator_workers")), lanes)
 
@@ -117,25 +134,14 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
                         options = {} if workers is None else {"max_parallelism": workers}
                         result = query.collect(reuse=False, check=True, **options)
                         fields = result.envelope.field
-                        self.assertEqual(int(fields("execution_resource_admitted_max_parallelism")), workers or 2)
+                        self.assertEqual(int(fields("execution_resource_declared_max_parallelism")), workers or 2)
+                        self.assertEqual(int(fields("execution_resource_admitted_max_parallelism")),
+                                         min(workers or 2, granted))
                         self.assertEqual(fields("execution_resource_parallelism_origin"),
                                          "context" if workers is None else "execution_call")
                         self.assertFalse(result.fallback_attempted or result.external_engine_invoked)
                         check(fields, workers or 2)
                         self.assertEqual(result.to_arrow().to_pylist(), expected)
-                with sl.context(transport="native", memory_bytes=128 << 20) as automatic:
-                    query = automatic.sql(f"SELECT * FROM events {order}",
-                                          relations={"events": getattr(automatic, read)(path)})
-                    result = query.collect(reuse=False, check=True)
-                    fields = result.envelope.field
-                    self.assertEqual(fields("execution_resource_parallelism_origin"), "automatic")
-                    granted = int(fields("execution_resource_admitted_max_parallelism"))
-                    self.assertGreaterEqual(granted, 1)
-                    for kind in ("source", "operator"):
-                        workers = int(fields(f"native_relational_{kind}_workers"))
-                        self.assertGreaterEqual(workers, min(2, granted))
-                        self.assertLessEqual(workers, granted)
-                    self.assertEqual(result.to_arrow().to_pylist(), expected)
                 tables = self.all_surfaces(frame, typed, f"SELECT * FROM '{path}' {order}", report_check=check)
                 self.assertEqual(len(tables), 5)
                 for table in tables:
