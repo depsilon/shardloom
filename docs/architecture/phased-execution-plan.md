@@ -288,7 +288,7 @@ That ledger preserves earlier results, decisions and exceptions.
 
 - [ ] **First priority within item 20 — measured CPU use and worker scaling.**
   Keep other development on hold until both automatic and explicit
-  settings average about 90% across the whole workload. The latest
+  settings average about 90% across the whole workload. The retained build’s
   [process CPU measurement](../benchmarks/overall-workload-2026-12-22/worker-scaling-batches/README.md)
   is 83.0% with four requested workers and 65.7% with ten available on
   automatic. The unscored check used the retained batch reduction build.
@@ -422,9 +422,11 @@ That ledger preserves earlier results, decisions and exceptions.
     - [x] [Share batches from a single reader](../benchmarks/overall-workload-2026-12-22/shared-batch-reductions/README.md).
       One large physical unit now supplies bounded reductions while
       preserving input order, release checks, and ownership.
-    - [ ] Finish large grouped results and apply row-local filters on
-      the same workers. Check fixed-width values, boundary groups,
-      ordered failures and an empty set of survivors.
+    - [x] [Test finalization and filtering of grouped results](../benchmarks/overall-workload-2026-12-22/shared-group-delivery/README.md).
+      The 111-call decision dropped this change. Its separate
+      [CPU measurement](../benchmarks/overall-workload-2026-12-22/worker-scaling-groups/README.md)
+      showed 82.7% at four and 65.7% on automatic. Check work before
+      the final filter and afterward in the join.
     - [ ] Check partitioned ranking and bounded window selection
       among single-worker consumers.
 

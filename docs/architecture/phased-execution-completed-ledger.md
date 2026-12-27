@@ -23,6 +23,15 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 grouped output workers on December 27
+
+- [x] [Test filtering completed group ranges](../benchmarks/overall-workload-2026-12-22/shared-group-delivery/README.md)
+  on `eb3480172`. All 444 results passed. The 111 Parquet calls rose
+  from 6.429349 to 6.467274 s. Keep `69bd00e99`.
+- [x] [Check worker use separately](../benchmarks/overall-workload-2026-12-22/worker-scaling-groups/README.md).
+  All 1,332 answers passed. This trial reached 82.7% at four workers
+  and 65.7% on automatic. The 90% goal remains open.
+
 #### Item 20 single-reader reductions on December 27
 
 - [x] [Share owned batches with reduction workers](../benchmarks/overall-workload-2026-12-22/shared-batch-reductions/README.md)

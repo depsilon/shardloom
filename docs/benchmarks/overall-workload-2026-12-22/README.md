@@ -48,6 +48,7 @@ decision and links to its own parent and measurements.
 | [Shared range balance](shared-range-balance/README.md) | Shared filtered build workers | 6.148731 | 6.536973 | Retain |
 | [Shared set membership](shared-set-membership/README.md) | Shared range balance | 6.089032 | 6.481920 | Retain |
 | [Shared batch reductions](shared-batch-reductions/README.md) | Shared set membership | 6.024786 | 6.429349 | Retain |
+| [Shared group delivery](shared-group-delivery/README.md) | Shared batch reductions | 6.065731 | 6.467274 | Drop |
 
 ### CPU and parallelism
 
