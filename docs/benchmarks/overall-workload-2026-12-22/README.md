@@ -1,7 +1,7 @@
 # Overall workload, December 22
 
-The [shared ordered publication](shared-ordered-publication/README.md) build is the
-current four-input reference. The [timing table](shared-ordered-publication/timings.md)
+The [shared source grants](shared-source-grants/README.md) build is the
+current four-input reference. The [timing table](shared-source-grants/timings.md)
 covers all 111 statements per input, plus the 109 answers comparable
 across all four engines. Every row below keeps the original timing
 decision and links to its own parent and measurements.
@@ -65,12 +65,13 @@ decision and links to its own parent and measurements.
 | [Batch progress checks](shared-batch-progress/README.md) | Live reader reductions | 5.697568 | 6.093148 | Retain |
 | [Shared reduction ownership](shared-reduction-ownership/README.md) | Batch progress checks | 5.751017 | 6.155729 | Retain CPU change, timing loss preserved |
 | [Shared ordered publication](shared-ordered-publication/README.md) | Shared reduction ownership | 5.782118 | 6.184155 | Keep fix, timing loss preserved |
+| [Shared source grants](shared-source-grants/README.md) | Shared ordered publication | 5.772081 | 6.169711 | Retain |
 
 ### CPU and parallelism
 
-The [ordered publication check by family](worker-scaling-publication/README.md#cpu-use-by-family-and-input)
-verified 1,332 calls. Four workers averaged 84.6% and automatic averaged
-68.0%. The [full worker trace](worker-entire-study/README.md) separates
+The [shared budget check by family](worker-scaling-budget/README.md#cpu-use-by-family-and-input)
+verified 1,332 calls. Four workers averaged 84.7% and automatic averaged
+67.9%. The [full worker trace](worker-entire-study/README.md) separates
 limited grants, idle workers, time in tasks without CPU and work
 outside the measured stages. The [handoff trial](worker-scaling-handoff/README.md)
 increased the peak number of workers on 59 ORC calls without a

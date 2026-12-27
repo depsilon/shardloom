@@ -23,6 +23,15 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 shared source budgets on December 27
+
+- [x] [Charge queued work and retained state before granting workers](../benchmarks/overall-workload-2026-12-22/shared-source-grants/README.md).
+  Keep `ed47fe375`. All 444 answers passed. Parquet took 14.444 ms
+  less and the sum across inputs took 131.907 ms more. The separate
+  [CPU measurement](../benchmarks/overall-workload-2026-12-22/worker-scaling-budget/README.md)
+  checked 1,332 answers. Four workers averaged 84.7% and automatic
+  averaged 67.9%. The 90% goal remains open.
+
 #### Item 20 shared ordered publication on December 27
 
 - [x] [Protect ordered publication across readers](../benchmarks/overall-workload-2026-12-22/shared-ordered-publication/README.md).
