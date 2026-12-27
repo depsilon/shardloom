@@ -105,13 +105,21 @@ fn parquet() -> ParquetFixture {
 }
 
 fn filtered(input: Plan, cutoff: i64) -> Plan {
+    comparing(input, ComparisonOp::Lt, cutoff)
+}
+
+fn at_least(input: Plan, cutoff: i64) -> Plan {
+    comparing(input, ComparisonOp::GtEq, cutoff)
+}
+
+fn comparing(input: Plan, op: ComparisonOp, cutoff: i64) -> Plan {
     Plan::Filter(Box::new(VortexRelationalFilter {
         input,
         predicate: Expression::new(
             ExprId::new("less").unwrap(),
             ExpressionKind::Compare {
                 left: Box::new(column("s")),
-                op: ComparisonOp::Lt,
+                op,
                 right: Box::new(Expression::literal(
                     ExprId::new("cutoff").unwrap(),
                     ScalarValue::Int64(cutoff),
@@ -128,6 +136,171 @@ fn pair(left: Plan, right: Plan, kind: SetKind) -> Plan {
         right: project(right, keys),
         kind,
     }))
+}
+
+fn count_branches(left: Plan, right: Plan, kind: SetKind, argument: Option<&str>) -> Plan {
+    let key = &[("k", "k")];
+    let input = Plan::Set(Box::new(VortexRelationalSet {
+        left: project(left, key),
+        right: project(right, key),
+        kind,
+    }));
+    aggregate(input, &[], vec![measure("count", argument, "n")])
+}
+
+#[test]
+fn filtered_set_count_both_sides_by_value_including_one_null_class() {
+    // s < 3 yields [2,9,NULL,NULL], s >= 4 yields [NULL,2,1,7].
+    // No row matches both predicates, but two keys occur in both sets.
+    let file = stored();
+    let batches = parquet();
+    for (kind, all, valid) in [
+        (SetKind::Intersect, 2, 1),
+        (SetKind::Except, 1, 1),
+        (SetKind::UnionDistinct, 5, 4),
+        (SetKind::UnionAll, 8, 5),
+    ] {
+        for (arg, expected) in [(None, all), (Some("k"), valid)] {
+            let query = |scan: Plan| {
+                count_branches(filtered(scan.clone(), 3), at_least(scan, 4), kind, arg)
+                    .compact_streaming()
+            };
+            let local = batches.prepare(&query(batches.scan(&[], None)));
+            let stored = prepare_relational(&query(file.scan()), policy()).unwrap();
+            for prepared in [&local, &stored] {
+                let cancelled = CancellationToken::default();
+                cancelled.cancel();
+                assert!(prepared.collect_jsonl(&cancelled).is_err());
+                for _ in 0..2 {
+                    let result = prepared
+                        .collect_jsonl(&CancellationToken::default())
+                        .unwrap();
+                    assert_eq!(
+                        json_rows(&result),
+                        [json!({"n":expected})],
+                        "{kind:?} {arg:?}"
+                    );
+                    assert!(result.execution.native_io_certificate.is_certified());
+                    if let Some(report) = &result.execution.input {
+                        assert_eq!(report.replay_passes, 0);
+                        assert_eq!(report.replay_rows_detached, 0);
+                        assert!(report.end_of_input_observed);
+                    }
+                    assert_eq!(result.execution.scan_rows_delivered, K.len() as u64);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn filtered_set_count_both_sides_merges_ranges_and_declines_unfunded_state() {
+    use shardloom_core::{ExecutionResourceOrigin, ExecutionResources};
+    let files = indexed::Indexed::new();
+    let make = |s: i64, offset: i64| {
+        let n = 16_384_usize;
+        let keys = (0..n).map(|i| (i % 79 != 0).then_some(i64::try_from(i).unwrap() + offset));
+        let values = [
+            Int64Array::from_iter(keys),
+            Int64Array::from(vec![s; n]),
+            Int64Array::from(vec![s; n]),
+            Int64Array::from(vec![s; n]),
+        ];
+        RecordBatch::try_new(
+            columns().schema(),
+            values.map(|a| Arc::new(a) as arrow_array::ArrayRef).into(),
+        )
+        .unwrap()
+    };
+    files.write("input.arrow", &[make(0, 0), make(1, 8192)], None);
+    let expected = 1
+        + (8192..16384)
+            .filter(|i| i % 79 != 0 && (i - 8192) % 79 != 0)
+            .count();
+    for (lanes, mib, replay) in [(1, 64_u64, false), (2, 64, false), (2, 10, true)] {
+        let budget = VortexLocalPrimitiveExecutionPolicy::from_resources(
+            ExecutionResources::from_bytes(
+                mib << 20,
+                lanes,
+                ExecutionResourceOrigin::ExecutionCall,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let query = files.with_policy(budget, |scan| {
+            count_branches(
+                filtered(scan.clone(), 1),
+                at_least(scan, 1),
+                SetKind::Intersect,
+                None,
+            )
+        });
+        let reserved = query.snapshot().memory.reserved_bytes;
+        for _ in 0..2 {
+            let result = query.collect_jsonl(&CancellationToken::default()).unwrap();
+            assert_eq!(json_rows(&result), [json!({"n":expected})]);
+            let report = result.execution.input.as_ref().unwrap();
+            assert_eq!(report.replay_passes, u64::from(replay));
+            assert_eq!(report.replay_rows, if replay { 32768 } else { 0 });
+            if !replay {
+                assert_eq!(result.execution.operator_workers, lanes as u64);
+            }
+            drop(result);
+            assert_eq!(query.snapshot().memory.reserved_bytes, reserved);
+        }
+    }
+}
+
+#[test]
+fn filtered_set_count_both_sides_preserves_empty_overlap_and_refuses_other_columns() {
+    let fixture = parquet();
+    let source = fixture.scan(&[], None);
+    for (lo, hi, intersect, except, union, all) in [
+        (i64::MIN, i64::MAX, 0, 0, 0, 0),
+        (3, i64::MAX, 0, 3, 3, 4),
+        (i64::MIN, 4, 0, 0, 4, 4),
+        (8, 2, 3, 1, 5, 11),
+        (i64::MAX, i64::MIN, 5, 0, 5, 16),
+    ] {
+        for (kind, expected) in [
+            (SetKind::Intersect, intersect),
+            (SetKind::Except, except),
+            (SetKind::UnionDistinct, union),
+            (SetKind::UnionAll, all),
+        ] {
+            let plan = count_branches(
+                filtered(source.clone(), lo),
+                at_least(source.clone(), hi),
+                kind,
+                None,
+            );
+            let result = fixture
+                .prepare(&plan)
+                .collect_jsonl(&CancellationToken::default())
+                .unwrap();
+            assert_eq!(
+                json_rows(&result),
+                [json!({"n":expected})],
+                "{kind:?} {lo} {hi}"
+            );
+            let report = result.execution.input.unwrap();
+            assert_eq!(report.replay_rows, 0, "{kind:?} {lo} {hi}");
+            assert_eq!(report.replay_passes, 0, "{kind:?} {lo} {hi}");
+            if all == 0 {
+                assert_eq!(report.columnar_rows_decoded, 0);
+                assert_eq!(report.columnar_row_groups_read, 0);
+            }
+        }
+    }
+    // Rename v to k on the right. The labels agree, the keys do not.
+    let other = project(at_least(source.clone(), 4), &[("v", "k")]);
+    let plan = count_branches(filtered(source, 3), other, SetKind::Intersect, None);
+    let result = fixture
+        .prepare(&plan)
+        .collect_jsonl(&CancellationToken::default())
+        .unwrap();
+    assert_eq!(json_rows(&result), [json!({"n":2})]);
+    assert_eq!(result.execution.input.unwrap().replay_passes, 1);
 }
 
 fn grouped(input: Plan) -> Plan {

@@ -48,6 +48,9 @@ mod count_partial;
 #[path = "native_relational_aggregate_integer_distinct.rs"]
 mod integer_distinct;
 use integer_distinct::Distinct;
+#[path = "native_relational_aggregate_set_membership.rs"]
+mod set_membership;
+pub(super) use set_membership::SetCount;
 
 #[path = "native_relational_aggregate_distinct_merge.rs"]
 mod distinct_merge;
@@ -203,7 +206,7 @@ impl Spec {
     }
 
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-    pub(super) fn is_scalar_count_all(&self) -> bool {
+    fn is_scalar_count_all(&self) -> bool {
         self.groups.is_empty()
             && self.group_names.is_empty()
             && !self.measures.is_empty()
@@ -274,6 +277,7 @@ impl PreparedColumn<'_> {
 pub(super) struct Program {
     spec: Arc<Spec>,
     slots: Option<Arc<[usize]>>,
+    set_count: Option<Arc<SetCount>>,
     pub(super) mergeable: bool,
     pub(super) prefix: Option<CompletedPrefix>,
 }
@@ -293,9 +297,25 @@ impl Program {
         Self {
             spec: Arc::new(spec),
             slots,
+            set_count: None,
             mergeable,
             prefix: None,
         }
+    }
+
+    /// Raw measures alone cannot represent the two filter and membership obligations.
+    pub(super) fn plain_measures(&self) -> Option<&Spec> {
+        self.set_count.is_none().then_some(&self.spec)
+    }
+
+    /// A filtered count still owes membership even on a metadata-only source.
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+    pub(super) fn is_scalar_count_all(&self) -> bool {
+        self.plain_measures().is_some_and(Spec::is_scalar_count_all)
+    }
+
+    pub(super) fn bind_set_count(&mut self, count: SetCount) {
+        self.set_count = Some(Arc::new(count));
     }
 
     /// Binding may fold aliases while this program still has a single owner.
@@ -460,7 +480,11 @@ impl<'a> Aggregate<'a> {
                 .as_ref()
                 .is_none_or(|slots| slots[measure_index] == measure_index);
             distinct.values.push(
-                if track_distinct && measure.function.is_distinct() && is_leader {
+                if let Some(count) = program.and_then(|p| p.set_count.as_ref()) {
+                    Some(Distinct::SetCount(set_membership::State::new(
+                        count, memory,
+                    )?))
+                } else if track_distinct && measure.function.is_distinct() && is_leader {
                     if groups.is_none()
                         && let Some(set) = Distinct::for_scalar(measure, memory)?
                     {
@@ -557,6 +581,13 @@ impl<'a> Aggregate<'a> {
         if self.groups.is_none() {
             if other.groups.is_some() {
                 return Err(failed("grouped and scalar aggregate states cannot merge"));
+            }
+            if let [Some(Distinct::SetCount(target))] = self.distinct.values.as_mut_slice() {
+                let [Some(Distinct::SetCount(source))] = other.distinct.values.as_slice() else {
+                    return Err(failed("set count partial is absent"));
+                };
+                self.states.values[0].count = target.merge(source, context)?;
+                return Ok(1);
             }
             let mut decimal_index = 0_usize;
             for (measure_index, measure) in self.spec.measures.iter().enumerate() {
@@ -1201,6 +1232,10 @@ impl<'a> Aggregate<'a> {
             super::native_relational_grouped_cost::Phase::AggregateRemainder,
         );
         context.check_cancelled()?;
+        if let [Some(Distinct::SetCount(state))] = self.distinct.values.as_mut_slice() {
+            self.states.values[0].count = state.consume(array, context)?;
+            return Ok(());
+        }
         if self.spec.measures.is_empty()
             && let Some(groups) = &mut self.groups
         {
@@ -1494,6 +1529,9 @@ impl<'a> Aggregate<'a> {
                         continue;
                     }
                     Distinct::Rows(set) => set,
+                    Distinct::SetCount(_) => {
+                        return Err(failed("set membership requires its scalar input"));
+                    }
                 };
                 if measure.function == Function::CollectSet {
                     self.collections

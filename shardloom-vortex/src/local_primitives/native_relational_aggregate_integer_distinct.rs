@@ -18,6 +18,7 @@ use shardloom_exec::live_memory::LiveMemoryPool;
 pub(super) enum Distinct<'a> {
     Rows(RowSet<'a>),
     Integer(IntegerSet),
+    SetCount(super::set_membership::State),
 }
 
 impl Distinct<'_> {
@@ -91,7 +92,7 @@ impl Domain {
 }
 
 #[inline]
-fn key(value: i128, ptype: PType) -> Result<u64> {
+pub(super) fn key(value: i128, ptype: PType) -> Result<u64> {
     let offset = if ptype.is_signed_int() {
         i128::from(i64::MIN)
     } else {

@@ -835,7 +835,7 @@ fn scan_row_carrier<'a>(
         .ok_or_else(|| failed("scan has no row-bearing field"))
 }
 
-fn predicate_uses_column(predicate: &PredicateExpr, name: &str) -> bool {
+pub(super) fn predicate_uses_column(predicate: &PredicateExpr, name: &str) -> bool {
     predicate
         .column()
         .is_some_and(|column| column.as_str() == name)
