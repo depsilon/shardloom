@@ -28,7 +28,7 @@ impl Execution<'_, '_> {
             .batch_sources
             .get(index)
             .ok_or_else(|| failed("ranked input declaration is absent"))?;
-        if state.started.get()
+        if state.started()
             || state.directory_read.get()
             || !state.usage.get().admits_independent_read()
             || prefix > 16_384
@@ -53,9 +53,7 @@ impl Execution<'_, '_> {
             return Ok(false);
         };
         context.check_cancelled()?;
-        if state.started.replace(true) {
-            return Err(failed("a ranked producer cannot be opened twice"));
-        }
+        state.begin("a ranked producer cannot be opened twice")?;
         let ranked = match self.try_rank_ranges(&mut rank, state, context, consume, false)? {
             Some(report) => report,
             None => self.rank_phase(&mut rank, context, &mut |array, first, _| {

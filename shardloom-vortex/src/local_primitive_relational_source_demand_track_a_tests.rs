@@ -20,6 +20,9 @@ use shardloom_core::{
 #[path = "local_primitive_relational_source_demand_mixed_group_tests.rs"]
 mod mixed_group_tests;
 
+#[path = "local_primitive_relational_source_demand_prefill_tests.rs"]
+mod prefilled_ranges;
+
 pub(super) fn with_parallelism(
     max_parallelism: usize,
     memory_bytes: u64,

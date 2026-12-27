@@ -22,7 +22,7 @@ impl Execution<'_, '_> {
             .get(index)
             .ok_or_else(|| failed("metadata count input declaration is absent"))?;
         context.check_cancelled()?;
-        if state.started.get() || !state.usage.get().admits_independent_read() {
+        if state.started() || !state.usage.get().admits_independent_read() {
             decline(context, NativeIoDecisionReason::SharedSourceUsage)?;
             return Ok(None);
         }
@@ -39,9 +39,7 @@ impl Execution<'_, '_> {
             return Ok(None);
         };
         context.check_cancelled()?;
-        if state.started.replace(true) {
-            return Err(failed("a metadata count source cannot be completed twice"));
-        }
+        state.begin("a metadata count source cannot be completed twice")?;
         self.record_columnar_input(report)?;
         {
             let mut report = self.report.borrow_mut();
