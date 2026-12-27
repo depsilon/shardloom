@@ -17,7 +17,14 @@ fn records(keys: impl Iterator<Item = Option<i64>>, start: i64) -> ArrayRef {
     .into_array()
 }
 
-fn check(key: impl Fn(usize) -> Option<i64>, probe: &[Option<i64>], kind: JoinKind, ordered: bool) {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Build {
+    Ordered,
+    Hash,
+    Positions,
+}
+
+fn check(key: impl Fn(usize) -> Option<i64>, probe: &[Option<i64>], kind: JoinKind, build: Build) {
     let left = Fixture::new(records(probe.iter().copied(), 100), 5);
     let right = Fixture::new(records((0..ROWS).map(key), 0), HALF / 2);
     let request = join(&left, &right, kind);
@@ -25,16 +32,25 @@ fn check(key: impl Fn(usize) -> Option<i64>, probe: &[Option<i64>], kind: JoinKi
     for lanes in [1, 4] {
         let prepared = prepare_relational(&request, with_lanes(lanes)).unwrap();
         let before = prepared.snapshot().reserved_without_source_segment_cache();
+        #[cfg(debug_assertions)]
+        let observer = crate::local_primitives::native_relational_observation::Session::start();
         let result = prepared
             .collect_jsonl(&CancellationToken::default())
             .unwrap();
+        #[cfg(debug_assertions)]
+        {
+            let hashed = observer.finish().join_build_hash_rows;
+            if build != Build::Ordered {
+                assert_eq!(hashed == 0, lanes > 1 && build == Build::Positions);
+            }
+        }
         let execution = &result.execution;
         let cert = &execution.native_io_certificate;
         assert!(cert.is_certified() && !cert.fallback_attempted);
         assert_eq!(execution.operator_workers, lanes.min(2) as u64);
         assert_eq!(
             cert.join_work.runtime_filter.ordered_range_builds,
-            u64::from(ordered)
+            u64::from(build == Build::Ordered)
         );
         let rows = json_rows(&result);
         assert!(rows.len() >= probe.len());
@@ -59,7 +75,7 @@ fn build_ranges_keep_ascending_and_descending_duplicates_in_probe_order() {
             |row| Some(sign * (i64::try_from(row).unwrap() / 3)),
             &[Some(mid), Some(0), None, Some(mid), Some(i64::MAX)],
             JoinKind::Left,
-            true,
+            Build::Ordered,
         );
     }
 }
@@ -71,12 +87,29 @@ fn build_ranges_reject_an_inversion_at_the_seam_or_a_late_null() {
         |i| Some(i64::try_from(i % HALF).unwrap()),
         &[Some(0), Some(19), None],
         JoinKind::Inner,
-        false,
+        Build::Hash,
     );
     check(
         |i| (i != ROWS - 1).then_some(i64::try_from(i).unwrap()),
         &[Some(5), None],
         JoinKind::Full,
-        false,
+        Build::Hash,
     );
+}
+
+#[test]
+fn mixed_build_keys_link_ranges_without_a_serial_hash_rebuild() {
+    for kind in [
+        JoinKind::Inner,
+        JoinKind::Left,
+        JoinKind::Right,
+        JoinKind::Full,
+    ] {
+        check(
+            |i| (i % 331 != 0).then_some(i64::try_from((i * 383) % 1031).unwrap() - 500),
+            &[Some(-500), None, Some(123), Some(123), Some(532)],
+            kind,
+            Build::Positions,
+        );
+    }
 }

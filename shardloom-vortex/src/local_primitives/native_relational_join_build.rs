@@ -1,7 +1,9 @@
 //! A retained join build can prepare independent ranges without making
-//! independent indexes. Workers own checked batches and a key-order proof.
+//! independent indexes. Workers own checked batches and either the key
+//! order proof or a bounded list of positions grouped by integer key.
 //! Only the coordinator assigns global positions and seals the join.
 
+use super::super::native_relational_index::{PositionParts, Positions};
 use super::{
     ArrayRef, Batch, Coverage, DType, Join, NativeExecutionContext, Result, Sequence, Table, failed,
 };
@@ -11,6 +13,7 @@ use vortex::array::dtype::PType;
 pub(in crate::local_primitives) struct BuildRange {
     records: Table,
     order: Option<Sequence>,
+    positions: Option<Positions>,
 }
 
 impl BuildRange {
@@ -18,7 +21,18 @@ impl BuildRange {
         Ok(Self {
             records: Table::new(context.memory())?,
             order: Some(Sequence::default()),
+            positions: None,
         })
+    }
+
+    pub(in crate::local_primitives) fn complete(
+        mut self,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Self> {
+        if self.order.is_none() {
+            self.positions = Positions::prepare(&self.records, context)?;
+        }
+        Ok(self)
     }
 
     pub(in crate::local_primitives) fn push(
@@ -65,18 +79,52 @@ impl Join<'_> {
     pub(in crate::local_primitives) fn merge_build_range(
         &mut self,
         range: BuildRange,
+        parts: &mut PositionParts,
         context: &NativeExecutionContext<'_>,
     ) -> Result<(u64, u64)> {
         context.check_cancelled()?;
-        let BuildRange { records, order } = range;
+        let BuildRange {
+            records,
+            order,
+            positions,
+        } = range;
         let batches = records.batches().len();
         let rows = records.rows();
-        let positions = self.build_positions(rows)?;
+        let extent = self.build_positions(rows)?;
         self.right.append_owned(records, None, context)?;
-        self.index_retained(positions, context, |sequence, _| {
-            Ok(order.is_some_and(|proof| sequence.append_rows(&proof)))
-        })?;
+        #[cfg(all(test, debug_assertions))]
+        super::super::native_relational_observation::record(|counts| {
+            counts.join_retained_right_rows += rows as u64;
+        });
+        if rows != 0 {
+            if let Some(sequence) = &mut self.sequence
+                && !order.is_some_and(|proof| sequence.append_rows(&proof))
+            {
+                self.sequence = None;
+            }
+            parts.append(extent.start, positions)?;
+        }
         Ok((batches as u64, rows as u64))
+    }
+
+    /// Never publish a prefix. A mixed, sparse or unproved set of ranges
+    /// still owns the original records for a single exact index build.
+    pub(in crate::local_primitives) fn finish_build_ranges(
+        &mut self,
+        parts: PositionParts,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<()> {
+        context.check_cancelled()?;
+        if self.sequence.is_some() {
+            return Ok(());
+        }
+        if let Some(keys) = parts.complete(self.right.rows(), context)? {
+            self.index.seal_join(keys, context.cancellation())?;
+            self.build_finished = true;
+            Ok(())
+        } else {
+            self.hash_from(0, context)
+        }
     }
 
     pub(super) fn build_positions(&mut self, count: usize) -> Result<Range<usize>> {

@@ -10,6 +10,9 @@ mod build_slot_tests;
 #[path = "native_relational_join_run_tests.rs"]
 mod run_tests;
 
+#[path = "native_relational_join_positions_tests.rs"]
+mod position_tests;
+
 fn probe_schema() -> [(String, DType); 2] {
     [
         (
