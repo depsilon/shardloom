@@ -59,6 +59,14 @@ SQL and DataFrame scans use the same
 for readable units, CPU lanes and live memory. The
 [range owner](../../shardloom-vortex/src/local_primitive_relational_ranges.rs)
 also includes per-worker and coordinator state for eligible bounded sorts.
+When an integer sort carries text or binary values, the caller handles
+the first range alongside the pool. Each reader can transfer its
+[owned winners](../../shardloom-vortex/src/local_primitive_relational_scan_prefix.rs)
+early if their bytes exceed the estimate. The coordinator accepts these
+in input order and discards displaced rows before taking another large
+set. Each transfer waits for the receiver. Ordinary ordered streams
+retain the caller as their consumer. The live memory pool still decides
+whether each allocation fits.
 For a [retained join build](../../shardloom-vortex/src/local_primitive_relational_scan_build.rs),
 the estimate counts the full build once and transient pages per worker.
 Workers prepare checked records and key-order proofs. The coordinator

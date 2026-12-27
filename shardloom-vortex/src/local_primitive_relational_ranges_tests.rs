@@ -288,6 +288,80 @@ fn memory_limited_ranges_keep_the_callers_lane_on_a_larger_pool() {
 }
 
 #[test]
+fn yielding_reductions_use_the_caller_and_release_blocked_partials_on_every_exit() {
+    let session = ResidentVortexSession::new(32 << 20, 4).unwrap();
+    let memory = session.memory().clone();
+    let parent = CancellationToken::default();
+    let caller = std::thread::current().id();
+    session
+        .with_native_execution_context(&parent, |ctx| {
+            for stop in ["early", "late", "merge", "source", "panic", "complete"] {
+                let Some(mut plan) = admit(&session, 32_768, 19, 4096, 1, ctx)? else {
+                    return Ok(());
+                };
+                let before = memory.snapshot().reserved_bytes;
+                assert!(plan.fit_yielding_reduction(4096, ctx));
+                let expected = plan.ranges.clone();
+                let mut yielded = Vec::new();
+                let mut merged = Vec::new();
+                let result = plan.run(
+                    &session,
+                    ctx,
+                    move |range, worker, emit| {
+                        assert_eq!(worker.compute_lanes(), 1);
+                        assert_eq!(std::thread::current().id() == caller, range.start == 0);
+                        assert!(range.start != 0 || stop != "panic", "caller sentinel");
+                        for i in range.clone() {
+                            if stop == "source" && i == 1 {
+                                return Err(failed("source sentinel"));
+                            }
+                            emit((i, worker.memory().reserve(31)?))?;
+                        }
+                        Ok(range)
+                    },
+                    Some(&mut |(i, _lease)| {
+                        assert_eq!(std::thread::current().id(), caller);
+                        if stop == "early" && i == 0 {
+                            return Err(failed("early sentinel"));
+                        }
+                        if stop == "late" && i == 18 {
+                            return Err(failed("late sentinel"));
+                        }
+                        yielded.push(i);
+                        Ok(())
+                    }),
+                    |range| {
+                        if stop == "merge" {
+                            return Err(failed("merge sentinel"));
+                        }
+                        merged.push(range);
+                        Ok(())
+                    },
+                );
+                if stop == "complete" {
+                    result?;
+                    assert_eq!(yielded, (0..19).collect::<Vec<_>>());
+                    assert_eq!(merged, expected);
+                } else {
+                    let message = result.unwrap_err().to_string();
+                    let expected = if stop == "panic" {
+                        "worker task panicked".to_string()
+                    } else {
+                        format!("{stop} sentinel")
+                    };
+                    assert!(message.contains(&expected), "{message}");
+                }
+                assert_eq!(memory.snapshot().reserved_bytes, before);
+                assert!(!parent.is_cancelled());
+            }
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn summary_only_ranges_use_the_calling_lane_under_a_single_pool_worker_grant() {
     let session = ResidentVortexSession::new(32 << 20, 4).unwrap();
     let memory = session.memory().clone();

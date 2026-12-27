@@ -1495,6 +1495,41 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
                     for result in tables:
                         self.assertEqual(result.to_pylist(), wanted)
 
+    def test_range_workers_rank_text_payloads_on_all_five_surfaces(self):
+        import shardloom as sl
+        if __package__:
+            from .native_group_dictionary_cases import write_columnar_inputs
+        else:
+            from native_group_dictionary_cases import write_columnar_inputs
+
+        size = 65539
+        keys = [None if i % 101 == 0 else i % 127 for i in range(size)]
+        keys[-5:] = [128] * 5
+        data = self.pa.table({
+            "seq": range(size), "score": keys,
+            "label": [None if i % 19 == 0 else f"region/{i}/東京" for i in range(size)],
+        })
+        order = sorted(range(size), key=lambda i: (keys[i] is None, -(keys[i] or 0)))
+        expected = data.take(self.pa.array(order[3:54])).to_pylist()
+
+        def check(get):
+            workers = int(get("execution_resource_admitted_max_parallelism"))
+            self.assertEqual(int(get("native_relational_source_workers")), workers)
+            self.assertEqual(int(get("native_relational_operator_workers")), workers)
+
+        with tempfile.TemporaryDirectory() as root, sl.context(
+            transport="native", memory_bytes=128 << 20, max_parallelism=2,
+        ) as ctx:
+            for suffix, path in write_columnar_inputs(self, root, data):
+                with self.subTest(format=suffix):
+                    frame = ctx.read(path).sort("score", descending=True, nulls="last").limit(51, offset=3)
+                    typed = self.native.Relation.scan(str(path)).sort([("score", True, "last")]).limit(51, offset=3)
+                    sql = f"SELECT * FROM '{path}' ORDER BY score DESC NULLS LAST LIMIT 51 OFFSET 3"
+                    results = self.all_surfaces(frame, typed, sql, report_check=check)
+                    self.assertEqual(len(results), 5)
+                    for result in results:
+                        self.assertEqual(result.to_pylist(), expected)
+
     def test_unchanged_ordered_prefix_reuses_owned_rows_on_all_five_surfaces(self):
         import shardloom as sl
         import pyarrow.parquet as parquet

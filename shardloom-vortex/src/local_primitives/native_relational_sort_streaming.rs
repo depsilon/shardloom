@@ -106,24 +106,36 @@ impl<'a> StreamingPrefix<'a> {
         scan_rows
     }
 
-    /// A range may retain its own local winners only for bounded payloads.
-    /// A variable-length losing value might otherwise fit once but not in
-    /// every range. Keep its original, single retention owner.
+    /// Key-only ranking returns a single bounded state per range. A
+    /// carried string has no fixed size and needs an early handoff instead.
     pub(in crate::local_primitives) fn range_cost(
         &self,
         batch_rows: usize,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Option<u64>> {
-        if self.cap == 0
-            || self.cap.saturating_mul(4) >= batch_rows
-            || !self
-                .sort
-                .spec
-                .fields
-                .iter()
-                .all(|(_, ty)| matches!(ty, super::DType::Primitive(ptype, _) if ptype.is_int()))
-        {
+        self.prefix_cost(batch_rows, false, context)
+    }
+
+    pub(in crate::local_primitives) fn retained_bytes(&self) -> u64 {
+        self.retained_buffer_bytes
+    }
+
+    pub(in crate::local_primitives) fn prefix_cost(
+        &self,
+        batch_rows: usize,
+        allow_variable_payload: bool,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Option<u64>> {
+        if self.cap == 0 || self.cap.saturating_mul(4) >= batch_rows {
             return Ok(None);
+        }
+        for (name, ty) in &self.sort.spec.fields {
+            match ty {
+                super::DType::Primitive(ptype, _) if ptype.is_int() => {}
+                super::DType::Utf8(_) | super::DType::Binary(_)
+                    if allow_variable_payload && !self.sort.spec.names.contains(name) => {}
+                _ => return Ok(None),
+            }
         }
         let cost = output::cost(&self.sort.spec.fields, context)?;
         // Local state owns at most 4*K pending rows. Compaction can construct
@@ -158,6 +170,7 @@ impl<'a> StreamingPrefix<'a> {
     pub(in crate::local_primitives) fn merge_range(
         &mut self,
         partial: StreamingPrefix<'static>,
+        handoff: Option<u64>,
         context: &NativeExecutionContext<'_>,
     ) -> Result<CopyReport> {
         if self.cap != partial.cap
@@ -169,13 +182,19 @@ impl<'a> StreamingPrefix<'a> {
         self.sort
             .table
             .append_owned(partial.sort.table, None, context)?;
-        let (rows, buffer_bytes) = if self.sort.table.rows() > self.cap * 4 {
+        let retained = self
+            .retained_buffer_bytes
+            .checked_add(partial.retained_buffer_bytes)
+            .ok_or_else(|| failed("ordering range retained buffer byte count overflow"))?;
+        // One set of genuine winners can exceed the estimate. Avoid also
+        // keeping displaced wide payloads until the usual 4*K row cutoff.
+        let pending = self.sort.table.rows();
+        let (rows, buffer_bytes) = if pending > self.cap * 4
+            || (pending > self.cap && handoff.is_some_and(|limit| retained > limit))
+        {
             self.compact(context)?
         } else {
-            self.retained_buffer_bytes = self
-                .retained_buffer_bytes
-                .checked_add(partial.retained_buffer_bytes)
-                .ok_or_else(|| failed("ordering range retained buffer byte count overflow"))?;
+            self.retained_buffer_bytes = retained;
             (0, 0)
         };
         Ok(CopyReport {
