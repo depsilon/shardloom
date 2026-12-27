@@ -23,6 +23,16 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 shared capacity and handoffs on December 27
+
+- [x] [Reconcile the complete worker trace](../benchmarks/overall-workload-2026-12-22/worker-entire-study/README.md).
+  The caller ran a task in 515 of 546 automatic stages. Separate
+  worker time outside tasks from time without CPU inside a task.
+- [x] [Drop the handoff trial](../benchmarks/overall-workload-2026-12-22/shared-range-handoff/README.md).
+  All 444 answers passed. Parquet took 11.114 ms longer than
+  `fbe4a4eb6`. The [CPU comparison](../benchmarks/overall-workload-2026-12-22/worker-scaling-handoff/README.md)
+  verified 1,332 results. The prior build remains the reference.
+
 #### Item 20 shared reduction claims on December 27
 
 - [x] [Reassign remaining independent units](../benchmarks/overall-workload-2026-12-22/shared-reduction-claims/README.md).

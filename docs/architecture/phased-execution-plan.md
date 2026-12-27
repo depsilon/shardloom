@@ -302,9 +302,9 @@ That ledger preserves earlier results, decisions and exceptions.
     narrower grants, memory limits, ownership, early failure and
     cancellation. Avoid redundant tasks, busy waiting and narrowing
     the automatic denominator to increase the percentage.
-  - Finish the work identified by the [worker trace](../benchmarks/overall-workload-2026-12-22/worker-stage-study/README.md).
-    Unclaimed reductions can now move to available workers. Check
-    the cost of repeated work, serialized handoffs and gaps between
+  - Finish the work identified by the [complete worker trace](../benchmarks/overall-workload-2026-12-22/worker-entire-study/README.md).
+    The caller ran a task in 515 of 546 automatic stages. Measure
+    the cost of repeated work, ordered handoffs and gaps between
     stages. Keep the conditional build proof and stable order.
     Compare process CPU cost, caller work and time to answer. Verify
     all 1,332 answers per scaling study. Keep process CPU diagnostics
@@ -420,6 +420,16 @@ That ledger preserves earlier results, decisions and exceptions.
     - [x] [Let available workers claim the rest of a bounded reduction](../benchmarks/overall-workload-2026-12-22/shared-reduction-claims/README.md).
       Preserve order and cap active and retained state together. IPC
       rose from 67.0% to 71.1% on automatic. All four scored totals rose.
+    - [x] [Account for all 1,332 instrumented requests](../benchmarks/overall-workload-2026-12-22/worker-entire-study/README.md).
+      The largest automatic share of unused capacity was within
+      admitted stages, outside tasks and caller CPU. The separate
+      stack sample covered 176 verified requests.
+    - [x] [Test sharing ready reductions and replay](../benchmarks/overall-workload-2026-12-22/shared-range-handoff/README.md).
+      Drop the combined policy. The automatic [CPU check](../benchmarks/overall-workload-2026-12-22/worker-scaling-handoff/README.md)
+      showed more peak workers without a corresponding gain in use.
+    - [ ] Test one validated ordering bound across independent ranges.
+      Count each incoming position at most once and preserve all
+      ties until ordered publication. Verify the payload errors too.
     - [ ] Address the extra process CPU used as parallelism rises.
       Across all inputs, ten workers used 2.25 times the CPU of one
       for a 2.97× speedup. Check duplicated reads, conversion and
