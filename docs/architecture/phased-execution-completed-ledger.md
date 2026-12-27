@@ -23,6 +23,19 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 filtered set workers on December 27
+
+- [x] [Count filtered sets using shared membership](../benchmarks/overall-workload-2026-12-22/shared-set-membership/README.md)
+  on `84a8eecb1`. All 444 checks passed. Parquet fell from 6.536973
+  to 6.481920 s from declaration through Arrow return. Both set
+  requests improved on all inputs. Direct Vortex rose overall.
+- [x] Restore both predicates when spill is granted after binding in
+  `75faf297b`. Retain the earlier non-spill measurements separately.
+- [x] [Measure each worker setting](../benchmarks/overall-workload-2026-12-22/worker-scaling-sets/README.md).
+  All 1,332 answers passed. Set requests averaged 87.3% with four
+  workers and 73.2% on automatic. All calls averaged 82.1% and 64.5%
+  respectively. CPU scaling stays first.
+
 #### Item 20 physical range handoff on December 27
 
 - [x] [Overlap decoding and reduction on the shared pool](../benchmarks/overall-workload-2026-12-22/shared-range-balance/README.md)

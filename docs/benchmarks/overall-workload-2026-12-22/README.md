@@ -1,7 +1,7 @@
 # Overall workload, December 22
 
-The [shared range balance](shared-range-balance/README.md) build is the
-current four-input reference. The [timing table](shared-range-balance/timings.md)
+The [shared set membership](shared-set-membership/README.md) build is the
+current four-input reference. The [timing table](shared-set-membership/timings.md)
 covers all 111 statements per input, plus the 109 answers comparable
 across all four engines. Every row below keeps the original timing
 decision and links to its own parent and measurements.
@@ -46,6 +46,7 @@ decision and links to its own parent and measurements.
 | [Shared integer build positions](shared-integer-build-positions/README.md) | Shared nested reads | 6.282434 | 6.681169 | Retain |
 | [Shared filtered build workers](shared-filtered-build-workers/README.md) | Shared integer build positions | 6.281238 | 6.680262 | Retain |
 | [Shared range balance](shared-range-balance/README.md) | Shared filtered build workers | 6.148731 | 6.536973 | Retain |
+| [Shared set membership](shared-set-membership/README.md) | Shared range balance | 6.089032 | 6.481920 | Retain |
 
 ### CPU and parallelism
 
