@@ -1026,6 +1026,18 @@ if loaded:
                 "ORC": (8_870_127_170, 9_255_703_284),
                 "IPC": (5_740_368_917, 6_127_430_251),
             }),
+            ("shared-window-ranges", "shared-range-pipeline", "drop", {
+                "ShardLoom": (6_021_287_913, 6_418_029_754),
+                "Vortex": (10_759_326_664, 11_274_310_336),
+                "ORC": (8_775_907_547, 9_159_333_331),
+                "IPC": (5_792_571_335, 6_178_527_467),
+            }),
+            ("shared-window-ranges", "shared-batch-builds", "drop", {
+                "ShardLoom": (6_026_618_713, 6_429_652_701),
+                "Vortex": (10_806_424_998, 11_317_351_950),
+                "ORC": (8_903_491_506, 9_293_467_337),
+                "IPC": (5_842_134_993, 6_227_319_375),
+            }),
         ]:
             with self.subTest(trial=name):
                 self.check_transition(root / parent, root / name, 110, 0)

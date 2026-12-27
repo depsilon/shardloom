@@ -405,8 +405,8 @@ That ledger preserves earlier results, decisions and exceptions.
       Preserve one read and one ordered summary per long physical unit.
       Allow a late peer to decline the handoff without blocking.
     - [ ] Check imbalance and ordered completion inside calls that
-      reach the worker limit. The 327 automatic calls reaching ten
-      operator workers averaged 7.43 active cores in collection.
+      reach the worker limit. The 331 automatic calls reaching ten
+      operator workers averaged 7.37 active cores in collection.
       Check which filter and validation boundaries still force one
       worker, then inspect final merge and uneven source ranges.
     - [ ] Check skew and aggregate-ranked groups that cannot use a
@@ -430,6 +430,12 @@ That ledger preserves earlier results, decisions and exceptions.
     - [x] [Order integer window keys on range workers](../benchmarks/overall-workload-2026-12-22/shared-window-ranges/README.md).
       All four inputs used the full operator grant for ordering. The
       automatic calls still averaged 1.48 cores in collection.
+    - [x] [Test shared readers for long ranges](../benchmarks/overall-workload-2026-12-22/shared-range-pipeline/README.md).
+      ORC used more cores on automatic. The 111 Parquet calls took
+      27.528 ms longer, so the prior reference stays in use.
+    - [x] [Test join builds from a single reader](../benchmarks/overall-workload-2026-12-22/shared-batch-builds/README.md).
+      The operator peak rose on two inputs. Across 111 Parquet calls,
+      elapsed time rose by 39.151 ms. Keep the prior build.
     - [ ] Balance work when the source has fewer independent ranges
       than workers or a short final group. Check issued reads, order,
       bounded state, cancellation and work remaining on the caller.

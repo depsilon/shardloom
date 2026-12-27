@@ -23,6 +23,24 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 join work from a single reader on December 27
+
+- [x] [Test parallel builds from one region](../benchmarks/overall-workload-2026-12-22/shared-batch-builds/README.md).
+  Drop `9b6171fc3`. All 444 answers passed. The 111 Parquet calls
+  took 6.429653 s compared with 6.390502 s on `09ac587e2`.
+- [x] [Verify worker scaling](../benchmarks/overall-workload-2026-12-22/worker-scaling-builds/README.md).
+  All 1,332 answers passed. Four workers averaged 83.2% utilization
+  and automatic averaged 66.1%. Keep the prior CPU reference.
+
+#### Item 20 shared reader scheduling on December 27
+
+- [x] [Test shared readers](../benchmarks/overall-workload-2026-12-22/shared-range-pipeline/README.md).
+  Drop `f71a427bf`. All 444 answers passed. The 111 Parquet calls
+  took 6.418030 s compared with 6.390502 s on `09ac587e2`.
+- [x] [Verify worker scaling](../benchmarks/overall-workload-2026-12-22/worker-scaling-pipeline/README.md).
+  All 1,332 answers passed. Four workers averaged 83.3% utilization
+  and automatic averaged 66.4%. The prior CPU reference still applies.
+
 #### Item 20 shared window ordering on December 27
 
 - [x] [Order integer partitions on shared workers](../benchmarks/overall-workload-2026-12-22/shared-window-ranges/README.md).
