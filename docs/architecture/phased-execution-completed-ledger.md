@@ -23,6 +23,14 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 worker use during ordered reductions on December 27
+
+- [x] [Share an ordering bound across workers](../benchmarks/overall-workload-2026-12-22/shared-ranking-cutoff/README.md).
+  Retain `1556a0893` by explicit decision. The Parquet trial alone
+  lost 20.333 ms. All 444 scored checks and 1,332 separate CPU checks
+  passed. The [distance from 90 percent](../benchmarks/overall-workload-2026-12-22/worker-scaling-cutoff/README.md#distance-from-90-percent)
+  remains 6.2 percentage points at four workers and 24.3 on automatic.
+
 #### Item 20 shared capacity and handoffs on December 27
 
 - [x] [Reconcile the complete worker trace](../benchmarks/overall-workload-2026-12-22/worker-entire-study/README.md).
