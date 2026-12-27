@@ -23,6 +23,14 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 join key workers on December 26
+
+- [x] [Build membership and grouped join counts on workers](../benchmarks/overall-workload-2026-12-22/shared-witness-partials/README.md)
+  across all five public entry points. Verified 444 answers. Parquet SQL
+  through Arrow fell from 6.901606 to 6.835060 s. Direct Vortex rose by
+  75.080 ms overall. The three affected join controls improved together
+  on every input.
+
 #### Item 20 text payload ranking on December 26
 
 - [x] [Rank integer keys carrying text or binary payloads on bounded workers](../benchmarks/overall-workload-2026-12-22/text-prefix-workers/README.md)

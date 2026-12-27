@@ -334,10 +334,10 @@ That ledger preserves earlier results, decisions and exceptions.
     was slower overall. Check exact membership, multiplicity, validation
     order and resource accounting before admitting new join work.
   - **Shared trials by potential impact, December 26.** The
-    [ranked comparison](../benchmarks/overall-workload-2026-12-22/text-prefix-workers/timings.md#where-to-investigate-first)
-    covers 109 common Parquet answers on `d781033cc`. ShardLoom took
-    6.441913 s from SQL to Arrow. Taking the fastest eligible local rival
-    on each request gives 2.293637 s. The 4.148276 s difference includes
+    [ranked comparison](../benchmarks/overall-workload-2026-12-22/shared-witness-partials/timings.md#where-to-investigate-first)
+    covers 109 common Parquet answers on `7e005e540`. ShardLoom took
+    6.381060 s from SQL to Arrow. Taking the fastest eligible local rival
+    on each request gives 2.293637 s. The 4.087422 s difference includes
     wins. These are whole requests. Their gaps cannot be assigned in
     full to individual operators. Recompute the order from the
     [workload record](../benchmarks/overall-workload-2026-12-22/README.md)
@@ -361,7 +361,11 @@ That ledger preserves earlier results, decisions and exceptions.
     - [x] Rank integer keys with variable-width payloads on admitted
       workers and hand over each bounded set of winners in source order.
       All 48 [controls](../benchmarks/overall-workload-2026-12-22/text-prefix-workers/README.md)
-      matched. Check the signed membership and count builds next.
+      matched.
+    - [x] Build signed membership and grouped join counts on workers.
+      The [join controls](../benchmarks/overall-workload-2026-12-22/shared-witness-partials/README.md)
+      isolate the build from a six-row probe. Check replay of filtered
+      branches at the next shared set boundary.
     - [ ] Check skew and aggregate-ranked groups that cannot use a
       key cutoff. Verify short and wide calls under the same grant
       and the original memory ceiling.
@@ -396,41 +400,41 @@ That ledger preserves earlier results, decisions and exceptions.
       for new mechanisms. Record observed work and any remaining gaps.
 
     1. **Selective joins and late payloads (5, 9, 11).** Eleven cases
-       account for 1.240 s. Q07, Q09 and Q21 now reduce chains on workers.
+       account for 1.268 s. Q07, Q09 and Q21 now reduce chains on workers.
        Check where a large build precedes a selective probe. Test moving
        a proven key restriction ahead of index construction. Q03, Q05 and
        Q10 now report four operator workers on independent fixtures.
        [Range preparation](../benchmarks/overall-workload-2026-12-22/shared-build-ranges/README.md)
        does not yet eliminate unnecessary build keys.
-    2. **Repeated inputs and subqueries (5, 9, 12).** Nine cases account
-       for 0.651 s. Replay and conditional existence checks can now use
+    2. **Direct joins, outer joins and fanout (5, 14).** Twenty-two cases
+       account for 0.605 s. Measure index construction separately from
+       probing. Preserve build tails, duplicate order and floating updates.
+    3. **Repeated inputs and subqueries (5, 9, 12).** Nine cases account
+       for 0.575 s. Replay and conditional existence checks can now use
        range workers. Test reducing state before key output for selective
        group filters. Preserve the validation of discarded values, group
        identity and overflow. Q18 is a control for high discard rates.
-    3. **Direct joins, outer joins and fanout (5, 14).** Twenty-two cases
-       account for 0.622 s. Measure index construction separately from
-       probing. Preserve build tails, duplicate order and floating updates.
     4. **Grouping and DISTINCT (7).** Thirty common cases account for
-       0.556 s. Ordered decimal groups now merge at shared boundaries.
+       0.560 s. Ordered decimal groups now merge at shared boundaries.
        Check shard ownership and serial finalization on high-cardinality
        and skewed inputs. The earlier
        [pair table](../benchmarks/overall-workload-2026-12-22/grouped-integer-pairs/README.md)
        lost the complete comparison.
-    5. **Wide scans (10).** Four cases account for 0.449 s. Test projected
+    5. **Wide scans (10).** Four cases account for 0.448 s. Test projected
        reductions over encoded spans before allocating row buffers.
-    6. **Lookups and filters (11).** Nineteen cases account for 0.218 s.
+    6. **Lookups and filters (11).** Nineteen cases account for 0.219 s.
        Compare segment pruning with actual rows and values touched.
     7. **Decimal and conditional reductions (7, 10).** Q06 and Q12
-       account for 0.173 s. Identify shared conditions before generating
+       account for 0.175 s. Identify shared conditions before generating
        temporary columns. Check selected decimal inputs that still require
        scalar work. DataFusion disagreed on Q01. Keep it outside
        four-engine totals.
-    8. **Sets (12).** Two cases account for 0.109 s. Check repeated
+    8. **Sets (12).** Two cases account for 0.105 s. Check repeated
        membership probes while preserving first occurrence and NULLs.
-    9. **Top-K (8).** Nine cases account for 0.094 s. Integer ranks now
+    9. **Top-K (8).** Nine cases account for 0.097 s. Integer ranks now
        include text and binary payloads. Check the remaining cost of
        gathering sparse winners on direct Vortex.
-    10. **Windows (13).** One case accounts for 0.036 s. Verify partition
+    10. **Windows (13).** One case accounts for 0.035 s. Verify partition
         and peer reuse on broader independent fixtures before more trials.
     11. **Shared request overhead (15).** Keep static binding parked.
         SQL declaration and other work in collection together cost

@@ -1,7 +1,7 @@
 # Overall workload, December 22
 
-The [text prefix workers](text-prefix-workers/README.md) build is the
-current four-input reference. The [timing table](text-prefix-workers/timings.md)
+The [shared witness partials](shared-witness-partials/README.md) build is the
+current four-input reference. The [timing table](shared-witness-partials/timings.md)
 covers all 111 statements per input, plus the 109 answers comparable
 across all four engines. Every row below keeps the original timing
 decision and links to its own parent and measurements.
@@ -39,6 +39,7 @@ decision and links to its own parent and measurements.
 | [Shared build ranges](shared-build-ranges/README.md) | Shared worker grants | 6.962321 | 7.358045 | Retain |
 | [Shared group prefixes](shared-group-prefixes/README.md) | Shared build ranges | 6.791489 | 7.199101 | Retain |
 | [Text prefix workers](text-prefix-workers/README.md) | Shared group prefixes | 6.504841 | 6.901606 | Retain |
+| [Shared witness partials](shared-witness-partials/README.md) | Text prefix workers | 6.436335 | 6.835060 | Retain |
 
 ### CPU and parallelism
 
