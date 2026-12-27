@@ -3,7 +3,9 @@
 This diagnostic runs only after separate authorization. It leaves the scored
 [overall workload](../README.md) and its decision files unchanged. The
 [December 26 report](../../../../docs/benchmarks/overall-workload-2026-12-22/worker-occupancy/README.md)
-covers the two settings and all 111 cases.
+covers the two settings and all 111 cases. The
+[three-setting report](../../../../docs/benchmarks/overall-workload-2026-12-22/worker-scaling/README.md)
+adds the single-worker control on each of the four ShardLoom inputs.
 
 ## Worker scaling
 
@@ -25,6 +27,16 @@ rival receipts in this run. The original comparison still accepts the
 recorded pair of diagnostic hashes from the
 [initial harness](https://github.com/depsilon/shardloom/tree/6c25444a70f3fab1dbea8e19673e8666c60bea46/benchmarks/traditional_analytics/query_surface/overall_workload/cpu).
 All inputs in any one export must share the same diagnostic.
+
+The scaling export also writes `families.csv`. It pairs verified requests
+by input, profile, memory budget and case. Speedup is earlier elapsed time
+divided by later elapsed time. CPU ratio is later process CPU divided by
+earlier process CPU. Average cores equal total CPU divided by total elapsed
+time. A ratio above one for both speedup and CPU means faster completion
+at greater CPU cost. The last two columns count calls that took longer
+and consumed more CPU, then sum their extra elapsed time. Each clock spans
+SQL declaration through Arrow return. The separate session records retain
+imports, context creation and registration.
 
 ## Measure
 

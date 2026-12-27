@@ -45,6 +45,31 @@ def fixture():
 
 
 class OverallWorkloadTests(unittest.TestCase):
+    def test_cpu_scaling_pairs_by_input_and_budget_and_uses_weighted_clocks(self):
+        from query_surface.overall_workload.cpu.scaling import breakdown, paired
+
+        def observation(mode, budget, wall, cpu):
+            return dict(engine="ShardLoom", format="Parquet", policy=mode, family="Joins",
+                        profile="uniform", budget_mib=budget, case="inner", status="pass", detail="",
+                        sql_to_arrow_wall_ns=wall, sql_to_arrow_process_ns=cpu)
+
+        rows = [observation("one", 256, 100, 100), observation("one", 2048, 20, 20),
+                observation("four", 2048, 5, 20), observation("four", 256, 55, 145),
+                observation("auto", 256, 30, 200), observation("auto", 2048, 6, 30)]
+        one_four, four_auto, one_auto = breakdown(rows)
+        self.assertEqual(one_four["speedup"], 2)
+        self.assertEqual(one_four["after_cores"], 165 / 60)
+        self.assertEqual(four_auto["cpu_added_ns"], 65)
+        self.assertEqual(four_auto["slower_more_cpu"], 1)
+        self.assertEqual(four_auto["extra_elapsed_ns"], 1)
+        self.assertEqual(one_auto["elapsed_saved_ns"], 84)
+        for invalid in (rows[:-1], rows + [rows[-1]],
+                        [*rows[:-1], dict(rows[-1], format="ORC")],
+                        [*rows[:-1], dict(rows[-1], family="Grouping")],
+                        [*rows[:-1], dict(rows[-1], status="mismatch")]):
+            with self.assertRaises(ValueError):
+                list(paired(invalid, "four", "auto"))
+
     def test_scaling_rejects_wrong_grants_and_sibling_engine_requests(self):
         from query_surface.overall_workload.cpu import cpu_study
         self.assertEqual(tuple(cpu_study.policies("ShardLoom", True)), ("one", "four", "auto"))
@@ -71,15 +96,28 @@ class OverallWorkloadTests(unittest.TestCase):
                     cpu_study.validate_grant({**fields, field: bad}, mode, 10, 256)
 
     def test_unscored_cpu_requests_reconcile_with_sessions_and_complete_workload(self):
+        for scaling in (False, True):
+            with self.subTest(scaling=scaling):
+                self.check_cpu_receipts(scaling)
+
+    def check_cpu_receipts(self, scaling):
+        from query_surface.overall_workload.cpu import cpu_study, scaling as scale
+        from query_surface.overall_workload.packet import digest
         report = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
-        folder = report / "worker-occupancy"
-        from query_surface.overall_workload.cpu.cpu_study import PAIRED_DIAGNOSTIC
+        folder = report / ("worker-scaling" if scaling else "worker-occupancy")
         identity = json.loads((folder / "identity.json").read_text())
-        self.assertEqual(identity["diagnostic"], PAIRED_DIAGNOSTIC)
+        scripts = Path(cpu_study.__file__).parent
+        expected = ({name: digest(scripts / name) for name in ("cpu_study.py", "cpu_worker.py")}
+                    if scaling else cpu_study.PAIRED_DIAGNOSTIC)
+        self.assertEqual(identity["diagnostic"], expected)
         receipts = identity["receipts"]
-        self.assertEqual(len(receipts), 7)
-        runs = {(r["engine"], r["format"], mode) for r in receipts for mode in ("four", "auto")}
-        self.assertEqual(len(runs), 14)
+        formats = {"Parquet", "Direct Vortex", "ORC", "Arrow IPC"}
+        sources = {("ShardLoom", kind) for kind in formats}
+        if not scaling:
+            sources.update((name, "Parquet") for name in ("Polars", "DuckDB", "DataFusion"))
+        self.assertCountEqual([(r["engine"], r["format"]) for r in receipts], sources)
+        runs = {(engine, kind, mode) for engine, kind in sources
+                for mode in cpu_study.policies(engine, scaling)}
 
         def read(path):
             with path.open(newline="") as stream:
@@ -94,10 +132,11 @@ class OverallWorkloadTests(unittest.TestCase):
                 self.assertGreaterEqual(min(values), 0)
                 self.assertEqual(int(r[total + measure]), sum(values))
 
-        cases = list(map(metadata, read(report / "shared-chain-reductions" / "cases.csv")))
+        trial = "shared-worker-grants" if scaling else "shared-chain-reductions"
+        cases = list(map(metadata, read(report / trial / "cases.csv")))
         requests = read(folder / "requests.csv")
         sessions = read(folder / "sessions.csv")
-        self.assertEqual((len(requests), len(sessions)), (1554, 84))
+        self.assertEqual((len(requests), len(sessions)), (111 * len(runs), 6 * len(runs)))
         for engine, source, mode in runs:
             def subset(rows):
                 return [v for v in rows if (v["engine"], v["format"], v["policy"]) == (engine, source, mode)]
@@ -111,7 +150,7 @@ class OverallWorkloadTests(unittest.TestCase):
                 reconcile(r, "setup", ("import", "context", "registration"))
             for r in samples:
                 reconcile(r, "sql_to_arrow", ("declaration", "execution_to_arrow"))
-                self.assertEqual(r["lanes"], "4" if mode == "four" else "10")
+                self.assertEqual(r["lanes"], {"one": "1", "four": "4", "auto": "10"}[mode])
                 if r["case"] == "monthly_like":
                     self.assertEqual(r["status"], "semantics")
                     rounding = "nearest-even" if engine == "DuckDB" else "truncating"
@@ -135,8 +174,20 @@ class OverallWorkloadTests(unittest.TestCase):
             if engine == "ShardLoom" and source == "Parquet":
                 self.assertEqual([sum(int(r["sql_to_arrow_" + field]) for r in samples)
                                   for field in ("wall_ns", "process_ns")],
-                                 [7_744_242_958, 21_689_334_000] if mode == "four"
-                                 else [6_292_313_421, 32_115_638_000])
+                                 ({
+                                     "one": [16_732_225_626, 16_707_772_000],
+                                     "four": [7_887_098_786, 22_645_272_000],
+                                     "auto": [6_071_667_126, 32_025_336_000],
+                                 } if scaling else {
+                                     "four": [7_744_242_958, 21_689_334_000],
+                                     "auto": [6_292_313_421, 32_115_638_000],
+                                 })[mode])
+        if scaling:
+            groups = read(folder / "families.csv")
+            self.assertEqual(len(groups), 120)
+            self.assertEqual(groups, [{k: str(v) for k, v in group.items()}
+                                      for group in scale.breakdown(requests)])
+            return
         trace = read(folder / "collection.csv")
         self.assertEqual(len(trace), 72)
         expected = {(v["profile"], v["case"]) for v in trace}
@@ -853,6 +904,12 @@ if loaded:
                 "Vortex": (12_069_416_917, 12_575_490_540),
                 "ORC": (10_508_607_417, 10_893_378_791),
                 "IPC": (6_730_805_545, 7_112_605_589),
+            }),
+            ("shared-prefix-workers", "shared-worker-grants", "drop", {
+                "ShardLoom": (7_170_468_500, 7_583_848_004),
+                "Vortex": (12_086_751_576, 12_606_676_958),
+                "ORC": (10_666_985_915, 11_072_793_453),
+                "IPC": (6_985_565_128, 7_399_493_131),
             }),
         ]:
             with self.subTest(trial=name):

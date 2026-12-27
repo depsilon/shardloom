@@ -23,6 +23,18 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 operation grants and workflow scaling on December 26
+
+- [x] [Repaired the grant](../benchmarks/overall-workload-2026-12-22/shared-worker-grants/README.md)
+  on aggregate rescans, provider drivers and nested callbacks. The same
+  retained aggregate followed grants of one, two and four. Metadata
+  answers requested no temporary provider drivers. The original timing
+  loss stays visible. The verified repair becomes the next parent.
+- [x] [Verified all 1,332 workflow observations](../benchmarks/overall-workload-2026-12-22/worker-scaling/README.md)
+  across 72 sessions on Parquet, direct Vortex, ORC and IPC. The
+  independent CPU measurements show unfilled capacity and requests
+  where extra CPU made the workflow slower. Scaling remains open.
+
 #### Item 20 bounded ordering and source handoff on December 26
 
 - [x] The [ordering trial](../benchmarks/overall-workload-2026-12-22/shared-prefix-workers/README.md)
