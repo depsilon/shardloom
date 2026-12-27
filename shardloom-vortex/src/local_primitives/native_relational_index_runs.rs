@@ -7,7 +7,11 @@ use super::super::{
     native_relational_batch::{Batch, Table, failed},
     native_relational_matches::IntegerKey,
 };
-use super::{JoinKeys, Ordinals, integer::MIN_KEYS, rank::Ranked};
+use super::{
+    JoinKeys, Ordinals,
+    integer::{BuildSlots, MIN_KEYS},
+    rank::Ranked,
+};
 use crate::resident_session::NativeExecutionContext;
 use shardloom_core::Result;
 use std::{ops::Range, sync::Arc};
@@ -18,6 +22,12 @@ struct Run {
 }
 
 enum Layout {
+    // Exact key -> first-occurrence ordinal. Each summary has one value
+    // per distinct key, with no implication about the input's row order.
+    Summary {
+        slots: BuildSlots,
+        bounds: (i64, i64),
+    },
     Sparse(ReservedVec<Run>),
     Positioned {
         keys: Ranked,
@@ -37,6 +47,18 @@ pub(crate) struct Runs {
 }
 
 impl Runs {
+    pub(super) fn summary(slots: BuildSlots, count: usize, bounds: (i64, i64)) -> JoinKeys {
+        JoinKeys::Runs(Arc::new(Self {
+            count,
+            rows: count,
+            layout: Layout::Summary { slots, bounds },
+        }))
+    }
+
+    pub(super) fn physically_ordered(&self) -> bool {
+        matches!(self.layout, Layout::Sparse(_) | Layout::Ranked { .. })
+    }
+
     pub(super) fn positioned(
         keys: Ranked,
         starts: ReservedVec<u32>,
@@ -74,6 +96,7 @@ impl Runs {
 
     pub(super) fn retained_bytes(&self) -> Result<u64> {
         match &self.layout {
+            Layout::Summary { slots, .. } => bytes::<u32>(slots.capacity()),
             Layout::Sparse(owners) => bytes::<Run>(owners.values.capacity()),
             Layout::Positioned {
                 keys,
@@ -97,6 +120,7 @@ impl Runs {
 
     pub(in super::super) fn bounds(&self) -> (i64, i64) {
         match &self.layout {
+            Layout::Summary { bounds, .. } => *bounds,
             Layout::Ranked { keys, .. } | Layout::Positioned { keys, .. } => keys.bounds(),
             Layout::Sparse(owners) => {
                 let first = owners.values[0].key;
@@ -111,6 +135,7 @@ impl Runs {
             Layout::Ranked { keys, .. } | Layout::Positioned { keys, .. } => {
                 return keys.entry(key);
             }
+            Layout::Summary { slots, .. } => return slots.entry(key),
             Layout::Sparse(owners) => &owners.values,
         };
         if runs[0].key < runs[self.len() - 1].key {
@@ -127,6 +152,7 @@ impl Runs {
 
     fn start(&self, entry: usize) -> usize {
         match &self.layout {
+            Layout::Summary { .. } => entry,
             Layout::Positioned { starts, .. } => starts.values[entry] as usize,
             Layout::Sparse(owners) => owners.values[entry].start,
             Layout::Ranked { starts, .. } => starts.as_ref().map_or(entry, |v| v.values[entry]),
@@ -360,7 +386,7 @@ impl Sequence {
                     }
                 }
                 Layout::Sparse(owners) => owners.values.push(Run { key, start }),
-                Layout::Positioned { .. } => return Err(super::failed()),
+                Layout::Positioned { .. } | Layout::Summary { .. } => return Err(super::failed()),
             }
             count += 1;
             Ok(())

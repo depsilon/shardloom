@@ -101,6 +101,69 @@ fn filtered_probe_lends_membership_without_reordering_or_deduplicating() {
 }
 
 #[test]
+fn proven_build_filter_keeps_the_requested_lanes_and_source_order() {
+    // Both the filtered probe and the other child have one tiny batch.
+    // Only the filtered build can supply multiple workers.
+    let probe = key_fixture(&[Some(3), None, Some(3), Some(8)]);
+    let child = key_fixture(&[Some(7), Some(7), Some(-2)]);
+    let keys: Vec<_> = (0..32768)
+        .map(|i| {
+            if i % 7 == 0 {
+                None
+            } else {
+                Some((i * 2 + 1) % 131)
+            }
+        })
+        .collect();
+    let build = grouped_key_fixture(&keys, 4096);
+    let files = [&probe, &child, &build];
+    let plan = query(
+        probe.scan(&["n", "other"], Some(equal("n", 3))),
+        child.scan(&["n", "other"], None),
+        build.scan(&["n", "other", "text"], None),
+    );
+    for lanes in [1, 4, 2] {
+        let prepared = prepare_with_resources(
+            &files,
+            &plan,
+            VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(lanes, 1).unwrap(),
+        );
+        assert_eq!(admitted(&prepared), Some(4));
+        let start = prepared.snapshot().memory.reserved_bytes;
+        let token = CancellationToken::default();
+        let result = prepared.for_each_batch(&token, |_, ctx| {
+            token.cancel();
+            ctx.check_cancelled()
+        });
+        assert!(result.is_err() && token.is_cancelled());
+        assert_eq!(prepared.snapshot().completed_executions, 0);
+        #[cfg(debug_assertions)]
+        let obs = Observation::start();
+        let out = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        assert_eq!(
+            json_rows(&out),
+            [(0, 0), (0, 1), (2, 0), (2, 1)]
+                .map(|(position, child)| json!({"position":position,"child":child,"value":"λ-3"}))
+        );
+        assert!(out.execution.native_io_certificate.is_certified());
+        let input = out.execution.input.as_ref().unwrap();
+        assert!(input.end_of_input_observed && input.output_ownership_detached);
+        assert_eq!(input.join_build_rows_detached, 3);
+        #[cfg(debug_assertions)]
+        assert_eq!(obs.finish().captured_probe_filters, 1);
+        assert_eq!(out.execution.operator_workers, lanes as u64);
+        drop(out);
+        prepared
+            .session
+            .shared_memory_pool()
+            .reclaim_optional_memory();
+        assert_eq!(prepared.snapshot().memory.reserved_bytes, start);
+    }
+}
+
+#[test]
 fn probe_domain_declines_outer_join_wrong_origin_and_unrestricted_scan() {
     let probe = key_fixture(&[Some(3), Some(3)]);
     let child = key_fixture(&[Some(7), Some(1), Some(7)]);

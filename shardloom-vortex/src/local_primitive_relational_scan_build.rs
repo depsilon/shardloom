@@ -45,21 +45,12 @@ impl Operator for Build {
 
 pub(in crate::local_primitives::prepared_relational) fn try_build_records(
     stage: &Execution<'_, '_, '_>,
+    chain: &ScanPath<'_, '_>,
     right: &Node,
     join: &mut Join<'_>,
 ) -> Result<bool> {
     let context = stage.context;
-    #[cfg(test)]
-    if super::super::join_cost::is_active() {
-        return Ok(false);
-    }
-    if context.compute_lanes() < 2 || stage.parameter.is_some() {
-        return Ok(false);
-    }
     let Some(keys) = join.range_keys(&right.fields) else {
-        return Ok(false);
-    };
-    let Some(chain) = ScanPath::build(stage.prepared, right, &[]) else {
         return Ok(false);
     };
     let Some(mut admitted) = chain.admit(stage.prepared, context, stage.metrics)? else {
@@ -91,7 +82,7 @@ pub(in crate::local_primitives::prepared_relational) fn try_build_records(
     let mut parts = PositionParts::new(admitted.ranges.task_count(), context)?;
     native_pipeline::record_operator(metrics)?;
     admitted.execute(
-        &chain,
+        chain,
         stage.prepared,
         context,
         metrics,

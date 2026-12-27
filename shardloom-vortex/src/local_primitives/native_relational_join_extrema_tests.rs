@@ -179,7 +179,7 @@ fn extrema_preserve_exact_candidate_semantics_for_both_operand_orders_and_owners
 }
 
 #[test]
-fn unordered_build_slots_update_both_extrema_in_place_after_hash_growth() {
+fn unordered_build_slots_update_both_extrema_without_hash_replay() {
     let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
     let memory = session.memory().clone();
     session
@@ -209,7 +209,7 @@ fn unordered_build_slots_update_both_extrema_in_place_after_hash_growth() {
                     bound.build(records(chunk, part != 0), context, 256)?;
                 }
                 #[cfg(debug_assertions)]
-                assert_eq!(observation.finish().row_index_lookups, 251);
+                assert_eq!(observation.finish().row_index_lookups, 0);
                 assert!(bound.index.has_build_slots());
                 let mut output = Vec::new();
                 bound.consume(records(&probe, false), context, 1, &mut |array| {

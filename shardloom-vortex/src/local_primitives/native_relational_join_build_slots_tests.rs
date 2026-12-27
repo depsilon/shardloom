@@ -56,7 +56,12 @@ fn compact_unordered_build_preserves_pairs_and_limits_exact_hash_probes() {
                 assert_eq!(join.join_work()?.runtime_filter.build_keys, 2048);
                 #[cfg(debug_assertions)]
                 assert!(
-                    counts.row_index_lookups == 2048,
+                    counts.row_index_lookups
+                        == if matches!(kind, Kind::LeftSemi | Kind::LeftAnti) {
+                            0
+                        } else {
+                            2048
+                        },
                     "{kind:?} performed {} build lookups",
                     counts.row_index_lookups
                 );
@@ -65,6 +70,105 @@ fn compact_unordered_build_preserves_pairs_and_limits_exact_hash_probes() {
             .unwrap();
         assert_eq!(memory.snapshot().reserved_bytes, 0);
     }
+}
+
+#[test]
+fn merged_summaries_reuse_complete_slots_but_hash_disjoint_ranges() {
+    let session = ResidentVortexSession::new(32 << 20, 4).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            for start in [i64::MIN, -2055, i64::MAX - 4094] {
+                for disjoint in [false, true] {
+                    let mut rows = shuffled(start);
+                    if disjoint {
+                        rows.extend(shuffled(20_000));
+                    }
+                    let binding = signed_spec(Kind::Left);
+                    let mut join = Join::bound(&binding, &probe_schema(), context.memory())?;
+                    assert!(join.bind_counts(CountTarget::Build, context)?.is_none());
+                    let build = join.witness_build().unwrap();
+                    #[cfg(debug_assertions)]
+                    let observation =
+                        crate::local_primitives::native_relational_observation::Session::start();
+                    for (i, page) in rows.chunks(4096).enumerate() {
+                        let mut range = build.begin(context.memory())?;
+                        build.consume(&mut range, signed_input(page, i * 4096, 0), context)?;
+                        join.merge_witnesses(range, context)?;
+                    }
+                    join.finish_build(Some(&probe_schema()), context)?;
+                    #[cfg(debug_assertions)]
+                    assert_eq!(observation.finish().row_index_lookups > 0, disjoint);
+                    let report = join.join_work()?.runtime_filter;
+                    assert_eq!(report.ordered_range_builds, 0);
+                    assert_eq!(join.index.unique_rows(), if disjoint { 4096 } else { 2048 });
+                    assert_eq!(
+                        join.index.runs().map(|runs| runs.bounds()),
+                        (!disjoint).then_some((start, start + 4094))
+                    );
+                    let keys = &join.counts().unwrap().keys;
+                    for key in [start, start + 1, start + 4094, 20_000, 20_001, 24_094] {
+                        let expected = rows.iter().filter(|row| **row == Some(key)).count();
+                        let actual = keys
+                            .lookup(&join.index, key, context)?
+                            .map_or(0, |i| *keys.value(i));
+                        assert_eq!(actual, expected as u64);
+                    }
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn summary_page_width_is_independent_of_the_completed_directory_density() {
+    // The first page spans far more keys than it contains. Subsequent
+    // pages fill the interval. Ordinary joins still need their link index.
+    let session = ResidentVortexSession::new(32 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let rows = (0..65_536)
+                .map(|i| Some(((i * 1531 + 17) % 32_768) * 3 - 8))
+                .collect::<Vec<_>>();
+            let binding = signed_spec(Kind::LeftSemi);
+            for chunks in [1, 64] {
+                let mut join = Join::bound(&binding, &probe_schema(), context.memory())?;
+                for (i, page) in rows.chunks(1024).take(chunks).enumerate() {
+                    join.build(signed_input(page, i * 1024, 0), context, 128)?;
+                    assert!(join.index.has_build_slots());
+                }
+                let before = memory.snapshot().reserved_bytes;
+                let shared = join.into_shared(&probe_schema(), context)?;
+                assert!(memory.snapshot().reserved_bytes < before);
+                assert_eq!(shared.index.runs().is_some(), chunks == 64);
+                assert_eq!(shared.index.unique_rows(), (chunks * 1024).min(32_768));
+                let left = [Some(-8), Some(-7), None, rows[0], rows[1024], Some(100_000)];
+                let mut actual = Vec::new();
+                shared.consume_shared(signed_input(&left, 0, 0), context, 8, &mut |batch| {
+                    actual.extend(pairs(&batch));
+                    Ok(())
+                })?;
+                assert_eq!(
+                    actual,
+                    reference(&left, &rows[..chunks * 1024], Kind::LeftSemi)
+                );
+            }
+            let page = Batch::new(
+                signed_input(&rows[..1024], 0, 0),
+                &binding.right_keys,
+                context,
+            )?;
+            let mut ordinary = RowIndex::new(context.memory())?;
+            ordinary.admit_build_slots(page.key(0)?, context.cancellation())?;
+            assert!(!ordinary.has_build_slots());
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+    assert_eq!(memory.snapshot().denied_reservations, 0);
 }
 
 #[test]

@@ -1,5 +1,5 @@
-//! Direct addressing by exact entry number. During build only positive hits
-//! are authoritative. A sealed directory can also prove absence.
+//! Direct addressing by exact entry number. A partial directory supplies
+//! positive hits. A complete directory can also prove absence.
 
 use super::super::{
     native_capacity::{bytes, has_headroom},
@@ -23,6 +23,7 @@ pub(super) struct BuildSlots {
 impl BuildSlots {
     pub(super) fn prepare(
         key: &KeyColumn,
+        summary: bool,
         memory: &shardloom_exec::live_memory::LiveMemoryPool,
         cancellation: &shardloom_exec::compute_pool::CancellationToken,
     ) -> Result<Option<Self>> {
@@ -43,7 +44,12 @@ impl BuildSlots {
         {
             return Ok(None);
         }
-        let limit = values.len().saturating_mul(32).min(MAX_SLOTS);
+        // A summary can consume several delivery pages from one read
+        // before the full set of keys is known. Allow four pages of the
+        // ordinary sizing estimate. The pool limit still applies here,
+        // and sealing checks density against the actual distinct count.
+        let pages = if summary { 4 } else { 1 };
+        let limit = values.len().saturating_mul(pages * 32).min(MAX_SLOTS);
         let Some((low, span)) = owner.bounded_integer_range(limit, cancellation)? else {
             return Ok(None);
         };
@@ -74,9 +80,17 @@ impl BuildSlots {
         (entry != u32::MAX).then_some(entry as usize)
     }
 
+    pub(super) fn slot(&mut self, key: i64) -> Option<&mut u32> {
+        let offset = self.offset(key)?;
+        self.entries.values.get_mut(offset)
+    }
+
+    pub(super) fn capacity(&self) -> usize {
+        self.entries.values.capacity()
+    }
+
     pub(super) fn remember(&mut self, key: i64, entry: usize) {
-        if let Some(offset) = self.offset(key)
-            && let Some(slot) = self.entries.values.get_mut(offset)
+        if let Some(slot) = self.slot(key)
             && let Ok(entry) = u32::try_from(entry)
         {
             *slot = entry;
