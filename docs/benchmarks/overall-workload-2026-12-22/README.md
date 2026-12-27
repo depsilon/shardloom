@@ -1,7 +1,7 @@
 # Overall workload, December 22
 
-The [live reader reductions](shared-live-reductions/README.md) build is the
-current four-input reference. The [timing table](shared-live-reductions/timings.md)
+The [batch progress checks](shared-batch-progress/README.md) build is the
+current four-input reference. The [timing table](shared-batch-progress/timings.md)
 covers all 111 statements per input, plus the 109 answers comparable
 across all four engines. Every row below keeps the original timing
 decision and links to its own parent and measurements.
@@ -62,12 +62,13 @@ decision and links to its own parent and measurements.
 | [Range handoffs](shared-range-handoff/README.md) | Shared claims | 5.997128 | 6.400982 | Drop |
 | [Shared ordering bound](shared-ranking-cutoff/README.md) | Shared claims | 6.002024 | 6.410201 | Retain CPU change, timing loss preserved |
 | [Live reader reductions](shared-live-reductions/README.md) | Shared ordering bound | 5.964179 | 6.367579 | Retain |
+| [Batch progress checks](shared-batch-progress/README.md) | Live reader reductions | 5.697568 | 6.093148 | Retain |
 
 ### CPU and parallelism
 
-The [live reader check by family](worker-scaling-live/README.md#cpu-use-by-family-and-input)
-verified 1,332 calls. Four workers averaged 83.8% and automatic averaged
-66.4%. The [full worker trace](worker-entire-study/README.md) separates
+The [batch progress check by family](worker-scaling-progress/README.md#cpu-use-by-family-and-input)
+verified 1,332 calls. Four workers averaged 84.3% and automatic averaged
+66.9%. The [full worker trace](worker-entire-study/README.md) separates
 limited grants, idle workers, time in tasks without CPU and work
 outside the measured stages. The [handoff trial](worker-scaling-handoff/README.md)
 increased the peak number of workers on 59 ORC calls without a

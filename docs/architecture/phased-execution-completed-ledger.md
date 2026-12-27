@@ -23,6 +23,13 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 shared row progress on December 27
+
+- [x] [Check progress at bounded batch and collision boundaries](../benchmarks/overall-workload-2026-12-22/shared-batch-progress/README.md).
+  Retain `fb962db69`. Parquet SQL through Arrow fell by 274.430 ms
+  across 111 calls. All four workflows and the separate [1,332 CPU checks](../benchmarks/overall-workload-2026-12-22/worker-scaling-progress/README.md)
+  passed. Aggregate CPU use reached 84.3% at four and 66.9% at ten.
+
 #### Item 20 worker use on live readers on December 27
 
 - [x] [Lend owned batches to ready workers](../benchmarks/overall-workload-2026-12-22/shared-live-reductions/README.md).
