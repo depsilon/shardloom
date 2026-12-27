@@ -318,6 +318,11 @@ impl Program {
         self.set_count = Some(Arc::new(count));
     }
 
+    #[cfg(feature = "vortex-write")]
+    pub(super) fn restore_set_input(&mut self) {
+        self.set_count = None;
+    }
+
     /// Binding may fold aliases while this program still has a single owner.
     /// Neither measure identity nor the merge proof depends on output names.
     pub(super) fn unique_output_fields(&mut self) -> Option<&mut [(String, DType)]> {

@@ -17,6 +17,8 @@ use vortex::array::dtype::PType;
 
 #[path = "local_primitive_relational_aggregate_bind.rs"]
 mod aggregate;
+#[cfg(feature = "vortex-write")]
+pub(super) use aggregate::{SpillSet, restore_set_input};
 #[path = "local_primitive_relational_cross_bind.rs"]
 mod cross;
 #[path = "local_primitive_relational_dynamic_bind.rs"]

@@ -87,14 +87,33 @@ impl Binder<'_> {
             left,
             right,
         };
-        let NodeKind::Aggregate { input, spec, .. } = &mut consumer.kind else {
+        let NodeKind::Aggregate {
+            input,
+            spec,
+            #[cfg(feature = "vortex-write")]
+            spill_set,
+            ..
+        } = &mut consumer.kind
+        else {
             return Err(failed("set count requires an aggregate"));
         };
+        #[cfg(feature = "vortex-write")]
+        {
+            use super::super::SpillSet;
+            self.charge(std::mem::size_of::<SpillSet>())?;
+            *spill_set = Some(Box::new(SpillSet {
+                input: std::mem::replace(input, Box::new(source)),
+                replay: single.map(|(index, _)| (index, self.batch_sources.values[index].usage)),
+            }));
+        }
+        #[cfg(not(feature = "vortex-write"))]
+        {
+            **input = source;
+        }
         if let Some((index, usage)) = single {
             self.batch_sources.values[index].usage = usage;
         }
         spec.bind_set_count(count);
-        **input = source;
         Ok(())
     }
 }

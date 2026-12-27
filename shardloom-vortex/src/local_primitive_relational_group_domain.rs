@@ -125,6 +125,7 @@ fn grouped<'a>(right: &'a Node, outer: &Spec) -> Option<(&'a Node, &'a Program)>
         spec,
         expansion: None,
         count_partial: false,
+        ..
     } = &right.kind
     else {
         return None;

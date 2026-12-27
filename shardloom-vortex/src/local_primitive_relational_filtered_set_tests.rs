@@ -4,6 +4,9 @@ use super::*;
 use crate::relational_query::VortexRelationalPlan as Plan;
 use serde_json::{Value, json};
 
+#[path = "local_primitive_relational_filtered_set_spill_tests.rs"]
+mod spill;
+
 const K: [Option<i64>; 10] = [
     Some(9),
     Some(2),

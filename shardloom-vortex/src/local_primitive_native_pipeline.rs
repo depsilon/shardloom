@@ -276,6 +276,7 @@ fn absorb_output_aliases(node: &mut Node) {
             spec,
             expansion: None,
             count_partial: false,
+            ..
         } if provider::single_file(input).is_none() => {
             let Some(fields) = spec.unique_output_fields() else {
                 return;
