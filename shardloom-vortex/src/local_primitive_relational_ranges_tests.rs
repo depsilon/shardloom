@@ -182,6 +182,7 @@ fn one_cursor_obeys_lane_credits_orders_errors_and_releases_pending_batches() {
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 #[test]
 fn assistance_keeps_every_source_unit_once_and_respects_work_and_memory_limits() {
+    use assist::{Ownership, Schedule};
     let session = ResidentVortexSession::new(64 << 20, 6).unwrap();
     session
         .with_native_execution_context(&CancellationToken::default(), |ctx| {
@@ -189,21 +190,57 @@ fn assistance_keeps_every_source_unit_once_and_respects_work_and_memory_limits()
                 return Ok(());
             };
             let original = plan.ranges.clone();
-            assert_eq!(plan.assist_readers(0, 512, ctx), None);
-            assert_eq!(plan.assist_readers(1_000_000, 512, ctx), None);
-            assert_eq!(plan.assist_readers(262_144, 64 << 20, ctx), None);
-            assert_eq!(plan.ranges, original);
+            for (grain, cost) in [(0, 512), (1_000_000, 512), (262_144, 64 << 20)] {
+                plan.assist_readers(grain, Some(cost), ctx);
+                assert_eq!(plan.schedule, Schedule::Ranges);
+                assert_eq!(plan.ranges, original);
+            }
             let grant = ctx.compute_lanes().min(6);
-            assert_eq!(
-                plan.assist_readers(262_144, 512, ctx),
-                Some(grant.saturating_sub(3))
-            );
-            assert_eq!(plan.workers, grant);
-            assert_eq!(plan.ranges.len(), grant);
-            assert!(plan.ranges.clone().into_iter().flatten().eq(0..3));
-            assert!(plan.ranges.iter().skip(3).all(Range::is_empty));
+            for (fixed, ownership) in [(None, Ownership::Move), (Some(512), Ownership::Split)] {
+                let mut plan = admit(&session, 2_000_000, 3, 4096, 1, ctx)?.unwrap();
+                plan.assist_readers(262_144, fixed, ctx);
+                assert_eq!(
+                    plan.schedule,
+                    Schedule::Assist {
+                        extra: grant.saturating_sub(3),
+                        ownership
+                    }
+                );
+                assert_eq!(plan.workers, grant);
+                assert_eq!(plan.ranges.len(), grant);
+                assert_eq!(plan.summary_count(), grant.min(3));
+                assert!(plan.ranges.clone().into_iter().flatten().eq(0..3));
+                assert!(plan.ranges.iter().skip(3).all(Range::is_empty));
+                // A selected schedule cannot be resplit by a second proof.
+                plan.share_tail(1, 1, 1, ctx);
+                assert!(!plan.claim_tail);
+                plan.assist_readers(1, Some(1), ctx);
+                assert_eq!(
+                    plan.schedule,
+                    Schedule::Assist {
+                        extra: grant.saturating_sub(3),
+                        ownership
+                    }
+                );
+            }
+            // A capillary unit can cover two decoder units. Only moving
+            // the existing state avoids the extra merge at this size.
+            let mut uneven = admit(&session, 3 * 131_072, 3, 4096, 1, ctx)?.unwrap();
+            uneven.assist_readers(262_144, Some(512), ctx);
+            assert_eq!(uneven.schedule, Schedule::Ranges);
+            uneven.assist_readers(262_144, None, ctx);
+            assert!(matches!(
+                uneven.schedule,
+                Schedule::Assist {
+                    ownership: Ownership::Move,
+                    ..
+                }
+            ));
+            assert_eq!(uneven.summary_count(), grant.min(3));
+            assert!(uneven.ranges.into_iter().flatten().eq(0..3));
             let mut many = admit(&session, 20_000_000, 32, 4096, 1, ctx)?.unwrap();
-            assert_eq!(many.assist_readers(262_144, 512, ctx), None);
+            many.assist_readers(262_144, Some(512), ctx);
+            assert_eq!(many.schedule, Schedule::Ranges);
             Ok(())
         })
         .unwrap();
@@ -211,41 +248,29 @@ fn assistance_keeps_every_source_unit_once_and_respects_work_and_memory_limits()
 
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 #[test]
-fn pipeline_only_lends_spare_lanes_to_indivisible_ranges() {
+fn movable_state_respects_reader_supply_pool_limits_and_existing_batch_ownership() {
+    use assist::Schedule;
     let session = ResidentVortexSession::new(64 << 20, 5).unwrap();
     session
         .with_native_execution_context(&CancellationToken::default(), |ctx| {
             let Some(mut plan) = admit(&session, 1 << 20, 3, 4096, 1, ctx)? else {
                 return Ok(());
             };
-            let physical = plan.workers;
-            let pairs = plan.pipeline_readers(ctx);
-            let expected = if physical < 3 {
-                2..3
-            } else {
-                0..ctx.compute_lanes().saturating_sub(3).min(3)
-            };
-            assert_eq!(pairs, expected);
-            assert_eq!(plan.workers, ctx.compute_lanes().min(6));
-            assert_eq!(
-                plan.ranges
-                    .iter()
-                    .map(ExactSizeIterator::len)
-                    .sum::<usize>(),
-                3 + pairs.len()
-            );
-            let mut ranges = plan.ranges.clone();
-            ranges.dedup();
-            assert_eq!(ranges.into_iter().flatten().collect::<Vec<_>>(), [0, 1, 2]);
             let mut short = admit(&session, 65_536, 3, 4096, 1, ctx)?.unwrap();
-            assert!(short.pipeline_readers(ctx).is_empty());
-            let mut plan = admit(&session, 1 << 20, 3, 4096, 1, ctx)?.unwrap();
-            let pool = Arc::clone(&plan.pool);
-            if ctx.compute_lanes() == 2 {
-                return Ok(());
+            short.assist_readers(1, None, ctx);
+            assert_eq!(short.schedule, Schedule::Ranges);
+            let mut cursor = admit(&session, 1 << 20, 3, 4096, 1, ctx)?.unwrap();
+            cursor.schedule = Schedule::Batches;
+            cursor.assist_readers(1, None, ctx);
+            cursor.share_tail(1, 0, 0, ctx);
+            assert_eq!(cursor.schedule, Schedule::Batches);
+            assert!(!cursor.claim_tail);
+            if ctx.compute_lanes() > 2 {
+                let pool = Arc::clone(&plan.pool);
+                let _limit = pool.scope_active_worker_limit(1);
+                plan.assist_readers(1, None, ctx);
+                assert_eq!(plan.schedule, Schedule::Ranges);
             }
-            let _limit = pool.scope_active_worker_limit(1);
-            assert!(plan.pipeline_readers(ctx).is_empty());
             Ok(())
         })
         .unwrap();

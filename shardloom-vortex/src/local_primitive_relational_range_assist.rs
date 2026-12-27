@@ -10,8 +10,27 @@ use std::sync::{
     mpsc::{self, Receiver, SyncSender},
 };
 
+/// The operator proves whether two reductions may overlap. A movable
+/// state always has a single owner, including while it is in a mailbox.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::local_primitives::prepared_relational) enum Ownership {
+    Move,
+    Split,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(in crate::local_primitives::prepared_relational) enum Schedule {
+    /// Each lane owns its assigned ranges.
+    #[default]
+    Ranges,
+    /// A single physical cursor feeds a bounded window of partials.
+    Batches,
+    /// Live cursors can exchange work with available lanes.
+    Assist { extra: usize, ownership: Ownership },
+}
+
 struct Job<T, R> {
-    input: T,
+    input: (Option<R>, T),
     reply: SyncSender<Result<R>>,
 }
 
@@ -55,7 +74,7 @@ impl<T, R> Exchange<T, R> {
     /// queued readers cannot cause a cycle, even with a narrower pool.
     pub(in crate::local_primitives::prepared_relational) fn help(
         &self,
-        reduce: impl Fn(T) -> Result<R>,
+        reduce: impl Fn(Option<R>, T) -> Result<R>,
     ) -> Result<bool> {
         let mut worked = false;
         loop {
@@ -69,13 +88,17 @@ impl<T, R> Exchange<T, R> {
                 self.available
                     .store(active.waiting.values.len(), Ordering::Relaxed);
             }
-            let Ok(Job { input, reply }) = rx.recv() else {
+            let Ok(Job {
+                input: (prior, batch),
+                reply,
+            }) = rx.recv()
+            else {
                 return Ok(worked);
             };
             worked = true;
             // Report an operator failure on the cursor that lent this
             // batch. A helper position has no physical source ordinal.
-            let _ = reply.send(guarded(|| reduce(input)));
+            let _ = reply.send(guarded(|| reduce(prior, batch)));
         }
     }
 }
@@ -98,7 +121,10 @@ impl<T, R> Drop for Reader<'_, T, R> {
 impl<T, R> Reader<'_, T, R> {
     /// A stale availability hint can only keep work local. Ownership
     /// changes under the lock and the one-use mailbox is always empty.
-    fn offer(&self, input: T) -> std::result::Result<Receiver<Result<R>>, T> {
+    fn offer(
+        &self,
+        input: (Option<R>, T),
+    ) -> std::result::Result<Receiver<Result<R>>, (Option<R>, T)> {
         if self.exchange.available.load(Ordering::Relaxed) == 0 {
             return Err(input);
         }
@@ -118,37 +144,54 @@ impl<T, R> Reader<'_, T, R> {
         Ok(rx)
     }
 
-    /// At most one earlier result is in flight. If another portion
-    /// arrives meanwhile, reduce it here before waiting. Always commit
-    /// the earlier result first, including errors at the reader boundary.
+    /// A cursor owns the current state or its pending reply. Independent
+    /// summaries can overlap, but a growing state moves between workers
+    /// without a second copy. In either case consume replies in input
+    /// order, even if a later operation or the decoder has failed.
     pub(in crate::local_primitives::prepared_relational) fn run<S>(
         &self,
+        ownership: Ownership,
         read: impl FnOnce(&mut dyn FnMut(T) -> Result<()>) -> Result<S>,
-        reduce: impl Fn(T) -> Result<R>,
-        mut commit: impl FnMut(R) -> Result<()>,
-    ) -> Result<S> {
+        mut reduce: impl FnMut(Option<R>, T) -> Result<R>,
+        mut combine: impl FnMut(&mut R, R) -> Result<()>,
+    ) -> Result<(S, Option<R>)> {
         let mut pending: Option<Receiver<Result<R>>> = None;
-        let publish = |rx: Receiver<Result<R>>| {
+        let mut state = None;
+        let mut publish = |state: &mut Option<R>, result: Result<R>| {
+            let value = result?;
+            if let Some(current) = state {
+                combine(current, value)
+            } else {
+                *state = Some(value);
+                Ok(())
+            }
+        };
+        let receive = |rx: Receiver<Result<R>>| {
             rx.recv()
                 .map_err(|_| failed("range helper lost its result"))?
         };
-        let report = read(&mut |input| {
+        let report = read(&mut |batch| {
             if let Some(earlier) = pending.take() {
-                let local = guarded(|| reduce(input));
-                commit(publish(earlier)?)?;
-                commit(local?)
-            } else {
-                match self.offer(input) {
-                    Ok(result) => pending = Some(result),
-                    Err(local) => commit(reduce(local)?)?,
+                if ownership == Ownership::Split {
+                    let local = guarded(|| reduce(None, batch));
+                    publish(&mut state, receive(earlier))?;
+                    return publish(&mut state, local);
                 }
-                Ok(())
+                debug_assert!(state.is_none());
+                state = Some(receive(earlier)?);
             }
+            // A late helper is useful even if the first batch ran here.
+            // Transfer all earlier contributions with the next portion.
+            match self.offer((state.take(), batch)) {
+                Ok(result) => pending = Some(result),
+                Err((prior, batch)) => state = Some(reduce(prior, batch)?),
+            }
+            Ok(())
         });
         if let Some(earlier) = pending {
-            commit(publish(earlier)?)?;
+            publish(&mut state, receive(earlier))?;
         }
-        report
+        Ok((report?, state))
     }
 }
 

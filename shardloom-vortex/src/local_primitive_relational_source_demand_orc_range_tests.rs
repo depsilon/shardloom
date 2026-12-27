@@ -188,6 +188,96 @@ fn orc_ordered_ranges_skip_stripes_without_replaying_the_prefix() {
 }
 
 #[test]
+fn grouped_ranges_keep_one_open_table_across_skew_late_keys_and_short_tails() {
+    use super::super::super::aggregate_tests::{aggregate, measure};
+    const UNIT: usize = 330_017;
+    const ROWS: usize = 3 * UNIT + 131_113;
+    // Repeated NULLs, skew and new keys in the very last portion. No
+    // intermediate state is a valid answer or in final presentation order.
+    let key = |row: usize| {
+        if row.is_multiple_of(19) {
+            None
+        } else if row >= ROWS - 31 {
+            Some(i64::try_from(row).unwrap())
+        } else {
+            Some(i64::try_from(if row.is_multiple_of(5) { row % 137 } else { 0 }).unwrap())
+        }
+    };
+    let batch = RecordBatch::try_from_iter([
+        (
+            "g",
+            Arc::new(Int64Array::from_iter((0..ROWS).map(key))) as arrow_array::ArrayRef,
+        ),
+        (
+            "n",
+            Arc::new(Int64Array::from_iter((0..ROWS).map(|row| {
+                (!row.is_multiple_of(7)).then_some(i64::try_from(row % 771).unwrap() - 172)
+            }))) as arrow_array::ArrayRef,
+        ),
+    ])
+    .unwrap();
+    let fixture = Fixture::striped(batch, false, UNIT);
+    let path = &fixture.path;
+    let plan = || {
+        aggregate(
+            VortexRelationalPlan::Scan(VortexRelationalScan {
+                source_uri: DatasetUri::new(path.display().to_string()).unwrap(),
+                projection: ProjectionRequest::Columns(vec![
+                    ColumnRef::new("g").unwrap(),
+                    ColumnRef::new("n").unwrap(),
+                ]),
+                predicate: None,
+            }),
+            &["g"],
+            vec![
+                measure("count", Some("n"), "hits"),
+                measure("sum", Some("n"), "total"),
+                measure("avg", Some("n"), "mean"),
+            ],
+        )
+    };
+    let serial = prepare_lanes(path, plan(), 1, 256 << 20)
+        .collect_jsonl(&CancellationToken::default())
+        .unwrap();
+    let expected = json_rows(&serial);
+    assert!(expected.len() > 160);
+    let baseline = serial.execution.input.as_ref().unwrap();
+    for lanes in [3, 4, 7] {
+        let prepared = prepare_lanes(path, plan(), lanes, 256 << 20);
+        let before = prepared.snapshot().memory.reserved_bytes;
+        let cancelled = CancellationToken::default();
+        cancelled.cancel();
+        assert!(prepared.collect_jsonl(&cancelled).is_err());
+        assert_eq!(prepared.snapshot().memory.reserved_bytes, before);
+        let result = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        assert_eq!(json_rows(&result), expected);
+        let input = result.execution.input.as_ref().unwrap();
+        assert_eq!(input.source_workers, lanes.min(4) as u64);
+        assert_eq!(input.parallel_range_tasks, input.source_workers);
+        assert_eq!(
+            input.persistent_aggregate_states,
+            input.parallel_range_tasks
+        );
+        assert_eq!(input.columnar_rows_decoded, ROWS as u64);
+        assert_eq!(input.aggregate_batches_consumed, input.payload_batches);
+        assert_eq!(
+            input.columnar_data_read_requests,
+            baseline.columnar_data_read_requests
+        );
+        assert_eq!(
+            input.columnar_data_read_bytes,
+            baseline.columnar_data_read_bytes
+        );
+        assert!((input.source_workers..=lanes as u64).contains(&input.operator_workers));
+        assert_eq!(input.operator_workers, result.execution.operator_workers);
+        drop(result);
+        assert_eq!(prepared.snapshot().memory.reserved_bytes, before);
+    }
+}
+
+#[test]
 fn one_cursor_hands_off_a_single_stripe_without_more_reads() {
     use super::super::super::aggregate_tests::{aggregate, measure};
     let rows = 131_073;

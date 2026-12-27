@@ -73,6 +73,10 @@ impl Admission {
         retained: u64,
         context: &NativeExecutionContext<'_>,
     ) {
+        #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+        if self.schedule != super::assist::Schedule::Ranges {
+            return;
+        }
         let lanes = self.workers;
         let units = self.ranges.last().map_or(0, |r| r.end);
         if self.yield_partials

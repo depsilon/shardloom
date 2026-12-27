@@ -50,6 +50,8 @@ pub(crate) struct Admission {
     yield_partials: bool,
     // Only independently mergeable summaries may leave work unassigned.
     claim_tail: bool,
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+    pub(super) schedule: assist::Schedule,
 }
 
 pub(in crate::local_primitives) fn worker_capacity(
@@ -124,6 +126,8 @@ pub(in crate::local_primitives) fn admit_with_budget(
         ranges: split(units, count),
         yield_partials: false,
         claim_tail: false,
+        #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+        schedule: assist::Schedule::Ranges,
         workspace,
     }))
 }
@@ -322,91 +326,79 @@ impl Admission {
         true
     }
 
-    /// Keep a single physical owner per reader. Extra admitted lanes begin
-    /// empty, and a reader can join them when its own range has finished.
-    /// A full second wave already has enough independent work to schedule.
+    /// Ownership and spare capacity are decided together. A live reader
+    /// remains the only owner of its cursor. A leased helper owns either
+    /// its operator's current state or one independent partial.
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
     pub(super) fn assist_readers(
         &mut self,
         target_rows: usize,
-        state_bytes: u64,
+        fixed: Option<u64>,
         context: &NativeExecutionContext<'_>,
-    ) -> Option<usize> {
-        let units = self.ranges.last()?.end;
-        let readers = self.workers;
-        if self.yield_partials
+    ) {
+        use assist::{Ownership, Schedule};
+        if self.schedule != Schedule::Ranges
+            || self.yield_partials
             || self.claim_tail
-            || self.ranges.len() != readers
-            || units < readers
-            || units >= readers.saturating_mul(2)
+            || self.ranges.len() != self.workers
             || target_rows == 0
-            || self.rows / (units as u64) < (target_rows as u64).max(MIN_PARALLEL_ROWS * 8)
         {
-            return None;
+            return;
         }
-        // Each reader can overlap a local summary with an earlier reply.
-        // All payloads remain charged to their original allocation owners.
+        let Some(units) = self.ranges.last().map(|r| r.end) else {
+            return;
+        };
+        let readers = self.workers;
+        // Moving an open table only needs enough work to overlap decoding.
+        // Splitting a summary must also amortize an additional merge.
+        let grain = if fixed.is_some() {
+            target_rows as u64
+        } else {
+            0
+        };
+        // If a full second wave is available, claim real ranges first.
+        if units < readers
+            || units >= readers.saturating_mul(2)
+            || self.rows / (units as u64) < grain.max(MIN_PARALLEL_ROWS * 8)
+        {
+            return;
+        }
+        let (ownership, overlap) = match fixed {
+            Some(bytes) => {
+                // Allow for a pending partial, local summary and merge.
+                (Ownership::Split, bytes.saturating_mul(3))
+            }
+            // Dynamic tables retain their existing allocation credits.
+            // No helper builds a private copy, even with a narrow grant.
+            None => (Ownership::Move, 0),
+        };
         let lanes = worker_capacity(
             readers.saturating_mul(2),
             self.workspace
                 .saturating_add(TASK_RESERVATION_BYTES)
-                .saturating_add(state_bytes.saturating_mul(3)),
+                .saturating_add(overlap),
             u64::MAX,
             context,
         )
         .min(self.pool.active_worker_limit().saturating_add(1));
         if lanes < readers {
-            return None;
+            return;
         }
         self.workers = lanes;
         self.ranges = split(units, lanes);
-        Some(lanes.saturating_sub(units))
+        self.schedule = Schedule::Assist {
+            extra: lanes.saturating_sub(units),
+            ownership,
+        };
     }
 
-    /// A reduction with fewer large physical units than lanes can overlap
-    /// its last readers with their consumers. An uneven window gets a full
-    /// wave of independent units first. Only the tail needs paired tasks.
-    /// Each pair produces exactly one ordered summary.
-    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-    pub(super) fn pipeline_readers(
-        &mut self,
-        context: &NativeExecutionContext<'_>,
-    ) -> Range<usize> {
-        let units = self.ranges.last().map_or(0, |r| r.end);
-        if self.yield_partials
-            || self.ranges.len() != self.workers
-            || units < self.workers
-            || units >= self.workers.saturating_mul(2)
-            || self.rows / (units as u64) < MIN_PARALLEL_ROWS * 8
-        {
-            return 0..0;
+    /// Helper slots never create additional physical ranges or results.
+    pub(super) fn summary_count(&self) -> usize {
+        #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+        if let assist::Schedule::Assist { extra, .. } = self.schedule {
+            return self.task_count() - extra;
         }
-        let lanes = worker_capacity(
-            self.workers.saturating_mul(2),
-            self.workspace.saturating_add(TASK_RESERVATION_BYTES),
-            u64::MAX,
-            context,
-        )
-        .min(self.pool.active_worker_limit().saturating_add(1));
-        let (first, spare) = if units == self.workers {
-            (0, lanes.saturating_sub(units))
-        } else if lanes >= self.workers {
-            (self.workers, 2 * self.workers - units)
-        } else {
-            return 0..0;
-        };
-        let pairs = first..first + spare.min(units - first);
-        if !pairs.is_empty() {
-            self.ranges = (0..units)
-                .flat_map(|unit| {
-                    std::iter::repeat_n(unit..unit + 1, 1 + usize::from(pairs.contains(&unit)))
-                })
-                .collect();
-            if first == 0 {
-                self.workers = lanes;
-            }
-        }
-        pairs
+        self.task_count()
     }
 
     pub(super) fn task_count(&self) -> usize {

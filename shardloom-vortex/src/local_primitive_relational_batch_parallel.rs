@@ -7,7 +7,6 @@ use super::{
     Consumption, Execution, Metrics, ResidentMemorySource, SourceState, checked_add, failed,
     replay, verify_released,
 };
-use crate::local_primitives::native_capacity::ReservedVec;
 use crate::local_primitives::native_relational_probe_filter::ProbeRuntimeFilter;
 use crate::native_work_sizing::{Owner, Rows};
 use crate::resident_session::{NativeExecutionContext, ResidentVortexSession};
@@ -18,9 +17,6 @@ use crate::vortex_ingest::ArrowCopyReasons;
 use shardloom_core::{PredicateExpr, Result};
 use std::{ops::Range, sync::Arc};
 use vortex::array::{ArrayRef, dtype::DType};
-
-#[path = "local_primitive_relational_range_pipeline.rs"]
-mod pipeline;
 
 #[derive(Default)]
 pub(super) struct WorkerSourceStats {
@@ -259,7 +255,10 @@ pub(super) fn admit_ranges(
             1,
             context,
         )?
-        .map(|plan| (plan, Arc::clone(prepared))));
+        .map(|mut plan| {
+            plan.schedule = ranges::assist::Schedule::Batches;
+            (plan, Arc::clone(prepared))
+        }));
     }
     let read = prepared.independent_read(context, &mut directory_bytes, |units, bytes| {
         ranges::worker_capacity(units, workspace(bytes), u64::MAX, context) >= 2
@@ -418,10 +417,6 @@ pub(in crate::local_primitives::prepared_relational) struct OperatorInput {
     declaration: Arc<PreparedColumnarSource>,
     projection: Arc<PreparedMemoryProjection>,
     source: Units,
-    pub(in crate::local_primitives::prepared_relational) split_batches: bool,
-    pub(in crate::local_primitives::prepared_relational) helpers: Option<usize>,
-    first_pair: usize,
-    pairs: Box<[pipeline::Pair<OwnedSourceBatch>]>,
 }
 
 // Only physical reads acquire a source cursor. A completed replay has
@@ -527,7 +522,6 @@ pub(in crate::local_primitives::prepared_relational) fn admit_operator(
         {
             execution.prefill_if_needed(index, state, context, metrics)?;
         }
-        let mut split_batches = false;
         let (admission, source) = if state.started() {
             let Some(admitted) = admit_resident(execution, state, context)? else {
                 return Ok(());
@@ -556,8 +550,6 @@ pub(in crate::local_primitives::prepared_relational) fn admit_operator(
             else {
                 return Ok(());
             };
-            split_batches =
-                matches!(consumer, Consumer::BatchReduction) && source.row_group_count() == 1;
             // Capture owns the complete source. Only this consumer sees its
             // predicates, and only after the raw batch has been recorded.
             // Independent reads still let the reader discharge those checks.
@@ -589,10 +581,6 @@ pub(in crate::local_primitives::prepared_relational) fn admit_operator(
                 declaration: Arc::clone(prepared),
                 projection: Arc::clone(projection),
                 source,
-                split_batches,
-                helpers: None,
-                first_pair: 0,
-                pairs: Box::default(),
             },
         ));
         Ok(())
@@ -644,7 +632,6 @@ impl Capture {
 }
 
 pub(in crate::local_primitives::prepared_relational) struct Receipt {
-    pub(in crate::local_primitives::prepared_relational) reduce: bool,
     stats: WorkerSourceStats,
     read: Option<ColumnarReadReport>,
     capture: Option<Box<Capture>>,
@@ -655,7 +642,7 @@ impl Receipt {
         &mut self,
         other: &Self,
     ) -> Result<()> {
-        if other.read.is_some() || other.capture.is_some() || !other.reduce {
+        if other.read.is_some() || other.capture.is_some() {
             return Err(failed("assisted reduction changed its source ownership"));
         }
         self.stats.combine(&other.stats)
@@ -664,7 +651,7 @@ impl Receipt {
 
 pub(in crate::local_primitives::prepared_relational) enum Payload {
     One(OwnedSourceBatch),
-    Portion(ReservedVec<OwnedSourceBatch>),
+    Portion(super::ReservedVec<OwnedSourceBatch>),
 }
 
 impl Payload {
@@ -683,7 +670,7 @@ pub(in crate::local_primitives::prepared_relational) struct Completion {
     stats: WorkerSourceStats,
     groups: Option<(u64, u64, u64)>,
     pub(in crate::local_primitives::prepared_relational) partials: u64,
-    pub(in crate::local_primitives::prepared_relational) helpers_used: u64,
+    pub(in crate::local_primitives::prepared_relational) operator_workers: u64,
 }
 
 impl Completion {
@@ -746,57 +733,26 @@ impl Completion {
 }
 
 impl OperatorInput {
+    /// First recordings retain the original batch. Replay can partition
+    /// completed arrays, but it cannot lend an open decoder.
     pub(in crate::local_primitives::prepared_relational) fn permits_claims(&self) -> bool {
-        !self.split_batches
-            && self.helpers.is_none()
-            && self.pairs.is_empty()
-            && !matches!(
-                self.source,
-                Units::Physical {
-                    recording: Some(_),
-                    ..
-                }
-            )
-    }
-
-    pub(in crate::local_primitives::prepared_relational) fn pipeline(
-        &mut self,
-        ranges: &mut ranges::Admission,
-        target_rows: usize,
-        state_bytes: Option<u64>,
-        context: &NativeExecutionContext<'_>,
-    ) {
-        if !self.split_batches
-            && matches!(
-                self.source,
-                Units::Physical {
-                    recording: None,
-                    ..
-                }
-            )
-        {
-            if let Some(state_bytes) = state_bytes
-                && let Some(helpers) = ranges.assist_readers(target_rows, state_bytes, context)
-            {
-                self.helpers = Some(helpers);
-                return;
+        !matches!(
+            self.source,
+            Units::Physical {
+                recording: Some(_),
+                ..
             }
-            let pairs = ranges.pipeline_readers(context);
-            self.first_pair = pairs.start;
-            self.pairs = pairs.map(|_| pipeline::Pair::default()).collect();
-        }
+        )
     }
 
-    pub(in crate::local_primitives::prepared_relational) fn auxiliary_ranges(&self) -> usize {
-        self.helpers.unwrap_or(self.pairs.len())
-    }
-
-    fn pair(&self, index: usize) -> Option<&pipeline::Pair<OwnedSourceBatch>> {
-        self.pairs.get(index.checked_sub(self.first_pair)?)
-    }
-
-    pub(in crate::local_primitives::prepared_relational) fn is_paired(&self, index: usize) -> bool {
-        self.pair(index).is_some()
+    pub(in crate::local_primitives::prepared_relational) fn lends_batches(&self) -> bool {
+        matches!(
+            self.source,
+            Units::Physical {
+                recording: None,
+                ..
+            }
+        )
     }
 
     pub(in crate::local_primitives::prepared_relational) fn consumer_probes(
@@ -832,7 +788,6 @@ impl OperatorInput {
             return Err(failed("batch handoff requires one independent cursor"));
         };
         Ok(Receipt {
-            reduce: false,
             stats: WorkerSourceStats::default(),
             read: Some(groups.read(range, context, send)?),
             capture: None,
@@ -878,7 +833,6 @@ impl OperatorInput {
                     )?;
                 }
                 return Ok(Receipt {
-                    reduce: true,
                     stats,
                     read: None,
                     capture: None,
@@ -925,14 +879,11 @@ impl OperatorInput {
             drop(source);
             verify_released(&released)
         };
-        let (read, reduce) = if let Some(batch) = batch {
+        let read = if let Some(batch) = batch {
             batch.deliver(accept)?;
-            (None, true)
-        } else if let Some(pair) = self.pair(range.start) {
-            let outcome = pair.run(|send| groups.read(range, context, send), &mut accept)?;
-            (outcome.read, outcome.reduce)
+            None
         } else {
-            (Some(groups.read(range, context, &mut accept)?), true)
+            Some(groups.read(range, context, &mut accept)?)
         };
         let capture = if let Some(recorder) = recorder {
             Some(Box::new(Capture {
@@ -944,7 +895,6 @@ impl OperatorInput {
             None
         };
         Ok(Receipt {
-            reduce,
             stats,
             read,
             capture,
@@ -1005,11 +955,10 @@ impl OperatorInput {
                     ..
                 }
             );
-            let split_batches = reader.split_batches;
             let mut completed = read(reader)?;
             {
                 let mut report = execution.report.borrow_mut();
-                if split_batches {
+                if tasks == 0 {
                     report.source_workers = report.source_workers.max(1);
                 }
                 if replay.is_none() {
@@ -1043,13 +992,9 @@ impl OperatorInput {
             record_ranges(
                 execution,
                 prepared,
-                if split_batches { 0 } else { workers },
-                if split_batches { 0 } else { tasks },
-                if split_batches {
-                    workers.min(completed.partials)
-                } else {
-                    workers + completed.helpers_used
-                },
+                workers,
+                tasks,
+                completed.operator_workers,
                 completed.read.take(),
                 context,
             )?;
