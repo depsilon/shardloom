@@ -1,7 +1,7 @@
 //! Prepare retained build records inside the same range grant as the scan.
 //! Return owned state rather than sending borrowed batches to a second stage.
 
-use super::super::{BuildRetention, JoinBuildInput, add, join_stage::Execution, native_pipeline};
+use super::super::{BuildRetention, add, join_stage::Execution, native_pipeline};
 use super::{ArrayRef, Join, NativeExecutionContext, Node, Operator, Result, ScanPath};
 use crate::local_primitives::native_relational_join::BuildRange;
 
@@ -34,7 +34,6 @@ impl Operator for Build {
 
 pub(in crate::local_primitives::prepared_relational) fn try_build_records(
     stage: &Execution<'_, '_, '_>,
-    input: JoinBuildInput,
     right: &Node,
     join: &mut Join<'_>,
 ) -> Result<bool> {
@@ -43,10 +42,7 @@ pub(in crate::local_primitives::prepared_relational) fn try_build_records(
     if super::super::join_cost::is_active() {
         return Ok(false);
     }
-    if !matches!(input, JoinBuildInput::Ordinary)
-        || context.compute_lanes() < 2
-        || stage.parameter.is_some()
-    {
+    if context.compute_lanes() < 2 || stage.parameter.is_some() {
         return Ok(false);
     }
     let Some(keys) = join.range_keys(&right.fields) else {

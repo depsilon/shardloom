@@ -2596,24 +2596,32 @@ impl PreparedVortexRelational {
         right: &Node,
         metrics: &Metrics<'_>,
     ) -> JoinBuildInput {
-        // A count witness borrows only its signed key. A local decoder
-        // has validated every unchanged field before applying filters.
-        // Filtering cannot make that batch escape this callback.
-        if join.count_bound().is_some()
-            && (!metrics.detaches_join_build()
-                || right.fields.iter().all(|(name, dtype)| {
-                    join_probe::intake_validated(dtype)
-                        && source_path::physical_column(right, name).is_some_and(
-                            |(source, field)| {
-                                matches!(source.kind, NodeKind::Scan {
-                                source: ScanSource::Batch { index, .. },
-                                residual: None, file_expressions: None, ..
-                            } if self.batch_sources.get(*index).is_some_and(|s| !s.external())
-                                && source.fields.iter().any(|(n,t)| n == field && t == dtype))
-                            },
-                        )
-                }))
+        // A private decoder checked these unchanged fields before the
+        // filter. A signed summary owns its scalar state by callback exit.
+        if join.summarizes_signed_keys()
+            && metrics.detaches_join_build()
+            && right.fields.iter().all(|(name, dtype)| {
+                join_probe::intake_validated(dtype)
+                    && source_path::physical_column(right, name).is_some_and(|(source, field)| {
+                        let NodeKind::Scan {
+                            source: ScanSource::Batch { index, .. },
+                            residual: None,
+                            file_expressions: None,
+                            ..
+                        } = source.kind
+                        else {
+                            return false;
+                        };
+                        self.batch_sources
+                            .get(*index)
+                            .is_some_and(|s| !s.external())
+                            && source.fields.iter().any(|(n, t)| n == field && t == dtype)
+                    })
+            })
         {
+            return JoinBuildInput::Consume;
+        }
+        if join.count_bound().is_some() && !metrics.detaches_join_build() {
             return JoinBuildInput::Consume;
         }
         if join.consumes_signed_build(&right.fields)

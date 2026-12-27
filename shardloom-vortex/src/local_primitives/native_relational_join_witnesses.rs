@@ -218,26 +218,6 @@ impl<T: Copy> Witnesses<T> {
         &self.entries.values[position].value
     }
 
-    pub(super) fn build(
-        &mut self,
-        columns: &[String],
-        index: &mut RowIndex,
-        array: ArrayRef,
-        initial: T,
-        update: impl Fn(&mut T, T) + Copy,
-        context: &NativeExecutionContext<'_>,
-    ) -> Result<()> {
-        let batch = Batch::new(array, columns, context)?;
-        self.build_rows(
-            index,
-            &batch,
-            0..batch.array.len(),
-            initial,
-            update,
-            context,
-        )
-    }
-
     pub(super) fn build_rows(
         &mut self,
         index: &mut RowIndex,
@@ -264,6 +244,26 @@ impl<T: Copy> Witnesses<T> {
 }
 
 impl Witnesses<()> {
+    pub(super) fn build(
+        &mut self,
+        columns: &[String],
+        index: &mut RowIndex,
+        array: ArrayRef,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<u64> {
+        let batch = Batch::new(array, columns, context)?;
+        let before = self.len();
+        self.build_rows(
+            index,
+            &batch,
+            0..batch.array.len(),
+            (),
+            |(), ()| {},
+            context,
+        )?;
+        Ok((self.len() - before) as u64)
+    }
+
     // No payload addresses the ordinal of a plain existence key. Once the
     // complete index proves membership, its order is the only owner needed.
     pub(super) fn seal(
@@ -301,14 +301,7 @@ pub(in crate::local_primitives) fn probe_domain(
     let mut index = RowIndex::for_set(context.memory())?;
     for record in records {
         context.check_cancelled()?;
-        keys.build(
-            &spec.left_keys,
-            &mut index,
-            record.clone(),
-            (),
-            |(), ()| {},
-            context,
-        )?;
+        keys.build(&spec.left_keys, &mut index, record.clone(), context)?;
     }
     keys.seal(&mut index, context)?;
     let filters = super::super::native_relational_probe_filter::build_probe_filters(

@@ -94,6 +94,63 @@ fn noted(keys: Vec<Option<i64>>, notes: ArrayRef, nullable: bool) -> Fixture {
 }
 
 #[test]
+fn parallel_count_witnesses_merge_across_build_ranges_before_a_tiny_probe() {
+    const ROWS: usize = 32_771;
+    let left = basis(&[Some(4), Some(2), Some(4), Some(-3), None], "group", true);
+    // Empty first range, duplicate across a boundary, then an inversion.
+    let keys = (0..ROWS).map(|row| match row {
+        0..8192 => None,
+        20480..32768 => Some(4),
+        _ => Some(2_i64),
+    });
+    let right = Fixture::new(
+        StructArray::from_fields(&[("key", PrimitiveArray::from_option_iter(keys).into_array())])
+            .unwrap()
+            .into_array(),
+        2048,
+    );
+    for (target, missed, nulls) in [
+        (None, 1, 1),
+        (Some("bucket"), 1, 0),
+        (Some("matched"), 0, 0),
+    ] {
+        let plan = grouped(&left, &right, target);
+        for lanes in [1, 2, 4] {
+            let prepared = prepare_relational(
+                &plan,
+                VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(lanes, 1).unwrap(),
+            )
+            .unwrap();
+            let before = prepared.snapshot().reserved_without_source_segment_cache();
+            let result = prepared
+                .collect_jsonl(&CancellationToken::default())
+                .unwrap();
+            assert_eq!(
+                json_rows(&result),
+                [
+                    json!({"bucket":4,"n":24576}),
+                    json!({"bucket":2,"n":12291}),
+                    json!({"bucket":-3,"n":missed}),
+                    json!({"bucket":null,"n":nulls})
+                ]
+            );
+            let certificate = &result.execution.native_io_certificate;
+            assert!(certificate.is_certified() && !certificate.fallback_attempted);
+            assert_eq!(certificate.join_work.direct_aggregate.match_rows, 36869);
+            assert_eq!(
+                result.execution.operator_workers,
+                shardloom_exec::compute_pool::bounded_cpu_parallelism(lanes) as u64
+            );
+            drop(result);
+            assert_eq!(
+                prepared.snapshot().reserved_without_source_segment_cache(),
+                before
+            );
+        }
+    }
+}
+
+#[test]
 fn grouped_counts_accept_only_true_right_conditions_across_batches() {
     let left = basis(&[Some(2), Some(3), Some(2), Some(4), None], "group", true);
     let right = noted(
