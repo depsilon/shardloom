@@ -51,7 +51,23 @@ impl ScanPath<'_, '_> {
         context: &NativeExecutionContext<'_>,
         metrics: &Metrics<'_>,
     ) -> Result<Option<Admitted<'a>>> {
-        self.admit_ranges(prepared, context, metrics, false)
+        self.admit_ranges(prepared, context, metrics, false, false)
+    }
+
+    pub(super) fn admit_reduction<'a>(
+        &self,
+        prepared: &'a PreparedVortexRelational,
+        context: &NativeExecutionContext<'_>,
+        metrics: &Metrics<'_>,
+        spec: &AggregateProgram,
+    ) -> Result<Option<Admitted<'a>>> {
+        self.admit_ranges(
+            prepared,
+            context,
+            metrics,
+            false,
+            spec.merges_exact_ranges(),
+        )
     }
 
     fn admit_ranges<'a>(
@@ -60,9 +76,10 @@ impl ScanPath<'_, '_> {
         context: &NativeExecutionContext<'_>,
         metrics: &Metrics<'_>,
         complete: bool,
+        independent_batches: bool,
     ) -> Result<Option<Admitted<'a>>> {
         #[cfg(not(all(feature = "vortex-write", feature = "universal-format-io")))]
-        let _ = (metrics, complete);
+        let _ = (metrics, complete, independent_batches);
         if self.plan.source_order_limit.is_some()
             || matches!(self.file_probe, scan::FileProbe::Exclude)
         {
@@ -101,6 +118,7 @@ impl ScanPath<'_, '_> {
                 self.residual.is_some(),
                 &self.probes,
                 complete && metrics.spill.is_none(),
+                independent_batches && metrics.spill.is_none(),
                 context,
             )?
             .map(|(ranges, input)| (ranges, Target::Batch(input))),
@@ -192,11 +210,90 @@ fn row_range(splits: Range<usize>, rows: u64) -> Range<u64> {
     row(splits.start)..row(splits.end)
 }
 
+struct WorkUnit {
+    range: Range<usize>,
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+    batch: Option<crate::universal_format_io::demanded::OwnedSourceBatch>,
+}
+
+impl From<Range<usize>> for WorkUnit {
+    fn from(range: Range<usize>) -> Self {
+        Self {
+            range,
+            #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+            batch: None,
+        }
+    }
+}
+
 impl WorkerScan {
+    #[allow(clippy::too_many_arguments)]
+    fn run<B: Send + 'static, O: Operator<B>>(
+        self,
+        reader: Reader,
+        ranges: ranges::Admission,
+        workers: u64,
+        prepared: &PreparedVortexRelational,
+        ctx: &NativeExecutionContext<'_>,
+        batch_rows: usize,
+        operator: O,
+        consume: Option<&mut dyn FnMut(B) -> Result<()>>,
+        merge: &mut impl FnMut(O::State, &mut Totals) -> Result<()>,
+    ) -> Result<(Totals, u64, u64)> {
+        let mut totals = Totals::default();
+        let mut accept = |(read, state): (Read, Option<O::State>)| {
+            totals.merge(read)?;
+            if let Some(state) = state {
+                merge(state, &mut totals)?;
+            }
+            Ok(())
+        };
+        let (source_workers, operator_workers) = match reader {
+            #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+            Reader::Batch(input) if input.split_batches => {
+                let reader = Arc::new(Reader::Batch(input));
+                let Reader::Batch(cursor) = reader.as_ref() else {
+                    return Err(failed("batch reduction lost its input cursor"));
+                };
+                let shared = Arc::clone(&reader);
+                let report = ranges.reduce_stream(
+                    &prepared.session,
+                    ctx,
+                    |send| cursor.read_one(ctx, send),
+                    move |batch, ctx| {
+                        let unit = WorkUnit {
+                            range: 0..1,
+                            batch: Some(batch),
+                        };
+                        operator.run_range(&self, &shared, unit, ctx, batch_rows, &mut |_| {
+                            Err(failed("batch reduction emitted output"))
+                        })
+                    },
+                    &mut accept,
+                )?;
+                totals.input.merge(report)?;
+                (1, workers.min(totals.input.partials))
+            }
+            reader => {
+                ranges.run(
+                    &prepared.session,
+                    ctx,
+                    move |range, ctx, emit| {
+                        operator.run_range(&self, &reader, range.into(), ctx, batch_rows, emit)
+                    },
+                    consume,
+                    &mut accept,
+                )?;
+                (workers, if O::ORDERED_CONSUMER { 1 } else { workers })
+            }
+        };
+        Ok((totals, source_workers, operator_workers))
+    }
+
     fn read(
         &self,
         reader: &Reader,
-        units: Range<usize>,
+        units: WorkUnit,
         context: &NativeExecutionContext<'_>,
         consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
     ) -> Result<Read> {
@@ -216,7 +313,7 @@ impl WorkerScan {
                     file,
                     expressions,
                     &self.fields,
-                    row_range(units, file.row_count()),
+                    row_range(units.range, file.row_count()),
                     context,
                     self.scan_rows,
                     &mut accept,
@@ -227,7 +324,7 @@ impl WorkerScan {
                 (read.delivered, read.pruned) = scan::read_owned_range(
                     owned,
                     plan,
-                    row_range(units, owned.row_count()),
+                    row_range(units.range, owned.row_count()),
                     context,
                     self.scan_rows,
                     &mut accept,
@@ -236,7 +333,7 @@ impl WorkerScan {
             #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
             Reader::Batch(input) => {
                 read.input = Some(Box::new(input.read(
-                    units,
+                    (units.range, units.batch),
                     self.scan_rows,
                     delivery,
                     context,
@@ -260,14 +357,14 @@ trait Operator<Output = ArrayRef>: Send + Sync + 'static {
         &self,
         work: &WorkerScan,
         reader: &Reader,
-        range: Range<usize>,
+        range: WorkUnit,
         ctx: &NativeExecutionContext<'_>,
         batch_rows: usize,
         emit: &mut dyn FnMut(Output) -> Result<()>,
     ) -> Result<(Read, Option<Self::State>)> {
         // Only the reducing half of a paired range owns state.
         #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-        let deferred = matches!(reader, Reader::Batch(input) if input.is_paired(range.start));
+        let deferred = matches!(reader, Reader::Batch(input) if input.is_paired(range.range.start));
         #[cfg(not(all(feature = "vortex-write", feature = "universal-format-io")))]
         let deferred = false;
         let mut state = if deferred {
@@ -461,7 +558,13 @@ impl Admitted<'_> {
     ) -> Result<Aggregate<'static>> {
         let mut merged: Option<Aggregate<'static>> = None;
         let plan = self.reduction_plan(context, spec);
-        let mut remaining = plan.summary_count();
+        // A cursor's physical row count does not predict its last batch.
+        // Only fixed ranges can use the terminal merge shortcut.
+        let mut remaining = Some(plan.summary_count());
+        #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+        if matches!(&plan.target, Target::Batch(input) if input.split_batches) {
+            remaining = None;
+        }
         plan.execute(
             chain,
             prepared,
@@ -476,8 +579,10 @@ impl Admitted<'_> {
             |partial, totals| {
                 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
                 let emitted = partial.partial_group_count();
-                remaining -= 1;
-                if remaining == 0
+                if let Some(n) = &mut remaining {
+                    *n -= 1;
+                }
+                if remaining == Some(0)
                     && terminal
                     && let Some(existing) = &merged
                     && let Some((winners, groups)) =
@@ -544,27 +649,13 @@ impl Admitted<'_> {
                 scan_rows: scan::scan_batch_rows(metrics, delivery_rows),
                 batch_rows: delivery_rows,
             };
-            let mut totals = Totals::default();
-            ranges.run(
-                &prepared.session,
-                ctx,
-                move |range, ctx, emit| {
-                    operator.run_range(&work, &reader, range, ctx, batch_rows, emit)
-                },
-                consume,
-                |(read, state)| {
-                    totals.merge(read)?;
-                    if let Some(state) = state {
-                        merge(state, &mut totals)?;
-                    }
-                    Ok(())
-                },
+            let (totals, source_workers, operator_workers) = work.run(
+                reader, ranges, workers, prepared, ctx, batch_rows, operator, consume, &mut merge,
             )?;
             totals.counts.merge_into(metrics)?;
             metrics
                 .source_workers
-                .set(metrics.source_workers.get().max(workers));
-            let operator_workers = if O::ORDERED_CONSUMER { 1 } else { workers };
+                .set(metrics.source_workers.get().max(source_workers));
             metrics
                 .operator_workers
                 .set(metrics.operator_workers.get().max(operator_workers));
@@ -716,7 +807,7 @@ pub(super) fn run_parallel_aggregate(
     if matches!(chain.source, ScanSource::Batch { .. }) && !spec.mergeable {
         return Ok(None);
     }
-    let Some(admitted) = chain.admit(prepared, context, metrics)? else {
+    let Some(admitted) = chain.admit_reduction(prepared, context, metrics, spec)? else {
         return Ok(None);
     };
     if spec.mergeable {
@@ -790,7 +881,8 @@ pub(super) fn try_build_witnesses(
     let Some(build) = join.witness_build() else {
         return Ok(false);
     };
-    let Some(mut admitted) = chain.admit_ranges(stage.prepared, context, stage.metrics, true)?
+    let Some(mut admitted) =
+        chain.admit_ranges(stage.prepared, context, stage.metrics, true, false)?
     else {
         return Ok(false);
     };

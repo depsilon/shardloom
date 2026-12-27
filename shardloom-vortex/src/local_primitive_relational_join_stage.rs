@@ -350,7 +350,7 @@ impl Execution<'_, '_, '_> {
         let input = source_path::Input::resolve(prepared, fact, &filters, capture.is_none());
         if capture.is_none()
             && let Some(chain) = &input.scan
-            && let Some(admitted) = chain.admit(prepared, context, metrics)?
+            && let Some(admitted) = chain.admit_reduction(prepared, context, metrics, program)?
             && execution.bounded_matches(admitted.source_rows())
         {
             return execution

@@ -204,11 +204,7 @@ impl PreparedColumnarSource {
         }
         if self.has_bound_regions() {
             // These files already have an immutable directory after pruning.
-            let workspace = if self.is_parquet() {
-                self.max_selected_row_group_workspace_estimate()
-            } else {
-                super::orc::range_workspace(self, context.cancellation())?
-            };
+            let workspace = self.bound_workspace(context)?;
             return Ok(Some(IndependentRead {
                 source: Arc::clone(self),
                 workspace,
@@ -249,6 +245,20 @@ impl PreparedColumnarSource {
             }),
             workspace,
         }))
+    }
+
+    /// A bound cursor can lend decoded batches without opening the same
+    /// region twice. Use exactly the physical range owner's memory estimate.
+    pub(crate) fn bound_workspace(&self, context: &NativeExecutionContext<'_>) -> Result<u64> {
+        context.check_cancelled()?;
+        if !self.has_bound_regions() || !context.memory().owns(&self.metadata) {
+            return Err(failed("bound input changed its directory or memory owner"));
+        }
+        if self.is_parquet() {
+            Ok(self.max_selected_row_group_workspace_estimate())
+        } else {
+            super::orc::range_workspace(self, context.cancellation())
+        }
     }
 
     fn range_groups(

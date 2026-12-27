@@ -127,6 +127,29 @@ impl<T> Completion<T> {
         Self::Caller(Box::new(result))
     }
 
+    fn dispatch(
+        pool: &ComputePoolGroup,
+        cancel: &CancellationToken,
+        lease: MemoryLease,
+        run: impl FnOnce() -> Result<T> + Send + 'static,
+        caller: bool,
+    ) -> Result<Self>
+    where
+        T: Send + 'static,
+    {
+        if caller {
+            return Ok(Self::caller(lease, run));
+        }
+        Ok(Self::Pool(pool.submit(
+            Budgeted::new(move |_: &WorkerContext, _: &mut MemoryLease| run(), lease),
+            // A later failure must not cancel an earlier task before publication.
+            CancellationToken::from_shared_flag_with_parent(
+                Arc::new(AtomicBool::new(false)),
+                cancel,
+            ),
+        )?))
+    }
+
     fn join(self) -> Result<Budgeted<T>> {
         match self {
             Self::Pool(task) => task.join(),
@@ -353,6 +376,68 @@ impl Admission {
         )
     }
 
+    /// A single cursor can hand off independent owned batches even when it
+    /// cannot be split into ranges. Keep the same lane grant, ordered joins
+    /// and cancellation boundary. Never read ahead past the admitted window.
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+    pub(super) fn reduce_stream<U, T, R>(
+        self,
+        session: &ResidentVortexSession,
+        context: &NativeExecutionContext<'_>,
+        read: impl FnOnce(&mut dyn FnMut(U) -> Result<()>) -> Result<R>,
+        worker: impl Fn(U, &NativeExecutionContext<'_>) -> Result<T> + Send + Sync + 'static,
+        mut merge: impl FnMut(T) -> Result<()>,
+    ) -> Result<R>
+    where
+        U: Send + 'static,
+        T: Send + 'static,
+    {
+        let cancel = CancellationToken::from_shared_flag_with_parent(
+            Arc::new(AtomicBool::new(false)),
+            context.cancellation(),
+        );
+        let scope = session.worker_execution_scope(context, cancel.clone())?;
+        let background = self.workers.saturating_sub(1);
+        let _lanes = context.lease_background(background)?;
+        let pool = ComputePoolGroup::new(self.pool, background)?;
+        let mut active = Pending::<(), T> {
+            tasks: VecDeque::with_capacity(self.workers),
+            cancel,
+        };
+        let worker = Arc::new(worker);
+        let mut ordinal = 0usize;
+        let mut failed_merge = false;
+        let report = read(&mut |unit| {
+            context.check_cancelled()?;
+            let lease = context.memory().reserve(TASK_RESERVATION_BYTES)?;
+            let scope = scope.clone();
+            let worker = Arc::clone(&worker);
+            ordinal = ordinal
+                .checked_add(1)
+                .ok_or_else(|| failed("batch ordinal overflow"))?;
+            let work = Completion::dispatch(
+                &pool,
+                &active.cancel,
+                lease,
+                move || scope.with_context(|ctx| worker(unit, ctx)),
+                ordinal.is_multiple_of(self.workers),
+            )?;
+            active.tasks.push_back(Task { output: None, work });
+            if active.tasks.len() == self.workers {
+                let next = active.finish_next(context, &mut None, &mut merge);
+                failed_merge = next.is_err();
+                next?;
+            }
+            Ok(())
+        });
+        // A later reader error must not mask an earlier failed reduction.
+        // Once publication itself failed, drop cancels and joins the tail.
+        while !failed_merge && !active.tasks.is_empty() {
+            active.finish_next(context, &mut None, &mut merge)?;
+        }
+        report
+    }
+
     /// No output channel is allocated for a worker returning only a partial.
     /// Worker failures travel through the task result, in source order.
     pub(in crate::local_primitives) fn run<B, T, W>(
@@ -444,19 +529,13 @@ impl Admission {
             // Start the other lanes before working on the last range of an
             // admitted window. Do not merge it or report a failure until
             // every preceding range and its observations have been accepted.
-            let work = if consume.is_none() && (index + 1).is_multiple_of(self.workers) {
-                Completion::caller(lease, run)
-            } else {
-                Completion::Pool(pool.submit(
-                    Budgeted::new(move |_: &WorkerContext, _: &mut MemoryLease| run(), lease),
-                    // A failed task cancels its own token. A later range must
-                    // not turn an earlier failure into cancellation.
-                    CancellationToken::from_shared_flag_with_parent(
-                        Arc::new(AtomicBool::new(false)),
-                        &active.cancel,
-                    ),
-                )?)
-            };
+            let work = Completion::dispatch(
+                &pool,
+                &active.cancel,
+                lease,
+                run,
+                consume.is_none() && (index + 1).is_multiple_of(self.workers),
+            )?;
             active.tasks.push_back(Task { output, work });
         }
         if let Some((_, range)) = first {

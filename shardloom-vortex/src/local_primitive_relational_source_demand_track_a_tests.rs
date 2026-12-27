@@ -919,3 +919,43 @@ fn a2_declines_float_sum_and_avg_while_retaining_a1_parallel_decode() {
     assert_eq!(input.persistent_aggregate_states, 0);
     assert_eq!(input.parallel_range_tasks, 4);
 }
+
+#[test]
+fn one_cursor_reduces_independent_batches_and_declines_order_sensitive_sums() {
+    let rows = 98_327;
+    let fixture = ParquetFixture::with_batch_rows(rich_batch(rows), EnabledStatistics::Chunk, rows);
+    for (name, exact) in [("n", true), ("f", false)] {
+        let projected = project(fixture.scan(&[], None), &[("g_int", "k"), (name, "v")]);
+        let plan = aggregate(
+            projected,
+            &["k"],
+            vec![
+                measure("count", None, "rows"),
+                measure("count", Some("v"), "valid"),
+                measure("sum", Some("v"), "total"),
+            ],
+        );
+        let run = |lanes| {
+            let p = prepare_with_policy(&fixture, with_parallelism(lanes, 128 << 20), &plan);
+            p.collect_jsonl(&CancellationToken::default()).unwrap()
+        };
+        let serial = run(1);
+        let parallel = run(4);
+        assert_eq!(json_rows(&parallel), json_rows(&serial));
+        let report = parallel.execution.input.as_ref().unwrap();
+        assert_eq!(report.columnar_rows_decoded, rows as u64);
+        assert_eq!(report.columnar_sources, 1);
+        assert_eq!(report.parallel_range_tasks, 0);
+        assert_eq!(report.parallel_range_workers, 0);
+        assert_eq!(report.source_workers, 1);
+        if exact {
+            assert_eq!(report.operator_workers, 4);
+            assert_eq!(report.persistent_aggregate_states, report.payload_batches);
+            assert_eq!(report.aggregate_batches_consumed, report.payload_batches);
+            assert!(report.payload_batches > 4);
+        } else {
+            assert_eq!(report.operator_workers, 1);
+            assert_eq!(report.persistent_aggregate_states, 0);
+        }
+    }
+}
