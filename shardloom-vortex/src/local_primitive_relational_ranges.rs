@@ -258,6 +258,51 @@ impl Admission {
         true
     }
 
+    /// A reduction with fewer large physical units than lanes can overlap
+    /// its last readers with their consumers. An uneven window gets a full
+    /// wave of independent units first. Only the tail needs paired tasks.
+    /// Each pair produces exactly one ordered summary.
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+    pub(super) fn pipeline_readers(
+        &mut self,
+        context: &NativeExecutionContext<'_>,
+    ) -> Range<usize> {
+        let units = self.ranges.last().map_or(0, |r| r.end);
+        if self.yield_partials
+            || self.ranges.len() != self.workers
+            || units < self.workers
+            || units >= self.workers.saturating_mul(2)
+            || self.rows / (units as u64) < MIN_PARALLEL_ROWS * 8
+        {
+            return 0..0;
+        }
+        let lanes = worker_capacity(
+            self.workers.saturating_mul(2),
+            self.workspace.saturating_add(TASK_RESERVATION_BYTES),
+            context,
+        )
+        .min(self.pool.active_worker_limit().saturating_add(1));
+        let (first, spare) = if units == self.workers {
+            (0, lanes.saturating_sub(units))
+        } else if lanes >= self.workers {
+            (self.workers, 2 * self.workers - units)
+        } else {
+            return 0..0;
+        };
+        let pairs = first..first + spare.min(units - first);
+        if !pairs.is_empty() {
+            self.ranges = (0..units)
+                .flat_map(|unit| {
+                    std::iter::repeat_n(unit..unit + 1, 1 + usize::from(pairs.contains(&unit)))
+                })
+                .collect();
+            if first == 0 {
+                self.workers = lanes;
+            }
+        }
+        pairs
+    }
+
     pub(super) fn task_count(&self) -> usize {
         self.ranges.len()
     }

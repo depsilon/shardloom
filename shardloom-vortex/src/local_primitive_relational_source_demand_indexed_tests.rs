@@ -361,6 +361,52 @@ fn compressed_ipc_ranges_fit_the_decoded_grant_before_scheduling() {
 }
 
 #[test]
+fn paired_tail_keeps_ordered_groups_and_reads_each_indexed_batch_once() {
+    use super::super::aggregate_tests::{aggregate, measure};
+    let files = Indexed::new();
+    let batches = (0..3_i64)
+        .map(|i| plain(i * 131_072, 131_072))
+        .collect::<Vec<_>>();
+    files.write("long.arrow", &batches, None);
+    drop(batches);
+    let plan = |scan| {
+        aggregate(
+            scan,
+            &["g"],
+            vec![
+                measure("count", Some("v"), "hits"),
+                measure("sum", Some("id"), "total"),
+            ],
+        )
+    };
+    let token = CancellationToken::default();
+    let serial = files.prepare(plan).collect_jsonl(&token).unwrap();
+    let expected = serial.execution.input.as_ref().unwrap();
+    let parallel = VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(2, 1).unwrap();
+    let prepared = files.with_policy(parallel, plan);
+    let initial = prepared.snapshot().memory.reserved_bytes;
+    for _ in 0..2 {
+        let result = prepared.collect_jsonl(&token).unwrap();
+        assert_eq!(json_rows(&result), json_rows(&serial));
+        let report = result.execution.input.as_ref().unwrap();
+        assert_eq!(report.parallel_range_workers, 2);
+        assert_eq!(report.parallel_range_tasks, 3);
+        assert_eq!(report.persistent_aggregate_states, 3);
+        assert_eq!(report.aggregate_final_groups, 13);
+        assert_eq!(report.columnar_row_groups_read, 3);
+        assert_eq!(report.columnar_rows_decoded, 3 * 131_072);
+        assert_eq!(
+            report.columnar_data_read_bytes,
+            expected.columnar_data_read_bytes
+        );
+        assert!(result.execution.native_io_certificate.is_certified());
+        assert!(!result.execution.native_io_certificate.fallback_attempted);
+        drop(result);
+        assert_eq!(prepared.snapshot().memory.reserved_bytes, initial);
+    }
+}
+
+#[test]
 fn independent_ipc_rejects_streams_and_dictionary_files_before_the_directory() {
     use arrow_array::{DictionaryArray, Int32Array, types::Int32Type};
     use arrow_ipc::writer::StreamWriter;
