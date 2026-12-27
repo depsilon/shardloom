@@ -1080,6 +1080,12 @@ if loaded:
                 "ORC": (8_936_523_336, 9_318_745_248),
                 "IPC": (5_837_249_288, 6_225_822_625),
             }),
+            ("shared-reduction-claims", "shared-range-handoff", "drop", {
+                "ShardLoom": (5_997_128_129, 6_400_981_828),
+                "Vortex": (10_925_468_538, 11_443_940_801),
+                "ORC": (8_878_562_457, 9_268_777_624),
+                "IPC": (5_870_373_998, 6_263_114_337),
+            }),
         ]:
             with self.subTest(trial=name):
                 self.check_transition(root / parent, root / name, 110, 0)

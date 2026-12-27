@@ -59,13 +59,17 @@ decision and links to its own parent and measurements.
 | [Elastic admission](shared-adaptive-grants/README.md) | Ordered group completion | 5.924828 | 6.322227 | Retain |
 | [Conditional counts](shared-conditional-ranges/README.md) | Elastic admission | 5.957628 | 6.358557 | Retain CPU change, timing loss preserved |
 | [Shared claims](shared-reduction-claims/README.md) | Conditional counts | 5.984129 | 6.389868 | Retain CPU change, timing loss preserved |
+| [Range handoffs](shared-range-handoff/README.md) | Shared claims | 5.997128 | 6.400982 | Drop |
 
 ### CPU and parallelism
 
 The [shared reduction check](worker-scaling-claims/README.md)
 verified 1,332 calls. Four workers averaged 84.1% and automatic averaged
-67.7%. The [focused worker trace](worker-stage-study/README.md) separates
-limited grants, unfilled lanes, blocking and work outside timed stages.
+67.7%. The [full worker trace](worker-entire-study/README.md) separates
+limited grants, idle workers, time in tasks without CPU and work
+outside the measured stages. The [handoff trial](worker-scaling-handoff/README.md)
+increased the peak number of workers on 59 ORC calls without a
+corresponding increase in average CPU use.
 The [matched ten-worker control](worker-scaling-recording/README.md#matching-automatic-and-explicit-parallelism)
 reported identical worker counts on 111 automatic and explicit ten pairs.
 
