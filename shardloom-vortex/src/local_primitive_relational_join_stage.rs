@@ -57,10 +57,24 @@ impl Execution<'_, '_, '_> {
         input: JoinBuildInput,
         right: &Node,
         join: &mut Join<'_>,
+        build_filters: &[ProbeRuntimeFilter],
     ) -> Result<bool> {
+        #[cfg(test)]
+        if join_cost::is_active() {
+            return Ok(false);
+        }
+        if self.context.compute_lanes() < 2 || self.parameter.is_some() {
+            return Ok(false);
+        }
+        // Resolve only proven source restrictions, exactly as Input::resolve
+        // does for a serial build. A later predicate or a hidden-column
+        // validation callback still owns its original position.
+        let Some(chain) = source_path::ScanPath::build(self.prepared, right, build_filters) else {
+            return Ok(false);
+        };
         match input {
-            JoinBuildInput::Consume => scan_parallel::try_build_witnesses(self, right, join),
-            JoinBuildInput::Ordinary => scan_parallel::try_build_records(self, right, join),
+            JoinBuildInput::Consume => scan_parallel::try_build_witnesses(self, &chain, join),
+            JoinBuildInput::Ordinary => scan_parallel::try_build_records(self, &chain, right, join),
             #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
             JoinBuildInput::Replay(_) => Ok(false),
         }
@@ -173,10 +187,8 @@ impl Execution<'_, '_, '_> {
         let build_input_cost = cost.scope(JoinPhase::BuildInput);
         context.check_cancelled()?;
         let parallel = domain.is_none()
-            && build_filters.is_empty()
             && !filters.requires_build_callback()
-            && (probe_filters.is_empty() || !matches!(build_input, JoinBuildInput::Consume))
-            && self.try_parallel_build(build_input, right, &mut join)?;
+            && self.try_parallel_build(build_input, right, &mut join, &build_filters)?;
         if !parallel {
             let mut input = source_path::Input::resolve(prepared, right, &build_filters, false);
             // A grouped consumer receives evidence before reduction. A

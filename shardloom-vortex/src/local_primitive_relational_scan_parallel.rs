@@ -720,21 +720,11 @@ pub(super) fn run_parallel_aggregate(
 /// source order, then seal one shared index for all probe workers.
 pub(super) fn try_build_witnesses(
     stage: &super::join_stage::Execution<'_, '_, '_>,
-    right: &Node,
+    chain: &ScanPath<'_, '_>,
     join: &mut Join<'_>,
 ) -> Result<bool> {
     let context = stage.context;
-    #[cfg(test)]
-    if super::join_cost::is_active() {
-        return Ok(false);
-    }
-    if context.cpu_lanes() < 2 || stage.parameter.is_some() {
-        return Ok(false);
-    }
     let Some(build) = join.witness_build() else {
-        return Ok(false);
-    };
-    let Some(chain) = ScanPath::build(stage.prepared, right, &[]) else {
         return Ok(false);
     };
     let Some(mut admitted) = chain.admit_ranges(stage.prepared, context, stage.metrics, true)?
@@ -747,7 +737,7 @@ pub(super) fn try_build_witnesses(
     }
     super::native_pipeline::record_operator(stage.metrics)?;
     admitted.execute(
-        &chain,
+        chain,
         stage.prepared,
         context,
         stage.metrics,
