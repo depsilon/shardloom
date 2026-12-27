@@ -10,7 +10,7 @@ use super::{
     ArrayRef, Batch, DType, LiveMemoryPool, NativeExecutionContext, Result, RowIndex, Side, Spec,
     failed,
 };
-use super::{Expression, Join, JoinKeys, Summary};
+use super::{Expression, JoinKeys};
 use shardloom_core::ComparisonOp;
 use std::sync::Arc;
 
@@ -283,25 +283,15 @@ impl Extrema {
     }
 }
 
-/// Each range binds the same comparisons and accumulates only signed
-/// witnesses. No build arrays, local hash slots or row ordinals escape.
-pub(in crate::local_primitives) struct WitnessBuild {
-    spec: Spec,
+/// The bound columns and comparison senses are identical on each range.
+pub(super) struct Layout {
     positions: (usize, usize, ComparisonOp, bool),
     exclusion: Option<(Arc<Expression>, ComparisonOp, bool)>,
 }
 
-pub(in crate::local_primitives) struct WitnessRange {
-    bounds: Extrema,
-    index: RowIndex,
-}
-
-impl Join<'_> {
-    pub(in crate::local_primitives) fn witness_build(&self) -> Option<WitnessBuild> {
-        let Some(Summary::Ordered(state)) = &self.summary else {
-            return None;
-        };
-        let exclusion = match &state.directory {
+impl Extrema {
+    pub(super) fn layout(&self) -> Layout {
+        let exclusion = match &self.directory {
             Directory::Single(_) => None,
             Directory::Paired {
                 predicate,
@@ -310,35 +300,21 @@ impl Join<'_> {
                 ..
             } => Some((Arc::clone(predicate), *op, *reversed)),
         };
-        Some(WitnessBuild {
-            spec: (*self.spec).clone(),
-            positions: (state.probe, state.build, state.op, state.reversed),
+        Layout {
+            positions: (self.probe, self.build, self.op, self.reversed),
             exclusion,
-        })
+        }
     }
 
-    pub(in crate::local_primitives) fn merge_witnesses(
+    pub(super) fn merge(
         &mut self,
-        partial: WitnessRange,
+        index: &mut RowIndex,
+        other: &Self,
         context: &NativeExecutionContext<'_>,
     ) -> Result<()> {
-        let Some(Summary::Ordered(state)) = &mut self.summary else {
-            return Err(failed("ordered join state is absent"));
-        };
-        if self.build_finished {
-            return Err(failed("ordered join already sealed"));
-        }
-        let WitnessRange { bounds, index } = partial;
-        context.check_cancelled()?;
-        if state.len() == 0 {
-            self.index = index;
-            *state = bounds;
-            return Ok(());
-        }
-        drop(index);
-        match (&mut state.directory, &bounds.directory) {
+        match (&mut self.directory, &other.directory) {
             (Directory::Single(target), Directory::Single(other)) => {
-                target.merge(&mut self.index, other, Bounds::merge, context)
+                target.merge(index, other, Bounds::merge, context)
             }
             (
                 Directory::Paired {
@@ -347,35 +323,22 @@ impl Join<'_> {
                 Directory::Paired {
                     witnesses: other, ..
                 },
-            ) => target.merge(&mut self.index, other, merge_pair, context),
+            ) => target.merge(index, other, merge_pair, context),
             _ => Err(failed("ordered join witness arity changed")),
         }
     }
 }
 
-impl WitnessBuild {
-    /// Estimate an entry for each input row, including the key, one
-    /// optional hash slot, the partial and merged directories and growth.
-    /// The actual directories and indexes all charge the execution pool.
-    pub(in crate::local_primitives) fn has_headroom(
-        &self,
-        rows: u64,
-        memory: &LiveMemoryPool,
-    ) -> bool {
-        let bounds = if self.exclusion.is_some() { 2 } else { 1 };
-        let entry = size_of::<i64>() + size_of::<usize>() + bounds * size_of::<Bounds>();
-        let bytes = rows.saturating_mul(entry as u64).saturating_mul(4);
-        let available = memory.snapshot();
-        bytes
-            <= available
-                .limit_bytes
-                .saturating_sub(available.reserved_bytes)
+impl Layout {
+    pub(super) fn value_bytes(&self) -> usize {
+        if self.exclusion.is_some() {
+            size_of::<[Bounds; 2]>()
+        } else {
+            size_of::<Bounds>()
+        }
     }
 
-    pub(in crate::local_primitives) fn begin(
-        &self,
-        memory: &LiveMemoryPool,
-    ) -> Result<WitnessRange> {
+    pub(super) fn begin(&self, memory: &LiveMemoryPool) -> Result<Extrema> {
         let (probe, build, op, reversed) = self.positions;
         let mut bounds = Extrema {
             directory: Directory::Single(Witnesses::new(memory)?),
@@ -387,21 +350,7 @@ impl WitnessBuild {
         if let Some((predicate, op, reversed)) = &self.exclusion {
             bounds.exclude(Arc::clone(predicate), *op, *reversed, memory)?;
         }
-        Ok(WitnessRange {
-            bounds,
-            index: RowIndex::for_set(memory)?,
-        })
-    }
-
-    pub(in crate::local_primitives) fn consume(
-        &self,
-        state: &mut WitnessRange,
-        array: ArrayRef,
-        context: &NativeExecutionContext<'_>,
-    ) -> Result<()> {
-        state
-            .bounds
-            .build(&self.spec, &mut state.index, array, context)
+        Ok(bounds)
     }
 }
 

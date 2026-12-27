@@ -721,8 +721,8 @@ pub(super) fn run_parallel_aggregate(
     Ok(Some(aggregate))
 }
 
-/// An ordered existence build is a blocking, exact reduction. Keep one
-/// set of extrema per range and seal just once after the ordered merge.
+/// A signed join summary is a blocking, exact reduction. Merge in
+/// source order, then seal one shared index for all probe workers.
 pub(super) fn try_build_witnesses(
     stage: &super::join_stage::Execution<'_, '_, '_>,
     right: &Node,
@@ -742,10 +742,12 @@ pub(super) fn try_build_witnesses(
     let Some(chain) = ScanPath::build(stage.prepared, right, &[]) else {
         return Ok(false);
     };
-    let Some(admitted) = chain.admit_ranges(stage.prepared, context, stage.metrics, true)? else {
+    let Some(mut admitted) = chain.admit_ranges(stage.prepared, context, stage.metrics, true)?
+    else {
         return Ok(false);
     };
-    if !build.has_headroom(admitted.source_rows(), context.memory()) {
+    let directory_bytes = build.directory_bytes(admitted.source_rows());
+    if !admitted.ranges.fit_retained(directory_bytes, 0, context) {
         return Ok(false);
     }
     super::native_pipeline::record_operator(stage.metrics)?;

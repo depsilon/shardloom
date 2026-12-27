@@ -338,6 +338,60 @@ def check_ordered_witnesses(test):
                             test.assertEqual(result.to_pylist(), expected)
 
 
+def check_join_key_ranges(test):
+    """A six-row probe cannot hide a serial summary behind probe workers."""
+    import pyarrow.orc as orc
+    import shardloom as sl
+
+    relation = test.native.Relation
+    probes = [7, None, -1, 4096, 7, 0]
+    keys = [None if i % 71 == 0 else (i + 1) // 2 for i in range(32_769)]
+    keys[-4:] = [7, 4096, None, 0]
+    frequencies = Counter(k for k in keys if k is not None)
+    data = test.pa.table({"id": range(len(probes)), "k": probes})
+    values = test.pa.table({"k": keys})
+
+    def check(get):
+        test.assertEqual(int(get("native_relational_operator_workers")), 2)
+
+    with tempfile.TemporaryDirectory() as root, sl.context(
+        transport="native", memory_bytes=128 << 20, max_parallelism=2,
+    ) as ctx:
+        for suffix in ("parquet", "vortex", "arrow", "orc"):
+            left, right = (Path(root) / f"{n}.{suffix}" for n in ("probe", "build"))
+            for path, table in ((left, data), (right, values)):
+                if suffix == "orc":
+                    orc.write_table(table, path, stripe_size=65536, batch_size=1024)
+                else:
+                    _write(test, path, table)
+            for kind in ("semi", "anti"):
+                with test.subTest(suffix=suffix, kind=kind):
+                    expected = [{"id": i} for i, k in enumerate(probes)
+                                if (k in frequencies) == (kind == "semi")]
+                    frame = ctx.read(left).join(ctx.read(right), on="k", how=kind).select("id")
+                    typed = relation.scan(str(left)).join(
+                        relation.scan(str(right)), [("k", "k")],
+                        [("left", "id", "id")], kind=f"left_{kind}",
+                    )
+                    sql = (f"SELECT p.id AS id FROM '{left}' p LEFT {kind.upper()} "
+                           f"JOIN '{right}' b ON p.k=b.k")
+                    for table in test.all_surfaces(frame, typed, sql, report_check=check):
+                        test.assertEqual(table.to_pylist(), expected)
+            with test.subTest(suffix=suffix, kind="count"):
+                expected = [{"k": k, "n": n * max(1, frequencies[k])}
+                            for k, n in Counter(probes).items()]
+                frame = (ctx.read(left).join(ctx.read(right), condition="f.k=d.k", how="left")
+                         .select("f.k AS k").group_by("k").agg("COUNT(*) AS n"))
+                typed = relation.scan(str(left)).join(
+                    relation.scan(str(right)), [("k", "k")],
+                    [("left", "k", "k")], kind="left",
+                ).aggregate(["k"], [("count", None, "n")])
+                sql = (f"SELECT p.k AS k, COUNT(*) AS n FROM '{left}' p "
+                       f"LEFT JOIN '{right}' b ON p.k=b.k GROUP BY p.k")
+                for table in test.all_surfaces(frame, typed, sql, report_check=check):
+                    test.assertEqual(table.to_pylist(), expected)
+
+
 def check_retained_build(test):
     """Only the build is large enough to use more than one range."""
     import pyarrow.orc as orc

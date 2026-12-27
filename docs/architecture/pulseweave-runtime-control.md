@@ -74,6 +74,15 @@ accepts ranges in original order and assigns final positions. A NULL or
 an inversion switches the unpublished prefix to exact hash lookup.
 Both joined rows and aggregate consumers use this admission. The reader
 still decides whether payload must detach before its callback ends.
+
+[Signed join summaries](../../shardloom-vortex/src/local_primitives/native_relational_join_witness_ranges.rs)
+use that same grant. Semi and anti joins need one entry per key.
+Ordered conditions need bounds and grouped left counts need frequencies.
+A worker lends no source buffers to the index. The coordinator merges
+boundary ties, handles inversions using exact keys and seals once.
+A partial count still includes NULL keys in its cardinality bound.
+Inputs without a complete intake proof keep their validation boundary.
+
 When the output orders every group key and the aggregate is exact,
 [a range can retain only its local winners](../../shardloom-vortex/src/local_primitives/native_relational_aggregate_range_prefix.rs).
 The rank includes the offset. Every discarded key already trails that

@@ -4,14 +4,14 @@
 
 use super::super::native_relational_aggregate::Aggregate;
 use super::{
-    ArrayRef, Batch, DType, Join, NativeExecutionContext, ReservedVec, Result, RowIndex, Spec,
-    Summary, failed, logical_field_from_native_array,
+    ArrayRef, Batch, DType, Join, LiveMemoryPool, NativeExecutionContext, ReservedVec, Result,
+    RowIndex, Spec, Summary, failed, logical_field_from_native_array,
     witnesses::{Witnesses, signed_values},
 };
 use shardloom_core::native_join_work::NativeJoinAggregateWork;
 use vortex::array::{IntoArray as _, arrays::StructArray, dtype::FieldNames, validity::Validity};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::local_primitives) enum CountTarget {
     All,
     ProbeKey,
@@ -31,9 +31,9 @@ impl Spec {
 }
 
 impl Counts {
-    fn new(target: CountTarget, context: &NativeExecutionContext<'_>) -> Result<Self> {
+    pub(super) fn new(target: CountTarget, memory: &LiveMemoryPool) -> Result<Self> {
         Ok(Self {
-            keys: Witnesses::new(context.memory())?,
+            keys: Witnesses::new(memory)?,
             rows: 0,
             target,
         })
@@ -69,6 +69,29 @@ impl Counts {
         Ok((self.keys.len() - before) as u64)
     }
 
+    pub(super) fn target(&self) -> CountTarget {
+        self.target
+    }
+
+    pub(super) fn empty(&self) -> bool {
+        self.rows == 0
+    }
+
+    pub(super) fn merge(
+        &mut self,
+        index: &mut RowIndex,
+        other: &Self,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<()> {
+        // Every key's sum is bounded by the checked total, including
+        // rows with NULL keys that never enter the directory.
+        self.rows = self
+            .rows
+            .checked_add(other.rows)
+            .ok_or_else(|| failed("join build cardinality overflow"))?;
+        self.keys.merge(index, &other.keys, |a, b| *a += b, context)
+    }
+
     fn weight(&self, key: Option<i64>, matches: u64) -> u64 {
         match self.target {
             CountTarget::Build => matches,
@@ -102,7 +125,7 @@ impl Join<'_> {
             return Ok(Some(target));
         }
         self.index = RowIndex::for_set(context.memory())?;
-        let counts = Counts::new(target, context)?;
+        let counts = Counts::new(target, context.memory())?;
         self.summary = Some(Summary::Counts(counts));
         Ok(None)
     }
@@ -126,7 +149,7 @@ impl Join<'_> {
             return Err(failed("conditional COUNT requires an open position build"));
         }
         let mut index = RowIndex::for_set(context.memory())?;
-        let mut counts = Counts::new(target, context)?;
+        let mut counts = Counts::new(target, context.memory())?;
         if !self.try_count_rows(condition, &mut counts, &mut index, context, batch_rows)? {
             drop((counts, index));
             #[cfg(all(test, debug_assertions))]

@@ -66,7 +66,9 @@ mod counts;
 pub(super) use counts::CountTarget;
 #[path = "native_relational_join_extrema.rs"]
 mod extrema;
-pub(super) use extrema::{WitnessBuild, WitnessRange};
+#[path = "native_relational_join_witness_ranges.rs"]
+mod witness_ranges;
+pub(super) use witness_ranges::{WitnessBuild, WitnessRange};
 #[path = "native_relational_join_integer.rs"]
 mod integer;
 #[path = "native_relational_join_output.rs"]
@@ -184,6 +186,15 @@ impl<'a> Join<'a> {
         bounds.exclude(predicate, op, reversed, memory)
     }
 
+    /// These directories retain only signed keys and owned scalar values.
+    /// Any other selected columns still need their normal intake proof.
+    pub(super) fn summarizes_signed_keys(&self) -> bool {
+        matches!(
+            self.summary,
+            Some(Summary::Ordered(_) | Summary::Signed(_) | Summary::Counts(_))
+        )
+    }
+
     /// Each signed witness owns its key and optional bounds. No array,
     /// child buffer, key view or selection escapes this callback. Extra
     /// fields can still owe validation at the stream boundary.
@@ -213,16 +224,7 @@ impl<'a> Join<'a> {
                     return bounds.build(&self.spec, &mut self.index, array, context);
                 }
                 Summary::Signed(keys) => {
-                    let old = keys.len();
-                    keys.build(
-                        &self.spec.right_keys,
-                        &mut self.index,
-                        array,
-                        (),
-                        |(), ()| {},
-                        context,
-                    )?;
-                    (keys.len() - old) as u64
+                    keys.build(&self.spec.right_keys, &mut self.index, array, context)?
                 }
                 Summary::Counts(counts) => {
                     counts.build(&self.spec, &mut self.index, array, context)?

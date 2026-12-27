@@ -427,12 +427,7 @@ impl<'a> Plan<'a> {
             }
             let build_input = prepared.join_build_input(&join, stage.right, metrics);
             if deferred.is_some()
-                || !super::scan_parallel::try_build_records(
-                    &execution,
-                    build_input,
-                    stage.right,
-                    &mut join,
-                )?
+                || !execution.try_parallel_build(build_input, stage.right, &mut join)?
             {
                 prepared.run(
                     stage.right,

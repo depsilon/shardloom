@@ -262,6 +262,67 @@ fn signed_membership_uses_the_sealed_index_for_both_matches_and_misses() {
 }
 
 #[test]
+fn signed_witness_ranges_keep_membership_when_the_key_order_changes() {
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    let k = [
+        None,
+        Some(i64::MIN),
+        Some(-2),
+        Some(0),
+        Some(0),
+        None,
+        Some(7),
+        Some(7),
+        Some(i64::MAX),
+        Some(-2),
+        Some(5),
+        Some(-6),
+        Some(0),
+    ];
+    let probe = [
+        Some(0),
+        Some(-2),
+        Some(i64::MAX),
+        Some(3),
+        None,
+        Some(-6),
+        Some(0),
+    ];
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            for kind in [Kind::LeftSemi, Kind::LeftAnti] {
+                for width in [1, 2, 4, 7] {
+                    let spec = signed_spec(kind);
+                    let mut join = Join::bound(&spec, &probe_schema(), ctx.memory())?;
+                    let build = join.witness_build().unwrap();
+                    for (i, rows) in k.chunks(width).enumerate() {
+                        let mut partial = build.begin(ctx.memory())?;
+                        build.consume(&mut partial, signed_input(rows, 0, i % 3), ctx)?;
+                        join.merge_witnesses(partial, ctx)?;
+                    }
+                    let mut join = join.into_shared(&probe_schema(), ctx)?;
+                    assert!(join.witness_build().is_none());
+                    assert!(
+                        join.merge_witnesses(build.begin(ctx.memory())?, ctx)
+                            .is_err()
+                    );
+                    let mut actual = Vec::new();
+                    join.consume_shared(signed_input(&probe, 0, 2), ctx, 2, &mut |array| {
+                        actual.extend(pairs(&array));
+                        Ok(())
+                    })?;
+                    assert_eq!(actual, reference(&probe, &k, kind));
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn signed_membership_refunds_an_unordered_prefix_on_denial_and_cancellation() {
     let session = ResidentVortexSession::new(1 << 20, 1).unwrap();
     let memory = session.memory().clone();

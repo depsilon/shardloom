@@ -52,6 +52,20 @@ fn cost_node(spec: &Spec) -> join_cost::Node {
 }
 
 impl Execution<'_, '_, '_> {
+    pub(super) fn try_parallel_build(
+        &self,
+        input: JoinBuildInput,
+        right: &Node,
+        join: &mut Join<'_>,
+    ) -> Result<bool> {
+        match input {
+            JoinBuildInput::Consume => scan_parallel::try_build_witnesses(self, right, join),
+            JoinBuildInput::Ordinary => scan_parallel::try_build_records(self, right, join),
+            #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+            JoinBuildInput::Replay(_) => Ok(false),
+        }
+    }
+
     fn build_input(
         &self,
         join: &mut Join<'_>,
@@ -160,15 +174,9 @@ impl Execution<'_, '_, '_> {
         context.check_cancelled()?;
         let parallel = domain.is_none()
             && build_filters.is_empty()
-            && match build_input {
-                JoinBuildInput::Consume if probe_filters.is_empty() && spec.condition.is_some() => {
-                    scan_parallel::try_build_witnesses(self, right, &mut join)?
-                }
-                JoinBuildInput::Ordinary if !filters.requires_build_callback() => {
-                    scan_parallel::try_build_records(self, build_input, right, &mut join)?
-                }
-                _ => false,
-            };
+            && !filters.requires_build_callback()
+            && (probe_filters.is_empty() || !matches!(build_input, JoinBuildInput::Consume))
+            && self.try_parallel_build(build_input, right, &mut join)?;
         if !parallel {
             let mut input = source_path::Input::resolve(prepared, right, &build_filters, false);
             // A grouped consumer receives evidence before reduction. A
