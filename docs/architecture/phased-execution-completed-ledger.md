@@ -23,6 +23,15 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 shared membership probes on December 27
+
+- [x] [Share the lookup across reduction workers](../benchmarks/overall-workload-2026-12-22/shared-probe-partitions/README.md).
+  Retain `edefa0eaf`. All 444 answers matched. The 111 Parquet calls
+  took 6.351414 s compared with 6.390502 s on `09ac587e2`.
+- [x] [Check CPU use across all inputs and grants](../benchmarks/overall-workload-2026-12-22/worker-scaling-probes/README.md).
+  All 1,332 answers passed. Four workers averaged 82.9% utilization
+  and automatic averaged 65.5%. The target remains open.
+
 #### Item 20 join work from a single reader on December 27
 
 - [x] [Test parallel builds from one region](../benchmarks/overall-workload-2026-12-22/shared-batch-builds/README.md).

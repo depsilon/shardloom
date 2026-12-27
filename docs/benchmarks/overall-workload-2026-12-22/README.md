@@ -1,7 +1,7 @@
 # Overall workload, December 22
 
-The [shared window ranges](shared-window-ranges/README.md) build is the
-current four-input reference. The [timing table](shared-window-ranges/timings.md)
+The [shared probe partitions](shared-probe-partitions/README.md) build is the
+current four-input reference. The [timing table](shared-probe-partitions/timings.md)
 covers all 111 statements per input, plus the 109 answers comparable
 across all four engines. Every row below keeps the original timing
 decision and links to its own parent and measurements.
@@ -52,13 +52,14 @@ decision and links to its own parent and measurements.
 | [Shared window ranges](shared-window-ranges/README.md) | Shared batch reductions | 5.991949 | 6.390502 | Retain |
 | [Shared range pipeline](shared-range-pipeline/README.md) | Shared window ranges | 6.021288 | 6.418030 | Drop |
 | [Shared batch builds](shared-batch-builds/README.md) | Shared window ranges | 6.026619 | 6.429653 | Drop |
+| [Shared probe partitions](shared-probe-partitions/README.md) | Shared window ranges | 5.953661 | 6.351414 | Retain |
 
 ### CPU and parallelism
 
-The [window ordering check](worker-scaling-windows/README.md) verified
+The [membership probe check](worker-scaling-probes/README.md) verified
 1,332 calls. Four workers averaged 82.9% and automatic averaged
-65.8%. Most unused capacity occurred during collection on calls
-that reached the full operator worker limit at some point.
+65.5%. The 331 calls that reached ten operator workers averaged
+7.31 active cores during collection.
 
 The [worker recheck](worker-scaling-joins/README.md) covers the same
 111 calls on each of four inputs after four retained changes. With four
