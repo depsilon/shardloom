@@ -123,6 +123,55 @@ fn merged_summaries_reuse_complete_slots_but_hash_disjoint_ranges() {
 }
 
 #[test]
+fn summary_page_width_is_independent_of_the_completed_directory_density() {
+    // The first page spans far more keys than it contains. Subsequent
+    // pages fill the interval. Ordinary joins still need their link index.
+    let session = ResidentVortexSession::new(32 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let rows = (0..65_536)
+                .map(|i| Some(((i * 1531 + 17) % 32_768) * 3 - 8))
+                .collect::<Vec<_>>();
+            let binding = signed_spec(Kind::LeftSemi);
+            for chunks in [1, 64] {
+                let mut join = Join::bound(&binding, &probe_schema(), context.memory())?;
+                for (i, page) in rows.chunks(1024).take(chunks).enumerate() {
+                    join.build(signed_input(page, i * 1024, 0), context, 128)?;
+                    assert!(join.index.has_build_slots());
+                }
+                let before = memory.snapshot().reserved_bytes;
+                let shared = join.into_shared(&probe_schema(), context)?;
+                assert!(memory.snapshot().reserved_bytes < before);
+                assert_eq!(shared.index.runs().is_some(), chunks == 64);
+                assert_eq!(shared.index.unique_rows(), (chunks * 1024).min(32_768));
+                let left = [Some(-8), Some(-7), None, rows[0], rows[1024], Some(100_000)];
+                let mut actual = Vec::new();
+                shared.consume_shared(signed_input(&left, 0, 0), context, 8, &mut |batch| {
+                    actual.extend(pairs(&batch));
+                    Ok(())
+                })?;
+                assert_eq!(
+                    actual,
+                    reference(&left, &rows[..chunks * 1024], Kind::LeftSemi)
+                );
+            }
+            let page = Batch::new(
+                signed_input(&rows[..1024], 0, 0),
+                &binding.right_keys,
+                context,
+            )?;
+            let mut ordinary = RowIndex::new(context.memory())?;
+            ordinary.admit_build_slots(page.key(0)?, context.cancellation())?;
+            assert!(!ordinary.has_build_slots());
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+    assert_eq!(memory.snapshot().denied_reservations, 0);
+}
+
+#[test]
 fn later_outliers_and_bucket_growth_never_invalidate_previously_seen_keys() {
     let session = ResidentVortexSession::new(32 << 20, 1).unwrap();
     let memory = session.memory().clone();

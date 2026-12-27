@@ -23,6 +23,7 @@ pub(super) struct BuildSlots {
 impl BuildSlots {
     pub(super) fn prepare(
         key: &KeyColumn,
+        summary: bool,
         memory: &shardloom_exec::live_memory::LiveMemoryPool,
         cancellation: &shardloom_exec::compute_pool::CancellationToken,
     ) -> Result<Option<Self>> {
@@ -43,7 +44,12 @@ impl BuildSlots {
         {
             return Ok(None);
         }
-        let limit = values.len().saturating_mul(32).min(MAX_SLOTS);
+        // A summary can consume several delivery pages from one read
+        // before the full set of keys is known. Allow four pages of the
+        // ordinary sizing estimate. The pool limit still applies here,
+        // and sealing checks density against the actual distinct count.
+        let pages = if summary { 4 } else { 1 };
+        let limit = values.len().saturating_mul(pages * 32).min(MAX_SLOTS);
         let Some((low, span)) = owner.bounded_integer_range(limit, cancellation)? else {
             return Ok(None);
         };

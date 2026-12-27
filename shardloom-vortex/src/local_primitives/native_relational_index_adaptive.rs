@@ -111,8 +111,12 @@ impl RowIndex {
     ) -> Result<()> {
         self.ensure_building()?;
         if !self.has_build_slots()
-            && let Some(slots) =
-                super::integer::BuildSlots::prepare(key, &self.memory, cancellation)?
+            && let Some(slots) = super::integer::BuildSlots::prepare(
+                key,
+                matches!(self.entries, Entries::Ordinals(_)),
+                &self.memory,
+                cancellation,
+            )?
         {
             self.adaptive.directory = Directory::Building(slots);
         }
