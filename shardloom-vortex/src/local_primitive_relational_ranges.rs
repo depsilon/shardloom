@@ -38,6 +38,9 @@ pub(crate) struct Admission {
     pub(super) mean_rows: usize,
     workspace: u64,
     ranges: Vec<Range<usize>>,
+    // A reduction may yield owned partials before completing its range.
+    // Ordinary streams need the caller free to drain the ordered consumer.
+    yield_partials: bool,
 }
 
 pub(super) fn worker_capacity(
@@ -81,6 +84,7 @@ pub(crate) fn admit(
         rows,
         mean_rows: usize::try_from(rows.div_ceil(count as u64)).unwrap_or(usize::MAX),
         ranges: split(units, count),
+        yield_partials: false,
         workspace,
     }))
 }
@@ -98,14 +102,31 @@ fn split(units: usize, count: usize) -> Vec<Range<usize>> {
 }
 
 /// Both forms retain the same task credit and ordered completion slot.
-/// The caller has one lane in the admitted grant. It can produce a partial
-/// only when it has no batch receiver to drain.
+/// A caller producing an early partial publishes it directly, in source order.
 enum Completion<T> {
     Pool(ComputeTask<T>),
     Caller(Box<Result<Budgeted<T>>>),
 }
 
 impl<T> Completion<T> {
+    fn caller(lease: MemoryLease, run: impl FnOnce() -> Result<T>) -> Self {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run))
+            .unwrap_or_else(|_| {
+                // Match the existing ComputePool panic boundary.
+                Err(shardloom_core::ShardLoomError::InvalidOperation(
+                    "compute worker task panicked; fallback execution was not attempted".into(),
+                ))
+            })
+            .map(|value| Budgeted::new(value, lease));
+        #[cfg(all(test, debug_assertions))]
+        if result.is_ok() {
+            crate::local_primitives::native_relational_observation::record(|counts| {
+                counts.caller_range_partials += 1;
+            });
+        }
+        Self::Caller(Box::new(result))
+    }
+
     fn join(self) -> Result<Budgeted<T>> {
         match self {
             Self::Pool(task) => task.join(),
@@ -185,6 +206,21 @@ impl Admission {
         context: &NativeExecutionContext<'_>,
     ) -> bool {
         self.fit_retained(state_bytes, state_bytes, context)
+    }
+
+    /// Allow an owned reduction to yield early, without queuing extra
+    /// copies of its state. The calling lane can only run the first range
+    /// when each lane has one range and no earlier consumer to drain.
+    pub(super) fn fit_yielding_reduction(
+        &mut self,
+        bytes: u64,
+        context: &NativeExecutionContext<'_>,
+    ) -> bool {
+        if !self.fit_reduction(bytes, context) || self.ranges.len() != self.workers {
+            return false;
+        }
+        self.yield_partials = true;
+        true
     }
 
     /// A transferred table is retained once across all workers. Only
@@ -312,14 +348,27 @@ impl Admission {
         let background = self.workers.saturating_sub(1).max(1);
         let pool = ComputePoolGroup::new(self.pool, background)?;
         let worker = Arc::new(worker);
-        for (index, range) in self.ranges.into_iter().enumerate() {
+        let mut ranges = self.ranges.into_iter().enumerate();
+        let first = if self.yield_partials {
+            ranges.next()
+        } else {
+            None
+        };
+        for (index, range) in ranges {
             if active.tasks.len() == self.workers {
                 active.finish_next(context, &mut consume, &mut merge)?;
             }
             context.check_cancelled()?;
             let lease = context.memory().reserve(TASK_RESERVATION_BYTES)?;
             let (sender, output) = if consume.is_some() {
-                let (tx, rx) = mpsc::sync_channel(BOUNDED_CHANNEL_DEPTH);
+                // A yielding reduction leaves each oversized partial with
+                // its producer until the single coordinator can accept it.
+                let depth = if self.yield_partials {
+                    0
+                } else {
+                    BOUNDED_CHANNEL_DEPTH
+                };
+                let (tx, rx) = mpsc::sync_channel(depth);
                 (Some(tx), Some(rx))
             } else {
                 (None, None)
@@ -351,22 +400,7 @@ impl Admission {
             // admitted window. Do not merge it or report a failure until
             // every preceding range and its observations have been accepted.
             let work = if consume.is_none() && (index + 1).is_multiple_of(self.workers) {
-                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run))
-                    .unwrap_or_else(|_| {
-                        // Match the existing ComputePool panic boundary.
-                        Err(shardloom_core::ShardLoomError::InvalidOperation(
-                            "compute worker task panicked; fallback execution was not attempted"
-                                .into(),
-                        ))
-                    })
-                    .map(|value| Budgeted::new(value, lease));
-                #[cfg(all(test, debug_assertions))]
-                if result.is_ok() {
-                    crate::local_primitives::native_relational_observation::record(|counts| {
-                        counts.caller_range_partials += 1;
-                    });
-                }
-                Completion::Caller(Box::new(result))
+                Completion::caller(lease, run)
             } else {
                 Completion::Pool(pool.submit(
                     Budgeted::new(move |_: &WorkerContext, _: &mut MemoryLease| run(), lease),
@@ -379,6 +413,19 @@ impl Admission {
                 )?)
             };
             active.tasks.push_back(Task { output, work });
+        }
+        if let Some((_, range)) = first {
+            context.check_cancelled()?;
+            let send = consume
+                .as_mut()
+                .ok_or_else(|| failed("yielding reduction has no consumer"))?;
+            let lease = context.memory().reserve(TASK_RESERVATION_BYTES)?;
+            // Later ranges are running already. The earliest can publish on
+            // the caller without a blocking send or a second retention slot.
+            let work = Completion::caller(lease, || {
+                scope.with_context(|ctx| worker(range, ctx, *send))
+            });
+            active.tasks.push_front(Task { output: None, work });
         }
         while !active.tasks.is_empty() {
             active.finish_next(context, &mut consume, &mut merge)?;

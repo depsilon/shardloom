@@ -106,6 +106,88 @@ fn parallel_prefix_transfers_stable_winners_across_unequal_ranges_and_budgets() 
     }
 }
 
+#[test]
+fn parallel_prefix_ordered_text_keeps_stable_ties_and_drops_large_local_winners() {
+    use super::track_a_tests::with_parallelism;
+    let rows = 65_539_i64;
+    let score = |i: i64| {
+        // Later ranges can displace a wide local winner or tie an earlier one.
+        (i % 41 != 0).then_some(if i >= rows - 7 { 200 } else { i % 137 })
+    };
+    let label = |i: i64| {
+        (i % 17 != 0).then(|| {
+            let wide = i % 137 == 136;
+            format!("row {i} 雪{}", "z".repeat(if wide { 8192 } else { 5 }))
+        })
+    };
+    let batch = RecordBatch::try_from_iter(vec![
+        (
+            "id",
+            Arc::new(Int64Array::from_iter_values(0..rows)) as arrow_array::ArrayRef,
+        ),
+        (
+            "score",
+            Arc::new(Int64Array::from_iter((0..rows).map(score))),
+        ),
+        (
+            "label",
+            Arc::new(StringArray::from_iter((0..rows).map(label))),
+        ),
+    ])
+    .unwrap();
+    let fixture = ParquetFixture::with_batch_rows(batch, EnabledStatistics::Chunk, 4096);
+    let plan = limited(ordered(fixture.scan(&[], None), "score", true), 3, 24);
+    let mut order = (0..rows).collect::<Vec<_>>();
+    order.sort_by_key(|&i| std::cmp::Reverse(score(i)));
+    let expected = order[3..27]
+        .iter()
+        .map(|&i| json!({"id": i,"score":score(i),"label":label(i)}))
+        .collect::<Vec<_>>();
+    for lanes in [1, 2, 4] {
+        let prepared = fixture.prepare_with_policy(&plan, with_parallelism(lanes, 128 << 20));
+        let pool = prepared.session.shared_memory_pool();
+        let start = prepared.snapshot().reserved_without_source_segment_cache();
+        let (result, handoffs) = ranges::observe_handoffs(|attempts, _| {
+            let result = prepared
+                .collect_jsonl(&CancellationToken::default())
+                .unwrap();
+            (result, attempts.try_iter().count())
+        });
+        let actual = json_rows(&result);
+        assert_eq!(actual.len(), expected.len());
+        for (got, want) in actual.iter().zip(&expected) {
+            assert_eq!(got["id"], want["id"]);
+            assert_eq!(got, want);
+        }
+        let input = result.execution.input.as_ref().unwrap();
+        let workers = shardloom_exec::compute_pool::bounded_cpu_parallelism(lanes) as u64;
+        assert_eq!(input.operator_workers, workers);
+        assert_eq!(
+            input.ordering_prefix_rows_validated,
+            u64::try_from(rows).unwrap()
+        );
+        assert_eq!(input.max_retained_input_batches, 1);
+        assert!(input.end_of_input_observed && input.output_ownership_detached);
+        if workers > 1 {
+            assert!(
+                input.ordering_prefix_peak_retained_buffer_bytes <= 27 * 8500,
+                "coordinator retained multiple large prefixes"
+            );
+            assert!(
+                handoffs > 0,
+                "no early handoff from {workers} workers at {} retained bytes",
+                input.ordering_prefix_peak_retained_buffer_bytes
+            );
+        }
+        drop(result);
+        pool.reclaim_optional_memory();
+        assert_eq!(
+            prepared.snapshot().reserved_without_source_segment_cache(),
+            start
+        );
+    }
+}
+
 fn distinct_label(fixture: &ParquetFixture) -> VortexRelationalPlan {
     use crate::query_primitive::{VortexQueryPrimitiveKind, VortexQueryPrimitiveRequest};
     let projected = project(fixture.scan(&[], None), &[("label", "name")]);

@@ -106,7 +106,8 @@ impl KeyPartial {
             .rank
             .as_mut()
             .ok_or_else(|| failed("ranking already completed"))?;
-        self.prefix.merge_into(sort, &metrics.ordering, context)?;
+        self.prefix
+            .merge_into(sort, &metrics.ordering, None, context)?;
         add(&metrics.scans_started, self.batches)?;
         add(&metrics.data_scans, self.data_scans)?;
         add(&metrics.scan_batches, self.batches)?;

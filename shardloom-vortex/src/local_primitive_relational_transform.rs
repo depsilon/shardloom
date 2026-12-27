@@ -385,7 +385,7 @@ impl PreparedVortexRelational {
             {
                 return sort.finish(context, batch_rows, consume);
             }
-            // Variable-width or unproven payloads keep one retention owner.
+            // Unproven types or insufficient range headroom keep one retention owner.
             let mut build = |array| {
                 metrics
                     .ordering

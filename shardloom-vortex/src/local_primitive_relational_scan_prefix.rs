@@ -39,19 +39,27 @@ impl Partial {
         self,
         sort: &mut StreamingPrefix<'_>,
         metrics: &OrderingMetrics,
+        handoff: Option<u64>,
         context: &NativeExecutionContext<'_>,
     ) -> Result<()> {
         metrics.merge(&self.metrics)?;
-        let copied = sort.merge_range(self.sort, context)?;
+        let copied = sort.merge_range(self.sort, handoff, context)?;
         metrics.record_prefix_copy(&copied)
     }
 }
 
-impl Operator for PrefixProgram {
+struct Ranking {
+    program: PrefixProgram,
+    // Payload bytes above the initial per-range estimate are sent directly
+    // to the coordinator. Each retained allocation still needs live credit.
+    handoff: Option<u64>,
+}
+
+impl Operator<Partial> for Ranking {
     type State = Partial;
 
     fn begin(&self, context: &NativeExecutionContext<'_>) -> Result<Partial> {
-        Partial::begin(self, context)
+        Partial::begin(&self.program, context)
     }
 
     fn consume(
@@ -60,9 +68,17 @@ impl Operator for PrefixProgram {
         array: ArrayRef,
         context: &NativeExecutionContext<'_>,
         _: usize,
-        _: &mut dyn FnMut(ArrayRef) -> Result<()>,
+        emit: &mut dyn FnMut(Partial) -> Result<()>,
     ) -> Result<()> {
-        partial.consume(array, context)
+        partial.consume(array, context)?;
+        if self
+            .handoff
+            .is_some_and(|limit| partial.sort.retained_bytes() > limit)
+        {
+            let next = self.begin(context)?;
+            emit(std::mem::replace(partial, next))?;
+        }
+        Ok(())
     }
 }
 
@@ -80,7 +96,11 @@ pub(in crate::local_primitives::prepared_relational) fn try_prefix(
     let Some(chain) = ScanPath::build(prepared, input, &[]) else {
         return Ok(false);
     };
-    let Some(bytes) = sort.range_cost(batch_rows, context)? else {
+    let (bytes, handoff) = if let Some(bytes) = sort.range_cost(batch_rows, context)? {
+        (bytes, None)
+    } else if let Some(bytes) = sort.prefix_cost(batch_rows, true, context)? {
+        (bytes, Some(bytes))
+    } else {
         return Ok(false);
     };
     // A reduction holds its scan page at the same time as the local
@@ -97,22 +117,37 @@ pub(in crate::local_primitives::prepared_relational) fn try_prefix(
     let Some(mut admitted) = chain.admit(prepared, context, metrics)? else {
         return Ok(false);
     };
-    if !admitted
-        .ranges
-        .fit_reduction(bytes.saturating_add(page), context)
-    {
+    let state = bytes.saturating_add(page);
+    let fits = if handoff.is_some() {
+        admitted.ranges.fit_yielding_reduction(state, context)
+    } else {
+        admitted.ranges.fit_reduction(state, context)
+    };
+    if !fits {
         return Ok(false);
     }
-    let program = sort.share();
+    let ranking = Ranking {
+        program: sort.share(),
+        handoff,
+    };
+    // The same caller receives both early and final partials in source
+    // order. Only the bounded channel crosses a thread boundary.
+    let sort = std::cell::RefCell::new(sort);
+    let merge = |partial: Partial| {
+        partial.merge_into(&mut sort.borrow_mut(), &metrics.ordering, handoff, context)
+    };
+    let mut publish = merge;
+    let receiver: Option<&mut dyn FnMut(Partial) -> Result<()>> =
+        handoff.map(|_| &mut publish as _);
     admitted.execute(
         &chain,
         prepared,
         context,
         metrics,
         batch_rows,
-        program,
-        None,
-        |partial, _| partial.merge_into(sort, &metrics.ordering, context),
+        ranking,
+        receiver,
+        |partial, _| merge(partial),
     )?;
     Ok(true)
 }

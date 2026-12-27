@@ -256,7 +256,7 @@ impl WorkerScan {
 
 /// One state per source range. Only the operator determines whether it can
 /// merge partials or must see selected batches in original order.
-trait Operator: Send + Sync + 'static {
+trait Operator<Output = ArrayRef>: Send + Sync + 'static {
     const ORDERED_CONSUMER: bool = false;
     type State: Send + 'static;
     fn begin(&self, context: &NativeExecutionContext<'_>) -> Result<Self::State>;
@@ -274,7 +274,7 @@ trait Operator: Send + Sync + 'static {
         array: ArrayRef,
         context: &NativeExecutionContext<'_>,
         batch_rows: usize,
-        emit: &mut dyn FnMut(ArrayRef) -> Result<()>,
+        emit: &mut dyn FnMut(Output) -> Result<()>,
     ) -> Result<()>;
 }
 
@@ -452,7 +452,7 @@ impl Admitted<'_> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn execute<O: Operator>(
+    fn execute<B: Send + 'static, O: Operator<B>>(
         self,
         chain: &ScanPath<'_, '_>,
         prepared: &PreparedVortexRelational,
@@ -460,7 +460,7 @@ impl Admitted<'_> {
         metrics: &Metrics<'_>,
         batch_rows: usize,
         operator: O,
-        consume: Option<&mut dyn FnMut(ArrayRef) -> Result<()>>,
+        consume: Option<&mut dyn FnMut(B) -> Result<()>>,
         mut merge: impl FnMut(O::State, &mut Totals) -> Result<()>,
     ) -> Result<()> {
         let Self {
