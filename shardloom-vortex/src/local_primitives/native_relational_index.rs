@@ -178,6 +178,22 @@ impl RowIndex {
         cancellation: &CancellationToken,
         equal: impl FnMut(usize) -> Result<bool>,
     ) -> Result<Option<usize>> {
+        cancellation.check()?;
+        let found = self.find_in_batch(hash, cancellation, equal)?;
+        cancellation.check()?;
+        Ok(found)
+    }
+
+    /// Within a bounded row loop the caller already polls before the
+    /// first row, during the batch and before publishing its result.
+    /// Keep collision checks in the index, since a single key can span
+    /// an arbitrary number of buckets.
+    pub(super) fn find_in_batch(
+        &self,
+        hash: u64,
+        cancellation: &CancellationToken,
+        equal: impl FnMut(usize) -> Result<bool>,
+    ) -> Result<Option<usize>> {
         match self.probe(hash, cancellation, equal)? {
             Probe::Occupied(position) => Ok(Some(position)),
             Probe::Vacant(_) | Probe::Absent => Ok(None),
@@ -190,7 +206,6 @@ impl RowIndex {
         cancellation: &CancellationToken,
         mut equal: impl FnMut(usize) -> Result<bool>,
     ) -> Result<Probe> {
-        cancellation.check()?;
         // Only an exact integer coordinate can address a consecutive build.
         // A mismatched probe must never read an empty hash table as no match.
         if self.adaptive.consecutive_rows != 0 || self.runs().is_some() {
@@ -223,7 +238,6 @@ impl RowIndex {
             });
             let position = self.buckets.position(bucket);
             if position == EMPTY {
-                cancellation.check()?;
                 return Ok(Probe::Vacant(bucket));
             }
             let entry = self.entries.at(position);
@@ -240,7 +254,6 @@ impl RowIndex {
                 counts.row_index_equality_calls += u64::from(entry.hash == hash);
             });
             if entry.hash == hash && equal(entry.first)? {
-                cancellation.check()?;
                 return Ok(Probe::Occupied(position));
             }
             bucket = (bucket + 1) & (self.buckets.len() - 1);
@@ -289,7 +302,6 @@ impl RowIndex {
                     counts.row_index_equality_calls += u64::from(entry.hash == hash);
                 });
                 if entry.hash == hash && equal(entry.first)? {
-                    cancellation.check()?;
                     return Ok(Probe::Occupied(position));
                 }
                 matches &= matches - 1;
@@ -301,7 +313,6 @@ impl RowIndex {
                 counts.row_index_probe_slots += ((empty + 1).min(GROUP_BYTES) - consumed) as u64;
             });
             if empty < GROUP_BYTES {
-                cancellation.check()?;
                 return Ok(Probe::Vacant((bucket + empty) & mask));
             }
             bucket = (bucket + GROUP_BYTES) & mask;
@@ -323,6 +334,22 @@ impl RowIndex {
     }
 
     pub(super) fn prepare_insert<'a>(
+        &'a mut self,
+        hash: u64,
+        cancellation: &'a CancellationToken,
+        equal: impl FnMut(usize) -> Result<bool>,
+    ) -> Result<Insertion<'a>> {
+        cancellation.check()?;
+        let insertion = self.prepare_insert_in_batch(hash, cancellation, equal)?;
+        cancellation.check()?;
+        Ok(insertion)
+    }
+
+    /// The same batch contract as `find_in_batch`. Only an already
+    /// interned key needs no further checks. New rows and duplicate
+    /// links still check at the point of publication, including after
+    /// any allocation, equality callback or directory rebuild.
+    pub(super) fn prepare_insert_in_batch<'a>(
         &'a mut self,
         hash: u64,
         cancellation: &'a CancellationToken,

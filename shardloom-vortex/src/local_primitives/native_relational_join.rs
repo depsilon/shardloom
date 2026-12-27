@@ -532,7 +532,8 @@ impl<'a> Join<'a> {
             };
             return Ok(equal(first)?.then_some(entry));
         }
-        self.index.find(hash, context.cancellation(), equal)
+        self.index
+            .find_in_batch(hash, context.cancellation(), equal)
     }
 
     // Mark only accepted pairs, including residual ON. Both consumers
