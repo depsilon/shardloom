@@ -47,7 +47,7 @@ pub(super) fn worker_capacity(
 ) -> usize {
     let budget = context.memory().snapshot();
     let available = budget.limit_bytes.saturating_sub(budget.reserved_bytes);
-    flow_inventory_capacity(units, context.cpu_lanes(), available, workspace)
+    flow_inventory_capacity(units, context.compute_lanes(), available, workspace)
 }
 
 pub(crate) fn admit(
@@ -58,14 +58,15 @@ pub(crate) fn admit(
     ranges_per_worker: usize,
     context: &NativeExecutionContext<'_>,
 ) -> Result<Option<Admission>> {
-    if units < 2 || rows < MIN_PARALLEL_ROWS || context.cpu_lanes() <= 1 {
+    if units < 2 || rows < MIN_PARALLEL_ROWS || context.compute_lanes() <= 1 {
         return Ok(None);
     }
     let workers = worker_capacity(units, workspace, context);
     if workers < 2 {
         return Ok(None);
     }
-    let Some(pool) = session.shared_compute_pool(workers)? else {
+    session.validate_execution_context(context)?;
+    let Some(pool) = context.shared_compute_pool(workers)? else {
         return Ok(None);
     };
     // The calling lane drains and merges while the shared pool reads.
@@ -287,6 +288,9 @@ impl Admission {
             context.cancellation(),
         );
         let scope = session.worker_execution_scope(context, cancel.clone())?;
+        // Keep the parent reservation until Pending has drained the channels
+        // and joined every job, even on an early consumer error.
+        let _lanes = context.lease_background(self.workers.saturating_sub(1))?;
         let mut active = Pending {
             tasks: VecDeque::with_capacity(self.workers),
             cancel,

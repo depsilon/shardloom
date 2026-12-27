@@ -15621,6 +15621,7 @@ fn read_local_vortex_distinct_scan(
     let workers = shardloom_exec::compute_pool::bounded_cpu_parallelism(
         policy.resource_envelope.max_parallelism,
     );
+    let workers = context.map_or(workers, |ctx| workers.min(ctx.compute_lanes()));
     let (
         result_row_count,
         seen,
@@ -15630,7 +15631,6 @@ fn read_local_vortex_distinct_scan(
         residual_predicate_materialized,
     ) = if residual_predicate.is_none()
         && workers >= 2
-        && context.is_none_or(|ctx| ctx.provider_background_workers() == 0)
         && let Some(memory_pool) = parallel_memory.as_ref()
     {
         let shared_pool = context
@@ -15847,6 +15847,7 @@ fn read_local_vortex_drop_duplicate_scan(
     let workers = shardloom_exec::compute_pool::bounded_cpu_parallelism(
         policy.resource_envelope.max_parallelism,
     );
+    let workers = context.map_or(workers, |ctx| workers.min(ctx.compute_lanes()));
     let (
         counts,
         first_positions,
@@ -15858,7 +15859,6 @@ fn read_local_vortex_drop_duplicate_scan(
         residual_predicate_materialized,
     ) = if residual_predicate.is_none()
         && workers >= 2
-        && context.is_none_or(|ctx| ctx.provider_background_workers() == 0)
         && let Some(memory_pool) = parallel_memory.as_ref()
     {
         let shared_pool = context
@@ -17592,7 +17592,7 @@ fn read_local_vortex_simple_aggregate_scan_in_context(
             input,
             context.native_session(),
             context.runtime(),
-            None,
+            aggregate_scan_runtime::ScanCpu::Resident,
             None,
             &lowering,
             started,
@@ -17694,18 +17694,21 @@ fn read_prepared_vortex_simple_aggregate_scan(
         policy.resource_envelope(),
         memory.into(),
     )?;
-    let mut scan = read_lowered_vortex_simple_aggregate_scan_with_pool(
+    let mut scan = read_lowered_vortex_simple_aggregate_scan(
         source_uri,
         request,
         policy,
         aggregate_scan_source::AggregateScanSource::File(file),
         session,
         runtime,
-        use_workers.then_some(memory),
+        if use_workers {
+            aggregate_scan_runtime::ScanCpu::Workers((memory, None))
+        } else {
+            aggregate_scan_runtime::ScanCpu::Resident
+        },
         uncached_retry,
         &lowering,
         attempt_started,
-        None,
         None,
         None,
     )?;
@@ -17722,46 +17725,12 @@ fn read_lowered_vortex_simple_aggregate_scan(
     file: aggregate_scan_source::AggregateScanSource<'_>,
     session: &vortex::session::VortexSession,
     runtime: &impl aggregate_scan_runtime::AggregateScanRuntime,
-    worker_memory: Option<&shardloom_exec::live_memory::LiveMemoryPool>,
+    cpu: aggregate_scan_runtime::ScanCpu<'_>,
     uncached_retry: Option<&mut dyn FnMut(&vortex::error::VortexError) -> bool>,
     lowering: &aggregate_lowering::AggregateLowering,
     attempt_started: Instant,
     owned_output: Option<&mut aggregate_owned::AggregateOutput>,
     cancellation: Option<&shardloom_exec::compute_pool::CancellationToken>,
-) -> Result<LocalVortexAggregateScan> {
-    read_lowered_vortex_simple_aggregate_scan_with_pool(
-        source_uri,
-        request,
-        policy,
-        file,
-        session,
-        runtime,
-        worker_memory,
-        uncached_retry,
-        lowering,
-        attempt_started,
-        owned_output,
-        cancellation,
-        None,
-    )
-}
-
-#[cfg(feature = "vortex-local-primitives")]
-#[allow(clippy::too_many_lines, clippy::too_many_arguments)]
-fn read_lowered_vortex_simple_aggregate_scan_with_pool(
-    source_uri: &DatasetUri,
-    request: &VortexQueryPrimitiveRequest,
-    policy: VortexLocalPrimitiveExecutionPolicy,
-    file: aggregate_scan_source::AggregateScanSource<'_>,
-    session: &vortex::session::VortexSession,
-    runtime: &impl aggregate_scan_runtime::AggregateScanRuntime,
-    worker_memory: Option<&shardloom_exec::live_memory::LiveMemoryPool>,
-    uncached_retry: Option<&mut dyn FnMut(&vortex::error::VortexError) -> bool>,
-    lowering: &aggregate_lowering::AggregateLowering,
-    attempt_started: Instant,
-    owned_output: Option<&mut aggregate_owned::AggregateOutput>,
-    cancellation: Option<&shardloom_exec::compute_pool::CancellationToken>,
-    shared_pool: Option<&std::sync::Arc<shardloom_exec::compute_pool::ComputePool>>,
 ) -> Result<LocalVortexAggregateScan> {
     let mut scan = execute_lowered_vortex_simple_aggregate_scan(
         source_uri,
@@ -17770,13 +17739,12 @@ fn read_lowered_vortex_simple_aggregate_scan_with_pool(
         file,
         session,
         runtime,
-        worker_memory,
+        cpu,
         uncached_retry,
         lowering,
         attempt_started,
         owned_output,
         cancellation,
-        shared_pool,
     )?;
     lowering.annotate_scan(&mut scan);
     Ok(scan)
@@ -17826,13 +17794,12 @@ fn execute_lowered_vortex_simple_aggregate_scan(
     file: aggregate_scan_source::AggregateScanSource<'_>,
     session: &vortex::session::VortexSession,
     runtime: &impl aggregate_scan_runtime::AggregateScanRuntime,
-    worker_memory: Option<&shardloom_exec::live_memory::LiveMemoryPool>,
+    cpu: aggregate_scan_runtime::ScanCpu<'_>,
     mut uncached_retry: Option<&mut dyn FnMut(&vortex::error::VortexError) -> bool>,
     lowering: &aggregate_lowering::AggregateLowering,
     attempt_started: Instant,
     mut owned_output: Option<&mut aggregate_owned::AggregateOutput>,
     cancellation: Option<&shardloom_exec::compute_pool::CancellationToken>,
-    shared_pool: Option<&std::sync::Arc<shardloom_exec::compute_pool::ComputePool>>,
 ) -> Result<LocalVortexAggregateScan> {
     let check_cancelled = || {
         cancellation.map_or(
@@ -17963,6 +17930,12 @@ fn execute_lowered_vortex_simple_aggregate_scan(
     let input_scan_required =
         !embedded_layout.metadata_pruned_entire_input && metadata_completion.is_none();
     // Select before input; an execution failure never triggers another route.
+    let (worker_memory, shared_pool) = match cpu {
+        aggregate_scan_runtime::ScanCpu::Workers((memory, pool)) => (Some(memory), pool),
+        aggregate_scan_runtime::ScanCpu::OnDemand | aggregate_scan_runtime::ScanCpu::Resident => {
+            (None, None)
+        }
+    };
     let small_numeric_direct_selected = worker_memory.is_some()
         && request.predicate.is_none()
         && plan.filter.is_none()
@@ -18031,7 +18004,7 @@ fn execute_lowered_vortex_simple_aggregate_scan(
             // one or two preparation workers, and one native provider-progress lane.
             let (drivers, count) = runtime.provider_drivers(provider_parallelism)?;
             (Some(drivers), count)
-        } else if worker_memory.is_some()
+        } else if !matches!(cpu, aggregate_scan_runtime::ScanCpu::Resident)
             && count_workers.is_none()
             && scalar_workers.is_none()
             && input_scan_required
@@ -18217,7 +18190,7 @@ fn execute_lowered_vortex_simple_aggregate_scan(
                         file,
                         session,
                         runtime,
-                        None,
+                        aggregate_scan_runtime::ScanCpu::Resident,
                         None,
                         lowering,
                         replay_started,
@@ -18841,6 +18814,8 @@ fn execute_lowered_vortex_simple_aggregate_scan(
         summary["aggregate_provider_cpu_scope"] = if let Some(aggregate_count_workers::CountWorkers::DictionaryPrepare(workers)) = count_workers.as_ref()
             && workers.provider_parallelism().is_some() {
             workers.provider_cpu_scope()
+        } else if matches!(cpu, aggregate_scan_runtime::ScanCpu::OnDemand) {
+            "same_prepared_source;worker_schema_not_admitted;temporary_provider_drivers;no_concurrent_aggregate_worker_pool"
         } else if provider_resume_after_pair_retirement
             && matches!(count_workers, Some(aggregate_count_workers::CountWorkers::MixedDistinct(_))) {
             "same_prepared_source;mixed_distinct_workers_retired_before_provider_resume;temporary_provider_drivers;no_concurrent_aggregate_worker_pool;no_source_reopen_or_replay"

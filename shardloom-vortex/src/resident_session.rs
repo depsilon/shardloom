@@ -329,19 +329,11 @@ impl ResidentVortexSession {
     ) -> Result<(T, usize)> {
         self.validate_execution_context(context)?;
         context.check_general_execution()?;
-        let additional = if restore_drivers {
-            context
-                .cpu_lanes()
-                .saturating_sub(1 + self.0.provider_background_workers)
-        } else {
-            0
-        };
-        let workers =
-            ResidentWorkerGroup::new(&self.0.runtime, additional).map_err(native_error)?;
+        let (workers, assigned) = context.provider_drivers(restore_drivers)?;
         let result = execute();
         drop(workers);
         context.check_cancelled()?;
-        Ok((result?, additional + self.0.provider_background_workers))
+        Ok((result?, assigned))
     }
 
     /// Package an array already completed inside this session's admitted source
@@ -717,10 +709,19 @@ impl ResidentVortexSession {
         Ok(result)
     }
 
+    /// Create a resident session. The same caller and background grant
+    /// serves provider scans and relational workers in successive stages.
     /// # Errors
     /// Rejects empty memory or CPU budgets. File generation checks currently
     /// require Unix device/inode/change-time identity; other hosts fail explicitly.
     pub fn new(memory_bytes: u64, max_parallelism: usize) -> Result<Self> {
+        Self::with_cpu_driver_policy(memory_bytes, max_parallelism, true)
+    }
+
+    /// Only operations which dedicate the entire session to provider work
+    /// may retain drivers between calls. These lanes cannot be lent again.
+    #[cfg(all(feature = "vortex-local-primitives", unix))]
+    pub(crate) fn for_provider(memory_bytes: u64, max_parallelism: usize) -> Result<Self> {
         Self::with_cpu_driver_policy(memory_bytes, max_parallelism, false)
     }
 
@@ -752,7 +753,7 @@ impl ResidentVortexSession {
         Self::with_memory_pool_and_policies(
             LiveMemoryPool::new(memory_bytes)?,
             max_parallelism,
-            false,
+            true,
             float_policy,
             recursion_limit,
         )
@@ -817,7 +818,7 @@ impl ResidentVortexSession {
         memory_bytes: u64,
         max_io_parallelism: usize,
     ) -> Result<Self> {
-        Self::with_cpu_driver_policy(memory_bytes, max_io_parallelism, true)
+        Self::new(memory_bytes, max_io_parallelism)
     }
 
     fn with_cpu_driver_policy(
@@ -900,7 +901,7 @@ impl ResidentVortexSession {
         })))
     }
 
-    #[cfg(feature = "vortex-local-primitives")]
+    #[cfg(all(test, feature = "vortex-local-primitives"))]
     pub(crate) fn shared_compute_pool(
         &self,
         max_parallelism: usize,
@@ -1423,8 +1424,11 @@ impl PreparedVortexSource {
     /// only after this method's final generation validation succeeds.
     /// Completed arrays may escape; native file/reader/scan owners must not.
     #[cfg(all(
-        any(feature = "vortex-write", feature = "vortex-local-primitives"),
-        unix
+        unix,
+        any(
+            test,
+            all(feature = "vortex-local-primitives", feature = "universal-format-io")
+        )
     ))]
     pub(crate) fn with_native_execution<T>(
         &self,
@@ -1439,8 +1443,11 @@ impl PreparedVortexSource {
     /// the same session. CPU jobs must be joined inside the callback. The context
     /// closes and drains its native I/O before returning its CPU grant.
     #[cfg(all(
-        any(feature = "vortex-write", feature = "vortex-local-primitives"),
-        unix
+        unix,
+        any(
+            test,
+            all(feature = "vortex-local-primitives", feature = "universal-format-io")
+        )
     ))]
     pub(crate) fn with_native_execution_controlled<T>(
         &self,
@@ -1499,7 +1506,7 @@ impl PreparedVortexSource {
     /// Drive provider tasks when the operation has no dedicated compute pool,
     /// including when schema admission rejected the aggregate CPU pool.
     /// The caller must not create a second compute pool inside this callback.
-    #[cfg(all(feature = "vortex-local-primitives", unix))]
+    #[cfg(all(test, feature = "vortex-local-primitives", unix))]
     pub(crate) fn with_native_execution_temporary_drivers<T>(
         &self,
         execute: impl FnOnce(&VortexFile, &VortexSession, &CurrentThreadRuntime) -> Result<T>,
@@ -1512,7 +1519,7 @@ impl PreparedVortexSource {
 
     /// Drive one complete operation under the caller's cancellation token.
     /// Temporary drivers are bounded by its current grant and joined on return.
-    #[cfg(all(feature = "vortex-local-primitives", unix))]
+    #[cfg(all(test, feature = "vortex-local-primitives", unix))]
     pub(crate) fn with_native_execution_temporary_drivers_controlled<T>(
         &self,
         cancellation: &CancellationToken,
@@ -1542,11 +1549,7 @@ impl PreparedVortexSource {
             .validate_execution_context(context)?;
         let source = &self.0;
         self.validate_generation()?;
-        let additional = context
-            .cpu_lanes()
-            .saturating_sub(1 + source.runtime.provider_background_workers);
-        let workers =
-            ResidentWorkerGroup::new(&source.runtime.runtime, additional).map_err(native_error)?;
+        let (workers, assigned) = context.provider_drivers(true)?;
         let mut lease = context.checkout_file_view(
             &source.layout_slots,
             &source.file,
@@ -1570,10 +1573,7 @@ impl PreparedVortexSource {
         let value = result?;
         cancelled?;
         validated?;
-        Ok((
-            value,
-            additional + source.runtime.provider_background_workers,
-        ))
+        Ok((value, assigned))
     }
 
     /// Reuse compressed segments only within this admitted native operation.
@@ -1618,7 +1618,7 @@ impl PreparedVortexSource {
     /// Temporary provider drivers are permitted only when the caller has
     /// rejected its dedicated compute pool. All driver creation and teardown
     /// occurs inside the existing source/session execution gate.
-    #[cfg(all(feature = "vortex-local-primitives", unix))]
+    #[cfg(all(test, feature = "vortex-local-primitives", unix))]
     pub(crate) fn with_native_execution_cached_retry_with_drivers<T>(
         &self,
         policy: segment_reuse::SegmentReusePolicy,
@@ -1674,16 +1674,7 @@ impl PreparedVortexSource {
             &source.file,
             source.identity.as_ref(),
         )?;
-        let additional = if restore_provider_drivers {
-            context
-                .cpu_lanes()
-                .saturating_sub(1 + source.runtime.provider_background_workers)
-        } else {
-            0
-        };
-        let workers =
-            ResidentWorkerGroup::new(&source.runtime.runtime, additional).map_err(native_error)?;
-        let provider_workers = additional + source.runtime.provider_background_workers;
+        let (workers, provider_workers) = context.provider_drivers(restore_provider_drivers)?;
         let started = std::time::Instant::now();
         let generation = Arc::clone(source);
         let cancellation = context.cancellation().clone();
@@ -2234,11 +2225,9 @@ impl PreparedVortexProjection {
         let source = &self.source.0;
         let runtime = &source.runtime;
         let context = runtime.enter(CallClass::General, cancellation.clone())?;
-        let additional = if runtime.serving.is_some() {
-            context.cpu_lanes().saturating_sub(1)
-        } else {
-            0
-        };
+        let additional = context
+            .cpu_lanes()
+            .saturating_sub(1 + runtime.provider_background_workers);
         let mut arrays = Vec::new();
         let mut lease = runtime.memory.reserve(0)?;
         let scan_result = self.consume_projection(&context, additional, &mut |array| {

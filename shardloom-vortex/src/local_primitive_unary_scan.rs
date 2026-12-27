@@ -101,13 +101,12 @@ impl PreparedVortexUnary {
             self.policy
                 .resource_envelope
                 .max_parallelism
-                .min(context.cpu_lanes()),
+                .min(context.compute_lanes()),
         );
         let identity = self.bound.identity_columns();
         let budget = context.memory().snapshot().limit_bytes;
         // Prefix requests stay demand-driven, including across scan splits.
         let mut queue = if workers >= 2
-            && context.provider_background_workers() == 0
             && matches!(
                 self.bound.request.kind,
                 Kind::DistinctRows | Kind::DropDuplicateRows

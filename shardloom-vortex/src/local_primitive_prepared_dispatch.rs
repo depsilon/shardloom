@@ -724,7 +724,7 @@ pub(crate) fn execute_sort_in_context(
         // The same source view stays admitted across both phases. Key jobs
         // retire before the payload reader can acquire background drivers.
         let scan = source.with_admitted_native_execution(context, |file, _| read(file))?;
-        (scan, context.cpu_lanes().saturating_sub(1))
+        (scan, context.compute_lanes().saturating_sub(1))
     } else {
         source.with_admitted_native_execution_temporary_drivers(context, |file, _, _| read(file))?
     };

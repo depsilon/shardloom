@@ -32,6 +32,78 @@ pub(in crate::local_primitives::prepared_relational) fn observe_handoffs<T>(
 }
 
 #[test]
+fn a_provider_or_nested_worker_cannot_spend_the_same_lanes_twice() {
+    let resident = ResidentVortexSession::for_provider(32 << 20, 4).unwrap();
+    let token = CancellationToken::default();
+    resident
+        .with_native_execution_context(&token, |ctx| {
+            assert_eq!(ctx.compute_lanes(), 1);
+            assert!(admit(&resident, 65_536, 8, 4096, 1, ctx)?.is_none());
+            assert!(ctx.shared_compute_pool(4)?.is_none());
+            Ok(())
+        })
+        .unwrap();
+
+    let session = ResidentVortexSession::new(32 << 20, 4).unwrap();
+    let memory = session.shared_memory_pool();
+    session
+        .with_native_execution_context(&token, |ctx| {
+            let grant = ctx.cpu_lanes();
+            assert_eq!(ctx.compute_lanes(), grant);
+            assert!(ctx.lease_background(grant).is_err());
+            let failed: Result<((), usize)> =
+                session.with_owned_execution_drivers(ctx, true, || {
+                    assert_eq!(ctx.compute_lanes(), 1);
+                    assert!(admit(&session, 65_536, 8, 4096, 1, ctx)?.is_none());
+                    let ((), nested) =
+                        session.with_owned_execution_drivers(ctx, true, || Ok(()))?;
+                    assert_eq!(nested, 0);
+                    Err(failed("injected driver failure"))
+                });
+            assert!(
+                failed
+                    .unwrap_err()
+                    .to_string()
+                    .contains("injected driver failure")
+            );
+            assert_eq!(ctx.compute_lanes(), grant);
+            let Some(plan) = admit(&session, 65_536, 8, 4096, 1, ctx)? else {
+                assert_eq!(grant, 1);
+                return Ok(());
+            };
+            let mut merged = 0;
+            let owner = session.clone();
+            plan.run::<(), _, _>(
+                &session,
+                ctx,
+                move |range, worker, _| {
+                    assert_eq!(worker.cpu_lanes(), 1);
+                    assert_eq!(worker.compute_lanes(), 1);
+                    assert!(admit(&owner, 65_536, 8, 4096, 1, worker)?.is_none());
+                    assert!(worker.shared_compute_pool(4)?.is_none());
+                    let ((), nested) =
+                        owner.with_owned_execution_drivers(worker, true, || Ok(()))?;
+                    assert_eq!(nested, 0);
+                    Ok(range.len())
+                },
+                None,
+                |rows| {
+                    assert_eq!(ctx.compute_lanes(), 1);
+                    assert!(admit(&session, 65_536, 8, 4096, 1, ctx)?.is_none());
+                    merged += rows;
+                    Ok(())
+                },
+            )?;
+            assert_eq!(merged, 8);
+            assert_eq!(ctx.compute_lanes(), grant);
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn reduction_budget_includes_the_caller_and_repartitions_every_source_unit() {
     let session = ResidentVortexSession::new(32 << 20, 5).unwrap();
     let memory = session.memory().clone();

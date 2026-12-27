@@ -261,7 +261,7 @@ fn unary_session(
     {
         ResidentVortexSession::for_external_cpu_pool(memory_bytes, parallelism)
     } else {
-        ResidentVortexSession::new(memory_bytes, parallelism)
+        ResidentVortexSession::for_provider(memory_bytes, parallelism)
     }
 }
 

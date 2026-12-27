@@ -124,7 +124,10 @@ fn verify_complete(path: &Path, schema: &Schema, grant: usize, memory: u64) {
         let native = crate::resident_session::ResidentVortexSession::new(memory, grant).unwrap();
         let source = native.prepare_file(path).unwrap();
         let selected = shardloom_exec::compute_pool::bounded_cpu_parallelism(grant);
-        assert_eq!(native.snapshot().provider_background_workers, selected - 1);
+        // A shared session admits the grant immediately and borrows drivers
+        // only while a projection is executing.
+        assert_eq!(native.snapshot().admitted_max_parallelism, selected);
+        assert_eq!(native.snapshot().provider_background_workers, 0);
         assert_eq!(native.snapshot().memory.limit_bytes, memory);
         for _ in 0..2 {
             assert_eq!(source.prepare_count().execute().unwrap(), 17);
@@ -133,6 +136,8 @@ fn verify_complete(path: &Path, schema: &Schema, grant: usize, memory: u64) {
                 .unwrap();
             let result = projection.execute().unwrap();
             assert_eq!(result.row_count(), 17);
+            assert_eq!(native.snapshot().provider_background_workers, 0);
+            assert_eq!(native.snapshot().admitted_max_parallelism, selected);
             let target = Field::new(
                 "",
                 DataType::Struct(vec![Arc::new(schema.field(0).clone())].into()),

@@ -5,6 +5,38 @@ use super::{LocalVortexRuntime, bounded_local_vortex_worker_count};
 use shardloom_core::Result;
 use vortex::io::runtime::BlockingRuntime;
 
+/// Only one owner can spend the scan's background grant. The retained
+/// binding owns no runtime resources. Execution lends them for one scan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum AggregateCpu<Workers = ()> {
+    /// The runtime is already driven, or a replay is borrowing its drivers.
+    Resident,
+    /// Start provider progress only if the scan needs input.
+    OnDemand,
+    /// Try native workers first. They may hand the grant back to the provider.
+    Workers(Workers),
+}
+
+pub(super) type ScanCpu<'a> = AggregateCpu<(
+    &'a shardloom_exec::live_memory::LiveMemoryPool,
+    Option<&'a std::sync::Arc<shardloom_exec::compute_pool::ComputePool>>,
+)>;
+
+#[cfg(unix)]
+impl AggregateCpu {
+    pub(super) fn for_scan<'a>(
+        self,
+        memory: &'a shardloom_exec::live_memory::LiveMemoryPool,
+        pool: Option<&'a std::sync::Arc<shardloom_exec::compute_pool::ComputePool>>,
+    ) -> ScanCpu<'a> {
+        match self {
+            Self::Resident => ScanCpu::Resident,
+            Self::OnDemand => ScanCpu::OnDemand,
+            Self::Workers(()) => ScanCpu::Workers((memory, pool)),
+        }
+    }
+}
+
 pub(super) trait AggregateScanRuntime: BlockingRuntime {
     type ProviderDrivers;
 

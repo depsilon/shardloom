@@ -769,7 +769,7 @@ mod tests {
             0
         );
 
-        let prov_session = ResidentVortexSession::new(
+        let prov_session = ResidentVortexSession::for_provider(
             effective.resource_envelope.memory_budget_bytes,
             effective.max_parallelism,
         )

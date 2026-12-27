@@ -102,10 +102,14 @@ fn parallel_prefix_operates_on_ipc_and_native_vortex_with_one_ordering_contract(
             crate::resident_session::ResidentVortexSession::for_external_cpu_pool(256 << 20, lanes)
                 .unwrap();
         let resident =
-            crate::resident_session::ResidentVortexSession::new(256 << 20, lanes).unwrap();
+            crate::resident_session::ResidentVortexSession::for_provider(256 << 20, lanes).unwrap();
         let workers = shardloom_exec::compute_pool::bounded_cpu_parallelism(lanes) as u64;
         for (prepared, operators) in [
             (input.with_policy(policy, plan), workers),
+            (
+                prepare_relational(&plan(native_scan(&path)), policy).unwrap(),
+                workers,
+            ),
             (
                 crate::local_primitives::prepared_relational::prepare_relational_in_session(
                     &plan(native_scan(&path)),
