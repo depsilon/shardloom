@@ -1,7 +1,7 @@
 # Overall workload, December 22
 
-The [elastic admission](shared-adaptive-grants/README.md) build is the
-current four-input reference. The [timing table](shared-adaptive-grants/timings.md)
+The [conditional counts](shared-conditional-ranges/README.md) build is the
+current four-input reference. The [timing table](shared-conditional-ranges/timings.md)
 covers all 111 statements per input, plus the 109 answers comparable
 across all four engines. Every row below keeps the original timing
 decision and links to its own parent and measurements.
@@ -57,12 +57,13 @@ decision and links to its own parent and measurements.
 | [Shared recording workers](shared-recording-workers/README.md) | Shared probe partitions | 5.953511 | 6.351976 | Retain CPU change, timing loss preserved |
 | [Ordered group completion](shared-ordered-completion/README.md) | Shared recording workers | 5.934364 | 6.337345 | Retain |
 | [Elastic admission](shared-adaptive-grants/README.md) | Ordered group completion | 5.924828 | 6.322227 | Retain |
+| [Conditional counts](shared-conditional-ranges/README.md) | Elastic admission | 5.957628 | 6.358557 | Retain CPU change, timing loss preserved |
 
 ### CPU and parallelism
 
-The [worker admission check](worker-scaling-elastic/README.md)
-verified 1,332 calls. Four workers averaged 83.6% and automatic averaged
-66.9%. The [focused worker trace](worker-stage-study/README.md) separates
+The [conditional join check](worker-scaling-conditional/README.md)
+verified 1,332 calls. Four workers averaged 83.5% and automatic averaged
+66.3%. The [focused worker trace](worker-stage-study/README.md) separates
 limited grants, unfilled lanes, blocking and work outside timed stages.
 The [matched ten-worker control](worker-scaling-recording/README.md#matching-automatic-and-explicit-parallelism)
 reported identical worker counts on 111 automatic and explicit ten pairs.

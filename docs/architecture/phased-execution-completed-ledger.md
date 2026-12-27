@@ -23,6 +23,16 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 conditional join counts on December 27
+
+- [x] [Build conditional count directories on shared workers](../benchmarks/overall-workload-2026-12-22/shared-conditional-ranges/README.md).
+  Retain `b058fb84d` by maintainer direction. All 444 answers passed.
+  Preserve the Parquet timing loss of 36.330 ms. Direct Vortex Q13
+  fell from 125.096 to 47.389 ms of engine time.
+- [x] [Verify all worker settings](../benchmarks/overall-workload-2026-12-22/worker-scaling-conditional/README.md).
+  All 1,332 answers passed. CPU use was 83.5% at four workers and
+  66.3% on automatic. Keep worker scaling first.
+
 #### Item 20 worker tracing and shared admission on December 27
 
 - [x] [Account for unoccupied capacity](../benchmarks/overall-workload-2026-12-22/worker-stage-study/README.md).
