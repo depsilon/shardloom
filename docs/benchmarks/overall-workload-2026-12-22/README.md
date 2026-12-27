@@ -51,6 +51,7 @@ decision and links to its own parent and measurements.
 | [Shared group delivery](shared-group-delivery/README.md) | Shared batch reductions | 6.065731 | 6.467274 | Drop |
 | [Shared window ranges](shared-window-ranges/README.md) | Shared batch reductions | 5.991949 | 6.390502 | Retain |
 | [Shared range pipeline](shared-range-pipeline/README.md) | Shared window ranges | 6.021288 | 6.418030 | Drop |
+| [Shared batch builds](shared-batch-builds/README.md) | Shared window ranges | 6.026619 | 6.429653 | Drop |
 
 ### CPU and parallelism
 

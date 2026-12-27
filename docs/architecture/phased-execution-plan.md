@@ -433,6 +433,9 @@ That ledger preserves earlier results, decisions and exceptions.
     - [x] [Test shared readers for long ranges](../benchmarks/overall-workload-2026-12-22/shared-range-pipeline/README.md).
       ORC used more cores on automatic. The 111 Parquet calls took
       27.528 ms longer, so the prior reference stays in use.
+    - [x] [Test join builds from a single reader](../benchmarks/overall-workload-2026-12-22/shared-batch-builds/README.md).
+      The operator peak rose on two inputs. Across 111 Parquet calls,
+      elapsed time rose by 39.151 ms. Keep the prior build.
     - [ ] Balance work when the source has fewer independent ranges
       than workers or a short final group. Check issued reads, order,
       bounded state, cancellation and work remaining on the caller.
