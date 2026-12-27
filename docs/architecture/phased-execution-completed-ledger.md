@@ -23,6 +23,17 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 physical range handoff on December 27
+
+- [x] [Overlap decoding and reduction on the shared pool](../benchmarks/overall-workload-2026-12-22/shared-range-balance/README.md)
+  on `83942f5a4`. All 444 answers passed. The Parquet decision clock
+  fell from 6.680262 to 6.536973 s. The change preserves input order
+  and needs one cursor and one summary per admitted physical unit.
+- [x] [Check CPU use at one, four and automatic](../benchmarks/overall-workload-2026-12-22/worker-scaling-balance/README.md).
+  All 1,332 answers passed. ORC rose from 72.1% to 73.9% at four
+  workers and from 50.0% to 52.7% on automatic. Overall use reached
+  81.2% and 63.7%. Keep CPU scaling first.
+
 #### Item 20 filtered join workers on December 26
 
 - [x] [Keep proven filters and compact summaries on workers](../benchmarks/overall-workload-2026-12-22/shared-filtered-build-workers/README.md)
