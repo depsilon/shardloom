@@ -192,8 +192,8 @@ impl RowIndex {
         }
     }
 
-    // Physical runs are already stable ranges. The probe and scan can share
-    // their exact membership without allocating Bloom bits or hot-row lists.
+    // The probe and scan share exact membership. Only physically ordered
+    // builds can claim original row ranges in the execution report.
     fn seal_runs(&mut self, runs: Arc<Runs>, cancellation: &CancellationToken) -> Result<()> {
         if self.unique_rows() != 0 || runs.len() < FILTER_MIN_KEYS {
             return Err(failed());
@@ -202,9 +202,11 @@ impl RowIndex {
         work.runtime_filter.considered = 1;
         work.runtime_filter.build_keys = runs.len() as u64;
         work.runtime_filter.admitted = 1;
-        work.runtime_filter.ordered_range_builds = 1;
-        work.runtime_filter.ordered_range_rows = runs.rows() as u64;
-        work.runtime_filter.ordered_range_bytes = runs.retained_bytes()?;
+        if runs.positions().is_none() {
+            work.runtime_filter.ordered_range_builds = 1;
+            work.runtime_filter.ordered_range_rows = runs.rows() as u64;
+            work.runtime_filter.ordered_range_bytes = runs.retained_bytes()?;
+        }
         // Set entries have no duplicate chain to accelerate.
         work.skew.considered = u64::from(matches!(self.entries, Entries::Linked(_)));
         if runs.has_duplicates() {

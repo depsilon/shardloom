@@ -20,6 +20,10 @@ pub(super) use adaptive::{JoinKeys, Ordinals, ProbeBloomFilter, ProbeMembership}
 #[path = "native_relational_index_integer.rs"]
 pub(super) mod integer;
 
+#[path = "native_relational_index_positions.rs"]
+mod positions;
+pub(in crate::local_primitives) use positions::{Parts as PositionParts, Positions};
+
 #[path = "native_relational_index_rank.rs"]
 mod rank;
 
@@ -390,7 +394,10 @@ impl RowIndex {
 
     fn first_and_tail(&self, entry: usize) -> Result<(usize, usize)> {
         if let Some(runs) = self.runs() {
-            return Ok((runs.range(entry).ok_or_else(failed)?.start, EMPTY));
+            if entry >= runs.len() {
+                return Err(failed());
+            }
+            return Ok((runs.first(entry), EMPTY));
         }
         if entry < self.adaptive.consecutive_rows {
             return Ok((entry, EMPTY));
@@ -414,6 +421,12 @@ impl RowIndex {
         if let Some(runs) = self.runs() {
             let rows = runs.range(entry).ok_or_else(failed)?;
             let hot = self.adaptive.visit_run(rows.len())?.then_some(self);
+            if let Some(positions) = runs.positions() {
+                return Ok(Rows::Positioned {
+                    rows: positions[rows].iter(),
+                    hot,
+                });
+            }
             return Ok(Rows::Ordered { rows, hot });
         }
         if let Some(rows) = self.adaptive.hot_rows(entry)? {
@@ -535,6 +548,10 @@ fn probe_group(controls: &[u8], bucket: usize, fingerprint: u8) -> (u64, usize) 
 }
 
 pub(super) enum Rows<'a> {
+    Positioned {
+        rows: std::slice::Iter<'a, u32>,
+        hot: Option<&'a RowIndex>,
+    },
     Ordered {
         rows: std::ops::Range<usize>,
         hot: Option<&'a RowIndex>,
@@ -555,6 +572,13 @@ impl Iterator for Rows<'_> {
     type Item = usize;
 
     fn next(&mut self) -> Option<usize> {
+        if let Self::Positioned { rows, hot } = self {
+            let &row = rows.next()?;
+            if let Some(index) = hot {
+                index.adaptive.record_hot_row();
+            }
+            return Some(row as usize);
+        }
         if let Self::Ordered { rows, hot } = self {
             let row = rows.next()?;
             if let Some(index) = hot {

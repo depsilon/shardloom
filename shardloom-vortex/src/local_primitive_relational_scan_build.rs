@@ -3,7 +3,9 @@
 
 use super::super::{BuildRetention, add, join_stage::Execution, native_pipeline};
 use super::{ArrayRef, Join, NativeExecutionContext, Node, Operator, Result, ScanPath};
-use crate::local_primitives::native_relational_join::BuildRange;
+use crate::local_primitives::{
+    native_relational_index::PositionParts, native_relational_join::BuildRange,
+};
 
 struct Build {
     keys: Vec<String>,
@@ -15,6 +17,15 @@ impl Operator for Build {
 
     fn begin(&self, context: &NativeExecutionContext<'_>) -> Result<BuildRange> {
         BuildRange::new(context)
+    }
+
+    fn seal(
+        &self,
+        state: BuildRange,
+        context: &NativeExecutionContext<'_>,
+        _: usize,
+    ) -> Result<BuildRange> {
+        state.complete(context)
     }
 
     fn consume(
@@ -77,6 +88,7 @@ pub(in crate::local_primitives::prepared_relational) fn try_build_records(
         keys: keys.to_vec(),
         retention: metrics.build_retention(),
     };
+    let mut parts = PositionParts::new(admitted.ranges.task_count(), context)?;
     native_pipeline::record_operator(metrics)?;
     admitted.execute(
         &chain,
@@ -87,7 +99,7 @@ pub(in crate::local_primitives::prepared_relational) fn try_build_records(
         build,
         None,
         |range, _| {
-            let (batches, rows) = join.merge_build_range(range, context)?;
+            let (batches, rows) = join.merge_build_range(range, &mut parts, context)?;
             if metrics.detaches_join_build() {
                 add(&metrics.join_build_batches_detached, batches)?;
                 add(&metrics.join_build_rows_detached, rows)?;
@@ -95,5 +107,6 @@ pub(in crate::local_primitives::prepared_relational) fn try_build_records(
             Ok(())
         },
     )?;
+    join.finish_build_ranges(parts, context)?;
     Ok(true)
 }

@@ -1,6 +1,6 @@
-//! Proven signed key order for completed builds. Dense key domains can
-//! use a bitmap and rank within a word. Duplicate rows retain the original
-//! range starts. The join and scan hold the same immutable directory.
+//! Signed key groups in a completed build. A monotone sequence addresses
+//! original rows directly. Other groups can address a permutation of valid
+//! positions. The join and scan share one immutable directory.
 
 use super::super::{
     native_capacity::{ReservedVec, bytes, has_headroom},
@@ -19,6 +19,11 @@ struct Run {
 
 enum Layout {
     Sparse(ReservedVec<Run>),
+    Positioned {
+        keys: Ranked,
+        starts: ReservedVec<u32>,
+        positions: ReservedVec<u32>,
+    },
     Ranked {
         keys: Ranked,
         starts: Option<ReservedVec<usize>>,
@@ -32,6 +37,29 @@ pub(crate) struct Runs {
 }
 
 impl Runs {
+    pub(super) fn positioned(
+        keys: Ranked,
+        starts: ReservedVec<u32>,
+        positions: ReservedVec<u32>,
+    ) -> JoinKeys {
+        JoinKeys::Runs(Arc::new(Self {
+            count: starts.values.len(),
+            rows: positions.values.len(),
+            layout: Layout::Positioned {
+                keys,
+                starts,
+                positions,
+            },
+        }))
+    }
+
+    pub(super) fn positions(&self) -> Option<&[u32]> {
+        match &self.layout {
+            Layout::Positioned { positions, .. } => Some(&positions.values),
+            _ => None,
+        }
+    }
+
     pub(in super::super) fn len(&self) -> usize {
         self.count
     }
@@ -47,6 +75,17 @@ impl Runs {
     pub(super) fn retained_bytes(&self) -> Result<u64> {
         match &self.layout {
             Layout::Sparse(owners) => bytes::<Run>(owners.values.capacity()),
+            Layout::Positioned {
+                keys,
+                starts,
+                positions,
+            } => {
+                let offsets = bytes::<u32>(positions.values.capacity())?;
+                keys.retained_bytes()?
+                    .checked_add(bytes::<u32>(starts.values.capacity())?)
+                    .and_then(|n| n.checked_add(offsets))
+                    .ok_or_else(super::failed)
+            }
             Layout::Ranked { keys, starts } => keys
                 .retained_bytes()?
                 .checked_add(bytes::<usize>(
@@ -58,7 +97,7 @@ impl Runs {
 
     pub(in super::super) fn bounds(&self) -> (i64, i64) {
         match &self.layout {
-            Layout::Ranked { keys, .. } => keys.bounds(),
+            Layout::Ranked { keys, .. } | Layout::Positioned { keys, .. } => keys.bounds(),
             Layout::Sparse(owners) => {
                 let first = owners.values[0].key;
                 let last = owners.values[self.len() - 1].key;
@@ -69,7 +108,9 @@ impl Runs {
 
     pub(in super::super) fn entry(&self, key: i64) -> Option<usize> {
         let runs = match &self.layout {
-            Layout::Ranked { keys, .. } => return keys.entry(key),
+            Layout::Ranked { keys, .. } | Layout::Positioned { keys, .. } => {
+                return keys.entry(key);
+            }
             Layout::Sparse(owners) => &owners.values,
         };
         if runs[0].key < runs[self.len() - 1].key {
@@ -80,7 +121,13 @@ impl Runs {
     }
 
     pub(in super::super) fn first(&self, entry: usize) -> usize {
+        let start = self.start(entry);
+        self.positions().map_or(start, |rows| rows[start] as usize)
+    }
+
+    fn start(&self, entry: usize) -> usize {
         match &self.layout {
+            Layout::Positioned { starts, .. } => starts.values[entry] as usize,
             Layout::Sparse(owners) => owners.values[entry].start,
             Layout::Ranked { starts, .. } => starts.as_ref().map_or(entry, |v| v.values[entry]),
         }
@@ -93,9 +140,9 @@ impl Runs {
         let end = if entry + 1 == self.len() {
             self.rows
         } else {
-            self.first(entry + 1)
+            self.start(entry + 1)
         };
-        Some(self.first(entry)..end)
+        Some(self.start(entry)..end)
     }
 }
 
@@ -313,6 +360,7 @@ impl Sequence {
                     }
                 }
                 Layout::Sparse(owners) => owners.values.push(Run { key, start }),
+                Layout::Positioned { .. } => return Err(super::failed()),
             }
             count += 1;
             Ok(())
