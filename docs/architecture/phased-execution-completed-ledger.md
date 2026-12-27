@@ -23,6 +23,16 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 worker-built integer positions on December 26
+
+- [x] [Index mixed keys over retained batches](../benchmarks/overall-workload-2026-12-22/shared-integer-build-positions/README.md)
+  on `51b3e53cb`. All 444 results verified. The 111 Parquet requests
+  fell from 6.763222 to 6.681169 s for SQL through Arrow.
+- [x] [Verify the three worker settings](../benchmarks/overall-workload-2026-12-22/worker-scaling-positions/README.md).
+  All 1,332 answers verified. Worker use averaged 80.7% at four and
+  62.3% on automatic. At both settings 52 calls reported one operator
+  worker. Keep the CPU target open.
+
 #### Item 20 nested input CPU check and join directories on December 26
 
 - [x] [Verify 1,332 calls on the retained nested input build](../benchmarks/overall-workload-2026-12-22/worker-scaling-nested/README.md).
