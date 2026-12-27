@@ -289,9 +289,9 @@ That ledger preserves earlier results, decisions and exceptions.
 - [ ] **First priority within item 20 — measured CPU use and worker scaling.**
   Keep other development on hold until both automatic and explicit
   settings average about 90% across the whole workload. The latest
-  [process CPU measurement](../benchmarks/overall-workload-2026-12-22/worker-scaling-joins/README.md)
-  is 79.5% with four requested workers and 61.1% with ten available on
-  automatic. The most recent timing trial measured elapsed time only.
+  [process CPU measurement](../benchmarks/overall-workload-2026-12-22/worker-scaling-nested/README.md)
+  is 79.9% with four requested workers and 61.7% with ten available on
+  automatic. The unscored check used the retained nested input build.
   - Divide summed process CPU time by summed SQL-through-Arrow time
     times the available lanes. Use all 111 requests on each of Parquet,
     direct Vortex, ORC and Arrow IPC, once per setting. Report each
@@ -366,14 +366,13 @@ That ledger preserves earlier results, decisions and exceptions.
     after each retained change.
 
     **CPU and worker scaling come first (4, 5, 7, 8, 9, 14, 15).**
-    The [second scaling check](../benchmarks/overall-workload-2026-12-22/worker-scaling-joins/README.md)
-    covers all 444 calls on `7e005e540`. Compared with the initial
-    three-setting study, average CPU use rose from 70.4% to 79.5%
-    at four workers and from 49.9% to 61.1% on automatic. Outside
-    TPC-H the new figures were 83.5% and 66.4%. Automatic finished
-    23.9% sooner than four workers and took 46.1% more process CPU.
-    Keep the full set in both denominators, including small inputs and
-    metadata answers. Use the time per stage to locate serial work.
+    The [nested input check](../benchmarks/overall-workload-2026-12-22/worker-scaling-nested/README.md)
+    covers all 444 calls on `275e1a1aa`. Compared with the previous
+    check, CPU use rose from 79.5% to 79.9% at four workers and from
+    61.1% to 61.7% on automatic. Outside TPC-H the figures were 83.4%
+    and 66.6%. Automatic finished 24.4% sooner than four workers and
+    took 45.9% more process CPU. Keep small calls and metadata answers
+    in both denominators. Use time per stage to locate serial work.
 
     - [x] Prepare retained join keys on source workers. Merge only in
       input order and keep the exact index, late NULLs and unmatched rows.
@@ -392,10 +391,14 @@ That ledger preserves earlier results, decisions and exceptions.
       workers and automatic settings. Separate elapsed time, process CPU
       and caller CPU from the scored decision.
     - [x] [Share a completed source across nested consumers](../benchmarks/overall-workload-2026-12-22/shared-prefilled-ranges/README.md).
-      All four Q11 controls used four workers. The new build still
-      needs a CPU measurement. A worker count alone cannot close it.
-    - [ ] Check insertion and final merge after parallel join builds.
-      Inspect both runtime and CPU cost for small and skewed keys.
+      All four Q11 controls used four workers. The four automatic Q11
+      calls fell from 237.9 to 80.6 ms. See the CPU check above.
+    - [x] [Test merging ordered key directories](../benchmarks/overall-workload-2026-12-22/shared-join-directories/README.md).
+      The 111-call decision dropped this change. Keep the prior build.
+    - [ ] Check imbalance and ordered completion inside calls that
+      reach the worker limit. The 317 automatic calls reaching ten
+      operator workers averaged 7.13 active cores in collection.
+      Inspect insertion and final merge for unordered and skewed keys.
     - [ ] Check skew and aggregate-ranked groups that cannot use a
       key cutoff. Verify short and wide calls under the same grant
       and the original memory ceiling.

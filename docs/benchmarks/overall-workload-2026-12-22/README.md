@@ -42,8 +42,14 @@ decision and links to its own parent and measurements.
 | [Shared witness partials](shared-witness-partials/README.md) | Text prefix workers | 6.436335 | 6.835060 | Retain |
 | [Shared set counts](shared-set-counts/README.md) | Shared witness partials | 6.469429 | 6.870670 | Drop |
 | [Shared nested reads](shared-prefilled-ranges/README.md) | Shared witness partials | 6.361249 | 6.763222 | Retain |
+| [Shared join directories](shared-join-directories/README.md) | Shared nested reads | 6.375128 | 6.777490 | Drop |
 
 ### CPU and parallelism
+
+The [nested input check](worker-scaling-nested/README.md) verified
+1,332 calls. Four workers averaged 79.9% and automatic averaged
+61.7%. Most unused capacity occurred during collection on calls
+that reached the full operator worker limit at some point.
 
 The [worker recheck](worker-scaling-joins/README.md) covers the same
 111 calls on each of four inputs after four retained changes. With four

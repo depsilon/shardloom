@@ -23,6 +23,16 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 nested input CPU check and join directories on December 26
+
+- [x] [Verify 1,332 calls on the retained nested input build](../benchmarks/overall-workload-2026-12-22/worker-scaling-nested/README.md).
+  The full SQL-to-Arrow averages were 79.9% at four workers and 61.7%
+  on automatic. Reaching the lane limit for one operator still leaves
+  substantial unused CPU time elsewhere in the same request.
+- [x] [Drop the ordered directory merge](../benchmarks/overall-workload-2026-12-22/shared-join-directories/README.md).
+  All 444 answers verified. The Parquet workflow rose by 14.268 ms.
+  Keep the CPU priority open on the retained build.
+
 #### Item 20 nested input workers on December 26
 
 - [x] [Let nested consumers share one completed source](../benchmarks/overall-workload-2026-12-22/shared-prefilled-ranges/README.md)
