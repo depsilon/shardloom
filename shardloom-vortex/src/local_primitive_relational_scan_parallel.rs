@@ -24,7 +24,7 @@ use std::{ops::Range, sync::Arc};
 #[path = "local_primitive_relational_scan_assist.rs"]
 mod assist;
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-use ranges::assist::Schedule;
+use ranges::Schedule;
 #[path = "local_primitive_relational_scan_build.rs"]
 mod build;
 pub(super) use build::try_build_records;

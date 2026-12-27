@@ -4,7 +4,7 @@
 //! aggregate partials, join output and whole window partitions.
 
 use super::{NativeExecutionContext, Result, failed};
-use crate::resident_session::{ResidentVortexSession, WorkerExecutionDelta};
+use crate::resident_session::{ResidentVortexSession, WorkerContextScope, WorkerExecutionDelta};
 use shardloom_exec::{
     compute_pool::{CancellationToken, ComputePool, ComputePoolGroup, ComputeTask, WorkerContext},
     live_memory::{Budgeted, MemoryLease},
@@ -36,6 +36,24 @@ mod claims;
 pub(super) const ORDERED_BATCHES_PER_READER: u64 = BOUNDED_CHANNEL_DEPTH as u64 + 2;
 pub(in crate::local_primitives) const MIN_PARALLEL_ROWS: u64 = 16_384;
 
+/// Each admission chooses one schedule. A cursor, a bounded handoff
+/// and a claimable tail require different ownership and cannot combine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Schedule {
+    Ranges,
+    /// The caller accepts the first partial directly, then drains in order.
+    Yielding,
+    /// Mergeable summaries can leave independent tail units unassigned.
+    Claims,
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+    Batches,
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+    Assist {
+        extra: usize,
+        ownership: assist::Ownership,
+    },
+}
+
 pub(crate) struct Admission {
     pool: Arc<ComputePool>,
     pub(crate) workers: usize,
@@ -45,13 +63,7 @@ pub(crate) struct Admission {
     pub(super) mean_rows: usize,
     workspace: u64,
     ranges: Vec<Range<usize>>,
-    // A reduction may yield owned partials before completing its range.
-    // Ordinary streams need the caller free to drain the ordered consumer.
-    yield_partials: bool,
-    // Only independently mergeable summaries may leave work unassigned.
-    claim_tail: bool,
-    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-    pub(super) schedule: assist::Schedule,
+    pub(super) schedule: Schedule,
 }
 
 pub(in crate::local_primitives) fn worker_capacity(
@@ -124,10 +136,7 @@ pub(in crate::local_primitives) fn admit_with_budget(
         rows,
         mean_rows: usize::try_from(rows.div_ceil(count as u64)).unwrap_or(usize::MAX),
         ranges: split(units, count),
-        yield_partials: false,
-        claim_tail: false,
-        #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-        schedule: assist::Schedule::Ranges,
+        schedule: Schedule::Ranges,
         workspace,
     }))
 }
@@ -208,6 +217,18 @@ struct Task<B, T> {
     work: Completion<(T, WorkerExecutionDelta)>,
 }
 
+/// Both initial units and unassigned work return the same observations.
+/// A failed delta must prevent publication of that summary.
+fn publish<T>(
+    context: &NativeExecutionContext<'_>,
+    (summary, delta): (T, WorkerExecutionDelta),
+    merge: &mut dyn FnMut(T) -> Result<()>,
+) -> Result<()> {
+    context.check_cancelled()?;
+    context.merge_worker_delta(delta)?;
+    merge(summary)
+}
+
 struct Pending<B, T> {
     tasks: VecDeque<Task<B, T>>,
     cancel: CancellationToken,
@@ -254,13 +275,10 @@ impl<B, T> Pending<B, T> {
         }
         let task = self.tasks.pop_front().expect("front range checked above");
         let completed = task.work.join()?;
-        context.check_cancelled()?;
         // Keep the task slot charged through ordered merge. Bind the summary
         // after the lease so it drops first if delta accounting fails.
         let (result, _task_credit) = completed.into_parts();
-        let (summary, delta) = result;
-        context.merge_worker_delta(delta)?;
-        merge(summary)
+        publish(context, result, merge)
     }
 }
 
@@ -284,10 +302,13 @@ impl Admission {
         bytes: u64,
         context: &NativeExecutionContext<'_>,
     ) -> bool {
-        if !self.fit_reduction(bytes, context) || self.ranges.len() != self.workers {
+        if self.schedule != Schedule::Ranges
+            || self.ranges.len() != self.workers
+            || !self.fit_reduction(bytes, context)
+        {
             return false;
         }
-        self.yield_partials = true;
+        self.schedule = Schedule::Yielding;
         true
     }
 
@@ -299,6 +320,9 @@ impl Admission {
         lane_bytes: u64,
         context: &NativeExecutionContext<'_>,
     ) -> bool {
+        if self.schedule != Schedule::Ranges {
+            return false;
+        }
         let budget = context.memory().snapshot();
         let available = budget
             .limit_bytes
@@ -336,10 +360,8 @@ impl Admission {
         fixed: Option<u64>,
         context: &NativeExecutionContext<'_>,
     ) {
-        use assist::{Ownership, Schedule};
+        use assist::Ownership;
         if self.schedule != Schedule::Ranges
-            || self.yield_partials
-            || self.claim_tail
             || self.ranges.len() != self.workers
             || target_rows == 0
         {
@@ -395,7 +417,7 @@ impl Admission {
     /// Helper slots never create additional physical ranges or results.
     pub(super) fn summary_count(&self) -> usize {
         #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-        if let assist::Schedule::Assist { extra, .. } = self.schedule {
+        if let Schedule::Assist { extra, .. } = self.schedule {
             return self.task_count() - extra;
         }
         self.task_count()
@@ -428,32 +450,17 @@ impl Admission {
             return Err(failed("input window exceeds its admitted lanes"));
         }
         self.workers = units.len();
-        self.ranges.clear();
-        self.ranges.extend((0..self.workers).map(|i| i..i + 1));
-        // A slot hands over sole ownership once. No work runs under the lock.
-        let units = units
-            .into_iter()
-            .map(|unit| std::sync::Mutex::new(Some(unit)))
-            .collect::<Vec<_>>();
-        self.run::<(), _, _>(
+        self.reduce_stream(
             session,
             context,
-            move |range, ctx, _| {
-                let unit = units[range.start]
-                    .lock()
-                    .map_err(|_| failed("input unit owner poisoned"))?
-                    .take()
-                    .ok_or_else(|| failed("input unit already consumed"))?;
-                worker(unit, ctx)
-            },
-            None,
+            |send| units.into_iter().try_for_each(send),
+            worker,
             merge,
         )
     }
 
-    /// A single cursor can hand off independent owned batches even when it
-    /// cannot be split into ranges. Keep the same lane grant, ordered joins
-    /// and cancellation boundary. Never read ahead past the admitted window.
+    /// A single cursor hands off independently owned batches. The same
+    /// publication window that runs ranges bounds its read-ahead.
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
     pub(super) fn reduce_stream<U, T, R>(
         self,
@@ -461,66 +468,30 @@ impl Admission {
         context: &NativeExecutionContext<'_>,
         read: impl FnOnce(&mut dyn FnMut(U) -> Result<()>) -> Result<R>,
         worker: impl Fn(U, &NativeExecutionContext<'_>) -> Result<T> + Send + Sync + 'static,
-        mut merge: impl FnMut(T) -> Result<()>,
+        merge: impl FnMut(T) -> Result<()>,
     ) -> Result<R>
     where
         U: Send + 'static,
         T: Send + 'static,
     {
-        let cancel = CancellationToken::from_shared_flag_with_parent(
-            Arc::new(AtomicBool::new(false)),
-            context.cancellation(),
-        );
-        let scope = session.worker_execution_scope(context, cancel.clone())?;
-        let background = self.workers.saturating_sub(1);
-        let _lanes = context.lease_background(background)?;
-        let pool = ComputePoolGroup::new(self.pool, background)?;
-        let mut active = Pending::<(), T> {
-            tasks: VecDeque::with_capacity(self.workers),
-            cancel,
-        };
-        let worker = Arc::new(worker);
-        let mut ordinal = 0usize;
-        let mut failed_merge = false;
-        let report = read(&mut |unit| {
-            context.check_cancelled()?;
-            let lease = context.memory().reserve(TASK_RESERVATION_BYTES)?;
-            let scope = scope.clone();
-            let worker = Arc::clone(&worker);
-            ordinal = ordinal
-                .checked_add(1)
-                .ok_or_else(|| failed("batch ordinal overflow"))?;
-            let work = Completion::dispatch(
-                &pool,
-                &active.cancel,
-                lease,
-                move || scope.with_context(|ctx| worker(unit, ctx)),
-                ordinal.is_multiple_of(self.workers),
-            )?;
-            active.tasks.push_back(Task { output: None, work });
-            if active.tasks.len() == self.workers {
-                let next = active.finish_next(context, &mut None, &mut merge);
-                failed_merge = next.is_err();
-                next?;
-            }
-            Ok(())
-        });
-        // A later reader error must not mask an earlier failed reduction.
-        // Once publication itself failed, drop cancels and joins the tail.
-        while !failed_merge && !active.tasks.is_empty() {
-            active.finish_next(context, &mut None, &mut merge)?;
-        }
-        report
+        self.drive::<U, (), T, R, _>(
+            session,
+            context,
+            read,
+            move |unit, scope, _| scope.with_context(|ctx| worker(unit, ctx)),
+            None,
+            merge,
+        )
     }
 
-    /// No output channel is allocated for a worker returning only a partial.
-    /// Worker failures travel through the task result, in source order.
+    /// A worker can claim independent, already budgeted tail summaries
+    /// after its first unit. Only the ordered owner can publish them.
     pub(in crate::local_primitives) fn run<B, T, W>(
         mut self,
         session: &ResidentVortexSession,
         context: &NativeExecutionContext<'_>,
         worker: W,
-        mut consume: Option<&mut dyn FnMut(B) -> Result<()>>,
+        consume: Option<&mut dyn FnMut(B) -> Result<()>>,
         mut merge: impl FnMut(T) -> Result<()>,
     ) -> Result<()>
     where
@@ -535,74 +506,16 @@ impl Admission {
             + Sync
             + 'static,
     {
-        let cancel = CancellationToken::from_shared_flag_with_parent(
-            Arc::new(AtomicBool::new(false)),
-            context.cancellation(),
-        );
-        let scope = session.worker_execution_scope(context, cancel.clone())?;
-        // Keep the parent reservation until Pending has drained the channels
-        // and joined every job, even on an early consumer error.
-        let _lanes = context.lease_background(self.workers.saturating_sub(1))?;
-        let mut active = Pending {
-            tasks: VecDeque::with_capacity(self.workers),
-            cancel,
-        };
-        // One lane belongs to the caller, whether it drains an ordered
-        // stream or runs a reduction. A one-unit tail runs entirely inline
-        // and never submits to the pool.
-        let background = self.workers.saturating_sub(1).max(1);
         let tail = self.take_tail(context, consume.is_some())?;
-        let pool = ComputePoolGroup::new(self.pool, background)?;
-        let worker = Arc::new(worker);
-        let mut ranges = self.ranges.into_iter().enumerate();
-        let first = if self.yield_partials {
-            ranges.next()
-        } else {
-            None
-        };
-        for (index, range) in ranges {
-            if active.tasks.len() == self.workers {
-                active.finish_next(context, &mut consume, &mut merge)?;
-            }
-            context.check_cancelled()?;
-            let lease = context.memory().reserve(TASK_RESERVATION_BYTES)?;
-            let (sender, output) = if consume.is_some() {
-                // A yielding reduction leaves each oversized partial with
-                // its producer until the single coordinator can accept it.
-                let depth = if self.yield_partials {
-                    0
-                } else {
-                    BOUNDED_CHANNEL_DEPTH
-                };
-                let (tx, rx) = mpsc::sync_channel(depth);
-                (Some(tx), Some(rx))
-            } else {
-                (None, None)
-            };
-            let scope = scope.clone();
-            let worker = Arc::clone(&worker);
-            let claims = tail.clone();
-            #[cfg(all(test, feature = "vortex-write", feature = "universal-format-io"))]
-            let observer = tests::HANDOFFS.with_borrow(Clone::clone);
-            let run = move || {
-                let initial = scope.with_context(|ctx| {
-                    worker(range, ctx, &mut |batch| {
-                        #[cfg(all(
-                            test,
-                            feature = "vortex-write",
-                            feature = "universal-format-io"
-                        ))]
-                        if let Some(observer) = &observer {
-                            let _ = observer.send(index);
-                        }
-                        sender
-                            .as_ref()
-                            .ok_or_else(|| failed("summary range produced a batch"))?
-                            .send(batch)
-                            .map_err(|_| failed("native range consumer stopped early"))
-                    })
-                })?;
-                if let Some(claims) = claims {
+        let claims = tail.clone();
+        let ranges = std::mem::take(&mut self.ranges);
+        self.drive(
+            session,
+            context,
+            |send| ranges.into_iter().try_for_each(send),
+            move |range, scope, emit| {
+                let initial = scope.with_context(|ctx| worker(range, ctx, emit))?;
+                if let Some(claims) = &claims {
                     claims.run(|unit| {
                         scope.with_context(|ctx| {
                             worker(unit, ctx, &mut |_| {
@@ -612,39 +525,141 @@ impl Admission {
                     });
                 }
                 Ok(initial)
+            },
+            consume,
+            &mut merge,
+        )?;
+        if let Some(tail) = tail {
+            tail.publish(context, &mut merge)?;
+        }
+        Ok(())
+    }
+
+    /// Every source transfers each unit exactly once. Keep the parent
+    /// lanes through the last ordered publication or cancellation drain.
+    /// Failed intake follows all earlier submitted work. A publication
+    /// error cancels the unconsumed tail. Unwind drains through Pending.
+    fn drive<U, B, T, R, W>(
+        self,
+        session: &ResidentVortexSession,
+        context: &NativeExecutionContext<'_>,
+        read: impl FnOnce(&mut dyn FnMut(U) -> Result<()>) -> Result<R>,
+        worker: W,
+        mut consume: Option<&mut dyn FnMut(B) -> Result<()>>,
+        mut merge: impl FnMut(T) -> Result<()>,
+    ) -> Result<R>
+    where
+        U: Send + 'static,
+        B: Send + 'static,
+        T: Send + 'static,
+        W: Fn(
+                U,
+                &WorkerContextScope,
+                &mut dyn FnMut(B) -> Result<()>,
+            ) -> Result<(T, WorkerExecutionDelta)>
+            + Send
+            + Sync
+            + 'static,
+    {
+        let yielding = self.schedule == Schedule::Yielding;
+        if yielding && consume.is_none() {
+            return Err(failed("yielding reduction has no consumer"));
+        }
+        let cancel = CancellationToken::from_shared_flag_with_parent(
+            Arc::new(AtomicBool::new(false)),
+            context.cancellation(),
+        );
+        let scope = session.worker_execution_scope(context, cancel.clone())?;
+        let background = self.workers.saturating_sub(1);
+        let _lanes = context.lease_background(background)?;
+        // A one-unit final window runs entirely on the caller.
+        let pool = ComputePoolGroup::new(self.pool, background.max(1))?;
+        let mut active = Pending {
+            tasks: VecDeque::with_capacity(self.workers),
+            cancel,
+        };
+        let mut first = None;
+        let mut ordinal = 0usize;
+        let mut failed_publication = false;
+        let worker = Arc::new(worker);
+        let mut submit = |unit| {
+            context.check_cancelled()?;
+            let index = ordinal;
+            ordinal = ordinal
+                .checked_add(1)
+                .ok_or_else(|| failed("input unit ordinal overflow"))?;
+            let lease = context.memory().reserve(TASK_RESERVATION_BYTES)?;
+            // A yielding reduction has exactly one window. Reserve its
+            // first unit before any later task can consume its credit.
+            if yielding && index == 0 {
+                first = Some((unit, lease));
+                return Ok(());
+            }
+            let (sender, output) = if consume.is_some() {
+                let depth = if yielding { 0 } else { BOUNDED_CHANNEL_DEPTH };
+                let (tx, rx) = mpsc::sync_channel(depth);
+                (Some(tx), Some(rx))
+            } else {
+                (None, None)
             };
-            // Start the other lanes before working on the last range of an
-            // admitted window. Do not merge it or report a failure until
-            // every preceding range and its observations have been accepted.
+            let scope = scope.clone();
+            let worker = Arc::clone(&worker);
+            #[cfg(all(test, feature = "vortex-write", feature = "universal-format-io"))]
+            let observer = tests::HANDOFFS.with_borrow(Clone::clone);
+            let run = move || {
+                worker(unit, &scope, &mut |batch| {
+                    #[cfg(all(test, feature = "vortex-write", feature = "universal-format-io"))]
+                    if let Some(observer) = &observer {
+                        let _ = observer.send(index);
+                    }
+                    sender
+                        .as_ref()
+                        .ok_or_else(|| failed("summary range produced a batch"))?
+                        .send(batch)
+                        .map_err(|_| failed("native range consumer stopped early"))
+                })
+            };
             let work = Completion::dispatch(
                 &pool,
                 &active.cancel,
                 lease,
                 run,
-                consume.is_none() && (index + 1).is_multiple_of(self.workers),
+                consume.is_none() && ordinal.is_multiple_of(self.workers),
             )?;
             active.tasks.push_back(Task { output, work });
+            // Release the oldest slot before the producer reads again.
+            if active.tasks.len() == self.workers
+                && let Err(error) = active.finish_next(context, &mut consume, &mut merge)
+            {
+                failed_publication = true;
+                return Err(error);
+            }
+            Ok(())
+        };
+        // A decoder may attach its own error or call us again after a
+        // failed send. Close intake on the first error. Earlier submitted
+        // work still precedes an intake error, never a failed publication.
+        let mut stopped = Ok(());
+        let report = read(&mut |unit| {
+            if stopped.is_ok() {
+                stopped = submit(unit);
+            }
+            stopped.clone()
+        });
+        if failed_publication {
+            return stopped.and(report);
         }
-        if let Some((_, range)) = first {
-            context.check_cancelled()?;
+        if let Some((unit, lease)) = first {
             let send = consume
                 .as_mut()
                 .ok_or_else(|| failed("yielding reduction has no consumer"))?;
-            let lease = context.memory().reserve(TASK_RESERVATION_BYTES)?;
-            // Later ranges are running already. The earliest can publish on
-            // the caller without a blocking send or a second retention slot.
-            let work = Completion::caller(lease, || {
-                scope.with_context(|ctx| worker(range, ctx, *send))
-            });
+            let work = Completion::caller(lease, || worker(unit, &scope, *send));
             active.tasks.push_front(Task { output: None, work });
         }
         while !active.tasks.is_empty() {
             active.finish_next(context, &mut consume, &mut merge)?;
         }
-        if let Some(tail) = tail {
-            tail.publish(context, &mut merge)?;
-        }
-        Ok(())
+        stopped.and(report)
     }
 }
 

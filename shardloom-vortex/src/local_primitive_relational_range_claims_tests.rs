@@ -83,7 +83,10 @@ fn claims_preserve_prior_failures_and_release_completed_and_unclaimed_state() {
                 let memory = ctx.memory();
                 let before = memory.snapshot().reserved_bytes;
                 plan.share_tail(65_536, 1024, 4096, ctx);
-                assert!(plan.claim_tail);
+                assert_eq!(plan.schedule, Schedule::Claims);
+                assert!(!plan.fit_yielding_reduction(1, ctx));
+                assert!(!plan.fit_retained(0, 0, ctx));
+                assert_eq!(plan.schedule, Schedule::Claims);
                 let mut merged = Vec::new();
                 let result = plan.run::<(), _, _>(
                     &session,
@@ -195,7 +198,7 @@ fn a_tail_requires_whole_units_sufficient_work_and_room_for_every_summary() {
                 }
                 let before = plan.ranges.clone();
                 plan.share_tail(65_536, state, retained, ctx);
-                assert!(!plan.claim_tail);
+                assert_ne!(plan.schedule, Schedule::Claims);
                 assert_eq!(plan.ranges, before);
             }
             Ok(())

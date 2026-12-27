@@ -18,17 +18,6 @@ pub(in crate::local_primitives::prepared_relational) enum Ownership {
     Split,
 }
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub(in crate::local_primitives::prepared_relational) enum Schedule {
-    /// Each lane owns its assigned ranges.
-    #[default]
-    Ranges,
-    /// A single physical cursor feeds a bounded window of partials.
-    Batches,
-    /// Live cursors can exchange work with available lanes.
-    Assist { extra: usize, ownership: Ownership },
-}
-
 struct Job<T, R> {
     input: (Option<R>, T),
     reply: SyncSender<Result<R>>,

@@ -5,7 +5,7 @@
 //! in source order.
 
 use super::{
-    Admission, MIN_PARALLEL_ROWS, NativeExecutionContext, Result, TASK_RESERVATION_BYTES,
+    Admission, MIN_PARALLEL_ROWS, NativeExecutionContext, Result, Schedule, TASK_RESERVATION_BYTES,
     WorkerExecutionDelta, failed, flow_inventory_capacity, guarded, split,
 };
 use crate::local_primitives::native_capacity::ReservedVec;
@@ -23,10 +23,10 @@ impl Admission {
         context: &NativeExecutionContext<'_>,
         streaming: bool,
     ) -> Result<Option<Arc<Tail<T>>>> {
-        if !self.claim_tail {
+        if self.schedule != Schedule::Claims {
             return Ok(None);
         }
-        if streaming || self.yield_partials || self.ranges.len() <= self.workers {
+        if streaming || self.ranges.len() <= self.workers {
             return Err(failed("unassigned ranges require a blocking summary"));
         }
         let mut slots =
@@ -73,13 +73,9 @@ impl Admission {
         retained: u64,
         context: &NativeExecutionContext<'_>,
     ) {
-        #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-        if self.schedule != super::assist::Schedule::Ranges {
-            return;
-        }
         let lanes = self.workers;
         let units = self.ranges.last().map_or(0, |r| r.end);
-        if self.yield_partials
+        if self.schedule != Schedule::Ranges
             || self.ranges.len() != lanes
             || lanes < 2
             || units / 2 < lanes
@@ -124,7 +120,7 @@ impl Admission {
         self.mean_rows =
             usize::try_from(self.rows.div_ceil(ranges.len() as u64)).unwrap_or(usize::MAX);
         self.ranges = ranges;
-        self.claim_tail = true;
+        self.schedule = Schedule::Claims;
     }
 }
 
@@ -168,14 +164,13 @@ impl<T> Tail<T> {
     ) -> Result<()> {
         for slot in &self.slots.values {
             context.check_cancelled()?;
-            let (summary, delta) = slot
+            let result = slot
                 .result
                 .lock()
                 .map_err(|_| failed("range completion poisoned"))?
                 .take()
                 .ok_or_else(|| failed("range completion missing"))??;
-            context.merge_worker_delta(delta)?;
-            merge(summary)?;
+            super::publish(context, result, merge)?;
         }
         Ok(())
     }

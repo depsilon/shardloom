@@ -256,7 +256,7 @@ pub(super) fn admit_ranges(
             context,
         )?
         .map(|mut plan| {
-            plan.schedule = ranges::assist::Schedule::Batches;
+            plan.schedule = ranges::Schedule::Batches;
             (plan, Arc::clone(prepared))
         }));
     }
