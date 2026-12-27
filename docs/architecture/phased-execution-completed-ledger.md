@@ -23,6 +23,15 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 ordered group completion on December 27
+
+- [x] [Combine shared edges of completed groups](../benchmarks/overall-workload-2026-12-22/shared-ordered-completion/README.md).
+  Retain `d43991c58`. All 444 answers passed. Parquet fell from
+  6.351976 s to 6.337345 s. The four Q18 native peaks fell by 80–83 MiB.
+- [x] [Verify the three worker settings](../benchmarks/overall-workload-2026-12-22/worker-scaling-completion/README.md).
+  All 1,332 answers passed. CPU use was 83.4% at four workers and
+  64.3% on automatic. The whole workload remains below target.
+
 #### Item 20 first read and reduction on December 27
 
 - [x] [Share the first reduction while retaining batches](../benchmarks/overall-workload-2026-12-22/shared-recording-workers/README.md).
