@@ -23,6 +23,24 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 first read and reduction on December 27
+
+- [x] [Share the first reduction while retaining batches](../benchmarks/overall-workload-2026-12-22/shared-recording-workers/README.md).
+  Retain `00fb14a19` by maintainer decision. All 444 answers passed.
+  Preserve the original loss of 0.562 ms on 111 Parquet calls.
+- [x] [Check worker use and the explicit ten control](../benchmarks/overall-workload-2026-12-22/worker-scaling-recording/README.md).
+  Four workers reached 83.5% and automatic reached 66.5% over all
+  four inputs. On Parquet, automatic reached 70.1% and explicit ten
+  reached 69.6%. All 111 pairs reported identical worker counts.
+
+#### Item 20 ready work on December 27
+
+- [x] [Test extra ready tasks within the same grant](../benchmarks/overall-workload-2026-12-22/shared-ready-ranges/README.md).
+  Drop `bba1a81e7`. All 444 answers passed. Parquet rose from
+  6.351414 s to 6.421414 s. Retain `edefa0eaf`.
+- [x] [Verify 1,332 answers across worker settings](../benchmarks/overall-workload-2026-12-22/worker-scaling-ready/README.md).
+  Average CPU use was 82.8% at four workers and 65.1% on automatic.
+
 #### Item 20 shared membership probes on December 27
 
 - [x] [Share the lookup across reduction workers](../benchmarks/overall-workload-2026-12-22/shared-probe-partitions/README.md).
