@@ -151,6 +151,81 @@ fn parallel_count_witnesses_merge_across_build_ranges_before_a_tiny_probe() {
 }
 
 #[test]
+fn conditional_counts_reduce_checked_ranges_before_a_tiny_probe() {
+    const N: usize = 32_773;
+    let left = basis(&[Some(2), Some(3), Some(2), Some(4), None], "group", true);
+    let key = |row: usize| match row {
+        0..8192 => None,
+        _ if row.is_multiple_of(3) => Some(3_i64),
+        _ => Some(2_i64),
+    };
+    let note = |row: usize| match row % 7 {
+        0 => None,
+        1 => Some("no"),
+        _ => Some("λ"),
+    };
+    let count = |wanted| {
+        (0..N)
+            .filter(|&row| key(row) == Some(wanted) && note(row) == Some("λ"))
+            .count()
+    };
+    let right = Fixture::new(
+        StructArray::from_fields(&[
+            (
+                "key",
+                PrimitiveArray::from_option_iter((0..N).map(key)).into_array(),
+            ),
+            (
+                "note",
+                VarBinArray::from((0..N).map(note).collect::<Vec<_>>()).into_array(),
+            ),
+        ])
+        .unwrap()
+        .into_array(),
+        2048,
+    );
+    for (target, missed, nulls) in [
+        (None, 1, 1),
+        (Some("bucket"), 1, 0),
+        (Some("matched"), 0, 0),
+    ] {
+        let plan = with_filter(&left, &right, target);
+        for lanes in [1, 2, 4] {
+            let policy = VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(lanes, 1).unwrap();
+            let prepared = prepare_relational(&plan, policy).unwrap();
+            let before = prepared.snapshot().reserved_without_source_segment_cache();
+            let result = prepared
+                .collect_jsonl(&CancellationToken::default())
+                .unwrap();
+            assert_eq!(
+                json_rows(&result),
+                [
+                    json!({"bucket":2,"n":2*count(2)}),
+                    json!({"bucket":3,"n":count(3)}),
+                    json!({"bucket":4,"n":missed}),
+                    json!({"bucket":null,"n":nulls}),
+                ]
+            );
+            let certificate = &result.execution.native_io_certificate;
+            assert!(certificate.is_certified() && !certificate.fallback_attempted);
+            assert_eq!(
+                result.execution.operator_workers,
+                shardloom_exec::compute_pool::bounded_cpu_parallelism(lanes) as u64
+            );
+            assert_eq!(
+                certificate.join_work.direct_aggregate.match_rows,
+                (2 * count(2) + count(3) + 2) as u64
+            );
+            drop(result);
+            assert_eq!(
+                prepared.snapshot().reserved_without_source_segment_cache(),
+                before
+            );
+        }
+    }
+}
+
+#[test]
 fn grouped_counts_accept_only_true_right_conditions_across_batches() {
     let left = basis(&[Some(2), Some(3), Some(2), Some(4), None], "group", true);
     let right = noted(

@@ -8,7 +8,11 @@ use super::{
     RowIndex, Spec, Summary, failed, logical_field_from_native_array,
     witnesses::{Witnesses, signed_values},
 };
+use crate::{
+    local_primitives::prepared_relational::ranges, resident_session::ResidentVortexSession,
+};
 use shardloom_core::native_join_work::NativeJoinAggregateWork;
+use std::sync::Arc;
 use vortex::array::{IntoArray as _, arrays::StructArray, dtype::FieldNames, validity::Validity};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -73,16 +77,21 @@ impl Counts {
         self.target
     }
 
-    pub(super) fn empty(&self) -> bool {
-        self.rows == 0
-    }
-
-    pub(super) fn merge(
+    pub(super) fn append(
         &mut self,
         index: &mut RowIndex,
-        other: &Self,
+        other: Self,
+        other_index: RowIndex,
         context: &NativeExecutionContext<'_>,
     ) -> Result<()> {
+        // The first directory travels with its own positions. Even an
+        // all-NULL range contributes to the checked row count.
+        if self.rows == 0 {
+            *self = other;
+            *index = other_index;
+            return Ok(());
+        }
+        drop(other_index);
         // Every key's sum is bounded by the checked total, including
         // rows with NULL keys that never enter the directory.
         self.rows = self
@@ -136,9 +145,10 @@ impl Join<'_> {
     pub(in crate::local_primitives) fn resolve_count_condition(
         &mut self,
         target: CountTarget,
+        session: &ResidentVortexSession,
         context: &NativeExecutionContext<'_>,
         batch_rows: usize,
-    ) -> Result<()> {
+    ) -> Result<u64> {
         let condition = self
             .spec
             .condition
@@ -148,15 +158,67 @@ impl Join<'_> {
         if self.build_finished || self.summary.is_some() || batch_rows == 0 {
             return Err(failed("conditional COUNT requires an open position build"));
         }
-        let mut index = RowIndex::for_set(context.memory())?;
         let mut counts = Counts::new(target, context.memory())?;
-        if !self.try_count_rows(condition, &mut counts, &mut index, context, batch_rows)? {
+        let mut index = RowIndex::for_set(context.memory())?;
+        let mut workers = 1;
+        let valid = if let Some(grant) =
+            condition.count_ranges(&self.right, session, context, batch_rows)?
+        {
+            workers = grant.workers as u64;
+            // Keep the original keys, arrays and coordinates until the last
+            // proof succeeds. No range can publish a partial index.
+            let original = Arc::new(std::mem::replace(
+                &mut self.right,
+                super::Table::new(context.memory())?,
+            ));
+            let table = Arc::clone(&original);
+            let condition = Arc::clone(condition);
+            let mut complete = true;
+            grant.run::<(), _, _>(
+                session,
+                context,
+                move |range, worker, _| {
+                    let batches = table.batches().skip(range.start).take(range.len());
+                    let mut local = Counts::new(target, worker.memory())?;
+                    let mut positions = RowIndex::for_set(worker.memory())?;
+                    Ok(condition
+                        .try_count_rows(batches, &mut local, &mut positions, worker, batch_rows)?
+                        .then_some((local, positions)))
+                },
+                None,
+                |partial| {
+                    if let Some((local, positions)) = partial {
+                        if complete {
+                            counts.append(&mut index, local, positions, context)?;
+                        }
+                    } else {
+                        complete = false;
+                    }
+                    Ok(())
+                },
+            )?;
+            if !complete {
+                self.right = Arc::into_inner(original)
+                    .ok_or_else(|| failed("conditional COUNT still has an active reader"))?;
+            }
+            complete
+        } else {
+            condition.try_count_rows(
+                self.right.batches(),
+                &mut counts,
+                &mut index,
+                context,
+                batch_rows,
+            )?
+        };
+        if !valid {
             drop((counts, index));
             #[cfg(all(test, debug_assertions))]
             super::super::native_relational_observation::record(|counts| {
                 counts.join_retained_right_rows += self.right.rows() as u64;
             });
-            return self.hash_from(0, context);
+            self.hash_from(0, context)?;
+            return Ok(workers);
         }
         self.index = index;
         #[cfg(all(test, debug_assertions))]
@@ -165,25 +227,57 @@ impl Join<'_> {
         });
         self.right = super::Table::new(context.memory())?;
         self.summary = Some(Summary::Counts(counts));
-        Ok(())
+        Ok(workers)
+    }
+}
+
+impl super::Condition {
+    fn count_ranges(
+        &self,
+        table: &super::Table,
+        session: &ResidentVortexSession,
+        context: &NativeExecutionContext<'_>,
+        batch_rows: usize,
+    ) -> Result<Option<ranges::Admission>> {
+        let rows = table.rows() as u64;
+        let units = table.batches().len();
+        if units < 2 || rows < ranges::MIN_PARALLEL_ROWS || context.compute_lanes() < 2 {
+            return Ok(None);
+        }
+        // The retained table is already charged. The total directory
+        // allowance includes partials, the merged keys and growth overlap.
+        let directory = super::witness_ranges::directory_bytes(rows, size_of::<u64>());
+        let memory = context.memory().snapshot();
+        let budget = memory
+            .limit_bytes
+            .saturating_sub(memory.reserved_bytes)
+            .saturating_sub(directory);
+        let Ok(cost) = crate::native_work_sizing::fields_cost(&self.fields, 4, context) else {
+            return Ok(None);
+        };
+        let scratch = cost
+            .fixed_bytes
+            .saturating_add(cost.bytes_per_unit.saturating_mul(batch_rows as u64))
+            .saturating_add(64 * 1024);
+        ranges::admit_with_budget(session, rows, units, scratch, budget, 1, context)
     }
 
-    fn try_count_rows(
+    fn try_count_rows<'a>(
         &self,
-        condition: &super::Condition,
+        batches: impl Iterator<Item = (usize, &'a Batch)> + Clone,
         counts: &mut Counts,
         index: &mut RowIndex,
         context: &NativeExecutionContext<'_>,
         batch_rows: usize,
     ) -> Result<bool> {
-        let source = &condition.columns[0].1;
-        let (name, dtype) = &condition.fields[0];
-        if !super::output::checked_build(&self.right, source, dtype, context, true)? {
+        let source = &self.columns[0].1;
+        let (name, dtype) = &self.fields[0];
+        if !super::output::checked_batches(batches.clone(), source, dtype, context, true)? {
             return Ok(false);
         }
         let _metadata = crate::native_payload_schema::reserve_names(context.memory(), 1, |_| name)?;
         let names = [name.as_str()].into_iter().collect::<FieldNames>();
-        for (_, batch) in self.right.batches() {
+        for (_, batch) in batches {
             if batch.array.is_empty() {
                 continue;
             }
@@ -203,7 +297,7 @@ impl Join<'_> {
                 // A dictionary kernel can observe unused domain values
                 // beyond the checked row selection. A failed expression
                 // cannot commit a partial summary or a speculative error.
-                let Ok(selected) = condition.expression.filter_rows(&input, context) else {
+                let Ok(selected) = self.expression.filter_rows(&input, context) else {
                     context.check_cancelled()?;
                     return Ok(false);
                 };
@@ -222,7 +316,9 @@ impl Join<'_> {
         }
         Ok(true)
     }
+}
 
+impl Join<'_> {
     pub(super) fn counts(&self) -> Option<&Counts> {
         match &self.summary {
             Some(Summary::Counts(counts)) => Some(counts),
