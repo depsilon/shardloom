@@ -376,7 +376,7 @@ impl<'a> Plan<'a> {
         )?;
         if try_workers
             && let Some(chain) = &input.scan
-            && let Some(admitted) = chain.admit(prepared, context, metrics)?
+            && let Some(admitted) = chain.admit_reduction(prepared, context, metrics, spec)?
             && execution.bounded_matches(admitted.source_rows())
         {
             let aggregate = execution.reduce(

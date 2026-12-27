@@ -164,6 +164,7 @@ impl Execution<'_, '_> {
 #[derive(Clone, Copy)]
 pub(super) enum Consumer<'a> {
     Operator(Option<&'a replay::Schema>),
+    BatchReduction,
     Ordered(Option<&'a replay::Schema>),
 }
 
@@ -190,7 +191,7 @@ pub(super) fn admit_ranges(
         return Ok(None);
     };
     let ranges_per_worker = match consumer {
-        Consumer::Operator(_) => 1,
+        Consumer::Operator(_) | Consumer::BatchReduction => 1,
         Consumer::Ordered(_) => 2,
     };
     let mut directory_bytes = 0;
@@ -199,6 +200,28 @@ pub(super) fn admit_ranges(
             .max(64 * 1024)
             .saturating_mul(ranges::ORDERED_BATCHES_PER_READER)
     };
+    if matches!(consumer, Consumer::BatchReduction)
+        && prepared.has_bound_regions()
+        && prepared.row_group_count() == 1
+        && prepared.max_rows().is_none()
+    {
+        // One physical cursor, multiple ordered summaries. The payloads
+        // keep their allocation owners and use the same workspace rule.
+        let rows = prepared.total_selected_rows();
+        if rows < ranges::MIN_PARALLEL_ROWS * 4 {
+            return Ok(None);
+        }
+        let batches = usize::try_from(rows.div_ceil(scan::SCAN_ROWS as u64)).unwrap_or(usize::MAX);
+        return Ok(ranges::admit(
+            &execution.prepared.session,
+            rows,
+            batches,
+            workspace(prepared.bound_workspace(context)?),
+            1,
+            context,
+        )?
+        .map(|plan| (plan, Arc::clone(prepared))));
+    }
     let read = prepared.independent_read(context, &mut directory_bytes, |units, bytes| {
         ranges::worker_capacity(units, workspace(bytes), context) >= 2
     })?;
@@ -371,6 +394,7 @@ pub(in crate::local_primitives::prepared_relational) struct OperatorInput {
     declaration: Arc<PreparedColumnarSource>,
     projection: Arc<PreparedMemoryProjection>,
     source: Units,
+    pub(in crate::local_primitives::prepared_relational) split_batches: bool,
     first_pair: usize,
     pairs: Box<[pipeline::Pair<OwnedSourceBatch>]>,
 }
@@ -455,6 +479,7 @@ pub(in crate::local_primitives::prepared_relational) fn admit_operator(
     residual_present: bool,
     probes: &[ProbeRuntimeFilter],
     complete: bool,
+    independent_batches: bool,
     context: &NativeExecutionContext<'_>,
 ) -> Result<Option<(ranges::Admission, OperatorInput)>> {
     let Some(input) = metrics.input else {
@@ -484,6 +509,7 @@ pub(in crate::local_primitives::prepared_relational) fn admit_operator(
         {
             execution.prefill_if_needed(index, state, context, metrics)?;
         }
+        let mut split_batches = false;
         let (admission, source) = if state.started() {
             let Some(admitted) = admit_resident(execution, state, probes, context)? else {
                 return Ok(());
@@ -501,16 +527,18 @@ pub(in crate::local_primitives::prepared_relational) fn admit_operator(
                 && prepared.supports_ordered_replay())
             .then(|| replay::Schema::new(dtype, context))
             .transpose()?;
-            let Some((admission, source)) = admit_ranges(
-                execution,
-                state,
-                prepared,
-                Consumer::Operator(recording.as_ref()),
-                context,
-            )?
+            let consumer = if independent_batches && recording.is_none() {
+                Consumer::BatchReduction
+            } else {
+                Consumer::Operator(recording.as_ref())
+            };
+            let Some((admission, source)) =
+                admit_ranges(execution, state, prepared, consumer, context)?
             else {
                 return Ok(());
             };
+            split_batches =
+                matches!(consumer, Consumer::BatchReduction) && source.row_group_count() == 1;
             let groups = SourceRanges {
                 source,
                 session: execution.prepared.session.clone(),
@@ -535,6 +563,7 @@ pub(in crate::local_primitives::prepared_relational) fn admit_operator(
                 declaration: Arc::clone(prepared),
                 projection: Arc::clone(projection),
                 source,
+                split_batches,
                 first_pair: 0,
                 pairs: Box::default(),
             },
@@ -588,6 +617,7 @@ pub(in crate::local_primitives::prepared_relational) struct Completion {
     read: Option<ColumnarReadReport>,
     stats: WorkerSourceStats,
     groups: Option<(u64, u64, u64)>,
+    pub(in crate::local_primitives::prepared_relational) partials: u64,
 }
 
 impl Completion {
@@ -675,6 +705,7 @@ impl Completion {
         merged: u64,
         total: u64,
     ) -> Result<()> {
+        checked_add(&mut self.partials, 1)?;
         let counts = self.groups.get_or_insert((0, 0, 0));
         checked_add(&mut counts.0, emitted)?;
         checked_add(&mut counts.1, merged)?;
@@ -689,13 +720,15 @@ impl OperatorInput {
         ranges: &mut ranges::Admission,
         context: &NativeExecutionContext<'_>,
     ) {
-        if matches!(
-            self.source,
-            Units::Physical {
-                recording: None,
-                ..
-            }
-        ) {
+        if !self.split_batches
+            && matches!(
+                self.source,
+                Units::Physical {
+                    recording: None,
+                    ..
+                }
+            )
+        {
             let pairs = ranges.pipeline_readers(context);
             self.first_pair = pairs.start;
             self.pairs = pairs.map(|_| pipeline::Pair::default()).collect();
@@ -723,9 +756,30 @@ impl OperatorInput {
         }
     }
 
+    pub(in crate::local_primitives::prepared_relational) fn read_one(
+        &self,
+        context: &NativeExecutionContext<'_>,
+        send: &mut dyn FnMut(OwnedSourceBatch) -> Result<()>,
+    ) -> Result<Receipt> {
+        let Units::Physical {
+            groups,
+            recording: None,
+            ..
+        } = &self.source
+        else {
+            return Err(failed("batch handoff requires one independent cursor"));
+        };
+        Ok(Receipt {
+            reduce: false,
+            stats: WorkerSourceStats::default(),
+            read: Some(groups.read(0..1, context, send)?),
+            capture: None,
+        })
+    }
+
     pub(in crate::local_primitives::prepared_relational) fn read(
         &self,
-        range: Range<usize>,
+        (range, batch): (Range<usize>, Option<OwnedSourceBatch>),
         scan_rows: usize,
         delivery: scan::Delivery<'_>,
         context: &NativeExecutionContext<'_>,
@@ -808,7 +862,10 @@ impl OperatorInput {
             drop(source);
             verify_released(&released)
         };
-        let (read, reduce) = if let Some(pair) = self.pair(range.start) {
+        let (read, reduce) = if let Some(batch) = batch {
+            accept(batch)?;
+            (None, true)
+        } else if let Some(pair) = self.pair(range.start) {
             let outcome = pair.run(|send| groups.read(range, context, send), &mut accept)?;
             (outcome.read, outcome.reduce)
         } else {
@@ -885,14 +942,18 @@ impl OperatorInput {
                     ..
                 }
             );
+            let split_batches = reader.split_batches;
             let mut completed = read(reader)?;
             {
                 let mut report = execution.report.borrow_mut();
+                if split_batches {
+                    report.source_workers = report.source_workers.max(1);
+                }
                 if replay.is_none() {
                     completed.stats.merge_into(&mut report, &state.next_batch)?;
                 }
                 if let Some((emitted, merged, total)) = completed.groups {
-                    checked_add(&mut report.persistent_aggregate_states, tasks)?;
+                    checked_add(&mut report.persistent_aggregate_states, completed.partials)?;
                     checked_add(
                         &mut report.aggregate_batches_consumed,
                         completed.stats.batches,
@@ -919,9 +980,13 @@ impl OperatorInput {
             record_ranges(
                 execution,
                 prepared,
-                workers,
-                tasks,
-                workers,
+                if split_batches { 0 } else { workers },
+                if split_batches { 0 } else { tasks },
+                if split_batches {
+                    workers.min(completed.partials)
+                } else {
+                    workers
+                },
                 completed.read.take(),
                 context,
             )?;

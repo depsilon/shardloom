@@ -105,6 +105,82 @@ fn a_provider_or_nested_worker_cannot_spend_the_same_lanes_twice() {
 
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 #[test]
+fn one_cursor_obeys_lane_credits_orders_errors_and_releases_pending_batches() {
+    let session = ResidentVortexSession::new(32 << 20, 4).unwrap();
+    let Some(pool) = session.shared_compute_pool(4).unwrap() else {
+        return;
+    };
+    let _limit = pool.scope_active_worker_limit(1);
+    let caller = std::thread::current().id();
+    for fail_at in ["cursor", "worker", "both", "merge", "cancel", "none"] {
+        let token = CancellationToken::default();
+        let call = session.with_native_execution_context(&token, |ctx| {
+            let Some(plan) = admit(&session, 65_536, 8, 4096, 1, ctx)? else {
+                return Ok(());
+            };
+            assert_eq!(plan.workers, 2);
+            let initial = ctx.memory().snapshot().reserved_bytes;
+            let grant = ctx.compute_lanes();
+            let mut seen = Vec::new();
+            let published = std::cell::Cell::new(0);
+            let result = plan.reduce_stream(
+                &session,
+                ctx,
+                |send| {
+                    assert_eq!(ctx.compute_lanes(), grant - 1);
+                    for i in 0..9 {
+                        assert!(i - published.get() < 2);
+                        if i == 5 && matches!(fail_at, "cursor" | "both") {
+                            return Err(failed("cursor"));
+                        }
+                        if i == 5 && fail_at == "cancel" {
+                            token.cancel();
+                        }
+                        send((i, ctx.memory().reserve(4096)?))?;
+                    }
+                    Ok(9)
+                },
+                move |(i, lease), worker| {
+                    assert_eq!(worker.compute_lanes(), 1);
+                    if (4..=5).contains(&i) && matches!(fail_at, "worker" | "both") {
+                        return Err(failed(if i == 4 { "worker 4" } else { "worker 5" }));
+                    }
+                    Ok((i, std::thread::current().id() == caller, lease))
+                },
+                |(i, inline, _lease)| {
+                    assert_eq!(inline, i % 2 == 1);
+                    assert_eq!(i, published.get());
+                    if i == 4 && fail_at == "merge" {
+                        return Err(failed("merge"));
+                    }
+                    seen.push(i);
+                    published.set(i + 1);
+                    Ok(())
+                },
+            );
+            match fail_at {
+                "none" => {
+                    assert_eq!(result?, 9);
+                    assert_eq!(seen, (0..9).collect::<Vec<_>>());
+                }
+                "cancel" => assert!(result.is_err() && token.is_cancelled()),
+                "worker" | "both" => assert!(result.unwrap_err().to_string().contains("worker 4")),
+                name => assert!(result.unwrap_err().to_string().contains(name)),
+            }
+            assert_eq!(ctx.compute_lanes(), grant);
+            assert_eq!(ctx.memory().snapshot().reserved_bytes, initial);
+            Ok(())
+        });
+        if token.is_cancelled() {
+            assert!(call.is_err());
+        } else {
+            call.unwrap();
+        }
+    }
+}
+
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+#[test]
 fn pipeline_only_lends_spare_lanes_to_indivisible_ranges() {
     let session = ResidentVortexSession::new(64 << 20, 5).unwrap();
     session

@@ -84,3 +84,51 @@ fn columnar_build_ranges_transfer_owned_records_in_order_and_refund_credits() {
         assert_eq!(prepared.snapshot().memory.reserved_bytes, initial);
     }
 }
+
+#[test]
+fn one_probe_group_hands_off_owned_batches_against_the_same_sealed_join() {
+    let keys = (0..98_327_i64)
+        .map(|i| (i % 13 != 0).then_some(i % 11))
+        .collect::<Vec<_>>();
+    let left = grouped_key_fixture(&keys, keys.len());
+    let right = grouped_key_fixture(&[Some(1), Some(1), None, Some(7), Some(12)], 5);
+    for kind in [JoinKind::Inner, JoinKind::Left] {
+        let plan = aggregate(joined(&left, &right, kind), true);
+        let run = |lanes| {
+            prepare_with_resources(
+                &[&left, &right],
+                &plan,
+                VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(lanes, 1).unwrap(),
+            )
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap()
+        };
+        let serial = run(1);
+        for lanes in [2, 4] {
+            let result = run(lanes);
+            assert_eq!(json_rows(&result), json_rows(&serial));
+            let report = result.execution.input.as_ref().unwrap();
+            assert_eq!(report.parallel_range_tasks, 0);
+            assert_eq!(report.source_workers, 1);
+            // A pushed inner-join filter can return fewer batches than lanes.
+            // Count the admitted work that actually reached the consumer.
+            let workers = report.persistent_aggregate_states.min(lanes as u64);
+            assert!(workers >= 2);
+            if kind == JoinKind::Left {
+                assert_eq!(workers, lanes as u64);
+            }
+            assert_eq!(report.operator_workers, workers);
+            assert_eq!(result.execution.operator_workers, workers);
+            assert_eq!(report.replay_passes, 0);
+            assert_eq!(
+                report.columnar_rows_decoded,
+                serial
+                    .execution
+                    .input
+                    .as_ref()
+                    .unwrap()
+                    .columnar_rows_decoded
+            );
+        }
+    }
+}

@@ -136,6 +136,48 @@ fn orc_ordered_ranges_skip_stripes_without_replaying_the_prefix() {
 }
 
 #[test]
+fn one_cursor_hands_off_a_single_stripe_without_more_reads() {
+    use super::super::super::aggregate_tests::{aggregate, measure};
+    let rows = 131_073;
+    let batch = RecordBatch::try_from_iter([(
+        "n",
+        Arc::new(Int64Array::from_iter_values(
+            0..i64::try_from(rows).unwrap(),
+        )) as arrow_array::ArrayRef,
+    )])
+    .unwrap();
+    let fixture = Fixture::striped(batch, true, rows);
+    let path = &fixture.path;
+    let run = |lanes| {
+        let plan = aggregate(
+            scan(path, None),
+            &[],
+            vec![measure("sum", Some("n"), "total")],
+        );
+        prepare_lanes(path, plan, lanes, 256 << 20)
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap()
+    };
+    let serial = run(1);
+    let parallel = run(4);
+    assert_eq!(json_rows(&parallel), json_rows(&serial));
+    let input = parallel.execution.input.as_ref().unwrap();
+    let baseline = serial.execution.input.as_ref().unwrap();
+    assert_eq!(input.parallel_range_tasks, 0);
+    assert_eq!(input.source_workers, 1);
+    assert_eq!(input.operator_workers, 4);
+    assert_eq!(input.persistent_aggregate_states, input.payload_batches);
+    assert_eq!(
+        input.columnar_data_read_requests,
+        baseline.columnar_data_read_requests
+    );
+    assert_eq!(
+        input.columnar_data_read_bytes,
+        baseline.columnar_data_read_bytes
+    );
+}
+
+#[test]
 fn orc_stripe_bytes_do_not_authorize_a_second_top_k_payload_read() {
     use crate::relational_query::{VortexRelationalOrderKey, VortexRelationalSort};
 
