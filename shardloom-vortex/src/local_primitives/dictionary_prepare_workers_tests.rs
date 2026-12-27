@@ -691,11 +691,16 @@ fn dictionary_preparation_native_ordinary_prepared_owned_values_and_owner_lifeti
             execute_vortex_local_primitive_with_policy(&query, policy(parallelism)).unwrap();
         let work = payload(&report);
         assert_eq!(work["values"], fixture.expected);
-        if parallelism > 1 {
+        if shardloom_exec::compute_pool::bounded_cpu_parallelism(parallelism) > 1 {
             assert_workers(&work, parallelism);
+        } else {
+            assert!(
+                work.get("aggregate_dictionary_preparation_workers")
+                    .is_none()
+            );
         }
     }
-    for (external, parallelism) in [
+    for (shared, parallelism) in [
         (false, 2),
         (true, 2),
         (false, 3),
@@ -705,24 +710,29 @@ fn dictionary_preparation_native_ordinary_prepared_owned_values_and_owner_lifeti
         (false, 12),
         (true, 12),
     ] {
-        let session = if external {
-            ResidentVortexSession::for_external_cpu_pool(MEMORY, parallelism)
-        } else {
+        let session = if shared {
             ResidentVortexSession::new(MEMORY, parallelism)
+        } else {
+            ResidentVortexSession::for_provider(MEMORY, parallelism)
         }
         .unwrap();
+        let lanes = shardloom_exec::compute_pool::bounded_cpu_parallelism(parallelism);
+        let retained = if shared { 0 } else { lanes - 1 };
+        assert_eq!(session.snapshot().provider_background_workers, retained);
         let memory = session.memory().clone();
         let prepared = prepare_aggregate_in_session(&query, policy(parallelism), &session).unwrap();
         let executed = prepared.execute().unwrap();
         let work = payload(&executed.report);
         assert_eq!(work["values"], fixture.expected);
-        if external {
+        assert_eq!(executed.runtime.admitted_max_parallelism, lanes);
+        if shared && lanes > 1 {
             assert_workers(&work, parallelism);
             assert_eq!(
                 executed.runtime.provider_background_workers,
                 usize::from(provider_lane(parallelism))
             );
         } else {
+            assert_eq!(executed.runtime.provider_background_workers, retained);
             assert!(
                 work.get("aggregate_dictionary_preparation_workers")
                     .is_none()
@@ -738,6 +748,7 @@ fn dictionary_preparation_native_ordinary_prepared_owned_values_and_owner_lifeti
             fixture.expected
         );
         assert_eq!(prepared.snapshot().prepared_source_opens, 1);
+        assert_eq!(session.snapshot().provider_background_workers, retained);
         drop(prepared);
         drop(session);
         assert_eq!(
@@ -792,11 +803,11 @@ fn dictionary_preparation_numeric_native_ordinary_prepared_owned_and_pressure() 
             );
         }
     }
-    for external in [false, true] {
-        let session = if external {
-            ResidentVortexSession::for_external_cpu_pool(MEMORY, 4)
-        } else {
+    for shared in [false, true] {
+        let session = if shared {
             ResidentVortexSession::new(MEMORY, 4)
+        } else {
+            ResidentVortexSession::for_provider(MEMORY, 4)
         }
         .unwrap();
         let memory = session.memory().clone();
@@ -821,7 +832,7 @@ fn dictionary_preparation_numeric_native_ordinary_prepared_owned_and_pressure() 
             .unwrap(),
             expected
         );
-        if external {
+        if shared && host > 1 {
             dictionary_prepare_workers::SUBMIT_TEST_PRESSURE.with(|flag| flag.set(true));
             let retired = prepared.execute().unwrap();
             let work = payload(&retired.report);
