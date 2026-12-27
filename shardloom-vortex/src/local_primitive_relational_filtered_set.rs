@@ -33,7 +33,36 @@ const MATCH: &str = "__shardloom_set_match";
 const COUNT: &str = "__shardloom_set_count";
 const EXTRA: &str = "__shardloom_set_extra";
 
+#[path = "local_primitive_relational_filtered_set_count.rs"]
+mod count;
+
 impl Binder<'_> {
+    fn shared_extent(&mut self, source: SourceIndex) -> Result<Option<HeldRows>> {
+        self.cancellation.check()?;
+        let held = match source {
+            SourceIndex::File(index) => (self.sources.values[index].file().row_count(), None),
+            #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+            SourceIndex::Batch(index) => {
+                let input = &mut self.batch_sources.values[index];
+                let (Some(local), Some(usage)) = (&mut input.local, input.usage.shared_read())
+                else {
+                    return Ok(None);
+                };
+                let Some(rows) = local.hold_complete_extent(self.session, &self.cancellation)?
+                else {
+                    return Ok(None);
+                };
+                (rows, Some((index, usage)))
+            }
+            #[cfg(not(all(feature = "vortex-write", feature = "universal-format-io")))]
+            SourceIndex::Batch(_) => return Ok(None),
+            SourceIndex::Memory(_) => return Ok(None),
+            #[cfg(feature = "vortex-write")]
+            SourceIndex::OwnedArray(_) => return Ok(None),
+        };
+        Ok(Some(held))
+    }
+
     pub(super) fn share_filtered_set(&mut self, consumer: &mut Node) -> Result<()> {
         let NodeKind::Aggregate {
             input: set, spec, ..
@@ -42,7 +71,7 @@ impl Binder<'_> {
             return Ok(());
         };
         let Some(pair) = Pair::prove(set) else {
-            return Ok(());
+            return self.count_filtered_branches(consumer);
         };
         if pair.kind == SetKind::UnionAll && !can_count_union(spec, set) {
             return Ok(());
@@ -57,26 +86,8 @@ impl Binder<'_> {
         {
             return Ok(());
         }
-        let (rows, single): HeldRows = match pair.source {
-            SourceIndex::File(index) => (self.sources.values[index].file().row_count(), None),
-            #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-            SourceIndex::Batch(index) => {
-                let input = &mut self.batch_sources.values[index];
-                let (Some(local), Some(usage)) = (&mut input.local, input.usage.shared_read())
-                else {
-                    return Ok(());
-                };
-                let Some(rows) = local.hold_complete_extent(self.session, &self.cancellation)?
-                else {
-                    return Ok(());
-                };
-                (rows, Some((index, usage)))
-            }
-            #[cfg(not(all(feature = "vortex-write", feature = "universal-format-io")))]
-            SourceIndex::Batch(_) => return Ok(()),
-            SourceIndex::Memory(_) => return Ok(()),
-            #[cfg(feature = "vortex-write")]
-            SourceIndex::OwnedArray(_) => return Ok(()),
+        let Some((rows, single)) = self.shared_extent(pair.source)? else {
+            return Ok(());
         };
         // INTERSECT can replace a tiny right index with all left keys,
         // so only fixed-width keys qualify. EXCEPT already interns the
@@ -355,7 +366,7 @@ fn scan(mut node: &Node) -> Option<(SourceIndex, &DatasetUri, Option<&PredicateE
                 // low-credit projection can retain additional columns.
                 if columns.iter().any(|name| {
                     !keys.iter().any(|(key, _)| key == name)
-                        && !matches!(predicate, Some(PredicateExpr::Compare {column, ..}) if column.as_str() == name)
+                        && !predicate.as_ref().is_some_and(|p| super::scan::predicate_uses_column(p, name))
                 }) {
                     return None;
                 }

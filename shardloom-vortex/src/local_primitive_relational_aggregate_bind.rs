@@ -38,6 +38,8 @@ fn plain_aggregate(input: Box<Node>, spec: kernel::Spec) -> Node {
         kind: NodeKind::Aggregate {
             input,
             spec: kernel::Program::new(spec),
+            #[cfg(feature = "vortex-write")]
+            spill_set: None,
             expansion: None,
             count_partial: false,
         },
@@ -74,6 +76,44 @@ fn complete_aggregate(mut node: &mut Node) -> Option<&mut Node> {
             _ => return None,
         }
     }
+}
+
+/// A later spill grant needs the original, already validated branches and
+/// the exact replay obligation. Keep only the replaced input. The aggregate
+/// can still absorb output aliases during native compilation.
+#[cfg(feature = "vortex-write")]
+pub(in crate::local_primitives::prepared_relational) struct SpillSet {
+    pub(super) input: Box<Node>,
+    pub(super) replay: Option<(usize, super::super::batch_input::Usage)>,
+}
+
+#[cfg(feature = "vortex-write")]
+pub(in crate::local_primitives::prepared_relational) fn restore_set_input(
+    root: &mut Node,
+    sources: &mut [super::super::batch_input::Source],
+) -> Result<()> {
+    if let Some(Node {
+        kind:
+            NodeKind::Aggregate {
+                input,
+                spec,
+                spill_set,
+                ..
+            },
+        ..
+    }) = complete_aggregate(root)
+        && let Some(original) = spill_set.take()
+    {
+        if let Some((index, usage)) = original.replay {
+            sources
+                .get_mut(index)
+                .ok_or_else(|| failed("filtered set source is absent"))?
+                .usage = usage;
+        }
+        *input = original.input;
+        spec.restore_set_input();
+    }
+    Ok(())
 }
 
 /// Match the existing one-key dictionary index or two-key directory. Keep

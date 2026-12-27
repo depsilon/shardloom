@@ -665,6 +665,8 @@ enum NodeKind {
     Aggregate {
         input: Box<Node>,
         spec: native_relational_aggregate::Program,
+        #[cfg(feature = "vortex-write")]
+        spill_set: Option<Box<bind::SpillSet>>,
         expansion: Option<Box<grouping::Spec>>,
         // An immediate total sort makes group insertion order unobservable.
         count_partial: bool,
@@ -1521,6 +1523,7 @@ impl PreparedVortexRelational {
         // Select spill-capable operators in the same plan before execution.
         // No failed kernel can retry through a different executor.
         if let PreparedRoot::Bound(root) = &mut self.root {
+            bind::restore_set_input(root, &mut self.batch_sources)?;
             native_pipeline::compile(
                 root,
                 &self.sources,
@@ -2149,6 +2152,7 @@ impl PreparedVortexRelational {
                 spec,
                 expansion,
                 count_partial,
+                ..
             } => self.run_aggregate_node(
                 input,
                 spec,
@@ -2420,7 +2424,9 @@ impl PreparedVortexRelational {
         #[cfg(feature = "vortex-write")]
         if let Some(spill) = &metrics.spill {
             let report = super::native_relational_aggregate_spill::run(
-                spec,
+                spec.plain_measures().ok_or_else(|| {
+                    failed("ordered aggregate requires the original filtered set input")
+                })?,
                 expansion.map_or(&input.fields, |spec| &spec.fields),
                 spill,
                 context,

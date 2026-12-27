@@ -395,7 +395,7 @@ impl NumericPartition {
 }
 
 #[inline]
-fn hash_u64(key: u64) -> u64 {
+pub(super) fn hash_u64(key: u64) -> u64 {
     let mut x = key.wrapping_add(0x9e37_79b9_7f4a_7c15);
     x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
@@ -505,7 +505,7 @@ pub(super) fn partition(hash: u64) -> usize {
     super::string_count_partial::partition_index::<PARTITIONS>(hash)
 }
 
-fn bucket(hash: u64, capacity: usize) -> usize {
+pub(super) fn bucket(hash: u64, capacity: usize) -> usize {
     #[allow(clippy::cast_possible_truncation)]
     let bucket = hash as usize & (capacity - 1);
     bucket

@@ -152,9 +152,12 @@ impl<'a> View<'a> {
                     spec,
                     expansion: None,
                     ..
-                } => Kind::Aggregate {
-                    input: Self::Node(input),
-                    spec,
+                } => match spec.plain_measures() {
+                    Some(spec) => Kind::Aggregate {
+                        input: Self::Node(input),
+                        spec,
+                    },
+                    None => Kind::Unsupported,
                 },
                 NodeKind::Sort { input, spec, .. } => Kind::Sort {
                     input: Self::Node(input),

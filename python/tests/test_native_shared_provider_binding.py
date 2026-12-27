@@ -2973,6 +2973,13 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
             from native_join_selection_cases import check_surfaces
         check_surfaces(self)
 
+    def test_range_workers_count_filtered_sets_on_all_five_surfaces(self):
+        if __package__:
+            from .native_set_count_cases import check_filtered_set_counts
+        else:
+            from native_set_count_cases import check_filtered_set_counts
+        check_filtered_set_counts(self)
+
     def test_range_workers_summarize_join_keys_on_all_five_surfaces(self):
         if __package__:
             from .native_join_selection_cases import check_join_key_ranges

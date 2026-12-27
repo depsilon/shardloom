@@ -97,6 +97,8 @@ impl Binder<'_> {
                 kind: NodeKind::Aggregate {
                     input,
                     spec: kernel::Program::new(aggregate),
+                    #[cfg(feature = "vortex-write")]
+                    spill_set: None,
                     expansion: Some(Box::new(expansion)),
                     count_partial: false,
                 },
