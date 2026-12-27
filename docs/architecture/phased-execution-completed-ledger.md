@@ -23,6 +23,15 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 shared window ordering on December 27
+
+- [x] [Order integer partitions on shared workers](../benchmarks/overall-workload-2026-12-22/shared-window-ranges/README.md).
+  Retain `09ac587e2`. All 444 answers passed and the 111 Parquet
+  calls fell from 6.429349 to 6.390502 s.
+- [x] [Verify worker scaling](../benchmarks/overall-workload-2026-12-22/worker-scaling-windows/README.md).
+  All 1,332 answers passed. Four workers averaged 82.9% utilization
+  and automatic averaged 65.8%. Both remain below the 90% goal.
+
 #### Item 20 grouped output workers on December 27
 
 - [x] [Test filtering completed group ranges](../benchmarks/overall-workload-2026-12-22/shared-group-delivery/README.md)

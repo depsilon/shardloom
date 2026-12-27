@@ -1,7 +1,7 @@
 # Overall workload, December 22
 
-The [shared batch reductions](shared-batch-reductions/README.md) build is the
-current four-input reference. The [timing table](shared-batch-reductions/timings.md)
+The [shared window ranges](shared-window-ranges/README.md) build is the
+current four-input reference. The [timing table](shared-window-ranges/timings.md)
 covers all 111 statements per input, plus the 109 answers comparable
 across all four engines. Every row below keeps the original timing
 decision and links to its own parent and measurements.
@@ -49,6 +49,7 @@ decision and links to its own parent and measurements.
 | [Shared set membership](shared-set-membership/README.md) | Shared range balance | 6.089032 | 6.481920 | Retain |
 | [Shared batch reductions](shared-batch-reductions/README.md) | Shared set membership | 6.024786 | 6.429349 | Retain |
 | [Shared group delivery](shared-group-delivery/README.md) | Shared batch reductions | 6.065731 | 6.467274 | Drop |
+| [Shared window ranges](shared-window-ranges/README.md) | Shared batch reductions | 5.991949 | 6.390502 | Retain |
 
 ### CPU and parallelism
 
