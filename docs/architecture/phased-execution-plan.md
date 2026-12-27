@@ -344,13 +344,14 @@ That ledger preserves earlier results, decisions and exceptions.
     after each retained change.
 
     **CPU and worker scaling come first (4, 5, 7, 8, 9, 14, 15).**
-    The [scaling check](../benchmarks/overall-workload-2026-12-22/worker-scaling/README.md)
-    covers every family on four inputs at `bd8e1a045`. With ten cores the
-    process used 3.93 to 5.55 on average from SQL through Arrow. Of the
-    22 Parquet calls that took longer and used more CPU than at four,
-    18 were outside TPC-H. Target 90% useful occupancy on divisible work.
-    Keep elapsed time, CPU cost and answers together. Avoid unnecessary
-    tasks on a metadata answer or an input smaller than a single page.
+    The [second scaling check](../benchmarks/overall-workload-2026-12-22/worker-scaling-joins/README.md)
+    covers all 444 calls on `7e005e540`. Compared with the initial
+    three-setting study, average CPU use rose from 70.4% to 79.5%
+    at four workers and from 49.9% to 61.1% on automatic. Outside
+    TPC-H the new figures were 83.5% and 66.4%. Automatic finished
+    23.9% sooner than four workers and took 46.1% more process CPU.
+    Aim for 90% useful occupancy on divisible work. Keep the cost of
+    extra tasks out of metadata answers and small inputs.
 
     - [x] Prepare retained join keys on source workers. Merge only in
       input order and keep the exact index, late NULLs and unmatched rows.
@@ -364,8 +365,15 @@ That ledger preserves earlier results, decisions and exceptions.
       matched.
     - [x] Build signed membership and grouped join counts on workers.
       The [join controls](../benchmarks/overall-workload-2026-12-22/shared-witness-partials/README.md)
-      isolate the build from a six-row probe. Check replay of filtered
-      branches at the next shared set boundary.
+      isolate the build from a six-row probe.
+    - [x] Verify all 1,332 results and 72 sessions with one worker, four
+      workers and automatic settings. Separate elapsed time, process CPU
+      and caller CPU from the scored decision.
+    - [ ] Check shared source reuse for nested reads. A completed input
+      can still have one worker on both passes. Preserve the order of
+      error delivery, reservations and cancellation when lending ranges.
+    - [ ] Check insertion and final merge after parallel join builds.
+      Inspect both runtime and CPU cost for small and skewed keys.
     - [ ] Check skew and aggregate-ranked groups that cannot use a
       key cutoff. Verify short and wide calls under the same grant
       and the original memory ceiling.
@@ -373,9 +381,11 @@ That ledger preserves earlier results, decisions and exceptions.
       ordering, backpressure and the caller's work before adding readers.
       Count useful work on all inputs, including ORC stripes and direct
       Vortex segments, and check shared set and window ownership.
-    - [ ] Reconcile the resulting CPU and elapsed-time changes across
-      the full workload. Keep the four-worker decision clock separate
-      from the additional process and caller timers.
+    - [ ] Test shared filtered set membership with one state per key.
+      The [separate distinct states](../benchmarks/overall-workload-2026-12-22/shared-set-counts/README.md)
+      improved UNION but more than doubled INTERSECT time on Parquet.
+      Include partitioned ranking and bounded window selection in the
+      review of single-worker consumers.
 
     **Carry prepared Vortex work into the shared engine (4, 5, 7, 8, 14).**
     Review each worker change against the

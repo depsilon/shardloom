@@ -40,8 +40,15 @@ decision and links to its own parent and measurements.
 | [Shared group prefixes](shared-group-prefixes/README.md) | Shared build ranges | 6.791489 | 7.199101 | Retain |
 | [Text prefix workers](text-prefix-workers/README.md) | Shared group prefixes | 6.504841 | 6.901606 | Retain |
 | [Shared witness partials](shared-witness-partials/README.md) | Text prefix workers | 6.436335 | 6.835060 | Retain |
+| [Shared set counts](shared-set-counts/README.md) | Shared witness partials | 6.469429 | 6.870670 | Drop |
 
 ### CPU and parallelism
+
+The [worker recheck](worker-scaling-joins/README.md) covers the same
+111 calls on each of four inputs after four retained changes. With four
+workers, CPU use rose from 70.4% to 79.5%. With ten available on
+automatic, it rose from 49.9% to 61.1%. The [first scaling run](worker-scaling/README.md)
+supplies the one-worker, four-worker and automatic reference.
 
 The [December 26 CPU diagnostic](worker-occupancy/README.md) measures
 all 111 calls with four workers and automatic settings across the four

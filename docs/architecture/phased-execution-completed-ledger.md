@@ -23,6 +23,16 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 CPU recheck and shared sets on December 26
+
+- [x] [Verify all 1,332 calls at three worker settings](../benchmarks/overall-workload-2026-12-22/worker-scaling-joins/README.md)
+  on `7e005e540`. The process averaged 3.18 cores at four workers and
+  6.11 cores on automatic. All answers and resource limits verified.
+  The 90% utilization target remains open.
+- [x] [Drop the filtered count rewrite](../benchmarks/overall-workload-2026-12-22/shared-set-counts/README.md).
+  All 444 answers passed. Parquet SQL through Arrow rose from
+  6.835060 to 6.870670 s. The intersection used three distinct states.
+
 #### Item 20 join key workers on December 26
 
 - [x] [Build membership and grouped join counts on workers](../benchmarks/overall-workload-2026-12-22/shared-witness-partials/README.md)

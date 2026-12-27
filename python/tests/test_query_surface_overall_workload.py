@@ -96,15 +96,31 @@ class OverallWorkloadTests(unittest.TestCase):
                     cpu_study.validate_grant({**fields, field: bad}, mode, 10, 256)
 
     def test_unscored_cpu_requests_reconcile_with_sessions_and_complete_workload(self):
-        for scaling in (False, True):
-            with self.subTest(scaling=scaling):
-                self.check_cpu_receipts(scaling)
+        for folder, trial, clocks in (
+            ("worker-occupancy", "shared-chain-reductions", {
+                "four": [7_744_242_958, 21_689_334_000],
+                "auto": [6_292_313_421, 32_115_638_000],
+            }),
+            ("worker-scaling", "shared-worker-grants", {
+                "one": [16_732_225_626, 16_707_772_000],
+                "four": [7_887_098_786, 22_645_272_000],
+                "auto": [6_071_667_126, 32_025_336_000],
+            }),
+            ("worker-scaling-joins", "shared-witness-partials", {
+                "one": [16_090_569_134, 16_077_055_000],
+                "four": [6_814_107_955, 21_600_310_000],
+                "auto": [5_118_651_499, 31_961_346_000],
+            }),
+        ):
+            with self.subTest(folder=folder):
+                self.check_cpu_receipts(folder, trial, clocks)
 
-    def check_cpu_receipts(self, scaling):
+    def check_cpu_receipts(self, folder_name, trial, clocks):
         from query_surface.overall_workload.cpu import cpu_study, scaling as scale
         from query_surface.overall_workload.packet import digest
         report = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
-        folder = report / ("worker-scaling" if scaling else "worker-occupancy")
+        folder = report / folder_name
+        scaling = "one" in clocks
         identity = json.loads((folder / "identity.json").read_text())
         scripts = Path(cpu_study.__file__).parent
         expected = ({name: digest(scripts / name) for name in ("cpu_study.py", "cpu_worker.py")}
@@ -132,7 +148,15 @@ class OverallWorkloadTests(unittest.TestCase):
                 self.assertGreaterEqual(min(values), 0)
                 self.assertEqual(int(r[total + measure]), sum(values))
 
-        trial = "shared-worker-grants" if scaling else "shared-chain-reductions"
+        evidence = json.loads((report / trial / "environment.json").read_text())
+        control = {"Direct Vortex": "vortex", "ORC": "orc", "Arrow IPC": "ipc"}
+        for receipt in receipts:
+            if receipt["engine"] == "ShardLoom":
+                source = receipt["format"]
+                expected_run = (evidence["engines"]["ShardLoom"] if source == "Parquet"
+                                else evidence[control[source]])
+                self.assertEqual(receipt["build"], expected_run["build"])
+                self.assertEqual(receipt["manifest"], expected_run.get("manifest_sha256"))
         cases = list(map(metadata, read(report / trial / "cases.csv")))
         requests = read(folder / "requests.csv")
         sessions = read(folder / "sessions.csv")
@@ -174,14 +198,7 @@ class OverallWorkloadTests(unittest.TestCase):
             if engine == "ShardLoom" and source == "Parquet":
                 self.assertEqual([sum(int(r["sql_to_arrow_" + field]) for r in samples)
                                   for field in ("wall_ns", "process_ns")],
-                                 ({
-                                     "one": [16_732_225_626, 16_707_772_000],
-                                     "four": [7_887_098_786, 22_645_272_000],
-                                     "auto": [6_071_667_126, 32_025_336_000],
-                                 } if scaling else {
-                                     "four": [7_744_242_958, 21_689_334_000],
-                                     "auto": [6_292_313_421, 32_115_638_000],
-                                 })[mode])
+                                 clocks[mode])
         if scaling:
             groups = read(folder / "families.csv")
             self.assertEqual(len(groups), 120)
@@ -934,6 +951,12 @@ if loaded:
                 "Vortex": (11_252_456_872, 11_763_046_918),
                 "ORC": (9_294_545_210, 9_677_025_582),
                 "IPC": (6_019_422_034, 6_397_596_341),
+            }),
+            ("shared-witness-partials", "shared-set-counts", "drop", {
+                "ShardLoom": (6_469_428_863, 6_870_670_202),
+                "Vortex": (11_351_562_291, 11_858_424_717),
+                "ORC": (9_463_213_046, 9_847_817_205),
+                "IPC": (6_092_083_498, 6_475_256_334),
             }),
         ]:
             with self.subTest(trial=name):
