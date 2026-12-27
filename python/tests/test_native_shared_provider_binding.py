@@ -546,6 +546,48 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
             from native_group_dictionary_cases import check_mixed_groups
         check_mixed_groups(self)
 
+    def test_completed_source_workers_across_all_five_surfaces(self):
+        import shardloom as sl
+        if __package__:
+            from .native_group_dictionary_cases import write_columnar_inputs
+        else:
+            from native_group_dictionary_cases import write_columnar_inputs
+
+        rows = 32_771
+        values = [i if i % 11 else None for i in range(rows)]
+        data = self.pa.table({"n": values, "flag": [i % 2 for i in range(rows)]})
+        expected = [{"left_count": sum(n is not None for n in values[1::2]),
+                     "right_count": sum(n is not None for n in values[::2])}]
+        expr = self.native.Expression
+        with tempfile.TemporaryDirectory() as root, sl.context(
+            transport="native", memory_bytes=128 << 20, max_parallelism=2,
+        ) as ctx:
+            for suffix, path in write_columnar_inputs(self, root, data, parquet_group_rows=4096):
+                with self.subTest(suffix=suffix):
+                    source = ctx.read(path)
+                    left = source.filter("flag = 1").agg("COUNT(n) AS left_count")
+                    right = source.filter("flag = 0").agg("COUNT(n) AS other_count")
+                    frame = left.with_column("right_count", sl.scalar_subquery(right))
+                    relation = self.native.Relation.scan(str(path))
+
+                    def count(flag, name):
+                        selected = relation.filter(expr.column("flag") == expr.literal(flag))
+                        return selected.aggregate([], [("count", "n", name)])
+
+                    typed = count(1, "left_count").subquery(count(0, "other_count"), "right_count")
+                    sql = (f"SELECT a.left_count, (SELECT COUNT(n) FROM '{path}' WHERE flag = 0) AS right_count "
+                           f"FROM (SELECT COUNT(n) AS left_count FROM '{path}' WHERE flag = 1) a")
+
+                    def check(get):
+                        if suffix in {"parquet", "arrow"}:
+                            self.assertEqual(get("native_input_replay_prefilled_sources"), "1")
+                            self.assertEqual(get("native_input_replay_passes"), "2")
+                            self.assertEqual(int(get("native_input_replay_rows")), rows * 2)
+                            self.assertEqual(get("native_relational_operator_workers"), "2")
+
+                    for actual in self.all_surfaces(frame, typed, sql, report_check=check):
+                        self.assertEqual(actual.to_pylist(), expected)
+
     def test_ordered_group_ranges_across_all_inputs_and_surfaces(self):
         if __package__:
             from .native_group_dictionary_cases import check_ordered_ranges

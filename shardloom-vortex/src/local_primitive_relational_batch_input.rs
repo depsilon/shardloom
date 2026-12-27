@@ -83,6 +83,12 @@ impl Usage {
             && !self.validate_if_unread
     }
 
+    /// Nested reads must finish the raw producer before evaluating either
+    /// branch. Its immutable batches can then serve independent consumers.
+    fn prefills(self) -> bool {
+        self.replay == ReplayRequirement::Prefill
+    }
+
     /// Only for an engine-owned descriptor whose entire pair of direct
     /// scans became one physical scan under a complete static consumer.
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
@@ -716,9 +722,17 @@ pub(super) struct Execution<'p, 'i> {
     report: RefCell<ExecutedVortexBatchInput>,
 }
 
+/// A failed or cancelled read stays in Reading until the execution drops.
+/// Only a complete producer may lend its replay to another consumer.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProducerPhase {
+    Ready,
+    Reading,
+    Complete,
+}
+
 struct SourceState {
-    started: Cell<bool>,
-    ended: Cell<bool>,
+    phase: Cell<ProducerPhase>,
     next_batch: Cell<u64>,
     usage: Cell<Usage>,
     replay: RefCell<Option<replay::Completed>>,
@@ -731,6 +745,22 @@ struct SourceState {
 }
 
 impl SourceState {
+    fn started(&self) -> bool {
+        self.phase.get() != ProducerPhase::Ready
+    }
+
+    fn complete(&self) -> bool {
+        self.phase.get() == ProducerPhase::Complete
+    }
+
+    fn begin(&self, duplicate: &'static str) -> Result<()> {
+        if self.started() {
+            return Err(failed(duplicate));
+        }
+        self.phase.set(ProducerPhase::Reading);
+        Ok(())
+    }
+
     // This proof belongs to a single source and callback scope. Restore
     // it on all exits, including nested reads of an already completed replay.
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
@@ -774,8 +804,7 @@ impl<'p, 'i> Execution<'p, 'i> {
         states.reserve(prepared.batch_sources.len())?;
         for source in &prepared.batch_sources {
             states.values.push(SourceState {
-                started: Cell::new(false),
-                ended: Cell::new(false),
+                phase: Cell::new(ProducerPhase::Ready),
                 next_batch: Cell::new(0),
                 usage: Cell::new(source.usage),
                 replay: RefCell::new(None),
@@ -1054,7 +1083,7 @@ impl<'p, 'i> Execution<'p, 'i> {
         metrics: &Metrics<'_>,
         consume: &mut dyn FnMut(&ArrayRef) -> Result<()>,
     ) -> Result<()> {
-        if !state.ended.get() || !state.usage.get().requires_replay() {
+        if !state.complete() || !state.usage.get().requires_replay() {
             return Err(failed(
                 "source reuse must be declared before its first input demand and requires completed input",
             ));
@@ -1122,6 +1151,9 @@ impl Execution<'_, '_> {
         replay: Option<replay::Completed>,
         consumption: Consumption,
     ) -> Result<()> {
+        if state.phase.get() != ProducerPhase::Reading {
+            return Err(failed("only an active producer can reach end-of-input"));
+        }
         let mut report = self.report.borrow_mut();
         if let Some(replay) = replay {
             checked_add(&mut report.replay_sources, 1)?;
@@ -1140,7 +1172,24 @@ impl Execution<'_, '_> {
                 checked_add(&mut report.subquery_validation_sources, 1)?;
             }
         }
-        state.ended.set(true);
+        state.phase.set(ProducerPhase::Complete);
+        Ok(())
+    }
+
+    /// Called only once a scan has been demanded. Serial and worker
+    /// consumers both read the completed, unfiltered source.
+    fn prefill_if_needed(
+        &self,
+        index: usize,
+        state: &SourceState,
+        context: &NativeExecutionContext<'_>,
+        metrics: &Metrics<'_>,
+    ) -> Result<()> {
+        if !state.started() && state.usage.get().prefills() {
+            self.run_producer(index, context, metrics, Consumption::Prefill, &mut |_| {
+                Ok(())
+            })?;
+        }
         Ok(())
     }
 
@@ -1204,9 +1253,7 @@ impl Execution<'_, '_> {
         // range workers. Each delivery still takes its own lease so detached
         // consumers can run their nested inputs after releasing the batch.
         drop(self.acquire_batch()?);
-        if state.started.replace(true) {
-            return Err(failed("a streaming producer cannot be opened twice"));
-        }
+        state.begin("a streaming producer cannot be opened twice")?;
         let usage = state.usage.get();
         let schema = (usage.requires_replay() && consumption != Consumption::Validate)
             .then(|| replay::Schema::new(declaration.schema.dtype(), context))
@@ -1226,8 +1273,10 @@ impl Execution<'_, '_> {
                     && probe_filters.is_empty()
                     && !residual_present
             });
+            let ordered = consumption == Consumption::Query
+                || (consumption == Consumption::Prefill && recording.is_some());
             if !empty_short_circuit
-                && consumption == Consumption::Query
+                && ordered
                 && let Some((admission, reader)) = parallel::admit_ranges(
                     self,
                     state,
@@ -1263,10 +1312,7 @@ impl Execution<'_, '_> {
                 )?;
                 return self.complete_delivery(state, recorder, consumption, context);
             }
-            if !empty_short_circuit
-                && prepared_input.has_bound_regions()
-                && consumption == Consumption::Query
-            {
+            if !empty_short_circuit && prepared_input.has_bound_regions() && ordered {
                 let mut report = self.report.borrow_mut();
                 checked_add(&mut report.parallel_range_declined_sources, 1)?;
             }
@@ -1351,8 +1397,10 @@ impl Execution<'_, '_> {
         let released = source.batch_release_witness()?;
         self.record_input(&source, context)?;
         #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+        // Prefill never invokes a nested consumer while the producer is
+        // active. The recorder takes ownership before the next source read.
         if !declaration.external()
-            && !usage.detach_before_consume
+            && (consumption == Consumption::Prefill || !usage.detach_before_consume)
             && let Some(recorder) = recorder.as_mut()
             && recorder.accepts_local_batch(&source)
         {
@@ -1482,16 +1530,15 @@ impl Input for Execution<'_, '_> {
             .get(index)
             .ok_or_else(|| failed("streaming input source index is absent"))?;
         let mut current = state.usage.get();
-        if state.started.get() {
+        if state.started() {
             if usage.requires_replay() && !current.requires_replay() {
                 return Err(failed(
                     "source reuse must be declared before its first input demand",
                 ));
             }
-            if !state.ended.get()
+            if !state.complete()
                 && ((usage.detach_before_consume && !current.detach_before_consume)
-                    || (usage.replay == ReplayRequirement::Prefill
-                        && current.replay != ReplayRequirement::Prefill))
+                    || (usage.prefills() && !current.prefills()))
             {
                 return Err(failed(
                     "nested streaming source roles must be declared before first input demand",
@@ -1520,7 +1567,7 @@ impl Input for Execution<'_, '_> {
                 self.states.values.get(index),
                 self.prepared.batch_sources.get(index),
             )
-            && !state.started.get()
+            && !state.started()
             && state.usage.get().admits_independent_read()
             && let Some(source) = &declaration.local
         {
@@ -1580,13 +1627,8 @@ impl Input for Execution<'_, '_> {
             .get(index)
             .ok_or_else(|| failed("streaming input declaration is absent"))?;
         context.check_cancelled()?;
-        if state.started.get() {
-            return self.consume_replay(state, declaration, context, metrics, consume);
-        }
-        if state.usage.get().replay == ReplayRequirement::Prefill {
-            self.run_producer(index, context, metrics, Consumption::Prefill, &mut |_| {
-                Ok(())
-            })?;
+        self.prefill_if_needed(index, state, context, metrics)?;
+        if state.started() {
             self.consume_replay(state, declaration, context, metrics, consume)
         } else {
             self.run_producer(index, context, metrics, Consumption::Query, consume)
@@ -1599,18 +1641,13 @@ impl Input for Execution<'_, '_> {
         metrics: &Metrics<'_>,
     ) -> Result<ExecutedVortexBatchInput> {
         for (index, state) in self.states.values.iter().enumerate() {
-            if !state.started.get() && state.usage.get().validate_if_unread {
+            if !state.started() && state.usage.get().validate_if_unread {
                 self.run_producer(index, context, metrics, Consumption::Validate, &mut |_| {
                     Ok(())
                 })?;
             }
         }
-        if self.states.values.is_empty()
-            || self
-                .states
-                .values
-                .iter()
-                .any(|state| !state.started.get() || !state.ended.get())
+        if self.states.values.is_empty() || self.states.values.iter().any(|state| !state.complete())
         {
             return Err(failed(
                 "streaming input did not reach explicit end-of-input",

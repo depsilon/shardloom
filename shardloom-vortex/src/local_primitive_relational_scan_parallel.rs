@@ -93,22 +93,17 @@ impl ScanPath<'_, '_> {
                 vortex(owned.row_count())?.map(|ranges| (ranges, Target::Owned(owned)))
             }
             #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-            ScanSource::Batch { index, projection } => {
-                let Some(input) = metrics.input else {
-                    return Ok(None);
-                };
-                columnar::admit_operator(
-                    input,
-                    *index,
-                    projection,
-                    self.plan.pushdown_predicate.as_ref(),
-                    self.residual.is_some(),
-                    &self.probes,
-                    complete && metrics.spill.is_none(),
-                    context,
-                )?
-                .map(|(ranges, input)| (ranges, Target::Batch(input)))
-            }
+            ScanSource::Batch { index, projection } => columnar::admit_operator(
+                metrics,
+                *index,
+                projection,
+                self.plan.pushdown_predicate.as_ref(),
+                self.residual.is_some(),
+                &self.probes,
+                complete && metrics.spill.is_none(),
+                context,
+            )?
+            .map(|(ranges, input)| (ranges, Target::Batch(input))),
             _ => None,
         }) else {
             return Ok(None);

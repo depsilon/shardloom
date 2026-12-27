@@ -4,8 +4,8 @@
 
 use super::super::{PreparedMemoryProjection, ranges, scan};
 use super::{
-    Consumption, Execution, ResidentMemorySource, SourceState, checked_add, failed, replay,
-    verify_released,
+    Consumption, Execution, Metrics, ResidentMemorySource, SourceState, checked_add, failed,
+    replay, verify_released,
 };
 use crate::local_primitives::native_relational_probe_filter::ProbeRuntimeFilter;
 use crate::native_work_sizing::{Owner, Rows};
@@ -178,7 +178,8 @@ pub(super) fn admit_ranges(
     let replay = if usage.admits_independent_read() {
         None
     } else if let Consumer::Ordered(Some(schema)) | Consumer::Operator(Some(schema)) = consumer
-        && usage.records_complete_read()
+        && (usage.records_complete_read()
+            || (usage.prefills() && matches!(consumer, Consumer::Ordered(_))))
         && prepared.supports_ordered_replay()
     {
         Some(schema)
@@ -391,7 +392,8 @@ fn admit_resident(
     probes: &[ProbeRuntimeFilter],
     context: &NativeExecutionContext<'_>,
 ) -> Result<Option<(ranges::Admission, Units)>> {
-    if !state.ended.get() || !state.usage.get().records_complete_read() {
+    let usage = state.usage.get();
+    if !state.complete() || !(usage.records_complete_read() || usage.prefills()) {
         return Ok(None);
     }
     let replay = state
@@ -441,7 +443,7 @@ fn admit_resident(
 
 #[allow(clippy::too_many_arguments)]
 pub(in crate::local_primitives::prepared_relational) fn admit_operator(
-    input: &dyn super::Input,
+    metrics: &Metrics<'_>,
     index: usize,
     projection: &Arc<PreparedMemoryProjection>,
     mandatory: Option<&PredicateExpr>,
@@ -450,6 +452,9 @@ pub(in crate::local_primitives::prepared_relational) fn admit_operator(
     complete: bool,
     context: &NativeExecutionContext<'_>,
 ) -> Result<Option<(ranges::Admission, OperatorInput)>> {
+    let Some(input) = metrics.input else {
+        return Ok(None);
+    };
     let mut result = None;
     input.with_execution(&mut |execution| {
         let Some(state) = execution.states.values.get(index) else {
@@ -465,7 +470,16 @@ pub(in crate::local_primitives::prepared_relational) fn admit_operator(
         if scan::empty_probe(dtype, residual_present, probes) {
             return Ok(());
         }
-        let (admission, source) = if state.started.get() {
+        // Admission here follows actual scan demand, after exclusion
+        // checks. A decline still consumes the same completed replay.
+        if state.usage.get().prefills()
+            && context.compute_lanes() > 1
+            && metrics.spill.is_none()
+            && prepared.supports_ordered_replay()
+        {
+            execution.prefill_if_needed(index, state, context, metrics)?;
+        }
+        let (admission, source) = if state.started() {
             let Some(admitted) = admit_resident(execution, state, probes, context)? else {
                 return Ok(());
             };
@@ -800,9 +814,7 @@ impl OperatorInput {
                 .ok_or_else(|| failed("admitted parallel source changed before execution"))?;
             let replay = match &reader.source {
                 Units::Physical { .. } => {
-                    if state.started.replace(true) {
-                        return Err(failed("a streaming producer cannot be opened twice"));
-                    }
+                    state.begin("a streaming producer cannot be opened twice")?;
                     None
                 }
                 Units::Resident { batches, rows, .. } => {
@@ -813,7 +825,7 @@ impl OperatorInput {
                     let Some(replay::Completed::Resident(owner)) = retained.as_ref() else {
                         return Err(failed("completed streaming replay is absent"));
                     };
-                    if !state.ended.get() || !Arc::ptr_eq(batches, owner) {
+                    if !state.complete() || !Arc::ptr_eq(batches, owner) {
                         return Err(failed("admitted resident replay changed before execution"));
                     }
                     Some((retained, *rows, batches.values.len() as u64))
