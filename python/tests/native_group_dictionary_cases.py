@@ -143,3 +143,24 @@ def check_mixed_groups(test):
                     for actual in tables:
                         test.assertEqual(actual.column_names, [*keys, "hits", "total"])
                         test.assertEqual(actual.to_pylist(), wanted)
+
+                    # Bound the whole key, with nullable labels whose codes and
+                    # integer ranges change between physical pages.
+                    prefix = sql + " LIMIT 31 OFFSET 7"
+                    for actual in test.all_surfaces(
+                        frame.limit(31, offset=7), typed.limit(31, offset=7), prefix,
+                    ):
+                        test.assertEqual(actual.to_pylist(), wanted[7:38])
+                    if keys[0] == "area":
+                        counted = ctx.read(path).group_by(*keys).agg(
+                            f.count().alias("hits")
+                        ).sort(*order, nulls="first")
+                        relation = native.Relation.scan(str(path)).aggregate(keys, measures[:1]).sort(
+                            [(key, False, "first") for key in order])
+                        counts = [{key: row[key] for key in (*keys, "hits")} for row in wanted[7:38]]
+                        for actual in test.all_surfaces(
+                            counted.limit(31, offset=7),
+                            relation.limit(31, offset=7),
+                            prefix.replace(",SUM(amount) AS total", ""),
+                        ):
+                            test.assertEqual(actual.to_pylist(), counts)

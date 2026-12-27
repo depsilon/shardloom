@@ -23,8 +23,11 @@ pub(super) use span::ListSpan;
 
 #[path = "native_relational_aggregate_key_bound.rs"]
 mod key_bound;
+
 #[path = "native_relational_aggregate_prefix.rs"]
 mod prefix;
+#[path = "native_relational_aggregate_range_prefix.rs"]
+mod range_prefix;
 use super::native_relational_order::CompletedPrefix;
 
 #[path = "native_relational_aggregate_output.rs"]
@@ -675,52 +678,60 @@ impl<'a> Aggregate<'a> {
                 if local_row.is_multiple_of(1024) {
                     context.check_cancelled()?;
                 }
-                let src_group = batch_start + local_row;
-                let mut decimal_index = 0_usize;
-                for (measure_index, measure) in spec.measures.iter().enumerate() {
-                    if self
-                        .canonical_slots
-                        .as_ref()
-                        .is_some_and(|slots| slots[measure_index] != measure_index)
-                    {
-                        continue;
-                    }
-                    if measure.function == Function::CountDistinct {
-                        // Partial counts overlap. Only the set union below may
-                        // update this accumulator, after group remapping.
-                        continue;
-                    }
-                    if measure.decimal_source.is_some() {
-                        let slot = decimal_index;
-                        decimal_index += 1;
-                        let src_total = other
-                            .decimal_totals
-                            .as_ref()
-                            .ok_or_else(|| failed("decimal source total absent during merge"))?
-                            .values[src_group * other.decimal_width + slot];
-                        let dst_totals = self
-                            .decimal_totals
-                            .as_mut()
-                            .ok_or_else(|| failed("decimal target total absent during merge"))?;
-                        dst_totals.values[target_group * self.decimal_width + slot]
-                            .merge(&src_total)?;
-                    } else {
-                        let src_state = other.extract_group_state(measure_index, src_group)?;
-                        self.merge_group_state(
-                            measure_index,
-                            measure,
-                            target_group,
-                            &src_state,
-                            context,
-                        )?;
-                    }
-                }
+                self.merge_group_measures(
+                    &other,
+                    &spec,
+                    batch_start + local_row,
+                    target_group,
+                    context,
+                )?;
             }
         }
         if keep_mapping {
             distinct_merge::merge_grouped(self, &other, &mapped.values, context, batch_rows)?;
         }
         context.check_cancelled().map(|()| other_count)
+    }
+
+    /// Ordinary contiguous batches and a range's selected positions both
+    /// merge the same original group states, including shared measure slots.
+    fn merge_group_measures(
+        &mut self,
+        other: &Self,
+        spec: &Spec,
+        src_group: usize,
+        target_group: usize,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<()> {
+        let mut decimal_index = 0_usize;
+        for (measure_index, measure) in spec.measures.iter().enumerate() {
+            if self.is_canonical_follower(measure_index) {
+                continue;
+            }
+            if measure.function == Function::CountDistinct {
+                // Partial counts overlap. Only the set union below may
+                // update this accumulator, after group remapping.
+                continue;
+            }
+            if measure.decimal_source.is_some() {
+                let slot = decimal_index;
+                decimal_index += 1;
+                let src_total = other
+                    .decimal_totals
+                    .as_ref()
+                    .ok_or_else(|| failed("decimal source total absent during merge"))?
+                    .values[src_group * other.decimal_width + slot];
+                let dst_totals = self
+                    .decimal_totals
+                    .as_mut()
+                    .ok_or_else(|| failed("decimal target total absent during merge"))?;
+                dst_totals.values[target_group * self.decimal_width + slot].merge(&src_total)?;
+            } else {
+                let src_state = other.extract_group_state(measure_index, src_group)?;
+                self.merge_group_state(measure_index, measure, target_group, &src_state, context)?;
+            }
+        }
+        Ok(())
     }
 
     fn only_decimal_totals(&self) -> bool {

@@ -66,6 +66,14 @@ accepts ranges in original order and assigns final positions. A NULL or
 an inversion switches the unpublished prefix to exact hash lookup.
 Both joined rows and aggregate consumers use this admission. The reader
 still decides whether payload must detach before its callback ends.
+When the output orders every group key and the aggregate is exact,
+[a range can retain only its local winners](../../shardloom-vortex/src/local_primitives/native_relational_aggregate_range_prefix.rs).
+The rank includes the offset. Every discarded key already trails that
+many distinct keys in one range. Later rows can change measures but
+cannot change the order between keys. A sort by a measure, a partial
+key order or an unplaced NULL does not give this proof. Workers still
+validate referenced codes and measures on discarded rows.
+
 A decision can reduce the number of workers before reading. No task is
 admitted when the next unit cannot fit. The policy report still describes
 the proposed work, including a blocked single task. No automatic SQL

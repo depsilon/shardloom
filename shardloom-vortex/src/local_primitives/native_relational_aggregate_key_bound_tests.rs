@@ -11,6 +11,9 @@ use vortex::array::{
     validity::Validity,
 };
 
+#[path = "native_relational_aggregate_mixed_bound_tests.rs"]
+mod mixed;
+
 fn declaration(input: PType) -> Spec {
     let groups = vec![(
         "g".into(),

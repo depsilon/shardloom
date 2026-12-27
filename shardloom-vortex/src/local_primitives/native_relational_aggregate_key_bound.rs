@@ -2,7 +2,7 @@
 //! Keep a heap of already interned group ordinals. The current worst winner
 //! provides a conservative inclusive bound for the *next* input batch. A key
 //! outside a worker's first K already loses to K globally distinct keys. The
-//! ordinary merge and final sort still own all surviving sums and pagination.
+//! ordinary merge and final sort still own all surviving measures and pagination.
 
 use super::{
     ArrayRef, CompletedPrefix, DType, Function, KeyColumn, NativeExecutionContext, Nullability,
@@ -18,6 +18,9 @@ use crate::local_primitives::{
 use std::cmp::Ordering;
 use vortex::array::arrays::{Struct, struct_::StructArrayExt as _};
 
+#[path = "native_relational_aggregate_text_bound.rs"]
+mod text;
+
 #[cfg(test)]
 #[path = "native_relational_aggregate_key_bound_tests.rs"]
 mod tests;
@@ -30,15 +33,21 @@ impl Program {
         !self.groups.is_empty()
             && self.groups.len() == self.group_names.len()
             && self.fields.len() == self.groups.len() + self.measures.len()
-            && self
-                .groups
-                .iter()
-                .all(|(_, dtype)| matches!(dtype, DType::Primitive(p, _) if p.is_int()))
+            && match self.groups.as_ref() {
+                [(_, DType::Utf8(_)), (_, DType::Primitive(p, _))]
+                | [(_, DType::Primitive(p, _)), (_, DType::Utf8(_))] => {
+                    p.is_int() && !self.measures.is_empty()
+                }
+                keys => {
+                    keys.iter()
+                        .all(|(_, dtype)| matches!(dtype, DType::Primitive(p, _) if p.is_int()))
+                        && self
+                            .measures
+                            .iter()
+                            .any(|m| matches!(m.function, Function::Sum | Function::Avg))
+                }
+            }
             && self.merges_exact_ranges()
-            && self
-                .measures
-                .iter()
-                .any(|m| matches!(m.function, Function::Sum | Function::Avg))
             && self.measures.iter().all(|m| {
                 m.filter_column.is_none()
                     && m.decimal_source.is_none()
@@ -122,6 +131,33 @@ impl Bound {
         Ok(heap.values.first().copied())
     }
 
+    /// Only a sealed range can transfer its heap. No later append may use
+    /// these ordinals. Restore encounter order for the existing merge.
+    pub(super) fn take_winners(
+        &mut self,
+        table: &Table,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Option<ReservedVec<usize>>> {
+        if !self.prefix.bounded(table.rows()) {
+            return Ok(None);
+        }
+        for (_, batch) in table.batches() {
+            context.check_cancelled()?;
+            if missing_placement(batch, &self.prefix.order.values) {
+                return Ok(None);
+            }
+        }
+        if self.cutoff(table, context)?.is_none() {
+            return Ok(None);
+        }
+        let mut positions = self.heap.take();
+        if let Some(rows) = &mut positions {
+            rows.values.sort_unstable();
+        }
+        context.check_cancelled()?;
+        Ok(positions)
+    }
+
     pub(super) fn select(
         &mut self,
         spec: &Spec,
@@ -148,18 +184,8 @@ impl Bound {
             return Ok(None);
         }
         let first = &order[0];
-        let (KeyColumn::Numeric(values), KeyColumn::Numeric(limit)) =
-            (input.key(first.slot)?, bound.key(first.slot)?)
-        else {
-            return Ok(None);
-        };
-        let limit = limit.integer_ordinal(at)?;
         let mut positions = OrderedSelection::admitted(array.len(), context)?;
-        values.visit_integer(|row, value| {
-            if row.is_multiple_of(1024) {
-                context.check_cancelled()?;
-            }
-            let mut cmp = first.compare(value, limit, |a, b| a.cmp(&b))?;
+        let mut accept = |row, mut cmp: Ordering| {
             if cmp.is_eq() {
                 cmp = compare(&RowPair::new(&input, row, bound, at), &order[1..])?;
             }
@@ -167,7 +193,37 @@ impl Bound {
                 positions.append(row, array.len() - row, context)?;
             }
             Ok(())
-        })?;
+        };
+        match (input.key(first.slot)?, bound.key(first.slot)?) {
+            (KeyColumn::Numeric(values), KeyColumn::Numeric(limit)) => {
+                // A losing leading integer must not hide an invalid code or
+                // offset in a later text key. Numeric keys are already checked.
+                if order[1..]
+                    .iter()
+                    .any(|key| matches!(input.key_column(key.slot), Some(KeyColumn::Variable(_))))
+                {
+                    input.key_checks(order.len()).all(context)?;
+                }
+                let limit = limit.integer_ordinal(at)?;
+                values.visit_integer(|row, value| {
+                    if row.is_multiple_of(1024) {
+                        context.check_cancelled()?;
+                    }
+                    accept(row, first.compare(value, limit, |a, b| a.cmp(&b))?)
+                })?;
+            }
+            (KeyColumn::Variable(values), KeyColumn::Variable(limit)) => {
+                text::visit(
+                    values,
+                    limit.utf8_at(at)?,
+                    first,
+                    array.len(),
+                    context,
+                    accept,
+                )?;
+            }
+            _ => return Ok(None),
+        }
         let selected = positions.finish();
         if selected.len() == array.len() {
             return Ok(None);

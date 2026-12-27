@@ -340,6 +340,92 @@ fn mixed_group_shares_positions_across_file_and_batch_boundaries() {
     }
 }
 
+#[cfg(debug_assertions)]
+#[test]
+fn mixed_count_prefix_keeps_worker_totals_for_both_orders() {
+    use crate::relational_query::{
+        VortexRelationalLimit, VortexRelationalNullOrder, VortexRelationalOrderKey,
+        VortexRelationalSort,
+    };
+    let (batch, expected) = rotating_pairs();
+    let key = |name, descending| VortexRelationalOrderKey {
+        column: ColumnRef::new(name).unwrap(),
+        descending,
+        nulls: Some(VortexRelationalNullOrder::Last),
+    };
+    for dictionary in [false, true] {
+        let fixture = ParquetFixture::with_properties(
+            batch.clone(),
+            WriterProperties::builder()
+                .set_max_row_group_row_count(Some(GROUP))
+                .set_dictionary_enabled(dictionary)
+                .build(),
+        );
+        for text_first in [false, true] {
+            let mut winners = expected.iter().collect::<Vec<_>>();
+            let keys = if text_first {
+                winners.sort_by_key(|((label, sector), _)| {
+                    (std::cmp::Reverse(label.as_str()), *sector)
+                });
+                vec![key("district", true), key("sector", false)]
+            } else {
+                winners.sort_by_key(|((label, sector), _)| {
+                    (*sector, std::cmp::Reverse(label.as_str()))
+                });
+                vec![key("sector", false), key("district", true)]
+            };
+            let answers = winners[5..28].iter().map(|((label, sector), count)| {
+                json!({"district": label, "sector": sector, "hits": count})
+            }).collect::<Vec<_>>();
+            let grouped = aggregate(
+                fixture.scan(&[], None),
+                &["district", "sector"],
+                vec![measure("count", None, "hits")],
+            );
+            let plan = VortexRelationalPlan::Limit(Box::new(VortexRelationalLimit {
+                input: VortexRelationalPlan::Sort(Box::new(VortexRelationalSort {
+                    input: grouped,
+                    keys,
+                })),
+                offset: 5,
+                count: 23,
+            }));
+            for workers in [1, 4] {
+                let prepared =
+                    prepare_with_policy(&fixture, with_parallelism(workers, 128 << 20), &plan);
+                let pool = prepared.session.shared_memory_pool();
+                let observed =
+                    crate::local_primitives::native_relational_observation::Session::start();
+                let result = prepared
+                    .collect_jsonl(&CancellationToken::default())
+                    .unwrap();
+                let work = observed.finish();
+                assert_eq!(json_rows(&result), answers);
+                assert!(result.execution.native_io_certificate.is_certified());
+                let input = result.execution.input.as_ref().unwrap();
+                assert_eq!(input.columnar_rows_decoded, batch.num_rows() as u64);
+                if workers == 1 {
+                    assert!(
+                        work.group_ordinal_rows > 0
+                            && work.group_ordinal_rows < batch.num_rows() as u64 / 2,
+                        "submitted {} rows to grouping",
+                        work.group_ordinal_rows
+                    );
+                } else {
+                    assert!(input.persistent_aggregate_states > 1);
+                    assert_eq!(
+                        input.aggregate_partial_groups_emitted,
+                        input.persistent_aggregate_states * 28
+                    );
+                    assert_eq!(input.aggregate_final_groups, 28);
+                }
+                drop((result, prepared));
+                assert_eq!(pool.snapshot().reserved_bytes, 0);
+            }
+        }
+    }
+}
+
 #[test]
 fn parquet_mixed_group_keeps_physical_codes_for_both_key_orders() {
     for dictionary in [true, false] {
