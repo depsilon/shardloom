@@ -23,6 +23,17 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 worker tracing and shared admission on December 27
+
+- [x] [Account for unoccupied capacity](../benchmarks/overall-workload-2026-12-22/worker-stage-study/README.md).
+  Keep the 160 instrumented and verified calls separate from the score.
+- [x] [Admit the largest affordable group](../benchmarks/overall-workload-2026-12-22/shared-adaptive-grants/README.md).
+  Retain `093491703`. All 444 workflows passed. Parquet fell from
+  6.337345 s to 6.322227 s.
+- [x] [Check the three worker settings](../benchmarks/overall-workload-2026-12-22/worker-scaling-elastic/README.md).
+  All 1,332 answers passed. Four workers averaged 83.6% and automatic
+  averaged 66.9%. The whole-workflow target remains open.
+
 #### Item 20 ordered group completion on December 27
 
 - [x] [Combine shared edges of completed groups](../benchmarks/overall-workload-2026-12-22/shared-ordered-completion/README.md).
