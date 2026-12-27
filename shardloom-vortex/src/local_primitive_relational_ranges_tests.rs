@@ -222,6 +222,34 @@ fn pipeline_only_lends_spare_lanes_to_indivisible_ranges() {
 }
 
 #[test]
+fn a_fixed_reader_budget_never_turns_more_lanes_into_an_all_or_nothing_decline() {
+    let session = ResidentVortexSession::new(128 << 20, 10).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            let workspace = 512 << 10;
+            let grant = |bytes| admit_with_budget(&session, 131_073, 23, workspace, bytes, 2, ctx);
+            assert!(grant(2 * workspace - 1)?.is_none());
+            assert!(grant(0)?.is_none());
+            if ctx.compute_lanes() < 2 {
+                return Ok(());
+            }
+            for capacity in [2, 4, 10, 11] {
+                let bytes = capacity * workspace + workspace - 1;
+                let mut plan = grant(bytes)?.unwrap();
+                let expected = ctx.compute_lanes().min(usize::try_from(capacity).unwrap());
+                assert_eq!(plan.workers, expected);
+                assert_eq!(plan.task_count(), 2 * expected);
+                assert_eq!(plan.mean_rows, 131_073_usize.div_ceil(2 * expected));
+                assert!(plan.fit_retained(0, 0, ctx));
+                assert_eq!(plan.workers, expected);
+                assert!(plan.ranges.into_iter().flatten().eq(0..23));
+            }
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
 fn reduction_budget_includes_the_caller_and_repartitions_every_source_unit() {
     let session = ResidentVortexSession::new(32 << 20, 5).unwrap();
     let memory = session.memory().clone();

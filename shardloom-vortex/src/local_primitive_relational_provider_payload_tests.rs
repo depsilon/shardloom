@@ -92,6 +92,17 @@ fn ordered_ranges_share_one_prefix_and_validate_the_last_losing_row() {
 }
 
 #[test]
+fn ordered_file_admission_prices_only_the_readers_that_can_run() {
+    let mut policy = VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(10, 1).unwrap();
+    // Three source splits fit. Pricing ten readers would reject all three.
+    policy.resource_envelope.memory_budget_bytes = 256 << 20;
+    check_ordered_ranges(
+        policy,
+        shardloom_exec::compute_pool::bounded_cpu_parallelism(3) as u64,
+    );
+}
+
+#[test]
 fn ordered_ranges_keep_the_serial_sort_under_the_existing_memory_grant() {
     let mut tight = VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(2, 1).unwrap();
     tight.resource_envelope.memory_budget_bytes = 16 << 20;

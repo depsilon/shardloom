@@ -232,6 +232,59 @@ fn record_then_reduce_indexed_ranges_preserves_empty_blocks_and_nulls() {
 }
 
 #[test]
+fn constrained_replay_keeps_physical_and_resident_ranges_under_a_wider_cpu_grant() {
+    use super::super::aggregate_tests::{aggregate, measure};
+    let files = Indexed::new();
+    let batches = (0..12)
+        .map(|i| plain(i * 16_384, 16_384))
+        .collect::<Vec<_>>();
+    files.write("replay.arrow", &batches, None);
+    let prepare = |lanes| {
+        files.with_policy(
+            super::track_a_tests::with_parallelism(lanes, 32 << 20),
+            |input| {
+                let total =
+                    |source| aggregate(source, &[], vec![measure("sum", Some("v"), "total")]);
+                VortexRelationalPlan::Set(Box::new(VortexRelationalSet {
+                    left: total(input.clone()),
+                    right: total(input),
+                    kind: VortexRelationalSetKind::UnionAll,
+                }))
+            },
+        )
+    };
+    let token = CancellationToken::default();
+    let serial = prepare(1).collect_jsonl(&token).unwrap();
+    let mut previous = (0, 0);
+    for width in [2, 4, 10] {
+        let prepared = prepare(width);
+        let before = prepared.snapshot().memory.reserved_bytes;
+        let result = prepared.collect_jsonl(&token).unwrap();
+        let input = result.execution.input.as_ref().unwrap();
+        assert_eq!(json_rows(&result), json_rows(&serial));
+        assert!(result.execution.native_io_certificate.is_certified());
+        assert_eq!(input.replay_passes, 1);
+        assert_eq!(input.replay_rows, 12 * 16_384);
+        assert_eq!(input.columnar_rows_decoded, input.replay_rows);
+        let readers = input.parallel_range_tasks;
+        let resident = input.persistent_aggregate_states - readers;
+        assert!(
+            readers >= previous.0.max(2),
+            "width={width}, readers={readers}"
+        );
+        assert!(
+            resident >= previous.1.max(2),
+            "width={width}, resident={resident}"
+        );
+        assert!(resident < 4);
+        assert!(readers < 10, "the fixture must constrain physical readers");
+        previous = (readers, resident);
+        drop(result);
+        assert_eq!(prepared.snapshot().memory.reserved_bytes, before);
+    }
+}
+
+#[test]
 fn ordered_replay_uses_a_single_indexed_directory_in_source_order() {
     let files = Indexed::new();
     let headers = files.write(

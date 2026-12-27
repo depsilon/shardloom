@@ -79,6 +79,25 @@ impl ScanPath<'_, '_> {
         metrics: &Metrics<'_>,
         sink: RangeSink,
     ) -> Result<Option<Admitted<'a>>> {
+        self.admit_with_limits(
+            prepared,
+            context,
+            metrics,
+            sink,
+            PER_WORKER_VORTEX_BUDGET_BYTES,
+            u64::MAX,
+        )
+    }
+
+    fn admit_with_limits<'a>(
+        &self,
+        prepared: &'a PreparedVortexRelational,
+        context: &NativeExecutionContext<'_>,
+        metrics: &Metrics<'_>,
+        sink: RangeSink,
+        native_workspace: u64,
+        native_budget: u64,
+    ) -> Result<Option<Admitted<'a>>> {
         #[cfg(not(all(feature = "vortex-write", feature = "universal-format-io")))]
         let _ = (metrics, sink);
         if self.plan.source_order_limit.is_some()
@@ -88,11 +107,12 @@ impl ScanPath<'_, '_> {
         }
         let vortex = |rows: u64| {
             let splits = usize::try_from(rows.div_ceil(SPLIT_ROWS)).unwrap_or(usize::MAX);
-            ranges::admit(
+            ranges::admit_with_budget(
                 &prepared.session,
                 rows,
                 splits,
-                PER_WORKER_VORTEX_BUDGET_BYTES,
+                native_workspace,
+                native_budget,
                 1,
                 context,
             )
@@ -753,8 +773,8 @@ pub(super) fn try_ordered_scan(
     batch_rows: usize,
     consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
 ) -> Result<bool> {
-    use crate::local_primitives::native_capacity::has_headroom;
     use crate::native_work_sizing::fields_cost;
+    use crate::owned_buffers::optional_headroom;
 
     let rows = scan::scan_batch_rows(metrics, batch_rows);
     if context.cpu_lanes() <= 1 || rows == 0 || !scan::SCAN_ROWS.is_multiple_of(rows) {
@@ -774,12 +794,15 @@ pub(super) fn try_ordered_scan(
         .fixed_bytes
         .saturating_add(cost.bytes_per_unit.saturating_mul(rows as u64))
         .max(PER_WORKER_VORTEX_BUDGET_BYTES)
-        .saturating_mul(ranges::ORDERED_BATCHES_PER_READER)
-        .saturating_mul(context.cpu_lanes() as u64);
-    if !has_headroom(context.memory(), estimate) {
-        return Ok(false);
-    }
-    let Some(admitted) = chain.admit_ranges(prepared, context, metrics, RangeSink::Streaming)?
+        .saturating_mul(ranges::ORDERED_BATCHES_PER_READER);
+    let Some(admitted) = chain.admit_with_limits(
+        prepared,
+        context,
+        metrics,
+        RangeSink::Streaming,
+        estimate,
+        optional_headroom(context.memory()),
+    )?
     else {
         return Ok(false);
     };

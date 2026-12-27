@@ -43,14 +43,20 @@ pub(crate) struct Admission {
     yield_partials: bool,
 }
 
-pub(super) fn worker_capacity(
+pub(in crate::local_primitives) fn worker_capacity(
     units: usize,
     workspace: u64,
+    reader_budget: u64,
     context: &NativeExecutionContext<'_>,
 ) -> usize {
     let budget = context.memory().snapshot();
     let available = budget.limit_bytes.saturating_sub(budget.reserved_bytes);
-    flow_inventory_capacity(units, context.compute_lanes(), available, workspace)
+    flow_inventory_capacity(
+        units,
+        context.compute_lanes(),
+        available.min(reader_budget),
+        workspace,
+    )
 }
 
 pub(crate) fn admit(
@@ -61,10 +67,33 @@ pub(crate) fn admit(
     ranges_per_worker: usize,
     context: &NativeExecutionContext<'_>,
 ) -> Result<Option<Admission>> {
+    admit_with_budget(
+        session,
+        rows,
+        units,
+        workspace,
+        u64::MAX,
+        ranges_per_worker,
+        context,
+    )
+}
+
+/// A reader may have a tighter budget than the whole request. Keep the
+/// source extent intact and reduce the lane count before partitioning.
+/// The ceiling is an estimate, not a replacement for live reservations.
+pub(in crate::local_primitives) fn admit_with_budget(
+    session: &ResidentVortexSession,
+    rows: u64,
+    units: usize,
+    workspace: u64,
+    reader_budget: u64,
+    ranges_per_worker: usize,
+    context: &NativeExecutionContext<'_>,
+) -> Result<Option<Admission>> {
     if units < 2 || rows < MIN_PARALLEL_ROWS || context.compute_lanes() <= 1 {
         return Ok(None);
     }
-    let workers = worker_capacity(units, workspace, context);
+    let workers = worker_capacity(units, workspace, reader_budget, context);
     if workers < 2 {
         return Ok(None);
     }
@@ -302,6 +331,7 @@ impl Admission {
         let lanes = worker_capacity(
             self.workers.saturating_mul(2),
             self.workspace.saturating_add(TASK_RESERVATION_BYTES),
+            u64::MAX,
             context,
         )
         .min(self.pool.active_worker_limit().saturating_add(1));
