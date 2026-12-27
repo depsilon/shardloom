@@ -838,7 +838,7 @@ impl<'a> Binder<'a> {
                 predicate: scan.predicate.clone(),
                 finite_float_predicate: false,
                 file_expressions: None,
-                plan,
+                plan: Box::new(plan),
                 columns,
                 residual,
             },

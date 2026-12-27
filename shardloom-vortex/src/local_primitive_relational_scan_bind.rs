@@ -100,6 +100,8 @@ impl Binder<'_> {
                 spec,
                 ..
             } => {
+                let spec = std::sync::Arc::get_mut(spec)
+                    .ok_or_else(|| failed("subquery source demand changed after binding"))?;
                 self.narrow_membership_inputs(outer, inner, spec, needed, scope)?;
                 input.fields.clear();
                 input.fields.extend(spec.visible_fields().cloned());
@@ -366,7 +368,7 @@ impl Binder<'_> {
         narrowed.embedded_derived_column_rewrites =
             std::mem::take(&mut plan.embedded_derived_column_rewrites);
         columns.clone_from(&narrowed.projected_columns);
-        *plan = narrowed;
+        **plan = narrowed;
         input.fields = fields;
         self.refresh_projection(source, columns, plan)?;
         Ok(())

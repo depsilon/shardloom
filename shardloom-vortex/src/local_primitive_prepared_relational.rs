@@ -700,7 +700,8 @@ enum NodeKind {
         // Installed only by the physical compiler, after demand and
         // predicate rewrites have settled on their final field order.
         file_expressions: Option<std::sync::Arc<super::BoundScanExpressions>>,
-        plan: LocalVortexScanPlan,
+        // Keep the scan descriptor out of every node in a worker plan.
+        plan: Box<LocalVortexScanPlan>,
         columns: Vec<String>,
         residual: Option<MaterializedPredicateEvaluator>,
     },
@@ -726,7 +727,7 @@ enum NodeKind {
     Subquery {
         input: Box<Node>,
         relation: SubqueryRelation,
-        spec: native_relational_subquery::Spec,
+        spec: std::sync::Arc<native_relational_subquery::Spec>,
         parameterized: bool,
         initialize_on_demand: bool,
     },

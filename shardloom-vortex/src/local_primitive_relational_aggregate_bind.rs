@@ -259,7 +259,7 @@ impl Binder<'_> {
                 predicate: None,
                 finite_float_predicate: false,
                 file_expressions: None,
-                plan: LocalVortexScanPlan::passthrough(),
+                plan: Box::new(LocalVortexScanPlan::passthrough()),
                 columns: Vec::new(),
                 residual: None,
             },
