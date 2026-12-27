@@ -23,6 +23,14 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 worker use on live readers on December 27
+
+- [x] [Lend owned batches to ready workers](../benchmarks/overall-workload-2026-12-22/shared-live-reductions/README.md).
+  Retain `551f4a626`. Parquet SQL through Arrow fell by 42.622 ms
+  across 111 calls. All 444 workflow checks and 1,332 separate CPU
+  checks passed. The [family breakdown](../benchmarks/overall-workload-2026-12-22/worker-scaling-live/README.md#cpu-use-by-family-and-input)
+  identifies three families above 90% at four and none at ten.
+
 #### Item 20 worker use during ordered reductions on December 27
 
 - [x] [Share an ordering bound across workers](../benchmarks/overall-workload-2026-12-22/shared-ranking-cutoff/README.md).
