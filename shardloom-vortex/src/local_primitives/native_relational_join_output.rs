@@ -179,7 +179,17 @@ pub(super) fn checked_build(
     context: &NativeExecutionContext<'_>,
     allow_validation: bool,
 ) -> Result<bool> {
-    for (_, batch) in table.batches() {
+    checked_batches(table.batches(), name, dtype, context, allow_validation)
+}
+
+pub(super) fn checked_batches<'a>(
+    batches: impl Iterator<Item = (usize, &'a super::Batch)>,
+    name: &str,
+    dtype: &DType,
+    context: &NativeExecutionContext<'_>,
+    allow_validation: bool,
+) -> Result<bool> {
+    for (_, batch) in batches {
         context.check_cancelled()?;
         if batch.array.is_empty() {
             continue;

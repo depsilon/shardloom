@@ -88,15 +88,7 @@ impl Join<'_> {
                 if state.target() == other.target() =>
             {
                 let before = state.keys.len();
-                // NULL keys do not create entries, but an all-NULL range
-                // still contributes to the checked cardinality bound.
-                if state.empty() {
-                    self.index = index;
-                    *state = other;
-                } else {
-                    drop(index);
-                    state.merge(&mut self.index, &other, context)?;
-                }
+                state.append(&mut self.index, other, index, context)?;
                 state.keys.len() - before
             }
             _ => return Err(failed("join witness representation changed")),
@@ -110,17 +102,21 @@ impl Join<'_> {
     }
 }
 
+/// Allow a directory per input row, one hash slot, the merged
+/// directory and growth. All allocations debit the execution pool.
+pub(super) fn directory_bytes(rows: u64, value: usize) -> u64 {
+    let entry = size_of::<i64>() + size_of::<usize>() + value;
+    rows.saturating_mul(entry as u64).saturating_mul(4)
+}
+
 impl WitnessBuild {
-    /// Allow a directory per input row, one hash slot, the merged
-    /// directory and growth. All allocations debit the execution pool.
     pub(in crate::local_primitives) fn directory_bytes(&self, rows: u64) -> u64 {
         let value = match &self.payload {
             Payload::Membership => 0,
             Payload::Ordered(layout) => layout.value_bytes(),
             Payload::Counts(_) => size_of::<u64>(),
         };
-        let entry = size_of::<i64>() + size_of::<usize>() + value;
-        rows.saturating_mul(entry as u64).saturating_mul(4)
+        directory_bytes(rows, value)
     }
 
     pub(in crate::local_primitives) fn begin(

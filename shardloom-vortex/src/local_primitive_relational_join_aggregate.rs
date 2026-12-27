@@ -447,7 +447,11 @@ impl<'a> Plan<'a> {
                 )?;
             }
             if let Some(target) = deferred {
-                join.resolve_count_condition(target, context, batch_rows)?;
+                let workers =
+                    join.resolve_count_condition(target, &prepared.session, context, batch_rows)?;
+                metrics
+                    .operator_workers
+                    .set(metrics.operator_workers.get().max(workers));
             }
             join.finish_build(Some(&left.fields), context)?;
             joins.values.push(join);

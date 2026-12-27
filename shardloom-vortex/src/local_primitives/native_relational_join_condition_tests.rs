@@ -19,9 +19,46 @@ fn guarded(kind: Kind, side: Side) -> Spec {
     spec
 }
 
+fn note_count() -> Spec {
+    use vortex::array::scalar::Scalar;
+    let dtype = DType::Utf8(Nullability::NonNullable);
+    let mut binding = spec(Kind::Left);
+    binding.right_key_fields[0].1 = DType::Primitive(PType::I64, Nullability::Nullable);
+    let note = Expression::new(dtype.clone(), Expr::Column("right.note".into()));
+    let literal = Expression::new(dtype.clone(), Expr::Literal(Scalar::from("yes")));
+    binding.condition = Some(std::sync::Arc::new(Condition {
+        fields: vec![("right.note".into(), dtype.clone())],
+        columns: vec![(Side::Right, "note".into())],
+        expression: Expression::new(
+            DType::Bool(Nullability::NonNullable),
+            Expr::Compare(Box::new(note), ComparisonOp::Eq, Box::new(literal)),
+        ),
+    }));
+    binding
+}
+
+fn invalid_notes() -> ArrayRef {
+    use vortex::array::{
+        ArrayParts,
+        arrays::{VarBin, VarBinArray},
+    };
+    let invalid = VarBinArray::from(vec![&b"yes"[..], &b"\xff"[..]]);
+    let slots = invalid.slots().iter().cloned().collect();
+    VarBinArray::try_from_parts(ArrayParts::new(
+        VarBin,
+        DType::Utf8(Nullability::NonNullable),
+        2,
+        invalid.into_data(),
+        slots,
+    ))
+    .unwrap()
+    .into_array()
+}
+
 fn partially_counted_dictionary(
     binding: &Spec,
     notes: &ArrayRef,
+    session: &ResidentVortexSession,
     context: &NativeExecutionContext<'_>,
 ) -> Result<()> {
     use vortex::array::arrays::VarBinArray;
@@ -47,7 +84,7 @@ fn partially_counted_dictionary(
             context,
         )?;
     }
-    partial.resolve_count_condition(target, context, 2)?;
+    partial.resolve_count_condition(target, session, context, 2)?;
     partial.finish_build(None, context)?;
     if let Some(counts) = partial.counts() {
         let key = counts.keys.lookup(&partial.index, 1, context)?.unwrap();
@@ -73,25 +110,8 @@ fn partially_counted_dictionary(
 
 #[test]
 fn count_condition_declines_an_invalid_build_without_exposing_unmatched_text() {
-    use vortex::array::{
-        ArrayParts,
-        arrays::{VarBin, VarBinArray},
-        scalar::Scalar,
-    };
     let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
-    let dtype = DType::Utf8(Nullability::NonNullable);
-    let mut binding = spec(Kind::Left);
-    binding.right_key_fields[0].1 = DType::Primitive(PType::I64, Nullability::Nullable);
-    let note = Expression::new(dtype.clone(), Expr::Column("right.note".into()));
-    let literal = Expression::new(dtype.clone(), Expr::Literal(Scalar::from("yes")));
-    binding.condition = Some(std::sync::Arc::new(Condition {
-        fields: vec![("right.note".into(), dtype.clone())],
-        columns: vec![(Side::Right, "note".into())],
-        expression: Expression::new(
-            DType::Bool(Nullability::NonNullable),
-            Expr::Compare(Box::new(note), ComparisonOp::Eq, Box::new(literal)),
-        ),
-    }));
+    let binding = note_count();
     let before = session.memory().snapshot().reserved_bytes;
     session
         .with_native_execution_context(&CancellationToken::default(), |context| {
@@ -102,18 +122,8 @@ fn count_condition_declines_an_invalid_build_without_exposing_unmatched_text() {
                     .unwrap()
                     .into_array()
             };
-            let invalid = VarBinArray::from(vec![&b"yes"[..], &b"\xff"[..]]);
-            let slots = invalid.slots().iter().cloned().collect();
-            let notes = VarBinArray::try_from_parts(ArrayParts::new(
-                VarBin,
-                dtype.clone(),
-                2,
-                invalid.into_data(),
-                slots,
-            ))
-            .unwrap()
-            .into_array();
-            partially_counted_dictionary(&binding, &notes, context)?;
+            let notes = invalid_notes();
+            partially_counted_dictionary(&binding, &notes, &session, context)?;
             let right = StructArray::from_fields(&[
                 ("key", input(vec![Some(2), Some(3)])),
                 ("note", notes),
@@ -126,7 +136,7 @@ fn count_condition_declines_an_invalid_build_without_exposing_unmatched_text() {
             ordinary.build(right.clone(), context, 1)?;
             ordinary.finish_build(None, context)?;
             join.hold_build(right, context)?;
-            join.resolve_count_condition(deferred, context, 1)?;
+            join.resolve_count_condition(deferred, &session, context, 1)?;
             join.finish_build(None, context)?;
             assert!(join.count_bound().is_none());
             let mut seen = Vec::new();
@@ -153,6 +163,136 @@ fn count_condition_declines_an_invalid_build_without_exposing_unmatched_text() {
         })
         .unwrap();
     assert_eq!(session.memory().snapshot().reserved_bytes, before);
+}
+
+#[test]
+fn conditional_count_range_failure_preserves_original_positions_and_claims_no_partial() {
+    use vortex::array::arrays::VarBinArray;
+    let session = ResidentVortexSession::new(32 << 20, 4).unwrap();
+    let binding = note_count();
+    let before = session.memory().snapshot().reserved_bytes;
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let keys = |key, n| {
+                PrimitiveArray::from_option_iter(std::iter::repeat_n(Some(key), n)).into_array()
+            };
+            let mut join = Join::new(&binding, context.memory())?;
+            let target = join.bind_counts(CountTarget::Build, context)?.unwrap();
+            for key in 1..=4_i64 {
+                let array = StructArray::from_fields(&[
+                    ("key", keys(key, 4096)),
+                    ("note", VarBinArray::from(vec!["yes"; 4096]).into_array()),
+                ])
+                .unwrap()
+                .into_array();
+                join.hold_build(array, context)?;
+            }
+            let notes = invalid_notes();
+            join.hold_build(
+                StructArray::from_fields(&[
+                    (
+                        "key",
+                        PrimitiveArray::from_option_iter([Some(5_i64), Some(6)]).into_array(),
+                    ),
+                    ("note", notes),
+                ])
+                .unwrap()
+                .into_array(),
+                context,
+            )?;
+            let lanes = join.resolve_count_condition(target, &session, context, 2048)?;
+            assert_eq!(lanes, context.compute_lanes() as u64);
+            assert!(join.count_bound().is_none());
+            join.finish_build(None, context)?;
+            let probe = |key| {
+                Batch::new(
+                    StructArray::from_fields(&[("key", keys(key, 1))])
+                        .unwrap()
+                        .into_array(),
+                    &binding.left_keys,
+                    context,
+                )
+            };
+            let mut hits = vec![];
+            for key in [5, 7, 1] {
+                join.consume_condition(&probe(key)?, context, 2048, &mut |_, b| {
+                    hits.push(b);
+                    Ok(())
+                })?;
+            }
+            assert_eq!(&hits[..2], &[Some(16384), None]);
+            assert!(hits[2..].iter().copied().eq((0..4096).map(Some)));
+            let error = join
+                .consume_condition(&probe(6)?, context, 2048, &mut |_, _| Ok(()))
+                .unwrap_err();
+            assert!(error.to_string().contains("utf-8"));
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.memory().snapshot().reserved_bytes, before);
+}
+
+#[test]
+fn conditional_count_ranges_respect_remaining_memory_and_cancellation() {
+    use vortex::array::arrays::VarBinArray;
+    let session = ResidentVortexSession::new(32 << 20, 4).unwrap();
+    let binding = note_count();
+    let before = session.memory().snapshot().reserved_bytes;
+    for cancel in [false, true] {
+        let token = CancellationToken::default();
+        let result = session.with_native_execution_context(&token, |context| {
+            let mut join = Join::new(&binding, context.memory())?;
+            let target = join.bind_counts(CountTarget::All, context)?.unwrap();
+            for _ in 0..4 {
+                join.hold_build(
+                    StructArray::from_fields(&[
+                        (
+                            "key",
+                            PrimitiveArray::from_option_iter(std::iter::repeat_n(
+                                Some(9_i64),
+                                4096,
+                            ))
+                            .into_array(),
+                        ),
+                        ("note", VarBinArray::from(vec!["yes"; 4096]).into_array()),
+                    ])
+                    .unwrap()
+                    .into_array(),
+                    context,
+                )?;
+            }
+            if cancel {
+                token.cancel();
+                let error = join
+                    .resolve_count_condition(target, &session, context, 256)
+                    .unwrap_err();
+                assert!(join.count_bound().is_none());
+                Err(error)
+            } else {
+                // Enough space for a serial pass on the repeated key, but
+                // insufficient for worst-case concurrent directories.
+                let live = context.memory().snapshot();
+                let _held = context
+                    .memory()
+                    .reserve(live.limit_bytes - live.reserved_bytes - (1 << 20))?;
+                assert_eq!(
+                    join.resolve_count_condition(target, &session, context, 256)?,
+                    1
+                );
+                assert_eq!(join.count_bound(), Some(16_384));
+                Ok(())
+            }
+        });
+        if cancel {
+            assert!(matches!(
+                result,
+                Err(shardloom_core::ShardLoomError::Cancelled(_))
+            ));
+        } else {
+            result.unwrap();
+        }
+        assert_eq!(session.memory().snapshot().reserved_bytes, before);
+    }
 }
 
 fn flagged(rows: &[(Option<u64>, u32, Option<bool>)]) -> ArrayRef {
