@@ -23,6 +23,16 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 single-reader reductions on December 27
+
+- [x] [Share owned batches with reduction workers](../benchmarks/overall-workload-2026-12-22/shared-batch-reductions/README.md)
+  on `69bd00e99`. All 444 checks passed. The 111 Parquet calls fell
+  from 6.481920 to 6.429349 s from SQL declaration through Arrow return.
+  ORC improved. IPC and direct Vortex took longer overall.
+- [x] [Measure each worker setting](../benchmarks/overall-workload-2026-12-22/worker-scaling-batches/README.md).
+  All 1,332 answers passed. The full workload used 83.0% at four
+  workers and 65.7% on automatic. CPU scaling remains first.
+
 #### Item 20 filtered set workers on December 27
 
 - [x] [Count filtered sets using shared membership](../benchmarks/overall-workload-2026-12-22/shared-set-membership/README.md)
