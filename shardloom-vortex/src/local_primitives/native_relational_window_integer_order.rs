@@ -7,11 +7,12 @@ use super::{
 };
 use crate::{
     local_primitives::{
-        native_capacity::{bytes, has_headroom},
+        native_capacity::bytes,
         native_relational_batch::Table,
         native_relational_keys::{KeyColumn, ordinal},
         prepared_relational::ranges,
     },
+    owned_buffers::optional_headroom,
     relational_query::VortexRelationalNullOrder as NullOrder,
 };
 use std::{cmp::Reverse, collections::BinaryHeap, ops::Range, sync::Arc};
@@ -167,19 +168,18 @@ pub(super) fn try_order(
     let Some(keys) = Keys::bind(&window.table, group, context)? else {
         return Ok(false);
     };
-    let lanes = context.compute_lanes().min(rows);
-    let required = bytes::<Entry>(rows)?
-        .saturating_add(bytes::<Run>(lanes)?)
-        .saturating_add(bytes::<Head>(lanes)?)
-        .saturating_add((lanes as u64).saturating_mul(4096));
-    if !has_headroom(context.memory(), required) {
-        return Ok(false);
-    }
-    let Some(admission) = ranges::admit(
+    // Every input row contributes exactly one entry, regardless of the
+    // lane count. Only the run descriptors, merge heads and tasks scale.
+    let budget = optional_headroom(context.memory()).saturating_sub(bytes::<Entry>(rows)?);
+    let workspace = bytes::<Run>(1)?
+        .saturating_add(bytes::<Head>(1)?)
+        .saturating_add(4096);
+    let Some(admission) = ranges::admit_with_budget(
         grant.session,
         rows as u64,
         rows,
-        required.div_ceil(lanes as u64),
+        workspace,
+        budget,
         1,
         context,
     )?

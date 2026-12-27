@@ -6,9 +6,8 @@ use super::{
     failed, frame, native_relational_order::OrderedSubsequences, workers,
 };
 use crate::{
-    local_primitives::{
-        native_capacity::has_headroom, native_float_total::Total, prepared_relational::ranges,
-    },
+    local_primitives::{native_float_total::Total, prepared_relational::ranges},
+    owned_buffers::optional_headroom,
     relational_query::{
         VortexRelationalFrameExclusion as Exclusion, VortexRelationalFrameUnit as Unit,
     },
@@ -215,8 +214,8 @@ pub(super) fn try_evaluate(
     // without publishing if even a single ordered pass cannot fit.
     let workspace =
         workers::workspace(limit, prefix.order.values.len()).saturating_add(rolling.workspace());
-    let lanes = context.cpu_lanes().min(rolling.span);
-    if !has_headroom(context.memory(), workspace.saturating_mul(lanes as u64)) {
+    let budget = optional_headroom(context.memory());
+    if workspace > budget {
         return Ok(false);
     }
     #[cfg(all(test, debug_assertions))]
@@ -226,11 +225,12 @@ pub(super) fn try_evaluate(
     });
     if let Some(grant) = window.grant.as_ref()
         && context.cpu_lanes() > 1
-        && let Some(admission) = ranges::admit(
+        && let Some(admission) = ranges::admit_with_budget(
             grant.session,
             rows as u64,
             rolling.span,
             workspace,
+            budget,
             1,
             context,
         )?

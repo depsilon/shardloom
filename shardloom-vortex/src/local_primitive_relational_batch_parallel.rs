@@ -223,37 +223,22 @@ pub(super) fn admit_ranges(
         .map(|plan| (plan, Arc::clone(prepared))));
     }
     let read = prepared.independent_read(context, &mut directory_bytes, |units, bytes| {
-        ranges::worker_capacity(units, workspace(bytes), context) >= 2
+        ranges::worker_capacity(units, workspace(bytes), u64::MAX, context) >= 2
     })?;
     execution.record_directory(state, directory_bytes)?;
     let Some(read) = read else {
         return Ok(None);
     };
     let rows = read.source.total_selected_rows();
-    if let Some(schema) = replay
-        && !schema.admits_parallel_capture(
-            rows,
-            workspace(read.workspace),
-            context.cpu_lanes().min(read.source.row_group_count()),
-            context,
-        )
-    {
-        if directory_bytes != 0 {
-            checked_add(
-                &mut execution
-                    .report
-                    .borrow_mut()
-                    .parallel_range_declined_sources,
-                1,
-            )?;
-        }
-        return Ok(None);
-    }
-    let admission = ranges::admit(
+    let reader_budget = replay.map_or(u64::MAX, |schema| {
+        schema.parallel_reader_budget(rows, context)
+    });
+    let admission = ranges::admit_with_budget(
         &execution.prepared.session,
         rows,
         read.source.row_group_count(),
         workspace(read.workspace),
+        reader_budget,
         ranges_per_worker,
         context,
     )?;
@@ -444,15 +429,12 @@ fn admit_resident(
     // Keep room for downstream state, in addition to the bounded working
     // set of each scan. Actual buffers remain subject to their own grants.
     let workspace = super::super::scan_parallel::PER_WORKER_VORTEX_BUDGET_BYTES;
-    let lanes = context.cpu_lanes().min(units) as u64;
-    if !crate::owned_buffers::has_headroom(context.memory(), workspace.saturating_mul(lanes)) {
-        return Ok(None);
-    }
-    let admission = ranges::admit(
+    let admission = ranges::admit_with_budget(
         &execution.prepared.session,
         rows,
         units,
         workspace,
+        crate::owned_buffers::optional_headroom(context.memory()),
         1,
         context,
     )?;

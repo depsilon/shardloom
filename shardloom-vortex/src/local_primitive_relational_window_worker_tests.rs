@@ -211,6 +211,32 @@ fn partition_worker_reuses_the_same_frame_and_breaks_ties_by_original_row() {
 }
 
 #[test]
+fn partition_workers_keep_usable_lanes_when_the_full_writer_set_would_not_fit() {
+    let fixture = data(32_791, 31);
+    let mut plan = bounded(&fixture, false, true);
+    let VortexRelationalPlan::Limit(limit) = &mut plan else {
+        unreachable!()
+    };
+    limit.count = 1400;
+    let token = CancellationToken::default();
+    let reference = prepare_relational(&plan, policy())
+        .unwrap()
+        .collect_jsonl(&token)
+        .unwrap();
+    let mut policy = VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(10, 1).unwrap();
+    policy.resource_envelope.memory_budget_bytes = 16 << 20;
+    let prepared = prepare_relational(&plan, policy).unwrap();
+    let actual = prepared.collect_jsonl(&token).unwrap();
+    assert_eq!(json_rows(&actual), json_rows(&reference));
+    assert!(actual.execution.native_io_certificate.is_certified());
+    let workers = actual.execution.operator_workers;
+    assert!(workers < 10, "the grant must constrain writer capacity");
+    if shardloom_exec::compute_pool::bounded_cpu_parallelism(10) > 1 {
+        assert!(workers > 1);
+    }
+}
+
+#[test]
 fn partition_worker_never_splits_a_partition_or_schedules_a_short_input() {
     for (rows, partitions) in [(17_001, 1), (16_383, 13)] {
         let fixture = data(rows, partitions);

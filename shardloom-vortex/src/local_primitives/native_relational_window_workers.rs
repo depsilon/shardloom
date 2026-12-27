@@ -7,7 +7,8 @@ use super::{
     peers::Domain,
 };
 use crate::{
-    local_primitives::{native_capacity::has_headroom, prepared_relational::ranges},
+    local_primitives::prepared_relational::ranges,
+    owned_buffers::optional_headroom,
     relational_query::{
         VortexRelationalFrameExclusion as Exclusion, VortexRelationalFrameUnit as Unit,
     },
@@ -76,8 +77,13 @@ impl Grant<'_> {
             return Ok(None);
         };
         let workspace = workspace(limit, prefix.order.values.len());
-        let lanes = context.cpu_lanes().min(rows.len());
-        if lanes < 2 || !has_headroom(context.memory(), workspace.saturating_mul(lanes as u64)) {
+        let lanes = ranges::worker_capacity(
+            rows.len(),
+            workspace,
+            optional_headroom(context.memory()),
+            context,
+        );
+        if lanes < 2 {
             return Ok(None);
         }
         // A measure outside the comparison prefix may still be fallible.

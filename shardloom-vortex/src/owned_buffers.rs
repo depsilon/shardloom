@@ -88,8 +88,16 @@ impl ReservedHostAllocator {
     all(feature = "vortex-local-primitives", unix)
 ))]
 pub(crate) fn has_headroom(memory: &LiveMemoryPool, required: u64) -> bool {
+    required <= optional_headroom(memory)
+}
+
+#[cfg(any(
+    feature = "vortex-write",
+    all(feature = "vortex-local-primitives", unix)
+))]
+pub(crate) fn optional_headroom(memory: &LiveMemoryPool) -> u64 {
     let budget = memory.snapshot();
-    required <= budget.limit_bytes.saturating_sub(budget.reserved_bytes) / 16
+    budget.limit_bytes.saturating_sub(budget.reserved_bytes) / 16
 }
 
 pub(crate) fn allocation_capacity(len: usize, alignment: Alignment) -> VortexResult<u64> {
