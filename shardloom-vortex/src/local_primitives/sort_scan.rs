@@ -50,7 +50,25 @@ fn configure(
             let memory = context.memory().snapshot();
             memory.limit_bytes.saturating_sub(memory.reserved_bytes) >= scratch_headroom
         };
-        if use_layout {
+        #[cfg(unix)]
+        let key_rows = plan.grant.resume.as_ref().map(|_| {
+            let target = plan
+                .policy
+                .resource_envelope()
+                .capillary_unit_target_rows
+                .max(1);
+            let balanced = plan.source_rows.div_ceil(plan.grant.lanes as u64);
+            usize::try_from(balanced).unwrap_or(usize::MAX).min(target)
+        });
+        #[cfg(not(unix))]
+        let key_rows: Option<usize> = None;
+        if let Some(rows) = key_rows.filter(|&target| maximum_rows > target) {
+            // Keep natural boundaries where possible. Large single-layout
+            // files must still expose independently schedulable ranges.
+            let rows = if use_layout { rows } else { rows.min(2048) };
+            scan = scan.with_split_by(vortex::layout::scan::split_by::SplitBy::RowCount(rows));
+            scan_split_policy = "bounded_key_ranges_with_scratch_headroom";
+        } else if use_layout {
             scan = scan.with_natural_splits(splits.into());
             scan_split_policy = "vortex_layout_with_scratch_headroom";
         } else {
@@ -70,8 +88,8 @@ fn scan_files(
     state: &mut State,
     mut spill: Option<&mut sort_spill::NumericSortSpill>,
 ) -> Result<Observed> {
-    let pool = if plan.workers >= 2 {
-        context.shared_compute_pool(plan.workers)?
+    let pool = if plan.grant.lanes >= 2 {
+        context.shared_compute_pool(plan.grant.lanes)?
     } else {
         None
     };
@@ -136,7 +154,7 @@ fn scan_files(
                 source.uri,
                 partition,
                 &plan.keys,
-                plan.workers,
+                plan.grant.lanes,
                 pool.as_ref(),
                 spill.as_deref_mut(),
             )?
@@ -245,15 +263,27 @@ pub(super) fn execute(
         })?;
         (rows, Delivery::default())
     } else {
-        sort_payload::deliver(
-            sources,
-            &plan.outputs,
-            &selected,
-            context.runtime(),
-            plan.policy.scan_concurrency_per_worker(),
-            context,
-            output,
-        )?
+        let deliver = || {
+            sort_payload::deliver(
+                sources,
+                &plan.outputs,
+                &selected,
+                context.runtime(),
+                plan.policy.scan_concurrency_per_worker(),
+                context,
+                output,
+            )
+        };
+        #[cfg(unix)]
+        if let Some(session) = &plan.grant.resume {
+            session
+                .with_owned_execution_drivers(context, true, deliver)?
+                .0
+        } else {
+            deliver()?
+        }
+        #[cfg(not(unix))]
+        deliver()?
     };
     if let Some(generation) = &spill_source_generation {
         generation.validate()?;

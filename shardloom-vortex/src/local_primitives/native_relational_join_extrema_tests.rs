@@ -179,6 +179,54 @@ fn extrema_preserve_exact_candidate_semantics_for_both_operand_orders_and_owners
 }
 
 #[test]
+fn unordered_build_slots_update_both_extrema_in_place_after_hash_growth() {
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let mut rows = (0..4096)
+                .map(|n| (Some((n * 79) % 251), Some(0)))
+                .collect::<Vec<Row>>();
+            rows.extend([
+                (Some(0), Some(-4)),
+                (Some(0), Some(5)),
+                (Some(1), None),
+                (None, Some(4)),
+            ]);
+            let probe = [
+                (Some(0), Some(-3)),
+                (Some(0), Some(4)),
+                (Some(1), Some(0)),
+                (None, Some(4)),
+            ];
+            for op in [ComparisonOp::Lt, ComparisonOp::Gt] {
+                let spec = binding(Kind::LeftSemi, op, false);
+                let mut bound = Join::bound(&spec, &columns(), context.memory())?;
+                #[cfg(debug_assertions)]
+                let observation =
+                    crate::local_primitives::native_relational_observation::Session::start();
+                for (part, chunk) in rows.chunks(4096).enumerate() {
+                    bound.build(records(chunk, part != 0), context, 256)?;
+                }
+                #[cfg(debug_assertions)]
+                assert_eq!(observation.finish().row_index_lookups, 251);
+                assert!(bound.index.has_build_slots());
+                let mut output = Vec::new();
+                bound.consume(records(&probe, false), context, 1, &mut |array| {
+                    output.extend(pairs(&array));
+                    Ok(())
+                })?;
+                assert_eq!(output, [(Some(0), None), (Some(1), None)]);
+                assert!(!bound.index.has_build_slots());
+                assert_eq!(bound.index.unique_rows(), 251);
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn paired_extrema_match_independent_conditions_for_nulls_extremes_and_inversions() {
     use crate::local_primitives::native_relational_expression::compare;
     use ComparisonOp::{Gt, GtEq, Lt, LtEq, NotEq};
@@ -283,8 +331,8 @@ fn extrema_use_one_witness_range_per_non_null_key_and_release_it_after_cancellat
         // A single repeated witness needs one state and no hash buckets.
         assert_eq!(join.index.unique_rows(), 0);
         assert_eq!(
-            match &join.existence {
-                Some(Existence::Ordered(state)) => state.len(),
+            match &join.summary {
+                Some(Summary::Ordered(state)) => state.len(),
                 _ => panic!("missing ordered witnesses"),
             },
             1
@@ -404,6 +452,76 @@ fn ordered_witnesses_share_exact_source_membership_and_survive_late_inversion() 
 }
 
 #[test]
+fn signed_witness_partials_merge_boundary_ties_inversions_and_paired_masks() {
+    use ComparisonOp::{Gt, Lt, NotEq};
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    let col = |s: &str| Box::new(Expression::new(dtype(), Expr::Column(s.to_owned())));
+    let predicate = std::sync::Arc::new(Expression::new(
+        DType::Bool(Nullability::Nullable),
+        Expr::Compare(col("value"), Gt, col("key")),
+    ));
+    let groups = [
+        vec![
+            (Some(-2), Some(i64::MIN)),
+            (Some(-1), Some(3)),
+            (Some(2), Some(4)),
+        ],
+        vec![(None, Some(1)), (Some(1), None)],
+        vec![(Some(2), Some(-7)), (Some(3), Some(4)), (Some(7), Some(9))],
+        vec![
+            (Some(8), Some(1)),
+            (Some(7), Some(2)),
+            (Some(-1), Some(i64::MAX)),
+        ],
+        vec![(Some(4), Some(2)), (Some(3), Some(3)), (Some(4), Some(-1))],
+    ];
+    let probes = [i64::MIN, -7, 0, 3, 9, i64::MAX]
+        .into_iter()
+        .flat_map(|v| (-2..=9).map(move |key| (Some(key), Some(v))))
+        .collect::<Vec<_>>();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            for paired in [true, false] {
+                for reverse in [true, false] {
+                    let spec = binding(Kind::LeftSemi, NotEq, reverse);
+                    let mut serial = Join::bound(&spec, &columns(), ctx.memory())?;
+                    let mut target = Join::bound(&spec, &columns(), ctx.memory())?;
+                    if paired {
+                        for join in [&mut serial, &mut target] {
+                            join.exclude_ordered(predicate.clone(), Lt, reverse, ctx.memory())?;
+                        }
+                    }
+                    let program = target.witness_build().unwrap();
+                    for (i, group) in groups.iter().enumerate() {
+                        let mut part = program.begin(ctx.memory())?;
+                        let array = records(group, i % 2 == 0);
+                        serial.build(array.clone(), ctx, 2)?;
+                        program.consume(&mut part, array, ctx)?;
+                        target.merge_witnesses(part, ctx)?;
+                    }
+                    let mut results = Vec::new();
+                    for join in [serial, target] {
+                        let shared = join.into_shared(&columns(), ctx)?;
+                        let mut matched = Vec::new();
+                        shared.consume_shared(records(&probes, true), ctx, 3, &mut |batch| {
+                            matched.extend(pairs(&batch));
+                            Ok(())
+                        })?;
+                        results.push(matched);
+                    }
+                    assert_ne!(results[0], Vec::<Pair>::new());
+                    assert_eq!(results[0], results[1]);
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn extrema_empty_invalid_and_different_key_domains_do_not_invent_matches() {
     let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
     let memory = session.memory().clone();
@@ -414,7 +532,7 @@ fn extrema_empty_invalid_and_different_key_domains_do_not_invent_matches() {
                 let mut incompatible = columns();
                 incompatible[0].1 = DType::Primitive(PType::U64, Nullability::Nullable);
                 let other = Join::bound(&spec, &incompatible, context.memory())?;
-                assert!(other.existence.is_none());
+                assert!(other.summary.is_none());
                 for build in [vec![], vec![(Some(1), None), (None, Some(0))]] {
                     let mut join = Join::bound(&spec, &columns(), context.memory())?;
                     if !build.is_empty() {

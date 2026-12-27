@@ -163,7 +163,7 @@ impl Join<'_> {
     pub(in crate::local_primitives) fn supplies_positions(&self) -> bool {
         self.build_finished
             && self.spec.admits_positions()
-            && (self.spec.short_circuit() == self.existence.is_some())
+            && (self.spec.short_circuit() == self.summary.is_some())
     }
 
     /// Only a unique index allows eliding the duplicate iterator or
@@ -172,10 +172,22 @@ impl Join<'_> {
         self.build_finished
             && self.spec.admits_positions()
             && if self.spec.short_circuit() {
-                self.existence.is_some()
+                self.summary.is_some()
             } else {
-                self.existence.is_none() && !self.index.has_duplicates()
+                self.summary.is_none() && !self.index.has_duplicates()
             }
+    }
+
+    /// A repeating build has at least two rows. That fanout also covers
+    /// one missing match for a preserved probe. Build tails run once later.
+    pub(in crate::local_primitives) fn match_bound(&self, rows: u64) -> Option<u64> {
+        if let Some(limit) = self.count_bound() {
+            rows.checked_mul(limit)
+        } else if self.at_most_one_position() {
+            Some(rows)
+        } else {
+            rows.checked_mul(u64::try_from(self.right_table().rows()).ok()?.max(1))
+        }
     }
 
     pub(in crate::local_primitives) fn right_table(&self) -> &Table {

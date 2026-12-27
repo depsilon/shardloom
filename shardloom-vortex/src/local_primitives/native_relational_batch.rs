@@ -475,6 +475,35 @@ impl Table {
         Ok(start..end)
     }
 
+    /// Transfer validated batches with their key reservations. Rebuild the
+    /// segment coordinates in source order. Only an overlapping group
+    /// boundary needs a shorter view and a new membership key binding.
+    pub(super) fn append_owned(
+        &mut self,
+        mut source: Self,
+        shared_group: Option<&[String]>,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<()> {
+        for segment in source.segments.values.drain(..) {
+            context.check_cancelled()?;
+            let mut batch = segment.batch;
+            if let Some(names) = shared_group
+                && segment.start == 0
+            {
+                if batch.array.len() == 1 {
+                    continue;
+                }
+                let tail = batch
+                    .array
+                    .slice(1..batch.array.len())
+                    .map_err(vortex_error)?;
+                batch = Batch::for_membership(tail, names, context)?;
+            }
+            self.push(batch)?;
+        }
+        Ok(())
+    }
+
     /// An owned batch followed by temporary inputs can keep its exact
     /// prefix without gathering. Compare source positions, never key values.
     /// Return the surviving byte count, excluding any pending tiny batches
@@ -493,7 +522,7 @@ impl Table {
         Some(bytes)
     }
 
-    fn locate(&self, row: usize) -> Result<(usize, usize)> {
+    pub(super) fn locate(&self, row: usize) -> Result<(usize, usize)> {
         #[cfg(all(test, debug_assertions))]
         super::native_relational_observation::record(|counts| counts.row_location_searches += 1);
         if row >= self.rows {

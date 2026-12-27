@@ -4,7 +4,7 @@
 
 use super::super::{
     native_relational_aggregate::{Aggregate, Program as AggregateProgram},
-    native_relational_join::Join,
+    native_relational_join::{Join, WitnessBuild, WitnessRange},
     native_relational_probe_filter::ProbeRuntimeFilter,
 };
 #[cfg(feature = "vortex-write")]
@@ -18,8 +18,14 @@ use super::{
 };
 use std::{ops::Range, sync::Arc};
 
+#[path = "local_primitive_relational_scan_prefix.rs"]
+mod prefix;
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+pub(super) use prefix::Partial as PrefixPartial;
+pub(super) use prefix::try_prefix;
+
 const SPLIT_ROWS: u64 = scan::SCAN_ROWS as u64;
-const PER_WORKER_VORTEX_BUDGET_BYTES: u64 = 512 * 1024;
+pub(super) const PER_WORKER_VORTEX_BUDGET_BYTES: u64 = 512 * 1024;
 
 enum Target<'a> {
     File(&'a PreparedVortexSource),
@@ -42,8 +48,18 @@ impl ScanPath<'_, '_> {
         context: &NativeExecutionContext<'_>,
         metrics: &Metrics<'_>,
     ) -> Result<Option<Admitted<'a>>> {
+        self.admit_ranges(prepared, context, metrics, false)
+    }
+
+    fn admit_ranges<'a>(
+        &self,
+        prepared: &'a PreparedVortexRelational,
+        context: &NativeExecutionContext<'_>,
+        metrics: &Metrics<'_>,
+        complete: bool,
+    ) -> Result<Option<Admitted<'a>>> {
         #[cfg(not(all(feature = "vortex-write", feature = "universal-format-io")))]
-        let _ = metrics;
+        let _ = (metrics, complete);
         if self.plan.source_order_limit.is_some()
             || matches!(self.file_probe, scan::FileProbe::Exclude)
         {
@@ -85,6 +101,7 @@ impl ScanPath<'_, '_> {
                     self.plan.pushdown_predicate.as_ref(),
                     self.residual.is_some(),
                     &self.probes,
+                    complete && metrics.spill.is_none(),
                     context,
                 )?
                 .map(|(ranges, input)| (ranges, Target::Batch(input)))
@@ -295,6 +312,25 @@ where
         _: &mut dyn FnMut(ArrayRef) -> Result<()>,
     ) -> Result<()> {
         (self.reduce)(state, array, context, batch_rows)
+    }
+}
+
+impl Operator for WitnessBuild {
+    type State = WitnessRange;
+
+    fn begin(&self, context: &NativeExecutionContext<'_>) -> Result<Self::State> {
+        self.begin(context.memory())
+    }
+
+    fn consume(
+        &self,
+        state: &mut Self::State,
+        array: ArrayRef,
+        context: &NativeExecutionContext<'_>,
+        _: usize,
+        _: &mut dyn FnMut(ArrayRef) -> Result<()>,
+    ) -> Result<()> {
+        self.consume(state, array, context)
     }
 }
 
@@ -568,11 +604,13 @@ impl Admitted<'_> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn run_parallel_aggregate(
     prepared: &PreparedVortexRelational,
     input: &Node,
     spec: &AggregateProgram,
     count_partial: bool,
+    domain: Option<&super::group_domain::Filter>,
     context: &NativeExecutionContext<'_>,
     metrics: &Metrics<'_>,
     batch_rows: usize,
@@ -582,7 +620,17 @@ pub(super) fn run_parallel_aggregate(
     }
 
     let Some(chain) = ScanPath::build(prepared, input, &[]) else {
-        return Ok(None);
+        if domain.is_some() || !spec.merges_exact_ranges() {
+            return Ok(None);
+        }
+        return super::join_stage::Execution {
+            prepared,
+            context,
+            metrics,
+            batch_rows,
+            parameter: None,
+        }
+        .reduce_probe(input, spec, count_partial);
     };
     // A borrowed producer must release its batch on the consuming thread.
     // Ordered reductions over those batches use the ordinary streaming scan.
@@ -595,7 +643,8 @@ pub(super) fn run_parallel_aggregate(
     if spec.mergeable {
         // Only a plain scan has a population estimate in the domain being
         // grouped. Never lend an upstream population to a selective operator.
-        let unfiltered = chain.plan.filter.is_none()
+        let unfiltered = domain.is_none()
+            && chain.plan.filter.is_none()
             && chain.plan.pushdown_predicate.is_none()
             && chain.plan.residual_predicate.is_none()
             && chain.plan.source_order_offset == 0
@@ -610,6 +659,7 @@ pub(super) fn run_parallel_aggregate(
         } else {
             0
         };
+        let domain = domain.cloned();
         return admitted
             .reduce(
                 &chain,
@@ -620,6 +670,10 @@ pub(super) fn run_parallel_aggregate(
                 spec,
                 true,
                 move |state, array, context, batch_rows| {
+                    let Some(array) = super::group_domain::select(domain.as_ref(), array, context)?
+                    else {
+                        return Ok(());
+                    };
                     state.consume_range_batch(
                         &array,
                         context,
@@ -638,9 +692,53 @@ pub(super) fn run_parallel_aggregate(
         context,
         metrics,
         batch_rows,
-        &mut |array| aggregate.consume_batch(&array, context, batch_rows, count_partial),
+        &mut |array| {
+            debug_assert!(domain.is_none());
+            aggregate.consume_batch(&array, context, batch_rows, count_partial)
+        },
     )?;
     Ok(Some(aggregate))
+}
+
+/// An ordered existence build is a blocking, exact reduction. Keep one
+/// set of extrema per range and seal just once after the ordered merge.
+pub(super) fn try_build_witnesses(
+    stage: &super::join_stage::Execution<'_, '_, '_>,
+    right: &Node,
+    join: &mut Join<'_>,
+) -> Result<bool> {
+    let context = stage.context;
+    #[cfg(test)]
+    if super::join_cost::is_active() {
+        return Ok(false);
+    }
+    if context.cpu_lanes() < 2 || stage.parameter.is_some() {
+        return Ok(false);
+    }
+    let Some(build) = join.witness_build() else {
+        return Ok(false);
+    };
+    let Some(chain) = ScanPath::build(stage.prepared, right, &[]) else {
+        return Ok(false);
+    };
+    let Some(admitted) = chain.admit_ranges(stage.prepared, context, stage.metrics, true)? else {
+        return Ok(false);
+    };
+    if !build.has_headroom(admitted.source_rows(), context.memory()) {
+        return Ok(false);
+    }
+    super::native_pipeline::record_operator(stage.metrics)?;
+    admitted.execute(
+        &chain,
+        stage.prepared,
+        context,
+        stage.metrics,
+        stage.batch_rows,
+        build,
+        None,
+        |partial, _| join.merge_witnesses(partial, context),
+    )?;
+    Ok(true)
 }
 
 #[allow(clippy::too_many_arguments)]

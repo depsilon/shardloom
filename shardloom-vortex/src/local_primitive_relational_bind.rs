@@ -1001,6 +1001,7 @@ impl<'a> Binder<'a> {
             asof,
             left_keys,
             right_keys,
+            domains: None,
             right_key_fields,
             fields: fields.clone(),
             columns,

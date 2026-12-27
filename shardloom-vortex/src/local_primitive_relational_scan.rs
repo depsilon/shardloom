@@ -231,6 +231,28 @@ pub(super) fn has_infallible_empty_build(
     })
 }
 
+/// A validated held batch can use the very same admission, binding and
+/// mask application as the source. A declined optional filter has no effect.
+pub(super) fn filter_checked_build(
+    probe: &ProbeRuntimeFilter,
+    input: ArrayRef,
+    context: &NativeExecutionContext<'_>,
+) -> Result<ArrayRef> {
+    use vortex::array::{VortexSessionExecute as _, memory::HostMemorySessionExt as _};
+
+    let Some(runtime) = RuntimePredicate::admit(std::slice::from_ref(probe), input.dtype()) else {
+        return Ok(input);
+    };
+    let filter = super::super::scan_plan::bind_expression(input.dtype(), &runtime.expression)
+        .map_err(vortex_error)?;
+    crate::resident_memory_source::filter_bound_array(
+        &input,
+        &filter,
+        &mut context.native_session().create_execution_ctx(),
+        &context.native_session().host_allocator(),
+    )
+}
+
 /// A runtime key predicate and its admitted Vortex expression are one fact.
 /// Retain the compiled expression while checking file statistics.
 struct RuntimePredicate {

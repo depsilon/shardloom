@@ -8,6 +8,7 @@ use crate::resident_session::{ResidentVortexSession, WorkerExecutionDelta};
 use shardloom_exec::{
     compute_pool::{CancellationToken, ComputePool, ComputePoolGroup, ComputeTask, WorkerContext},
     live_memory::{Budgeted, MemoryLease},
+    pulseweave::flow_inventory_capacity,
 };
 use std::{
     collections::VecDeque,
@@ -35,6 +36,7 @@ pub(crate) struct Admission {
     pub(super) rows: u64,
     // This is a sizing estimate only. Actual units can have unequal lengths.
     pub(super) mean_rows: usize,
+    workspace: u64,
     ranges: Vec<Range<usize>>,
 }
 
@@ -45,8 +47,7 @@ pub(super) fn worker_capacity(
 ) -> usize {
     let budget = context.memory().snapshot();
     let available = budget.limit_bytes.saturating_sub(budget.reserved_bytes);
-    let by_memory = usize::try_from(available / workspace.max(1)).unwrap_or(usize::MAX);
-    context.cpu_lanes().min(units).min(by_memory)
+    flow_inventory_capacity(units, context.cpu_lanes(), available, workspace)
 }
 
 pub(crate) fn admit(
@@ -73,22 +74,26 @@ pub(crate) fn admit(
         return Ok(None);
     }
     let count = workers.saturating_mul(ranges_per_worker.max(1)).min(units);
+    Ok(Some(Admission {
+        pool,
+        workers,
+        rows,
+        mean_rows: usize::try_from(rows.div_ceil(count as u64)).unwrap_or(usize::MAX),
+        ranges: split(units, count),
+        workspace,
+    }))
+}
+
+fn split(units: usize, count: usize) -> Vec<Range<usize>> {
     let mut start = 0;
-    let ranges = (0..count)
+    (0..count)
         .map(|i| {
             let end = start + units / count + usize::from(i < units % count);
             let range = start..end;
             start = end;
             range
         })
-        .collect();
-    Ok(Some(Admission {
-        pool,
-        workers,
-        rows,
-        mean_rows: usize::try_from(rows.div_ceil(count as u64)).unwrap_or(usize::MAX),
-        ranges,
-    }))
+        .collect()
 }
 
 /// Both forms retain the same task credit and ordered completion slot.
@@ -170,6 +175,41 @@ impl<B, T> Pending<B, T> {
 }
 
 impl Admission {
+    /// A blocking reduction needs a local state per reader, plus one for the
+    /// coordinator. Charge their simultaneous working sets before starting
+    /// the first range. Never grow a previously narrowed CPU or memory grant.
+    pub(super) fn fit_reduction(
+        &mut self,
+        state_bytes: u64,
+        context: &NativeExecutionContext<'_>,
+    ) -> bool {
+        let budget = context.memory().snapshot();
+        let available = budget
+            .limit_bytes
+            .saturating_sub(budget.reserved_bytes)
+            .saturating_sub(state_bytes);
+        let per_lane = self
+            .workspace
+            .saturating_add(state_bytes)
+            .saturating_add(TASK_RESERVATION_BYTES);
+        let workers = flow_inventory_capacity(self.ranges.len(), self.workers, available, per_lane);
+        if workers < 2 {
+            return false;
+        }
+        if workers < self.workers {
+            let units = self
+                .ranges
+                .last()
+                .expect("admitted ranges are nonempty")
+                .end;
+            self.ranges = split(units, workers);
+            self.workers = workers;
+            self.mean_rows =
+                usize::try_from(self.rows.div_ceil(workers as u64)).unwrap_or(usize::MAX);
+        }
+        true
+    }
+
     pub(super) fn task_count(&self) -> usize {
         self.ranges.len()
     }
@@ -251,14 +291,10 @@ impl Admission {
             tasks: VecDeque::with_capacity(self.workers),
             cancel,
         };
-        // The caller drains ordered batches. When a wider session owns the
-        // pool, queued ranges must not consume that lane too. In a summary
-        // window the caller already runs the final task itself.
-        let background = if consume.is_some() {
-            self.workers.saturating_sub(1)
-        } else {
-            self.pool.worker_count()
-        };
+        // One lane belongs to the caller, whether it drains an ordered
+        // stream or runs a reduction. A one-unit tail runs entirely inline
+        // and never submits to the pool.
+        let background = self.workers.saturating_sub(1).max(1);
         let pool = ComputePoolGroup::new(self.pool, background)?;
         let worker = Arc::new(worker);
         for (index, range) in self.ranges.into_iter().enumerate() {

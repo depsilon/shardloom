@@ -27,6 +27,85 @@ fn limited(input: VortexRelationalPlan, offset: usize, count: usize) -> VortexRe
     }))
 }
 
+#[test]
+fn parallel_prefix_transfers_stable_winners_across_unequal_ranges_and_budgets() {
+    use super::track_a_tests::with_parallelism;
+    let rows = 32_771_i64;
+    let score = |i: i64| (i % 113 != 0).then_some(i % 23);
+    let fixture = ParquetFixture::with_batch_rows(
+        RecordBatch::try_from_iter(vec![
+            (
+                "id",
+                Arc::new(Int64Array::from_iter_values(0..rows)) as arrow_array::ArrayRef,
+            ),
+            (
+                "score",
+                Arc::new(Int64Array::from_iter((0..rows).map(score))),
+            ),
+        ])
+        .unwrap(),
+        EnabledStatistics::Chunk,
+        4096,
+    );
+    // Both columns are ordering keys in the first plan. In the second,
+    // equal keys must retain their global input positions after merging.
+    for secondary in [true, false] {
+        let mut keys = vec![VortexRelationalOrderKey {
+            column: ColumnRef::new("score").unwrap(),
+            descending: true,
+            nulls: Some(VortexRelationalNullOrder::Last),
+        }];
+        if secondary {
+            keys.push(VortexRelationalOrderKey {
+                column: ColumnRef::new("id").unwrap(),
+                descending: true,
+                nulls: Some(VortexRelationalNullOrder::Last),
+            });
+        }
+        let plan = limited(
+            VortexRelationalPlan::Sort(Box::new(VortexRelationalSort {
+                input: fixture.scan(&[], None),
+                keys,
+            })),
+            7,
+            103,
+        );
+        let mut order = (0..rows).collect::<Vec<_>>();
+        order.sort_by_key(|&i| (std::cmp::Reverse(score(i)), if secondary { -i } else { 0 }));
+        let expected = order[7..110]
+            .iter()
+            .map(|&i| json!({"id": i, "score": score(i)}))
+            .collect::<Vec<_>>();
+        for lanes in [1, 2, 4] {
+            let prepared = fixture.prepare_with_policy(&plan, with_parallelism(lanes, 128 << 20));
+            let memory = prepared.session.shared_memory_pool();
+            let start = prepared.snapshot().reserved_without_source_segment_cache();
+            let result = prepared
+                .collect_jsonl(&CancellationToken::default())
+                .unwrap();
+            assert_eq!(json_rows(&result), expected);
+            let evidence = result.execution.input.as_ref().unwrap();
+            assert_eq!(
+                evidence.ordering_prefix_rows_validated,
+                u64::try_from(rows).unwrap()
+            );
+            assert!(evidence.end_of_input_observed && evidence.output_ownership_detached);
+            assert_eq!(
+                evidence.operator_workers,
+                shardloom_exec::compute_pool::bounded_cpu_parallelism(lanes) as u64
+            );
+            assert!(evidence.ordering_rows_detached < u64::try_from(rows).unwrap());
+            assert_eq!(evidence.max_retained_input_batches, 1);
+            drop(result);
+            memory.reclaim_optional_memory();
+            assert_eq!(
+                prepared.snapshot().reserved_without_source_segment_cache(),
+                start
+            );
+        }
+    }
+}
+
 fn distinct_label(fixture: &ParquetFixture) -> VortexRelationalPlan {
     use crate::query_primitive::{VortexQueryPrimitiveKind, VortexQueryPrimitiveRequest};
     let projected = project(fixture.scan(&[], None), &[("label", "name")]);
@@ -140,7 +219,7 @@ fn parquet_ordered_distinct_resolves_dense_dictionary_epochs_and_late_failures()
         let result = prepared.collect_jsonl(&token).unwrap();
         assert_eq!(json_rows(&result), expected);
         let report = result.execution.input.as_ref().unwrap();
-        assert_eq!(report.columnar_rows_decoded, rows as u64);
+        assert_eq!(report.columnar_rows_decoded, u64::try_from(rows).unwrap());
         assert_eq!(report.columnar_native_coverage_field_rows, 0);
         if workers == 4 {
             assert!(report.parallel_range_tasks > 1);
@@ -150,7 +229,7 @@ fn parquet_ordered_distinct_resolves_dense_dictionary_epochs_and_late_failures()
         {
             let counts = observed.finish();
             if workers == 1 {
-                assert_eq!(counts.set_dictionary_rows, rows as u64);
+                assert_eq!(counts.set_dictionary_rows, u64::try_from(rows).unwrap());
                 assert_eq!(counts.key_cache_batches, 8);
                 assert!(counts.key_cache_hits >= (rows - labels.len() * 4) as u64);
             }

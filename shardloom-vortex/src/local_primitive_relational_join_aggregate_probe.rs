@@ -26,7 +26,8 @@ struct BoundStage {
     validation: ReservedVec<Origin>,
 }
 
-pub(super) struct Execution {
+pub(in super::super) struct Execution {
+    pub(super) position_plan: bool,
     stages: ReservedVec<BoundStage>,
     after: WorkerSteps,
     fields: Vec<(String, DType)>,
@@ -63,6 +64,7 @@ impl Execution {
             producer = stage.node;
         }
         Ok(Self {
+            position_plan: true,
             stages: shared,
             after: WorkerSteps::projections(input, producer)?,
             fields: fact.fields.clone(),
@@ -71,25 +73,44 @@ impl Execution {
         })
     }
 
-    // Every probe through a repeating index produces at most the build
-    // length in positions. That length is at least two for duplicates,
-    // so it also covers a single missing position. Unmatched build rows
-    // are added once by the coordinator after all checked partial merges.
-    pub(super) fn bounded_matches(&self, rows: u64) -> bool {
+    /// Joins that require assembled rows still use the same stages, bound
+    /// predicates, worker consumer and unmatched-build barrier. They have
+    /// no position keys and never claim a declined direct reduction.
+    pub(in super::super) fn from_values(
+        mut joins: ReservedVec<Join<'static>>,
+        fact: &Node,
+        after: WorkerSteps,
+        count_partial: bool,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Self> {
+        let mut stages = ReservedVec::with_capacity(context.memory(), joins.values.len())?;
+        for join in joins.values.drain(..).rev() {
+            stages.values.push(BoundStage {
+                join,
+                before: WorkerSteps::default(),
+                keys: ReservedVec::new(context.memory())?,
+                validation: ReservedVec::new(context.memory())?,
+            });
+        }
+        Ok(Self {
+            position_plan: false,
+            stages,
+            after,
+            fields: fact.fields.clone(),
+            reduction: None,
+            count_partial,
+        })
+    }
+
+    pub(in super::super) fn bounded_matches(&self, rows: u64) -> bool {
         self.stages
             .values
             .iter()
-            .try_fold(rows, |bound, stage| {
-                if stage.join.at_most_one_position() {
-                    Some(bound)
-                } else {
-                    bound.checked_mul(u64::try_from(stage.join.right_table().rows()).ok()?)
-                }
-            })
+            .try_fold(rows, |bound, stage| stage.join.match_bound(bound))
             .is_some()
     }
 
-    pub(super) fn consume(
+    pub(in super::super) fn consume(
         &self,
         aggregate: &mut Aggregate<'static>,
         array: ArrayRef,
@@ -113,10 +134,12 @@ impl Execution {
         } else {
             array
         };
-        work.merge(NativeJoinAggregateWork {
-            source_batches_declined: 1,
-            ..Default::default()
-        })?;
+        if self.position_plan {
+            work.merge(NativeJoinAggregateWork {
+                source_batches_declined: 1,
+                ..Default::default()
+            })?;
+        }
         ordinary_pages(array, &self.fields, batch_rows, context, &mut |array| {
             Self::ordinary(
                 &self.stages.values,
@@ -162,7 +185,7 @@ impl Execution {
         })
     }
 
-    pub(super) fn finish(
+    pub(in super::super) fn finish(
         &self,
         aggregate: &mut Aggregate<'static>,
         context: &NativeExecutionContext<'_>,
@@ -210,6 +233,20 @@ impl Reduction {
         batch_rows: usize,
         work: &mut NativeJoinAggregateWork,
     ) -> Result<Option<ArrayRef>> {
+        if let [stage] = stages
+            && stage.join.count_bound().is_some()
+        {
+            stage.join.consume_counts(
+                &array,
+                &fields[stage.keys.values[0].column].0,
+                aggregate,
+                &self.dtype,
+                context,
+                batch_rows,
+                work,
+            )?;
+            return Ok(None);
+        }
         let Some(fact) = Source::try_new(fields, &std::iter::once(&array), context, |_| false)?
         else {
             return Ok(Some(array));

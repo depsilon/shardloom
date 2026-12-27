@@ -106,12 +106,7 @@ fn held_text_discard_needs_an_exact_filter_on_that_side() {
     }
 }
 
-#[test]
-fn held_text_equality_does_not_hide_invalid_matched_bytes_on_the_other_side() {
-    let valid = join_validation_file(
-        false,
-        VarBinArray::from(vec!["λ", "λ", "last"]).into_array(),
-    );
+fn invalid_middle() -> Fixture {
     let binary = VarBinArray::from(vec![&b"first"[..], &b"\xff"[..], &b"last"[..]]);
     let slots = binary.slots().iter().cloned().collect();
     let text = VarBinArray::try_from_parts(ArrayParts::new(
@@ -122,7 +117,145 @@ fn held_text_equality_does_not_hide_invalid_matched_bytes_on_the_other_side() {
         slots,
     ))
     .unwrap();
-    let invalid = join_validation_file(false, text.into_array());
+    join_validation_file(false, text.into_array())
+}
+
+fn guarded_domain_plan(
+    left: VortexRelationalPlan,
+    right: VortexRelationalPlan,
+) -> VortexRelationalPlan {
+    use shardloom_core::BinaryOp;
+    let pair = |id, value: &str| {
+        and_expr(
+            cmp_i64("left_other", ComparisonOp::Eq, id),
+            Expression::new(
+                ExprId::new("text_eq").unwrap(),
+                ExpressionKind::Compare {
+                    left: Box::new(column("right_text")),
+                    op: ComparisonOp::Eq,
+                    right: Box::new(Expression::literal(
+                        ExprId::new("text_value").unwrap(),
+                        ScalarValue::Utf8(value.into()),
+                    )),
+                },
+            ),
+        )
+    };
+    let predicate = Expression::new(
+        ExprId::new("any_pair").unwrap(),
+        ExpressionKind::Binary {
+            left: Box::new(pair(70, "first")),
+            op: BinaryOp::Or,
+            right: Box::new(pair(80, "last")),
+        },
+    );
+    VortexRelationalPlan::Filter(Box::new(VortexRelationalFilter {
+        input: join_scans(left, right, JoinKind::Inner),
+        predicate,
+    }))
+}
+
+#[test]
+fn held_text_domain_checks_actual_build_before_restricting_its_keys() {
+    let probe = join_validation_file(
+        false,
+        PrimitiveArray::from_iter([20_i64, 21, 22]).into_array(),
+    );
+    let valid = join_validation_file(
+        false,
+        VarBinArray::from(vec!["first", "discard", "last"]).into_array(),
+    );
+    let plan = guarded_domain_plan(probe.scan(), valid.scan());
+    let prepared = prepare(&[], &plan);
+    let before = prepared.snapshot().reserved_without_source_segment_cache();
+    for _ in 0..2 {
+        let result = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        let rows = json_rows(&result);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["left_n"], 7);
+        assert_eq!(rows[1]["left_n"], 8);
+        assert_eq!(
+            result
+                .execution
+                .native_io_certificate
+                .join_work
+                .runtime_filter
+                .build_keys,
+            2
+        );
+        drop(result);
+        assert_eq!(
+            prepared.snapshot().reserved_without_source_segment_cache(),
+            before
+        );
+    }
+}
+
+#[test]
+fn held_text_domain_preserves_validation_even_without_probe_matches() {
+    let invalid = invalid_middle();
+    let probe = join_validation_file(
+        false,
+        PrimitiveArray::from_iter([20_i64, 21, 22]).into_array(),
+    );
+    let plan = guarded_domain_plan(probe.scan(), invalid.scan());
+    let prepared = prepare(&[], &plan);
+    let before = prepared.snapshot().reserved_without_source_segment_cache();
+    let error = prepared
+        .collect_jsonl(&CancellationToken::default())
+        .err()
+        .expect("invalid selected text");
+    assert!(error.to_string().contains("invalid utf-8:"), "{error}");
+    assert_eq!(
+        prepared.snapshot().reserved_without_source_segment_cache(),
+        before
+    );
+
+    let no_matches = filtered(
+        &probe,
+        PredicateExpr::Compare {
+            column: ColumnRef::new("n").unwrap(),
+            op: ComparisonOp::Gt,
+            value: StatValue::Int64(8),
+        },
+    );
+    // A held build can require validation during intake, even with no
+    // matches. Preserve the unfiltered join's exact diagnostic.
+    let control = join_scans(no_matches.clone(), invalid.scan(), JoinKind::Inner);
+    let unfiltered = prepare(&[], &control)
+        .collect_jsonl(&CancellationToken::default())
+        .err()
+        .expect("invalid build intake");
+    assert!(
+        unfiltered.to_string().contains("invalid utf-8:"),
+        "{unfiltered}"
+    );
+    let guarded = prepare(&[], &guarded_domain_plan(no_matches, invalid.scan()))
+        .collect_jsonl(&CancellationToken::default())
+        .err()
+        .expect("same invalid build intake");
+    assert_eq!(guarded.to_string(), unfiltered.to_string());
+
+    let good = join_validation_file(
+        false,
+        VarBinArray::from(vec!["first", "discard", "last"]).into_array(),
+    );
+    let fail = prepare(&[], &guarded_domain_plan(invalid.scan(), good.scan()))
+        .collect_jsonl(&CancellationToken::default())
+        .err()
+        .expect("unproved earlier payload");
+    assert!(fail.to_string().contains("invalid utf-8:"), "{fail}");
+}
+
+#[test]
+fn held_text_equality_does_not_hide_invalid_matched_bytes_on_the_other_side() {
+    let valid = join_validation_file(
+        false,
+        VarBinArray::from(vec!["λ", "λ", "last"]).into_array(),
+    );
+    let invalid = invalid_middle();
     let good = filtered(&valid, compare(ComparisonOp::Eq));
     for (left, right) in [(good.clone(), invalid.scan()), (invalid.scan(), good)] {
         let plan = aggregate(join_scans(left, right, JoinKind::Inner), false);
@@ -132,6 +265,102 @@ fn held_text_equality_does_not_hide_invalid_matched_bytes_on_the_other_side() {
             .collect_jsonl(&CancellationToken::default())
             .err()
             .expect("hidden invalid bytes");
+        assert!(error.to_string().contains("invalid utf-8:"), "{error}");
+        assert_eq!(prepared.snapshot().completed_executions, 0);
+        assert_eq!(
+            prepared.snapshot().reserved_without_source_segment_cache(),
+            before
+        );
+    }
+}
+
+fn paired_domains(probe: &Fixture, first: &Fixture, last: &Fixture) -> VortexRelationalPlan {
+    let inner = join_scans(probe.scan(), first.scan(), JoinKind::Inner);
+    let VortexRelationalPlan::Join(mut outer) = join_scans(inner, last.scan(), JoinKind::Inner)
+    else {
+        unreachable!()
+    };
+    outer.keys[0].left = ColumnRef::new("left_n").unwrap();
+    for col in &mut outer.columns {
+        if col.side == Side::Left {
+            col.column = ColumnRef::new(format!("right_{}", col.column.as_str())).unwrap();
+        }
+    }
+    let eq = |name, literal: &str| {
+        Expression::new(
+            ExprId::new("text_comparison").unwrap(),
+            ExpressionKind::Compare {
+                left: Box::new(column(name)),
+                op: ComparisonOp::Eq,
+                right: Box::new(Expression::literal(
+                    ExprId::new("literal").unwrap(),
+                    ScalarValue::Utf8(literal.into()),
+                )),
+            },
+        )
+    };
+    let pair = |a, b| and_expr(eq("left_text", a), eq("right_text", b));
+    let predicate = Expression::new(
+        ExprId::new("any_pair").unwrap(),
+        ExpressionKind::Binary {
+            left: Box::new(pair("first", "last")),
+            op: shardloom_core::BinaryOp::Or,
+            right: Box::new(pair("last", "first")),
+        },
+    );
+    VortexRelationalPlan::Filter(Box::new(VortexRelationalFilter {
+        input: VortexRelationalPlan::Join(outer),
+        predicate,
+    }))
+}
+
+#[test]
+fn both_builds_follow_aliases_and_the_residual_still_checks_pairs() {
+    let probe = join_validation_file(
+        false,
+        PrimitiveArray::from_iter([20_i64, 21, 22]).into_array(),
+    );
+    let first = join_validation_file(
+        false,
+        VarBinArray::from(vec!["first", "discard", "last"]).into_array(),
+    );
+    let last = join_validation_file(
+        false,
+        VarBinArray::from(vec![Some("last"), None, Some("last")]).into_array(),
+    );
+    let plan = paired_domains(&probe, &first, &last);
+    let prepared = prepare(&[], &plan);
+    let before = prepared.snapshot().reserved_without_source_segment_cache();
+    let result = prepared
+        .collect_jsonl(&CancellationToken::default())
+        .unwrap();
+    let rows = json_rows(&result);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["left_n"], 7);
+    assert_eq!(
+        result
+            .execution
+            .native_io_certificate
+            .join_work
+            .runtime_filter
+            .build_keys,
+        4
+    );
+    drop(result);
+    assert_eq!(
+        prepared.snapshot().reserved_without_source_segment_cache(),
+        before
+    );
+
+    let invalid = invalid_middle();
+    for (a, b) in [(&first, &invalid), (&invalid, &last)] {
+        let plan = paired_domains(&probe, a, b);
+        let prepared = prepare(&[], &plan);
+        let before = prepared.snapshot().reserved_without_source_segment_cache();
+        let error = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .err()
+            .expect("invalid held text");
         assert!(error.to_string().contains("invalid utf-8:"), "{error}");
         assert_eq!(prepared.snapshot().completed_executions, 0);
         assert_eq!(

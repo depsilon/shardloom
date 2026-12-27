@@ -361,6 +361,79 @@ fn parquet_demand_common_filter_and_alias_projection_rebind_hidden_positions() {
 }
 
 #[test]
+fn retained_aliases_replay_only_the_completed_result_across_a_set_and_scalar() {
+    use crate::relational_query::{
+        VortexRelationalLimit, VortexRelationalSubquery, VortexRelationalSubqueryKind,
+    };
+    let file = ParquetFixture::new();
+    let definition = Arc::new(file.scan(&["n"], None));
+    let alias = || VortexRelationalPlan::Materialized(Arc::clone(&definition));
+    let limit = |input, offset, count| {
+        VortexRelationalPlan::Limit(Box::new(VortexRelationalLimit {
+            input,
+            offset,
+            count,
+        }))
+    };
+    let union = VortexRelationalPlan::Set(Box::new(VortexRelationalSet {
+        left: limit(alias(), 5, 2),
+        right: limit(alias(), 12, 1),
+        kind: VortexRelationalSetKind::UnionAll,
+    }));
+    let plan = VortexRelationalPlan::Subquery(Box::new(VortexRelationalSubquery {
+        input: union,
+        relation: limit(alias(), 3, 1),
+        kind: VortexRelationalSubqueryKind::Scalar,
+        evaluation_guard: None,
+        correlation: vec![],
+        output_column: "answer".into(),
+        negated: false,
+    }));
+    let prepared = file.prepare(&plan);
+    assert!(prepared.batch_sources[0].usage.admits_independent_read());
+    let before = prepared.snapshot().memory.reserved_bytes;
+    for _ in 0..2 {
+        let result = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        assert_eq!(
+            json_rows(&result),
+            [5, 6, 12].map(|n| serde_json::json!({"n":n,"answer":3}))
+        );
+        let report = result.execution.input.as_ref().unwrap();
+        assert!(
+            report.end_of_input_observed && result.execution.native_io_certificate.is_certified()
+        );
+        assert_eq!(
+            (
+                report.columnar_projected_columns,
+                report.columnar_rows_decoded
+            ),
+            (1, 16)
+        );
+        assert_eq!(
+            (report.replay_sources, report.replay_buffer_bytes_copied),
+            (0, 0)
+        );
+        let retained = &result.execution.composition;
+        assert_eq!(
+            (
+                retained.materialized_relations,
+                retained.materialized_rows,
+                retained.materialized_reuses
+            ),
+            (1, 16, 2)
+        );
+        drop(result);
+        prepared
+            .session
+            .shared_memory_pool()
+            .reclaim_optional_memory();
+        assert_eq!(prepared.snapshot().memory.reserved_bytes, before);
+    }
+}
+
+#[test]
 fn parquet_demand_unions_repeated_source_columns_and_regions_before_replay() {
     let fixture = ParquetFixture::new();
     for unrestricted in [false, true] {

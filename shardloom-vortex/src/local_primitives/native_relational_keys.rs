@@ -1109,7 +1109,7 @@ impl DecimalColumn {
     }
 
     #[inline]
-    fn coefficient(value: DecimalValue, limit: u128) -> Result<i128> {
+    pub(super) fn coefficient(value: DecimalValue, limit: u128) -> Result<i128> {
         let value = value
             .cast::<i128>()
             .ok_or_else(|| failed("decimal key exceeds signed 128-bit storage"))?;
@@ -1128,6 +1128,12 @@ impl DecimalColumn {
         });
         let limit = 10_u128.pow(u32::from(self.dtype.precision()));
         Ok(Cell::Decimal(Self::coefficient(value, limit)?, self.dtype))
+    }
+
+    /// A consumer may borrow a typed view for the lifetime of this key.
+    /// It still owns ordered precision and validity checks on visited rows.
+    pub(super) fn storage(&self) -> &DecimalArray {
+        &self.values
     }
 
     pub(super) fn maximum_coefficient(&self, source: DecimalDType) -> Option<u128> {

@@ -19,7 +19,7 @@ use std::{ops::Range, sync::Arc};
 use vortex::array::{ArrayRef, dtype::DType};
 
 #[derive(Default)]
-struct WorkerSourceStats {
+pub(super) struct WorkerSourceStats {
     batches: u64,
     rows: u64,
     input_logical_bytes: u64,
@@ -34,7 +34,7 @@ struct WorkerSourceStats {
 }
 
 impl WorkerSourceStats {
-    fn observe(
+    pub(super) fn observe(
         &mut self,
         source: &crate::resident_memory_source::ResidentMemorySource,
         context: &NativeExecutionContext<'_>,
@@ -95,7 +95,7 @@ impl WorkerSourceStats {
         Ok(())
     }
 
-    fn merge_into(
+    pub(super) fn merge_into(
         &self,
         report: &mut super::ExecutedVortexBatchInput,
         next_batch: &std::cell::Cell<u64>,
@@ -156,11 +156,11 @@ impl Execution<'_, '_> {
     }
 }
 
-/// Worker-local operators may consume only a sole, independent read.
-/// An ordered consumer can also record one complete, unfiltered stream.
+/// Both ordered delivery and a blocking reduction can record the complete
+/// unfiltered stream. A consumer that can stop early cannot publish replay.
 #[derive(Clone, Copy)]
 pub(super) enum Consumer<'a> {
-    Operator,
+    Operator(Option<&'a replay::Schema>),
     Ordered(Option<&'a replay::Schema>),
 }
 
@@ -177,7 +177,7 @@ pub(super) fn admit_ranges(
     let usage = state.usage.get();
     let replay = if usage.admits_independent_read() {
         None
-    } else if let Consumer::Ordered(Some(schema)) = consumer
+    } else if let Consumer::Ordered(Some(schema)) | Consumer::Operator(Some(schema)) = consumer
         && usage.records_complete_read()
         && prepared.supports_ordered_replay()
     {
@@ -186,7 +186,7 @@ pub(super) fn admit_ranges(
         return Ok(None);
     };
     let ranges_per_worker = match consumer {
-        Consumer::Operator => 1,
+        Consumer::Operator(_) => 1,
         Consumer::Ordered(_) => 2,
     };
     let mut directory_bytes = 0;
@@ -277,13 +277,29 @@ impl SourceRanges {
     }
 }
 
-fn merge_read(merged: &mut Option<ColumnarReadReport>, report: ColumnarReadReport) -> Result<()> {
+pub(super) fn merge_read(
+    merged: &mut Option<ColumnarReadReport>,
+    report: ColumnarReadReport,
+) -> Result<()> {
     if let Some(existing) = merged {
         existing.merge_range(&report)?;
     } else {
         *merged = Some(report);
     }
     Ok(())
+}
+
+pub(super) fn record_workers(
+    execution: &Execution<'_, '_>,
+    workers: u64,
+    tasks: u64,
+    operator_workers: u64,
+) -> Result<()> {
+    let mut summary = execution.report.borrow_mut();
+    summary.parallel_range_workers = summary.parallel_range_workers.max(workers);
+    summary.source_workers = summary.source_workers.max(workers);
+    summary.operator_workers = summary.operator_workers.max(operator_workers);
+    checked_add(&mut summary.parallel_range_tasks, tasks)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -298,13 +314,7 @@ fn record_ranges(
 ) -> Result<()> {
     let report = reads.ok_or_else(|| failed("parallel range scan yielded no report"))?;
     prepared.complete_region_selection(context)?;
-    {
-        let mut summary = execution.report.borrow_mut();
-        summary.parallel_range_workers = summary.parallel_range_workers.max(workers);
-        summary.source_workers = summary.source_workers.max(workers);
-        summary.operator_workers = summary.operator_workers.max(operator_workers);
-        checked_add(&mut summary.parallel_range_tasks, tasks)?;
-    }
+    record_workers(execution, workers, tasks, operator_workers)?;
     execution.record_columnar_input(report)
 }
 
@@ -355,9 +365,78 @@ pub(super) fn run_streaming_ranges(
 pub(in crate::local_primitives::prepared_relational) struct OperatorInput {
     index: usize,
     declaration: Arc<PreparedColumnarSource>,
-    dtype: DType,
     projection: Arc<PreparedMemoryProjection>,
-    groups: SourceRanges,
+    source: Units,
+}
+
+// Only physical reads acquire a source cursor. A completed replay has
+// already validated its values and holds the original allocation credits.
+// Its units are complete native batches, including any compacted tail.
+enum Units {
+    Physical {
+        groups: Box<SourceRanges>,
+        dtype: DType,
+        recording: Option<Arc<replay::Schema>>,
+    },
+    Resident {
+        batches: Arc<super::ReservedVec<ArrayRef>>,
+        probes: Arc<[ProbeRuntimeFilter]>,
+        rows: u64,
+    },
+}
+
+fn admit_resident(
+    execution: &Execution<'_, '_>,
+    state: &SourceState,
+    probes: &[ProbeRuntimeFilter],
+    context: &NativeExecutionContext<'_>,
+) -> Result<Option<(ranges::Admission, Units)>> {
+    if !state.ended.get() || !state.usage.get().records_complete_read() {
+        return Ok(None);
+    }
+    let replay = state
+        .replay
+        .try_borrow()
+        .map_err(|_| failed("streaming replay is already active"))?;
+    let Some(replay::Completed::Resident(batches)) = replay.as_ref() else {
+        return Ok(None);
+    };
+    let units = batches.values.len();
+    if units < 2 {
+        return Ok(None);
+    }
+    let mut rows = 0;
+    for (index, batch) in batches.values.iter().enumerate() {
+        if index.is_multiple_of(1024) {
+            context.check_cancelled()?;
+        }
+        checked_add(&mut rows, batch.len() as u64)?;
+    }
+    // Keep room for downstream state, in addition to the bounded working
+    // set of each scan. Actual buffers remain subject to their own grants.
+    let workspace = super::super::scan_parallel::PER_WORKER_VORTEX_BUDGET_BYTES;
+    let lanes = context.cpu_lanes().min(units) as u64;
+    if !crate::owned_buffers::has_headroom(context.memory(), workspace.saturating_mul(lanes)) {
+        return Ok(None);
+    }
+    let admission = ranges::admit(
+        &execution.prepared.session,
+        rows,
+        units,
+        workspace,
+        1,
+        context,
+    )?;
+    Ok(admission.map(|ranges| {
+        (
+            ranges,
+            Units::Resident {
+                batches: Arc::clone(batches),
+                probes: Arc::from(probes),
+                rows,
+            },
+        )
+    }))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -368,6 +447,7 @@ pub(in crate::local_primitives::prepared_relational) fn admit_operator(
     mandatory: Option<&PredicateExpr>,
     residual_present: bool,
     probes: &[ProbeRuntimeFilter],
+    complete: bool,
     context: &NativeExecutionContext<'_>,
 ) -> Result<Option<(ranges::Admission, OperatorInput)>> {
     let mut result = None;
@@ -382,24 +462,52 @@ pub(in crate::local_primitives::prepared_relational) fn admit_operator(
             return Ok(());
         };
         let dtype = declaration.schema.dtype();
-        if state.started.get()
-            || state.local_reader.borrow().is_some()
-            || scan::empty_probe(dtype, residual_present, probes)
-        {
+        if scan::empty_probe(dtype, residual_present, probes) {
             return Ok(());
         }
-        let Some((admission, source)) =
-            admit_ranges(execution, state, prepared, Consumer::Operator, context)?
-        else {
-            return Ok(());
-        };
-        let groups = SourceRanges {
-            source,
-            session: execution.prepared.session.clone(),
-            mandatory: mandatory.map(|pred| (pred.clone(), !residual_present)),
-            runtime: scan::admitted_runtime_predicate(probes, dtype),
-            probes: Arc::from(probes),
-            residual_present,
+        let (admission, source) = if state.started.get() {
+            let Some(admitted) = admit_resident(execution, state, probes, context)? else {
+                return Ok(());
+            };
+            admitted
+        } else {
+            if state.local_reader.borrow().is_some() {
+                return Ok(());
+            }
+            let recording = (complete
+                && state.usage.get().records_complete_read()
+                && mandatory.is_none()
+                && !residual_present
+                && probes.is_empty()
+                && prepared.supports_ordered_replay())
+            .then(|| replay::Schema::new(dtype, context))
+            .transpose()?;
+            let Some((admission, source)) = admit_ranges(
+                execution,
+                state,
+                prepared,
+                Consumer::Operator(recording.as_ref()),
+                context,
+            )?
+            else {
+                return Ok(());
+            };
+            let groups = SourceRanges {
+                source,
+                session: execution.prepared.session.clone(),
+                mandatory: mandatory.map(|pred| (pred.clone(), !residual_present)),
+                runtime: scan::admitted_runtime_predicate(probes, dtype),
+                probes: Arc::from(probes),
+                residual_present,
+            };
+            (
+                admission,
+                Units::Physical {
+                    groups: Box::new(groups),
+                    dtype: dtype.clone(),
+                    recording: recording.map(Arc::new),
+                },
+            )
         };
         result = Some((
             admission,
@@ -407,8 +515,7 @@ pub(in crate::local_primitives::prepared_relational) fn admit_operator(
                 index,
                 declaration: Arc::clone(prepared),
                 projection: Arc::clone(projection),
-                dtype: dtype.clone(),
-                groups,
+                source,
             },
         ));
         Ok(())
@@ -416,24 +523,92 @@ pub(in crate::local_primitives::prepared_relational) fn admit_operator(
     Ok(result)
 }
 
+/// A worker owns its segment until the reduction succeeds. The caller
+/// accepts segments in original range order, even if their tasks finish
+/// in reverse. Empty ranges contribute no coordinates.
+struct Capture {
+    batches: super::ReservedVec<ArrayRef>,
+    copied: replay::CopyStats,
+    positions: Option<Range<u64>>,
+}
+
+impl Capture {
+    fn append(&mut self, mut next: Self) -> Result<()> {
+        if let Some(span) = next.positions {
+            if let Some(prior) = &mut self.positions {
+                if prior.end > span.start {
+                    return Err(failed("source replay ranges overlap"));
+                }
+                prior.end = span.end;
+            } else {
+                self.positions = Some(span);
+            }
+        }
+        self.batches.reserve(next.batches.values.len())?;
+        self.batches.values.append(&mut next.batches.values);
+        checked_add(&mut self.copied.batches, next.copied.batches)?;
+        checked_add(&mut self.copied.rows, next.copied.rows)?;
+        checked_add(&mut self.copied.buffer_bytes, next.copied.buffer_bytes)?;
+        self.copied.max_batch_rows = self.copied.max_batch_rows.max(next.copied.max_batch_rows);
+        Ok(())
+    }
+}
+
 pub(in crate::local_primitives::prepared_relational) struct Receipt {
+    capture: Option<Box<Capture>>,
     stats: WorkerSourceStats,
-    read: ColumnarReadReport,
+    read: Option<ColumnarReadReport>,
 }
 
 #[derive(Default)]
 pub(in crate::local_primitives::prepared_relational) struct Completion {
+    capture: Option<Box<Capture>>,
     read: Option<ColumnarReadReport>,
     stats: WorkerSourceStats,
     groups: Option<(u64, u64, u64)>,
 }
 
 impl Completion {
+    fn finish_capture(
+        &mut self,
+        recording: bool,
+        execution: &Execution<'_, '_>,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Option<replay::Completed>> {
+        if recording != self.capture.is_some() {
+            return Err(failed("parallel source replay lost its recording"));
+        }
+        let Some(capture) = self.capture.take() else {
+            return Ok(None);
+        };
+        let mut rows = 0;
+        for (i, array) in capture.batches.values.iter().enumerate() {
+            if i.is_multiple_of(1024) {
+                context.check_cancelled()?;
+            }
+            checked_add(&mut rows, array.len() as u64)?;
+        }
+        if rows != self.stats.rows {
+            return Err(failed("parallel source replay lost its row count"));
+        }
+        execution.record_copied(&capture.copied, context)?;
+        Ok(Some(replay::Completed::Resident(Arc::new(capture.batches))))
+    }
+
     pub(in crate::local_primitives::prepared_relational) fn merge(
         &mut self,
         receipt: Receipt,
     ) -> Result<()> {
-        merge_read(&mut self.read, receipt.read)?;
+        if let Some(read) = receipt.read {
+            merge_read(&mut self.read, read)?;
+        }
+        if let Some(next) = receipt.capture {
+            if let Some(first) = self.capture.as_mut() {
+                first.append(*next)?;
+            } else {
+                self.capture = Some(next);
+            }
+        }
         let stats = receipt.stats;
         let merged_stats = &mut self.stats;
         checked_add(&mut merged_stats.batches, stats.batches)?;
@@ -490,7 +665,10 @@ impl OperatorInput {
     pub(in crate::local_primitives::prepared_relational) fn probes(
         &self,
     ) -> Arc<[ProbeRuntimeFilter]> {
-        Arc::clone(&self.groups.probes)
+        match &self.source {
+            Units::Physical { groups, .. } => Arc::clone(&groups.probes),
+            Units::Resident { probes, .. } => Arc::clone(probes),
+        }
     }
 
     pub(in crate::local_primitives::prepared_relational) fn read(
@@ -504,28 +682,92 @@ impl OperatorInput {
     ) -> Result<Receipt> {
         let mut sizing = Rows::from_fields(Owner::Scan, delivery.fields, scan_rows, 2, context)?;
         let mut stats = WorkerSourceStats::default();
-        let read = self.groups.read(range, context, &mut |batch| {
+        let (groups, dtype, recording) = match &self.source {
+            Units::Physical {
+                groups,
+                dtype,
+                recording,
+            } => (groups, dtype, recording),
+            Units::Resident { batches, .. } => {
+                let selected = batches
+                    .values
+                    .get(range)
+                    .ok_or_else(|| failed("resident replay range exceeds completed input"))?;
+                for array in selected {
+                    context.check_cancelled()?;
+                    checked_add(&mut stats.rows, array.len() as u64)?;
+                    checked_add(&mut stats.batches, 1)?;
+                    // A different consumer can have a different predicate.
+                    // Raw replay never discharges it or any runtime probe.
+                    delivery.accept_input(
+                        &self.projection,
+                        super::SourceFilterSatisfaction::default(),
+                        array,
+                        &mut sizing,
+                        context,
+                        counts,
+                        consume,
+                    )?;
+                }
+                return Ok(Receipt {
+                    stats,
+                    read: None,
+                    capture: None,
+                });
+            }
+        };
+        let mut recorder = recording
+            .as_ref()
+            .map(|schema| schema.range_recorder(context))
+            .transpose()?;
+        let mut copied = replay::CopyStats::default();
+        let mut positions: Option<Range<u64>> = None;
+        let read = groups.read(range, context, &mut |batch| {
             let source = batch.source;
-            if !source.belongs_to_session(&self.groups.session) || source.dtype() != &self.dtype {
+            if !source.belongs_to_session(&groups.session) || source.dtype() != dtype {
                 return Err(failed(
                     "parallel range input changed its declared schema or session",
                 ));
             }
             let released = source.batch_release_witness()?;
             stats.observe(&source, context)?;
-            delivery.accept_input(
-                &self.projection,
-                batch.filter_status,
-                source.batch_array(context)?,
-                &mut sizing,
-                context,
-                counts,
-                consume,
-            )?;
+            let mut deliver = |array| {
+                delivery.accept_input(
+                    &self.projection,
+                    batch.filter_status,
+                    array,
+                    &mut sizing,
+                    context,
+                    counts,
+                    consume,
+                )
+            };
+            if let Some(recorder) = &mut recorder {
+                let span = positions.get_or_insert_with(|| batch.selection.first_row()..0);
+                batch.selection.advance(source.row_count(), &mut span.end)?;
+                if recorder.accepts_local_batch(&source) {
+                    return deliver(recorder.record_local_batch(source, context)?);
+                }
+                recorder.build(source.batch_array(context)?, &mut copied, context)?;
+            }
+            deliver(source.batch_array(context)?)?;
             drop(source);
             verify_released(&released)
         })?;
-        Ok(Receipt { stats, read })
+        let capture = if let Some(recorder) = recorder {
+            Some(Box::new(Capture {
+                batches: recorder.finish_range(context)?,
+                copied,
+                positions,
+            }))
+        } else {
+            None
+        };
+        Ok(Receipt {
+            stats,
+            read: Some(read),
+            capture,
+        })
     }
 
     /// Admission already chose exact source units, the owning source and the
@@ -556,13 +798,40 @@ impl OperatorInput {
                 .and_then(|source| source.local.as_ref())
                 .filter(|source| Arc::ptr_eq(source, &reader.declaration))
                 .ok_or_else(|| failed("admitted parallel source changed before execution"))?;
-            if state.started.replace(true) {
-                return Err(failed("a streaming producer cannot be opened twice"));
-            }
-            let completed = read(reader)?;
+            let replay = match &reader.source {
+                Units::Physical { .. } => {
+                    if state.started.replace(true) {
+                        return Err(failed("a streaming producer cannot be opened twice"));
+                    }
+                    None
+                }
+                Units::Resident { batches, rows, .. } => {
+                    let retained = state
+                        .replay
+                        .try_borrow()
+                        .map_err(|_| failed("streaming replay is already active"))?;
+                    let Some(replay::Completed::Resident(owner)) = retained.as_ref() else {
+                        return Err(failed("completed streaming replay is absent"));
+                    };
+                    if !state.ended.get() || !Arc::ptr_eq(batches, owner) {
+                        return Err(failed("admitted resident replay changed before execution"));
+                    }
+                    Some((retained, *rows, batches.values.len() as u64))
+                }
+            };
+            let recording = matches!(
+                &reader.source,
+                Units::Physical {
+                    recording: Some(_),
+                    ..
+                }
+            );
+            let mut completed = read(reader)?;
             {
                 let mut report = execution.report.borrow_mut();
-                completed.stats.merge_into(&mut report, &state.next_batch)?;
+                if replay.is_none() {
+                    completed.stats.merge_into(&mut report, &state.next_batch)?;
+                }
                 if let Some((emitted, merged, total)) = completed.groups {
                     checked_add(&mut report.persistent_aggregate_states, tasks)?;
                     checked_add(
@@ -574,16 +843,31 @@ impl OperatorInput {
                     checked_add(&mut report.aggregate_final_groups, total)?;
                 }
             }
+            if let Some((retained, rows, batches)) = replay {
+                if completed.read.is_some()
+                    || (completed.stats.rows, completed.stats.batches) != (rows, batches)
+                {
+                    return Err(failed(
+                        "resident replay did not consume the entire completed input",
+                    ));
+                }
+                retained
+                    .as_ref()
+                    .ok_or_else(|| failed("completed streaming replay is absent"))?
+                    .record_pass(rows, context)?;
+                return execution.record_replay_pass(rows);
+            }
             record_ranges(
                 execution,
                 prepared,
                 workers,
                 tasks,
                 workers,
-                completed.read,
+                completed.read.take(),
                 context,
             )?;
-            execution.finish_producer(state, None, Consumption::Query)
+            let captured = completed.finish_capture(recording, execution, context)?;
+            execution.finish_producer(state, captured, Consumption::Query)
         })?;
         if run.is_some() {
             return Err(failed("admitted parallel source was not executed"));

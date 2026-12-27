@@ -1,17 +1,48 @@
 //! A stable bounded prefix owns its payload before the next source batch.
 
 use super::{
-    ArrayRef, CopyPolicy, NativeExecutionContext, ReservedVec, Result, Rows, Sort, Spec, failed,
-    output,
+    ArrayRef, CopyPolicy, NativeExecutionContext, ReservedVec, Result, Rows, SharedRef, Sort, Spec,
+    Table, failed, output,
 };
 use crate::local_primitives::{
     native_local_selection::LocalSelection, native_order, native_payload,
 };
+use std::sync::Arc;
 
 pub(in crate::local_primitives) struct CopyReport {
     pub(in crate::local_primitives) rows: usize,
     pub(in crate::local_primitives) buffer_bytes: u64,
     pub(in crate::local_primitives) retained_buffer_bytes: u64,
+}
+
+/// Every range uses the same bound comparator, stable tie rule and validation page size.
+pub(in crate::local_primitives) struct PrefixProgram {
+    spec: Arc<Spec>,
+    cap: usize,
+    validation_rows: usize,
+}
+
+impl PrefixProgram {
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+    pub(in crate::local_primitives) fn fields(&self) -> &[(String, super::DType)] {
+        &self.spec.fields
+    }
+
+    pub(in crate::local_primitives) fn start(
+        &self,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<StreamingPrefix<'static>> {
+        Ok(StreamingPrefix {
+            cap: self.cap,
+            validation_rows: self.validation_rows,
+            sort: Sort {
+                spec: SharedRef::Shared(Arc::clone(&self.spec)),
+                table: Table::new(context.memory())?,
+            },
+            positions: ReservedVec::new(context.memory())?,
+            retained_buffer_bytes: 0,
+        })
+    }
 }
 
 pub(in crate::local_primitives) struct StreamingPrefix<'a> {
@@ -75,6 +106,85 @@ impl<'a> StreamingPrefix<'a> {
         scan_rows
     }
 
+    /// A range may retain its own local winners only for bounded payloads.
+    /// A variable-length losing value might otherwise fit once but not in
+    /// every range. Keep its original, single retention owner.
+    pub(in crate::local_primitives) fn range_cost(
+        &self,
+        batch_rows: usize,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Option<u64>> {
+        if self.cap == 0
+            || self.cap.saturating_mul(4) >= batch_rows
+            || !self
+                .sort
+                .spec
+                .fields
+                .iter()
+                .all(|(_, ty)| matches!(ty, super::DType::Primitive(ptype, _) if ptype.is_int()))
+        {
+            return Ok(None);
+        }
+        let cost = output::cost(&self.sort.spec.fields, context)?;
+        // Local state owns at most 4*K pending rows. Compaction can construct
+        // K replacements before releasing them. The coordinator needs the
+        // same state during merge. Reader and task credit are separate.
+        Ok(Some(
+            cost.fixed_bytes.saturating_add(
+                cost.bytes_per_unit
+                    .saturating_mul(self.cap as u64)
+                    .saturating_mul(5),
+            ),
+        ))
+    }
+
+    pub(in crate::local_primitives) fn share(&mut self) -> PrefixProgram {
+        let spec = match &self.sort.spec {
+            SharedRef::Borrowed(spec) => Arc::new((*spec).clone()),
+            SharedRef::Shared(spec) => Arc::clone(spec),
+        };
+        self.sort.spec = SharedRef::Shared(Arc::clone(&spec));
+        PrefixProgram {
+            spec,
+            cap: self.cap,
+            validation_rows: self.validation_rows,
+        }
+    }
+
+    /// Keep source order when combining range winners. Equal keys retain
+    /// their original order within each partial and across range boundaries.
+    /// No discarded row can enter the global first K. An owned partial
+    /// transfers its already validated keys without another lookup or copy.
+    pub(in crate::local_primitives) fn merge_range(
+        &mut self,
+        partial: StreamingPrefix<'static>,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<CopyReport> {
+        if self.cap != partial.cap
+            || !matches!((&self.sort.spec, &partial.sort.spec),
+            (SharedRef::Shared(a), SharedRef::Shared(b)) if Arc::ptr_eq(a, b))
+        {
+            return Err(failed("ordering range changed its bound prefix"));
+        }
+        self.sort
+            .table
+            .append_owned(partial.sort.table, None, context)?;
+        let (rows, buffer_bytes) = if self.sort.table.rows() > self.cap * 4 {
+            self.compact(context)?
+        } else {
+            self.retained_buffer_bytes = self
+                .retained_buffer_bytes
+                .checked_add(partial.retained_buffer_bytes)
+                .ok_or_else(|| failed("ordering range retained buffer byte count overflow"))?;
+            (0, 0)
+        };
+        Ok(CopyReport {
+            rows,
+            buffer_bytes,
+            retained_buffer_bytes: self.retained_buffer_bytes,
+        })
+    }
+
     /// Validate the complete incoming payload before observing ordering keys,
     /// matching streaming detachment. Previous ties precede current ties even
     /// after compaction, so the existing stable ordinal comparator is sufficient.
@@ -105,7 +215,8 @@ impl<'a> StreamingPrefix<'a> {
             }
             (input_rows, bytes)
         } else {
-            let fields = &self.sort.spec.fields;
+            let spec = self.sort.spec.clone();
+            let fields = &spec.fields;
             // Only compaction establishes K winners in one sorted batch.
             // A set of tiny owned inputs can have K rows in arbitrary order.
             let settled = !self.positions.values.is_empty();
@@ -185,7 +296,7 @@ impl<'a> StreamingPrefix<'a> {
             .then(|| self.sort.gather_rows(Rows::Positions(ordinals), context))
             .transpose()?;
         let bytes = retained.as_ref().map_or(0, ArrayRef::nbytes);
-        self.sort = Sort::new(self.sort.spec, context.memory())?;
+        self.sort.table = Table::new(context.memory())?;
         self.retained_buffer_bytes = bytes;
         if let Some(retained) = retained {
             self.sort.build(retained, context)?;

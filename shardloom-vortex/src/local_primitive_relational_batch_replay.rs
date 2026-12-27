@@ -43,6 +43,21 @@ pub(super) struct Schema {
 }
 
 impl Schema {
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+    pub(super) fn range_recorder(
+        &self,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Recorder<'static, 'static>> {
+        Ok(Recorder {
+            resident: ReservedVec::new(context.memory())?,
+            copy_rows: COPY_ROWS,
+            copy_schema_bytes: self.metadata.bytes(),
+            capture: None,
+            ordering: None,
+            _scope: std::marker::PhantomData,
+        })
+    }
+
     /// The producer drains ranges while holding all earlier replay blocks.
     /// Leave room for those blocks, the ordered readers and downstream work
     /// before scheduling. Actual storage still requires a live reservation.
@@ -106,7 +121,9 @@ pub(super) struct Recorder<'p, 's> {
 }
 
 pub(super) enum Completed {
-    Resident(ReservedVec<ArrayRef>),
+    // Completed batches are immutable. All readers share one credited
+    // directory and the retained owners of its native values.
+    Resident(std::sync::Arc<ReservedVec<ArrayRef>>),
     #[cfg(feature = "vortex-write")]
     Stored(native_relational_spill::Replay),
 }
@@ -317,6 +334,21 @@ impl<'p, 's> Recorder<'p, 's> {
         Ok(())
     }
 
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+    pub(super) fn finish_range(
+        mut self,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<ReservedVec<ArrayRef>> {
+        context.check_cancelled()?;
+        self.flush_capture(context)?;
+        if self.ordering.is_some() {
+            return Err(failed(
+                "ordered spill cannot publish resident range batches",
+            ));
+        }
+        Ok(self.resident)
+    }
+
     pub(super) fn finish(mut self, context: &NativeExecutionContext<'_>) -> Result<Completed> {
         context.check_cancelled()?;
         self.flush_capture(context)?;
@@ -326,7 +358,7 @@ impl<'p, 's> Recorder<'p, 's> {
                 ordering.retain(context)?.into_replay(context)?,
             ));
         }
-        Ok(Completed::Resident(self.resident))
+        Ok(Completed::Resident(std::sync::Arc::new(self.resident)))
     }
 }
 
@@ -392,11 +424,19 @@ impl Completed {
         context: &NativeExecutionContext<'_>,
         consume: &mut dyn FnMut(&ArrayRef) -> Result<()>,
     ) -> Result<()> {
+        let rows = self.read(dtype, metrics, context, consume)?;
+        self.record_pass(rows, context)
+    }
+
+    pub(super) fn record_pass(
+        &self,
+        rows: u64,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<()> {
         use shardloom_core::native_io_decisions::{
             NativeIoCapability, NativeIoDecisionOutcome, NativeIoDecisionReason,
             NativeIoObservedWork,
         };
-        let rows = self.read(dtype, metrics, context, consume)?;
         context.record_capability_decision(
             NativeIoCapability::NativeReplay,
             NativeIoDecisionOutcome::Executed,

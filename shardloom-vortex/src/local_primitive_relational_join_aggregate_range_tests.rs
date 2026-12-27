@@ -648,6 +648,232 @@ fn grouped_probe_ranges_respect_aliases_before_the_probe_and_after_the_build_tai
 }
 
 #[test]
+fn joined_decimal_ranges_widen_before_cancellation_and_append_the_build_tail_once() {
+    use vortex::array::{arrays::DecimalArray, dtype::DecimalDType};
+    // Each half exceeds i128 in magnitude. Only the final answer is
+    // required to fit decimal(38,2). The unmatched build adds two groups.
+    let large = 9 * 10_i128.pow(37);
+    let source = sources(
+        DecimalArray::from_option_iter(
+            (0..ROWS).map(|row| match row {
+                0 | 3 => Some(large),
+                4 => Some(7_i128),
+                HALF => Some(-large),
+                i if i == HALF + 2 => Some(-large),
+                _ => None,
+            }),
+            DecimalDType::new(38, 2),
+        )
+        .into_array(),
+    );
+    for kind in [
+        JoinKind::Inner,
+        JoinKind::Left,
+        JoinKind::Right,
+        JoinKind::Full,
+    ] {
+        let plan = request(&source, kind);
+        let expected = prepare_relational(&plan, with_lanes(1))
+            .unwrap()
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        let rows = json_rows(&expected);
+        assert_eq!(rows[0]["total"], "decimal128(38,2):7");
+        assert_eq!(rows[0]["present"], 5);
+        for request in [plan.clone(), plan.compact_streaming()] {
+            let prepared = prepare_relational(&request, with_lanes(4)).unwrap();
+            let before = prepared.snapshot().reserved_without_source_segment_cache();
+            let actual = prepared
+                .collect_jsonl(&CancellationToken::default())
+                .unwrap();
+            assert_eq!(json_rows(&actual), rows, "{kind:?}");
+            assert_eq!(actual.execution.operator_workers, 2);
+            let proof = &actual.execution.native_io_certificate;
+            assert!(proof.is_certified());
+            assert!(!proof.fallback_attempted);
+            assert_eq!(proof.join_work.direct_aggregate.chains_considered, 0);
+            drop(actual);
+            assert_eq!(
+                prepared.snapshot().reserved_without_source_segment_cache(),
+                before
+            );
+        }
+    }
+}
+
+#[test]
+fn decimal_join_chain_keeps_fanout_and_one_unmatched_tail_after_all_ranges() {
+    use vortex::array::{arrays::DecimalArray, dtype::DecimalDType};
+    let source = sources(
+        DecimalArray::from_option_iter(
+            (0..ROWS).map(|row| amount(row).map(i128::from)),
+            DecimalDType::new(24, 2),
+        )
+        .into_array(),
+    );
+    let VortexRelationalPlan::Aggregate(group) = request(&source, JoinKind::Inner) else {
+        unreachable!()
+    };
+    let dim = Fixture::new(
+        StructArray::from_fields(&[
+            (
+                "k",
+                PrimitiveArray::from_option_iter([
+                    Some(303_i64),
+                    Some(303),
+                    Some(101),
+                    Some(808),
+                    None,
+                ])
+                .into_array(),
+            ),
+            (
+                "key",
+                PrimitiveArray::from_iter([50_i64, 50, 60, 70, 80]).into_array(),
+            ),
+        ])
+        .unwrap()
+        .into_array(),
+        2,
+    );
+    let joined = VortexRelationalPlan::Join(Box::new(VortexRelationalJoin {
+        left: group.input,
+        right: dim.scan(),
+        kind: JoinKind::Full,
+        condition: None,
+        keys: vec![VortexRelationalJoinKey {
+            left: ColumnRef::new("tag").unwrap(),
+            right: ColumnRef::new("k").unwrap(),
+        }],
+        columns: vec![
+            column(Side::Left, "value", "amount"),
+            column(Side::Right, "key", "group"),
+        ],
+    }));
+    let plan = aggregate(
+        joined,
+        &["group"],
+        vec![
+            measure("count", None, "rows"),
+            measure("sum", Some("amount"), "total"),
+        ],
+    );
+    let expected = prepare_relational(&plan, with_lanes(1))
+        .unwrap()
+        .collect_jsonl(&CancellationToken::default())
+        .unwrap();
+    let rows = json_rows(&expected);
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[0]["rows"], 2 * (ROWS - 3));
+    assert_eq!(rows[0]["total"], "decimal128(38,2):2");
+    assert_eq!(rows[1]["total"], "decimal128(38,2):7");
+    assert_eq!(rows[2]["rows"], 1);
+    assert_eq!(rows[3]["rows"], 1);
+    for request in [plan.clone(), plan.compact_streaming()] {
+        let prepared = prepare_relational(&request, with_lanes(4)).unwrap();
+        let before = prepared.snapshot().reserved_without_source_segment_cache();
+        let actual = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        assert_eq!(json_rows(&actual), rows);
+        assert_eq!(actual.execution.operator_workers, 2);
+        let proof = &actual.execution.native_io_certificate;
+        assert!(proof.is_certified());
+        assert!(!proof.fallback_attempted);
+        assert_eq!(proof.join_work.direct_aggregate.chains_considered, 0);
+        assert_eq!(proof.join_work.direct_aggregate.source_batches_declined, 0);
+        drop(actual);
+        assert_eq!(
+            prepared.snapshot().reserved_without_source_segment_cache(),
+            before
+        );
+    }
+}
+
+#[test]
+fn filtered_join_reduces_calculated_values_and_respects_ordered_limits() {
+    use crate::relational_query::{VortexRelationalFilter, VortexRelationalLimit};
+    use shardloom_core::{BinaryOp, ComparisonOp};
+
+    let source = sources(
+        PrimitiveArray::from_option_iter(
+            (0..ROWS).map(|i| (i % 2 == 0).then_some(if i < HALF { 5_i64 } else { 7 })),
+        )
+        .into_array(),
+    );
+    let VortexRelationalPlan::Aggregate(group) = request(&source, JoinKind::Left) else {
+        unreachable!()
+    };
+    let expr = |name: &str| {
+        Box::new(Expression::column(
+            ExprId::new(name).unwrap(),
+            ColumnRef::new(name).unwrap(),
+        ))
+    };
+    let input = VortexRelationalPlan::Filter(Box::new(VortexRelationalFilter {
+        input: group.input,
+        predicate: Expression::new(
+            ExprId::new("less").unwrap(),
+            ExpressionKind::Compare {
+                left: expr("value"),
+                op: ComparisonOp::Lt,
+                right: expr("tag"),
+            },
+        ),
+    }));
+    let project = VortexRelationalPlan::Project(Box::new(VortexRelationalProject {
+        input,
+        expressions: vec![measure_tests::arithmetic(
+            "amount",
+            "value",
+            BinaryOp::Add,
+            "tag",
+        )],
+    }));
+    for limited in [false, true] {
+        let input = if limited {
+            VortexRelationalPlan::Limit(Box::new(VortexRelationalLimit {
+                input: project.clone(),
+                offset: HALF / 2 - 2,
+                count: 3,
+            }))
+        } else {
+            project.clone()
+        };
+        let plan = aggregate(
+            input,
+            &[],
+            vec![
+                measure("count", None, "n"),
+                measure("sum", Some("amount"), "total"),
+            ],
+        );
+        // One even probe in the first half has a NULL key. A global
+        // three-row slice therefore straddles the two source ranges.
+        let (n, sum) = if limited {
+            (3, 308 + 310 * 2)
+        } else {
+            (HALF - 1, (HALF / 2 - 1) * 308 + HALF / 2 * 310)
+        };
+        for plan in [plan.clone(), plan.compact_streaming()] {
+            for lanes in [1, 4] {
+                let prepared = prepare_relational(&plan, with_lanes(lanes)).unwrap();
+                let result = prepared
+                    .collect_jsonl(&CancellationToken::default())
+                    .unwrap();
+                assert_eq!(
+                    json_rows(&result),
+                    vec![json!({"n": n, "total": f64::from(u32::try_from(sum).unwrap())})]
+                );
+                if !limited && lanes > 1 {
+                    assert_eq!(result.execution.operator_workers, 2);
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn grouped_probe_keeps_ordered_or_unbounded_sums_on_one_owner() {
     let ordered = PrimitiveArray::from_option_iter((0..ROWS).map(|i| match i {
         0 => Some(1.0e30_f64),

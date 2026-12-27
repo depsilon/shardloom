@@ -31,40 +31,118 @@ struct Visit {
     covered: bool,
 }
 
+/// A ranked reader may visit one physical group through several batches.
+/// Workers own disjoint spans. Return group observations with the read
+/// report so only the coordinator accounts for overlap between phases.
+pub(crate) struct RankRanges {
+    phase: Arc<PreparedColumnarSource>,
+    winners: Option<Arc<ReservedVec<u64>>>,
+}
+
+pub(crate) struct RangeVisits {
+    start: usize,
+    previous: usize,
+    visits: ReservedVec<Visit>,
+}
+
+fn observation(reader: &ColumnarReader) -> (usize, Visit) {
+    let next = reader
+        .import_reader
+        .as_ref()
+        .map_or(reader.next_group, |r| r.next_group);
+    let decoded = reader.active.is_some() || reader.import_reader.is_some();
+    let covered = reader
+        .coverage
+        .as_ref()
+        .is_some_and(|c| c.hit_fields() != 0);
+    (next, Visit { decoded, covered })
+}
+
+impl RankRanges {
+    pub(crate) fn open(
+        &self,
+        range: std::ops::Range<usize>,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<(ColumnarReader, RangeVisits)> {
+        let mut visits = ReservedVec::new(context.memory())?;
+        visits.reserve(range.len())?;
+        visits.values.resize(range.len(), Visit::default());
+        let start = range.start;
+        let mut reader = self
+            .phase
+            .open_row_group_range(range, None, false, false, context)?;
+        reader.ranked_positions.clone_from(&self.winners);
+        Ok((
+            reader,
+            RangeVisits {
+                start,
+                previous: start,
+                visits,
+            },
+        ))
+    }
+}
+
+impl RangeVisits {
+    pub(crate) fn observe(&mut self, reader: &ColumnarReader) -> Result<()> {
+        let (next, visit) = observation(reader);
+        if next != self.previous {
+            let slot = next
+                .checked_sub(self.start + 1)
+                .and_then(|i| self.visits.values.get_mut(i))
+                .ok_or_else(|| failed("ranked reader left its assigned groups"))?;
+            *slot = visit;
+            self.previous = next;
+        }
+        Ok(())
+    }
+}
+
 impl Ranking<'_> {
+    pub(crate) fn ranges(&self) -> RankRanges {
+        RankRanges {
+            phase: Arc::clone(&self.phase),
+            winners: self.winners.clone(),
+        }
+    }
+
+    pub(crate) fn merge_visits(&mut self, visits: &RangeVisits) -> Result<()> {
+        if visits.start != self.next_group {
+            return Err(failed("ranked groups completed out of source order"));
+        }
+        for &visit in &visits.visits.values {
+            self.record(self.next_group + 1, visit)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn open(&self, context: &NativeExecutionContext<'_>) -> Result<ColumnarReader> {
         let mut reader = self.phase.open(context)?;
         reader.ranked_positions.clone_from(&self.winners);
         Ok(reader)
     }
 
-    /// Observe one group, irrespective of how many batches it yields.
     /// Prior coverage can make a key visit entirely free of physical reads.
     pub(crate) fn observe(&mut self, reader: &ColumnarReader) -> Result<()> {
-        let next_group = reader
-            .import_reader
-            .as_ref()
-            .map_or(reader.next_group, |r| r.next_group);
-        if next_group == self.next_group {
+        if !Arc::ptr_eq(&reader.prepared, &self.phase) {
+            return Err(failed("ranked batch changed its source"));
+        }
+        let (next, visit) = observation(reader);
+        if next == self.next_group {
             return Ok(());
         }
-        let index = next_group
+        self.record(next, visit)
+    }
+
+    fn record(&mut self, next: usize, visit: Visit) -> Result<()> {
+        let previous = next
             .checked_sub(1)
-            .filter(|_| Arc::ptr_eq(&reader.prepared, &self.phase))
-            .ok_or_else(|| failed("ranked batch has no active source group"))?;
-        let visit = self
-            .visits
-            .get_mut(index)
+            .and_then(|i| self.visits.get_mut(i))
             .ok_or_else(|| failed("ranked batch exceeded its admitted groups"))?;
-        let decoded = reader.active.is_some() || reader.import_reader.is_some();
-        let covered = reader
-            .coverage
-            .as_ref()
-            .is_some_and(|c| c.hit_fields() != 0);
-        self.shared_reads += usize::from(visit.decoded && decoded);
-        self.shared_hits += u64::from(visit.covered && covered);
-        *visit = Visit { decoded, covered };
-        self.next_group = next_group;
+        self.shared_reads += usize::from(previous.decoded && visit.decoded);
+        self.shared_hits += u64::from(previous.covered && visit.covered);
+        *previous = visit;
+        self.next_group = next;
         Ok(())
     }
 

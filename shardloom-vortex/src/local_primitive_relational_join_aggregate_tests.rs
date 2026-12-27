@@ -21,6 +21,9 @@ mod membership_tests;
 #[path = "local_primitive_relational_join_outer_aggregate_tests.rs"]
 mod outer_tests;
 
+#[path = "local_primitive_relational_join_count_tests.rs"]
+mod count_tests;
+
 #[path = "local_primitive_relational_join_aggregate_range_tests.rs"]
 mod range_tests;
 

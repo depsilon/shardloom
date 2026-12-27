@@ -36,6 +36,12 @@ impl From<usize> for BatchDirectory {
 }
 
 impl PreparedColumnarSource {
+    /// Never interpret an unopened directory as an empty source.
+    pub(crate) fn bound_extent(&self) -> Option<u64> {
+        (self.has_bound_regions() || self.indexed_file_batches.is_some())
+            .then(|| self.total_selected_rows())
+    }
+
     /// Ordered replay needs complete coordinates, including a global
     /// origin for every batch. A sample or a table snapshot cannot supply
     /// the same completion evidence as an unrestricted physical source.
@@ -87,8 +93,8 @@ impl PreparedColumnarSource {
         if self.max_rows.is_some() {
             return Ok(None);
         }
-        if self.has_bound_regions() || self.indexed_file_batches.is_some() {
-            return Ok(Some(self.total_selected_rows()));
+        if let Some(rows) = self.bound_extent() {
+            return Ok(Some(rows));
         }
         let Some(count) = self.indexed_group_count() else {
             return Ok(None);

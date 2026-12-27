@@ -6,6 +6,9 @@ use super::{
 };
 use crate::universal_format_io::demanded::{ColumnarReadReport, Ranking};
 
+#[path = "local_primitive_relational_batch_ranked_ranges.rs"]
+mod parallel_ranges;
+
 impl Execution<'_, '_> {
     pub(super) fn consume_ranked(
         &self,
@@ -53,9 +56,12 @@ impl Execution<'_, '_> {
         if state.started.replace(true) {
             return Err(failed("a ranked producer cannot be opened twice"));
         }
-        let ranked = self.rank_phase(&mut rank, context, &mut |array, first, _| {
-            consume.rank(array, first, context)
-        })?;
+        let ranked = match self.try_rank_ranges(&mut rank, state, context, consume, false)? {
+            Some(report) => report,
+            None => self.rank_phase(&mut rank, context, &mut |array, first, _| {
+                consume.rank(array, first, context)
+            })?,
+        };
         // The previous reader and every original batch are closed before the
         // same held generation admits any selected-payload read.
         let positions = consume.select(context, rank.reuse_keys)?;
@@ -64,10 +70,12 @@ impl Execution<'_, '_> {
         }
         let selected_rows = positions.len() as u64;
         rank.select(positions, context)?;
-        let selected =
-            self.rank_phase(&mut rank, context, &mut |array, first, selected_only| {
+        let selected = match self.try_rank_ranges(&mut rank, state, context, consume, true)? {
+            Some(report) => report,
+            None => self.rank_phase(&mut rank, context, &mut |array, first, selected_only| {
                 consume.payload(array, first, selected_only, context)
-            })?;
+            })?,
+        };
         consume.complete()?;
         context.check_cancelled()?;
         source

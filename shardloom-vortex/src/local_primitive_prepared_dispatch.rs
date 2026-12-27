@@ -593,7 +593,7 @@ impl<'a> SortAction<'a> {
                 if consumer.is_some() {
                     context.enable_fsst_matcher_reuse();
                 }
-                let (report, drivers) = execute_sort_in_context(
+                let (report, drivers, _) = execute_sort_in_context(
                     self.request,
                     self.policy,
                     &self.source,
@@ -651,7 +651,7 @@ pub(crate) fn execute_sort_in_context(
     source: &PreparedVortexSource,
     mut consumer: Option<&mut SortConsumer<'_>>,
     context: &crate::resident_session::NativeExecutionContext<'_>,
-) -> Result<(super::VortexLocalPrimitiveExecutionReport, usize)> {
+) -> Result<(super::VortexLocalPrimitiveExecutionReport, usize, usize)> {
     // Request/source identity is admitted before this borrowed call. Do not
     // reacquire metadata admission while the enclosing execution holds it.
     let session = source.retained_session();
@@ -665,55 +665,69 @@ pub(crate) fn execute_sort_in_context(
         .as_ref()
         .ok_or_else(|| failed("sort source is absent"))?;
     let path = source.held_file_path()?;
-    // The sort owns no separate compute pool. Drive provider tasks within
-    // this grant; existing persistent drivers are counted, not duplicated.
-    let (mut scan, drivers) =
-        source.with_admitted_native_execution_temporary_drivers(context, |file, _, _| {
-            let collect = consumer.is_some();
-            let columns =
-                super::projected_column_names(source.dtype(), &request.projection, request.kind)?;
-            let mut consume = |array| {
-                consumer
-                    .as_mut()
-                    .ok_or_else(|| failed("sort sink is absent"))?(array, context)
-            };
-            let mut output = if collect {
-                let fields = columns
-                    .iter()
-                    .map(|name| {
-                        Ok((
-                            name.clone(),
-                            super::completed_result::source_field(source.dtype(), name)?,
-                        ))
-                    })
-                    .collect::<Result<Vec<_>>>()?;
-                Some(super::completed_result::CompletedRows::streaming_native(
-                    fields,
-                    context.memory(),
-                    2048,
-                    context.cancellation().clone(),
-                    context.float_policy(),
-                    &mut consume,
-                )?)
-            } else {
-                None
-            };
-            super::sort_input::read(
-                &[super::partition_file::Source {
-                    uri,
-                    path,
-                    file: std::borrow::Cow::Borrowed(file),
-                    payload_partition: None,
-                }],
-                request,
-                policy,
-                context,
-                columns,
-                output.as_mut(),
-                bounds,
-                1,
-            )
-        })?;
+    let grant = super::sort_input::Grant::prepared(
+        request,
+        policy,
+        context,
+        source,
+        &bounds,
+        consumer.is_some(),
+    )?;
+    let lanes = grant.lanes;
+    let read = |file: &vortex::file::VortexFile| {
+        let collect = consumer.is_some();
+        let columns =
+            super::projected_column_names(source.dtype(), &request.projection, request.kind)?;
+        let mut consume = |array| {
+            consumer
+                .as_mut()
+                .ok_or_else(|| failed("sort sink is absent"))?(array, context)
+        };
+        let mut output = if collect {
+            let fields = columns
+                .iter()
+                .map(|name| {
+                    Ok((
+                        name.clone(),
+                        super::completed_result::source_field(source.dtype(), name)?,
+                    ))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            Some(super::completed_result::CompletedRows::streaming_native(
+                fields,
+                context.memory(),
+                2048,
+                context.cancellation().clone(),
+                context.float_policy(),
+                &mut consume,
+            )?)
+        } else {
+            None
+        };
+        super::sort_input::read(
+            &[super::partition_file::Source {
+                uri,
+                path,
+                file: std::borrow::Cow::Borrowed(file),
+                payload_partition: None,
+            }],
+            request,
+            policy,
+            context,
+            columns,
+            output.as_mut(),
+            bounds,
+            grant,
+        )
+    };
+    let (mut scan, drivers) = if lanes > 1 {
+        // The same source view stays admitted across both phases. Key jobs
+        // retire before the payload reader can acquire background drivers.
+        let scan = source.with_admitted_native_execution(context, |file, _| read(file))?;
+        (scan, context.cpu_lanes().saturating_sub(1))
+    } else {
+        source.with_admitted_native_execution_temporary_drivers(context, |file, _, _| read(file))?
+    };
     let mut summary: serde_json::Value =
         serde_json::from_str(&scan.result_summary).map_err(|error| failed(&error.to_string()))?;
     let work = summary
@@ -722,11 +736,20 @@ pub(crate) fn execute_sort_in_context(
     work.insert("sort_provider_background_workers".into(), drivers.into());
     work.insert(
             "sort_provider_cpu_scope".into(),
-            "same_prepared_source;admitted_grant;temporary_drivers_joined_before_return;no_concurrent_sort_worker_pool;not_measured_utilization_or_io_threads".into(),
+            if lanes > 1 {
+                "same_prepared_source;admitted_grant;key_workers_joined_before_payload_drivers;temporary_drivers_joined_before_return;not_measured_utilization_or_io_threads"
+            } else {
+                "same_prepared_source;admitted_grant;temporary_drivers_joined_before_return;no_concurrent_sort_worker_pool;not_measured_utilization_or_io_threads"
+            }.into(),
         );
     scan.result_summary = summary.to_string();
-    super::sort_rows_report(request, &scan)
-        .map(|report| (report.with_physical_policy(physical), drivers))
+    super::sort_rows_report(request, &scan).map(|report| {
+        (
+            report.with_physical_policy(physical),
+            drivers,
+            lanes.min(scan.scan.arrays_read_count.max(1)),
+        )
+    })
 }
 
 fn failed(message: &str) -> ShardLoomError {

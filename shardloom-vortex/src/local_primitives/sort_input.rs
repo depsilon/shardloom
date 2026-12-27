@@ -107,7 +107,7 @@ pub(super) fn partitioned<'a>(
             outputs,
             output,
             bounds,
-            context.cpu_lanes(),
+            Grant::new(context.cpu_lanes()),
         )
     })
 }
@@ -131,6 +131,74 @@ impl Bounds {
     }
 }
 
+/// A source may lend its CPU grant to key reduction, then reclaim it for
+/// sparse payload reads. Resident drivers that already own lanes stay put.
+pub(super) struct Grant {
+    pub(super) lanes: usize,
+    #[cfg(unix)]
+    pub(super) resume: Option<crate::resident_session::ResidentVortexSession>,
+}
+
+impl Grant {
+    fn new(lanes: usize) -> Self {
+        Self {
+            lanes,
+            #[cfg(unix)]
+            resume: None,
+        }
+    }
+
+    #[cfg(unix)]
+    pub(super) fn prepared(
+        request: &VortexQueryPrimitiveRequest,
+        policy: VortexLocalPrimitiveExecutionPolicy,
+        context: &NativeExecutionContext<'_>,
+        source: &crate::resident_session::PreparedVortexSource,
+        bounds: &Bounds,
+        streaming: bool,
+    ) -> Result<Self> {
+        let envelope = policy.resource_envelope();
+        let lanes = worker_limit(envelope.max_parallelism, context, context.cpu_lanes());
+        let rows = source.file().row_count();
+        let sort = required_sort_rows(request)?;
+        if !streaming
+            || lanes <= 1
+            || rows < super::prepared_relational::ranges::MIN_PARALLEL_ROWS
+            || !super::native_order::bounded_prefix(
+                bounds.retained,
+                usize::try_from(rows).unwrap_or(usize::MAX),
+            )
+            || sort.spill.is_some()
+            || sort.tie_policy == super::VortexSortTiePolicy::All
+        {
+            return Ok(Self::new(1));
+        }
+        for key in &sort.order_by {
+            if !super::completed_result::source_field(source.dtype(), key.column.as_str())?.is_int()
+            {
+                return Ok(Self::new(1));
+            }
+        }
+        // Every active chunk may need a scalar scratch lease. Allow room
+        // for retained candidates and the caller's next chunk as well.
+        let memory = context.memory().snapshot();
+        let available = memory.limit_bytes.saturating_sub(memory.reserved_bytes);
+        let width = sort.order_by.len().saturating_add(1);
+        let bytes = super::sort_memory::scalar_scratch_bytes(bounds.retained.max(2048), width);
+        let lanes = shardloom_exec::pulseweave::flow_inventory_capacity(
+            usize::try_from(rows.div_ceil(2048)).unwrap_or(usize::MAX),
+            lanes,
+            available / 2,
+            bytes,
+        )
+        .max(1);
+        Ok(Self {
+            lanes,
+            resume: (lanes > 1).then(|| source.retained_session()),
+        })
+    }
+}
+
 pub(super) struct Plan<'a> {
     pub(super) request: &'a VortexQueryPrimitiveRequest,
     pub(super) sort: &'a VortexSortRowsRequest,
@@ -142,7 +210,7 @@ pub(super) struct Plan<'a> {
     pub(super) outputs: Vec<String>,
     pub(super) output_indices: Option<Vec<usize>>,
     pub(super) streaming: bool,
-    pub(super) workers: usize,
+    pub(super) grant: Grant,
     first: LocalVortexScanPlan,
     dtype: &'a DType,
 }
@@ -203,7 +271,7 @@ pub(super) fn read(
     outputs: Vec<String>,
     output: Option<&mut CompletedRows<'_>>,
     bounds: Bounds,
-    lanes: usize,
+    mut grant: Grant,
 ) -> Result<LocalVortexRowsScan> {
     context.check_cancelled()?;
     let sort = required_sort_rows(request)?;
@@ -273,10 +341,14 @@ pub(super) fn read(
         uniform,
         spill: spill.is_some(),
     });
-    let workers = if spill.is_some() {
+    grant.lanes = if spill.is_some() {
         1
     } else {
-        worker_limit(policy.resource_envelope.max_parallelism, context, lanes)
+        worker_limit(
+            policy.resource_envelope.max_parallelism,
+            context,
+            grant.lanes,
+        )
     };
     let plan = Plan {
         request,
@@ -289,7 +361,7 @@ pub(super) fn read(
         outputs,
         output_indices,
         streaming,
-        workers,
+        grant,
         first,
         dtype,
     };

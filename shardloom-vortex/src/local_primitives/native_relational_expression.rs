@@ -35,7 +35,11 @@ mod predicate_block;
 
 #[path = "native_relational_expression_reuse.rs"]
 mod reuse;
+#[path = "native_relational_expression_text_membership.rs"]
+mod text_membership;
 
+#[path = "native_relational_expression_decimal.rs"]
+mod decimal;
 #[path = "native_relational_expression_numeric.rs"]
 mod numeric;
 
@@ -523,6 +527,11 @@ impl Expression {
         op: BinaryOp,
         right: &Self,
     ) -> Result<ArrayRef> {
+        if op == BinaryOp::Or
+            && let Some(output) = text_membership::evaluate(self, input, context, completed)?
+        {
+            return Ok(output);
+        }
         if let Some(output) =
             numeric::scalar_operand(self, input, context, completed, left, op, right)?
         {
@@ -533,6 +542,17 @@ impl Expression {
             &right.evaluate_in_scope(input, context, completed)?,
             context,
         )?;
+        if matches!(self.dtype, DType::Decimal(..))
+            && let Some(output) = decimal::binary(
+                (&left_values, &left.dtype),
+                op,
+                (&right_values, &right.dtype),
+                &self.dtype,
+                context,
+            )?
+        {
+            return Ok(output);
+        }
         if let Some(output) =
             numeric::binary(&left_values, op, &right_values, &self.dtype, context)?
         {

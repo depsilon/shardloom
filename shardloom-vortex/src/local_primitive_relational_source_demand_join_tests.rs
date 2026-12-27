@@ -28,6 +28,12 @@ mod join_predicate_tests;
 #[path = "local_primitive_relational_grouped_join_demand_tests.rs"]
 mod grouped_join_demand_tests;
 
+#[path = "local_primitive_relational_group_domain_tests.rs"]
+mod group_domain_tests;
+
+#[path = "local_primitive_relational_probe_domain_tests.rs"]
+mod probe_domain_tests;
+
 #[cfg(debug_assertions)]
 #[path = "local_primitive_relational_source_demand_dictionary_tail_tests.rs"]
 mod dictionary_tail;
@@ -72,7 +78,15 @@ fn join_scans(
 }
 
 fn prepare(fixtures: &[&ParquetFixture], plan: &VortexRelationalPlan) -> PreparedVortexRelational {
-    prepare_relational_with_schema(policy(), |preparation| {
+    prepare_with_resources(fixtures, plan, policy())
+}
+
+fn prepare_with_resources(
+    fixtures: &[&ParquetFixture],
+    plan: &VortexRelationalPlan,
+    resources: VortexLocalPrimitiveExecutionPolicy,
+) -> PreparedVortexRelational {
+    prepare_relational_with_schema(resources, |preparation| {
         for fixture in fixtures {
             let source = LocalColumnarSource::admit(
                 &fixture.path(),

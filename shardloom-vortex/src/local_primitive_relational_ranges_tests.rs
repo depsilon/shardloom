@@ -32,6 +32,34 @@ pub(in crate::local_primitives::prepared_relational) fn observe_handoffs<T>(
 }
 
 #[test]
+fn reduction_budget_includes_the_caller_and_repartitions_every_source_unit() {
+    let session = ResidentVortexSession::new(32 << 20, 5).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let Some(mut plan) = admit(&session, 65_537, 17, 4096, 1, context)? else {
+                return Ok(());
+            };
+            let available = memory.snapshot().limit_bytes - memory.snapshot().reserved_bytes;
+            let initial = plan.workers;
+            assert!(!plan.fit_reduction(available / 2, context));
+            assert_eq!(plan.workers, initial);
+            assert!(plan.fit_reduction(available / 4, context));
+            assert_eq!(plan.workers, 2);
+            assert_eq!(plan.mean_rows, 32_769);
+            assert_eq!(plan.ranges, [0..9, 9..17]);
+            assert!(plan.fit_reduction(1, context));
+            assert_eq!(plan.workers, 2);
+            assert_eq!(
+                plan.ranges.into_iter().flatten().collect::<Vec<_>>(),
+                (0..17).collect::<Vec<_>>()
+            );
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
 fn ordered_ranges_honor_grants_and_release_blocked_senders_before_joining() {
     let session = ResidentVortexSession::new(32 << 20, 4).unwrap();
     let memory = session.memory().clone();

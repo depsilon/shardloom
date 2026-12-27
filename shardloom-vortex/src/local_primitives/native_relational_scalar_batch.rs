@@ -16,6 +16,29 @@ mod tokens;
 #[path = "native_relational_scalar_batch_tests.rs"]
 mod tests;
 
+/// Two literal spans in source order, separated and surrounded by
+/// arbitrary text. The earliest first match leaves the largest possible
+/// suffix. Do not interpret flags, escapes or other regex operators here.
+fn ordered_literals(pattern: &str) -> Option<impl Fn(&str) -> bool + '_> {
+    let middle = pattern
+        .strip_prefix(r"\A(?s:.*)")?
+        .strip_suffix(r"(?s:.*)\z")?;
+    let (first, second) = middle.split_once("(?s:.*)")?;
+    for span in [first, second] {
+        if span.is_empty() || span.bytes().any(|b| br"\.^$|?*+()[]{}".contains(&b)) {
+            return None;
+        }
+    }
+    let before = memchr::memmem::Finder::new(first.as_bytes());
+    let after = memchr::memmem::Finder::new(second.as_bytes());
+    Some(move |text: &str| {
+        let bytes = text.as_bytes();
+        before
+            .find(bytes)
+            .is_some_and(|start| after.find(&bytes[start + first.len()..]).is_some())
+    })
+}
+
 impl Function {
     pub(in crate::local_primitives) fn evaluate_prepared(
         &self,
@@ -48,7 +71,53 @@ impl Function {
             // into the non-null result would silently drop that bucket.
             return expression.build(rows, context, value).map(Some);
         }
+        if matches!(self, Self::Substr | Self::Left | Self::Right) {
+            return self.prepared_window(expression, columns, rows, context);
+        }
         self.prepared_text(expression, columns, rows, context)
+    }
+
+    // A dictionary can share one transformed value per code only when
+    // every live row uses exactly the same valid character bounds.
+    fn prepared_window(
+        &self,
+        expression: &Expression,
+        columns: &[KeyColumn],
+        rows: usize,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Option<ArrayRef>> {
+        let (Kind::Function { args, .. }, [KeyColumn::Variable(values), ..]) =
+            (&expression.kind, columns)
+        else {
+            return Ok(None);
+        };
+        let width = if matches!(self, Self::Substr) { 3 } else { 2 };
+        if rows == 0
+            || !values.is_utf8()
+            || columns.len() != width
+            || args.len() != width
+            || !args[1..].iter().all(|arg| {
+                matches!(&arg.kind, Kind::Literal(value) if value.is_valid() && value.dtype().is_int())
+            })
+        {
+            return Ok(None);
+        }
+        let Ok(window) = self.text_window(|index| super::integer(&columns[index].cell(0)?)) else {
+            return Ok(None);
+        };
+        #[cfg(all(test, debug_assertions))]
+        super::super::super::native_relational_observation::record(|counts| {
+            counts.expression_prepared_utf8_batches += 1;
+        });
+        dictionary::Output::prepare(values, rows, context)?
+            .build(expression, context, |row| {
+                record_row();
+                Ok(match values.utf8_at(row)? {
+                    None => Value::Null,
+                    Some(text) => Value::Text(Cow::Borrowed(window.apply(text))),
+                })
+            })
+            .map(Some)
     }
 
     fn prepared_text(
@@ -129,13 +198,18 @@ impl Function {
             }),
             Self::Regex(regex) => {
                 let pattern = pattern.expect("regex keeps its prepared pattern argument");
+                let ordered = ordered_literals(regex.as_str());
                 build!(
                     row,
                     text,
                     Ok(if pattern.is_null(row)? {
                         Value::Null
                     } else {
-                        Value::Bool(regex.is_match(text))
+                        Value::Bool(
+                            ordered
+                                .as_ref()
+                                .map_or_else(|| regex.is_match(text), |matches| matches(text)),
+                        )
                     })
                 )
             }

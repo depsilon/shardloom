@@ -350,7 +350,7 @@ impl BatchRowSelection {
         Self::Contiguous { first, rows }
     }
 
-    pub(super) fn first_row(&self) -> u64 {
+    pub(crate) fn first_row(&self) -> u64 {
         match self {
             Self::Contiguous { first, .. } => *first,
             Self::Bits { base, .. } => *base,

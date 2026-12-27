@@ -19,6 +19,142 @@ fn guarded(kind: Kind, side: Side) -> Spec {
     spec
 }
 
+fn partially_counted_dictionary(
+    binding: &Spec,
+    notes: &ArrayRef,
+    context: &NativeExecutionContext<'_>,
+) -> Result<()> {
+    use vortex::array::arrays::VarBinArray;
+    let keys = |n: usize| PrimitiveArray::from_iter(std::iter::repeat_n(1_i64, n)).into_array();
+    // Only the first note is referenced in this dictionary.
+    // A scalar kernel may check the whole domain while preparing it.
+    let dictionary = vortex::array::arrays::DictArray::try_new(
+        PrimitiveArray::from_iter([0_u8, 0]).into_array(),
+        notes.clone(),
+    )
+    .unwrap()
+    .into_array();
+    let mut partial = Join::new(binding, context.memory())?;
+    let target = partial.bind_counts(CountTarget::All, context)?.unwrap();
+    for source in [
+        VarBinArray::from(vec!["yes", "no"]).into_array(),
+        dictionary,
+    ] {
+        partial.hold_build(
+            StructArray::from_fields(&[("key", keys(2)), ("note", source)])
+                .unwrap()
+                .into_array(),
+            context,
+        )?;
+    }
+    partial.resolve_count_condition(target, context, 2)?;
+    partial.finish_build(None, context)?;
+    if let Some(counts) = partial.counts() {
+        let key = counts.keys.lookup(&partial.index, 1, context)?.unwrap();
+        assert_eq!(*counts.keys.value(key), 3);
+    } else {
+        let mut hits = vec![];
+        let left = Batch::new(
+            StructArray::from_fields(&[("key", keys(1))])
+                .unwrap()
+                .into_array(),
+            &binding.left_keys,
+            context,
+        )?;
+        partial.consume_condition(&left, context, 2, &mut |_, b| {
+            hits.push(b);
+            Ok(())
+        })?;
+        assert_eq!(hits, [Some(0), Some(2), Some(3)]);
+    }
+
+    Ok(())
+}
+
+#[test]
+fn count_condition_declines_an_invalid_build_without_exposing_unmatched_text() {
+    use vortex::array::{
+        ArrayParts,
+        arrays::{VarBin, VarBinArray},
+        scalar::Scalar,
+    };
+    let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
+    let dtype = DType::Utf8(Nullability::NonNullable);
+    let mut binding = spec(Kind::Left);
+    binding.right_key_fields[0].1 = DType::Primitive(PType::I64, Nullability::Nullable);
+    let note = Expression::new(dtype.clone(), Expr::Column("right.note".into()));
+    let literal = Expression::new(dtype.clone(), Expr::Literal(Scalar::from("yes")));
+    binding.condition = Some(std::sync::Arc::new(Condition {
+        fields: vec![("right.note".into(), dtype.clone())],
+        columns: vec![(Side::Right, "note".into())],
+        expression: Expression::new(
+            DType::Bool(Nullability::NonNullable),
+            Expr::Compare(Box::new(note), ComparisonOp::Eq, Box::new(literal)),
+        ),
+    }));
+    let before = session.memory().snapshot().reserved_bytes;
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let input =
+                |keys: Vec<Option<i64>>| PrimitiveArray::from_option_iter(keys).into_array();
+            let probe = |key| {
+                StructArray::from_fields(&[("key", input(vec![Some(key)]))])
+                    .unwrap()
+                    .into_array()
+            };
+            let invalid = VarBinArray::from(vec![&b"yes"[..], &b"\xff"[..]]);
+            let slots = invalid.slots().iter().cloned().collect();
+            let notes = VarBinArray::try_from_parts(ArrayParts::new(
+                VarBin,
+                dtype.clone(),
+                2,
+                invalid.into_data(),
+                slots,
+            ))
+            .unwrap()
+            .into_array();
+            partially_counted_dictionary(&binding, &notes, context)?;
+            let right = StructArray::from_fields(&[
+                ("key", input(vec![Some(2), Some(3)])),
+                ("note", notes),
+            ])
+            .unwrap()
+            .into_array();
+            let mut join = Join::new(&binding, context.memory())?;
+            let deferred = join.bind_counts(CountTarget::All, context)?.unwrap();
+            let mut ordinary = Join::new(&binding, context.memory())?;
+            ordinary.build(right.clone(), context, 1)?;
+            ordinary.finish_build(None, context)?;
+            join.hold_build(right, context)?;
+            join.resolve_count_condition(deferred, context, 1)?;
+            join.finish_build(None, context)?;
+            assert!(join.count_bound().is_none());
+            let mut seen = Vec::new();
+            for key in [2, 4, 3] {
+                let left = Batch::new(probe(key), &binding.left_keys, context)?;
+                let result = join.consume_condition(&left, context, 1, &mut |_, b| {
+                    seen.push(b);
+                    Ok(())
+                });
+                if key == 3 {
+                    let error = result.unwrap_err().to_string();
+                    let control = ordinary
+                        .consume_condition(&left, context, 1, &mut |_, _| Ok(()))
+                        .unwrap_err()
+                        .to_string();
+                    assert_eq!(error, control);
+                    assert!(error.contains("utf-8"), "{error}");
+                } else {
+                    result?;
+                }
+            }
+            assert_eq!(seen, [Some(0), None]);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.memory().snapshot().reserved_bytes, before);
+}
+
 fn flagged(rows: &[(Option<u64>, u32, Option<bool>)]) -> ArrayRef {
     StructArray::new(
         FieldNames::from(["key", "id", "skip"]),

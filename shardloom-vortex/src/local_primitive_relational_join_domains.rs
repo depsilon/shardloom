@@ -8,6 +8,7 @@ use super::{
 };
 use crate::local_primitives::{
     native_relational_expression::PREPARATION_BYTES, native_relational_join::Spec,
+    native_relational_probe_filter::ProbeRuntimeFilter,
 };
 use shardloom_core::ComparisonOp;
 
@@ -33,16 +34,65 @@ fn equality(expr: &BoundExpression) -> Option<(&str, &BoundExpression, &BoundExp
     .then_some((name, column, value))
 }
 
+/// Convert only domains we just derived from bounded, typed equalities.
+/// Lower through the scan provider once, using the join's output names.
+/// Runtime filters will follow the actual sides and aliases after ordering.
+pub(super) fn deferred(
+    spec: &Spec,
+    domains: &[BoundExpression],
+) -> Option<std::sync::Arc<[ProbeRuntimeFilter]>> {
+    let mut filters = Vec::new();
+    for expr in domains {
+        let mut first = expr;
+        while let Kind::Binary(left, BinaryOp::Or, _) = &first.kind {
+            first = left;
+        }
+        let (name, column, _) = equality(first)?;
+        // Only text needs a held-value proof. Keep potentially unbounded
+        // scalar copies out of the optional runtime predicate.
+        if !matches!(column.dtype, DType::Utf8(_)) || !short_alternatives(expr) {
+            continue;
+        }
+        let (_, dtype) = spec.fields.iter().find(|(output, _)| output == name)?;
+        let source = DType::struct_(
+            [(name.to_owned(), dtype.clone())],
+            super::Nullability::NonNullable,
+        );
+        let aliases = [(name.to_owned(), name.to_owned())].into();
+        if let Some((predicate, false)) =
+            super::provider::scan_predicate(expr, &aliases, &source, None)
+        {
+            filters.push(ProbeRuntimeFilter {
+                probe_columns: vec![name.to_owned()],
+                key_predicate: Some(predicate),
+                membership: None,
+                empty_build: false,
+            });
+        }
+    }
+    (!filters.is_empty()).then(|| filters.into())
+}
+
+fn short_alternatives(expr: &BoundExpression) -> bool {
+    if let Kind::Binary(left, BinaryOp::Or, right) = &expr.kind {
+        return short_alternatives(left) && short_alternatives(right);
+    }
+    let Some((_, _, value)) = equality(expr) else {
+        return false;
+    };
+    matches!(&value.kind, Kind::Literal(scalar) if matches!(scalar.dtype(), DType::Utf8(_)) && scalar.as_utf8().value().is_some_and(|val| val.as_str().len() <= 128))
+}
+
 impl Binder<'_> {
-    pub(super) fn allows_join_domains(&self, node: &Node) -> bool {
+    pub(super) fn allows_join_domains(&self, node: &Node, require_proof: bool) -> bool {
         match &node.kind {
             NodeKind::Join { left, right, spec } => {
                 matches!(spec.kind, JoinKind::Inner | JoinKind::Cross)
                     && spec.asof.is_none()
                     && spec.condition.is_none()
                     && spec.retained.is_none()
-                    && self.allows_join_domains(left)
-                    && self.allows_join_domains(right)
+                    && self.allows_join_domains(left, require_proof)
+                    && self.allows_join_domains(right, require_proof)
             }
             // A private columnar scan validates the typed batch on intake.
             // No caller-owned producer or computed expression may be skipped.
@@ -67,10 +117,11 @@ impl Binder<'_> {
                 ..
             } => {
                 self.projection_scope(node).is_some()
-                    && node
-                        .fields
-                        .iter()
-                        .all(|(name, _)| self.infallible_held_field(node, name))
+                    && (!require_proof
+                        || node
+                            .fields
+                            .iter()
+                            .all(|(name, _)| self.infallible_held_field(node, name)))
             }
             _ => false,
         }

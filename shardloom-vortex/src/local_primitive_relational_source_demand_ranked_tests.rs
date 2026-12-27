@@ -339,7 +339,15 @@ fn ranked_demand_stable_rich_values_offsets_and_zero_prefix_reduce_actual_chunk_
 }
 
 fn wide_integers(score: impl Fn(i64) -> Option<i64> + Copy) -> ParquetFixture {
-    let rows = 0..2048_i64;
+    integer_groups(2048, 512, score)
+}
+
+fn integer_groups(
+    count: i64,
+    group: usize,
+    score: impl Fn(i64) -> Option<i64> + Copy,
+) -> ParquetFixture {
+    let rows = 0..count;
     ParquetFixture::with_batch_rows(
         RecordBatch::try_from_iter(vec![
             (
@@ -365,8 +373,100 @@ fn wide_integers(score: impl Fn(i64) -> Option<i64> + Copy) -> ParquetFixture {
         ])
         .unwrap(),
         EnabledStatistics::Chunk,
-        512,
+        group,
     )
+}
+
+#[test]
+fn ranked_demand_parallel_keys_and_sparse_payloads_preserve_coverage_and_aliases() {
+    use super::track_a_tests::with_parallelism;
+    let rows = 32_771_i64;
+    let score = |id: i64| (id % 829 != 0).then_some(id % 113);
+    let fixture = integer_groups(rows, 4096, score);
+    let projected = project(
+        fixture.scan(&[], None),
+        &[
+            ("a", "a"),
+            ("score", "s"),
+            ("id", "i"),
+            ("score", "alias"),
+            ("b", "b"),
+        ],
+    );
+    let plan = limit(
+        sorted(projected, vec![key("s", true, NullOrder::First)]),
+        7,
+        103,
+    );
+    let mut order = (0..rows).collect::<Vec<_>>();
+    order.sort_by_key(|&id| score(id).map(std::cmp::Reverse));
+    let expected = order[7..110]
+        .iter()
+        .map(|&id| {
+            json!({
+                "a": (id % 3 != 0).then_some(id * 19), "s":score(id),"alias":score(id),"i":id,
+                "b":u64::MAX-id.unsigned_abs(),
+            })
+        })
+        .collect::<Vec<_>>();
+    for lanes in [1, 2, 4] {
+        let prepared = fixture.prepare_with_policy(&plan, with_parallelism(lanes, 128 << 20));
+        let memory = prepared.session.shared_memory_pool();
+        let cancellation = CancellationToken::default();
+        for pass in 0..3 {
+            let result = prepared.collect_jsonl(&cancellation).unwrap();
+            assert_eq!(json_rows(&result), expected);
+            let cert = &result.execution.native_io_certificate;
+            assert!(cert.is_certified() && !cert.fallback_attempted);
+            let input = result.execution.input.as_ref().unwrap();
+            let workers = shardloom_exec::compute_pool::bounded_cpu_parallelism(lanes) as u64;
+            assert_eq!(
+                (input.operator_workers, input.source_workers),
+                (workers, workers)
+            );
+            assert_eq!((input.ranked_sources, input.ranked_selected_rows), (1, 110));
+            assert_eq!(
+                (input.ranked_rank_columns, input.columnar_projected_columns),
+                (1, 4)
+            );
+            assert_eq!(
+                input.ordering_prefix_rows_validated,
+                u64::try_from(rows).unwrap()
+            );
+            assert_eq!(
+                input.ranked_rank_rows,
+                if pass == 0 {
+                    u64::try_from(rows).unwrap()
+                } else {
+                    0
+                }
+            );
+            assert_eq!(input.ranked_payload_rows, if pass == 2 { 0 } else { 110 });
+            assert_eq!(
+                input.columnar_row_groups_read,
+                if pass == 0 {
+                    9
+                } else if pass == 1 {
+                    8
+                } else {
+                    0
+                }
+            );
+            if workers > 1 {
+                assert_eq!(input.parallel_range_tasks, workers * 3);
+            }
+            if pass == 1 {
+                let local = prepared.batch_sources[0].local.as_ref().unwrap();
+                let names = ["id", "a", "b"].map(|s| ColumnRef::new(s).unwrap());
+                local
+                    .source
+                    .realize_native_columns(&prepared.session, &names, &cancellation)
+                    .unwrap();
+            }
+        }
+        drop(prepared);
+        assert_eq!(memory.snapshot().reserved_bytes, 0);
+    }
 }
 
 #[test]

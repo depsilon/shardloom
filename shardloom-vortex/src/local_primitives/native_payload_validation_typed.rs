@@ -297,6 +297,22 @@ pub(in super::super) fn prove_selection(
     rows: Rows<'_>,
     context: &NativeExecutionContext<'_>,
 ) -> Result<bool> {
+    // A checked identity selection is represented by Rows::All, even
+    // when the caller originally supplied a vector of match positions.
+    if matches!(column.dtype(), DType::Decimal(..))
+        && (matches!(rows, Rows::All(len) if len == column.len())
+            || matches!(rows, Rows::Native(_)) && rows.all_present())
+    {
+        if !super::super::decimal::selected_coefficients(column, rows, context)? {
+            return Ok(false);
+        }
+        check_blocks(rows.len(), context)?;
+        #[cfg(all(test, debug_assertions))]
+        super::super::super::native_relational_observation::record(|counts| {
+            counts.decimal_width_proved_rows += rows.len() as u64;
+        });
+        return Ok(true);
+    }
     if !matches!(rows, Rows::Native(_)) || !rows.all_present() {
         return Ok(false);
     }
@@ -440,6 +456,78 @@ mod tests {
     use super::{CHECK_INTERVAL, bounded_bytes, check_blocks};
     use crate::resident_session::ResidentVortexSession;
     use shardloom_exec::compute_pool::CancellationToken;
+
+    #[test]
+    fn nested_decimal_proofs_check_visible_codes_only_and_stop_at_opaque_layers() {
+        use super::super::super::{Rows, decimal::selected_coefficients};
+        use vortex::{
+            array::{
+                ArrayRef, IntoArray as _,
+                arrays::{DictArray, PrimitiveArray},
+                dtype::DecimalDType,
+            },
+            encodings::decimal_byte_parts::DecimalByteParts,
+        };
+        let layer = |values: ArrayRef| {
+            DictArray::try_new(
+                PrimitiveArray::from_iter([1_u16, 0, 0]).into_array(),
+                values,
+            )
+            .unwrap()
+            .into_array()
+        };
+        let as_decimal = |array, precision| {
+            DecimalByteParts::try_new(array, DecimalDType::new(precision, 0))
+                .unwrap()
+                .into_array()
+        };
+        let session = ResidentVortexSession::new(1 << 20, 1).unwrap();
+        let memory = session.memory().clone();
+        let token = CancellationToken::default();
+        session
+            .with_native_execution_context(&token, |context| {
+                let nested = layer(layer(PrimitiveArray::from_iter([3_i32, 4]).into_array()));
+                let values = as_decimal(nested.clone(), 15);
+                let picked = Rows::Indexed(&[Some(2), Some(2), Some(0)]);
+                assert!(selected_coefficients(&values, picked, context)?);
+                let outer = layer(layer(as_decimal(
+                    PrimitiveArray::from_iter([3_i32, 4]).into_array(),
+                    15,
+                )));
+                assert!(selected_coefficients(&outer, picked, context)?);
+                assert!(!selected_coefficients(&layer(outer), picked, context)?);
+                let wide = layer(layer(as_decimal(
+                    PrimitiveArray::from_iter([3_i32, 4]).into_array(),
+                    9,
+                )));
+                assert!(!selected_coefficients(&wide, picked, context)?);
+                assert!(!selected_coefficients(
+                    &as_decimal(nested.clone(), 9),
+                    picked,
+                    context
+                )?);
+                assert!(!selected_coefficients(
+                    &as_decimal(layer(nested), 15),
+                    picked,
+                    context
+                )?);
+                assert!(!selected_coefficients(
+                    &values,
+                    Rows::Indexed(&[None]),
+                    context
+                )?);
+                assert!(!selected_coefficients(
+                    &values,
+                    Rows::Indexed(&[Some(3)]),
+                    context
+                )?);
+                token.cancel();
+                selected_coefficients(&values, picked, context).map(drop)
+            })
+            .unwrap_err();
+        drop(session);
+        assert_eq!(memory.snapshot().reserved_bytes, 0);
+    }
 
     #[test]
     fn selected_views_prove_only_representable_totals_and_keep_cancellation() {
