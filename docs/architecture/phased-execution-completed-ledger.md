@@ -23,6 +23,122 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 filtered set workers on December 27
+
+- [x] [Count filtered sets using shared membership](../benchmarks/overall-workload-2026-12-22/shared-set-membership/README.md)
+  on `84a8eecb1`. All 444 checks passed. Parquet fell from 6.536973
+  to 6.481920 s from declaration through Arrow return. Both set
+  requests improved on all inputs. Direct Vortex rose overall.
+- [x] Restore both predicates when spill is granted after binding in
+  `75faf297b`. Retain the earlier non-spill measurements separately.
+- [x] [Measure each worker setting](../benchmarks/overall-workload-2026-12-22/worker-scaling-sets/README.md).
+  All 1,332 answers passed. Set requests averaged 87.3% with four
+  workers and 73.2% on automatic. All calls averaged 82.1% and 64.5%
+  respectively. CPU scaling stays first.
+
+#### Item 20 physical range handoff on December 27
+
+- [x] [Overlap decoding and reduction on the shared pool](../benchmarks/overall-workload-2026-12-22/shared-range-balance/README.md)
+  on `83942f5a4`. All 444 answers passed. The Parquet decision clock
+  fell from 6.680262 to 6.536973 s. The change preserves input order
+  and needs one cursor and one summary per admitted physical unit.
+- [x] [Check CPU use at one, four and automatic](../benchmarks/overall-workload-2026-12-22/worker-scaling-balance/README.md).
+  All 1,332 answers passed. ORC rose from 72.1% to 73.9% at four
+  workers and from 50.0% to 52.7% on automatic. Overall use reached
+  81.2% and 63.7%. Keep CPU scaling first.
+
+#### Item 20 filtered join workers on December 26
+
+- [x] [Keep proven filters and compact summaries on workers](../benchmarks/overall-workload-2026-12-22/shared-filtered-build-workers/README.md)
+  on `2eb8588ea`. All 444 answers verified. The Parquet decision clock
+  fell from 6.681169 to 6.680262 s. The change is too small to establish
+  a general speedup from one observation.
+- [x] [Verify one, four and automatic settings](../benchmarks/overall-workload-2026-12-22/worker-scaling-filters/README.md).
+  All 1,332 answers passed. Average CPU use was 80.9% at four workers
+  and 63.0% on automatic. Keep both targets open.
+
+#### Item 20 worker-built integer positions on December 26
+
+- [x] [Index mixed keys over retained batches](../benchmarks/overall-workload-2026-12-22/shared-integer-build-positions/README.md)
+  on `51b3e53cb`. All 444 results verified. The 111 Parquet requests
+  fell from 6.763222 to 6.681169 s for SQL through Arrow.
+- [x] [Verify the three worker settings](../benchmarks/overall-workload-2026-12-22/worker-scaling-positions/README.md).
+  All 1,332 answers verified. Worker use averaged 80.7% at four and
+  62.3% on automatic. At both settings 52 calls reported one operator
+  worker. Keep the CPU target open.
+
+#### Item 20 nested input CPU check and join directories on December 26
+
+- [x] [Verify 1,332 calls on the retained nested input build](../benchmarks/overall-workload-2026-12-22/worker-scaling-nested/README.md).
+  The full SQL-to-Arrow averages were 79.9% at four workers and 61.7%
+  on automatic. Reaching the lane limit for one operator still leaves
+  substantial unused CPU time elsewhere in the same request.
+- [x] [Drop the ordered directory merge](../benchmarks/overall-workload-2026-12-22/shared-join-directories/README.md).
+  All 444 answers verified. The Parquet workflow rose by 14.268 ms.
+  Keep the CPU priority open on the retained build.
+
+#### Item 20 nested input workers on December 26
+
+- [x] [Let nested consumers share one completed source](../benchmarks/overall-workload-2026-12-22/shared-prefilled-ranges/README.md)
+  under the active worker and memory grants. Verified 444 answers.
+  Parquet SQL through Arrow fell from 6.835060 to 6.763222 s. Direct
+  Vortex rose by 48.520 ms. The workload clock does not measure CPU.
+  Keep the CPU target open until both settings have measured evidence.
+
+#### Item 20 CPU recheck and shared sets on December 26
+
+- [x] [Verify all 1,332 calls at three worker settings](../benchmarks/overall-workload-2026-12-22/worker-scaling-joins/README.md)
+  on `7e005e540`. The process averaged 3.18 cores at four workers and
+  6.11 cores on automatic. All answers and resource limits verified.
+  The 90% utilization target remains open.
+- [x] [Drop the filtered count rewrite](../benchmarks/overall-workload-2026-12-22/shared-set-counts/README.md).
+  All 444 answers passed. Parquet SQL through Arrow rose from
+  6.835060 to 6.870670 s. The intersection used three distinct states.
+
+#### Item 20 join key workers on December 26
+
+- [x] [Build membership and grouped join counts on workers](../benchmarks/overall-workload-2026-12-22/shared-witness-partials/README.md)
+  across all five public entry points. Verified 444 answers. Parquet SQL
+  through Arrow fell from 6.901606 to 6.835060 s. Direct Vortex rose by
+  75.080 ms overall. The three affected join controls improved together
+  on every input.
+
+#### Item 20 text payload ranking on December 26
+
+- [x] [Rank integer keys carrying text or binary payloads on bounded workers](../benchmarks/overall-workload-2026-12-22/text-prefix-workers/README.md)
+  and transfer winners in stable order. The 48 independent controls
+  used one, two or four operator workers under the corresponding cap.
+  Verified 444 answers. Parquet SQL through Arrow fell from 7.199101 to
+  6.901606 s. Verify CPU occupancy separately from worker counts.
+
+#### Item 20 worker group limits on December 26
+
+- [x] [Reduce fully ordered groups on workers](../benchmarks/overall-workload-2026-12-22/shared-group-prefixes/README.md)
+  before combining their totals. The mixed-key control sent 28 groups
+  per worker with 23 requested rows and an offset of five. Verified
+  444 answers. Parquet SQL through Arrow fell from 7.358045 to 7.199101 s.
+  Ordering by a measure still needs all contributions.
+
+#### Item 20 retained join records on December 26
+
+- [x] [Prepared join keys and owned records on admitted workers](../benchmarks/overall-workload-2026-12-22/shared-build-ranges/README.md)
+  for ordinary joins and joins feeding aggregates. Four workers
+  participated on controls that reported one before. Verified 444
+  answers. Parquet SQL through Arrow fell from 7.583848 to 7.358045 s.
+  Process CPU needs a separate measurement.
+
+#### Item 20 operation grants and workflow scaling on December 26
+
+- [x] [Repaired the grant](../benchmarks/overall-workload-2026-12-22/shared-worker-grants/README.md)
+  on aggregate rescans, provider drivers and nested callbacks. The same
+  retained aggregate followed grants of one, two and four. Metadata
+  answers requested no temporary provider drivers. The original timing
+  loss stays visible. The verified repair becomes the next parent.
+- [x] [Verified all 1,332 workflow observations](../benchmarks/overall-workload-2026-12-22/worker-scaling/README.md)
+  across 72 sessions on Parquet, direct Vortex, ORC and IPC. The
+  independent CPU measurements show unfilled capacity and requests
+  where extra CPU made the workflow slower. Scaling remains open.
+
 #### Item 20 bounded ordering and source handoff on December 26
 
 - [x] The [ordering trial](../benchmarks/overall-workload-2026-12-22/shared-prefix-workers/README.md)

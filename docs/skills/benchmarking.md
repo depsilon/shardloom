@@ -312,6 +312,13 @@ Keep the known cast difference out of cross-engine ratios and verify
 each defined result. Limit constrained-memory ratios to engines with a configured
 budget. Preserve existing authorization requirements.
 
+The December 26 maintainer clarification keeps verified correctness
+fixes independently of the performance cutoff. Reproduce the defect,
+check the correction and record the original timing result separately.
+Advance the comparison parent to the repaired build. Optional performance
+changes still need the complete workflow comparison. See the
+[worker grant correction](../benchmarks/overall-workload-2026-12-22/shared-worker-grants/README.md).
+
 Keep the generated timing verdict separate from a decision to restore
 coverage. On December 23 the maintainer retained the [combined build](../benchmarks/overall-workload-2026-12-22/shared-ranges/README.md)
 as the next parent for its seven additional direct Vortex answers. Its

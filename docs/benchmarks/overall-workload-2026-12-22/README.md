@@ -1,7 +1,7 @@
 # Overall workload, December 22
 
-The [shared prefix workers](shared-prefix-workers/README.md) build is the
-current four-input reference. The [timing table](shared-prefix-workers/timings.md)
+The [shared set membership](shared-set-membership/README.md) build is the
+current four-input reference. The [timing table](shared-set-membership/timings.md)
 covers all 111 statements per input, plus the 109 answers comparable
 across all four engines. Every row below keeps the original timing
 decision and links to its own parent and measurements.
@@ -35,8 +35,31 @@ decision and links to its own parent and measurements.
 | [Ordered decimal groups](shared-ordered-partials/README.md) | Parallel ordered witnesses | 7.512482 | 7.904900 | Retain |
 | [Shared join chains](shared-chain-reductions/README.md) | Ordered decimal groups | 7.189656 | 7.584264 | Retain |
 | [Shared prefix workers](shared-prefix-workers/README.md) | Shared join chains | 7.077431 | 7.473341 | Retain |
+| [Shared worker grants](shared-worker-grants/README.md) | Shared prefix workers | 7.170469 | 7.583848 | Keep fix, timing loss preserved |
+| [Shared build ranges](shared-build-ranges/README.md) | Shared worker grants | 6.962321 | 7.358045 | Retain |
+| [Shared group prefixes](shared-group-prefixes/README.md) | Shared build ranges | 6.791489 | 7.199101 | Retain |
+| [Text prefix workers](text-prefix-workers/README.md) | Shared group prefixes | 6.504841 | 6.901606 | Retain |
+| [Shared witness partials](shared-witness-partials/README.md) | Text prefix workers | 6.436335 | 6.835060 | Retain |
+| [Shared set counts](shared-set-counts/README.md) | Shared witness partials | 6.469429 | 6.870670 | Drop |
+| [Shared nested reads](shared-prefilled-ranges/README.md) | Shared witness partials | 6.361249 | 6.763222 | Retain |
+| [Shared join directories](shared-join-directories/README.md) | Shared nested reads | 6.375128 | 6.777490 | Drop |
+| [Shared integer build positions](shared-integer-build-positions/README.md) | Shared nested reads | 6.282434 | 6.681169 | Retain |
+| [Shared filtered build workers](shared-filtered-build-workers/README.md) | Shared integer build positions | 6.281238 | 6.680262 | Retain |
+| [Shared range balance](shared-range-balance/README.md) | Shared filtered build workers | 6.148731 | 6.536973 | Retain |
+| [Shared set membership](shared-set-membership/README.md) | Shared range balance | 6.089032 | 6.481920 | Retain |
 
 ### CPU and parallelism
+
+The [nested input check](worker-scaling-nested/README.md) verified
+1,332 calls. Four workers averaged 79.9% and automatic averaged
+61.7%. Most unused capacity occurred during collection on calls
+that reached the full operator worker limit at some point.
+
+The [worker recheck](worker-scaling-joins/README.md) covers the same
+111 calls on each of four inputs after four retained changes. With four
+workers, CPU use rose from 70.4% to 79.5%. With ten available on
+automatic, it rose from 49.9% to 61.1%. The [first scaling run](worker-scaling/README.md)
+supplies the one-worker, four-worker and automatic reference.
 
 The [December 26 CPU diagnostic](worker-occupancy/README.md) measures
 all 111 calls with four workers and automatic settings across the four
