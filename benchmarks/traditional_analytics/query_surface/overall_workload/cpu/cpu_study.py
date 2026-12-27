@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""One pair of unscored, supervised, full-workflow CPU observations per engine and input."""
+"""One unscored full-workflow CPU observation per admitted policy, engine and input."""
 from __future__ import annotations
 
 import argparse
@@ -11,9 +11,34 @@ import sys
 TOP = Path.cwd()
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(TOP / "scripts"), str(TOP / "benchmarks/traditional_analytics")]
-from query_surface.overall_workload import run, inputs, score
+from query_surface.overall_workload import inputs, score
 from query_surface.overall_workload.packet import ENGINES, read, key, digest
 from native_workflow_protocol import strict_json
+
+
+# The original two-policy receipts remain reproducible at their recorded revision.
+PAIRED_DIAGNOSTIC = {
+    "cpu_worker.py": "d6091621e9e77a742d4d6b1efa29a25bfcb5321b84f4cca93a4536af4515ef07",
+    "cpu_study.py": "d27a46846ecf23bbd1dd73a270a1e8a311e334b40675d9b40cc52ce2682a0de6",
+}
+
+
+def policies(engine, scaling):
+    if scaling and engine != "ShardLoom":
+        raise ValueError("single-worker comparison requires ShardLoom")
+    return {**({"one": 1} if scaling else {}), "four": 4, "auto": "omit parallelism overrides in child"}
+
+
+def validate_grant(fields, mode, available, budget_mib):
+    grant = {"one": 1, "four": 4, "auto": available}[mode]
+    budget = budget_mib * 1024**2
+    if (int(fields["execution_resource_admitted_max_parallelism"]) != grant
+            or int(fields["execution_resource_admitted_memory_bytes"]) != budget
+            or not 0 <= int(fields["execution_resource_observed_native_peak_reserved_bytes"]) <= budget
+            or fields["execution_resource_parallelism_origin"] != ("automatic" if mode == "auto" else "context")
+            or any(not 1 <= int(fields[name]) <= grant for name in
+                   ("native_relational_source_workers", "native_relational_operator_workers"))):
+        raise ValueError("worker or memory grant violated")
 
 
 def validate_clocks(item, keys, total, mode):
@@ -60,16 +85,13 @@ def verify(packet, answers, seal, rows, sessions, samples, mode, available):
         if engine in ("ShardLoom", "Polars"):
             validate_clocks(v, ("declaration", "collect", "arrow_export"), "sql_to_arrow", mode)
         if engine == "ShardLoom":
-            f = v["fields"]
-            grant = 4 if mode == "four" else available
-            if (int(f["execution_resource_admitted_max_parallelism"]) != grant
-                    or int(f["execution_resource_admitted_memory_bytes"]) != c["budget_mib"] * 1024**2
-                    or f["execution_resource_parallelism_origin"] != ("context" if mode == "four" else "automatic")):
-                raise ValueError(("resource evidence", key(c)))
+            validate_grant(v["fields"], mode, available, c["budget_mib"])
     return counts
 
 
 def main():
+    from query_surface.overall_workload import run
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path)
     parser.add_argument("root", type=Path)
@@ -82,9 +104,11 @@ def main():
     parser.add_argument("--format", choices=inputs.KINDS)
     parser.add_argument("--manifest")
     parser.add_argument("--check", action="store_true")
+    parser.add_argument("--scaling", action="store_true", help="include a single-worker ShardLoom control")
     args = parser.parse_args()
     if not args.label.isalnum() or args.available <= 1 or args.engine not in ENGINES:
         raise ValueError("invalid label, hardware, or engine")
+    modes = policies(args.engine, args.scaling)
     root = args.root.absolute()
     packet = read(args.archive)
     output = HERE / args.label
@@ -103,7 +127,7 @@ def main():
                     or original["comparison"]["packages"] != seal["comparison"]["packages"]):
                 raise ValueError("package identity differs from local baseline")
         return dict(seal=seal, diagnostic={p.name: digest(p) for p in (run.WORKER, Path(__file__))},
-                    automatic=args.available, policies={"four": 4, "auto": "omit parallelism overrides in child"},
+                    automatic=args.available, policies=modes,
                     purpose="unscored CPU diagnostic only")
 
     with run.BenchmarkGuard(root, binary=Path(run.native.__file__), memory_gb=2) as guard:
@@ -115,7 +139,7 @@ def main():
             return
         output.mkdir()
         run.write_json(output / "admission.json", meta)
-        for mode in ("four", "auto"):
+        for mode in modes:
             os.environ["SL_CPU_POLICY"] = mode
             folder = output / mode
             folder.mkdir()
@@ -129,7 +153,7 @@ def main():
             raise ValueError("diagnostic inputs or build changed")
         guard.check()
         files = {str(p.relative_to(output)): digest(p) for p in sorted(output.glob("**/*")) if p.is_file()}
-        run.write_json(output / "finished.json", dict(observations=222, files=files,
+        run.write_json(output / "finished.json", dict(observations=111 * len(modes), files=files,
                                                      samples=guard.samples, guard_failures=[]))
 
 
