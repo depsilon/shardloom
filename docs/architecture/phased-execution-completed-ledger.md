@@ -23,6 +23,15 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 physical group assignment on December 28
+
+- [x] [Share physical read boundaries with exact reductions](../benchmarks/overall-workload-2026-12-22/shared-physical-groups/README.md).
+  All 444 answers and [1,332 worker checks](../benchmarks/overall-workload-2026-12-22/worker-scaling-physical-groups/README.md)
+  passed. Direct Vortex used 4.7% less CPU at four workers and 4.8% less
+  at automatic ten. Retain this revision by maintainer exception while
+  preserving the Parquet timing loss. Across inputs the averages were
+  84.9% and 68.9%. The CPU objective remains open.
+
 #### Item 20 physical batches and shared execution priorities on December 28
 
 - [x] [Include hidden filter fields in physical page grants](../benchmarks/overall-workload-2026-12-22/shared-filtered-pages/README.md).

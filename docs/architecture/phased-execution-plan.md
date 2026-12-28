@@ -290,10 +290,10 @@ That ledger preserves earlier results, decisions and exceptions.
 
 **Current task — test what prepared Vortex can contribute to shared execution.**
 On December 28 the maintainer moved scheduling after the operator
-families. Start with unnecessary work in integer DISTINCT and filtered
-reductions. Check the source, physical requests, encoded values and
-final union. The [physical batch check](../benchmarks/overall-workload-2026-12-22/worker-scaling-filtered-pages/README.md)
-left direct Vortex filters slower than before those consumers gained workers.
+families. The [physical group check](../benchmarks/overall-workload-2026-12-22/worker-scaling-physical-groups/README.md)
+found lower CPU cost on direct Vortex grouping, filtering and DISTINCT.
+Check whether shared bounded ranking can read only the payload of
+winning rows when the input proves their positions and field types.
 Next handle joins and repeated reads, then the other operator families.
 Keep the worker settings and whole-workload checks active throughout.
 
@@ -323,15 +323,15 @@ investigations. PR maintenance proceeds separately.
 | Separate | [Previously tested work](#previously-tested-work) | Keep decisions, evidence and exceptions separate from open tasks. |
 
 **First priority within item 20 — measured CPU use and worker scaling.**
-The [retained build](../benchmarks/overall-workload-2026-12-22/shared-filtered-pages/README.md)
-is `30de193e8`. The [separate CPU check](../benchmarks/overall-workload-2026-12-22/worker-scaling-filtered-pages/README.md)
+The [retained build](../benchmarks/overall-workload-2026-12-22/shared-physical-groups/README.md)
+is `a06fb6818`. The [separate CPU check](../benchmarks/overall-workload-2026-12-22/worker-scaling-physical-groups/README.md)
 verified 1,332 answers. The target remains open for both settings.
 
 | Scope | Four workers | Automatic with ten available |
 | --- | ---: | ---: |
-| All requests | 85.4% | 68.9% |
-| Outside TPC-H | 87.4% | 71.7% |
-| Including session setup | 84.0% | 67.0% |
+| All requests | 84.9% | 68.9% |
+| Outside TPC-H | 86.5% | 71.4% |
+| Including session setup | 83.5% | 66.9% |
 
 Use all 111 requests on each of Parquet, direct Vortex, ORC and Arrow IPC.
 Divide total process CPU by total SQL-through-Arrow elapsed time and
@@ -339,7 +339,7 @@ then by the requested or available workers. Keep a one-worker control.
 Never lower the denominator, spin or repeat work to raise the percentage.
 A shorter run with lower CPU cost can still leave the target open.
 
-The largest [automatic shortfalls by family](../benchmarks/overall-workload-2026-12-22/worker-scaling-filtered-pages/README.md#cpu-use-by-family-and-input)
+The largest [automatic shortfalls by family](../benchmarks/overall-workload-2026-12-22/worker-scaling-physical-groups/README.md#cpu-use-by-family-and-input)
 are TPC-H, lookups, grouping, joins and Top-K. TPC-H mixes operators.
 Start with the shared work behind those families. Shortfalls hold CPU
 cost fixed and cannot predict savings. Check the [111-call decision](../skills/benchmarking.md#overall-parquet-workload-from-december-22)
@@ -374,12 +374,12 @@ here with the measurement or correctness failure that prompted it.
     - [x] [Prepare a surviving scan once](../benchmarks/overall-workload-2026-12-22/shared-bound-readers/README.md).
       Let admitted workers execute independent ranges under one file
       lease. Check that pruning still precedes preparation.
-    - [ ] **In progress.** Use physical input boundaries where they materially
-      reduce repeated work. Compare [decoder groups](../../shardloom-vortex/src/local_primitive_relational_batch_parallel.rs),
-      native chunk offsets and [shared range assignment](../../shardloom-vortex/src/local_primitive_relational_range_rows.rs).
-      Count how often an assigned interval crosses a physical boundary.
-      Check uneven and partial groups, skew, pressure, cancellation and
-      unchanged answers before deciding what to keep.
+    - [x] [Use verified physical groups in exact reductions](../benchmarks/overall-workload-2026-12-22/shared-physical-groups/README.md).
+      The [decoder](../../shardloom-vortex/src/local_primitive_relational_batch_parallel.rs)
+      and native reader supply group boundaries. The [shared range assignment](../../shardloom-vortex/src/local_primitive_relational_range_rows.rs)
+      keeps bounds, credits and order. On a fixture, 13 chunks crossed
+      11 page boundaries. Each was delivered once. Retain by maintainer
+      exception after the CPU check. Preserve the Parquet timing loss.
     - [ ] Trace the [integer DISTINCT regression](../benchmarks/overall-workload-2026-12-22/shared-integer-distinct/README.md)
       through clustered scalar and filtered group reads. Compare physical
       requests, encoded values, conversion, hidden checks and final union.
@@ -425,7 +425,8 @@ here with the measurement or correctness failure that prompted it.
       batch. Measure the available independent ranges and the useful batch
       supply. Check single and uneven ORC stripes, IPC batches, Parquet row
       groups and Vortex spans. A larger grant must never force a serial read.
-    - [ ] Carry positions through joins, sets, windows and Top-K. Coalesce
+    - [ ] **In progress.** Carry positions through Top-K, joins, sets and windows.
+      Coalesce
       eligible sparse payload reads and restore order without another
       full read. Check offsets, ties, late winners and malformed losers on
       [the two layout fixtures](../benchmarks/parquet-arrow-2026-12-21/scale-review/vortex-demand.md).
