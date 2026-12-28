@@ -23,6 +23,35 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 physical group assignment on December 28
+
+- [x] [Share physical read boundaries with exact reductions](../benchmarks/overall-workload-2026-12-22/shared-physical-groups/README.md).
+  All 444 answers and [1,332 worker checks](../benchmarks/overall-workload-2026-12-22/worker-scaling-physical-groups/README.md)
+  passed. Direct Vortex used 4.7% less CPU at four workers and 4.8% less
+  at automatic ten. Retain this revision by maintainer exception while
+  preserving the Parquet timing loss. Across inputs the averages were
+  84.9% and 68.9%. The CPU objective remains open.
+
+#### Item 20 physical batches and shared execution priorities on December 28
+
+- [x] [Include hidden filter fields in physical page grants](../benchmarks/overall-workload-2026-12-22/shared-filtered-pages/README.md).
+  All 444 answers and [1,332 worker checks](../benchmarks/overall-workload-2026-12-22/worker-scaling-filtered-pages/README.md)
+  passed. Retain the Parquet result. Four workers averaged 85.4% and
+  automatic ten averaged 68.9%. The ten direct Vortex filters still cost
+  more with multiple consumers. Follow integer DISTINCT and filter work
+  through shared execution first, then joins and other operator families.
+  Scheduling follows those families at the maintainer's request. Continue
+  checking CPU and elapsed time throughout.
+
+#### Item 20 filtered scan workers on December 28
+
+- [x] [Share worker admission for filtered totals and ordered inputs](../benchmarks/overall-workload-2026-12-22/shared-filtered-consumers/README.md).
+  All 444 answers passed. Keep the Parquet decision. The [worker check](../benchmarks/overall-workload-2026-12-22/worker-scaling-filtered-consumers/README.md)
+  verified 1,332 answers. Four workers averaged 85.4% and automatic ten
+  averaged 68.9%. Only direct Vortex changed grant counts. At four workers
+  its ten filter calls required 106.57 ms more engine time. Check physical
+  page sizes before handing off the change.
+
 #### Item 20 coordinated provider integration on December 28
 
 - [x] [Coordinate Arrow, Flight and Vortex](../dependencies/vortex-upstream-review.md).

@@ -66,6 +66,12 @@ impl Observation {
         Ok(result)
     }
 
+    /// Physical names already resolved against the bound provider expression.
+    /// Unknown demand is different from a proven empty set.
+    pub(super) fn pushed_columns(&self) -> Option<&[String]> {
+        self.contract.pushed_predicate_columns.as_deref()
+    }
+
     pub(super) fn residual(&mut self, predicate: Option<&super::PredicateExpr>) -> Result<()> {
         if let Some(predicate) = predicate {
             reserve_predicate(predicate, &mut self.temporary_metadata)?;

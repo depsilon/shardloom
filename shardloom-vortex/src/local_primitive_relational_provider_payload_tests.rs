@@ -103,6 +103,79 @@ fn ordered_file_admission_prices_only_the_readers_that_can_run() {
 }
 
 #[test]
+fn ordered_filtered_ranges_keep_one_sort_and_publish_nullable_ties_in_input_order() {
+    let rows = 65_537_u32;
+    let keys: Vec<_> = (0..rows)
+        .map(|i| (i % 19 != 0).then_some(u64::from(i)))
+        .collect();
+    let groups: Vec<_> = (0..rows).map(|i| i % 4096).collect();
+    let fixture = Fixture::new(keyed(&keys, &groups), 8192);
+    let filtered = project(
+        filter(
+            fixture.scan(),
+            "amount",
+            ComparisonOp::Lt,
+            ScalarValue::UInt64(3),
+        ),
+        vec![("key", column("entity")), ("amount", column("amount"))],
+    );
+    let mut selected: Vec<_> = keys.iter().zip(&groups).filter(|(_, g)| **g < 3).collect();
+    selected.sort_by_key(|(_, g)| **g);
+    let expected: Vec<_> = selected
+        .iter()
+        .map(|(k, g)| serde_json::json!({"key":k,"amount":g}))
+        .collect();
+    let plan = sort(filtered, "amount");
+    for (lanes, mib) in [(1, 1024), (4, 1024), (4, 16)] {
+        let mut policy = VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(lanes, 1).unwrap();
+        policy.resource_envelope.memory_budget_bytes = mib << 20;
+        let prepared = prepare_relational(&plan, policy).unwrap();
+        let initial = prepared.snapshot().reserved_without_source_segment_cache();
+        let stopped = CancellationToken::default();
+        stopped.cancel();
+        assert!(prepared.collect_jsonl(&stopped).is_err());
+        assert_eq!(
+            prepared.snapshot().reserved_without_source_segment_cache(),
+            initial
+        );
+        #[cfg(debug_assertions)]
+        let observed = crate::local_primitives::native_relational_observation::Session::start();
+        let result = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        assert_eq!(json_rows(&result), expected);
+        let execution = &result.execution;
+        assert!(execution.native_io_certificate.is_certified());
+        assert!(
+            !execution
+                .native_io_certificate
+                .side_effects
+                .fallback_attempted
+        );
+        assert_eq!(execution.scan_rows_delivered, expected.len() as u64);
+        let workers = if mib == 16 {
+            1
+        } else {
+            shardloom_exec::compute_pool::bounded_cpu_parallelism(lanes) as u64
+        };
+        assert_eq!(execution.source_workers, workers);
+        assert_eq!(execution.operator_workers, 1);
+        #[cfg(debug_assertions)]
+        if workers > 1 {
+            assert_eq!(observed.finish().file_scan_preparations, 1);
+        }
+        if workers > 1 {
+            assert_eq!(execution.scan_batches, 9);
+        }
+        drop(result);
+        assert_eq!(
+            prepared.snapshot().reserved_without_source_segment_cache(),
+            initial
+        );
+    }
+}
+
+#[test]
 fn ordered_ranges_keep_the_serial_sort_under_the_existing_memory_grant() {
     let mut tight = VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(2, 1).unwrap();
     tight.resource_envelope.memory_budget_bytes = 16 << 20;

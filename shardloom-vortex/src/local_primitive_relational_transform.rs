@@ -346,6 +346,25 @@ impl PreparedVortexRelational {
         consume(array)
     }
 
+    fn run_ordered_input(
+        &self,
+        input: &Node,
+        context: &NativeExecutionContext<'_>,
+        metrics: &Metrics<'_>,
+        batch_rows: usize,
+        parameter: Option<&ArrayRef>,
+        build: &mut dyn FnMut(ArrayRef) -> Result<()>,
+    ) -> Result<()> {
+        if parameter.is_none()
+            && super::scan_parallel::try_ordered_scan(
+                self, input, context, metrics, batch_rows, build,
+            )?
+        {
+            return Ok(());
+        }
+        self.run(input, context, metrics, batch_rows, parameter, build)
+    }
+
     fn run_sort(
         &self,
         kind: &NodeKind,
@@ -416,29 +435,29 @@ impl PreparedVortexRelational {
                     .ordering
                     .build_ordering_prefix(&mut sort, array, context)
             };
-            if parameter.is_some()
-                || !super::scan_parallel::try_ordered_scan(
-                    self, input, context, metrics, input_rows, &mut build,
-                )?
-            {
-                self.run(input, context, metrics, input_rows, parameter, &mut build)?;
-            }
+            self.run_ordered_input(input, context, metrics, input_rows, parameter, &mut build)?;
             return sort.finish(context, batch_rows, consume);
         }
         let mut sort = native_relational_sort::Sort::new(spec, context.memory())?;
-        self.run(
-            input,
-            context,
-            metrics,
-            batch_rows,
-            parameter,
-            &mut |array| {
-                sort.build(
-                    metrics.detach_ordering_input(array, &spec.unobserved_fields, context)?,
-                    context,
-                )
-            },
-        )?;
+        let mut build = |array| {
+            sort.build(
+                metrics.detach_ordering_input(array, &spec.unobserved_fields, context)?,
+                context,
+            )
+        };
+        // A pushed filter may leave very few rows for a blocking sort.
+        // Keep a single ordered owner of those rows. The same reader grant
+        // as a bounded prefix can evaluate the predicate on disjoint ranges.
+        let filtered = matches!(
+            input.before_column_projections().semantic_kind(),
+            NodeKind::Scan { plan, residual: None, .. }
+                if plan.filter.is_some() && plan.residual_predicate.is_none()
+        );
+        if filtered {
+            self.run_ordered_input(input, context, metrics, batch_rows, parameter, &mut build)?;
+        } else {
+            self.run(input, context, metrics, batch_rows, parameter, &mut build)?;
+        }
         sort.finish_prefix(
             context,
             batch_rows,

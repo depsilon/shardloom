@@ -1095,6 +1095,212 @@ fn shared_empty_scalar_having_keeps_metadata_counts_and_binds_integer_distinct()
 }
 
 #[test]
+fn exact_filtered_totals_use_one_shared_grant_and_keep_footer_counts() {
+    let n = 65_537_u32;
+    let keys: Vec<_> = (0..n)
+        .map(|i| (i % 11 != 0).then_some(u64::from(i % 997)))
+        .collect();
+    let values: Vec<_> = (0..n).map(|i| i % 7).collect();
+    let fixture = Fixture::new(keyed(&keys, &values), 8192);
+    let columns = project(
+        filter(
+            fixture.scan(),
+            "amount",
+            ComparisonOp::Lt,
+            ScalarValue::UInt64(3),
+        ),
+        vec![("id", column("entity")), ("v", column("amount"))],
+    );
+    let plan = aggregate(
+        columns,
+        &[],
+        vec![
+            measure("count", None, "rows"),
+            measure("count", Some("id"), "valid"),
+            measure("sum", Some("v"), "total"),
+        ],
+    );
+    let mut expected = (0_u64, 0_u64, 0.0_f64);
+    for (&v, key) in values.iter().zip(&keys).filter(|(v, _)| **v < 3) {
+        expected.0 += 1;
+        expected.1 += u64::from(key.is_some());
+        expected.2 += f64::from(v);
+    }
+    let row = serde_json::json!({"rows":expected.0,"valid":expected.1,"total":expected.2});
+    for lanes in [1, 4] {
+        let policy = VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(lanes, 1).unwrap();
+        for input in [plan.clone(), plan.clone().compact_streaming()] {
+            let prepared = prepare_relational(&input, policy).unwrap();
+            let before = prepared.snapshot().reserved_without_source_segment_cache();
+            let cancel = CancellationToken::default();
+            cancel.cancel();
+            assert!(prepared.collect_jsonl(&cancel).is_err());
+            let result = prepared
+                .collect_jsonl(&CancellationToken::default())
+                .unwrap();
+            assert_eq!(json_rows(&result), std::slice::from_ref(&row));
+            assert!(result.execution.native_io_certificate.is_certified());
+            if lanes > 1 {
+                assert!(!prepared.root_has_file_kernel());
+                let active = shardloom_exec::compute_pool::bounded_cpu_parallelism(lanes) as u64;
+                assert_eq!(result.execution.source_workers, active);
+                assert_eq!(result.execution.operator_workers, active);
+            }
+            drop(result);
+            assert_eq!(
+                prepared.snapshot().reserved_without_source_segment_cache(),
+                before
+            );
+        }
+        let count = aggregate(fixture.scan(), &[], vec![measure("count", None, "n")]);
+        let prepared = prepare_relational(&count, policy).unwrap();
+        assert!(prepared.root_has_file_kernel());
+        let result = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        assert_eq!(json_rows(&result), [serde_json::json!({"n":n})]);
+        let primitive = result.execution.primitive_execution.as_ref().unwrap();
+        assert_eq!(primitive.primitive_kind, VortexQueryPrimitiveKind::CountAll);
+        assert!(!primitive.data_read);
+    }
+}
+
+#[test]
+fn filtered_pages_charge_hidden_columns_and_pending_batches_after_admission() {
+    use crate::local_primitives::prepared_relational::{
+        ranges::ORDERED_BATCHES_PER_READER, scan, scan_parallel::RangeSink, source_path::ScanPath,
+    };
+    let fixture = Fixture::new(keyed(&[Some(1), None, Some(3)], &[3, 2, 1]), 3);
+    let plan = aggregate(
+        project(
+            filter(
+                fixture.scan(),
+                "entity",
+                ComparisonOp::Lt,
+                ScalarValue::UInt64(3),
+            ),
+            vec![("projected", column("amount"))],
+        ),
+        &[],
+        vec![measure("sum", Some("projected"), "v")],
+    );
+    let policy = VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(3, 1).unwrap();
+    let prepared = prepare_relational(&plan, policy).unwrap();
+    let PreparedRoot::Bound(root) = &prepared.root else {
+        unreachable!()
+    };
+    let NodeKind::Aggregate { input, .. } = root.semantic_kind() else {
+        unreachable!()
+    };
+    let chain = ScanPath::build(&prepared, input, &[]).unwrap();
+    let ScanSource::File(index) = chain.source else {
+        unreachable!()
+    };
+    assert!(chain.fields.iter().all(|(name, _)| name != "entity"));
+    let source = &prepared.sources[*index];
+    let lanes = 3;
+    let exact = RangeSink::ExactReduction(None);
+    assert_eq!(exact.filtered_slots(512, lanes, false), 0);
+    assert_eq!(exact.filtered_slots(scan::SCAN_ROWS, lanes, false), 0);
+    assert_eq!(RangeSink::Streaming.filtered_slots(2048, lanes, true), 0);
+    assert_eq!(RangeSink::Blocking.filtered_slots(2048, lanes, false), 0);
+    let pending = RangeSink::Blocking.filtered_slots(2048, lanes, true);
+    assert_eq!(pending, lanes * ORDERED_BATCHES_PER_READER);
+    assert_eq!(exact.filtered_slots(2048, lanes, false), lanes);
+    prepared
+        .session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            let keys = [String::from("entity")];
+            let choose =
+                |slots| scan::filtered_cost(&chain, source.dtype(), Some(&keys), slots, ctx);
+            assert!(choose(0).is_none());
+            let visible = crate::native_work_sizing::fields_cost(chain.fields, 2, ctx)?;
+            let wide = choose(pending).unwrap();
+            assert!(wide.bytes_per_unit > visible.bytes_per_unit);
+            let needed = (wide.fixed_bytes + wide.bytes_per_unit * scan::SCAN_ROWS as u64) * lanes;
+            let pool = ctx.memory();
+            let snapshot = pool.snapshot();
+            let pressure = pool
+                .reserve(snapshot.limit_bytes - snapshot.reserved_bytes - 16 * (needed + 8192))?;
+            assert!(choose(lanes).is_some());
+            assert!(choose(pending).is_none());
+            let more = pool.reserve(16 * 16384)?;
+            assert!(choose(lanes).is_none());
+            drop((more, pressure));
+            assert!(choose(pending).is_some());
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn filtered_pages_include_the_hidden_key_and_preserve_the_public_batch_limit() {
+    let rows = 65_537_u32;
+    let keys = (0..rows)
+        .map(|i| (i % 17 != 0).then_some(u64::from(i % 31)))
+        .collect::<Vec<_>>();
+    let values = (0..rows).map(|i| i % 13).collect::<Vec<_>>();
+    let fixture = Fixture::new(keyed(&keys, &values), 8192);
+    let selected = project(
+        filter(
+            fixture.scan(),
+            "entity",
+            ComparisonOp::Lt,
+            ScalarValue::UInt64(12),
+        ),
+        vec![("projected", column("amount"))],
+    );
+    let plan = aggregate(
+        selected,
+        &[],
+        vec![
+            measure("sum", Some("projected"), "v"),
+            measure("count", None, "n"),
+        ],
+    );
+    let expected = keys
+        .iter()
+        .zip(&values)
+        .filter(|(k, _)| k.is_some_and(|k| k < 12))
+        .fold((0_f64, 0_u64), |(sum, n), (_, v)| {
+            (sum + f64::from(*v), n + 1)
+        });
+    let policy = VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(4, 1).unwrap();
+    for plan in [plan.clone(), plan.compact_streaming()] {
+        let prepared = prepare_relational(&plan, policy).unwrap();
+        let before = prepared.snapshot().reserved_without_source_segment_cache();
+        let collect = |page| {
+            let mut actual = Vec::new();
+            let report = prepared
+                .for_each_json_batch(&CancellationToken::default(), page, 1 << 20, |batch| {
+                    assert!(batch.rows <= page);
+                    actual.extend(
+                        serde_json::from_str::<Vec<serde_json::Value>>(batch.values_json.value())
+                            .unwrap(),
+                    );
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(actual, [serde_json::json!({"v":expected.0,"n":expected.1})]);
+            assert!(report.native_io_certificate.is_certified());
+            assert_eq!(report.scan_rows_delivered, expected.1);
+            assert_eq!(report.source_workers, report.operator_workers);
+            (report.scan_batches, report.source_workers)
+        };
+        let full = collect(2048);
+        let narrow = collect(512);
+        if full.1 > 1 {
+            assert_eq!(full.0, 9); // Includes the final one-row physical page.
+            assert!(narrow.0 > full.0);
+        }
+        assert_eq!(
+            prepared.snapshot().reserved_without_source_segment_cache(),
+            before
+        );
+    }
+}
+
+#[test]
 fn shared_reduction_separates_source_units_from_result_pages() {
     use std::collections::BTreeSet;
     let rows = 65_537_u32;
@@ -1213,6 +1419,104 @@ fn shared_reduction_declines_pressure_prefix_and_inexact_measures() {
                 Ok(())
             })
             .unwrap();
+    }
+}
+
+#[test]
+fn physical_groups_align_unfiltered_and_filtered_distinct_with_aliases_and_nulls() {
+    // Twelve logical pages would cut eleven physical groups. Verify
+    // the actual batch count separately from the planner's observation.
+    let n = 98_304_u32;
+    let chunk = 7900_usize;
+    let keys = (0..n)
+        .map(|i| (i % 11 != 0).then_some(u64::from(i % 997)))
+        .collect::<Vec<_>>();
+    let group = (0..n).map(|i| i % 7).collect::<Vec<_>>();
+    let fixture = Fixture::new(keyed(&keys, &group), chunk);
+    let source = project(
+        fixture.scan(),
+        vec![("renamed", column("entity")), ("g", column("amount"))],
+    );
+    let plans = [
+        aggregate(
+            source.clone(),
+            &[],
+            vec![measure("count_distinct", Some("renamed"), "n")],
+        ),
+        aggregate(
+            filter(source, "g", ComparisonOp::Lt, ScalarValue::UInt64(3)),
+            &["g"],
+            vec![measure("count_distinct", Some("renamed"), "n")],
+        ),
+    ];
+    let count = |bucket: Option<u32>| {
+        keys.iter()
+            .zip(&group)
+            .filter(|(_, g)| bucket.is_none_or(|b| **g == b))
+            .filter_map(|(k, _)| *k)
+            .collect::<std::collections::HashSet<_>>()
+            .len()
+    };
+    let expected = [
+        vec![serde_json::json!({"n":count(None)})],
+        (0..3)
+            .map(|g| serde_json::json!({"g":g,"n":count(Some(g))}))
+            .collect(),
+    ];
+    let policy = VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(4, 1).unwrap();
+    for (plan, want) in plans.into_iter().zip(expected) {
+        for input in [plan.clone(), plan.compact_streaming()] {
+            let prepared = prepare_relational(&input, policy).unwrap();
+            let before = prepared.snapshot().reserved_without_source_segment_cache();
+            let cancel = CancellationToken::default();
+            cancel.cancel();
+            assert!(prepared.collect_jsonl(&cancel).is_err());
+            #[cfg(debug_assertions)]
+            let observation =
+                crate::local_primitives::native_relational_observation::Session::start();
+            let result = prepared
+                .collect_jsonl(&CancellationToken::default())
+                .unwrap();
+            assert_eq!(json_rows(&result), want);
+            assert!(result.execution.native_io_certificate.is_certified());
+            assert!(
+                !result
+                    .execution
+                    .native_io_certificate
+                    .side_effects
+                    .fallback_attempted
+            );
+            #[cfg(debug_assertions)]
+            if result.execution.operator_workers > 1 {
+                let observed = observation.finish();
+                assert_eq!(observed.physical_groups, Some((13, 11)));
+                assert_eq!(observed.file_scan_preparations, 1);
+            }
+            if result.execution.operator_workers > 1 {
+                assert_eq!(result.execution.scan_batches, 13);
+            }
+            drop(result);
+            assert_eq!(
+                prepared.snapshot().reserved_without_source_segment_cache(),
+                before
+            );
+            #[cfg(debug_assertions)]
+            let small = crate::local_primitives::native_relational_observation::Session::start();
+            let report = prepared
+                .for_each_json_batch(&CancellationToken::default(), 512, 1 << 20, |batch| {
+                    assert!(batch.rows <= 512);
+                    Ok(())
+                })
+                .unwrap();
+            assert!(report.scan_batches > 13);
+            #[cfg(debug_assertions)]
+            assert_eq!(small.finish().physical_groups, None);
+            drop(report);
+            assert_eq!(
+                prepared.snapshot().reserved_without_source_segment_cache(),
+                before
+            );
+        }
     }
 }
 

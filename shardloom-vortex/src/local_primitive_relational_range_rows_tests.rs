@@ -40,6 +40,81 @@ fn scan_pages_move_once_without_opening_extra_tasks_or_changing_lane_count() {
 }
 
 #[test]
+fn physical_groups_reassign_exact_work_only_when_they_avoid_repeated_visits() {
+    let session = ResidentVortexSession::new(32 << 20, 4).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            let page = 8192;
+            let lens = [6144_u64, 8192, 8192, 8192, 8192, 8192, 8192, 2048];
+            let total = lens.iter().sum();
+            let Some(mut plan) = admit(&session, total, 7, 4096, 1, ctx)? else {
+                return Ok(());
+            };
+            let before = plan.ranges.clone();
+            let granted = plan.workers;
+            let memory = ctx.memory().snapshot().reserved_bytes;
+            for skipped in [
+                vec![page; 7],
+                vec![0, page, page, page, page, page, page, page],
+                vec![page / 2; 14],
+                vec![page / 4; 28],
+                vec![page * 2, page, page, page, page, page - 1, 1],
+            ] {
+                assert!(!plan.align_pages(page, skipped.into_iter(), ctx)?);
+                assert_eq!(plan.ranges, before);
+            }
+            let mut wrong = lens;
+            wrong[0] -= 1;
+            assert!(plan.align_pages(page, wrong.into_iter(), ctx).is_err());
+            assert_eq!(plan.ranges, before);
+            assert!(plan.align_pages(page, lens.into_iter(), ctx)?);
+            assert_eq!(plan.workers, granted);
+            assert_eq!(plan.summary_count(), before.len());
+            assert!(plan.ranges.iter().cloned().flatten().eq(0..lens.len()));
+            assert_eq!(ctx.memory().snapshot().reserved_bytes, memory);
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn physical_groups_keep_claims_contiguous_and_preserve_short_last_group() {
+    let session = ResidentVortexSession::new(32 << 20, 4).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            let mut lengths = vec![7900_u64; 130];
+            lengths.push(1);
+            let rows = lengths.iter().sum::<u64>();
+            let page = 8192;
+            let pages = usize::try_from(rows.div_ceil(page)).unwrap();
+            let Some(mut plan) = admit(&session, rows, pages, 4096, 1, ctx)? else {
+                return Ok(());
+            };
+            plan.share_tail(65_536, ctx);
+            assert_eq!(plan.schedule, Schedule::Claims);
+            let summaries = plan.summary_count();
+            assert!(plan.align_pages(page, lengths.iter().copied(), ctx)?);
+            assert_eq!(plan.summary_count(), summaries);
+            assert_eq!(plan.schedule, Schedule::Claims);
+            let mut issued = Vec::new();
+            plan.run::<(), _, _>(
+                &session,
+                ctx,
+                |r, _, _| Ok(r),
+                None,
+                |r| {
+                    assert!(!r.is_empty());
+                    issued.extend(r);
+                    Ok(())
+                },
+            )?;
+            assert!(issued.into_iter().eq(0..lengths.len()));
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
 fn partial_pages_leave_claims_and_yielding_schedules_intact() {
     let session = ResidentVortexSession::new(32 << 20, 2).unwrap();
     session
@@ -151,7 +226,6 @@ fn selected_group_sizes_use_the_same_admission_and_reject_inconsistent_counts() 
         .unwrap();
 }
 
-#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 #[test]
 fn cancelled_group_planning_publishes_nothing_and_keeps_no_credits() {
     let session = ResidentVortexSession::new(32 << 20, 2).unwrap();

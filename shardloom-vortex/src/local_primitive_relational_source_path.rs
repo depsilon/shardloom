@@ -525,6 +525,14 @@ impl<'n, 'p> ScanPath<'n, 'p> {
         })
     }
 
+    pub(super) fn only_column_projections(&self) -> bool {
+        self.steps.iter().all(|step| match step {
+            Step::ProjectionKernel(_) => true,
+            Step::Project(_, expressions) => transform::column_projection(expressions),
+            Step::Filter(..) => false,
+        })
+    }
+
     /// A blocking reduction consumes the held batch before any output sink
     /// can see it. Preserve smaller explicit pages and the reader's grant.
     /// Direct projections only borrow or rename fields. Filters and
@@ -536,11 +544,7 @@ impl<'n, 'p> ScanPath<'n, 'p> {
     ) {
         self.lend_batch = batch_rows == super::BATCH_ROWS
             && matches!(self.source, ScanSource::File(_))
-            && self.steps.iter().all(|step| match step {
-                Step::ProjectionKernel(_) => true,
-                Step::Project(_, expressions) => transform::column_projection(expressions),
-                Step::Filter(..) => false,
-            })
+            && self.only_column_projections()
             && self.residual.is_none()
             && self.plan.filter.is_none()
             && self.plan.pushdown_predicate.is_none()

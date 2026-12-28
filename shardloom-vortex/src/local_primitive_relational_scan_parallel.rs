@@ -38,7 +38,7 @@ const SPLIT_ROWS: u64 = scan::SCAN_ROWS as u64;
 pub(super) const PER_WORKER_VORTEX_BUDGET_BYTES: u64 = 512 * 1024;
 
 enum Target<'a> {
-    File(&'a PreparedVortexSource),
+    File(&'a PreparedVortexSource, RangeSink),
     #[cfg(feature = "vortex-write")]
     Owned(&'a crate::owned_array_source::OwnedArraySource),
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
@@ -62,6 +62,20 @@ pub(super) enum RangeSink {
 }
 
 impl RangeSink {
+    /// Widen a filtered read only for an exact reduction or a blocking
+    /// ordered consumer. Streaming and order-sensitive reductions keep
+    /// their original page boundaries, as do explicit smaller requests.
+    pub(super) fn filtered_slots(self, requested: usize, workers: u64, ordered: bool) -> u64 {
+        if requested != super::BATCH_ROWS {
+            return 0;
+        }
+        match self {
+            Self::ExactReduction(_) => workers,
+            Self::Blocking if ordered => workers.saturating_mul(ranges::ORDERED_BATCHES_PER_READER),
+            _ => 0,
+        }
+    }
+
     /// Each reader's fixed summary can overlap the receiver's state.
     /// Dynamic groups and DISTINCT retain their allocation owners.
     pub(super) fn budget(self, reader: ranges::Budget) -> ranges::Budget {
@@ -128,7 +142,7 @@ impl ScanPath<'_, '_> {
         let Some((ranges, target)) = (match self.source {
             ScanSource::File(index) => {
                 let file = &prepared.sources[*index];
-                vortex(file.file().row_count())?.map(|ranges| (ranges, Target::File(file)))
+                vortex(file.file().row_count())?.map(|ranges| (ranges, Target::File(file, sink)))
             }
             #[cfg(feature = "vortex-write")]
             ScanSource::OwnedArray { index, .. } => {
@@ -186,6 +200,16 @@ enum Reader {
 }
 
 impl Reader {
+    fn page_rows(&self, requested: usize) -> usize {
+        match self {
+            Self::File(scan, _) => scan.page_rows(requested),
+            #[cfg(feature = "vortex-write")]
+            Self::Owned(..) => requested,
+            #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+            Self::Batch(_) => requested,
+        }
+    }
+
     /// Exact reductions can move boundaries after the grant is final.
     /// Neither a cursor nor a reader with zone-aligned exclusions can
     /// expose arbitrary subdivisions of its physical units.
@@ -193,8 +217,12 @@ impl Reader {
         &self,
         admission: &mut ranges::Admission,
         scan_rows: usize,
+        exact: bool,
         context: &NativeExecutionContext<'_>,
     ) -> Result<u64> {
+        if !exact {
+            return Ok(SPLIT_ROWS);
+        }
         context.check_cancelled()?;
         let rows = match self {
             Self::File(_, rows) => *rows,
@@ -401,7 +429,10 @@ impl WorkerScan {
                 read.delivered = scan::read_file_range(
                     scan,
                     &self.fields,
-                    row_range(units.range, *rows, self.split_rows),
+                    scan.extents(
+                        units.range.clone(),
+                        row_range(units.range, *rows, self.split_rows),
+                    ),
                     context,
                     self.scan_rows,
                     &mut accept,
@@ -790,18 +821,16 @@ impl Admitted<'_> {
             ranges,
             transforms,
         } = self;
-        let run = |reader: Reader,
+        let delivery_rows = chain.delivery_rows(batch_rows);
+        let requested = scan::scan_batch_rows(metrics, delivery_rows);
+        let exact = operator.merges_exact_ranges();
+        let run = |mut ranges: ranges::Admission,
+                   reader: Reader,
                    probes: Arc<[ProbeRuntimeFilter]>,
                    ctx: &NativeExecutionContext<'_>|
          -> Result<Totals> {
-            let delivery_rows = chain.delivery_rows(batch_rows);
-            let scan_rows = scan::scan_batch_rows(metrics, delivery_rows);
-            let mut ranges = ranges;
-            let split_rows = if operator.merges_exact_ranges() {
-                reader.balance_ranges(&mut ranges, scan_rows, ctx)?
-            } else {
-                SPLIT_ROWS
-            };
+            let scan_rows = reader.page_rows(requested);
+            let split_rows = reader.balance_ranges(&mut ranges, scan_rows, exact, ctx)?;
             let work = WorkerScan {
                 transforms,
                 fields: chain.fields.to_vec(),
@@ -825,16 +854,29 @@ impl Admitted<'_> {
             Ok(totals)
         };
         match target {
-            Target::File(source) => {
-                scan::with_file(source, chain, context, metrics, |scan, range, ctx| {
-                    let probes = chain.file_probe.remaining(&chain.probes);
-                    Ok(run(
-                        Reader::File(Box::new(scan), range.end),
-                        Arc::from(probes),
-                        ctx,
-                    )?
-                    .delivered)
-                })?;
+            Target::File(source, sink) => {
+                let slots = sink.filtered_slots(requested, workers, O::ORDERED_CONSUMER);
+                scan::with_file(
+                    source,
+                    chain,
+                    context,
+                    metrics,
+                    slots,
+                    |mut scan, range, ctx| {
+                        let mut ranges = ranges;
+                        if exact && matches!(sink, RangeSink::ExactReduction(_)) {
+                            scan.align_groups(source, chain, requested, &mut ranges, ctx)?;
+                        }
+                        let probes = chain.file_probe.remaining(&chain.probes);
+                        Ok(run(
+                            ranges,
+                            Reader::File(Box::new(scan), range.end),
+                            Arc::from(probes),
+                            ctx,
+                        )?
+                        .delivered)
+                    },
+                )?;
             }
             #[cfg(feature = "vortex-write")]
             Target::Owned(source) => {
@@ -842,6 +884,7 @@ impl Admitted<'_> {
                 let plan = updated.as_ref().unwrap_or(chain.plan);
                 scan::with_owned(source, plan, true, context, metrics, || {
                     let totals = run(
+                        ranges,
                         Reader::Owned(source.clone(), Box::new(plan.clone())),
                         Arc::from(pending),
                         context,
@@ -861,7 +904,7 @@ impl Admitted<'_> {
                 };
                 reader.execute(provider, physical, tasks, context, |source| {
                     let probes = source.consumer_probes(&chain.probes);
-                    Ok(run(Reader::Batch(source), probes, context)?.input)
+                    Ok(run(ranges, Reader::Batch(source), probes, context)?.input)
                 })?;
             }
         }
@@ -905,7 +948,7 @@ pub(super) fn try_ordered_scan(
         prepared,
         context,
         metrics,
-        RangeSink::Streaming,
+        RangeSink::Blocking,
         ranges::Budget::ordered(estimate, optional_headroom(context.memory())),
     )?
     else {
