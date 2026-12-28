@@ -97,6 +97,149 @@ fn complete_source_range_reuses_only_a_whole_credited_integer_allocation() {
 }
 
 #[test]
+fn record_take_projects_the_same_codes_before_decimal_gather() {
+    use crate::native_provider_memory::decimal::{Leaf, fixture};
+    use vortex::{
+        array::{
+            arrays::{Dict, dict::DictArraySlotsExt as _},
+            dtype::DecimalDType,
+        },
+        buffer::Buffer,
+    };
+    let session = ResidentVortexSession::new(4 << 20, 2).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let amount = fixture(
+                Buffer::from(vec![i128::MIN, 41, -5, 19, i128::MAX]),
+                DecimalDType::new(2, 0),
+                Validity::NonNullable,
+            );
+            let dtype = amount.dtype().clone();
+            let records = StructArray::new(
+                FieldNames::from(["id", "amount"]),
+                vec![
+                    PrimitiveArray::from_iter(0_i64..5).into_array(),
+                    amount.clone(),
+                ],
+                5,
+                Validity::NonNullable,
+            )
+            .into_array();
+            let codes = PrimitiveArray::from_iter([0_u16, 3, 1, 3, 4, 2]).into_array();
+            let selected = records.take(codes.clone()).map_err(vortex_error)?;
+            let field = logical_field_from_native_array(&selected, "amount")?;
+            let mapping = field.as_opt::<Dict>().expect("field carries the take");
+            assert!(ArrayRef::ptr_eq(mapping.codes(), &codes));
+            assert!(ArrayRef::ptr_eq(mapping.values(), &amount));
+            assert!(logical_field_from_native_array(&selected, "unknown").is_err());
+            let mut table = Table::new(context.memory())?;
+            table.push(Batch::new(selected.clone(), &[], context)?)?;
+            table.push(Batch::new(
+                selected.slice(1..6).map_err(vortex_error)?,
+                &[],
+                context,
+            )?)?;
+            #[cfg(debug_assertions)]
+            let seen = crate::local_primitives::native_relational_observation::Session::start();
+            let read = |positions: &[usize]| {
+                table
+                    .gather(positions, false, context)?
+                    .column("amount", &dtype, context)
+            };
+            let scalar = read(&[5, 2, 3, 2])?;
+            assert_eq!(
+                Leaf::bind(&scalar).unwrap().buffer::<i128>().as_slice(),
+                &[-5, 41, 19, 41]
+            );
+            let multiple = read(&[7, 1, 10, 6, 7, 2])?;
+            assert_eq!(
+                Leaf::bind(&multiple).unwrap().buffer::<i128>().as_slice(),
+                &[41, 19, -5, 19, 41, 41]
+            );
+            #[cfg(debug_assertions)]
+            {
+                let observed = seen.finish();
+                assert_eq!(observed.decimal_dictionary_rows, 4);
+                assert_eq!(observed.decimal_provider_calls, 0);
+            }
+            for positions in [[2, 0], [10, 9], [3, 4]] {
+                let error = read(&positions).err().expect("selected precision error");
+                assert!(error.to_string().contains("precision"), "{error}");
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn record_take_preserves_parent_validity_and_opaque_ownership() {
+    use std::sync::Arc;
+    use vortex::array::arrays::Dict;
+    let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let make = |validity| {
+                StructArray::new(
+                    FieldNames::from(["value"]),
+                    vec![PrimitiveArray::from_iter([1_i64, 2, 3]).into_array()],
+                    3,
+                    validity,
+                )
+                .into_array()
+            };
+            let mut execution = context.native_session().create_execution_ctx();
+            let codes = PrimitiveArray::from_iter([1_u8, 2, 0]).into_array();
+            let masked = make(Validity::from_iter([true, false, true]))
+                .take(codes.clone())
+                .map_err(vortex_error)?;
+            let gaps = make(Validity::NonNullable)
+                .take(PrimitiveArray::from_option_iter([None, Some(2_u8), Some(0)]).into_array())
+                .map_err(vortex_error)?;
+            for input in [masked, gaps] {
+                let field = logical_field_from_native_array(&input, "value")?;
+                assert!(field.dtype().is_nullable());
+                for (i, expected) in [None, Some(3_i64), Some(1)].into_iter().enumerate() {
+                    let scalar = field
+                        .execute_scalar(i, &mut execution)
+                        .map_err(vortex_error)?;
+                    assert_eq!(scalar.as_primitive().as_::<i64>(), expected);
+                }
+            }
+            for owner in ["record", "take", "slice"] {
+                let before = memory.snapshot().reserved_bytes;
+                let lease = Arc::new(memory.reserve(4096)?);
+                let mut rows = make(Validity::NonNullable);
+                if owner == "record" {
+                    rows = rows
+                        .with_retained_owner(lease.clone())
+                        .map_err(vortex_error)?;
+                }
+                let mut selected = rows.take(codes.clone()).map_err(vortex_error)?;
+                if owner == "slice" {
+                    selected = selected.slice(1..3).map_err(vortex_error)?;
+                }
+                if owner != "record" {
+                    selected = selected
+                        .with_retained_owner(lease.clone())
+                        .map_err(vortex_error)?;
+                }
+                let projected = logical_field_from_native_array(&selected, "value")?;
+                assert!(!projected.is::<Dict>());
+                drop((rows, selected, lease));
+                assert_eq!(memory.snapshot().reserved_bytes, before + 4096);
+                drop(projected);
+                assert_eq!(memory.snapshot().reserved_bytes, before);
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn all_contiguous_ranges_match_original_dictionary_and_nested_values() {
     let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
     let memory = session.memory().clone();

@@ -5197,33 +5197,59 @@ pub(crate) fn logical_field_from_native_array(
 ) -> Result<vortex::array::ArrayRef> {
     use vortex::array::{
         arrays::{
-            ScalarFn, Slice, Struct, scalar_fn::ScalarFnArrayExt as _, struct_::StructArrayExt as _,
+            Dict, ScalarFn, Slice, Struct, dict::DictArraySlotsExt as _,
+            scalar_fn::ScalarFnArrayExt as _, struct_::StructArrayExt as _,
         },
         dtype::{DType, Nullability},
     };
     use vortex::expr::{get_item, root};
 
     // A selection may still be a logical record when a native consumer
-    // asks for its keys. Follow only proven field forwarding and physical
-    // row intervals. Nullable parents must apply their own validity.
+    // asks for its keys. Follow only proven field forwarding and exact
+    // row coordinates. Nullable parents must apply their own validity.
     let mut record = array;
     let mut start = 0usize;
+    let mut owned_view = false;
     for _ in 0..16 {
         let DType::Struct(fields, Nullability::NonNullable) = record.dtype() else {
             break;
         };
-        if let Some(physical) = record.as_opt::<Struct>() {
+        // A required take of a required physical record forwards the same
+        // codes to any one field. Keep those codes lazy, so a later gather
+        // can still discard invalid or unobserved neighbours. Never drop
+        // an explicit owner or bypass a parent validity mask.
+        let field = if let Some(physical) = record.as_opt::<Struct>() {
+            Some(
+                physical
+                    .unmasked_field_by_name(column)
+                    .map_err(vortex_error)?
+                    .clone(),
+            )
+        } else if !owned_view
+            && let Some(take) = record.as_opt::<Dict>()
+            && !record.has_retained_owner()
+            && !take.values().has_retained_owner()
+            && !take.values().dtype().is_nullable()
+            && !take.codes().dtype().is_nullable()
+            && let Some(physical) = take.values().as_opt::<Struct>()
+        {
             let field = physical
                 .unmasked_field_by_name(column)
                 .map_err(vortex_error)?;
+            Some(field.take(take.codes().clone()).map_err(vortex_error)?)
+        } else {
+            None
+        };
+        if let Some(field) = field {
             return if start == 0 && field.len() == array.len() {
-                Ok(field.clone())
+                Ok(field)
             } else {
                 field
                     .slice(start..start + array.len())
                     .map_err(vortex_error)
             };
         }
+        owned_view |= record.has_retained_owner();
         if let Some(slice) = record.as_opt::<Slice>() {
             start += slice.slice_range().start;
             let Some(Some(child)) = slice.slots().first() else {
