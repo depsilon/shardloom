@@ -164,7 +164,7 @@ fn record_take_projects_the_same_codes_before_decimal_gather() {
                 assert_eq!(observed.decimal_provider_calls, 0);
             }
             for positions in [[2, 0], [10, 9], [3, 4]] {
-                let error = read(&positions).err().expect("selected precision error");
+                let error = read(&positions).expect_err("selected precision error");
                 assert!(error.to_string().contains("precision"), "{error}");
             }
             Ok(())
