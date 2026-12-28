@@ -70,11 +70,13 @@ text and returns NULL for an integer target. String-to-decimal conversion is
 explicitly admitted by the pinned provider; numeric width conversion can round
 floating values, and overflow or incompatible domains return NULL. Concrete
 floating outputs retain the session's strict/extended observation policy.
-Temporal conversions preserve the target's unit and timezone metadata. The
-pinned conversion pairs are narrower than general temporal casts: nanosecond
-Variant timestamps return NULL for a microsecond target even when aligned;
-microsecond Variant timestamps can produce nanoseconds. Second/millisecond
-targets reject nonzero discarded precision. Duration targets are not admitted.
+Temporal conversions preserve the target's unit and timezone metadata.
+With Parquet Variant 60.2, both UTC and timezone-free nanosecond timestamps
+convert to microseconds when the value is an exact multiple of 1,000 ns.
+This also holds before the epoch. A conversion that would discard precision
+returns NULL. Microsecond timestamps can produce nanoseconds. Second and
+millisecond targets also reject nonzero discarded precision. Duration targets
+are not admitted.
 This is an explicit bounded conversion of Variant storage, not a JSON or
 row-map execution substrate.
 
