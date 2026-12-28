@@ -288,11 +288,12 @@ That ledger preserves earlier results, decisions and exceptions.
 
 #### CPU, shared execution and Vortex work queue
 
-**Current task — use ordered join proofs during index construction in group 3.**
-The [row distribution trial](../benchmarks/overall-workload-2026-12-22/shared-row-extents/README.md)
-passed. Three queries with ordered join indexes account for 0.638 s of
-the automatic shortfall inside `collect()`. The caller reads the keys
-again after worker validation. Measure that work before increasing grants.
+**Current task — correct join memory admission in group 3.**
+The [ordered boundary trial](../benchmarks/overall-workload-2026-12-22/shared-ordered-key-proofs/README.md)
+exposed a low-memory failure. A complete ordered index can fit while
+its larger hash equivalent cannot. Reserve the exact replacement within
+the shared limit. Leave optional lookup accelerators on their smaller
+allowance.
 Finish the CPU objective
 before returning to general speed work. Use one shared Rust execution plan
 for every interface. A reader proves what it can supply. The scheduler
@@ -433,11 +434,12 @@ here with the measurement or correctness failure that prompted it.
   Use TPC-H alongside standalone, star, fanout and outer joins. No query
   name, workload or SQL text selects a strategy.
   - **Execution checklist**
-    - [ ] **In progress.** Carry the first position of each ordered
-      duplicate run from worker validation to sealing. Check the compact
-      offsets against exact ranks, hot keys and cross-worker duplicates.
-      The [previous directory trial](../benchmarks/overall-workload-2026-12-22/shared-join-directories/README.md)
-      built additional indexes in a second pass. Keep one final directory.
+    - [x] [Check worker run boundaries](../benchmarks/overall-workload-2026-12-22/shared-ordered-key-proofs/README.md).
+      The four Parquet cases with smaller indexes improved together,
+      but the full cohort lost time. Keep one final directory.
+    - [ ] **In progress.** Correct memory admission for a complete
+      ordered replacement. Cover exact fit, insufficient memory,
+      partial evidence and release after failure.
     - [ ] Split build validation, position construction, index sealing,
       runtime filter creation and ordered probes in the trace. Reuse a
       proven domain across the boundary. Reuse RowIndex for membership,

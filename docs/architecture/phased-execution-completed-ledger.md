@@ -23,6 +23,16 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 ordered join boundaries on December 27
+
+- [x] [Try building from the boundaries seen by workers](../benchmarks/overall-workload-2026-12-22/shared-ordered-key-proofs/README.md).
+  Drop `39702f4e9` against `c240f2261`. All 444 answers matched.
+  The four Parquet requests with smaller indexes saved 26.689 ms together,
+  but the complete Parquet cohort took 40.666 ms more.
+  The [worker check](../benchmarks/overall-workload-2026-12-22/worker-scaling-ordered-key-proofs/README.md)
+  verified 1,332 answers. Four workers averaged 85.8% and automatic
+  averaged 69.2%. Separate the tight memory grant defect from this trial.
+
 #### Item 20 worker assignments by selected rows on December 27
 
 - [x] [Balance exact reductions within existing grants](../benchmarks/overall-workload-2026-12-22/shared-row-extents/README.md).

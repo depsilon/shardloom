@@ -71,8 +71,14 @@ decision and links to its own parent and measurements.
 | [Shared reduction inputs](shared-reduction-input/README.md) | Shared page credits | 5.514863 | 5.919993 | Retain |
 | [Shared bound readers](shared-bound-readers/README.md) | Shared reduction inputs | 5.457343 | 5.863162 | Retain |
 | [Shared row extents](shared-row-extents/README.md) | Shared bound readers | 5.413257 | 5.814554 | Retain |
+| [Ordered join boundaries](shared-ordered-key-proofs/README.md) | Shared row extents | 5.454265 | 5.855220 | Drop |
 
 ### CPU and parallelism
+
+The [ordered join check](worker-scaling-ordered-key-proofs/README.md)
+verified 1,332 answers. Four workers averaged 85.8% and automatic
+averaged 69.2%. The complete Parquet workflow took longer, so the
+preceding reference stands.
 
 The [row distribution check by family](worker-scaling-row-extents/README.md#cpu-use-by-family-and-input)
 verified 1,332 calls. Four workers averaged 85.5% and automatic averaged
