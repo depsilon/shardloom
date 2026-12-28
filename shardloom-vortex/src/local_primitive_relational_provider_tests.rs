@@ -1423,6 +1423,104 @@ fn shared_reduction_declines_pressure_prefix_and_inexact_measures() {
 }
 
 #[test]
+fn physical_groups_align_unfiltered_and_filtered_distinct_with_aliases_and_nulls() {
+    // Twelve logical pages would cut eleven physical groups. Verify
+    // the actual batch count separately from the planner's observation.
+    let n = 98_304_u32;
+    let chunk = 7900_usize;
+    let keys = (0..n)
+        .map(|i| (i % 11 != 0).then_some(u64::from(i % 997)))
+        .collect::<Vec<_>>();
+    let group = (0..n).map(|i| i % 7).collect::<Vec<_>>();
+    let fixture = Fixture::new(keyed(&keys, &group), chunk);
+    let source = project(
+        fixture.scan(),
+        vec![("renamed", column("entity")), ("g", column("amount"))],
+    );
+    let plans = [
+        aggregate(
+            source.clone(),
+            &[],
+            vec![measure("count_distinct", Some("renamed"), "n")],
+        ),
+        aggregate(
+            filter(source, "g", ComparisonOp::Lt, ScalarValue::UInt64(3)),
+            &["g"],
+            vec![measure("count_distinct", Some("renamed"), "n")],
+        ),
+    ];
+    let count = |bucket: Option<u32>| {
+        keys.iter()
+            .zip(&group)
+            .filter(|(_, g)| bucket.is_none_or(|b| **g == b))
+            .filter_map(|(k, _)| *k)
+            .collect::<std::collections::HashSet<_>>()
+            .len()
+    };
+    let expected = [
+        vec![serde_json::json!({"n":count(None)})],
+        (0..3)
+            .map(|g| serde_json::json!({"g":g,"n":count(Some(g))}))
+            .collect(),
+    ];
+    let policy = VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(4, 1).unwrap();
+    for (plan, want) in plans.into_iter().zip(expected) {
+        for input in [plan.clone(), plan.compact_streaming()] {
+            let prepared = prepare_relational(&input, policy).unwrap();
+            let before = prepared.snapshot().reserved_without_source_segment_cache();
+            let cancel = CancellationToken::default();
+            cancel.cancel();
+            assert!(prepared.collect_jsonl(&cancel).is_err());
+            #[cfg(debug_assertions)]
+            let observation =
+                crate::local_primitives::native_relational_observation::Session::start();
+            let result = prepared
+                .collect_jsonl(&CancellationToken::default())
+                .unwrap();
+            assert_eq!(json_rows(&result), want);
+            assert!(result.execution.native_io_certificate.is_certified());
+            assert!(
+                !result
+                    .execution
+                    .native_io_certificate
+                    .side_effects
+                    .fallback_attempted
+            );
+            #[cfg(debug_assertions)]
+            if result.execution.operator_workers > 1 {
+                let observed = observation.finish();
+                assert_eq!(observed.physical_groups, Some((13, 11)));
+                assert_eq!(observed.file_scan_preparations, 1);
+            }
+            if result.execution.operator_workers > 1 {
+                assert_eq!(result.execution.scan_batches, 13);
+            }
+            drop(result);
+            assert_eq!(
+                prepared.snapshot().reserved_without_source_segment_cache(),
+                before
+            );
+            #[cfg(debug_assertions)]
+            let small = crate::local_primitives::native_relational_observation::Session::start();
+            let report = prepared
+                .for_each_json_batch(&CancellationToken::default(), 512, 1 << 20, |batch| {
+                    assert!(batch.rows <= 512);
+                    Ok(())
+                })
+                .unwrap();
+            assert!(report.scan_batches > 13);
+            #[cfg(debug_assertions)]
+            assert_eq!(small.finish().physical_groups, None);
+            drop(report);
+            assert_eq!(
+                prepared.snapshot().reserved_without_source_segment_cache(),
+                before
+            );
+        }
+    }
+}
+
+#[test]
 fn raw_vortex_integer_distinct_uses_the_shared_owner_for_scalars_groups_and_aliases() {
     let fixture = having_fixture();
     for groups in [&[][..], &["amount"][..]] {

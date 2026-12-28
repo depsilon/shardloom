@@ -2,9 +2,7 @@
 //! Refine an admitted reduction using only boundaries the reader already
 //! exposes. Neither the lane grant nor the number of summaries can change.
 
-use super::{Admission, Schedule};
-#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-use super::{NativeExecutionContext, Result, failed};
+use super::{Admission, NativeExecutionContext, Result, Schedule, failed};
 use std::ops::Range;
 
 impl Admission {
@@ -27,9 +25,80 @@ impl Admission {
         }
     }
 
+    /// A reader may discover indivisible source groups after pruning, once
+    /// the grant and number of partials are fixed. Use the physical units
+    /// only when they eliminate repeated visits without adding a scan per
+    /// tiny fragment. No task, state or lease is added by this refinement.
+    pub(in crate::local_primitives::prepared_relational) fn align_pages(
+        &mut self,
+        page: u64,
+        lengths: impl ExactSizeIterator<Item = u64> + Clone,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<bool> {
+        let Some(pages) = self.ranges.last().map(|r| r.end) else {
+            return Ok(false);
+        };
+        let units = lengths.len();
+        if page == 0
+            || self.rows.div_ceil(page) != pages as u64
+            || units < pages
+            || units > pages.saturating_mul(2)
+            || !(self.independent_ranges() || self.schedule == Schedule::Claims)
+        {
+            return Ok(false);
+        }
+
+        let mut end = 0_u64;
+        let mut repeated = 0_usize;
+        for (index, len) in lengths.clone().enumerate() {
+            if index.is_multiple_of(1024) {
+                context.check_cancelled()?;
+            }
+            if len == 0 || len > page {
+                return Ok(false);
+            }
+            let start = end;
+            end = start
+                .checked_add(len)
+                .ok_or_else(|| failed("source extent overflow"))?;
+            // An aligned start and an exclusive end on a page edge each
+            // touch only one page. Count only interior cuts.
+            repeated += usize::from(start / page != (end - 1) / page);
+        }
+        if end != self.rows {
+            return Err(failed(
+                "physical groups disagree with the selected row count",
+            ));
+        }
+        if repeated <= units - pages {
+            return Ok(false);
+        }
+        if self.schedule == Schedule::Claims {
+            // Keep the ratio between initial assignments and claimable
+            // work. units >= pages makes each successive boundary advance.
+            let boundary = |i: usize| ((i as u128 * units as u128) / pages as u128) as usize;
+            for range in &mut self.ranges {
+                *range = boundary(range.start)..boundary(range.end);
+            }
+        } else {
+            for (range, physical) in self
+                .ranges
+                .iter_mut()
+                .zip(super::equal_ranges(units, self.workers))
+            {
+                *range = physical;
+            }
+            self.balance_groups(lengths, context)?;
+        }
+        #[cfg(all(test, debug_assertions))]
+        crate::local_primitives::native_relational_observation::record(|counts| {
+            counts.physical_groups = Some((units, repeated));
+        });
+        Ok(true)
+    }
+
     /// Physical groups and retained batches cannot be split. Their row
     /// counts are in selected source order, even after pruning leaves gaps.
-    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
     pub(in crate::local_primitives::prepared_relational) fn balance_groups(
         &mut self,
         lengths: impl ExactSizeIterator<Item = u64> + Clone,
@@ -68,7 +137,6 @@ fn refine_pages(ranges: &mut [Range<usize>], rows: u64, block: u64, page: u64) -
     page
 }
 
-#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 fn refine_groups(
     ranges: &mut [Range<usize>],
     rows: u64,

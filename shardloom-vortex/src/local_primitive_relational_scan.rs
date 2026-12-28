@@ -525,9 +525,14 @@ pub(super) fn run(
             metrics,
             0,
             |scan, range, context| {
-                read_file_range(&scan, fields, range, context, scan_batches, &mut |array| {
-                    accept(array, delivery.probes)
-                })
+                read_file_range(
+                    &scan,
+                    fields,
+                    [Ok(range)],
+                    context,
+                    scan_batches,
+                    &mut |array| accept(array, delivery.probes),
+                )
             },
         ),
         ScanSource::Memory(projection) => {
@@ -685,9 +690,74 @@ fn file_input<'a>(
 pub(super) struct FileScan {
     scan: vortex::layout::scan::repeated_scan::RepeatedScan<ArrayRef>,
     filtered: Option<WorkCost>,
+    chunks: Option<vortex::layout::layouts::chunked::ChunkedLayout>,
 }
 
 impl FileScan {
+    /// Only an exact consumer can borrow physical groups. The layout
+    /// retains its checked offset directory and reads no child payload.
+    pub(super) fn align_groups(
+        &mut self,
+        source: &PreparedVortexSource,
+        path: &super::source_path::ScanPath<'_, '_>,
+        requested: usize,
+        admission: &mut super::ranges::Admission,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<()> {
+        // A visible filter can already have a full page. Hidden inputs
+        // require a separate grant before page_rows can return SCAN_ROWS.
+        if self.page_rows(requested) != SCAN_ROWS
+            || path.residual.is_some()
+            || path.plan.residual_predicate.is_some()
+            || !path.probes.is_empty()
+            || !path.only_column_projections()
+        {
+            return Ok(());
+        }
+        let file = source.file();
+        let Some(layout) = file
+            .footer()
+            .layout()
+            .as_opt::<vortex::layout::layouts::chunked::Chunked>()
+        else {
+            return Ok(());
+        };
+        if admission.rows != layout.row_count() {
+            return Ok(());
+        }
+        let lengths = (0..layout.nchildren()).map(|i| layout.child_row_count(i));
+        if admission.align_pages(SCAN_ROWS as u64, lengths, context)? {
+            self.chunks = Some(layout.clone());
+        }
+        Ok(())
+    }
+
+    pub(super) fn extents(
+        &self,
+        units: std::ops::Range<usize>,
+        rows: std::ops::Range<u64>,
+    ) -> impl Iterator<Item = Result<std::ops::Range<u64>>> + '_ {
+        let chunks = self.chunks.as_ref();
+        let indices = if chunks.is_some() { units } else { 0..1 };
+        indices.map(move |i| {
+            let Some(layout) = chunks else {
+                return Ok(rows.clone());
+            };
+            if i >= layout.nchildren() {
+                return Err(failed("native scan exceeds its admitted physical groups"));
+            }
+            let Some(vortex::layout::LayoutChildType::Chunk((_, start))) = layout.slot_type(i)
+            else {
+                return Err(failed("missing native chunk offset"));
+            };
+            let end = start
+                .checked_add(layout.child_row_count(i))
+                .filter(|end| *end <= layout.row_count())
+                .ok_or_else(|| failed("native chunk outside the admitted row count"))?;
+            Ok(start..end)
+        })
+    }
+
     pub(super) fn page_rows(&self, requested: usize) -> usize {
         if self.filtered.is_some() {
             SCAN_ROWS
@@ -836,7 +906,15 @@ pub(super) fn with_file(
             filtered_slots,
             context,
         );
-        let delivered = read(FileScan { scan, filtered }, range, context)?;
+        let delivered = read(
+            FileScan {
+                scan,
+                filtered,
+                chunks: None,
+            },
+            range,
+            context,
+        )?;
         observation.complete(source, context, delivered, 1, pruning_checks, 0)
     })
 }
@@ -846,7 +924,7 @@ pub(super) fn with_file(
 pub(super) fn read_file_range(
     scan: &FileScan,
     fields: &[(String, DType)],
-    range: std::ops::Range<u64>,
+    extents: impl IntoIterator<Item = Result<std::ops::Range<u64>>>,
     context: &NativeExecutionContext<'_>,
     scan_rows: usize,
     consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
@@ -857,27 +935,30 @@ pub(super) fn read_file_range(
         Some(cost) => Rows::from_cost(Owner::Scan, cost, scan_rows, 2),
         None => Rows::from_fields(Owner::Scan, fields, scan_rows, 2, context)?,
     };
-    let mut start = range.start;
     let mut delivered = 0_u64;
-    while start < range.end {
-        context.check_cancelled()?;
-        let selected = sizing.select(range.end - start, context)?;
-        let end = start + selected.rows as u64;
-        let mut tasks = scan.scan.execute(Some(start..end)).map_err(native_error)?;
-        if tasks.len() != 1 {
-            return Err(failed("native scan range changed its admitted task count"));
+    for extent in extents {
+        let range = extent?;
+        let mut start = range.start;
+        while start < range.end {
+            context.check_cancelled()?;
+            let selected = sizing.select(range.end - start, context)?;
+            let end = start + selected.rows as u64;
+            let mut tasks = scan.scan.execute(Some(start..end)).map_err(native_error)?;
+            if tasks.len() != 1 {
+                return Err(failed("native scan range changed its admitted task count"));
+            }
+            let task = tasks
+                .pop()
+                .ok_or_else(|| failed("native scan task is absent"))?;
+            if let Some(array) = context.runtime().block_on(task).map_err(native_error)? {
+                delivered = delivered
+                    .checked_add(array.len() as u64)
+                    .ok_or_else(|| failed("native scan delivered row count overflow"))?;
+                consume(array)?;
+            }
+            sizing.complete_extent(selected, context);
+            start = end;
         }
-        let task = tasks
-            .pop()
-            .ok_or_else(|| failed("native scan task is absent"))?;
-        if let Some(array) = context.runtime().block_on(task).map_err(native_error)? {
-            delivered = delivered
-                .checked_add(array.len() as u64)
-                .ok_or_else(|| failed("native scan delivered row count overflow"))?;
-            consume(array)?;
-        }
-        sizing.complete(selected, None, context);
-        start = end;
     }
     Ok(delivered)
 }

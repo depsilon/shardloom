@@ -200,6 +200,16 @@ enum Reader {
 }
 
 impl Reader {
+    fn page_rows(&self, requested: usize) -> usize {
+        match self {
+            Self::File(scan, _) => scan.page_rows(requested),
+            #[cfg(feature = "vortex-write")]
+            Self::Owned(..) => requested,
+            #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+            Self::Batch(_) => requested,
+        }
+    }
+
     /// Exact reductions can move boundaries after the grant is final.
     /// Neither a cursor nor a reader with zone-aligned exclusions can
     /// expose arbitrary subdivisions of its physical units.
@@ -207,8 +217,12 @@ impl Reader {
         &self,
         admission: &mut ranges::Admission,
         scan_rows: usize,
+        exact: bool,
         context: &NativeExecutionContext<'_>,
     ) -> Result<u64> {
+        if !exact {
+            return Ok(SPLIT_ROWS);
+        }
         context.check_cancelled()?;
         let rows = match self {
             Self::File(_, rows) => *rows,
@@ -415,7 +429,10 @@ impl WorkerScan {
                 read.delivered = scan::read_file_range(
                     scan,
                     &self.fields,
-                    row_range(units.range, *rows, self.split_rows),
+                    scan.extents(
+                        units.range.clone(),
+                        row_range(units.range, *rows, self.split_rows),
+                    ),
                     context,
                     self.scan_rows,
                     &mut accept,
@@ -806,23 +823,14 @@ impl Admitted<'_> {
         } = self;
         let delivery_rows = chain.delivery_rows(batch_rows);
         let requested = scan::scan_batch_rows(metrics, delivery_rows);
-        let run = |reader: Reader,
+        let exact = operator.merges_exact_ranges();
+        let run = |mut ranges: ranges::Admission,
+                   reader: Reader,
                    probes: Arc<[ProbeRuntimeFilter]>,
                    ctx: &NativeExecutionContext<'_>|
          -> Result<Totals> {
-            let scan_rows = match &reader {
-                Reader::File(scan, _) => scan.page_rows(requested),
-                #[cfg(feature = "vortex-write")]
-                Reader::Owned(..) => requested,
-                #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-                Reader::Batch(_) => requested,
-            };
-            let mut ranges = ranges;
-            let split_rows = if operator.merges_exact_ranges() {
-                reader.balance_ranges(&mut ranges, scan_rows, ctx)?
-            } else {
-                SPLIT_ROWS
-            };
+            let scan_rows = reader.page_rows(requested);
+            let split_rows = reader.balance_ranges(&mut ranges, scan_rows, exact, ctx)?;
             let work = WorkerScan {
                 transforms,
                 fields: chain.fields.to_vec(),
@@ -854,9 +862,14 @@ impl Admitted<'_> {
                     context,
                     metrics,
                     slots,
-                    |scan, range, ctx| {
+                    |mut scan, range, ctx| {
+                        let mut ranges = ranges;
+                        if exact && matches!(sink, RangeSink::ExactReduction(_)) {
+                            scan.align_groups(source, chain, requested, &mut ranges, ctx)?;
+                        }
                         let probes = chain.file_probe.remaining(&chain.probes);
                         Ok(run(
+                            ranges,
                             Reader::File(Box::new(scan), range.end),
                             Arc::from(probes),
                             ctx,
@@ -871,6 +884,7 @@ impl Admitted<'_> {
                 let plan = updated.as_ref().unwrap_or(chain.plan);
                 scan::with_owned(source, plan, true, context, metrics, || {
                     let totals = run(
+                        ranges,
                         Reader::Owned(source.clone(), Box::new(plan.clone())),
                         Arc::from(pending),
                         context,
@@ -890,7 +904,7 @@ impl Admitted<'_> {
                 };
                 reader.execute(provider, physical, tasks, context, |source| {
                     let probes = source.consumer_probes(&chain.probes);
-                    Ok(run(Reader::Batch(source), probes, context)?.input)
+                    Ok(run(ranges, Reader::Batch(source), probes, context)?.input)
                 })?;
             }
         }

@@ -181,6 +181,18 @@ impl Rows {
         })
     }
 
+    /// A short physical group is a boundary, not a memory-pressure signal.
+    /// As on the decoder path, keep pressure feedback across groups.
+    #[allow(clippy::needless_pass_by_value)] // A selection is completed once.
+    pub(crate) fn complete_extent(
+        &mut self,
+        selected: SelectedRows,
+        context: &NativeExecutionContext<'_>,
+    ) {
+        context.record_adaptive_work(self.owner, selected.shape);
+        self.sizing.complete_extent(selected.shape, None);
+    }
+
     /// Only compact newly produced payload is a useful observation. A borrowed
     /// slice's retained backing size is not its per-row construction cost.
     #[allow(clippy::needless_pass_by_value)] // Consume the selection once; completion is not reusable.

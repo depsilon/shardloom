@@ -68,6 +68,7 @@ pub(crate) struct Counts {
     pub(crate) local_file_opens: u64,
     pub(crate) file_view_checkouts: u64,
     pub(crate) file_scan_preparations: u64,
+    pub(crate) physical_groups: Option<(usize, usize)>,
     pub(crate) scan_field_name_lists: u64,
     pub(crate) file_projection_expressions: u64,
     pub(crate) unary_key_writes: u64,
