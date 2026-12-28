@@ -15,6 +15,12 @@ pub(super) enum ProjectionScope {
     Held,
 }
 
+#[derive(Clone, Copy)]
+enum Demand {
+    Rewrite,
+    Fields,
+}
+
 fn empty_demand() -> SourceDemand {
     SourceDemand {
         projection: ProjectionRequest::Columns(Vec::new()),
@@ -42,7 +48,19 @@ fn include_columns(demand: &mut SourceDemand, columns: &[String]) -> Result<bool
 
 impl Binder<'_> {
     pub(super) fn projection_scope(&self, node: &Node) -> Option<ProjectionScope> {
+        self.scope_for(node, Demand::Rewrite)
+    }
+
+    /// A scalar can lend its outer projection without admitting a change in
+    /// predicate placement, join order or the point where its value is forced.
+    pub(super) fn field_demand_scope(&self, node: &Node) -> Option<ProjectionScope> {
+        self.scope_for(node, Demand::Fields)
+    }
+
+    fn scope_for(&self, node: &Node, demand: Demand) -> Option<ProjectionScope> {
+        use crate::local_primitives::native_relational_subquery::Kind;
         use ProjectionScope::{Held, Local};
+        let scope_of = |child: &Node| self.scope_for(child, demand);
         match &node.kind {
             NodeKind::Scan {
                 source: ScanSource::Batch { index, .. },
@@ -59,7 +77,7 @@ impl Binder<'_> {
             }
             NodeKind::Filter { input, .. }
             | NodeKind::Limit { input, .. }
-            | NodeKind::Project { input, .. } => self.projection_scope(input),
+            | NodeKind::Project { input, .. } => scope_of(input),
             NodeKind::Pipeline { input, stages }
                 if stages.iter().all(|stage| {
                     matches!(
@@ -70,7 +88,7 @@ impl Binder<'_> {
                     )
                 }) =>
             {
-                self.projection_scope(input)
+                scope_of(input)
             }
             // A grouped result can carry the ownership proof of a whole
             // bound input, including joins. Parent demand may narrow its
@@ -82,16 +100,16 @@ impl Binder<'_> {
                 spec,
                 expansion: None,
                 ..
-            } if !spec.groups.is_empty() => self.projection_scope(input),
+            } if !spec.groups.is_empty() => scope_of(input),
             NodeKind::Join { left, right, .. } => {
-                let scope = self.projection_scope(left)?;
-                (self.projection_scope(right)? == scope).then_some(scope)
+                let scope = scope_of(left)?;
+                (scope_of(right)? == scope).then_some(scope)
             }
             NodeKind::Sort { input, .. } | NodeKind::Window { input, .. } => {
-                self.projection_scope(input).filter(|scope| *scope == Local)
+                scope_of(input).filter(|scope| *scope == Local)
             }
             NodeKind::Unary { input, operation } if operation.accepts_output_demand() => {
-                self.projection_scope(input).filter(|scope| *scope == Local)
+                scope_of(input).filter(|scope| *scope == Local)
             }
             NodeKind::Subquery {
                 input: outer,
@@ -99,13 +117,24 @@ impl Binder<'_> {
                 spec,
                 parameterized: false,
                 initialize_on_demand: false,
-            } if matches!(
-                spec.kind,
-                crate::local_primitives::native_relational_subquery::Kind::In
-            ) =>
-            {
-                let scope = self.projection_scope(outer)?;
-                (self.projection_scope(inner) == Some(scope)).then_some(scope)
+            } => {
+                let inner = match (&spec.kind, demand) {
+                    (Kind::In, _) => inner.as_ref(),
+                    (Kind::Scalar { .. }, Demand::Fields) => match &inner.kind {
+                        // A global reduction proves ownership via its input.
+                        // Its entire scalar, including all measures, stays live.
+                        NodeKind::Aggregate {
+                            input,
+                            spec,
+                            expansion: None,
+                            ..
+                        } if spec.groups.is_empty() => input.as_ref(),
+                        _ => inner.as_ref(),
+                    },
+                    _ => return None,
+                };
+                let scope = scope_of(outer)?;
+                (scope_of(inner) == Some(scope)).then_some(scope)
             }
             _ => None,
         }

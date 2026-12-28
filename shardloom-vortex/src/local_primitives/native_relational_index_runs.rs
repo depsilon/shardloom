@@ -16,6 +16,10 @@ use crate::resident_session::NativeExecutionContext;
 use shardloom_core::Result;
 use std::{ops::Range, sync::Arc};
 
+#[path = "native_relational_index_ordered.rs"]
+mod ordered;
+pub(in crate::local_primitives) use ordered::Marks;
+
 /// The only lookup table of a proved sequence. Distinct keys already
 /// address their payload by ordinal, including first-occurrence witnesses.
 enum OrderedKeys {
@@ -55,6 +59,25 @@ impl OrderedKeys {
     }
 }
 
+enum Starts {
+    Identity,
+    Wide(ReservedVec<usize>),
+    Compact {
+        offsets: ReservedVec<u32>,
+        hot: ordered::Hot,
+    },
+}
+
+impl Starts {
+    fn bytes(&self) -> Result<u64> {
+        match self {
+            Self::Identity => Ok(0),
+            Self::Wide(offsets) => bytes::<usize>(offsets.values.capacity()),
+            Self::Compact { offsets, .. } => bytes::<u32>(offsets.values.capacity()),
+        }
+    }
+}
+
 enum Layout {
     // Exact key -> first-occurrence ordinal. Each summary has one value
     // per distinct key, with no implication about the input's row order.
@@ -69,7 +92,7 @@ enum Layout {
     },
     Ordered {
         keys: OrderedKeys,
-        starts: Option<ReservedVec<usize>>,
+        starts: Starts,
     },
 }
 
@@ -123,6 +146,16 @@ impl Runs {
         self.rows > self.len()
     }
 
+    pub(super) fn counted_hot_runs(&self) -> Option<(u64, u64)> {
+        match &self.layout {
+            Layout::Ordered {
+                starts: Starts::Compact { hot, .. },
+                ..
+            } => Some((hot.groups, hot.rows)),
+            _ => None,
+        }
+    }
+
     pub(super) fn rows(&self) -> usize {
         self.rows
     }
@@ -143,9 +176,7 @@ impl Runs {
             }
             Layout::Ordered { keys, starts } => keys
                 .bytes()?
-                .checked_add(bytes::<usize>(
-                    starts.as_ref().map_or(0, |v| v.values.capacity()),
-                )?)
+                .checked_add(starts.bytes()?)
                 .ok_or_else(super::failed),
         }
     }
@@ -175,7 +206,11 @@ impl Runs {
         match &self.layout {
             Layout::Summary { .. } => entry,
             Layout::Positioned { starts, .. } => starts.values[entry] as usize,
-            Layout::Ordered { starts, .. } => starts.as_ref().map_or(entry, |v| v.values[entry]),
+            Layout::Ordered { starts, .. } => match starts {
+                Starts::Identity => entry,
+                Starts::Wide(offsets) => offsets.values[entry],
+                Starts::Compact { offsets, .. } => offsets.values[entry] as usize,
+            },
         }
     }
 
@@ -278,22 +313,49 @@ impl Sequence {
         end: usize,
         context: &NativeExecutionContext<'_>,
     ) -> Result<bool> {
+        self.extend_recording(batch, start, end, context, None)
+    }
+
+    pub(in super::super) fn extend_recording(
+        &mut self,
+        batch: &Batch,
+        start: usize,
+        end: usize,
+        context: &NativeExecutionContext<'_>,
+        marks: Option<&mut Option<Marks>>,
+    ) -> Result<bool> {
         if end <= start || batch.array.len() != end - start || start != self.rows {
             return Err(failed("ordered join keys lost their retained row boundary"));
         }
         let Some(key) = IntegerKey::bind(batch)? else {
             return Ok(false);
         };
-        for local in 0..batch.array.len() {
+        if let Some(marks) = marks
+            && let Some(page) = Marks::prepare(marks, &key, start, end, context)?
+        {
+            return self.scan(&key, end, context, |value, row| page.record(value, row));
+        }
+        self.scan(&key, end, context, |_, _| true)
+    }
+
+    fn scan(
+        &mut self,
+        key: &IntegerKey<'_>,
+        end: usize,
+        context: &NativeExecutionContext<'_>,
+        mut record: impl FnMut(i64, usize) -> bool,
+    ) -> Result<bool> {
+        for local in 0..end - self.rows {
             if local.is_multiple_of(1024) {
                 context.check_cancelled()?;
             }
-            if key
-                .value(local)
-                .and_then(|value| self.observe(value))
-                .is_none()
-            {
+            let Some(value) = key.value(local) else {
                 return Ok(false);
+            };
+            match self.observe(value) {
+                None => return Ok(false),
+                Some(true) if !record(value, self.rows + local) => return Ok(false),
+                Some(_) => {}
             }
         }
         self.rows = end;
@@ -309,6 +371,10 @@ impl Sequence {
             return Ok(None);
         }
         self.finish(self.rows, context, |publish| {
+            #[cfg(all(test, debug_assertions))]
+            super::super::native_relational_observation::record(|counts| {
+                counts.join_ordered_replayed_rows += self.rows as u64;
+            });
             let mut previous = None;
             for (start, batch) in right.batches() {
                 let key = IntegerKey::bind(batch)?
@@ -417,7 +483,10 @@ impl Sequence {
             return Err(failed("ordered join lost a distinct key"));
         }
         Ok(Some(JoinKeys::Runs(Arc::new(Runs {
-            layout: Layout::Ordered { keys, starts },
+            layout: Layout::Ordered {
+                keys,
+                starts: starts.map_or(Starts::Identity, Starts::Wide),
+            },
             count,
             rows,
         }))))

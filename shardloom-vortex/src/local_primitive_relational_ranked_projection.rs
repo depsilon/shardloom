@@ -9,15 +9,18 @@ use super::super::{
     source_path::{self, Step},
     transform,
 };
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 use super::{
-    ArrayRef, FieldNames, NativeExecutionContext, Result, StructArray, Validity, column, failed,
-    vortex_error,
+    ArrayRef, FieldNames, NativeExecutionContext, StructArray, Validity, column, vortex_error,
 };
+use super::{Result, failed};
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 use vortex::array::IntoArray as _;
 
 /// The aggregate read counters include subplans. Only attribute deferral to
 /// the returned ordering if it is the sole producer beneath limits and direct
 /// output aliases, and its input contains no other ordering or side relation.
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 pub(in super::super) fn orders_output(mut root: &Node) -> bool {
     use super::super::PipelineKind;
     loop {
@@ -41,7 +44,17 @@ pub(in super::super) fn orders_output(mut root: &Node) -> bool {
                 input,
                 output_prefix: Some(_),
                 ..
-            } => return Path::inspect(input).is_some(),
+            } => {
+                return Path::inspect(input).is_some_and(|path| {
+                    matches!(
+                        path.scan,
+                        NodeKind::Scan {
+                            source: ScanSource::Batch { .. },
+                            ..
+                        }
+                    )
+                });
+            }
             _ => return false,
         };
     }
@@ -58,7 +71,7 @@ impl<'a> Path<'a> {
         let mut computed = false;
         let scan = source_path::walk(&input.kind, &input.fields, |step| {
             match step {
-                Step::ProjectionKernel(_) => return None,
+                Step::ProjectionKernel(_) => {}
                 Step::Filter(..) => computed = true,
                 Step::Project(_, expressions) => {
                     computed |= !transform::column_projection(expressions);
@@ -69,7 +82,7 @@ impl<'a> Path<'a> {
         matches!(
             scan.kind,
             NodeKind::Scan {
-                source: ScanSource::Batch { .. },
+                source: ScanSource::Batch { .. } | ScanSource::File(_),
                 ..
             }
         )
@@ -90,6 +103,7 @@ pub(super) fn physical<'a>(input: &'a Node, name: &'a str) -> Option<&'a str> {
 }
 
 enum Action<'a> {
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
     Filter(&'a Expression),
     Project(Vec<(&'a str, &'a Expression)>),
 }
@@ -151,6 +165,9 @@ impl<'a> Program<'a> {
             for step in steps {
                 match step {
                     Step::ProjectionKernel(_) => return Ok(None),
+                    #[cfg(not(all(feature = "vortex-write", feature = "universal-format-io")))]
+                    Step::Filter(..) => return Ok(None),
+                    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
                     Step::Filter(_, predicate) => {
                         dependencies(predicate, &mut needed)?;
                         program.actions.push(Action::Filter(predicate));
@@ -201,6 +218,7 @@ impl<'a> Program<'a> {
     /// Apply the borrowed bound expressions in producer order. Row selection
     /// also selects the private source positions. Reuse indices refer to the
     /// unpruned projection, so a shortened projection uses ordinary evaluation.
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
     pub(super) fn apply(
         &self,
         mut input: ArrayRef,

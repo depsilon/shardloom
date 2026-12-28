@@ -235,7 +235,6 @@ impl LocalSelection {
         })
     }
 
-    #[cfg(all(feature = "vortex-write", any(test, feature = "universal-format-io")))]
     pub(super) fn from_source_positions(
         source_rows: usize,
         first_row: u64,

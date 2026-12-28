@@ -14,7 +14,10 @@ impl Binder<'_> {
         left: &Node,
         right: &Node,
     ) -> (Option<ProjectionScope>, Option<ProjectionScope>) {
-        match (self.projection_scope(left), self.projection_scope(right)) {
+        match (
+            self.field_demand_scope(left),
+            self.field_demand_scope(right),
+        ) {
             pair @ (Some(Held), Some(Held)) => pair,
             pair @ (Some(Held), Some(Local)) if provider::single_file(left).is_some() => pair,
             (left, right) => (left.filter(|s| *s == Local), right.filter(|s| *s == Local)),

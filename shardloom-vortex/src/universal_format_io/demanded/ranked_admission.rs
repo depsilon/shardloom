@@ -137,14 +137,12 @@ impl PreparedColumnarSource {
             return false;
         }
         let rows: u128 = self.row_groups.iter().map(|g| u128::from(g.rows)).sum();
-        let width = self.projection.len() as u128;
-        let keys = keys as u128;
-        let winners = prefix as u128;
-        // Bound the number of seeks and the retained permutation relative
-        // to a scan even for a very wide payload.
-        winners * 64 <= rows
-            && keys < width
-            && 2 * (keys * rows + winners * (width - keys)) <= width * rows
+        crate::local_primitives::prepared_relational::ranked::sparse_integer_payload(
+            rows,
+            self.projection.len(),
+            keys,
+            prefix,
+        )
     }
 
     fn validate_rank_columns(&self, columns: &[String]) -> Result<()> {

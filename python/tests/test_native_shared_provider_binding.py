@@ -203,6 +203,13 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
             from native_optimization_breadth_cases import check_pivot_melt_seeded_sampling
         check_pivot_melt_seeded_sampling(self)
 
+    def test_scalar_projection_through_repeated_sources_on_all_five_surfaces(self):
+        if __package__:
+            from .native_optimization_breadth_cases import check_scalar_projection
+        else:
+            from native_optimization_breadth_cases import check_scalar_projection
+        check_scalar_projection(self)
+
     def test_correlated_membership_compositions_match_all_surfaces_and_formats(self):
         if __package__:
             from .native_optimization_breadth_cases import check_correlated_membership_compositions

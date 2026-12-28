@@ -674,8 +674,8 @@ pub(super) trait Input {
     ) -> Result<ExecutedVortexBatchInput>;
 }
 
-#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 pub(super) trait RankedConsumer {
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
     fn key_program(
         &mut self,
         _: &NativeExecutionContext<'_>,
@@ -683,6 +683,7 @@ pub(super) trait RankedConsumer {
         Ok(None)
     }
 
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
     fn merge_keys(
         &mut self,
         _: super::ranked::KeyPartial,
@@ -691,10 +692,12 @@ pub(super) trait RankedConsumer {
         Err(failed("ranked consumer did not admit key partitions"))
     }
 
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
     fn can_reuse_keys(&self) -> bool {
         false
     }
 
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
     fn rank(
         &mut self,
         array: &ArrayRef,

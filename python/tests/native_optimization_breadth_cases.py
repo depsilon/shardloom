@@ -457,6 +457,52 @@ def check_pivot_melt_seeded_sampling(test):
                         test.assertEqual(table.to_pylist(), wanted_rows)
 
 
+def check_scalar_projection(test):
+    """Keep a shared inner measure and the surviving outer column, once each."""
+    import shardloom as sl
+    if __package__:
+        from .native_group_dictionary_cases import write_columnar_inputs
+    else:
+        from native_group_dictionary_cases import write_columnar_inputs
+
+    data = test.pa.table({
+        "row_id": [7, 2, 5, 1, 8, 3, 6],
+        "price": [1, None, 34, 8, 9, 3, 12],
+        "passenger": [None, 3, 5, None, 9, 1, 0],
+        "extra": [12] * 7,
+    })
+    expected = [{"row_id": row, "highest": 34} for row in data["row_id"].to_pylist()]
+    with tempfile.TemporaryDirectory() as root, sl.context(
+        transport="native", memory_bytes=128 << 20, max_parallelism=2,
+    ) as ctx:
+        for suffix, path in write_columnar_inputs(test, root, data, parquet_group_rows=3):
+            with test.subTest(suffix=suffix):
+                source = ctx.read(path)
+                highest = source.agg("MAX(price) AS peak")
+                frame = source.with_column("highest", sl.scalar_subquery(highest)).select("row_id", "highest")
+                relation = test.native.Relation.scan(str(path))
+                peak = relation.aggregate([], [("max", "price", "peak")])
+                column = test.native.Expression.column
+                typed = relation.subquery(peak, "highest").project([
+                    ("row_id", column("row_id")), ("highest", column("highest")),
+                ])
+                sql = f"SELECT row_id, (SELECT MAX(price) FROM '{path}') AS highest FROM '{path}'"
+
+                def demand(get):
+                    if suffix == "vortex":
+                        scans = json.loads(get("local_primitive_native_io_file_scans_json"))["contracts"]
+                        test.assertEqual(len(scans), 2)
+                        test.assertEqual({key for s in scans for key in s["projected_columns"]}, {"row_id", "price"})
+                    else:
+                        test.assertEqual(get("native_source_demand_available_columns"), "4")
+                        test.assertEqual(get("native_source_demand_projected_columns"), "2")
+                        test.assertEqual(get("native_input_replay_prefilled_sources"), "1")
+                        test.assertEqual(get("native_input_replay_passes"), "2")
+
+                for table in test.all_surfaces(frame, typed, sql, report_check=demand):
+                    test.assertEqual(table.to_pylist(), expected)
+
+
 def check_correlated_membership_compositions(test):
     """Independent three-valued answers after per-row correlation and filtering."""
     import shardloom as sl

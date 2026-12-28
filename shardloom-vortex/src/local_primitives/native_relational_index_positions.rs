@@ -8,7 +8,7 @@ use super::super::{
     native_relational_batch::Table,
     native_relational_matches::IntegerKey,
 };
-use super::{JoinKeys, failed, integer::MIN_KEYS, rank::RankPlan, runs::Runs};
+use super::{JoinKeys, Marks, Sequence, failed, integer::MIN_KEYS, rank::RankPlan, runs::Runs};
 use crate::resident_session::NativeExecutionContext;
 use shardloom_core::Result;
 
@@ -163,21 +163,68 @@ struct Part {
     data: Positions,
 }
 
-pub(in crate::local_primitives) struct Parts(Option<ReservedVec<Part>>);
+// A single set of range evidence lives until the join is published.
+// Mixing evidence or declining one page invalidates the whole set.
+enum Evidence {
+    Positions(ReservedVec<Part>),
+    Ordered(ReservedVec<Marks>),
+}
+
+pub(in crate::local_primitives) struct Parts(Option<Evidence>);
 
 impl Parts {
     pub(in crate::local_primitives) fn new(
         count: usize,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Self> {
-        Ok(Self(ReservedVec::try_with_capacity(
-            context.memory(),
-            count,
-        )?))
+        Ok(Self(
+            ReservedVec::try_with_capacity(context.memory(), count)?.map(Evidence::Positions),
+        ))
+    }
+
+    pub(in super::super) fn append_ordered(
+        &mut self,
+        base: usize,
+        page: Option<Marks>,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<()> {
+        let (Some(parts), Some(page)) = (self.0.take(), page) else {
+            return Ok(());
+        };
+        let mut ordered = match parts {
+            Evidence::Positions(parts) if base == 0 && parts.values.is_empty() => {
+                let capacity = parts.values.capacity();
+                drop(parts);
+                let Some(pages) = ReservedVec::try_with_capacity(context.memory(), capacity)?
+                else {
+                    return Ok(());
+                };
+                pages
+            }
+            Evidence::Ordered(pages) => pages,
+            Evidence::Positions(_) => return Ok(()),
+        };
+        ordered.push(page)?;
+        self.0 = Some(Evidence::Ordered(ordered));
+        Ok(())
+    }
+
+    pub(in super::super) fn complete_ordered(
+        self,
+        proof: &Sequence,
+        rows: usize,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Option<JoinKeys>> {
+        let Some(Evidence::Ordered(pages)) = self.0 else {
+            return Ok(None);
+        };
+        proof.combine_marks(&pages.values, rows, context)
     }
 
     pub(in super::super) fn append(&mut self, base: usize, part: Option<Positions>) -> Result<()> {
-        let (Some(parts), Some(data), Ok(base)) = (&mut self.0, part, u32::try_from(base)) else {
+        let (Some(Evidence::Positions(parts)), Some(data), Ok(base)) =
+            (&mut self.0, part, u32::try_from(base))
+        else {
             self.0 = None;
             return Ok(());
         };
@@ -190,7 +237,9 @@ impl Parts {
         context: &NativeExecutionContext<'_>,
     ) -> Result<Option<JoinKeys>> {
         context.check_cancelled()?;
-        let Some(parts) = self.0 else { return Ok(None) };
+        let Some(Evidence::Positions(parts)) = self.0 else {
+            return Ok(None);
+        };
         if rows >= u32::MAX as usize || parts.values.is_empty() {
             return Ok(None);
         }
