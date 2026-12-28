@@ -578,6 +578,140 @@ fn memory_limited_ranges_keep_the_callers_lane_on_a_larger_pool() {
 }
 
 #[test]
+fn bounded_pages_can_finish_on_later_workers_without_publishing_early() {
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    let session = ResidentVortexSession::new(32 << 20, 2).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            for stop in ["complete", "caller", "worker", "both"] {
+                let Some(mut plan) = admit(&session, 32_768, 8, 8192, 1, ctx)? else {
+                    return Ok(());
+                };
+                assert!(plan.fit_yielding_reduction(4096, ctx));
+                assert_eq!(plan.workers, 2);
+                plan.buffer_output(4096, 8192, 16384);
+                assert_eq!(
+                    plan.schedule,
+                    Schedule::Yielding {
+                        pages: 4,
+                        page_bytes: 8192
+                    }
+                );
+                let before = memory.snapshot().reserved_bytes;
+                let (sent, done) = mpsc::sync_channel(1);
+                let done = Mutex::new(done);
+                let mut output = Vec::new();
+                let mut merged = Vec::new();
+                let result = plan.run(
+                    &session,
+                    ctx,
+                    move |range, worker, emit| {
+                        if range.start == 0 {
+                            // A rendezvous on later output would stall here.
+                            done.lock()
+                                .unwrap()
+                                .recv_timeout(Duration::from_secs(5))
+                                .unwrap();
+                        }
+                        for i in range.clone() {
+                            emit((i, worker.memory().reserve(8192)?))?;
+                        }
+                        if range.start != 0 {
+                            sent.send(()).unwrap();
+                            if matches!(stop, "worker" | "both") {
+                                return Err(failed("late producer"));
+                            }
+                        }
+                        Ok(range.start)
+                    },
+                    Some(&mut |(i, _lease)| {
+                        if i == 1 && matches!(stop, "caller" | "both") {
+                            return Err(failed("earlier consumer"));
+                        }
+                        output.push(i);
+                        Ok(())
+                    }),
+                    |i| {
+                        merged.push(i);
+                        Ok(())
+                    },
+                );
+                match stop {
+                    "complete" => {
+                        result?;
+                        assert_eq!(output, (0..8).collect::<Vec<_>>());
+                        assert_eq!(merged, [0, 4]);
+                    }
+                    "worker" => {
+                        assert!(result.unwrap_err().to_string().contains("late producer"));
+                        assert_eq!(output, (0..8).collect::<Vec<_>>());
+                        assert_eq!(merged, [0]);
+                    }
+                    _ => {
+                        assert!(result.unwrap_err().to_string().contains("earlier consumer"));
+                        assert_eq!(output, [0]);
+                        assert_eq!(merged, [] as [usize; 0]);
+                    }
+                }
+                assert_eq!(memory.snapshot().reserved_bytes, before);
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn output_depth_respects_lanes_memory_and_capillary_target() {
+    let session = ResidentVortexSession::new(32 << 20, 4).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            let budget = Budget::bounded(
+                8192,
+                4096,
+                8192 + 4 * (4096 + TASK_RESERVATION_BYTES) + 3 * 512,
+            );
+            assert_eq!(budget.output_depth(4, 11, 512, ctx), 1);
+            assert_eq!(budget.output_depth(4, 11, 513, ctx), 0);
+            assert_eq!(budget.output_depth(1, 11, 512, ctx), 0);
+            assert_eq!(budget.output_depth(4, 11, u64::MAX, ctx), 0);
+            let Some(mut plan) = admit(&session, 65536, 32, 4096, 1, ctx)? else {
+                return Ok(());
+            };
+            plan.buffer_output(2048, 4096, 8192);
+            assert_eq!(plan.schedule, Schedule::Ranges);
+            assert!(plan.fit_yielding_reduction(4096, ctx));
+            plan.buffer_output(2048, 4096, 2047);
+            assert_eq!(
+                plan.schedule,
+                Schedule::Yielding {
+                    pages: 0,
+                    page_bytes: 4096
+                }
+            );
+            plan.buffer_output(2048, 4096, 8191);
+            assert_eq!(
+                plan.schedule,
+                Schedule::Yielding {
+                    pages: 3,
+                    page_bytes: 4096
+                }
+            );
+            let before = memory.snapshot();
+            let pressure = memory.reserve(before.limit_bytes - before.reserved_bytes - 65535)?;
+            assert_eq!(plan.budget.output_depth(plan.workers, 4, 4096, ctx), 0);
+            drop(pressure);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn yielding_reductions_use_the_caller_and_release_blocked_partials_on_every_exit() {
     let session = ResidentVortexSession::new(32 << 20, 4).unwrap();
     let memory = session.memory().clone();

@@ -21,34 +21,73 @@ use vortex::io::runtime::BlockingRuntime as _;
 pub(super) const SCAN_ROWS: usize = 8192;
 
 impl super::PreparedVortexRelational {
-    /// Consume an admitted dictionary once per source batch. The grouping
-    /// owner still emits bounded output pages. The source sizer and all
-    /// allocation checks stay authoritative under pressure.
+    /// An exact blocking reduction owns its entire input before emitting the
+    /// first result. Read a full admitted source unit without widening public
+    /// output, explicit smaller pages, or a fallible intermediate expression.
     pub(super) fn aggregate_scan_rows(
         &self,
         input: &super::Node,
         batch_rows: usize,
+        exact: bool,
         context: &NativeExecutionContext<'_>,
     ) -> usize {
-        #[cfg(not(all(feature = "vortex-write", feature = "universal-format-io")))]
-        let _ = (self, input, context);
-        #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-        if batch_rows == super::BATCH_ROWS
-            && !self.batch_sources.is_empty()
-            && let super::NodeKind::Scan {
-                source: ScanSource::Batch { index, .. },
-                ..
-            } = input.before_column_projections().semantic_kind()
-            && self
-                .batch_sources
-                .get(*index)
-                .and_then(|s| s.local.as_ref())
-                .is_some_and(|s| s.prefers_dictionary())
-            && has_batch_headroom(&input.fields, context)
-        {
-            return SCAN_ROWS;
+        if batch_rows != super::BATCH_ROWS {
+            return batch_rows;
         }
-        batch_rows
+        let scan = input.before_column_projections();
+        let super::NodeKind::Scan {
+            source,
+            plan,
+            residual,
+            ..
+        } = scan.semantic_kind()
+        else {
+            return batch_rows;
+        };
+        #[cfg(not(all(feature = "vortex-write", feature = "universal-format-io")))]
+        let _ = self;
+        let dictionary = match source {
+            ScanSource::File(_) => false,
+            #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+            ScanSource::Batch { index, .. } => {
+                let Some(reader) = self
+                    .batch_sources
+                    .get(*index)
+                    .and_then(|s| s.local.as_ref())
+                else {
+                    return batch_rows;
+                };
+                reader.prefers_dictionary()
+            }
+            _ => return batch_rows,
+        };
+        // A hidden predicate column can have a larger or fallible representation
+        // than the projected fields. Only lend a batch when its inputs are known.
+        let fixed = || {
+            exact
+                && plan.source_order_limit.is_none()
+                && plan.source_order_offset == 0
+                && residual.is_none()
+                && plan.residual_predicate.is_none()
+                && scan
+                    .fields
+                    .iter()
+                    .all(|(_, dtype)| matches!(dtype, DType::Primitive(p, _) if p.is_int()))
+                && match &plan.pushdown_predicate {
+                    Some(predicate) => predicate.column().is_some_and(|column| {
+                        scan.fields.iter().any(|(name, _)| name == column.as_str())
+                    }),
+                    None => plan.filter.is_none(),
+                }
+        };
+        if (dictionary || fixed())
+            && has_batch_headroom(&scan.fields, context)
+            && (std::ptr::eq(scan, input) || has_batch_headroom(&input.fields, context))
+        {
+            SCAN_ROWS
+        } else {
+            batch_rows
+        }
     }
 }
 

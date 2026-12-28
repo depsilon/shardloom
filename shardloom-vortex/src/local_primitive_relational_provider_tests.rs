@@ -1095,6 +1095,128 @@ fn shared_empty_scalar_having_keeps_metadata_counts_and_binds_integer_distinct()
 }
 
 #[test]
+fn shared_reduction_separates_source_units_from_result_pages() {
+    use std::collections::BTreeSet;
+    let rows = 65_537_u32;
+    let keys: Vec<_> = (0..rows)
+        .map(|i| (i % 19 != 0).then_some(u64::from(i % 503)))
+        .collect();
+    let groups: Vec<_> = (0..rows).map(|i| i % 5).collect();
+    let fixture = Fixture::new(keyed(&keys, &groups), 8192);
+    let plan = aggregate(
+        project(
+            filter(
+                fixture.scan(),
+                "amount",
+                ComparisonOp::Lt,
+                ScalarValue::UInt64(3),
+            ),
+            vec![("key", column("entity")), ("amount", column("amount"))],
+        ),
+        &["amount"],
+        vec![measure("count_distinct", Some("key"), "n")],
+    );
+    let expected: Vec<_> = (0..3)
+        .map(|g| {
+            let n = keys
+                .iter()
+                .zip(&groups)
+                .filter(|(_, group)| **group == g)
+                .filter_map(|(key, _)| *key)
+                .collect::<BTreeSet<_>>()
+                .len();
+            serde_json::json!({"amount":g, "n":n})
+        })
+        .collect();
+    for lanes in [1, 4] {
+        let policy = VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(lanes, 1).unwrap();
+        let prepared = prepare_relational(&plan, policy).unwrap();
+        assert!(!prepared.root_has_file_kernel());
+        let before = prepared.snapshot().reserved_without_source_segment_cache();
+        let read = |page| {
+            #[cfg(debug_assertions)]
+            let observed = crate::local_primitives::native_relational_observation::Session::start();
+            let mut actual = Vec::new();
+            let report = prepared
+                .for_each_json_batch(&CancellationToken::default(), page, 1 << 20, |batch| {
+                    assert!(batch.rows <= page);
+                    actual.extend(
+                        serde_json::from_str::<Vec<serde_json::Value>>(batch.values_json.value())
+                            .unwrap(),
+                    );
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(actual, expected);
+            assert!(report.native_io_certificate.is_certified());
+            assert!(!report.native_io_certificate.side_effects.fallback_attempted);
+            assert_eq!(
+                report.scan_rows_delivered,
+                groups.iter().filter(|g| **g < 3).count() as u64
+            );
+            // A projection provider can already read whole native chunks.
+            // Count what reaches grouping separately from physical reads.
+            #[cfg(debug_assertions)]
+            let batches = observed.finish().group_input_batches;
+            #[cfg(not(debug_assertions))]
+            let batches = 0;
+            (report.scan_batches, batches)
+        };
+        let full = read(2048);
+        let small = read(2047);
+        assert!(
+            full.0 <= small.0,
+            "lanes={lanes}, full={full:?}, small={small:?}"
+        );
+        #[cfg(debug_assertions)]
+        assert!(
+            full.1 < small.1,
+            "lanes={lanes}, full={full:?}, small={small:?}"
+        );
+        assert_eq!(
+            prepared.snapshot().reserved_without_source_segment_cache(),
+            before
+        );
+    }
+}
+
+#[test]
+fn shared_reduction_declines_pressure_prefix_and_inexact_measures() {
+    let fixture = having_fixture();
+    for (input, expected) in [(fixture.scan(), 8192), (range(fixture.scan(), 4, 2), 2048)] {
+        let plan = aggregate(
+            input,
+            &["amount"],
+            vec![measure("count_distinct", Some("entity"), "n")],
+        );
+        let prepared = prepare_relational(&plan, policy()).unwrap();
+        let PreparedRoot::Bound(root) = &prepared.root else {
+            unreachable!()
+        };
+        let NodeKind::Aggregate { input, .. } = root.semantic_kind() else {
+            unreachable!()
+        };
+        prepared
+            .session
+            .with_native_execution_context(&CancellationToken::default(), |ctx| {
+                let choose = |rows, exact| prepared.aggregate_scan_rows(input, rows, exact, ctx);
+                assert_eq!(choose(2048, true), expected);
+                assert_eq!(choose(2048, false), 2048);
+                assert_eq!(choose(509, true), 509);
+                let pool = ctx.memory();
+                let snapshot = pool.snapshot();
+                let pressure =
+                    pool.reserve(snapshot.limit_bytes - snapshot.reserved_bytes - 4096)?;
+                assert_eq!(choose(2048, true), 2048);
+                drop(pressure);
+                assert_eq!(choose(2048, true), expected);
+                Ok(())
+            })
+            .unwrap();
+    }
+}
+
+#[test]
 fn raw_vortex_integer_distinct_uses_the_shared_owner_for_scalars_groups_and_aliases() {
     let fixture = having_fixture();
     for groups in [&[][..], &["amount"][..]] {
