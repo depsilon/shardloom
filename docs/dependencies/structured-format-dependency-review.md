@@ -7,8 +7,11 @@ That conflicts with the reviewed [transport update](runtime-refresh-2026-12-27.m
 to 0.14.11. Arrow's [upstream discussion](https://github.com/apache/arrow-rs/pull/12860)
 describes the same restriction in later releases. The [unpublished patch](../../vendor/arrow-flight/README.shardloom.md)
 pins tonic 0.14.11 and keeps the published tonic-prost dependency.
-The original generated service, API and tests remain unchanged. Remove
-the patch once a compatible release permits the workspace transport.
+The original generated service and API remain unchanged. One Flight test
+checks the precise error the patched IPC reader returns for a misaligned
+dense union. An unexpected panic fails that check. Remove the patch once
+a compatible release permits the workspace transport and preserves
+the alignment check.
 Check the standalone Flight tests, the native exchange feature and the
 locked dependency inventory together.
 

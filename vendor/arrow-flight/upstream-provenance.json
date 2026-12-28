@@ -2,18 +2,19 @@
   "added_files_sha256": {
     "LICENSE": "03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72",
     "NOTICE": "e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6",
-    "README.shardloom.md": "b52d7004c09ce3d37fd6996ac09813b6fa172b1540f79331cbc73768b7c0f7d4"
+    "README.shardloom.md": "823546da6cd2aff4a1e3af49049d28082998db1b8a33ec8181b526c44707ec78"
   },
   "license": "Apache-2.0",
   "license_sha256": "03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72",
   "license_url": "https://static.crates.io/crates/arrow-flight/arrow-flight-60.2.0.crate#LICENSE.txt",
   "local_changes_documentation": {
     "path": "README.shardloom.md",
-    "sha256": "b52d7004c09ce3d37fd6996ac09813b6fa172b1540f79331cbc73768b7c0f7d4"
+    "sha256": "823546da6cd2aff4a1e3af49049d28082998db1b8a33ec8181b526c44707ec78"
   },
   "migration_status": "transport_manifest_compatibility",
   "modified_files_sha256": {
-    "Cargo.toml": "d930449653eabcde2dba528385dae937f532187bddc43d5b0f06d92a513503c4"
+    "Cargo.toml": "d930449653eabcde2dba528385dae937f532187bddc43d5b0f06d92a513503c4",
+    "tests/encode_decode.rs": "1c1564a655fc2940e656cc29671c884461063e84db50947d40c380513e542bce"
   },
   "notice_sha256": "e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6",
   "notice_url": "https://static.crates.io/crates/arrow-flight/arrow-flight-60.2.0.crate#NOTICE.txt",

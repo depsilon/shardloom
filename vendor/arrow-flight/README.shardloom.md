@@ -11,8 +11,11 @@ manifest accepts the reviewed transport.
 
 The patch is unpublished. The workspace and standalone lockfiles own
 dependency resolution. The server examples and their sample TLS materials
-are omitted together with their example targets. All library and test sources
-match the checked registry archive. The LICENSE and NOTICE aliases are
+are omitted together with their example targets. All library sources
+match the checked registry archive. In tests/encode_decode.rs the dense
+union misalignment test checks the precise error returned by the patched
+IPC reader. It rejects a misaligned buffer before constructing a scalar
+buffer. A panic now fails that test. The LICENSE and NOTICE aliases are
 byte-identical to the original text files. See [the inventory](upstream-provenance.json)
 for the archive checksum and exact member list.
 
