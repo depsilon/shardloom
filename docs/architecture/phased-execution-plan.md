@@ -288,10 +288,12 @@ That ledger preserves earlier results, decisions and exceptions.
 
 #### CPU, shared execution and Vortex work queue
 
-**Current task — divide admitted work by useful rows in group 1.**
-The [bound reader trial](../benchmarks/overall-workload-2026-12-22/shared-bound-readers/README.md)
-passed. A worker can still finish early when its last chunk is short.
-Use the row counts available after pruning. Finish the CPU objective
+**Current task — use ordered join proofs during index construction in group 3.**
+The [row distribution trial](../benchmarks/overall-workload-2026-12-22/shared-row-extents/README.md)
+passed. Three queries with ordered join indexes account for 0.638 s of
+the automatic shortfall inside `collect()`. The caller reads the keys
+again after worker validation. Measure that work before increasing grants.
+Finish the CPU objective
 before returning to general speed work. Use one shared Rust execution plan
 for every interface. A reader proves what it can supply. The scheduler
 assigns the work and the operator owns its result. Each numbered group
@@ -309,15 +311,15 @@ investigations. PR maintenance proceeds separately.
 | Separate | [Previously tested work](#previously-tested-work) | Keep decisions, evidence and exceptions separate from open tasks. |
 
 **First priority within item 20 — measured CPU use and worker scaling.**
-The [retained build](../benchmarks/overall-workload-2026-12-22/shared-bound-readers/README.md)
-is `6eea710fb`. The [separate CPU check](../benchmarks/overall-workload-2026-12-22/worker-scaling-bound-readers/README.md)
+The [retained build](../benchmarks/overall-workload-2026-12-22/shared-row-extents/README.md)
+is `c240f2261`. The [separate CPU check](../benchmarks/overall-workload-2026-12-22/worker-scaling-row-extents/README.md)
 verified 1,332 answers. The target remains open for both settings.
 
 | Scope | Four workers | Automatic with ten available |
 | --- | ---: | ---: |
-| All requests | 85.4% | 68.7% |
-| Outside TPC-H | 87.5% | 71.4% |
-| Including session setup | 84.0% | 66.9% |
+| All requests | 85.5% | 69.1% |
+| Outside TPC-H | 87.5% | 71.7% |
+| Including session setup | 84.1% | 67.3% |
 
 Use all 111 requests on each of Parquet, direct Vortex, ORC and Arrow IPC.
 Divide total process CPU by total SQL-through-Arrow elapsed time and
@@ -325,7 +327,7 @@ then by the requested or available workers. Keep a one-worker control.
 Never lower the denominator, spin or repeat work to raise the percentage.
 A shorter run with lower CPU cost can still leave the target open.
 
-The largest [automatic shortfalls by family](../benchmarks/overall-workload-2026-12-22/worker-scaling-bound-readers/README.md#cpu-use-by-family-and-input)
+The largest [automatic shortfalls by family](../benchmarks/overall-workload-2026-12-22/worker-scaling-row-extents/README.md#cpu-use-by-family-and-input)
 are TPC-H, lookups, grouping, joins and Top-K. TPC-H mixes operators.
 Start with the shared work behind those families. Shortfalls hold CPU
 cost fixed and cannot predict savings. Check the [111-call decision](../skills/benchmarking.md#overall-parquet-workload-from-december-22)
@@ -345,11 +347,9 @@ here with the measurement or correctness failure that prompted it.
       Use filtered group completion first. Preserve immediate handoff for
       unbounded states. Check a stalled first range, a full window, a slow
       receiver, a late error, cancellation, credit return and retry.
-    - [ ] **In progress.** Balance independent reductions using row counts
-      already held by each source. Preserve group boundaries when a group
-      must be read whole. Compare the largest range and total work before
-      and after. Check uneven groups, short tails, pruning, zero rows,
-      memory limits, order and first errors. Avoid a new per-row index.
+    - [x] [Divide exact reductions by selected rows](../benchmarks/overall-workload-2026-12-22/shared-row-extents/README.md).
+      Use existing scan pages or whole physical groups. Require a smaller
+      peak range, preserve source order and check cancellation and pruning.
     - [ ] Separate time blocked on output from reader starvation and
       non-running task time. Compare the caller, senders and queue at the
       same worker grant before increasing any buffer allowance.
@@ -433,6 +433,11 @@ here with the measurement or correctness failure that prompted it.
   Use TPC-H alongside standalone, star, fanout and outer joins. No query
   name, workload or SQL text selects a strategy.
   - **Execution checklist**
+    - [ ] **In progress.** Carry the first position of each ordered
+      duplicate run from worker validation to sealing. Check the compact
+      offsets against exact ranks, hot keys and cross-worker duplicates.
+      The [previous directory trial](../benchmarks/overall-workload-2026-12-22/shared-join-directories/README.md)
+      built additional indexes in a second pass. Keep one final directory.
     - [ ] Split build validation, position construction, index sealing,
       runtime filter creation and ordered probes in the trace. Reuse a
       proven domain across the boundary. Reuse RowIndex for membership,
@@ -462,8 +467,8 @@ here with the measurement or correctness failure that prompted it.
 ##### 4. Remaining operator families
 
 - [ ] **Rank remaining work by lost capacity and cost per answer (7, 8, 10–14).**
-  Use the [CPU family table](../benchmarks/overall-workload-2026-12-22/worker-scaling-bound-readers/README.md#cpu-use-by-family-and-input)
-  together with the [matched workflow differences](../benchmarks/overall-workload-2026-12-22/shared-bound-readers/timings.md#where-to-investigate-first).
+  Use the [CPU family table](../benchmarks/overall-workload-2026-12-22/worker-scaling-row-extents/README.md#cpu-use-by-family-and-input)
+  together with the [matched workflow differences](../benchmarks/overall-workload-2026-12-22/shared-row-extents/timings.md#where-to-investigate-first).
   Gaps refer to entire requests. A low percentage on a metadata answer
   can be correct. A high percentage accompanied by extra work can be a loss.
   - **Execution checklist**
