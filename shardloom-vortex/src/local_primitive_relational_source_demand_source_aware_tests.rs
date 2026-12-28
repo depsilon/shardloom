@@ -524,6 +524,24 @@ fn shared_parallel_controller_covers_vortex_file_owned_array_canonical_and_float
                 assert_eq!(work.file_expression_bindings, 0);
                 assert_eq!(work.file_scan_preparations, 1);
             }
+            // Restrict the grant so three 8,192-row units would give
+            // 16,384 rows to one lane and only 4,096 to the other.
+            let narrower = prepare_relational_with_schema(parallel_policy(2, 256 << 20), |_| {
+                Ok(filtered_plan.clone())
+            })
+            .unwrap();
+            #[cfg(debug_assertions)]
+            let observed = crate::local_primitives::native_relational_observation::Session::start();
+            let narrow = narrower
+                .collect_jsonl(&CancellationToken::default())
+                .unwrap();
+            #[cfg(debug_assertions)]
+            assert_eq!(
+                observed.finish().scan_range_peak_rows,
+                Some((16_384, 10_240))
+            );
+            assert_eq!(narrow.execution.operator_workers, 2);
+            assert_eq!(json_rows(&narrow), json_rows(&res_filtered));
             let filtered_rows = json_rows(&res_filtered);
             assert_eq!(filtered_rows.len(), expected_int.len());
             for row in filtered_rows {
@@ -654,9 +672,13 @@ fn shared_parallel_controller_covers_vortex_file_owned_array_canonical_and_float
             },
         )
         .unwrap();
+        #[cfg(debug_assertions)]
+        let observed = crate::local_primitives::native_relational_observation::Session::start();
         let res_flt_mixed = prepared_flt_mixed
             .collect_jsonl(&CancellationToken::default())
             .unwrap();
+        #[cfg(debug_assertions)]
+        assert_eq!(observed.finish().scan_range_peak_rows, None);
         for row in json_rows(&res_flt_mixed) {
             let g = row["grp"].as_i64().unwrap();
             assert!((row["sum_f"].as_f64().unwrap() - expected_flt[&g]).abs() <= 1e-12);

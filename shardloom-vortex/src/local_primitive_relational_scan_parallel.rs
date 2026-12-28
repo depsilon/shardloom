@@ -170,6 +170,7 @@ struct WorkerScan {
     residual: Option<MaterializedPredicateEvaluator>,
     probes: Arc<[ProbeRuntimeFilter]>,
     scan_rows: usize,
+    split_rows: u64,
     batch_rows: usize,
 }
 
@@ -182,6 +183,39 @@ enum Reader {
     ),
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
     Batch(columnar::OperatorInput),
+}
+
+impl Reader {
+    /// Exact reductions can move boundaries after the grant is final.
+    /// Neither a cursor nor a reader with zone-aligned exclusions can
+    /// expose arbitrary subdivisions of its physical units.
+    fn balance_ranges(
+        &self,
+        admission: &mut ranges::Admission,
+        scan_rows: usize,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<u64> {
+        context.check_cancelled()?;
+        let rows = match self {
+            Self::File(_, rows) => *rows,
+            #[cfg(feature = "vortex-write")]
+            Self::Owned(owned, _) => {
+                if owned.has_zone_maps() {
+                    return Ok(SPLIT_ROWS);
+                }
+                owned.row_count()
+            }
+            #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+            Self::Batch(input) => {
+                input.balance_ranges(admission, context)?;
+                return Ok(SPLIT_ROWS);
+            }
+        };
+        if rows != admission.rows {
+            return Ok(SPLIT_ROWS);
+        }
+        Ok(admission.balance_pages(SPLIT_ROWS, scan_rows))
+    }
 }
 
 #[derive(Default)]
@@ -230,8 +264,8 @@ impl Totals {
     }
 }
 
-fn row_range(splits: Range<usize>, rows: u64) -> Range<u64> {
-    let row = |split: usize| (split as u64).saturating_mul(SPLIT_ROWS).min(rows);
+fn row_range(splits: Range<usize>, rows: u64, split_rows: u64) -> Range<u64> {
+    let row = |split: usize| (split as u64).saturating_mul(split_rows).min(rows);
     row(splits.start)..row(splits.end)
 }
 
@@ -367,7 +401,7 @@ impl WorkerScan {
                 read.delivered = scan::read_file_range(
                     scan,
                     &self.fields,
-                    row_range(units.range, *rows),
+                    row_range(units.range, *rows, self.split_rows),
                     context,
                     self.scan_rows,
                     &mut accept,
@@ -378,7 +412,7 @@ impl WorkerScan {
                 (read.delivered, read.pruned) = scan::read_owned_range(
                     owned,
                     plan,
-                    row_range(units.range, owned.row_count()),
+                    row_range(units.range, owned.row_count(), self.split_rows),
                     context,
                     self.scan_rows,
                     &mut accept,
@@ -405,6 +439,10 @@ impl WorkerScan {
 trait Operator<Output = ArrayRef>: Send + Sync + 'static {
     const ORDERED_CONSUMER: bool = false;
     type State: Send + 'static;
+    fn merges_exact_ranges(&self) -> bool {
+        false
+    }
+
     fn begin(&self, context: &NativeExecutionContext<'_>) -> Result<Self::State>;
 
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
@@ -484,6 +522,10 @@ where
         + 'static,
 {
     type State = Aggregate<'static>;
+
+    fn merges_exact_ranges(&self) -> bool {
+        self.spec.merges_exact_ranges()
+    }
 
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
     fn combine(
@@ -753,13 +795,21 @@ impl Admitted<'_> {
                    ctx: &NativeExecutionContext<'_>|
          -> Result<Totals> {
             let delivery_rows = chain.delivery_rows(batch_rows);
+            let scan_rows = scan::scan_batch_rows(metrics, delivery_rows);
+            let mut ranges = ranges;
+            let split_rows = if operator.merges_exact_ranges() {
+                reader.balance_ranges(&mut ranges, scan_rows, ctx)?
+            } else {
+                SPLIT_ROWS
+            };
             let work = WorkerScan {
                 transforms,
                 fields: chain.fields.to_vec(),
                 columns: chain.columns.to_vec(),
                 residual: chain.residual.cloned(),
                 probes,
-                scan_rows: scan::scan_batch_rows(metrics, delivery_rows),
+                scan_rows,
+                split_rows,
                 batch_rows: delivery_rows,
             };
             let (totals, source_workers, operator_workers) = work.run(

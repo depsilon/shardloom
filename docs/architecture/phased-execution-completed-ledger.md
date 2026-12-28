@@ -23,6 +23,15 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 worker assignments by selected rows on December 27
+
+- [x] [Balance exact reductions within existing grants](../benchmarks/overall-workload-2026-12-22/shared-row-extents/README.md).
+  Retain `c240f2261` over `6eea710fb`. All 444 answers passed.
+  The 111 Parquet workflows took 48.608 ms less. Direct Vortex
+  took 78.643 ms more. The [worker check](../benchmarks/overall-workload-2026-12-22/worker-scaling-row-extents/README.md)
+  verified 1,332 answers. Four workers averaged 85.5% and automatic
+  averaged 69.1%. Check serial ordered join construction next.
+
 #### Item 20 shared bound readers on December 27
 
 - [x] [Share the bound reader and lend retained build input](../benchmarks/overall-workload-2026-12-22/shared-bound-readers/README.md).

@@ -29,6 +29,9 @@ pub(super) mod assist;
 #[path = "local_primitive_relational_range_claims.rs"]
 mod claims;
 
+#[path = "local_primitive_relational_range_rows.rs"]
+mod rows;
+
 #[path = "local_primitive_relational_range_budget.rs"]
 mod budget;
 pub(in crate::local_primitives) use budget::Budget;
@@ -83,16 +86,18 @@ pub(crate) fn admit(
     Budget::new(workspace, u64::MAX).admit(session, rows, units, ranges_per_worker, context)
 }
 
-fn split(units: usize, count: usize) -> Vec<Range<usize>> {
+fn equal_ranges(units: usize, count: usize) -> impl Iterator<Item = Range<usize>> {
     let mut start = 0;
-    (0..count)
-        .map(|i| {
-            let end = start + units / count + usize::from(i < units % count);
-            let range = start..end;
-            start = end;
-            range
-        })
-        .collect()
+    (0..count).map(move |i| {
+        let end = start + units / count + usize::from(i < units % count);
+        let range = start..end;
+        start = end;
+        range
+    })
+}
+
+fn split(units: usize, count: usize) -> Vec<Range<usize>> {
+    equal_ranges(units, count).collect()
 }
 
 /// Both forms retain the same task credit and ordered completion slot.
