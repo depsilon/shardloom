@@ -533,7 +533,7 @@ fn exact_reductions_claim_indexed_tail_batches_without_a_second_read() {
 }
 
 #[test]
-fn paired_tail_keeps_ordered_groups_and_reads_each_indexed_batch_once() {
+fn uneven_ranges_keep_one_state_per_reader_and_read_each_indexed_batch_once() {
     use super::super::aggregate_tests::{aggregate, measure};
     let files = Indexed::new();
     let batches = (0..3_i64)
@@ -562,9 +562,16 @@ fn paired_tail_keeps_ordered_groups_and_reads_each_indexed_batch_once() {
         assert_eq!(json_rows(&result), json_rows(&serial));
         let report = result.execution.input.as_ref().unwrap();
         assert_eq!(report.parallel_range_workers, 2);
-        assert_eq!(report.parallel_range_tasks, 3);
-        assert_eq!(report.persistent_aggregate_states, 3);
+        // The first range spans two physical batches. Neither lending a
+        // portion nor crossing a batch boundary starts another group table.
+        assert_eq!(report.parallel_range_tasks, 2);
+        assert_eq!(report.persistent_aggregate_states, 2);
         assert_eq!(report.aggregate_final_groups, 13);
+        assert_eq!(report.aggregate_batches_consumed, report.payload_batches);
+        assert_eq!(
+            report.columnar_data_read_requests,
+            expected.columnar_data_read_requests
+        );
         assert_eq!(report.columnar_row_groups_read, 3);
         assert_eq!(report.columnar_rows_decoded, 3 * 131_072);
         assert_eq!(

@@ -270,7 +270,11 @@ impl Aggregate<'_> {
         if measure.function.is_collection() {
             let retained = match &self.distinct.values[index] {
                 Some(super::Distinct::Rows(rows)) => Some(rows.table()),
-                Some(super::Distinct::Integer(_) | super::Distinct::SetCount(_)) => {
+                Some(
+                    super::Distinct::Integer(_)
+                    | super::Distinct::GroupedInteger(_)
+                    | super::Distinct::SetCount(_),
+                ) => {
                     return Err(failed("collection requires retained values"));
                 }
                 None => None,

@@ -91,7 +91,7 @@ fn words_merge_sliced_nullable_extremes_and_sparse_repetitions() {
                     }
                     assert_eq!(state.count, count as u64, "{kind:?} null={count_null}");
                     if kind == Kind::UnionAll {
-                        assert_eq!(state.words.values.capacity(), 0);
+                        assert_eq!(state.words.capacity(), 0);
                     }
                 }
             }

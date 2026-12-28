@@ -45,6 +45,23 @@ pub(super) fn merge_scalar(
     u64::try_from(target.rows() - prior_rows).map_err(vortex_error)
 }
 
+pub(super) fn record(
+    states: &mut [super::State],
+    width: usize,
+    measure_index: usize,
+    group: usize,
+    added: u64,
+) -> Result<()> {
+    let index = group
+        .checked_mul(width)
+        .and_then(|index| index.checked_add(measure_index))
+        .ok_or_else(|| failed("distinct merged accumulator index overflow"))?;
+    let state = states
+        .get_mut(index)
+        .ok_or_else(|| failed("distinct merged group has no accumulator"))?;
+    add_count(state, added)
+}
+
 pub(super) fn merge_grouped(
     target: &mut Aggregate<'_>,
     source: &Aggregate<'_>,
@@ -66,12 +83,18 @@ pub(super) fn merge_grouped(
         let target_set = target.distinct.values[measure_index]
             .as_mut()
             .ok_or_else(|| failed("distinct target set absent during merge"))?;
-        let (Distinct::Rows(target_set), Distinct::Rows(source_set)) = (target_set, source_set)
-        else {
-            return Err(failed("grouped DISTINCT requires group ordinals"));
+        let states = &mut target.states.values;
+        let group_count = states.len() / width;
+        let mut add = |group, added| record(states, width, measure_index, group, added);
+        let (target_set, source_set) = match (target_set, source_set) {
+            (Distinct::GroupedInteger(target), Distinct::GroupedInteger(source)) => {
+                target.merge(source, group_mapping, context, add)?;
+                continue;
+            }
+            (Distinct::Rows(target), Distinct::Rows(source)) => (target, source),
+            _ => return Err(failed("grouped DISTINCT requires group ordinals")),
         };
         target_set.release_transient_caches();
-        let states = &mut target.states.values;
         for partial in source_set.indexed_batches()? {
             context.check_cancelled()?;
             let batch = partial.batch();
@@ -81,7 +104,7 @@ pub(super) fn merge_grouped(
             let distinct_rows = DistinctMeasureRows {
                 measure_column: &column,
                 measure_values: values,
-                group_count: states.len() / width,
+                group_count,
                 group_at: |row| {
                     let Cell::NonnegativeInteger(group) = groups.cell(row)? else {
                         return Err(failed("distinct source group ordinal is invalid"));
@@ -99,16 +122,7 @@ pub(super) fn merge_grouped(
                 false,
                 context,
                 batch_rows,
-                &mut |group, _| {
-                    let index = group
-                        .checked_mul(width)
-                        .and_then(|index| index.checked_add(measure_index))
-                        .ok_or_else(|| failed("distinct merged accumulator index overflow"))?;
-                    let state = states
-                        .get_mut(index)
-                        .ok_or_else(|| failed("distinct merged group has no accumulator"))?;
-                    add_count(state, 1)
-                },
+                &mut |group, _| add(group, 1),
             )?;
         }
     }

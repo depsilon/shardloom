@@ -170,20 +170,12 @@ pub(super) fn try_order(
     };
     // Every input row contributes exactly one entry, regardless of the
     // lane count. Only the run descriptors, merge heads and tasks scale.
-    let budget = optional_headroom(context.memory()).saturating_sub(bytes::<Entry>(rows)?);
-    let workspace = bytes::<Run>(1)?
-        .saturating_add(bytes::<Head>(1)?)
-        .saturating_add(4096);
-    let Some(admission) = ranges::admit_with_budget(
-        grant.session,
-        rows as u64,
-        rows,
-        workspace,
-        budget,
-        1,
-        context,
-    )?
-    else {
+    let budget = ranges::Budget::bounded(
+        bytes::<Entry>(rows)?,
+        bytes::<Run>(1)?.saturating_add(bytes::<Head>(1)?),
+        optional_headroom(context.memory()),
+    );
+    let Some(admission) = budget.admit(grant.session, rows as u64, rows, 1, context)? else {
         return Ok(false);
     };
     let workers = admission.workers;

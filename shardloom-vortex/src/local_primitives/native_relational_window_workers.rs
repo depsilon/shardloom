@@ -29,7 +29,7 @@ pub(super) struct Work {
 
 pub(super) fn workspace(limit: usize, keys: usize) -> u64 {
     // Allow for value and validity growth, heap, both output maps,
-    // bound keys, frame state, one page of history and task credit.
+    // bound keys, frame state and one page of history. Admission adds task credit.
     (size_of::<frame::State>() as u64)
         .saturating_add(64 * 1024)
         .saturating_add((limit as u64).saturating_mul(128))
@@ -77,12 +77,8 @@ impl Grant<'_> {
             return Ok(None);
         };
         let workspace = workspace(limit, prefix.order.values.len());
-        let lanes = ranges::worker_capacity(
-            rows.len(),
-            workspace,
-            optional_headroom(context.memory()),
-            context,
-        );
+        let budget = ranges::Budget::bounded(0, workspace, optional_headroom(context.memory()));
+        let lanes = budget.capacity(rows.len(), context);
         if lanes < 2 {
             return Ok(None);
         }
@@ -121,11 +117,10 @@ impl Grant<'_> {
             previous = end;
         }
         cuts.values.push(rows.len());
-        let Some(admission) = ranges::admit(
+        let Some(admission) = budget.admit(
             self.session,
             rows.len() as u64,
             cuts.values.len() - 1,
-            workspace,
             1,
             context,
         )?

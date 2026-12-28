@@ -400,10 +400,11 @@ fn file_aggregate_input(
     }
     let input = input(child, source)?;
     // Raw fields and aliases do not require a file transform. Keep the
-    // bound groups, masks and measure pages together. The child scan
+    // bound groups, membership, masks and measure pages together. The child scan
     // still owns file pruning and projection. Computed file expressions
     // retain their separate eligibility checks below.
-    if resident.is_some_and(|policy| spec.owns_typed_group_values(policy))
+    if resident
+        .is_some_and(|policy| spec.owns_typed_group_values(policy) || spec.owns_integer_distinct())
         && input.evaluated.is_empty()
         && spec
             .groups
