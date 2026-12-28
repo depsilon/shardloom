@@ -196,6 +196,7 @@ fn run(fixture: &Fixture, cached: bool) -> Value {
         let open_nanos = elapsed(open_started);
         let opened = reader.snapshot().unwrap();
         assert_eq!(opened.pending_jobs, 0);
+        let expected = FixtureBytes::from_file(&file);
         let query_started = Instant::now();
         let validator = reader.clone();
         let cache = cached.then(|| ScanSegmentReuse::new(file.segment_source(),
@@ -217,6 +218,7 @@ fn run(fixture: &Fixture, cached: bool) -> Value {
         // optional cache/file teardown, and stable completed I/O. No scalar
         // oracle or evidence JSON is inside this clock.
         let native_query_close_drain_owned_result_nanos = elapsed(query_started);
+        expected.assert_single_pass(final_reads.completed_read_bytes - opened.completed_read_bytes);
         assert!(final_reads.closed);
         assert_eq!(final_reads.pending_jobs, 0);
         assert_eq!(reader.snapshot().unwrap(), final_reads);
@@ -313,7 +315,12 @@ fn scan_segment_reuse_release_lifecycle_pairs() {
             assert_eq!(baseline["rows"], candidate["rows"]);
             let bytes = |value: &Value| value["query_completed_read_bytes"].as_u64().unwrap();
             if columnar {
-                assert!(bytes(&candidate) < bytes(&baseline));
+                // Same-field conjuncts are one unit in Vortex 0.97. The
+                // one-split control must read each field only once.
+                let counters = &candidate["cache"]["scan_segment_reuse"];
+                assert_eq!(counters["hits"], 0);
+                assert_eq!(counters["shared_requests"], 0);
+                assert_eq!(counters["completed_segments"], 2);
             } else {
                 assert_eq!(bytes(&candidate), bytes(&baseline));
             }
