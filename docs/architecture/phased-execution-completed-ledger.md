@@ -23,6 +23,17 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 physical batches and shared execution priorities on December 28
+
+- [x] [Include hidden filter fields in physical page grants](../benchmarks/overall-workload-2026-12-22/shared-filtered-pages/README.md).
+  All 444 answers and [1,332 worker checks](../benchmarks/overall-workload-2026-12-22/worker-scaling-filtered-pages/README.md)
+  passed. Retain the Parquet result. Four workers averaged 85.4% and
+  automatic ten averaged 68.9%. The ten direct Vortex filters still cost
+  more with multiple consumers. Follow integer DISTINCT and filter work
+  through shared execution first, then joins and other operator families.
+  Scheduling follows those families at the maintainer's request. Continue
+  checking CPU and elapsed time throughout.
+
 #### Item 20 filtered scan workers on December 28
 
 - [x] [Share worker admission for filtered totals and ordered inputs](../benchmarks/overall-workload-2026-12-22/shared-filtered-consumers/README.md).

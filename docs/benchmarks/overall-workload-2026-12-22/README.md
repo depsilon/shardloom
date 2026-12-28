@@ -1,7 +1,7 @@
 # Overall workload, December 22
 
-The [filtered consumers](shared-filtered-consumers/README.md) build is the
-current four-input reference. The [timing table](shared-filtered-consumers/timings.md)
+The [filtered pages](shared-filtered-pages/README.md) build is the
+current four-input reference. The [timing table](shared-filtered-pages/timings.md)
 covers all 111 statements per input, plus the 109 answers comparable
 across all four engines. Every row below keeps the original timing
 decision and links to its own parent and measurements.
@@ -77,14 +77,16 @@ decision and links to its own parent and measurements.
 | [Ordered index admission](shared-index-admission/README.md) | Shared row extents | 5.424747 | 5.827566 | Keep fix, timing loss preserved |
 | [Native provider update](flat-provider-intake/README.md) | Ordered index admission | 5.433498 | 5.838526 | Required update, timing loss preserved |
 | [Filtered consumers](shared-filtered-consumers/README.md) | Native provider update | 5.412360 | 5.817975 | Retain |
+| [Filtered pages](shared-filtered-pages/README.md) | Filtered consumers | 5.398317 | 5.802033 | Retain |
 
 ### CPU and parallelism
 
-The [filtered consumer change](shared-filtered-consumers/README.md)
-passed the Parquet decision. Its [worker check](worker-scaling-filtered-consumers/README.md)
+The [filtered reader check](shared-filtered-pages/README.md) passed
+the Parquet decision. Its [worker check](worker-scaling-filtered-pages/README.md)
 verified 1,332 answers. Four workers averaged 85.4% and automatic ten
-averaged 68.9%. Direct Vortex filters lost time despite higher CPU use.
-The next check separates physical reads from operator delivery.
+averaged 68.9%. Direct Vortex filters still took longer than before
+[filtered workers](shared-filtered-consumers/README.md). Check provider
+work, validation and conversion through the shared reader next.
 
 The [coordinated native update](flat-provider-intake/README.md) keeps the
 provider graph consistent. Its Parquet timing verdict remains a loss.
