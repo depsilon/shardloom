@@ -288,7 +288,10 @@ That ledger preserves earlier results, decisions and exceptions.
 
 #### CPU, shared execution and Vortex work queue
 
-**Current task — share unfinished work in group 1.**
+**Current task — check the cost of filtered workers in group 1.**
+All ten direct Vortex filters took longer with four operator workers
+than with a single consumer. Inspect hidden filter inputs, physical page
+width and the number of issued reads before expanding the grant further.
 The [preceding worker trace](../benchmarks/overall-workload-2026-12-22/worker-handoffs/README.md)
 measured 1,229.7 ms of uneven completion at automatic ten. Of that,
 566.3 ms occurred in ordinary single-task aggregation and join reductions.
@@ -313,15 +316,15 @@ investigations. PR maintenance proceeds separately.
 | Separate | [Previously tested work](#previously-tested-work) | Keep decisions, evidence and exceptions separate from open tasks. |
 
 **First priority within item 20 — measured CPU use and worker scaling.**
-The [retained build](../benchmarks/overall-workload-2026-12-22/flat-provider-intake/README.md)
-is `717cd4b65`. The [separate CPU check](../benchmarks/overall-workload-2026-12-22/worker-scaling-native-providers/README.md)
+The [retained build](../benchmarks/overall-workload-2026-12-22/shared-filtered-consumers/README.md)
+is `ce40dcad6`. The [separate CPU check](../benchmarks/overall-workload-2026-12-22/worker-scaling-filtered-consumers/README.md)
 verified 1,332 answers. The target remains open for both settings.
 
 | Scope | Four workers | Automatic with ten available |
 | --- | ---: | ---: |
-| All requests | 85.2% | 68.4% |
-| Outside TPC-H | 87.0% | 70.6% |
-| Including session setup | 83.7% | 66.5% |
+| All requests | 85.4% | 68.9% |
+| Outside TPC-H | 87.4% | 71.7% |
+| Including session setup | 84.0% | 67.0% |
 
 Use all 111 requests on each of Parquet, direct Vortex, ORC and Arrow IPC.
 Divide total process CPU by total SQL-through-Arrow elapsed time and
@@ -329,7 +332,7 @@ then by the requested or available workers. Keep a one-worker control.
 Never lower the denominator, spin or repeat work to raise the percentage.
 A shorter run with lower CPU cost can still leave the target open.
 
-The largest [automatic shortfalls by family](../benchmarks/overall-workload-2026-12-22/worker-scaling-native-providers/README.md#cpu-use-by-family-and-input)
+The largest [automatic shortfalls by family](../benchmarks/overall-workload-2026-12-22/worker-scaling-filtered-consumers/README.md#cpu-use-by-family-and-input)
 are TPC-H, lookups, grouping, joins and Top-K. TPC-H mixes operators.
 Start with the shared work behind those families. Shortfalls hold CPU
 cost fixed and cannot predict savings. Check the [111-call decision](../skills/benchmarking.md#overall-parquet-workload-from-december-22)
@@ -356,7 +359,13 @@ here with the measurement or correctness failure that prompted it.
       At automatic ten the three waits accounted for 102.8, 430.5 and
       311.1 ms of unused capacity. A larger output buffer cannot shorten
       a wait for a reader's state to return.
-    - [ ] **In progress.** Let idle lanes take independent unfinished units while the
+    - [x] [Admit filtered totals and ordered input](../benchmarks/overall-workload-2026-12-22/shared-filtered-consumers/README.md).
+      Only direct Vortex changed worker counts. Check simultaneous reader
+      and delivery credits for keys that disappear before the output.
+    - [ ] **In progress.** Check physical reads and output pages separately
+      for filtered exact reductions and ordered input. Verify a narrow
+      output request, a hidden predicate column and memory pressure.
+    - [ ] Let idle lanes take independent unfinished units while the
       earliest owner publishes. Transfer only unstarted work or a complete
       credited state. Check long tails, a short final unit and skew.
     - [ ] Carry the same admission through multiple stages. Trace runnable,
