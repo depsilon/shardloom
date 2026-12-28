@@ -522,16 +522,10 @@ pub(super) fn run(
             path,
             context,
             metrics,
-            |file, expressions, range, context| {
-                read_file_range(
-                    file,
-                    &expressions,
-                    fields,
-                    range,
-                    context,
-                    scan_batches,
-                    &mut |array| accept(array, delivery.probes),
-                )
+            |scan, range, context| {
+                read_file_range(&scan, fields, range, context, scan_batches, &mut |array| {
+                    accept(array, delivery.probes)
+                })
             },
         ),
         ScanSource::Memory(projection) => {
@@ -686,17 +680,14 @@ fn file_input<'a>(
     Ok((plan, Arc::new(narrowed)))
 }
 
+pub(super) type FileScan = vortex::layout::scan::repeated_scan::RepeatedScan<ArrayRef>;
+
 pub(super) fn with_file(
     source: &PreparedVortexSource,
     path: &super::source_path::ScanPath<'_, '_>,
     context: &NativeExecutionContext<'_>,
     metrics: &Metrics<'_>,
-    read: impl FnOnce(
-        &vortex::file::VortexFile,
-        Arc<BoundScanExpressions>,
-        std::ops::Range<u64>,
-        &NativeExecutionContext<'_>,
-    ) -> Result<u64>,
+    read: impl FnOnce(FileScan, std::ops::Range<u64>, &NativeExecutionContext<'_>) -> Result<u64>,
 ) -> Result<()> {
     context.check_cancelled()?;
     let (plan, expressions) = file_input(source, path, context)?;
@@ -753,14 +744,33 @@ pub(super) fn with_file(
     }
     source.with_admitted_native_execution(context, |file, context| {
         add(&metrics.data_scans, 1)?;
-        let delivered = read(file, expressions, range, context)?;
+        // Prepare once inside this generation's file lease, after exclusion.
+        // All ranges borrow one immutable reader. Keep the bindings and split
+        // metadata charged until the last submitted task has drained.
+        let _split_metadata = context.memory().reserve(4096 + 2 * 16)?;
+        let scan = file
+            .scan()
+            .map_err(crate::resident_session::native_error)?
+            .with_ordered(true)
+            .with_concurrency(1)
+            .with_natural_splits([0, file.row_count()].into());
+        let scan = expressions
+            .apply(scan)
+            .prepare()
+            .map_err(crate::resident_session::native_error)?;
+        #[cfg(all(test, debug_assertions))]
+        super::super::native_relational_observation::record(|counts| {
+            counts.file_scan_preparations += 1;
+        });
+        let delivered = read(scan, range, context)?;
         observation.complete(source, context, delivered, 1, pruning_checks, 0)
     })
 }
 
+/// Drive a single bounded task at a time per admitted lane. Upstream stream
+/// concurrency scales with host workers, beyond the request's active grant.
 pub(super) fn read_file_range(
-    file: &vortex::file::VortexFile,
-    expressions: &BoundScanExpressions,
+    scan: &FileScan,
     fields: &[(String, DType)],
     range: std::ops::Range<u64>,
     context: &NativeExecutionContext<'_>,
@@ -769,23 +779,6 @@ pub(super) fn read_file_range(
 ) -> Result<u64> {
     use crate::resident_session::native_error;
 
-    // Execution supplies one bounded range at a time. Retain only the two
-    // file endpoints instead of expanding a full-file split vector at the
-    // output batch size (which may be a single row).
-    let _split_metadata = context.memory().reserve(4096 + 2 * 16)?;
-    let scan = file
-        .scan()
-        .map_err(native_error)?
-        .with_ordered(true)
-        .with_concurrency(1)
-        .with_natural_splits([0, file.row_count()].into());
-    let scan = expressions.apply(scan);
-    // Upstream stream concurrency is per host worker. Drive one task at a
-    // time instead, so retained order/join state cannot overlap with host-
-    // sized speculative reads. Bind once and execute bounded row ranges.
-    // Honor downstream batch demand before reading a wide source, rather
-    // than allocating an 8192-row range and only then splitting the output.
-    let scan = scan.prepare().map_err(native_error)?;
     let mut sizing = Rows::from_fields(Owner::Scan, fields, scan_rows, 2, context)?;
     let mut start = range.start;
     let mut delivered = 0_u64;

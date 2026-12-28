@@ -1140,6 +1140,12 @@ if loaded:
                 "ORC": (7_815_980_452, 8_205_950_124),
                 "IPC": (5_118_533_168, 5_507_525_790),
             }),
+            ("shared-reduction-input", "shared-bound-readers", "retain", {
+                "ShardLoom": (5_457_342_871, 5_863_161_921),
+                "Vortex": (10_070_695_330, 10_587_215_378),
+                "ORC": (7_837_351_627, 8_231_804_583),
+                "IPC": (5_152_220_282, 5_550_389_877),
+            }),
         ]:
             with self.subTest(trial=name):
                 self.check_transition(root / parent, root / name, 110, 0)
