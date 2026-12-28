@@ -251,11 +251,7 @@ impl ResidentMemorySource {
                     column.as_ref(),
                 )?;
             }
-            nested::validate_values_with_float_policy(
-                field.name(),
-                column.as_ref(),
-                nested::field_float_policy(field, context.float_policy()),
-            )?;
+            nested::validate_field_values(field, column.as_ref(), context.float_policy())?;
             columns.push(data);
         }
         let metadata = Arc::new(metadata);

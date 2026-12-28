@@ -465,13 +465,10 @@ mod tests {
     #[test]
     fn nested_decimal_proofs_check_visible_codes_only_and_stop_at_opaque_layers() {
         use super::super::super::{Rows, decimal::selected_coefficients};
-        use vortex::{
-            array::{
-                ArrayRef, IntoArray as _,
-                arrays::{DictArray, PrimitiveArray},
-                dtype::DecimalDType,
-            },
-            encodings::decimal_byte_parts::DecimalByteParts,
+        use vortex::array::{
+            ArrayRef, IntoArray as _,
+            arrays::{DictArray, PrimitiveArray},
+            dtype::DecimalDType,
         };
         let layer = |values: ArrayRef| {
             DictArray::try_new(
@@ -482,9 +479,10 @@ mod tests {
             .into_array()
         };
         let as_decimal = |array, precision| {
-            DecimalByteParts::try_new(array, DecimalDType::new(precision, 0))
-                .unwrap()
-                .into_array()
+            crate::native_provider_memory::decimal::parts_fixture(
+                array,
+                DecimalDType::new(precision, 0),
+            )
         };
         let session = ResidentVortexSession::new(1 << 20, 1).unwrap();
         let memory = session.memory().clone();

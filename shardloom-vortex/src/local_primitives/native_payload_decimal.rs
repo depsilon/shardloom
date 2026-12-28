@@ -38,7 +38,10 @@ fn narrow_part(column: &ArrayRef) -> Option<ArrayRef> {
         return None;
     }
     let parts = column.as_opt::<DecimalByteParts>()?;
-    let msp = parts.msp();
+    // A single signed coefficient may be widened to the decimal's logical
+    // width. Inspect its stored child without executing it. The ordinary
+    // residency or selected-code proof below still has to succeed.
+    let msp = vortex::array::arrays::WidenArray::to_stored_integer(parts.msp());
     let DType::Primitive(physical, _) = msp.dtype() else {
         return None;
     };
@@ -50,7 +53,7 @@ fn narrow_part(column: &ArrayRef) -> Option<ArrayRef> {
     {
         return None;
     }
-    Some(msp.clone())
+    Some(msp)
 }
 
 fn resident_part(msp: &ArrayRef) -> bool {

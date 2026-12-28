@@ -613,6 +613,73 @@ mod admitted {
         }
     }
 
+    #[test]
+    fn required_encoded_fields_observe_references_and_run_slices_only() {
+        use crate::vortex_ingest::nested::validate_provider_values;
+        use arrow_array::StructArray;
+        use arrow_buffer::NullBuffer;
+
+        let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
+        let leaf: ArrayRef = Arc::new(StringArray::from(vec![None, Some("ok"), None]));
+        let dictionary: ArrayRef = Arc::new(
+            DictionaryArray::<Int16Type>::try_new(
+                Int16Array::from(vec![0, 1, 1, 2]),
+                Arc::clone(&leaf),
+            )
+            .unwrap(),
+        );
+        let runs: ArrayRef = Arc::new(
+            RunArray::<Int16Type>::try_new(&Int16Array::from(vec![1, 3, 4]), leaf.as_ref())
+                .unwrap(),
+        );
+        for array in [dictionary, runs] {
+            let field = Arc::new(Field::new(
+                "renamed_value",
+                array.data_type().clone(),
+                false,
+            ));
+            let schema = Arc::new(Schema::new(vec![field.clone()]));
+            // A null run outside the slice, or an unused null dictionary entry,
+            // must not reject a valid required field.
+            let valid = RecordBatch::try_new(schema.clone(), vec![array.slice(1, 2)]).unwrap();
+            validate_provider_values(&valid).unwrap();
+            let source = ResidentMemorySource::from_arrow_record_batch(
+                &session,
+                valid,
+                &CancellationToken::default(),
+            )
+            .unwrap();
+            assert_eq!(values(&source), expected(&[json!("ok"), json!("ok")]));
+            drop(source);
+            for offset in [0, 2] {
+                let invalid =
+                    RecordBatch::try_new(schema.clone(), vec![array.slice(offset, 2)]).unwrap();
+                let error = validate_provider_values(&invalid).unwrap_err().to_string();
+                assert!(
+                    error.contains("null") && error.contains("renamed_value"),
+                    "{error}"
+                );
+                let error = ResidentMemorySource::from_arrow_record_batch(
+                    &session,
+                    invalid,
+                    &CancellationToken::default(),
+                )
+                .err()
+                .expect("visible null must be refused")
+                .to_string();
+                assert!(error.contains("no fallback execution"), "{error}");
+            }
+            let parent = StructArray::try_new(
+                vec![field].into(),
+                vec![array],
+                Some(NullBuffer::from(vec![false, true, true, false])),
+            )
+            .unwrap();
+            validate_provider_values(&batch(Arc::new(parent))).unwrap();
+            assert_eq!(session.snapshot().memory.reserved_bytes, 0);
+        }
+    }
+
     fn retained_buffer(array: &vortex::array::ArrayRef) -> ByteBuffer {
         if let Some(buffer) = array
             .buffers()

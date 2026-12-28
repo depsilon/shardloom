@@ -4,13 +4,11 @@ use crate::local_primitives::native_payload;
 use crate::local_primitives::native_relational_probe_filter::{
     ProbeRuntimeFilter, apply_membership_mask,
 };
-use vortex::{
-    array::{
-        ArrayParts,
-        arrays::{VarBin, VarBinArray},
-        dtype::DecimalDType,
-    },
-    encodings::decimal_byte_parts::DecimalByteParts,
+use crate::native_provider_memory::decimal::parts_fixture;
+use vortex::array::{
+    ArrayParts,
+    arrays::{VarBin, VarBinArray},
+    dtype::DecimalDType,
 };
 
 fn composite(context: &NativeExecutionContext<'_>, reverse: bool) -> Result<ProbeRuntimeFilter> {
@@ -168,13 +166,15 @@ fn paired_membership_preserves_nulls_and_hidden_decimal_errors() {
             binding.fields[1].1 = DType::Primitive(PType::U32, Nullability::Nullable);
             binding.columns.push((Side::Right, "amount".into()));
             binding.retained = Some(vec![true, true, false]);
-            for precision in [2, 15] {
-                let amount = DecimalByteParts::try_new(
-                    PrimitiveArray::from_iter([7_i32, 12_345]).into_array(),
+            for precision in [2, 9, 15] {
+                let amount = parts_fixture(
+                    if precision == 2 {
+                        PrimitiveArray::from_iter([7_i8, 100]).into_array()
+                    } else {
+                        PrimitiveArray::from_iter([7_i32, i32::MAX]).into_array()
+                    },
                     DecimalDType::new(precision, 0),
-                )
-                .unwrap()
-                .into_array();
+                );
                 binding.fields.truncate(2);
                 binding
                     .fields
@@ -416,13 +416,15 @@ fn output_filter_checks_dictionary_codes_and_precision_on_discarded_matches() {
                 apply_membership_mask(&right, std::slice::from_ref(&filter), None, context)?
                     .into_mask();
             let missing = (0..32).find(|&i| !possible.value(i)).unwrap() as u64;
-            for precision in [2, 15] {
-                let parts = DecimalByteParts::try_new(
-                    PrimitiveArray::from_iter([11_i32, 12345]).into_array(),
+            for precision in [2, 9, 15] {
+                let parts = parts_fixture(
+                    if precision == 2 {
+                        PrimitiveArray::from_iter([11_i8, 100]).into_array()
+                    } else {
+                        PrimitiveArray::from_iter([11_i32, i32::MAX]).into_array()
+                    },
                     DecimalDType::new(precision, 0),
-                )
-                .unwrap()
-                .into_array();
+                );
                 let amount = DictArray::try_new(
                     PrimitiveArray::from_iter([0_u16, 1, 0]).into_array(),
                     parts,
@@ -492,22 +494,24 @@ fn output_filter_checks_dictionary_codes_and_precision_on_discarded_matches() {
 #[test]
 fn coefficient_proof_requires_the_entire_physical_domain_to_fit() {
     let make = |precision| {
-        DecimalByteParts::try_new(
+        parts_fixture(
             PrimitiveArray::from_iter([i32::MIN, 0, i32::MAX]).into_array(),
             DecimalDType::new(precision, 2),
         )
-        .unwrap()
-        .into_array()
     };
     assert!(native_payload::narrow_coefficients(&make(15)));
     assert!(native_payload::narrow_coefficients(&make(10)));
     assert!(!native_payload::narrow_coefficients(&make(9)));
-    let nullable = DecimalByteParts::try_new(
+    // Tightly clustered values do not establish a width proof for i64 storage.
+    let canonical = parts_fixture(
+        PrimitiveArray::from_iter([0_i64, 1, 2]).into_array(),
+        DecimalDType::new(15, 2),
+    );
+    assert!(!native_payload::narrow_coefficients(&canonical));
+    let nullable = parts_fixture(
         PrimitiveArray::from_option_iter([Some(1_i32), None]).into_array(),
         DecimalDType::new(15, 2),
-    )
-    .unwrap()
-    .into_array();
+    );
     assert!(!native_payload::narrow_coefficients(&nullable));
 }
 

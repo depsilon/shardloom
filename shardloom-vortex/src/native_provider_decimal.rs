@@ -257,6 +257,46 @@ pub(crate) fn from_buffer<T: NativeDecimalType>(
     )
 }
 
+/// Valid inputs use Vortex's checked constructor. Malformed file fixtures keep
+/// the original coefficients until `ShardLoom` observes the relevant row.
+#[cfg(test)]
+pub(crate) fn option_fixture<const N: usize>(
+    values: [Option<i128>; N],
+    dtype: DecimalDType,
+) -> ArrayRef {
+    use vortex::array::{IntoArray as _, arrays::DecimalArray, dtype::PrecisionScale};
+
+    let domain = PrecisionScale::<i128>::try_from(&dtype).unwrap();
+    if values.iter().flatten().all(|&value| domain.is_valid(value)) {
+        return DecimalArray::from_option_iter(values, dtype).into_array();
+    }
+    fixture(
+        Buffer::copy_from(values.map(Option::unwrap_or_default)),
+        dtype,
+        Validity::from_iter(values.map(|value| value.is_some())),
+    )
+}
+
+/// Reproduce a single-part decimal as it appears after a file read.
+/// The visible MSP has the declared type even for narrower stored integers.
+#[cfg(test)]
+pub(crate) fn parts_fixture(stored: ArrayRef, decimal: DecimalDType) -> ArrayRef {
+    use vortex::array::{IntoArray as _, arrays::WidenArray, dtype::PType};
+    use vortex::encodings::decimal_byte_parts::DecimalByteParts;
+
+    let kind = match decimal.canonical_values_type() {
+        DecimalType::I8 => PType::I8,
+        DecimalType::I16 => PType::I16,
+        DecimalType::I32 => PType::I32,
+        DecimalType::I64 | DecimalType::I128 | DecimalType::I256 => PType::I64,
+    };
+    let dtype = DType::Primitive(kind, stored.dtype().nullability());
+    let msp = WidenArray::from_stored_integer(stored, dtype).unwrap();
+    DecimalByteParts::try_new(msp, decimal)
+        .unwrap()
+        .into_array()
+}
+
 #[cfg(test)]
 pub(crate) fn fixture<T: NativeDecimalType>(
     values: Buffer<T>,

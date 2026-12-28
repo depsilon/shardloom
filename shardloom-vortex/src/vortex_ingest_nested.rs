@@ -229,7 +229,8 @@ fn push_child_range(
     start: usize,
     end: usize,
     float_policy: FloatPolicy,
-    stack: &mut Vec<(ValidationArray<'_>, FloatPolicy)>,
+    required: bool,
+    stack: &mut Vec<(ValidationArray<'_>, FloatPolicy, bool)>,
 ) {
     if start == end {
         return;
@@ -239,7 +240,7 @@ fn push_child_range(
     } else {
         child.slice(start, end - start)
     };
-    stack.push((ValidationArray::Owned(slice), float_policy));
+    stack.push((ValidationArray::Owned(slice), float_policy, required));
 }
 
 fn valid_ranges(array: &dyn Array) -> Vec<(usize, usize)> {
@@ -253,6 +254,37 @@ fn valid_ranges(array: &dyn Array) -> Vec<(usize, usize)> {
     }
 }
 
+/// Arrow checks the physical null mask on required fields. A dictionary can
+/// still point at a null value and a run can represent a logical null. Check
+/// only reachable rows before the provider fills required storage with zero.
+fn encoded_has_null(array: &dyn Array) -> bool {
+    match array.data_type() {
+        DataType::Dictionary(..) => array.logical_null_count() != 0,
+        DataType::RunEndEncoded(..) => {
+            // Never expand a long run into a row-sized validity bitmap.
+            use arrow_array::downcast_run_array;
+            downcast_run_array!(
+                array => array.values_slice().null_count() != 0,
+                _ => unreachable!(),
+            )
+        }
+        _ => false,
+    }
+}
+
+pub(crate) fn validate_field_values(
+    field: &Field,
+    root: &dyn Array,
+    policy: FloatPolicy,
+) -> Result<()> {
+    validate_reachable(
+        field.name(),
+        root,
+        field_float_policy(field, policy),
+        !field.is_nullable(),
+    )
+}
+
 /// The explicit floating domain changes only nonfinite admission. Decimal,
 /// nested reachability and all structural validations remain identical.
 pub(crate) fn validate_values_with_float_policy(
@@ -260,9 +292,23 @@ pub(crate) fn validate_values_with_float_policy(
     root: &dyn Array,
     float_policy: FloatPolicy,
 ) -> Result<()> {
-    let mut stack = vec![(ValidationArray::Borrowed(root), float_policy)];
-    while let Some((node, policy)) = stack.pop() {
+    validate_reachable(column, root, float_policy, false)
+}
+
+fn validate_reachable(
+    column: &str,
+    root: &dyn Array,
+    float_policy: FloatPolicy,
+    required: bool,
+) -> Result<()> {
+    let mut stack = vec![(ValidationArray::Borrowed(root), float_policy, required)];
+    while let Some((node, policy, required)) = stack.pop() {
         let array = node.as_array();
+        if required && encoded_has_null(array) {
+            return Err(ShardLoomError::InvalidOperation(format!(
+                "native columnar intake column '{column}' contains a null in a required encoded field; no fallback execution was attempted"
+            )));
+        }
         macro_rules! decimal {
             ($kind:ty, $precision:expr) => {
                 array.as_primitive::<$kind>().validate_decimal_precision(*$precision)
@@ -294,6 +340,7 @@ pub(crate) fn validate_values_with_float_policy(
                         offsets[start].as_usize(),
                         offsets[end].as_usize(),
                         child_policy,
+                        !field.is_nullable(),
                         &mut stack,
                     );
                 }
@@ -308,6 +355,7 @@ pub(crate) fn validate_values_with_float_policy(
                         offsets[start].as_usize(),
                         offsets[end].as_usize(),
                         child_policy,
+                        !field.is_nullable(),
                         &mut stack,
                     );
                 }
@@ -326,6 +374,7 @@ pub(crate) fn validate_values_with_float_policy(
                         start * width,
                         end * width,
                         child_policy,
+                        !field.is_nullable(),
                         &mut stack,
                     );
                 }
@@ -339,6 +388,7 @@ pub(crate) fn validate_values_with_float_policy(
                             start,
                             end,
                             field_float_policy(field, policy),
+                            !field.is_nullable(),
                             &mut stack,
                         );
                     }
@@ -366,18 +416,19 @@ pub(crate) fn field_float_policy(field: &Field, policy: FloatPolicy) -> FloatPol
     }
 }
 
-/// Replace the provider's flat decimal scan at legacy/streaming conversion with
-/// the same ancestor-aware check used by resident intake. This does not admit
-/// additional types or change the caller's floating-point policy.
-pub(crate) fn validate_provider_decimal_values(batch: &arrow_array::RecordBatch) -> Result<()> {
-    fn contains_decimal(root: &DataType) -> bool {
+/// Both legacy and streaming writers share resident intake's precision and
+/// required-field checks, including nested children visible through a parent.
+pub(crate) fn validate_provider_values(batch: &arrow_array::RecordBatch) -> Result<()> {
+    fn needs_validation(root: &DataType) -> bool {
         let mut stack = vec![root];
         while let Some(dtype) = stack.pop() {
             match dtype {
                 DataType::Decimal32(..)
                 | DataType::Decimal64(..)
                 | DataType::Decimal128(..)
-                | DataType::Decimal256(..) => return true,
+                | DataType::Decimal256(..)
+                | DataType::Dictionary(..)
+                | DataType::RunEndEncoded(..) => return true,
                 DataType::Struct(fields) => {
                     stack.extend(fields.iter().map(|field| field.data_type()));
                 }
@@ -390,8 +441,8 @@ pub(crate) fn validate_provider_decimal_values(batch: &arrow_array::RecordBatch)
         false
     }
     for (field, array) in batch.schema().fields().iter().zip(batch.columns()) {
-        if contains_decimal(field.data_type()) {
-            validate_values_with_float_policy(field.name(), array.as_ref(), FloatPolicy::Extended)?;
+        if needs_validation(field.data_type()) {
+            validate_field_values(field, array.as_ref(), FloatPolicy::Extended)?;
         }
     }
     Ok(())
@@ -762,7 +813,7 @@ mod tests {
                     vec![dec_arr],
                 )
                 .unwrap();
-                assert!(validate_provider_decimal_values(&dec_batch).is_err());
+                assert!(validate_provider_values(&dec_batch).is_err());
             })
             .unwrap();
         handle.join().unwrap();
