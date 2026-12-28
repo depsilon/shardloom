@@ -203,6 +203,13 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
             from native_optimization_breadth_cases import check_pivot_melt_seeded_sampling
         check_pivot_melt_seeded_sampling(self)
 
+    def test_shared_full_order_workers_match_all_five_surfaces(self):
+        if __package__:
+            from .native_optimization_breadth_cases import check_full_order_workers
+        else:
+            from native_optimization_breadth_cases import check_full_order_workers
+        check_full_order_workers(self)
+
     def test_scalar_projection_through_repeated_sources_on_all_five_surfaces(self):
         if __package__:
             from .native_optimization_breadth_cases import check_scalar_projection

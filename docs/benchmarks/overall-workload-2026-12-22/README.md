@@ -1,7 +1,7 @@
 # Overall workload, December 22
 
-The [scalar demand](shared-scalar-demand/README.md) build is the
-current four-input reference. The [timing table](shared-scalar-demand/timings.md)
+The [order ranges](shared-order-ranges/README.md) build is the
+current four-input reference. The [timing table](shared-order-ranges/timings.md)
 covers all 111 statements per input, plus the 109 answers comparable
 across all four engines. Every row below keeps the original timing
 decision and links to its own parent and measurements.
@@ -83,11 +83,33 @@ decision and links to its own parent and measurements.
 | [Witness inputs](shared-witness-inputs/README.md) | Ranked payloads | 5.422098 | 5.832706 | Drop |
 | [Join marks](shared-join-marks/README.md) | Ranked payloads | 5.401006 | 5.809059 | Retain |
 | [Scalar demand](shared-scalar-demand/README.md) | Join marks | 5.380977 | 5.794531 | Retain |
+| [Order ranges](shared-order-ranges/README.md) | Scalar demand | 5.265977 | 5.668800 | Retain |
+| [Group windows](shared-group-windows/README.md) | Order ranges | 5.407743 | 5.825723 | Drop |
+| [Unique join marks](shared-unique-marks/README.md) | Order ranges | 5.279000 | 5.681539 | Drop |
+| [Build assistance](shared-build-assistance/README.md) | Order ranges | 5.354392 | 5.763924 | Drop |
 
 ### CPU and parallelism
 
-The [scalar demand change](shared-scalar-demand/README.md) is the
+The [join build handoff](shared-build-assistance/README.md) was dropped.
+All 444 answers passed. Every input took longer, including a 95.124 ms
+loss on Parquet. There was no new CPU measurement.
+
+The [unique join marks trial](shared-unique-marks/README.md) was dropped.
+All 444 answers passed. Parquet took 12.739 ms longer. No separate
+CPU run followed the loss.
+
+The [group scheduling trial](shared-group-windows/README.md) was dropped.
+All 444 answers passed. Parquet took 156.9 ms longer and all four inputs
+took longer overall. Its CPU check was stopped. The separate
+[worker trace](worker-stage-costs/README.md) covers the retained build.
+
+The [shared ordering change](shared-order-ranges/README.md) is the
 retained reference. All 444 answers passed. Parquet improved by
+125.731 ms and the four inputs together by 581.57 ms. The
+[CPU check](worker-scaling-order-ranges/README.md) verified 1,332
+answers. Four workers averaged 84.8% and automatic averaged 67.6%.
+
+The [scalar demand change](shared-scalar-demand/README.md) was retained. All 444 answers passed. Parquet improved by
 14.527 ms and the four inputs together by 50.94 ms. The
 [CPU check](worker-scaling-scalar-demand/README.md) verified 1,332
 answers. Four workers averaged 84.3% and automatic averaged 67.6%.

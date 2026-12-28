@@ -1224,6 +1224,30 @@ if loaded:
                 "ORC": (7_566_038_955, 7_963_881_792),
                 "IPC": (5_012_385_295, 5_412_280_667),
             }),
+            ("shared-scalar-demand", "shared-order-ranges", "retain", {
+                "ShardLoom": (5_265_976_706, 5_668_800_377),
+                "Vortex": (8_334_435_122, 8_857_794_877),
+                "ORC": (7_467_555_372, 7_862_576_706),
+                "IPC": (4_960_082_001, 5_355_324_245),
+            }),
+            ("shared-order-ranges", "shared-group-windows", "drop", {
+                "ShardLoom": (5_407_742_707, 5_825_723_000),
+                "Vortex": (8_406_385_624, 8_940_002_005),
+                "ORC": (7_541_670_662, 7_934_776_415),
+                "IPC": (4_985_849_122, 5_389_520_674),
+            }),
+            ("shared-order-ranges", "shared-unique-marks", "drop", {
+                "ShardLoom": (5_278_999_540, 5_681_539_127),
+                "Vortex": (8_340_889_834, 8_865_712_497),
+                "ORC": (7_469_503_626, 7_864_519_585),
+                "IPC": (4_926_131_503, 5_322_971_206),
+            }),
+            ("shared-order-ranges", "shared-build-assistance", "drop", {
+                "ShardLoom": (5_354_391_914, 5_763_924_206),
+                "Vortex": (8_541_757_591, 9_069_925_294),
+                "ORC": (7_545_574_873, 7_940_585_546),
+                "IPC": (4_963_900_960, 5_366_527_452),
+            }),
         ]:
             with self.subTest(trial=name):
                 self.check_transition(root / parent, root / name, 110, 0)

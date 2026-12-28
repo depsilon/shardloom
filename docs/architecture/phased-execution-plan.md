@@ -288,14 +288,13 @@ That ledger preserves earlier results, decisions and exceptions.
 
 #### CPU, shared execution and Vortex work queue
 
-**Current task — shared ordering after repeated reads.**
-Section 1 is closed. Sections 2 and 3 own the remaining shared
-mechanisms, with section 5 active throughout. The [scalar demand change](../benchmarks/overall-workload-2026-12-22/shared-scalar-demand/README.md)
-removed 19,994,165 bytes of repeated copying per decoded input on
-one control. Next, inspect full ordering between completed groups
-and the output. Test stable ordinal ties, limits, cancellation,
-fallible keys and the original memory grant. Follow the largest
-measured sources of serial work before generic scheduler changes.
+**Current task — let available workers help build joins.**
+In the [worker trace](../benchmarks/overall-workload-2026-12-22/worker-stage-costs/README.md),
+some large builds had fewer physical groups than available lanes.
+Let readers transfer an owned portion and the existing build state.
+Check state order, credit limits and the number of physical reads.
+Then check where repeated consumers can share validated input.
+Sections 2 and 4 own these mechanisms, with section 5 active throughout.
 
 **Universal I/O applies across all six groups.** Keep one decision for a
 given set of source capabilities. A reader proves group lengths, exclusions,
@@ -323,15 +322,15 @@ investigations. PR maintenance proceeds separately.
 | Separate | [Previously tested work](#previously-tested-work) | Keep decisions, evidence and exceptions separate from open tasks. |
 
 **First priority within item 20 — measured CPU use and worker scaling.**
-The [retained build](../benchmarks/overall-workload-2026-12-22/shared-scalar-demand/README.md)
-is `d4d67dd41`. The [separate CPU check](../benchmarks/overall-workload-2026-12-22/worker-scaling-scalar-demand/README.md)
+The [retained build](../benchmarks/overall-workload-2026-12-22/shared-order-ranges/README.md)
+is `1a0991791`. The [separate CPU check](../benchmarks/overall-workload-2026-12-22/worker-scaling-order-ranges/README.md)
 verified 1,332 answers. The target remains open for both settings.
 
 | Scope | Four workers | Automatic with ten available |
 | --- | ---: | ---: |
-| All requests | 84.3% | 67.6% |
-| Outside TPC-H | 85.5% | 68.6% |
-| Including session setup | 82.9% | 65.7% |
+| All requests | 84.8% | 67.6% |
+| Outside TPC-H | 85.3% | 69.5% |
+| Including session setup | 83.3% | 65.7% |
 
 Use all 111 requests on each of Parquet, direct Vortex, ORC and Arrow IPC.
 Divide total process CPU by total SQL-through-Arrow elapsed time and
@@ -339,7 +338,7 @@ then by the requested or available workers. Keep a one-worker control.
 Never lower the denominator, spin or repeat work to raise the percentage.
 A shorter run with lower CPU cost can still leave the target open.
 
-The largest [automatic shortfalls by family](../benchmarks/overall-workload-2026-12-22/worker-scaling-scalar-demand/README.md#cpu-use-by-family-and-input)
+The largest [automatic shortfalls by family](../benchmarks/overall-workload-2026-12-22/worker-scaling-order-ranges/README.md#cpu-use-by-family-and-input)
 are TPC-H, lookups, grouping, joins and Top-K. TPC-H mixes operators.
 Start with the shared work behind those families. Shortfalls hold CPU
 cost fixed and cannot predict savings. Check the [111-call decision](../skills/benchmarking.md#overall-parquet-workload-from-december-22)
@@ -409,9 +408,14 @@ here with the measurement or correctness failure that prompted it.
       On four inputs workers recorded the same smaller index on four
       shapes. Retain the Parquet gain and the slower four-input observation.
       Automatic caller CPU fell by 153.3 ms on these 16 calls.
-    - [ ] Split build validation, position construction, index sealing,
-      runtime filter creation and ordered probes in the trace. Reuse a
-      proven domain across the boundary. Reuse RowIndex for membership,
+    - [x] [Trace build validation, position construction, index sealing,
+      filter creation and probes](../benchmarks/overall-workload-2026-12-22/worker-stage-costs/README.md).
+      Ordered directories still used 92.7 ms on the caller at automatic.
+    - [x] [Test worker marks for unique keys with gaps](../benchmarks/overall-workload-2026-12-22/shared-unique-marks/README.md).
+      Q09 and Q12 improved together. Drop after the full Parquet loss.
+    - [x] [Overlap credited join builds with independent readers](../benchmarks/overall-workload-2026-12-22/shared-build-assistance/README.md).
+      Drop after losses on all inputs. Keep the existing range ownership.
+    - [ ] Reuse a proven domain across the boundary. Reuse RowIndex for membership,
       Positions for matches and SegmentPositions for locating retained
       rows when their ownership and order apply. Check unordered and duplicate
       keys, NULLs, unmatched tails and late errors.
@@ -448,15 +452,16 @@ here with the measurement or correctness failure that prompted it.
 ##### 3. Remaining operator families
 
 - [ ] **Rank remaining work by lost capacity and cost per answer (7, 8, 10–14).**
-  Use the [CPU family table](../benchmarks/overall-workload-2026-12-22/worker-scaling-scalar-demand/README.md#cpu-use-by-family-and-input)
-  together with the [matched workflow differences](../benchmarks/overall-workload-2026-12-22/shared-scalar-demand/timings.md#where-to-investigate-first).
+  Use the [CPU family table](../benchmarks/overall-workload-2026-12-22/worker-scaling-order-ranges/README.md#cpu-use-by-family-and-input)
+  together with the [matched workflow differences](../benchmarks/overall-workload-2026-12-22/shared-order-ranges/timings.md#where-to-investigate-first).
   Gaps refer to entire requests. A low percentage on a metadata answer
   can be correct. A high percentage accompanied by extra work can be a loss.
   - **Execution checklist**
-    - [ ] **Full ordering.** Use workers after validation proves a common
-      comparison domain and the order check finds an inversion.
+    - [x] [Parallel full ordering](../benchmarks/overall-workload-2026-12-22/shared-order-ranges/README.md).
       Preserve the [existing ordered cases](native-ordered-inputs-2026-10-31.md),
       compact integer order, bounded prefixes and the original error order.
+      Full sorting and window ranking passed 40 public checks. Automatic
+      used more CPU on eight affected calls while finishing sooner.
     - [ ] **Lookups and filters.** Compare cold and reused columns,
       clustered and scattered selections, ranges, text and membership.
       Track useful reads and independently runnable probes. Keep early
@@ -532,6 +537,9 @@ here with the measurement or correctness failure that prompted it.
       queries. Test whether feedback shortens completion within the grant.
       The ingest task manifest alone provides no evidence of query scheduling.
       Keep [Resonance](../rfcs/0046-resonance-cells-and-leases.md) retired.
+    - [x] [Test more independent ranges for exact groups](../benchmarks/overall-workload-2026-12-22/shared-group-windows/README.md).
+      Drop the two-window schedule. The grant held and the physical
+      batches were read once, but every input took longer overall.
     - [ ] Let idle lanes take independent unfinished units while the
       earliest owner publishes. Transfer only unstarted work or a complete
       credited state. Check long tails, a short final unit and skew.
@@ -554,8 +562,11 @@ here with the measurement or correctness failure that prompted it.
 
 - [ ] **Check after each meaningful worker change. Close this gate before section 6.**
   - **Execution checklist**
-    - [ ] Include blocking I/O and all provider process CPU, including
-      work on one-worker reads. Compare in-flight limits with active lanes.
+    - [x] [Include blocking I/O and compare peak jobs with active grants](../benchmarks/overall-workload-2026-12-22/worker-stage-costs/README.md).
+      The one-worker native source used at most one blocking job at
+      a time. The process clock includes auxiliary work.
+    - [ ] Account for the remaining difference between process and
+      caller CPU. Bound useful overlap without hiding provider work.
     - [ ] Compare requested, admitted, submitted and active lanes from
       context creation through source, operator and ordered completion.
       Check automatic, explicit one and four, a narrow request after a wide

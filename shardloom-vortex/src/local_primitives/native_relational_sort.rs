@@ -33,7 +33,7 @@ use crate::relational_query::VortexRelationalNullOrder as NullOrder;
 use crate::{relational_query::VortexRelationalOrderKey, resident_session::NativeExecutionContext};
 use shardloom_core::Result;
 use shardloom_exec::live_memory::LiveMemoryPool;
-use std::cmp::Ordering;
+use std::{cmp::Ordering, sync::Arc};
 use vortex::array::{
     ArrayRef,
     arrays::StructArray,
@@ -52,14 +52,14 @@ pub(super) struct Spec {
 
 pub(super) struct Sort<'a> {
     spec: SharedRef<'a, Spec>,
-    table: Table,
+    table: Arc<Table>,
 }
 
 impl<'a> Sort<'a> {
     pub(super) fn new(spec: &'a Spec, memory: &LiveMemoryPool) -> Result<Self> {
         Ok(Self {
             spec: SharedRef::Borrowed(spec),
-            table: Table::new(memory)?,
+            table: Arc::new(Table::new(memory)?),
         })
     }
 
@@ -97,8 +97,13 @@ impl<'a> Sort<'a> {
         context: &NativeExecutionContext<'_>,
     ) -> Result<()> {
         let batch = self.checked_batch(array, context)?;
-        self.table.push(batch)?;
+        self.build_table()?.push(batch)?;
         Ok(())
+    }
+
+    fn build_table(&mut self) -> Result<&mut Table> {
+        Arc::get_mut(&mut self.table)
+            .ok_or_else(|| failed("ordering input is still in use by a worker"))
     }
 
     fn checked_batch(
@@ -111,9 +116,18 @@ impl<'a> Sort<'a> {
         Ok(batch)
     }
 
+    #[cfg(any(test, feature = "vortex-write"))]
     pub(super) fn ordered_rows(
         &self,
         context: &NativeExecutionContext<'_>,
+    ) -> Result<Ordinals<'static>> {
+        self.order_with_grant(context, None)
+    }
+
+    fn order_with_grant(
+        &self,
+        context: &NativeExecutionContext<'_>,
+        grant: Option<native_relational_order::Grant<'_>>,
     ) -> Result<Ordinals<'static>> {
         // build() checked every key and NULL policy before retaining these
         // immutable batches. Compare only after admitting the workspace.
@@ -125,16 +139,20 @@ impl<'a> Sort<'a> {
                     .has_uniform_order_domain(self.spec.keys.len(), context)
             },
             |left, right| self.compare_rows(left, right),
-            |ordinals| match self.spec.keys.as_slice() {
-                [key] => native_relational_order::counting_sort(
+            |ordinals| {
+                native_relational_order::order_ranges(
                     &self.table,
-                    0,
-                    key.descending,
-                    key.nulls,
+                    self.spec.keys.iter().enumerate().map(|(slot, key)| {
+                        native_relational_order::OrderColumn {
+                            slot,
+                            descending: key.descending,
+                            nulls: key.nulls,
+                        }
+                    }),
                     &mut ordinals.values,
+                    grant,
                     context,
-                ),
-                _ => Ok(false),
+                )
             },
         )?;
         #[cfg(all(test, debug_assertions))]
@@ -246,6 +264,25 @@ impl<'a> Sort<'a> {
         input_payloads_validated: bool,
         consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
     ) -> Result<()> {
+        self.finish_with_grant(
+            context,
+            batch_rows,
+            requested,
+            input_payloads_validated,
+            None,
+            consume,
+        )
+    }
+
+    pub(super) fn finish_with_grant(
+        &self,
+        context: &NativeExecutionContext<'_>,
+        batch_rows: usize,
+        requested: Option<usize>,
+        input_payloads_validated: bool,
+        grant: Option<native_relational_order::Grant<'_>>,
+        consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
+    ) -> Result<()> {
         if batch_rows == 0 {
             return Err(failed("sort output batch rows must be positive"));
         }
@@ -275,7 +312,7 @@ impl<'a> Sort<'a> {
                 |left, right| self.compare_rows(left, right),
                 |_, _| self.ordered_prefix(context, limit),
             )?,
-            None => self.ordered_rows(context)?,
+            None => self.order_with_grant(context, grant)?,
         };
         let ordinals = order.rows();
         let mut remaining = requested
