@@ -720,6 +720,21 @@ impl Completion {
 }
 
 impl OperatorInput {
+    pub(in crate::local_primitives::prepared_relational) fn balance_ranges(
+        &self,
+        admission: &mut ranges::Admission,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<()> {
+        match &self.source {
+            Units::Physical { groups, .. } => {
+                admission.balance_groups(groups.source.selected_group_rows(), context)
+            }
+            Units::Resident { batches, .. } => {
+                admission.balance_groups(batches.values.iter().map(|a| a.len() as u64), context)
+            }
+        }
+    }
+
     /// First recordings retain the original batch. Replay can partition
     /// completed arrays, but it cannot lend an open decoder.
     pub(in crate::local_primitives::prepared_relational) fn permits_claims(&self) -> bool {
