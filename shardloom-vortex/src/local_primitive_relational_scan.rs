@@ -15,6 +15,7 @@ use shardloom_core::{
         NativeIoCapability, NativeIoDecisionOutcome, NativeIoDecisionReason, NativeIoObservedWork,
     },
 };
+use shardloom_exec::adaptive_work::WorkCost;
 use std::sync::Arc;
 use vortex::io::runtime::BlockingRuntime as _;
 
@@ -522,6 +523,7 @@ pub(super) fn run(
             path,
             context,
             metrics,
+            0,
             |scan, range, context| {
                 read_file_range(&scan, fields, range, context, scan_batches, &mut |array| {
                     accept(array, delivery.probes)
@@ -680,13 +682,78 @@ fn file_input<'a>(
     Ok((plan, Arc::new(narrowed)))
 }
 
-pub(super) type FileScan = vortex::layout::scan::repeated_scan::RepeatedScan<ArrayRef>;
+pub(super) struct FileScan {
+    scan: vortex::layout::scan::repeated_scan::RepeatedScan<ArrayRef>,
+    filtered: Option<WorkCost>,
+}
+
+impl FileScan {
+    pub(super) fn page_rows(&self, requested: usize) -> usize {
+        if self.filtered.is_some() {
+            SCAN_ROWS
+        } else {
+            requested
+        }
+    }
+}
+
+/// Use the provider's already bound projection and predicate dependencies.
+/// A hidden input still participates in decode, even when delivery omits it.
+/// A range is free to decline a larger page without changing the predicate.
+pub(super) fn filtered_cost(
+    path: &super::source_path::ScanPath<'_, '_>,
+    dtype: &DType,
+    pushed: Option<&[String]>,
+    slots: u64,
+    context: &NativeExecutionContext<'_>,
+) -> Option<WorkCost> {
+    if slots == 0 {
+        return None;
+    }
+    let names = pushed.filter(|names| !names.is_empty())?;
+    let fixed = |dtype: &DType| {
+        matches!(dtype, DType::Primitive(p, _) if p.is_int()) || matches!(dtype, DType::Bool(_))
+    };
+    if path.residual.is_some()
+        || path.plan.residual_predicate.is_some()
+        || path.plan.source_order_offset != 0
+        || path.plan.source_order_limit.is_some()
+        || !path.probes.is_empty()
+        || !path.only_column_projections()
+        || !path.fields.iter().all(|(_, dtype)| fixed(dtype))
+    {
+        return None;
+    }
+    let mut cost = crate::native_work_sizing::fields_cost(path.fields, 2, context).ok()?;
+    let fields = dtype.as_struct_fields_opt()?;
+    for name in names {
+        let physical = fields.try_field(name).ok()??;
+        if !fixed(&physical) {
+            return None;
+        }
+        if path.fields.iter().any(|(field, _)| field == name) {
+            continue;
+        }
+        let hidden = crate::native_work_sizing::dtype_cost(&physical, 2, context).ok()?;
+        cost.fixed_bytes = cost.fixed_bytes.checked_add(hidden.fixed_bytes)?;
+        cost.bytes_per_unit = cost.bytes_per_unit.checked_add(hidden.bytes_per_unit)?;
+    }
+    // This grant covers the active readers and the ordered output they
+    // may have to hold. Ordinary scan allocations still reserve separately.
+    let bytes = cost
+        .bytes_per_unit
+        .checked_mul(SCAN_ROWS as u64)?
+        .checked_add(cost.fixed_bytes)?
+        .checked_mul(slots)?;
+    crate::owned_buffers::has_headroom(context.memory(), bytes).then_some(cost)
+}
 
 pub(super) fn with_file(
     source: &PreparedVortexSource,
     path: &super::source_path::ScanPath<'_, '_>,
     context: &NativeExecutionContext<'_>,
     metrics: &Metrics<'_>,
+    filtered_slots: u64,
     read: impl FnOnce(FileScan, std::ops::Range<u64>, &NativeExecutionContext<'_>) -> Result<u64>,
 ) -> Result<()> {
     context.check_cancelled()?;
@@ -762,7 +829,14 @@ pub(super) fn with_file(
         super::super::native_relational_observation::record(|counts| {
             counts.file_scan_preparations += 1;
         });
-        let delivered = read(scan, range, context)?;
+        let filtered = filtered_cost(
+            path,
+            source.dtype(),
+            observation.pushed_columns(),
+            filtered_slots,
+            context,
+        );
+        let delivered = read(FileScan { scan, filtered }, range, context)?;
         observation.complete(source, context, delivered, 1, pruning_checks, 0)
     })
 }
@@ -779,14 +853,17 @@ pub(super) fn read_file_range(
 ) -> Result<u64> {
     use crate::resident_session::native_error;
 
-    let mut sizing = Rows::from_fields(Owner::Scan, fields, scan_rows, 2, context)?;
+    let mut sizing = match scan.filtered {
+        Some(cost) => Rows::from_cost(Owner::Scan, cost, scan_rows, 2),
+        None => Rows::from_fields(Owner::Scan, fields, scan_rows, 2, context)?,
+    };
     let mut start = range.start;
     let mut delivered = 0_u64;
     while start < range.end {
         context.check_cancelled()?;
         let selected = sizing.select(range.end - start, context)?;
         let end = start + selected.rows as u64;
-        let mut tasks = scan.execute(Some(start..end)).map_err(native_error)?;
+        let mut tasks = scan.scan.execute(Some(start..end)).map_err(native_error)?;
         if tasks.len() != 1 {
             return Err(failed("native scan range changed its admitted task count"));
         }

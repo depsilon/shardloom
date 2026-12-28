@@ -164,6 +164,9 @@ fn ordered_filtered_ranges_keep_one_sort_and_publish_nullable_ties_in_input_orde
         if workers > 1 {
             assert_eq!(observed.finish().file_scan_preparations, 1);
         }
+        if workers > 1 {
+            assert_eq!(execution.scan_batches, 9);
+        }
         drop(result);
         assert_eq!(
             prepared.snapshot().reserved_without_source_segment_cache(),

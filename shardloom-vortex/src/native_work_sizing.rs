@@ -124,13 +124,12 @@ impl Rows {
         copies: u64,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Self> {
-        Ok(Self {
+        Ok(Self::from_cost(
             owner,
-            sizing: AdaptiveWorkSizer::default(),
-            cost: fields_cost(fields, copies, context)?,
+            fields_cost(fields, copies, context)?,
             maximum,
             copies,
-        })
+        ))
     }
 
     /// A schema-derived starting estimate. Variable values and provider decode
@@ -142,29 +141,22 @@ impl Rows {
         copies: u64,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Self> {
-        Self::with_cost(
+        Ok(Self::from_cost(
             owner,
-            crate::native_payload_schema::schema_bytes(dtype, context)?,
-            row_bytes(dtype, 0)?,
+            dtype_cost(dtype, copies, context)?,
             maximum,
             copies,
-        )
+        ))
     }
 
-    fn with_cost(
-        owner: Owner,
-        metadata: u64,
-        row_bytes: u64,
-        maximum: usize,
-        copies: u64,
-    ) -> Result<Self> {
-        Ok(Self {
+    pub(crate) fn from_cost(owner: Owner, cost: WorkCost, maximum: usize, copies: u64) -> Self {
+        Self {
             owner,
             sizing: AdaptiveWorkSizer::default(),
-            cost: cost(metadata, row_bytes, copies)?,
+            cost,
             maximum,
             copies,
-        })
+        }
     }
 
     pub(crate) fn select(
@@ -221,6 +213,18 @@ pub(crate) fn fields_cost(
         sum.checked_add(row_bytes(dtype, 0)?).ok_or_else(overflow)
     })?;
     cost(metadata, row_bytes, copies)
+}
+
+pub(crate) fn dtype_cost(
+    dtype: &DType,
+    copies: u64,
+    context: &NativeExecutionContext<'_>,
+) -> Result<WorkCost> {
+    cost(
+        crate::native_payload_schema::schema_bytes(dtype, context)?,
+        row_bytes(dtype, 0)?,
+        copies,
+    )
 }
 
 fn cost(metadata: u64, row_bytes: u64, copies: u64) -> Result<WorkCost> {

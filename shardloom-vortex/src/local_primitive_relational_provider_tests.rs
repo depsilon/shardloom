@@ -1166,6 +1166,141 @@ fn exact_filtered_totals_use_one_shared_grant_and_keep_footer_counts() {
 }
 
 #[test]
+fn filtered_pages_charge_hidden_columns_and_pending_batches_after_admission() {
+    use crate::local_primitives::prepared_relational::{
+        ranges::ORDERED_BATCHES_PER_READER, scan, scan_parallel::RangeSink, source_path::ScanPath,
+    };
+    let fixture = Fixture::new(keyed(&[Some(1), None, Some(3)], &[3, 2, 1]), 3);
+    let plan = aggregate(
+        project(
+            filter(
+                fixture.scan(),
+                "entity",
+                ComparisonOp::Lt,
+                ScalarValue::UInt64(3),
+            ),
+            vec![("projected", column("amount"))],
+        ),
+        &[],
+        vec![measure("sum", Some("projected"), "v")],
+    );
+    let policy = VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(3, 1).unwrap();
+    let prepared = prepare_relational(&plan, policy).unwrap();
+    let PreparedRoot::Bound(root) = &prepared.root else {
+        unreachable!()
+    };
+    let NodeKind::Aggregate { input, .. } = root.semantic_kind() else {
+        unreachable!()
+    };
+    let chain = ScanPath::build(&prepared, input, &[]).unwrap();
+    let ScanSource::File(index) = chain.source else {
+        unreachable!()
+    };
+    assert!(chain.fields.iter().all(|(name, _)| name != "entity"));
+    let source = &prepared.sources[*index];
+    let lanes = 3;
+    let exact = RangeSink::ExactReduction(None);
+    assert_eq!(exact.filtered_slots(512, lanes, false), 0);
+    assert_eq!(exact.filtered_slots(scan::SCAN_ROWS, lanes, false), 0);
+    assert_eq!(RangeSink::Streaming.filtered_slots(2048, lanes, true), 0);
+    assert_eq!(RangeSink::Blocking.filtered_slots(2048, lanes, false), 0);
+    let pending = RangeSink::Blocking.filtered_slots(2048, lanes, true);
+    assert_eq!(pending, lanes * ORDERED_BATCHES_PER_READER);
+    assert_eq!(exact.filtered_slots(2048, lanes, false), lanes);
+    prepared
+        .session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            let keys = [String::from("entity")];
+            let choose =
+                |slots| scan::filtered_cost(&chain, source.dtype(), Some(&keys), slots, ctx);
+            assert!(choose(0).is_none());
+            let visible = crate::native_work_sizing::fields_cost(chain.fields, 2, ctx)?;
+            let wide = choose(pending).unwrap();
+            assert!(wide.bytes_per_unit > visible.bytes_per_unit);
+            let needed = (wide.fixed_bytes + wide.bytes_per_unit * scan::SCAN_ROWS as u64) * lanes;
+            let pool = ctx.memory();
+            let snapshot = pool.snapshot();
+            let pressure = pool
+                .reserve(snapshot.limit_bytes - snapshot.reserved_bytes - 16 * (needed + 8192))?;
+            assert!(choose(lanes).is_some());
+            assert!(choose(pending).is_none());
+            let more = pool.reserve(16 * 16384)?;
+            assert!(choose(lanes).is_none());
+            drop((more, pressure));
+            assert!(choose(pending).is_some());
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn filtered_pages_include_the_hidden_key_and_preserve_the_public_batch_limit() {
+    let rows = 65_537_u32;
+    let keys = (0..rows)
+        .map(|i| (i % 17 != 0).then_some(u64::from(i % 31)))
+        .collect::<Vec<_>>();
+    let values = (0..rows).map(|i| i % 13).collect::<Vec<_>>();
+    let fixture = Fixture::new(keyed(&keys, &values), 8192);
+    let selected = project(
+        filter(
+            fixture.scan(),
+            "entity",
+            ComparisonOp::Lt,
+            ScalarValue::UInt64(12),
+        ),
+        vec![("projected", column("amount"))],
+    );
+    let plan = aggregate(
+        selected,
+        &[],
+        vec![
+            measure("sum", Some("projected"), "v"),
+            measure("count", None, "n"),
+        ],
+    );
+    let expected = keys
+        .iter()
+        .zip(&values)
+        .filter(|(k, _)| k.is_some_and(|k| k < 12))
+        .fold((0_f64, 0_u64), |(sum, n), (_, v)| {
+            (sum + f64::from(*v), n + 1)
+        });
+    let policy = VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(4, 1).unwrap();
+    for plan in [plan.clone(), plan.compact_streaming()] {
+        let prepared = prepare_relational(&plan, policy).unwrap();
+        let before = prepared.snapshot().reserved_without_source_segment_cache();
+        let collect = |page| {
+            let mut actual = Vec::new();
+            let report = prepared
+                .for_each_json_batch(&CancellationToken::default(), page, 1 << 20, |batch| {
+                    assert!(batch.rows <= page);
+                    actual.extend(
+                        serde_json::from_str::<Vec<serde_json::Value>>(batch.values_json.value())
+                            .unwrap(),
+                    );
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(actual, [serde_json::json!({"v":expected.0,"n":expected.1})]);
+            assert!(report.native_io_certificate.is_certified());
+            assert_eq!(report.scan_rows_delivered, expected.1);
+            assert_eq!(report.source_workers, report.operator_workers);
+            (report.scan_batches, report.source_workers)
+        };
+        let full = collect(2048);
+        let narrow = collect(512);
+        if full.1 > 1 {
+            assert_eq!(full.0, 9); // Includes the final one-row physical page.
+            assert!(narrow.0 > full.0);
+        }
+        assert_eq!(
+            prepared.snapshot().reserved_without_source_segment_cache(),
+            before
+        );
+    }
+}
+
+#[test]
 fn shared_reduction_separates_source_units_from_result_pages() {
     use std::collections::BTreeSet;
     let rows = 65_537_u32;
