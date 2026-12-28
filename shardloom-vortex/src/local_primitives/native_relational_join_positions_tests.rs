@@ -212,6 +212,49 @@ fn missing_or_disjoint_position_pages_use_every_original_row() {
 }
 
 #[test]
+fn position_pages_use_one_optional_grant_while_worker_pages_are_live() {
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let binding = signed_spec(Kind::Inner);
+            let base = memory.snapshot().reserved_bytes;
+            let right = mixed(-789);
+            let live = right.iter().flatten().count();
+            let first = *right.iter().flatten().min().unwrap();
+            let last = *right.iter().flatten().max().unwrap();
+            let width = first.abs_diff(last) + 1;
+            let expected =
+                width.div_ceil(64) * (8 + size_of::<usize>() as u64) + (width + live as u64) * 4;
+            for admit in [false, true] {
+                assert_eq!(memory.snapshot().reserved_bytes, base);
+                let mut join = Join::bound(&binding, &probe_schema(), context.memory())?;
+                let mut parts = PositionParts::new(1, context)?;
+                let ready = range(&right, 0, &binding, context)?.complete(context)?;
+                join.merge_build_range(ready, &mut parts, context)?;
+                let before = memory.snapshot();
+                let remaining = expected * 16 - u64::from(!admit);
+                let pressure =
+                    memory.reserve(before.limit_bytes - before.reserved_bytes - remaining)?;
+                let keys = parts.complete(right.len(), context)?;
+                assert_eq!(keys.is_some(), admit);
+                drop(pressure);
+                let with = memory.snapshot().reserved_bytes;
+                drop(keys);
+                assert_eq!(
+                    with - memory.snapshot().reserved_bytes,
+                    if admit { expected } else { 0 }
+                );
+                assert_eq!(memory.snapshot().denied_reservations, 0);
+            }
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn cancellation_before_position_publication_releases_every_page() {
     for pending in [false, true] {
         let session = ResidentVortexSession::new(16 << 20, 1).unwrap();

@@ -298,7 +298,7 @@ fn ordered_range_filters_keep_one_credited_owner_after_cancellation() {
 }
 
 #[test]
-fn ordered_ranges_decline_late_reversals_nulls_and_tight_optional_grants() {
+fn ordered_ranges_decline_late_reversals_and_nulls() {
     let keys: Vec<_> = (0..257).flat_map(|i| [Some(i * 3); 2]).collect();
     let probes = [keys[7], keys[255], None, keys[510]];
     for late in [None, Some(-17), Some(1), Some(12)] {
@@ -306,26 +306,112 @@ fn ordered_ranges_decline_late_reversals_nulls_and_tight_optional_grants() {
         changed.push(late);
         check_sequence_build(Kind::Full, &changed, &probes, 257, false);
     }
+}
+
+#[test]
+fn ordered_ranges_fit_the_grant_for_the_only_join_index() {
     let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
     let memory = session.memory().clone();
     session
         .with_native_execution_context(&CancellationToken::default(), |context| {
-            for (kib, admitted) in [(32, false), (40, true)] {
-                let binding = signed_spec(Kind::Inner);
-                let mut join = Join::bound(&binding, &probe_schema(), context.memory())?;
-                join.build(signed_input(&keys, 0, 0), context, 20)?;
+            let base = memory.snapshot().reserved_bytes;
+            let binding = signed_spec(Kind::Inner);
+            // A duplicate build needs offsets. A unique build uses its rank.
+            // 257 keys with stride three cover 769 positions in 13 words.
+            let offset = size_of::<usize>() as u64;
+            for (step, key_bytes) in [(3, 13 * (8 + offset)), (-55, 257 * 8)] {
+                for copies in [2, 1] {
+                    let keys: Vec<_> = (0..257)
+                        .flat_map(|i| std::iter::repeat_n(Some(i * step), copies))
+                        .collect();
+                    let probes = [
+                        keys[7],
+                        keys[255],
+                        None,
+                        Some(1),
+                        keys[0],
+                        keys[keys.len() - 1],
+                    ];
+                    let required = key_bytes + if copies == 1 { 0 } else { 257 * offset };
+                    for free in [19 << 10, required, required - 1, 32 << 10, 40 << 10] {
+                        assert_eq!(memory.snapshot().reserved_bytes, base);
+                        let mut join = Join::bound(&binding, &probe_schema(), context.memory())?;
+                        join.build(signed_input(&keys, 0, 0), context, 20)?;
+                        let before = memory.snapshot();
+                        let pressure =
+                            memory.reserve(before.limit_bytes - before.reserved_bytes - free)?;
+                        let result = join.finish_build(Some(&probe_schema()), context);
+                        drop(pressure);
+                        let after = memory.snapshot();
+                        if free < required {
+                            assert!(matches!(
+                                result,
+                                Err(shardloom_core::ShardLoomError::MemoryReservationDenied(_))
+                            ));
+                            assert!(join.index.runs().is_none());
+                            assert_eq!(after.reserved_bytes, before.reserved_bytes);
+                            assert_eq!(after.denied_reservations, before.denied_reservations + 1);
+                            continue;
+                        }
+                        result?;
+                        assert!(join.index.runs().is_some());
+                        assert_eq!(after.reserved_bytes, before.reserved_bytes + required);
+                        assert_eq!(after.denied_reservations, before.denied_reservations);
+                        let mut actual = Vec::new();
+                        join.consume(signed_input(&probes, 0, 0), context, 5, &mut |a| {
+                            actual.extend(pairs(&a));
+                            Ok(())
+                        })?;
+                        assert_eq!(actual, reference(&probes, &keys, Kind::Inner));
+                    }
+                }
+            }
+            assert_eq!(memory.snapshot().reserved_bytes, base);
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+    assert_eq!(memory.snapshot().denied_reservations, 4);
+}
+
+#[test]
+fn ordered_ranges_use_only_the_key_bytes_for_a_complete_witness_set() {
+    let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            for (step, required) in [(3, 13 * (8 + size_of::<usize>() as u64)), (-55, 257 * 8)] {
+                let mut index = RowIndex::for_set(context.memory())?;
+                let mut witnesses = witnesses::Witnesses::new(context.memory())?;
+                for ordinal in 0..257 {
+                    for _ in 0..2 {
+                        witnesses.observe(
+                            &mut index,
+                            ordinal * step,
+                            1u64,
+                            |v, x| *v += x,
+                            context,
+                        )?;
+                    }
+                }
                 let before = memory.snapshot();
                 let pressure =
-                    memory.reserve(before.limit_bytes - before.reserved_bytes - (kib << 10))?;
-                join.finish_build(Some(&probe_schema()), context)?;
+                    memory.reserve(before.limit_bytes - before.reserved_bytes - required)?;
+                let keys = witnesses.finish(&mut index, context)?;
+                index.seal_join(keys, context.cancellation())?;
                 drop(pressure);
-                assert_eq!(join.index.runs().is_some(), admitted);
-                let mut actual = Vec::new();
-                join.consume(signed_input(&probes, 0, 0), context, 5, &mut |a| {
-                    actual.extend(pairs(&a));
-                    Ok(())
-                })?;
-                assert_eq!(actual, reference(&probes, &keys, Kind::Inner));
+                assert_eq!(
+                    memory.snapshot().reserved_bytes,
+                    before.reserved_bytes + required
+                );
+                let runs = index.runs().unwrap();
+                assert_eq!(runs.entry(1), None);
+                for i in 0..257 {
+                    let entry = runs.entry(i * step).unwrap();
+                    assert_eq!(entry, usize::try_from(i).unwrap());
+                    assert_eq!(*witnesses.value(entry), 2);
+                }
             }
             Ok(())
         })

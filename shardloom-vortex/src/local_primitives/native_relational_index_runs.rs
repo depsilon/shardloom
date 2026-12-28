@@ -3,22 +3,56 @@
 //! positions. The join and scan share one immutable directory.
 
 use super::super::{
-    native_capacity::{ReservedVec, bytes, has_headroom},
+    native_capacity::{ReservedVec, bytes},
     native_relational_batch::{Batch, Table, failed},
     native_relational_matches::IntegerKey,
 };
 use super::{
     JoinKeys, Ordinals,
     integer::{BuildSlots, MIN_KEYS},
-    rank::Ranked,
+    rank::{RankPlan, Ranked},
 };
 use crate::resident_session::NativeExecutionContext;
 use shardloom_core::Result;
 use std::{ops::Range, sync::Arc};
 
-struct Run {
-    key: i64,
-    start: usize,
+/// The only lookup table of a proved sequence. Distinct keys already
+/// address their payload by ordinal, including first-occurrence witnesses.
+enum OrderedKeys {
+    Sparse(ReservedVec<i64>),
+    Ranked(Ranked),
+}
+
+impl OrderedKeys {
+    fn bytes(&self) -> Result<u64> {
+        match self {
+            Self::Sparse(keys) => bytes::<i64>(keys.values.capacity()),
+            Self::Ranked(keys) => keys.retained_bytes(),
+        }
+    }
+
+    fn bounds(&self) -> (i64, i64) {
+        match self {
+            Self::Ranked(keys) => keys.bounds(),
+            Self::Sparse(keys) => {
+                let first = keys.values[0];
+                let last = keys.values[keys.values.len() - 1];
+                (first.min(last), first.max(last))
+            }
+        }
+    }
+
+    fn entry(&self, key: i64) -> Option<usize> {
+        let keys = match self {
+            Self::Ranked(keys) => return keys.entry(key),
+            Self::Sparse(keys) => &keys.values,
+        };
+        if keys[0] < keys[keys.len() - 1] {
+            keys.binary_search(&key).ok()
+        } else {
+            keys.binary_search_by(|v| key.cmp(v)).ok()
+        }
+    }
 }
 
 enum Layout {
@@ -28,14 +62,13 @@ enum Layout {
         slots: BuildSlots,
         bounds: (i64, i64),
     },
-    Sparse(ReservedVec<Run>),
     Positioned {
         keys: Ranked,
         starts: ReservedVec<u32>,
         positions: ReservedVec<u32>,
     },
-    Ranked {
-        keys: Ranked,
+    Ordered {
+        keys: OrderedKeys,
         starts: Option<ReservedVec<usize>>,
     },
 }
@@ -56,7 +89,7 @@ impl Runs {
     }
 
     pub(super) fn physically_ordered(&self) -> bool {
-        matches!(self.layout, Layout::Sparse(_) | Layout::Ranked { .. })
+        matches!(self.layout, Layout::Ordered { .. })
     }
 
     pub(super) fn positioned(
@@ -97,7 +130,6 @@ impl Runs {
     pub(super) fn retained_bytes(&self) -> Result<u64> {
         match &self.layout {
             Layout::Summary { slots, .. } => bytes::<u32>(slots.capacity()),
-            Layout::Sparse(owners) => bytes::<Run>(owners.values.capacity()),
             Layout::Positioned {
                 keys,
                 starts,
@@ -109,8 +141,8 @@ impl Runs {
                     .and_then(|n| n.checked_add(offsets))
                     .ok_or_else(super::failed)
             }
-            Layout::Ranked { keys, starts } => keys
-                .retained_bytes()?
+            Layout::Ordered { keys, starts } => keys
+                .bytes()?
                 .checked_add(bytes::<usize>(
                     starts.as_ref().map_or(0, |v| v.values.capacity()),
                 )?)
@@ -121,27 +153,16 @@ impl Runs {
     pub(in super::super) fn bounds(&self) -> (i64, i64) {
         match &self.layout {
             Layout::Summary { bounds, .. } => *bounds,
-            Layout::Ranked { keys, .. } | Layout::Positioned { keys, .. } => keys.bounds(),
-            Layout::Sparse(owners) => {
-                let first = owners.values[0].key;
-                let last = owners.values[self.len() - 1].key;
-                (first.min(last), first.max(last))
-            }
+            Layout::Ordered { keys, .. } => keys.bounds(),
+            Layout::Positioned { keys, .. } => keys.bounds(),
         }
     }
 
     pub(in super::super) fn entry(&self, key: i64) -> Option<usize> {
-        let runs = match &self.layout {
-            Layout::Ranked { keys, .. } | Layout::Positioned { keys, .. } => {
-                return keys.entry(key);
-            }
-            Layout::Summary { slots, .. } => return slots.entry(key),
-            Layout::Sparse(owners) => &owners.values,
-        };
-        if runs[0].key < runs[self.len() - 1].key {
-            runs.binary_search_by_key(&key, |run| run.key).ok()
-        } else {
-            runs.binary_search_by(|run| key.cmp(&run.key)).ok()
+        match &self.layout {
+            Layout::Ordered { keys, .. } => keys.entry(key),
+            Layout::Positioned { keys, .. } => keys.entry(key),
+            Layout::Summary { slots, .. } => slots.entry(key),
         }
     }
 
@@ -154,8 +175,7 @@ impl Runs {
         match &self.layout {
             Layout::Summary { .. } => entry,
             Layout::Positioned { starts, .. } => starts.values[entry] as usize,
-            Layout::Sparse(owners) => owners.values[entry].start,
-            Layout::Ranked { starts, .. } => starts.as_ref().map_or(entry, |v| v.values[entry]),
+            Layout::Ordered { starts, .. } => starts.as_ref().map_or(entry, |v| v.values[entry]),
         }
     }
 
@@ -353,40 +373,42 @@ impl Sequence {
         } else {
             bytes::<usize>(self.keys)?
         };
-        let mut layout =
-            if let Some(keys) = Ranked::admit(first, self.last, self.keys, starts_bytes, memory)? {
-                let starts = if self.keys == rows {
-                    None
-                } else {
-                    let Some(offsets) = ReservedVec::try_with_capacity(memory, self.keys)? else {
-                        return Ok(None);
-                    };
-                    Some(offsets)
-                };
-                Layout::Ranked { keys, starts }
-            } else {
-                if !has_headroom(memory, bytes::<Run>(self.keys)?) {
-                    return Ok(None);
-                }
-                let Some(owners) = ReservedVec::try_with_capacity(memory, self.keys)? else {
-                    return Ok(None);
-                };
-                Layout::Sparse(owners)
-            };
+        // No hash table exists at this point. This is required join
+        // state, so reserve it as one unit and let the pool reclaim
+        // optional storage first. A partial index is never published.
+        let plan = RankPlan::new(first, self.last, self.keys);
+        let key_bytes = match &plan {
+            Some(rank) => rank.bytes()?,
+            None => bytes::<i64>(self.keys)?,
+        };
+        let mut lease = memory.reserve(
+            key_bytes
+                .checked_add(starts_bytes)
+                .ok_or_else(super::failed)?,
+        )?;
+        let mut starts = if starts_bytes == 0 {
+            None
+        } else {
+            Some(ReservedVec::from_admitted(
+                lease.split(starts_bytes)?,
+                self.keys,
+            )?)
+        };
+        let mut keys = match plan {
+            Some(rank) => OrderedKeys::Ranked(rank.allocate(lease)?),
+            None => OrderedKeys::Sparse(ReservedVec::from_admitted(lease, self.keys)?),
+        };
         let mut count = 0;
         visit(&mut |key, start| {
             if count >= self.keys || start >= rows || (self.keys == rows && start != count) {
                 return Err(failed("ordered join gained an unexpected key"));
             }
-            match &mut layout {
-                Layout::Ranked { keys, starts } => {
-                    keys.record(key, count)?;
-                    if let Some(starts) = starts {
-                        starts.values.push(start);
-                    }
-                }
-                Layout::Sparse(owners) => owners.values.push(Run { key, start }),
-                Layout::Positioned { .. } | Layout::Summary { .. } => return Err(super::failed()),
+            match &mut keys {
+                OrderedKeys::Ranked(rank) => rank.record(key, count)?,
+                OrderedKeys::Sparse(values) => values.values.push(key),
+            }
+            if let Some(starts) = &mut starts {
+                starts.values.push(start);
             }
             count += 1;
             Ok(())
@@ -395,7 +417,7 @@ impl Sequence {
             return Err(failed("ordered join lost a distinct key"));
         }
         Ok(Some(JoinKeys::Runs(Arc::new(Runs {
-            layout,
+            layout: Layout::Ordered { keys, starts },
             count,
             rows,
         }))))
