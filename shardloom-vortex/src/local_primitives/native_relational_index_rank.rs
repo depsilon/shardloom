@@ -3,10 +3,10 @@
 //! word holds the number of keys in preceding words, so a hit needs one
 //! popcount. No auxiliary copy of the key stream survives the build.
 
-use super::super::native_capacity::{ReservedVec, bytes, has_headroom};
+use super::super::native_capacity::{ReservedVec, bytes};
 use super::failed;
 use shardloom_core::Result;
-use shardloom_exec::live_memory::LiveMemoryPool;
+use shardloom_exec::live_memory::MemoryLease;
 
 const WIDTH: usize = u64::BITS as usize;
 
@@ -22,41 +22,38 @@ pub(super) struct Ranked {
     words: ReservedVec<Word>,
 }
 
-impl Ranked {
-    /// Only replace the original run keys when the exact bitmap costs
-    /// at most half their storage. The first-row offsets are independent.
-    pub(super) fn admit(
-        first: i64,
-        last: i64,
-        count: usize,
-        starts_bytes: u64,
-        memory: &LiveMemoryPool,
-    ) -> Result<Option<Self>> {
-        let Some(span) = first.abs_diff(last).checked_add(1) else {
-            return Ok(None);
-        };
-        let Ok(span) = usize::try_from(span) else {
-            return Ok(None);
-        };
+/// Dimensions only. The complete index must fit one grant before any
+/// part of it is allocated, including offsets or a row permutation.
+pub(super) struct RankPlan {
+    first: i64,
+    last: i64,
+    len: usize,
+}
+
+impl RankPlan {
+    /// Use ranks when their exact bitmap needs at most half the key bytes.
+    pub(super) fn new(first: i64, last: i64, count: usize) -> Option<Self> {
+        let span = usize::try_from(first.abs_diff(last).checked_add(1)?).ok()?;
         let len = span.div_ceil(WIDTH);
-        if len > count / 4 {
-            return Ok(None);
-        }
-        let storage = bytes::<Word>(len)?;
-        if storage > bytes::<i64>(count)? / 2
-            || !storage
-                .checked_add(starts_bytes)
-                .is_some_and(|n| has_headroom(memory, n))
-        {
-            return Ok(None);
-        }
-        let Some(mut words) = ReservedVec::try_with_capacity(memory, len)? else {
-            return Ok(None);
-        };
-        words.values.resize(len, Word::default());
-        Ok(Some(Self { first, last, words }))
+        (len <= count / 4).then_some(Self { first, last, len })
     }
 
+    pub(super) fn bytes(&self) -> Result<u64> {
+        bytes::<Word>(self.len)
+    }
+
+    pub(super) fn allocate(self, lease: MemoryLease) -> Result<Ranked> {
+        let mut words = ReservedVec::from_admitted(lease, self.len)?;
+        words.values.resize(self.len, Word::default());
+        Ok(Ranked {
+            first: self.first,
+            last: self.last,
+            words,
+        })
+    }
+}
+
+impl Ranked {
     pub(super) fn retained_bytes(&self) -> Result<u64> {
         bytes::<Word>(self.words.values.capacity())
     }
