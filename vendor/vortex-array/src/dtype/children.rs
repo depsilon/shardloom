@@ -38,6 +38,7 @@ impl DType {
             | Self::Decimal(..)
             | Self::Utf8(_)
             | Self::Binary(_)
+            | Self::FixedSizeBinary(..)
             | Self::Variant(_) => 0,
         };
         DTypeChildren {
@@ -74,6 +75,7 @@ impl<'a> Iterator for DTypeChildren<'a> {
             | DType::Decimal(..)
             | DType::Utf8(_)
             | DType::Binary(_)
+            | DType::FixedSizeBinary(..)
             | DType::Variant(_) => None,
         }
     }
@@ -103,8 +105,7 @@ mod tests {
     use crate::dtype::PType;
     use crate::dtype::StructFields;
     use crate::dtype::UnionVariants;
-    use crate::extension::datetime::TimeUnit;
-    use crate::extension::datetime::Timestamp;
+    use crate::dtype::extension::{ExtId, ForeignExtDType};
 
     #[test]
     fn native_children_preserve_order_and_borrow_storage() -> VortexResult<()> {
@@ -143,7 +144,7 @@ mod tests {
             ));
             assert_eq!(Arc::strong_count(&child), references);
         }
-        let extension = Timestamp::new(TimeUnit::Nanoseconds, Nullability::NonNullable).erased();
+        let extension = ForeignExtDType::from_parts(ExtId::new("test.storage"), vec![], DType::Primitive(PType::I64, Nullability::NonNullable))?;
         let dtype = DType::Extension(extension.clone());
         assert!(std::ptr::eq(
             dtype.try_child_dtypes().next().unwrap()?,

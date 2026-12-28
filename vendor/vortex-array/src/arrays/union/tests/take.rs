@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright the Vortex contributors
+// Modified by ShardLoom to exercise the native empty union constructor.
 
 use std::sync::LazyLock;
 
@@ -25,6 +26,7 @@ use crate::compute::conformance::take::test_take_conformance;
 use crate::dtype::DType;
 use crate::dtype::Nullability;
 use crate::dtype::PType;
+use crate::optimizer::ArrayOptimizer;
 use crate::scalar::Scalar;
 
 static SESSION: LazyLock<VortexSession> = LazyLock::new(VortexSession::empty);
@@ -36,6 +38,7 @@ fn take(array: &UnionArray, indices: ArrayRef) -> VortexResult<UnionArray> {
         .clone()
         .into_array()
         .take(indices)?
+        .optimize_ctx(&SESSION)?
         .as_::<Union>()
         .into_owned())
 }

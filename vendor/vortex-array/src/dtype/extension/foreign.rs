@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright the Vortex contributors
+// Modified by ShardLoom: share the stored child and keep metadata walks bounded.
 
 use std::fmt;
 use std::fmt::Display;
 use std::fmt::Formatter;
+use std::hash::{Hash, Hasher};
 
 use vortex_error::VortexResult;
 
@@ -14,16 +16,56 @@ use crate::dtype::extension::ExtId;
 use crate::dtype::extension::ExtVTable;
 use crate::scalar::ScalarValue;
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct ForeignExtMetadata(pub Vec<u8>);
+/// Opaque metadata bytes and storage dtype preserved for an unregistered extension type.
+#[derive(Clone)]
+pub struct ForeignExtMetadata {
+    pub(super) bytes: Vec<u8>,
+    // Retain the actual child. Normalizing it during each outer construction
+    // would duplicate an entire chain of non-nullable extensions.
+    storage_dtype: DType,
+}
 
-impl Display for ForeignExtMetadata {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        write!(f, "{}B", self.0.len())
+impl ForeignExtMetadata {
+    fn new(bytes: Vec<u8>, storage_dtype: &DType) -> Self {
+        Self {
+            bytes,
+            storage_dtype: storage_dtype.clone(),
+        }
     }
 }
 
-/// Placeholder extension dtype used when deserializing an unknown extension ID.
+impl fmt::Debug for ForeignExtMetadata {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        // The enclosing dtype formats storage exactly once under its depth limit.
+        f.debug_tuple("ForeignExtMetadata").field(&self.bytes).finish()
+    }
+}
+
+impl PartialEq for ForeignExtMetadata {
+    fn eq(&self, other: &Self) -> bool {
+        self.bytes == other.bytes
+            && self.storage_dtype.as_nullable() == other.storage_dtype.as_nullable()
+    }
+}
+
+impl Eq for ForeignExtMetadata {}
+
+impl Hash for ForeignExtMetadata {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.bytes.hash(state);
+        self.storage_dtype.as_nullable().hash(state);
+    }
+}
+
+impl Display for ForeignExtMetadata {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        write!(f, "{}B", self.bytes.len())
+    }
+}
+
+/// Placeholder for an extension whose owning plugin is unknown.
+///
+/// Preserves the stored dtype, but cannot make nullable storage non-nullable.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ForeignExtDType {
     id: ExtId,
@@ -39,15 +81,14 @@ impl ForeignExtDType {
         metadata: Vec<u8>,
         storage_dtype: DType,
     ) -> VortexResult<ExtDTypeRef> {
-        Ok(
-            ExtDType::try_with_vtable(Self::new(id), ForeignExtMetadata(metadata), storage_dtype)?
-                .erased(),
-        )
+        let metadata = ForeignExtMetadata::new(metadata, &storage_dtype);
+        Ok(ExtDType::from_foreign_storage(Self::new(id), metadata, storage_dtype).erased())
     }
 }
 
 impl ExtVTable for ForeignExtDType {
     type Metadata = ForeignExtMetadata;
+    type StoredMetadata = Vec<u8>;
     type NativeValue<'a> = &'a ScalarValue;
 
     fn id(&self) -> ExtId {
@@ -55,15 +96,27 @@ impl ExtVTable for ForeignExtDType {
     }
 
     fn serialize_metadata(&self, metadata: &Self::Metadata) -> VortexResult<Vec<u8>> {
-        Ok(metadata.0.clone())
+        Ok(metadata.bytes.clone())
     }
 
-    fn deserialize_metadata(&self, metadata: &[u8]) -> VortexResult<Self::Metadata> {
-        Ok(ForeignExtMetadata(metadata.to_vec()))
+    fn deserialize_metadata(&self, metadata: &[u8]) -> VortexResult<Self::StoredMetadata> {
+        Ok(metadata.to_vec())
     }
 
-    fn validate_dtype(_ext_dtype: &ExtDType<Self>) -> VortexResult<()> {
-        Ok(())
+    fn metadata_from_storage(
+        &self,
+        stored_metadata: Self::StoredMetadata,
+        storage_dtype: &DType,
+    ) -> VortexResult<Self::Metadata> {
+        Ok(ForeignExtMetadata::new(stored_metadata, storage_dtype))
+    }
+
+    fn storage_dtype(metadata: &Self::Metadata) -> DType {
+        metadata.storage_dtype.clone()
+    }
+
+    fn allows_non_nullable(_metadata: &Self::Metadata) -> bool {
+        false
     }
 
     fn unpack_native<'a>(

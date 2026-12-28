@@ -1,6 +1,9 @@
 # ShardLoom native file ownership and read policy
 
-This directory contains the reviewed Apache-2.0 `vortex-file` 0.93.0 registry
+The December 24 tests check negative external schema admission at
+the full dtype verifier and use the array provider's equality aggregate.
+
+This directory contains the reviewed Apache-2.0 `vortex-file` 0.97.0 registry
 source. `upstream-provenance.json` records the authoritative archive, all
 original member hashes, license and dirty upstream revision. The workspace
 lockfile owns production dependency resolution; the archive's crate-local

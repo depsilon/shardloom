@@ -33,9 +33,13 @@ fn array(values: &[Option<u128>]) -> ArrayRef {
     )
     .unwrap()
     .into_array();
-    let dtype = ExtDType::try_with_vtable(Uuid, UuidMetadata::default(), storage.dtype().clone())
-        .unwrap()
-        .erased();
+    let dtype = ExtDType::try_from_storage_with_vtable(
+        Uuid,
+        UuidMetadata::default(),
+        storage.dtype().clone(),
+    )
+    .unwrap()
+    .erased();
     ExtensionArray::new(dtype, storage).into_array()
 }
 
@@ -162,7 +166,7 @@ fn native_uuid_restricted_metadata_is_rejected_even_without_values() {
     );
     for encoded in [vec![0], vec![4], vec![15]] {
         let dtype = DType::Extension(
-            ExtDType::try_with_vtable(
+            ExtDType::try_from_storage_with_vtable(
                 Uuid,
                 Uuid.deserialize_metadata(&encoded).unwrap(),
                 storage.clone(),

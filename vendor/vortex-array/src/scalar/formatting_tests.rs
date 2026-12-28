@@ -13,12 +13,12 @@ use parking_lot::Mutex;
 use vortex_error::{VortexResult, vortex_bail};
 use vortex_session::{VortexSession, registry::CachedId};
 
+use crate::dtype::extension::ProbeMetadata;
 use crate::dtype::extension::{ExtDType, ExtId, ExtVTable, ForeignExtDType};
 use crate::dtype::half::f16;
 use crate::dtype::{
     DType, DecimalDType, MapDType, Nullability, PType, StructFields, UnionVariants, i256,
 };
-use crate::extension::datetime::{Date, TimeUnit};
 use crate::flatbuffers::FlatBuffer;
 use crate::scalar::{DecimalValue, ListScalar, PValue, Scalar, ScalarValue, UnionValue};
 
@@ -95,9 +95,10 @@ fn fixtures() -> Vec<Scalar> {
         Scalar::from(""),
         Scalar::from("λ🙂\n\"\\01234567890"),
         Scalar::binary(vec![0_u8, 255], NonNullable),
+        Scalar::fixed_size_binary(vec![0_u8, 255],NonNullable),
         Scalar::binary((0..32).collect::<Vec<u8>>(), NonNullable),
         Scalar::try_new(
-            DType::Extension(Date::new(TimeUnit::Days, NonNullable).erased()),
+            DType::Extension(ForeignExtDType::from_parts(ExtId::new("test.integer"), vec![], DType::Primitive(PType::I32, NonNullable)).unwrap()),
             Some(ScalarValue::Primitive(PValue::I32(0))),
         )
         .unwrap(),
@@ -311,34 +312,41 @@ impl fmt::Display for Native<'_> {
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
 struct Probe;
 impl ExtVTable for Probe {
-    type Metadata = Metadata;
+    type Metadata = ProbeMetadata<Metadata>;
+    type StoredMetadata = Metadata;
     type NativeValue<'a> = Native<'a>;
     fn id(&self) -> ExtId {
         static ID: CachedId = CachedId::new("test.scalar_formatting");
         *ID
     }
-    fn serialize_metadata(&self, _: &Metadata) -> VortexResult<Vec<u8>> {
+    fn serialize_metadata(&self, _: &Self::Metadata) -> VortexResult<Vec<u8>> {
         panic!("no metadata serialization")
     }
     fn deserialize_metadata(&self, _: &[u8]) -> VortexResult<Metadata> {
         panic!("no metadata deserialization")
     }
-    fn validate_dtype(_: &ExtDType<Self>) -> VortexResult<()> {
-        Ok(())
+    fn metadata_from_storage(
+        &self,
+        stored: Self::StoredMetadata,
+        storage: &DType,
+    ) -> VortexResult<Self::Metadata> {
+        Ok(ProbeMetadata { stored, storage: storage.clone() })
+    }
+    fn storage_dtype(metadata: &Self::Metadata) -> DType {
+        metadata.storage.clone()
     }
     fn validate_scalar_value(dtype: &ExtDType<Self>, _: &ScalarValue) -> VortexResult<()> {
-        dtype
-            .metadata()
+        dtype.metadata().stored
             .events
             .lock()
-            .push(("validate", dtype.metadata().id));
+            .push(("validate", dtype.metadata().stored.id));
         Ok(())
     }
     fn unpack_native<'a>(
         dtype: &'a ExtDType<Self>,
         _: &'a ScalarValue,
     ) -> VortexResult<Native<'a>> {
-        let metadata = dtype.metadata();
+        let metadata = &dtype.metadata().stored;
         metadata.events.lock().push(("unpack", metadata.id));
         if metadata.fail == 1 {
             vortex_bail!("probe unpack error");
@@ -350,7 +358,7 @@ fn probe(id: u8, fail: u8, events: &Events) -> Scalar {
     Scalar {
         value: Some(ScalarValue::Bool(true)),
         dtype: DType::Extension(
-            ExtDType::<Probe>::try_new(
+            ExtDType::<Probe>::try_from_storage(
                 Metadata {
                     id,
                     fail,
@@ -453,7 +461,7 @@ fn display_preserves_legacy_child_conversion_and_lazy_failure_order() {
         },
     );
     builder.finish_minimal(root);
-    let dtype = DType::from_flatbuffer(
+    let dtype = DType::malformed_lazy_fixture(
         FlatBuffer::align_from(builder.finished_data().to_vec()),
         &VortexSession::empty(),
     )

@@ -61,7 +61,7 @@ fn footprint_preserves_original_formula_with_explicit_new_storage() {
     let mut value = String::with_capacity(59);
     value.push('v');
     let metadata_bytes =
-        metadata.capacity() * size_of::<(String, String)>() + key.capacity() + value.capacity();
+        size_of::<(String, String)>() + key.capacity() + value.capacity();
     metadata.insert(key, value);
     let field_bytes = size_of::<Field>() + name.capacity() + metadata_bytes;
     let field = Field::new(name, DataType::Int32, false).with_metadata(metadata);
@@ -108,11 +108,11 @@ fn relation_rules_keep_union_direction_and_run_end_equality() {
     let nullable = Arc::new(Field::new("item", DataType::Int32, true));
     let required = Arc::new(Field::new("item", DataType::Int32, false));
     let left = DataType::Union(
-        UnionFields::try_new([2], [nullable.clone()]).unwrap(),
+        UnionFields::try_new([7, 2], [required.clone(), nullable.clone()]).unwrap(),
         UnionMode::Dense,
     );
     let right = DataType::Union(
-        UnionFields::try_new([7, 2], [required.clone(), required.clone()]).unwrap(),
+        UnionFields::try_new([2], [required.clone()]).unwrap(),
         UnionMode::Dense,
     );
     assert!(left.contains(&right));

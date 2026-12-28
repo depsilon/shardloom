@@ -13,7 +13,7 @@ use shardloom_exec::live_memory::MemoryLease;
 use vortex::array::{
     IntoArray as _, VortexSessionExecute as _,
     arrays::{
-        DecimalArray, FixedSizeListArray, PrimitiveArray, StructArray,
+        FixedSizeListArray, PrimitiveArray, StructArray,
         fixed_size_list::FixedSizeListArrayExt as _,
     },
     dtype::{DecimalDType, FieldNames},
@@ -277,11 +277,14 @@ fn adaptive_spill_preserves_the_first_payload_error_in_the_original_window() {
         FieldNames::from(["key", "decimal", "float", "wide"]),
         vec![
             PrimitiveArray::from_iter(0..WINDOW as u64).into_array(),
-            DecimalArray::from_option_iter(
-                (0..WINDOW).map(|row| Some(if row + 1 == WINDOW { 1000_i128 } else { 1 })),
+            crate::native_provider_memory::decimal::fixture(
+                (0..WINDOW)
+                    .map(|row| if row + 1 == WINDOW { 1000_i128 } else { 1 })
+                    .collect::<Vec<_>>()
+                    .into(),
                 DecimalDType::new(3, 0),
-            )
-            .into_array(),
+                Validity::AllValid,
+            ),
             PrimitiveArray::from_iter(
                 (0..WINDOW).map(|row| if row == 0 { f64::NAN } else { 1.0_f64 }),
             )

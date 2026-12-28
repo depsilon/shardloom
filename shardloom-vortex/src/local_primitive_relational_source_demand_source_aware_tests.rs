@@ -27,7 +27,7 @@ use std::path::Path;
 use vortex::array::{
     arrays::{StructArray, VarBinViewArray},
     dtype::FieldNames,
-    expr::stats::Stat,
+    stats::Stat,
     validity::Validity,
 };
 

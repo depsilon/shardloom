@@ -242,7 +242,7 @@ fn compound_value(tag: u32) -> bool {
 
 fn dtype_leaf(dtype: &mut dt::DType, field: Field, buf: &mut impl Buf) -> Result<(), DecodeError> {
     match field.tag {
-        1..=13 => Type::merge(
+        1..=14 => Type::merge(
             &mut dtype.dtype_type,
             field.tag,
             field.wire,
@@ -429,6 +429,7 @@ impl Node {
                 Type::Decimal(v) => v.merge_field(field.tag, field.wire, buf, field.context),
                 Type::Utf8(v) => v.merge_field(field.tag, field.wire, buf, field.context),
                 Type::Binary(v) => v.merge_field(field.tag, field.wire, buf, field.context),
+                Type::FixedSizeBinary(v) => v.merge_field(field.tag, field.wire, buf, field.context),
                 Type::Struct(v) => v.merge_field(field.tag, field.wire, buf, field.context),
                 Type::List(v) => v.merge_field(field.tag, field.wire, buf, field.context),
                 Type::FixedSizeList(v) => v.merge_field(field.tag, field.wire, buf, field.context),

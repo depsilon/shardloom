@@ -12,6 +12,17 @@ record what was inspected, but it does not authorize new Vortex IO or mark CG-1/
 Status words in historical sections below describe evidence recorded at the time of the original
 phase note. They are not active queue state and do not override `phased-execution-plan.md`.
 
+## December 27 native provider inventory
+
+The [provider review](../dependencies/vortex-upstream-review.md#native-boundaries)
+records the 0.97.0 array, selection and file interfaces. Decimal readers
+distinguish the representation on disk from the form returned to a
+consumer. Dictionary lookups retain the source owner while checking
+selected codes. The bound reader owns statistics tied to its schema.
+Use the [source inventory](../../vendor/vortex-array/upstream-provenance.json)
+and [locked graph](../../Cargo.lock) to identify the exact provider.
+Earlier certificates and timings remain tied to their original builds.
+
 ## Historical status snapshot
 
 The entries below record earlier provider admissions. The [October 24 refresh](native-vortex-provider-refresh-2026-10-24.md)

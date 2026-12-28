@@ -761,7 +761,7 @@ fn large_native_constant_counts_cross_u32_boundary_without_row_expansion() {
 fn resolved_dictionary_width_growth_is_denied_before_value_expansion() {
     use vortex::array::{
         arrays::{ChunkedArray, ConstantArray, StructArray},
-        scalar_fn::fns::get_item::GetItem,
+        scalar_fn::builtin::get_item::GetItem,
     };
 
     let large_domain = u32::MAX as usize + 1;

@@ -397,7 +397,7 @@ fn admission_root(fields: vortex::array::dtype::StructFields) -> vortex::layout:
         1,
         Vec::new(),
         Arc::new(UnvisitedChildren(width)),
-        (),
+        vortex::layout::EmptyLayoutData,
     )
     .into_layout()
 }

@@ -305,7 +305,7 @@ fn enter<'a, const RETAIN: bool>(
             super::super::native_relational_observation::record(|counts| {
                 counts.decimal_output_copy_rows += rows.len() as u64;
             });
-            return Ok(Start::Complete(array.into_array()));
+            return Ok(Start::Complete(array));
         }
         let array = storage::decimal::<RETAIN>(
             visit.source.as_ref(),
@@ -335,6 +335,8 @@ fn enter<'a, const RETAIN: bool>(
             .source
             .as_ref()
             .ok_or_else(|| failed("payload source is absent"))?;
+        let selected_codes = super::validation::expose_codes(source, context)?;
+        let source = selected_codes.as_ref().unwrap_or(source);
         let dictionary =
             source.is::<Dict>() && matches!(visit.dtype, DType::Utf8(_) | DType::Binary(_));
         if !RETAIN

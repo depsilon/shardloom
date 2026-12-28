@@ -68,6 +68,22 @@ pub(super) fn value<'m, 'v>(
     Ok(parsed)
 }
 
+// Only for the synthetic, known-valid deep chain in raw_tests. The
+// provider enforces its own 128-level cap during full validation. Exercise
+// both of our iterative walks beyond that cap without weakening any reader.
+#[cfg(test)]
+pub(super) fn walk_deep_fixture<'m, 'v>(
+    metadata: &'m [u8],
+    bytes: &'v [u8],
+    check: &dyn Fn() -> Result<()>,
+) -> Result<Variant<'m, 'v>> {
+    let mut remaining = bytes.len();
+    envelope(bytes, &mut remaining, check, usize::MAX)?;
+    let parsed = Variant::new(metadata, bytes);
+    unique_keys(&parsed, bytes.len(), check)?;
+    Ok(parsed)
+}
+
 fn integer(bytes: &[u8], start: usize, width: usize) -> Result<usize> {
     let end = start
         .checked_add(width)

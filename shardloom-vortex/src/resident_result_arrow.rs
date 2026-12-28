@@ -20,7 +20,7 @@ use vortex::{
         ArrayRef, VortexSessionExecute as _,
         dtype::{DType, Nullability},
     },
-    arrow::ArrowSessionExt as _,
+    arrow::ExecuteArrowExt as _,
 };
 
 /// Counts at the requested representation boundary, not process-wide memory or
@@ -410,10 +410,8 @@ fn convert_native_record_batch(
         .then(|| native_ranges(&canonical, context.memory()))
         .transpose()?;
     let target = Field::new("", DataType::Struct(schema.fields().clone()), false);
-    let arrow = context
-        .native_session()
-        .arrow()
-        .execute_arrow(canonical, Some(&target), &mut ctx)
+    let arrow = canonical
+        .execute_arrow(Some(&target), &mut ctx)
         .map_err(native_error)?;
     let structure = arrow
         .as_any()

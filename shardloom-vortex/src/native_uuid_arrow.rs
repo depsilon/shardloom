@@ -43,11 +43,8 @@ pub(crate) fn admitted(field: &Field) -> bool {
 
 #[cfg(all(feature = "vortex-local-primitives", unix))]
 pub(crate) fn field(name: &str, nullable: bool) -> Field {
-    Field::new(name, DataType::FixedSizeBinary(16), nullable).with_metadata(
-        [
-            ("ARROW:extension:name".into(), ID.into()),
-            ("ARROW:extension:metadata".into(), String::new()),
-        ]
-        .into(),
-    )
+    Field::new(name, DataType::FixedSizeBinary(16), nullable).with_metadata([
+        ("ARROW:extension:name", ID),
+        ("ARROW:extension:metadata", ""),
+    ])
 }

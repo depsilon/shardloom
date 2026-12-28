@@ -414,7 +414,7 @@ fn prepared_join_field_fixture(keys: &[i64], values: ArrayRef) -> Fixture {
 }
 
 fn join_validation_file(statistics: bool, values: ArrayRef) -> Fixture {
-    use vortex::array::expr::stats::Stat;
+    use vortex::array::stats::Stat;
     let array = StructArray::new(
         FieldNames::from(["n", "other", "text"]),
         vec![
@@ -443,8 +443,15 @@ fn join_validation_file(statistics: bool, values: ArrayRef) -> Fixture {
 fn prepared_join_cannot_borrow_a_decimal_proof_from_the_other_file() {
     use vortex::array::{arrays::DecimalArray, dtype::DecimalDType};
     let decimal = |last| {
-        DecimalArray::from_option_iter([Some(9999_i128), None, Some(last)], DecimalDType::new(4, 2))
-            .into_array()
+        let dtype = DecimalDType::new(4, 2);
+        if !(-9999..=9999).contains(&last) {
+            return crate::native_provider_memory::decimal::fixture(
+                vortex::buffer::Buffer::copy_from([9999_i128, 0, last]),
+                dtype,
+                vortex::array::validity::Validity::from_iter([true, false, true]),
+            );
+        }
+        DecimalArray::from_option_iter([Some(9999_i128), None, Some(last)], dtype).into_array()
     };
     let valid = join_validation_file(true, decimal(-9999));
     for value in [-10000, 10000] {

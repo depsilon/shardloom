@@ -32,13 +32,13 @@ use crate::array::new_foreign_array;
 use crate::buffer::BufferHandle;
 use crate::dtype::DType;
 use crate::dtype::TryFromBytes;
-use crate::expr::stats::Precision;
-use crate::expr::stats::Stat;
 use crate::flatbuffers::FlatBuffer;
 use crate::flatbuffers::array as fba;
 use crate::flatbuffers::array::Compression;
 use crate::optimizer::mark_decoded_optimized;
 use crate::session::ArraySessionExt;
+use crate::stats::Precision;
+use crate::stats::Stat;
 use crate::stats::StatsSet;
 
 #[path = "serde/serialization.rs"]
@@ -689,14 +689,17 @@ mod tests {
     use vortex_session::registry::CachedId;
 
     use super::*;
-    use crate::Array;
     use crate::ArrayPlugin;
     use crate::ArraySerialization;
     use crate::ArrayVTable;
     use crate::IntoArray;
     use crate::VortexSessionExecute;
+    use crate::arrays::Bool;
+    use crate::arrays::BoolArray;
     use crate::arrays::Primitive;
     use crate::arrays::PrimitiveArray;
+    use crate::arrays::Struct;
+    use crate::arrays::StructArray;
     use crate::assert_arrays_eq;
 
     static SESSION: LazyLock<VortexSession> = LazyLock::new(VortexSession::empty);
@@ -726,6 +729,26 @@ mod tests {
 
         fn write_ids(&self) -> Vec<ArrayId> {
             vec![old_primitive_id(), new_primitive_id()]
+        }
+
+        fn serialized_id(
+            &self,
+            array: &ArrayRef,
+            _session: &VortexSession,
+        ) -> VortexResult<Option<ArrayId>> {
+            vortex_ensure_eq!(
+                array.encoding_id(),
+                self.id(),
+                "versioned primitive serializer received a different encoding",
+            );
+
+            let serialized_id = if array.len() <= 4 {
+                old_primitive_id()
+            } else {
+                new_primitive_id()
+            };
+
+            Ok(Some(serialized_id))
         }
 
         fn serialize(
@@ -768,16 +791,18 @@ mod tests {
                 "old primitive wire ID cannot represent length {}",
                 parts.len,
             );
-            Ok(Array::<Primitive>::try_from_parts(ArrayVTable::deserialize(
+            ArrayPlugin::deserialize(
                 &Primitive,
-                parts.dtype,
-                parts.len,
-                parts.metadata,
-                parts.buffers,
-                parts.children,
+                ArrayDeserialization::new(
+                    old_primitive_id(),
+                    parts.dtype,
+                    parts.len,
+                    parts.metadata,
+                    parts.buffers,
+                    parts.children,
+                ),
                 session,
-            )?)?
-            .into_array())
+            )
         }
     }
 
@@ -795,6 +820,14 @@ mod tests {
 
         fn write_ids(&self) -> Vec<ArrayId> {
             VersionedPrimitivePlugin.write_ids()
+        }
+
+        fn serialized_id(
+            &self,
+            array: &ArrayRef,
+            session: &VortexSession,
+        ) -> VortexResult<Option<ArrayId>> {
+            VersionedPrimitivePlugin.serialized_id(array, session)
         }
 
         fn serialize(
@@ -888,6 +921,19 @@ mod tests {
     }
 
     #[test]
+    fn serialization_omits_empty_nodes() -> VortexResult<()> {
+        let session = versioned_primitive_session();
+        let ctx = restricted_context(&[old_primitive_id()]);
+        let array = PrimitiveArray::from_iter([1i32, 2, 3]).into_array();
+        let serialized = SerializedArray::try_from(serialize_blob(&array, &ctx, &session)?)?;
+        let node = serialized.flatbuffer();
+        assert!(node.metadata().is_none());
+        assert!(node.children().is_none());
+        assert!(node.stats().is_none());
+        Ok(())
+    }
+
+    #[test]
     fn serialization_fails_when_serialized_id_is_not_permitted() -> VortexResult<()> {
         let session = versioned_primitive_session();
         let ctx = restricted_context(&[old_primitive_id()]);
@@ -897,6 +943,97 @@ mod tests {
             .serialize(&ctx, &session, &SerializeOptions::default())
             .expect_err("the serialized ID is not permitted");
         assert!(error.to_string().contains("not permitted by ctx"));
+        Ok(())
+    }
+
+    #[test]
+    fn serialization_skips_serialize_when_wire_id_is_disallowed() -> VortexResult<()> {
+        #[derive(Debug)]
+        struct LocalCountingPlugin(Arc<AtomicUsize>);
+
+        impl ArrayPlugin for LocalCountingPlugin {
+            fn id(&self) -> ArrayId {
+                VersionedPrimitivePlugin.id()
+            }
+
+            fn read_ids(&self) -> Vec<ArrayId> {
+                VersionedPrimitivePlugin.read_ids()
+            }
+
+            fn write_ids(&self) -> Vec<ArrayId> {
+                VersionedPrimitivePlugin.write_ids()
+            }
+
+            fn serialized_id(
+                &self,
+                array: &ArrayRef,
+                session: &VortexSession,
+            ) -> VortexResult<Option<ArrayId>> {
+                VersionedPrimitivePlugin.serialized_id(array, session)
+            }
+
+            fn serialize(
+                &self,
+                array: &ArrayRef,
+                session: &VortexSession,
+            ) -> VortexResult<Option<ArraySerialization>> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                VersionedPrimitivePlugin.serialize(array, session)
+            }
+
+            fn deserialize(
+                &self,
+                parts: ArrayDeserialization<'_>,
+                session: &VortexSession,
+            ) -> VortexResult<ArrayRef> {
+                VersionedPrimitivePlugin.deserialize(parts, session)
+            }
+        }
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let session = VortexSession::empty();
+        session
+            .arrays()
+            .register(LocalCountingPlugin(Arc::clone(&calls)));
+        let ctx = restricted_context(&[old_primitive_id()]);
+        let array = PrimitiveArray::from_iter(0..8i32).into_array();
+
+        let error = array
+            .serialize(&ctx, &session, &SerializeOptions::default())
+            .expect_err("the serialized ID is not permitted");
+        assert!(error.to_string().contains("not permitted by ctx"));
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+
+        Ok(())
+    }
+
+    #[test]
+    fn serialization_rejects_disallowed_leaf_before_interning_ancestors() -> VortexResult<()> {
+        let session = versioned_primitive_session();
+        let array = StructArray::from_fields(&[
+            ("a", BoolArray::from_iter([true; 8]).into_array()),
+            ("b", PrimitiveArray::from_iter(0..8i32).into_array()),
+        ])?
+        .into_array();
+        let ctx = ArrayContext::empty().with_allowed_ids(
+            [
+                ArrayVTable::id(&Struct),
+                ArrayVTable::id(&Bool),
+                old_primitive_id(),
+            ]
+            .into_iter()
+            .collect(),
+        );
+
+        let error = array
+            .serialize(&ctx, &session, &SerializeOptions::default())
+            .expect_err("the leaf emits a disallowed wire ID");
+        assert!(error.to_string().contains("not permitted by ctx"));
+        assert!(
+            ctx.to_ids().is_empty(),
+            "a failed write must not leave ancestor or sibling IDs interned in ctx"
+        );
+
         Ok(())
     }
 

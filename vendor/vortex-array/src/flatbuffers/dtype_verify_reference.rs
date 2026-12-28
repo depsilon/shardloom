@@ -156,6 +156,7 @@ impl ::flatbuffers::Verifiable for OriginalDType {
           Type::Decimal => v.verify_union_variant::<::flatbuffers::ForwardsUOffset<Decimal>>("Type::Decimal", pos),
           Type::Utf8 => v.verify_union_variant::<::flatbuffers::ForwardsUOffset<Utf8>>("Type::Utf8", pos),
           Type::Binary => v.verify_union_variant::<::flatbuffers::ForwardsUOffset<Binary>>("Type::Binary", pos),
+          Type::FixedSizeBinary => v.verify_union_variant::<::flatbuffers::ForwardsUOffset<fb::FixedSizeBinary>>("Type::FixedSizeBinary", pos),
           Type::Struct_ => v.verify_union_variant::<::flatbuffers::ForwardsUOffset<OriginalStruct>>("Type::Struct_", pos),
           Type::List => v.verify_union_variant::<::flatbuffers::ForwardsUOffset<OriginalList>>("Type::List", pos),
           Type::Extension => v.verify_union_variant::<::flatbuffers::ForwardsUOffset<OriginalExtension>>("Type::Extension", pos),

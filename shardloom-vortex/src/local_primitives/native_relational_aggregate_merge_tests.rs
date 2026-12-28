@@ -2,7 +2,7 @@ use super::*;
 use crate::resident_session::ResidentVortexSession;
 use shardloom_exec::compute_pool::CancellationToken;
 use vortex::array::{
-    arrays::{DecimalArray, PrimitiveArray, StructArray, struct_::StructArrayExt as _},
+    arrays::{PrimitiveArray, StructArray, struct_::StructArrayExt as _},
     dtype::{DecimalDType, FieldNames, Nullability},
     scalar::Scalar,
     validity::Validity,
@@ -191,9 +191,11 @@ fn decimal_batch(keys: &[i64], decimals: &[Option<i128>]) -> ArrayRef {
         FieldNames::from(["g", "d"]),
         vec![
             PrimitiveArray::from_iter(keys.iter().copied()).into_array(),
-            DecimalArray::try_new(Buffer::from(values), DecimalDType::new(20, 2), valid)
-                .unwrap()
-                .into_array(),
+            crate::native_provider_memory::decimal::fixture(
+                Buffer::from(values),
+                DecimalDType::new(20, 2),
+                valid,
+            ),
         ],
         keys.len(),
         Validity::NonNullable,

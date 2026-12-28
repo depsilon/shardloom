@@ -10,11 +10,12 @@
 # See Cargo.toml.orig for the original contents.
 
 [package]
+# Modified by ShardLoom for local provider integration. See README.shardloom.md.
 publish = false
 edition = "2024"
 rust-version = "1.95"
 name = "vortex-io"
-version = "0.93.0"
+version = "0.97.0"
 authors = ["Vortex Authors <hello@vortex.dev>"]
 build = false
 include = [
@@ -92,7 +93,7 @@ default-features = false
 version = "0.3.2"
 
 [dependencies.object_store]
-version = "0.13.2"
+version = "0.14.2"
 features = ["fs"]
 optional = true
 default-features = false
@@ -117,27 +118,28 @@ version = "0.1.41"
 default-features = false
 
 [dependencies.vortex-array]
-version = "0.93.0"
+version = "0.97.0"
 default-features = false
 
 [dependencies.vortex-buffer]
-version = "0.93.0"
+version = "0.97.0"
 default-features = false
 
 [dependencies.vortex-error]
-version = "0.93.0"
+version = "0.97.0"
 default-features = false
 
 [dependencies.vortex-metrics]
-version = "0.93.0"
+version = "0.97.0"
 default-features = false
 
 [dependencies.vortex-session]
-version = "0.93.0"
+version = "0.97.0"
 default-features = false
 
 [dependencies.vortex-utils]
-version = "0.93.0"
+version = "0.97.0"
+features = ["dashmap"]
 default-features = false
 
 [dev-dependencies.anyhow]
@@ -163,7 +165,7 @@ optional = true
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies.smol]
 version = "2.0.2"
 
-[target."cfg(unix)".dependencies.custom-labels]
+[target.'cfg(target_os = "linux")'.dependencies.custom-labels]
 version = "0.4.4"
 
 [lints.clippy]

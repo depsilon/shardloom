@@ -185,7 +185,7 @@ fn dictionary_preservation_native_epochs_statistics_values_and_public_grouping()
     }));
     assert!(columns.iter().any(
         |column| column["column_path"] == serde_json::json!([COLUMN])
-            && column["auxiliary_path"] == serde_json::json!(["zones"])
+            && column["auxiliary_path"] == serde_json::json!(["zones_0"])
     ));
     let mut ctx = session.create_execution_ctx();
     let mut seen = 0;
@@ -308,17 +308,18 @@ fn dictionary_preservation_inadmissible_empty_tiny_and_oversized_inputs_keep_ret
 #[test]
 fn dictionary_preservation_lazy_values_use_retained_canonicalization() {
     use vortex::array::{
-        arrays::StructArray, dtype::FieldNames, scalar_fn::fns::cast::Cast, validity::Validity,
+        arrays::StructArray, dtype::FieldNames, scalar_fn::builtin::cast::Cast, validity::Validity,
     };
     let runtime = CurrentThreadRuntime::new();
     let session = VortexSession::default().with_handle(runtime.handle());
     let (array, _) = input(4096, false);
     let structure = array.as_::<Struct>();
     let dictionary = structure.unmasked_field(0).as_::<Dict>();
-    let lazy = Cast::new(
+    let lazy = Cast::try_new(
         dictionary.values().clone(),
         dictionary.values().dtype().clone(),
     )
+    .unwrap()
     .into_array();
     assert!(!lazy.is_canonical());
     assert!(
@@ -372,8 +373,8 @@ fn dictionary_preservation_all_null_codes_ignore_unused_dictionary_values() {
     use vortex::array::{
         arrays::{ConstantArray, StructArray},
         dtype::{FieldNames, Nullability},
-        expr::stats::Stat,
         scalar::Scalar,
+        stats::Stat,
         validity::Validity,
     };
     let runtime = CurrentThreadRuntime::new();

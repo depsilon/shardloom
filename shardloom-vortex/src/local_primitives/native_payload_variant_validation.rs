@@ -10,7 +10,7 @@ use vortex::{
         dtype::{DType, PType},
     },
     buffer::ByteBuffer,
-    encodings::parquet_variant::ParquetVariantArrayExt,
+    encodings::parquet_variant::{ParquetVariantArrayExt, ParquetVariantArraySlotsExt as _},
 };
 
 pub(in crate::local_primitives::native_payload) fn validate(

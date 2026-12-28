@@ -1,14 +1,12 @@
 //! Bounded native zoned fixtures; query validation uses the public entry points.
 
 use std::{fs::OpenOptions, num::NonZeroUsize, path::Path, sync::Arc};
+use vortex::aggregates::{max::Max, min::Min, null_count::NullCount};
 use vortex::{
     VortexSessionDefault as _,
     array::{
         IntoArray as _,
-        aggregate_fn::{
-            AggregateFnVTableExt as _, EmptyOptions, NumericalAggregateOpts,
-            fns::{max::Max, min::Min, null_count::NullCount},
-        },
+        aggregate_fn::{AggregateFnVTableExt as _, EmptyOptions, NumericalAggregateOpts},
         arrays::{PrimitiveArray, StructArray},
         validity::Validity,
     },

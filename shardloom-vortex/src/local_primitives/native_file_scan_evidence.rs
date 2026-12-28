@@ -329,7 +329,7 @@ fn columns(dtype: &DType, expression: &BoundExpression) -> Result<Option<Vec<Str
     let Some(fields) = dtype.as_struct_fields_opt() else {
         return Ok(None);
     };
-    let paths = vortex::expr::analysis::referenced_field_paths(expression).map_err(vortex_error)?;
+    let paths = vortex::scan::analysis::referenced_field_paths(expression).map_err(vortex_error)?;
     let paths = paths.into_iter().collect::<Vec<_>>();
     if paths.iter().any(vortex::array::dtype::FieldPath::is_root) {
         return Ok(Some(

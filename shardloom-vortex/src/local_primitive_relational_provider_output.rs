@@ -7,14 +7,15 @@ use vortex::array::{
     IntoArray,
     arrays::{ScalarFn, Struct, StructArray, scalar_fn::ScalarFnArrayExt as _},
     dtype::{DType, FieldNames, Nullability},
-    scalar_fn::fns::select::Select,
     validity::Validity,
 };
+use vortex::functions::select::Select;
 
 fn map_fields(
     array: ArrayRef,
     mapping: &[(String, String)],
     memory: &LiveMemoryPool,
+    session: &vortex::session::VortexSession,
 ) -> Result<ArrayRef> {
     // Bound output names are unique. Forward only a complete, ordered
     // physical struct or Vortex selection. A nullable parent also applies
@@ -44,7 +45,7 @@ fn map_fields(
     for (source, _) in mapping {
         columns
             .values
-            .push(native::logical_field_from_native_array(&array, source)?);
+            .push(native::projected_native_field(&array, source, session)?);
     }
     let (columns, _ownership) = columns.into_parts();
     StructArray::try_new(
@@ -67,7 +68,7 @@ pub(super) fn emit(
     batch_rows: usize,
     consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
 ) -> Result<()> {
-    let output = map_fields(array, mapping, context.memory())?;
+    let output = map_fields(array, mapping, context.memory(), context.native_session())?;
     if output.len() <= batch_rows {
         if !output.is_empty() {
             context.check_cancelled()?;
@@ -116,17 +117,19 @@ mod tests {
 
     #[test]
     fn projection_delivery_preserves_the_original_record_only_when_every_name_matches() {
+        use vortex::VortexSessionDefault as _;
+        let session = vortex::session::VortexSession::default();
         let mapping = [
             ("id".to_owned(), "id".to_owned()),
             ("n".to_owned(), "n".to_owned()),
         ];
         let source = input(Validity::NonNullable);
         let memory = LiveMemoryPool::new(4096).unwrap();
-        let same = map_fields(source.clone(), &mapping, &memory).unwrap();
+        let same = map_fields(source.clone(), &mapping, &memory, &session).unwrap();
         assert!(ArrayRef::ptr_eq(&same, &source));
         assert_eq!(memory.snapshot().reserved_bytes, 0);
         let tiny = LiveMemoryPool::new(1).unwrap();
-        assert!(map_fields(source.clone(), &mapping, &tiny).is_ok());
+        assert!(map_fields(source.clone(), &mapping, &tiny, &session).is_ok());
         let reversed = [mapping[1].clone(), mapping[0].clone()];
         let aliases = [
             ("id".to_owned(), "x".to_owned()),
@@ -137,8 +140,8 @@ mod tests {
             (&aliases[..], vec!["x", "y"]),
             (&mapping[..1], vec!["id"]),
         ] {
-            assert!(map_fields(source.clone(), fields, &tiny).is_err());
-            let mapped = map_fields(source.clone(), fields, &memory).unwrap();
+            assert!(map_fields(source.clone(), fields, &tiny, &session).is_err());
+            let mapped = map_fields(source.clone(), fields, &memory, &session).unwrap();
             assert_eq!(names(&mapped), wanted);
             assert!(!ArrayRef::ptr_eq(&source, &mapped));
             for (column, alias) in fields {
@@ -148,7 +151,7 @@ mod tests {
             }
         }
         let parent = input(Validity::from_iter([true, false]));
-        let mapped = map_fields(parent.clone(), &mapping, &memory).unwrap();
+        let mapped = map_fields(parent.clone(), &mapping, &memory, &session).unwrap();
         assert!(!ArrayRef::ptr_eq(&mapped, &parent));
         assert_eq!(mapped.dtype().nullability(), Nullability::NonNullable);
         assert!(

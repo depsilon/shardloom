@@ -29,7 +29,7 @@ use vortex::{
         optimizer::kernels::{ArrayKernelsExt as _, ExecuteParentFn},
         scalar_fn::{
             ScalarFnVTable as _,
-            fns::{cast::Cast, fill_null::FillNull},
+            builtin::{cast::Cast, fill_null::FillNull},
         },
         session::ArraySessionExt as _,
         validity::Validity,
@@ -60,7 +60,7 @@ pub(crate) use chunked::concatenate_views;
 pub(crate) mod selected_text;
 
 #[path = "native_provider_decimal.rs"]
-mod decimal;
+pub(crate) mod decimal;
 
 #[path = "native_provider_zstd_filter.rs"]
 mod zstd_filter;
@@ -153,12 +153,31 @@ pub(crate) fn shared_pool(session: &VortexSession) -> Option<LiveMemoryPool> {
         .map(|owner| owner.memory.clone())
 }
 
+/// A proof over a field retains its bound root, including the file's
+/// allocator-backed schema. The lazy schema also references this session.
+/// Use the provider's recursive cache policy to keep such proofs local to
+/// their readers. The built-in rules still compute both kinds of proof.
+#[derive(Debug)]
+struct ReaderScopedField;
+
+impl vortex::expr::stats::rewrite::StatsRewriteRule for ReaderScopedField {
+    fn scalar_fn_id(&self) -> vortex::array::scalar_fn::ScalarFnId {
+        vortex::array::scalar_fn::builtin::get_item::GetItem.id()
+    }
+
+    fn is_cacheable(&self) -> bool {
+        false
+    }
+}
+
 /// Install before constructing execution contexts, which snapshot the registry.
 /// An independent spill session inherits the registered kernels and this marker,
 /// then replaces only its memory owner.
 pub(crate) fn install(session: &VortexSession, memory: LiveMemoryPool) {
     if session.get_opt::<ProviderMemory>().is_none() {
-        session.arrays().register(decimal::NativeDecimalStorage);
+        use vortex::expr::stats::StatsSessionExt as _;
+        session.stats().register_rewrite(ReaderScopedField);
+        decimal::register(session);
         session.kernels().register_execute_parent(
             Dict.id(),
             Chunked.id(),
@@ -216,7 +235,7 @@ fn decode_fsst(
         "native FSST decoding requires host code bytes"
     );
     // Admit both integer trees before executing either. Their decoded owners
-    // remain local to this call; FSST retains only its original validity child.
+    // remain local to this call. A decoded validity mask can outlive the call.
     let scratch = add(
         integer_workspace(array.uncompressed_lengths(), 0)?.bytes,
         integer_workspace(array.codes_offsets(), 0)?.bytes,
@@ -250,7 +269,10 @@ fn decode_fsst(
     let slots = FSSTSlots {
         uncompressed_lengths: lengths.into_array(),
         codes_offsets: offsets.into_array(),
-        codes_validity: array.codes_validity().cloned(),
+        codes_validity: array
+            .codes_validity()
+            .map(|bits| chunked::fixed_width::finish_validity(bits, array.len(), ctx, memory))
+            .transpose()?,
     };
     let input = Array::<FSST>::try_from_parts(ArrayParts::new(
         FSST,
@@ -554,7 +576,7 @@ fn decode_integer(
     if array.encoding_id() == Cast.id() {
         let cast = array.as_::<ScalarFn>();
         let child = decode_integer(cast.get_child(0), ctx, depth + 1)?;
-        return Cast::new(child.into_array(), array.dtype().clone())
+        return Cast::try_new(child.into_array(), array.dtype().clone())?
             .into_array()
             .execute::<PrimitiveArray>(ctx);
     }

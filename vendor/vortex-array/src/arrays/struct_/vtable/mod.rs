@@ -2,11 +2,9 @@
 // SPDX-FileCopyrightText: Copyright the Vortex contributors
 // Modified by ShardLoom: shared ordered deserialization continuations.
 
-use vortex_error::VortexExpect;
 use vortex_error::VortexResult;
 use vortex_error::vortex_bail;
 use vortex_error::vortex_panic;
-use vortex_session::VortexSession;
 
 use crate::ArrayRef;
 use crate::ExecutionCtx;
@@ -19,16 +17,12 @@ use crate::array::VTable;
 use crate::array::child_to_validity;
 use crate::array::with_empty_buffers;
 use crate::arrays::struct_::array::StructSlots;
-use crate::arrays::struct_::array::struct_slots_with_capacity;
-use crate::arrays::struct_::compute::rules::PARENT_RULES;
 use crate::buffer::BufferHandle;
 use crate::builders::ArrayBuilder;
 use crate::builders::StructBuilder;
 use crate::dtype::DType;
-use crate::serde::ArrayChildren;
-use crate::validity::Validity;
-mod kernel;
 mod operations;
+mod plugin;
 mod validity;
 
 use vortex_session::registry::CachedId;
@@ -37,10 +31,6 @@ use crate::array::ArrayId;
 
 /// A [`Struct`]-encoded Vortex array.
 pub type StructArray = Array<Struct>;
-
-pub(crate) fn initialize(session: &VortexSession) {
-    kernel::initialize(session);
-}
 
 impl VTable for Struct {
     type TypedArrayData = EmptyArrayData;
@@ -76,7 +66,7 @@ impl VTable for Struct {
             );
         }
 
-        let validity = child_to_validity(slots[StructSlots::VALIDITY].as_ref(), *nullability);
+        let validity = child_to_validity(slots[StructSlots::VALIDITY_CHILD].as_ref(), *nullability);
         if let Some(validity_len) = validity.maybe_len()
             && validity_len != len
         {
@@ -132,87 +122,8 @@ impl VTable for Struct {
         with_empty_buffers(self, array, buffers)
     }
 
-    fn serialize(
-        _array: ArrayView<'_, Self>,
-        _session: &VortexSession,
-    ) -> VortexResult<Option<Vec<u8>>> {
-        Ok(Some(vec![]))
-    }
-
-    fn deserialize(
-        &self,
-        dtype: &DType,
-        len: usize,
-        metadata: &[u8],
-
-        _buffers: &[BufferHandle],
-        children: &dyn ArrayChildren,
-        _session: &VortexSession,
-    ) -> VortexResult<ArrayParts<Self>> {
-        let children = crate::serde::SynchronousArrayChildren::new(children);
-        crate::serde::finish_deserialize(<Self as VTable>::deserialize_async(
-            self, dtype, len, metadata, _buffers, &children, _session,
-        ))
-    }
-
-    fn deserialize_async<'a>(
-        &'a self,
-        dtype: &'a DType,
-        len: usize,
-        metadata: &'a [u8],
-        _buffers: &'a [BufferHandle],
-        children: &'a dyn ArrayChildren,
-        _session: &'a VortexSession,
-    ) -> crate::serde::DeserializeFuture<'a, ArrayParts<Self>> {
-        Box::pin(async move {
-            if !metadata.is_empty() {
-                vortex_bail!(
-                    "StructArray expects empty metadata, got {} bytes",
-                    metadata.len()
-                );
-            }
-            let DType::Struct(struct_dtype, nullability) = dtype else {
-                vortex_bail!("Expected struct dtype, found {:?}", dtype)
-            };
-
-            let (validity, non_data_children) = if children.len() == struct_dtype.nfields() {
-                (Validity::from(*nullability), 0_usize)
-            } else if children.len() == struct_dtype.nfields() + 1 {
-                let validity = children.get_async(0, &Validity::DTYPE, len).await?;
-                (Validity::Array(validity), 1_usize)
-            } else {
-                vortex_bail!(
-                    "Expected {} or {} children, found {}",
-                    struct_dtype.nfields(),
-                    struct_dtype.nfields() + 1,
-                    children.len()
-                );
-            };
-
-            let mut slots = struct_slots_with_capacity(&validity, len, struct_dtype.nfields());
-            for i in 0..struct_dtype.nfields() {
-                let child_dtype = struct_dtype
-                    .field_by_index(i)
-                    .vortex_expect("no out of bounds");
-                slots.push(Some(
-                    children
-                        .get_async(non_data_children + i, &child_dtype, len)
-                        .await?,
-                ));
-            }
-
-            Ok(ArrayParts::new(
-                self.clone(),
-                dtype.clone(),
-                len,
-                EmptyArrayData,
-                slots,
-            ))
-        })
-    }
-
     fn slot_name(array: ArrayView<'_, Self>, idx: usize) -> String {
-        if idx == StructSlots::VALIDITY {
+        if idx == StructSlots::VALIDITY_CHILD {
             "validity".to_string()
         } else {
             array.dtype().as_struct_fields().names()[idx - StructSlots::FIELDS_OFFSET].to_string()
@@ -231,15 +142,7 @@ impl VTable for Struct {
         let Some(builder) = builder.as_any_mut().downcast_mut::<StructBuilder>() else {
             vortex_bail!("append_to_builder for Struct requires a StructBuilder");
         };
-        builder.append_struct_array(&array.into_owned(), ctx)
-    }
-
-    fn reduce_parent(
-        array: ArrayView<'_, Self>,
-        parent: &ArrayRef,
-        child_idx: usize,
-    ) -> VortexResult<Option<ArrayRef>> {
-        PARENT_RULES.evaluate(array, parent, child_idx)
+        builder.append_struct_array(array, ctx)
     }
 }
 

@@ -4,7 +4,7 @@
 use super::*;
 use vortex::{
     array::{
-        arrays::{ConstantArray, PrimitiveArray},
+        arrays::{ConstantArray, PrimitiveArray, slice::SliceReduce},
         buffer::BufferHandle,
     },
     buffer::ByteBuffer,
@@ -58,11 +58,17 @@ fn onpair_runs_only_prove_admitted_coordinates_and_keep_mixed_ordinals() {
     session
         .with_native_execution_context(&CancellationToken::default(), |ctx| {
             let labels = packed(ctx);
+            // Exercise both deferred slice nodes and a physical OnPair
+            // slice whose starts and lengths are themselves deferred.
+            let reduced =
+                <OnPair as SliceReduce>::slice(labels.as_opt::<OnPair>().unwrap(), 2048..4118)
+                    .unwrap()
+                    .unwrap();
             let segments = [
                 record(labels.slice(7..2055).unwrap()),
                 record(labels.slice(7..7).unwrap()),
                 record(encoded(ctx)),
-                record(labels.slice(2055..4111).unwrap()),
+                record(reduced.slice(7..2063).unwrap()),
             ];
             let build = source(&segments, ctx)?;
             let seed = [11, 22, 13, 22, 91, 22];

@@ -1,21 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
+// SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
 // Modified by ShardLoom on 2026-11-08: preserve the local provider contracts.
 // See README.shardloom.md and upstream-provenance.json for the retained changes.
-// Licensed to the Apache Software Foundation (ASF) under one
-// or more contributor license agreements.  See the NOTICE file
-// distributed with this work for additional information
-// regarding copyright ownership.  The ASF licenses this file
-// to you under the Apache License, Version 2.0 (the
-// "License"); you may not use this file except in compliance
-// with the License.  You may obtain a copy of the License at
-//
-//   http://www.apache.org/licenses/LICENSE-2.0
-//
-// Unless required by applicable law or agreed to in writing,
-// software distributed under the License is distributed on an
-// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
-// KIND, either express or implied.  See the License for the
-// specific language governing permissions and limitations
-// under the License.
 
 use crate::arrow::array_reader::{ArrayReader, read_records, skip_records};
 use crate::arrow::record_reader::RecordReader;
@@ -472,7 +459,7 @@ mod tests {
     use rand::distr::uniform::SampleUniform;
     use std::collections::VecDeque;
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     fn make_column_chunks<T: DataType>(
         column_desc: ColumnDescPtr,
         encoding: Encoding,
@@ -677,6 +664,10 @@ mod tests {
                     ;
 
                 // create expected array as primitive, and cast to result type
+                #[expect(
+                    trivial_numeric_casts,
+                    reason = "the cast is a no-op when the source and result types are the same"
+                )]
                 let expected = PrimitiveArray::<$result_arrow_cast_type>::from(
                     data[0..50]
                         .iter()

@@ -1,130 +1,130 @@
 {
-  "archive_sha256": "e87acb0c6bf6237fca7a50d7b51e801c98a18a5fe6f3bb34f7d77b85ca165388",
+  "archive_sha256": "3e7574c4175cc731e0d26a8384bc25d455c5e220250988a772c1af843592444b",
   "source_items": [
     {
       "source": "src/datatype.rs",
       "anchor": "pub enum DataType {",
-      "start_line": 94,
-      "end_line": 431,
-      "sha256": "cd9ca6f8978123ba4b267fa9bc6fc82560f903cc3468a550ef6d5152d97e7676"
+      "start_line": 81,
+      "end_line": 427,
+      "sha256": "3e9e446121ad33b7211597543e805ffc1a78db74be39eb4b64ae3bf53132f218"
     },
     {
       "source": "src/field.rs",
       "anchor": "pub struct Field {",
-      "start_line": 47,
-      "end_line": 61,
-      "sha256": "d3c79fed9065cf14bd3750721872fd8d32adad90d92ed274a015a1817e48dc6f"
+      "start_line": 33,
+      "end_line": 47,
+      "sha256": "c5d414a14c7f51e10d4fd80896dece3a13e4b659082ab7c03d0562c8460b3a8a"
     },
     {
       "source": "src/field.rs",
       "anchor": "impl std::fmt::Debug for Field",
-      "start_line": 63,
-      "end_line": 101,
+      "start_line": 49,
+      "end_line": 87,
       "sha256": "dd0ef377cca516da8fc218a378d6c0acfae48ee01d74a3248f224bb3ef804237"
     },
     {
       "source": "src/field.rs",
       "anchor": "impl PartialEq for Field",
-      "start_line": 108,
-      "end_line": 115,
+      "start_line": 94,
+      "end_line": 101,
       "sha256": "c5aaf933a1bf2caae64cd4d629273df682bc684143f2d7aba1f9e4b39de1616a"
     },
     {
       "source": "src/field.rs",
       "anchor": "impl Eq for Field",
-      "start_line": 117,
-      "end_line": 117,
+      "start_line": 103,
+      "end_line": 103,
       "sha256": "9466b7893d656933cabee2d761c77055655a796015c52ebc00dd68441121ba75"
     },
     {
       "source": "src/field.rs",
       "anchor": "impl PartialOrd for Field",
-      "start_line": 119,
-      "end_line": 123,
+      "start_line": 105,
+      "end_line": 109,
       "sha256": "adbb4ac70b75e0be89d445610a82b1eca76d6fe80372078f095d4b7e75a775de"
     },
     {
       "source": "src/field.rs",
       "anchor": "impl Ord for Field",
-      "start_line": 125,
-      "end_line": 157,
-      "sha256": "12a55472b8b50e0a717bb07fd535ab1735f5456002999f6a85147a8cad4624bb"
+      "start_line": 111,
+      "end_line": 119,
+      "sha256": "f8060c4f35ffedb55604de151a39a494c6f1d9f6a50bdf2dd0d934cbc9515b09"
     },
     {
       "source": "src/field.rs",
       "anchor": "impl Hash for Field",
-      "start_line": 159,
-      "end_line": 173,
-      "sha256": "24d87b1f716acc420f02387ffed897c03a93cf1c06d8a2e888630b3c241f296a"
+      "start_line": 121,
+      "end_line": 129,
+      "sha256": "b0556aa3d3871b4d66664a1991bb5fafdb08f3c34b1a615c5fc47fbc349db428"
     },
     {
       "source": "src/field.rs",
       "anchor": "pub fn size(&self) -> usize",
-      "start_line": 962,
-      "end_line": 972,
-      "sha256": "639844de9eee6b263d1230a6fcb3a220d1facb68b3375980f09c3487d4644e23"
+      "start_line": 938,
+      "end_line": 948,
+      "sha256": "219c8bdbea9d0b1304026ed641a8face198ac5db5895ca65f583738e7e322169"
     },
     {
       "source": "src/field.rs",
       "anchor": "pub fn contains(&self, other: &Field)",
-      "start_line": 947,
-      "end_line": 957,
-      "sha256": "2d6964442bf0a028f8b3f3e83561c90913709505842d834644ef5c7fe0b7693f"
+      "start_line": 923,
+      "end_line": 933,
+      "sha256": "e82d2e184225ad025656ec706569cf9eea7dfd4febd816c7fd5240677b84220b"
     },
     {
       "source": "src/fields.rs",
       "anchor": "pub fn contains(&self, other: &Fields)",
-      "start_line": 92,
-      "end_line": 101,
+      "start_line": 79,
+      "end_line": 88,
       "sha256": "a7fae9a8759b58378316914f47a3f377dfe8cb3c3a8d1ef55452028b68a6fd30"
     },
     {
       "source": "src/datatype.rs",
       "anchor": "pub fn equals_datatype(&self, other: &DataType)",
-      "start_line": 664,
-      "end_line": 719,
+      "start_line": 660,
+      "end_line": 715,
       "sha256": "9d59ed46a42a78454a8d2d3fcfd4d88214767f8a7d1ac4a90068638ae8a9cbc3"
     },
     {
       "source": "src/datatype.rs",
       "anchor": "pub fn contains(&self, other: &DataType)",
-      "start_line": 817,
-      "end_line": 839,
-      "sha256": "277435cee93b1d1286f272652216f0fdc468ed7d8fd638e9e5bfe8016b839702"
+      "start_line": 813,
+      "end_line": 837,
+      "sha256": "e8016255859b6d75f8791c1ebfc5582a1117c286f1a7c7d8459763817d50d36a"
     },
     {
       "source": "src/datatype.rs",
       "anchor": "pub fn size(&self) -> usize",
-      "start_line": 763,
-      "end_line": 811,
+      "start_line": 759,
+      "end_line": 807,
       "sha256": "db37dab455b1b9b8ef1e38719a4416038b92e404979da86ce8f52de0d0708cd1"
     },
     {
       "source": "src/datatype.rs",
       "anchor": "pub fn is_nested(&self) -> bool",
-      "start_line": 610,
-      "end_line": 625,
+      "start_line": 606,
+      "end_line": 621,
       "sha256": "dd89b1db58c4f8203f5581031dbe13a5a05c50b5a6bf7336360a6ccbe1b25cf3"
     },
     {
       "source": "src/datatype_display.rs",
       "anchor": "impl Display for DataType",
-      "start_line": 22,
-      "end_line": 184,
-      "sha256": "a6782fb7190d064710dea69cf13104a61efb44984d6e1b41f98b4373043a9290"
+      "start_line": 11,
+      "end_line": 188,
+      "sha256": "5b91f3914225503cf1a64de03bceee50ae885cab279dfecc236d51f829c6ab75"
     },
     {
       "source": "src/datatype_display.rs",
       "anchor": "impl fmt::Display for FormatMetadata<'_>",
-      "start_line": 189,
-      "end_line": 201,
-      "sha256": "e43ecf37e1289a1c901282427875c5a71efd4f404e843fe89ec1d20a6defc802"
+      "start_line": 193,
+      "end_line": 204,
+      "sha256": "a1129cb21c67eec69d0c5eb114825593419645bf1d91deb1121181fbba3f04b3"
     }
   ],
   "adaptations": [
     "reference-only Field/Fields/UnionFields plumbing",
-    "Display crate::Field paths refer to reference Field",
+    "Display paths use reference fields and the Arrow 60 default field names",
     "serde derives omitted from the reference; production provider serde tests remain enabled"
   ],
-  "generated_sha256_before_rustfmt": "d5af447bb53fe716d6acb9bcb1b01520b1223f92937c5e5e9dc6d920bcae7a00"
+  "generated_sha256_before_rustfmt": "fd5fc2b32047288d4fe53ec8f6436e96d431b244faf806d373aa040bff68df1a"
 }

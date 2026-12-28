@@ -261,22 +261,32 @@ impl<'a> Input<'a> {
                     column.validate_hidden(batch, origin.source != 0, context)?;
                     continue;
                 }
-                // The take already proved the selection extent. Each
-                // current dictionary segment proves all of its code and
-                // label positions before lending them to this frame.
-                if origin.source != 0
-                    && self.keys.contains(&origin)
+                // Take binding proves the full extent, even for repeated
+                // positions and unmatched outer rows. Only a checked source
+                // domain may be shared with later frames.
+                let array = if origin.source != 0
+                    && (array.dtype().is_int() || self.keys.contains(&origin))
                     && column.reusable_key(self.frame.len(), context)?
                 {
-                    #[cfg(all(test, debug_assertions))]
-                    {
-                        record_storage_proof(self.frame.len());
-                        super::native_relational_observation::record(|counts| {
-                            counts.join_dictionary_borrowed_rows += self.frame.len() as u64;
-                        });
+                    if array.dtype().is_int() && self.nullable(origin.source).is_some() {
+                        // A null-extended SUM or AVG still needs a flat
+                        // owner in match order, including synthetic NULLs.
+                        column.packed_integers()?
+                    } else {
+                        #[cfg(all(test, debug_assertions))]
+                        {
+                            record_storage_proof(self.frame.len());
+                            if !array.dtype().is_int() {
+                                super::native_relational_observation::record(|counts| {
+                                    counts.join_dictionary_borrowed_rows += self.frame.len() as u64;
+                                });
+                            }
+                        }
+                        continue;
                     }
-                    continue;
-                }
+                } else {
+                    array
+                };
                 if self.resolved(origin).is_none() {
                     let (array, indices) = batch.parts(array, context)?;
                     let positions = indices.array(array.len())?;
@@ -495,7 +505,7 @@ mod tests {
     fn deferred_matches_share_checked_positions_without_hiding_payload_errors() {
         use vortex::{
             array::{
-                arrays::{DecimalArray, DictArray, ListArray, PrimitiveArray},
+                arrays::{DictArray, ListArray, PrimitiveArray},
                 dtype::DecimalDType,
             },
             buffer::Buffer,
@@ -506,13 +516,11 @@ mod tests {
         session
             .with_native_execution_context(&CancellationToken::default(), |context| {
                 let values = PrimitiveArray::from_iter(0_i64..5).into_array();
-                let amount = DecimalArray::try_new(
+                let amount = crate::native_provider_memory::decimal::fixture(
                     Buffer::from(vec![0_i128, 1, 2, 3, 4]),
                     DecimalDType::new(6, 2),
                     Validity::NonNullable,
-                )
-                .unwrap()
-                .into_array();
+                );
                 let label = DictArray::try_new(
                     PrimitiveArray::from_iter([1_u8, 0, 1, 2, 0]).into_array(),
                     VarBinViewArray::from_iter_nullable_str([Some("west"), None, Some("東京")])

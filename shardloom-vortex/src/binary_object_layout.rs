@@ -5,8 +5,9 @@ use vortex::{
     array::{DeserializeMetadata, SerializeMetadata, dtype::DType, memory::HostMemoryReservation},
     error::{VortexResult, vortex_ensure, vortex_err},
     layout::{
-        Layout, LayoutChildType, LayoutDeserializeArgs, LayoutId, LayoutParts, LayoutPlugin,
-        LayoutReaderContext, LayoutReaderRef, LayoutRef, VTable, layout_children,
+        DynLayout, Layout, LayoutBuildContext, LayoutChildType, LayoutDeserialization, LayoutId,
+        LayoutParts, LayoutPlugin, LayoutReaderContext, LayoutReaderRef, LayoutRef,
+        LayoutSerialization, VTable, layout_children,
         segments::{SegmentId, SegmentSource},
         session::LayoutSessionExt as _,
     },
@@ -109,21 +110,50 @@ pub(super) fn reserved_bytes(chunks: usize) -> VortexResult<usize> {
     Ok(bytes)
 }
 
-impl VTable for Objects {
-    type LayoutData = Data;
-    type Metadata = Header;
+impl std::fmt::Display for Data {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} objects in {} chunks",
+            self.header.objects, self.header.chunks
+        )
+    }
+}
+
+impl LayoutPlugin for Objects {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
 
     fn id(&self) -> LayoutId {
-        static NAME: CachedId = CachedId::new(ID);
-        *NAME
+        VTable::id(self)
     }
 
-    fn metadata(layout: &Layout<Self>) -> Header {
-        layout.header
+    fn serialize(
+        &self,
+        layout: &dyn DynLayout,
+        _session: &VortexSession,
+    ) -> VortexResult<LayoutSerialization> {
+        let layout = layout.as_opt::<Self>().ok_or_else(|| {
+            vortex_err!("SL-BINARY-OBJECT-DIRECTORY: expected binary object layout")
+        })?;
+        layout.header.validate()?;
+        Ok(LayoutSerialization {
+            serialized_id: LayoutPlugin::id(self),
+            metadata: layout.header.serialize(),
+        })
     }
 
-    fn deserialize(&self, args: &LayoutDeserializeArgs<'_>, header: &Header) -> VortexResult<Data> {
-        header.validate()?;
+    fn deserialize(
+        &self,
+        args: LayoutDeserialization<'_>,
+        ctx: &LayoutBuildContext<'_>,
+    ) -> VortexResult<LayoutRef> {
+        vortex_ensure!(
+            args.serialized_id == LayoutPlugin::id(self),
+            "SL-BINARY-OBJECT-DIRECTORY: invalid object layout ID"
+        );
+        let header = Header::deserialize(args.metadata)?;
         vortex_ensure!(
             args.children.nchildren() == 1,
             "SL-BINARY-OBJECT-DIRECTORY: object layout requires one table child"
@@ -133,7 +163,7 @@ impl VTable for Objects {
             "SL-BINARY-OBJECT-DIRECTORY: object layout child row count differs"
         );
         vortex_ensure!(
-            crate::native_binary_type::contains_in_session(args.dtype, args.session, None)?,
+            crate::native_binary_type::contains_in_session(args.dtype, ctx.session, None)?,
             "SL-BINARY-OBJECT-DIRECTORY: object layout has no object column"
         );
         let chunks = usize::try_from(header.chunks)?;
@@ -143,10 +173,26 @@ impl VTable for Objects {
         );
         // The child adapter validates its dtype when materialized. It remains
         // lazy here; the wrapper never reads object data to scan table columns.
-        Ok(Data {
-            header: *header,
-            _credit: Arc::new(reserve(args.session, chunks)?),
-        })
+        Ok(args.into_layout(
+            self,
+            Data {
+                header,
+                _credit: Arc::new(reserve(ctx.session, chunks)?),
+            },
+        ))
+    }
+
+    fn is_indivisible(&self) -> bool {
+        VTable::is_indivisible(self)
+    }
+}
+
+impl VTable for Objects {
+    type LayoutData = Data;
+
+    fn id(&self) -> LayoutId {
+        static NAME: CachedId = CachedId::new(ID);
+        *NAME
     }
 
     fn child_dtype(layout: &Layout<Self>, slot: usize) -> VortexResult<DType> {

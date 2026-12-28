@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright the Vortex contributors
+// Modified by ShardLoom. See README.shardloom.md for the local changes.
 
 #![deny(missing_docs)]
 
@@ -50,6 +51,7 @@ pub use allocation::*;
 pub use bit::*;
 pub use buffer::*;
 pub use buffer_mut::*;
+pub use byte_table::take_bytes;
 pub use bytes::*;
 pub use const_::*;
 pub use dispatch::*;
@@ -61,10 +63,12 @@ mod arrow;
 mod bit;
 mod buffer;
 mod buffer_mut;
+mod byte_table;
 mod bytes;
 mod const_;
 mod debug;
 mod dispatch;
+pub mod filter;
 mod macros;
 #[cfg(feature = "memmap2")]
 mod memmap2;
@@ -83,3 +87,19 @@ pub type ByteBufferMut = BufferMut<u8>;
 
 /// A const-aligned buffer of u8.
 pub type ConstByteBuffer<const A: usize> = ConstBuffer<u8, A>;
+
+#[cfg(test)]
+#[track_caller]
+pub(crate) fn assert_panics_with(f: impl FnOnce(), expected: &str) {
+    let err =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).expect_err("expected panic");
+    let msg = err
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| err.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or_default();
+    assert!(
+        msg.contains(expected),
+        "expected panic containing `{expected}`, got `{msg}`"
+    );
+}

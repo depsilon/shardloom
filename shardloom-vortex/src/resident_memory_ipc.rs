@@ -426,6 +426,7 @@ impl Decoder<'_, '_, '_> {
                     | "vortex.runend"
             ),
             parent_encoding: id,
+            parent_len: len,
             varbin_bytes: buffers.first().map_or(0, BufferHandle::len),
         };
         let _view_validation = if id.as_str() == "vortex.varbinview" {
@@ -456,7 +457,6 @@ impl Decoder<'_, '_, '_> {
                 "SL-NATIVE-IPC: provider construction changed the declared array"
             ));
         }
-        validation::run_end(&array)?;
         if array.is::<Dict>() {
             let dict = array.as_::<Dict>();
             validation::indices(
@@ -482,6 +482,7 @@ struct Children<'a, 'b, 'c, 's> {
     validation: RefCell<shardloom_exec::live_memory::MemoryLease>,
     reserves_validation: bool,
     parent_encoding: ArrayId,
+    parent_len: usize,
     varbin_bytes: usize,
 }
 
@@ -490,6 +491,18 @@ impl ArrayChildren for Children<'_, '_, '_, '_> {
         if index >= self.nodes.len() {
             return Err(vortex_err!(
                 "SL-NATIVE-IPC: child index is outside the declared tree"
+            ));
+        }
+        // The provider now checks this shape in its constructor. Reject it
+        // before building either child so every wire depth reports the same
+        // ShardLoom error and no validation workspace is wasted.
+        if self.parent_encoding.as_str() == "vortex.runend"
+            && index == 0
+            && len == 0
+            && self.parent_len != 0
+        {
+            return Err(vortex_err!(
+                "SL-NATIVE-IPC: nonempty run-end array requires run ends"
             ));
         }
         if let Some(array) = self.cache.borrow()[index].as_ref() {

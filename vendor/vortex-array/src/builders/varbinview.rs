@@ -23,6 +23,7 @@ use vortex_error::vortex_ensure_eq;
 use vortex_error::vortex_err;
 use vortex_mask::AllOr;
 use vortex_mask::Mask;
+use vortex_mask::MaskValues;
 use vortex_utils::aliases::hash_map::Entry;
 use vortex_utils::aliases::hash_map::HashMap;
 
@@ -31,8 +32,10 @@ use crate::ArrayRef;
 use crate::ExecutionCtx;
 use crate::IntoArray;
 use crate::array::validity_to_child;
+use crate::array::ArrayView;
 use crate::arrays::VarBinView;
 use crate::arrays::VarBinViewArray;
+use crate::arrays::filter::append_filtered_slice;
 use crate::arrays::varbinview::VarBinViewArrayExt;
 use crate::arrays::varbinview::build_views::BinaryView;
 use crate::arrays::varbinview::build_views::MAX_BUFFER_LEN;
@@ -41,6 +44,7 @@ use crate::arrays::varbinview::compact::BufferUtilization;
 use crate::arrays::varbinview::metadata::{MetadataReservation, MetadataVec};
 use crate::arrays::varbinview::{VarBinViewData, VarBinViewSlots};
 use crate::buffer::BufferHandle;
+use crate::arrays::varbinview::compact::VarBinViewCompactExt;
 use crate::builders::ArrayBuilder;
 use crate::builders::LazyBitBufferBuilder;
 use crate::canonical::Canonical;
@@ -107,7 +111,7 @@ impl AdmittedVarBinViewBuilder {
                 required.max(buffers.capacity().saturating_mul(2).min(u32::MAX as usize));
             self.metadata.grow_vec(buffers, capacity)?;
         }
-        self.inner.append_varbinview_array(array, ctx)
+        self.inner.append_varbinview_array(array.as_view(), ctx)
     }
 
     /// Admit the final handle vector and Arc before consuming builder contents.
@@ -150,7 +154,7 @@ impl AdmittedVarBinViewBuilder {
             len,
             data,
             VarBinViewSlots {
-                validity: validity_to_child(&validity, len),
+                validity_child: validity_to_child(&validity, len),
             }
             .into_slots(),
         ))
@@ -501,7 +505,9 @@ impl VarBinViewBuilder {
         utilizations: &[BufferUtilization],
     ) -> Vec<CompactedSlot> {
         self.flush_in_progress();
-        buffers
+
+        let mut rewritten_bytes = 0usize;
+        let slots = buffers
             .into_iter()
             .zip(utilizations)
             .map(|(buffer, utilization)| {
@@ -515,10 +521,22 @@ impl VarBinViewBuilder {
                             .push(buffer.slice(start as usize..end as usize)),
                         shift: start,
                     },
-                    CompactionStrategy::Rewrite => CompactedSlot::Rewrite { source: buffer },
+                    CompactionStrategy::Rewrite => {
+                        rewritten_bytes += utilization.used() as usize;
+                        CompactedSlot::Rewrite { source: buffer }
+                    }
                 }
             })
-            .collect()
+            .collect();
+
+        // The measured bytes are an upper bound on what the remap copies. One block of that
+        // size replaces the growth strategy's chain of small blocks and per-value capacity
+        // misses.
+        if rewritten_bytes > 0 && rewritten_bytes <= MAX_BUFFER_LEN {
+            self.init_in_progress(rewritten_bytes);
+        }
+
+        slots
     }
 
     /// [`remap_view`] against [`CompactedSlot`]s: views into kept or sliced buffers are rebased
@@ -539,7 +557,7 @@ impl VarBinViewBuilder {
             CompactedSlot::Rewrite { source } => {
                 let bytes = &source.as_slice()[view_ref.as_range()];
                 let (buffer_idx, offset) = self.append_value_to_buffer(bytes);
-                BinaryView::make_view(bytes, buffer_idx, offset)
+                view_ref.with_buffer_and_offset(buffer_idx, offset).into()
             }
         }
     }
@@ -595,6 +613,73 @@ impl VarBinViewBuilder {
                 bits.for_each_set_index(|row| {
                     gathered[row] = remap_view(views[view_at(row)], &mapping);
                 });
+            }
+        }
+
+        self.nulls.append_validity_mask(validity);
+        debug_assert_eq!(self.nulls.len(), self.views_builder.len());
+    }
+
+    /// Appends the views that `selection` selects, with no byte copy and no intermediate array.
+    ///
+    /// `buffers` are the data buffers the views reference, in the numbering the views use.
+    /// `validity` has one entry per selected row. Null rows get an empty view, so their source
+    /// views are never dereferenced and do not count toward buffer utilization.
+    ///
+    /// When the builder compacts buffers, utilization is measured from the selected valid views
+    /// and each buffer is adopted, sliced, or rewritten accordingly.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `selection` is not `views.len()` long, if `validity` is not
+    /// `selection.true_count()` long, or if a selected valid view references a buffer index
+    /// outside `buffers`.
+    pub(crate) fn append_views_filtered(
+        &mut self,
+        buffers: impl IntoIterator<Item = ByteBuffer>,
+        views: &[BinaryView],
+        selection: &MaskValues,
+        validity: &Mask,
+    ) {
+        assert_eq!(selection.len(), views.len());
+        assert_eq!(selection.true_count(), validity.len());
+
+        if validity.all_false() {
+            self.views_builder
+                .push_n(BinaryView::empty_view(), validity.len());
+            self.nulls.append_validity_mask(validity);
+            return;
+        }
+
+        let start = self.views_builder.len();
+        append_filtered_slice(views, selection, &mut self.views_builder);
+        if let AllOr::Some(bits) = validity.bit_buffer() {
+            let selected = &mut self.views_builder[start..];
+            bits.for_each_unset_index(|row| selected[row] = BinaryView::empty_view());
+        }
+
+        if self.compacts_buffers() {
+            let buffers = buffers.into_iter().collect::<Vec<_>>();
+            let mut utilizations = unmeasured_utilizations(&buffers);
+            for view in &self.views_builder[start..] {
+                measure_view(&mut utilizations, view);
+            }
+
+            let slots = self.push_buffers_compacted(buffers, &utilizations);
+            for row in start..self.views_builder.len() {
+                self.views_builder[row] =
+                    self.remap_view_compacted(self.views_builder[row], &slots);
+            }
+        } else {
+            let mapping = self.push_buffers(buffers);
+            let is_identity = mapping
+                .iter()
+                .enumerate()
+                .all(|(index, &landed)| landed as usize == index);
+            if !is_identity {
+                for view in &mut self.views_builder[start..] {
+                    *view = remap_view(*view, &mapping);
+                }
             }
         }
 
@@ -709,8 +794,8 @@ impl VarBinViewBuilder {
     ///
     /// # Panics
     ///
-    /// Panics if `lengths` and `validity` disagree in length, if the lengths do not describe
-    /// `bytes` exactly, or if this builder deduplicates buffers and already holds `bytes`.
+    /// Panics if `lengths` and `validity` disagree in length or if the lengths do not describe
+    /// `bytes` exactly.
     pub fn append_buffer_with_lengths<P: NativePType + AsPrimitive<usize>>(
         &mut self,
         bytes: ByteBuffer,
@@ -800,6 +885,7 @@ impl VarBinViewBuilder {
             }
         }
 
+        let start_view = self.views_builder.len();
         let start_index = self.completed.len();
         let segments = extend_views(
             &mut self.views_builder,
@@ -810,13 +896,33 @@ impl VarBinViewBuilder {
             len_at,
         );
 
-        let expected_completed_len = start_index as usize + segments.len();
-        self.completed.extend_from_slice_unchecked(&segments);
-        assert_eq!(
-            self.completed.len() as usize,
-            expected_completed_len,
-            "Some buffers already exist",
-        );
+        match &mut self.completed {
+            CompletedBuffers::Default(buffers) => {
+                assert!(
+                    buffers.len() + segments.len() <= u32::MAX as usize,
+                    "Too many blocks"
+                );
+                buffers.extend(segments);
+            }
+            CompletedBuffers::Deduplicated(buffers) => {
+                let actual_indices: Vec<u32> = segments
+                    .into_iter()
+                    .map(|segment| buffers.push(segment))
+                    .collect();
+                let needs_remap = actual_indices
+                    .iter()
+                    .zip(start_index..)
+                    .any(|(&actual, expected)| actual != expected);
+                if needs_remap {
+                    for view in &mut self.views_builder[start_view..] {
+                        if !view.is_inlined() {
+                            let seg_idx = (view.as_view().buffer_index - start_index) as usize;
+                            view.as_view_mut().buffer_index = actual_indices[seg_idx];
+                        }
+                    }
+                }
+            }
+        }
 
         self.nulls.append_validity_mask(validity);
         debug_assert_eq!(self.nulls.len(), self.views_builder.len());
@@ -875,7 +981,7 @@ impl VarBinViewBuilder {
     /// Finishes the builder directly into a [`VarBinViewArray`].
     pub fn finish_into_varbinview(&mut self) -> VarBinViewArray {
         self.flush_in_progress();
-        let buffers = std::mem::take(&mut self.completed);
+        let buffers = self.completed.take();
 
         assert_eq!(
             self.views_builder.len(),
@@ -899,7 +1005,7 @@ impl VarBinViewBuilder {
 
     pub(crate) fn append_varbinview_array(
         &mut self,
-        array: &VarBinViewArray,
+        array: ArrayView<'_, VarBinView>,
         ctx: &mut ExecutionCtx,
     ) -> VortexResult<()> {
         self.flush_in_progress();
@@ -1045,7 +1151,7 @@ impl VarBinViewBuilder {
         &mut self,
         view: BinaryView,
         adjustment: &RewritingViewAdjustment,
-        array: &VarBinViewArray,
+        array: ArrayView<'_, VarBinView>,
         idx: usize,
     ) -> BinaryView {
         if view.is_inlined() {
@@ -1191,6 +1297,13 @@ impl CompletedBuffers {
         }
     }
 
+    fn take(&mut self) -> Self {
+        match self {
+            Self::Default(buffers) => Self::Default(std::mem::take(buffers)),
+            Self::Deduplicated(buffers) => Self::Deduplicated(std::mem::take(buffers)),
+        }
+    }
+
     fn finish(self) -> Arc<[ByteBuffer]> {
         match self {
             Self::Default(buffers) => Arc::from(buffers),
@@ -1239,14 +1352,13 @@ impl DeduplicatedBuffers {
             .collect()
     }
 
-    pub(crate) fn extend_from_iter(
-        &mut self,
-        buffers: impl Iterator<Item = ByteBuffer>,
-    ) -> Vec<u32> {
+    /// Pushes each of `buffers`, returning the index of each in the deduplicated buffers.
+    pub fn extend_from_iter(&mut self, buffers: impl Iterator<Item = ByteBuffer>) -> Vec<u32> {
         buffers.map(|buffer| self.push(buffer)).collect()
     }
 
-    pub(crate) fn finish(self) -> Arc<[ByteBuffer]> {
+    /// The deduplicated buffers, in the order they were first pushed.
+    pub fn finish(self) -> Arc<[ByteBuffer]> {
         Arc::from(self.buffers)
     }
 }
@@ -1328,7 +1440,7 @@ enum BuffersWithOffsets {
 
 impl BuffersWithOffsets {
     pub fn from_array(
-        array: &VarBinViewArray,
+        array: ArrayView<'_, VarBinView>,
         compaction_threshold: f64,
         ctx: &mut ExecutionCtx,
     ) -> Self {
@@ -2295,5 +2407,64 @@ mod tests {
             .unwrap();
         assert_eq!(retrieved.len(), 8192);
         assert_eq!(retrieved.as_slice(), &large_value);
+    }
+
+    #[test]
+    fn test_buffer_deduplication_preserved_across_finish_reuse() -> VortexResult<()> {
+        let mut ctx = SESSION.create_execution_ctx();
+        let array = {
+            let mut builder = VarBinViewBuilder::with_capacity_in(
+                DType::Utf8(Nullability::Nullable),
+                4,
+                BufferAllocatorRef::statically_allocated(),
+            );
+            builder.append_value(LONG);
+            builder.finish_into_varbinview()
+        };
+
+        let mut builder = VarBinViewBuilder::with_buffer_deduplication_in(
+            DType::Utf8(Nullability::Nullable),
+            4,
+            BufferAllocatorRef::statically_allocated(),
+        );
+        array.append_to_builder(&mut builder, &mut ctx)?;
+        let first = builder.finish_into_varbinview();
+        assert_eq!(first.data_buffers().len(), 1);
+
+        // Reuse the finished builder; deduplication mode must still be active.
+        array.append_to_builder(&mut builder, &mut ctx)?;
+        array.append_to_builder(&mut builder, &mut ctx)?;
+        assert_eq!(builder.completed_block_count(), 1);
+
+        let second = builder.finish_into_varbinview();
+        assert_eq!(second.data_buffers().len(), 1);
+        let expected = <VarBinViewArray as FromIterator<_>>::from_iter([Some(LONG), Some(LONG)]);
+        assert_arrays_eq!(second, expected, &mut ctx);
+
+        // Appending the same offset-based `VarBinArray` twice after reuse must deduplicate
+        // its byte buffer and remap views instead of panicking.
+        let varbin = crate::arrays::VarBinArray::from_iter(
+            [Some(LONG), Some("another long string > 12 bytes")],
+            DType::Utf8(Nullability::Nullable),
+        );
+        varbin
+            .clone()
+            .into_array()
+            .append_to_builder(&mut builder, &mut ctx)?;
+        varbin
+            .into_array()
+            .append_to_builder(&mut builder, &mut ctx)?;
+        assert_eq!(builder.completed_block_count(), 1);
+
+        let third = builder.finish_into_varbinview();
+        assert_eq!(third.data_buffers().len(), 1);
+        let expected_third = <VarBinViewArray as FromIterator<_>>::from_iter([
+            Some(LONG),
+            Some("another long string > 12 bytes"),
+            Some(LONG),
+            Some("another long string > 12 bytes"),
+        ]);
+        assert_arrays_eq!(third, expected_third, &mut ctx);
+        Ok(())
     }
 }

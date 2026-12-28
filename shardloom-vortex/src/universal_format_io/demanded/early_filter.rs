@@ -385,7 +385,7 @@ pub(super) fn run_stage1(
                 // Match Vortex ScanBuilder's fused comparison on this key
                 // batch. Only the installed filter discharges membership.
                 runtime = runtime
-                    .map(vortex::expr::transform::find_between)
+                    .map(vortex::functions::between::find_between)
                     .transpose()
                     .map_err(failed)?;
                 pending_probes = &[];

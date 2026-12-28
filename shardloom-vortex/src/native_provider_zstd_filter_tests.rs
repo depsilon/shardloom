@@ -335,6 +335,8 @@ fn native_zstd_sparse_text_filter_round_trips_retained_native_frames() {
     let filtered = encoded
         .slice(3..125)
         .unwrap()
+        .optimize_ctx(&VortexSession::default())
+        .unwrap()
         .filter(Mask::from_indices(122, selected))
         .unwrap();
     let control = VortexSession::default();
@@ -393,6 +395,8 @@ fn native_zstd_sparse_text_filter_preserves_validated_frame_parts() {
         let len = range.len();
         let filtered = encoded
             .slice(range)
+            .unwrap()
+            .optimize_ctx(&VortexSession::default())
             .unwrap()
             .filter(Mask::from_indices(len, [0, len - 1]))
             .unwrap();
@@ -462,6 +466,8 @@ fn native_zstd_sparse_filter_normalizes_explicit_all_valid_child() {
             let len = range.len();
             let filtered = input
                 .slice(range)
+                .unwrap()
+                .optimize_ctx(&VortexSession::default())
                 .unwrap()
                 .filter(Mask::from_indices(len, [0, len - 1]))
                 .unwrap();

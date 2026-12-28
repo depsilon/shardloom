@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright the Vortex contributors
+// Modified by ShardLoom for fixed-size binary reference coverage.
 
 //! Original recursive validator from 2664207bd, retained as a shallow test reference.
 //!
@@ -49,6 +50,7 @@ impl Original {
             (DType::Bool(_), ScalarValue::Bool(_))
             | (DType::Utf8(_), ScalarValue::Utf8(_))
             | (DType::Binary(_), ScalarValue::Binary(_)) => true,
+            (DType::FixedSizeBinary(size,_),ScalarValue::Binary(bytes)) => bytes.len()==*size as usize,
             (DType::Primitive(ptype, _), ScalarValue::Primitive(pvalue)) => {
                 pvalue.ptype() == *ptype
             }
@@ -160,6 +162,12 @@ impl Original {
                 vortex_ensure!(
                     matches!(value, ScalarValue::Utf8(_)),
                     "utf8 dtype expected Utf8 value, got {value}",
+                );
+            }
+            DType::FixedSizeBinary(size,_) => {
+                vortex_ensure!(
+                    matches!(value, ScalarValue::Binary(bytes) if bytes.len() == *size as usize),
+                    "fixed-size binary dtype expected {size} bytes, got {value}",
                 );
             }
             DType::Binary(_) => {

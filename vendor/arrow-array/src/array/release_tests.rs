@@ -200,7 +200,7 @@ fn observed(
         panic,
     });
     let length = owner.values.len();
-    let ptr = std::ptr::NonNull::new(owner.values.as_ptr() as *mut u8).unwrap();
+    let ptr = std::ptr::NonNull::from(owner.values.as_ref()).cast::<u8>();
     // SAFETY: the Arc retains this immutable, properly aligned i32 allocation
     // for the entire custom buffer lifetime; length covers exactly its bytes.
     let buffer = unsafe { Buffer::from_custom_allocation(ptr, length * 4, owner) };

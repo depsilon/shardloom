@@ -8,9 +8,48 @@ use vortex::{
             varbin::VarBinArrayExt as _,
         },
         dtype::{FieldNames, PType},
-        expr::stats::{Precision, Stat},
+        stats::{Precision, Stat},
     },
 };
+
+#[test]
+fn list_views_keep_nonmonotone_starts_sizes_validity_and_budget() {
+    use vortex::array::arrays::ListViewArray;
+    let mut ctx = VortexSession::default().create_execution_ctx();
+    let pool = LiveMemoryPool::new(1 << 20).unwrap();
+    let make = |values: &[u64]| {
+        PrimitiveArray::from_iter(values.iter().copied().cycle().take(300)).into_array()
+    };
+    let original = ListViewArray::try_new(
+        PrimitiveArray::from_iter(0i32..300).into_array(),
+        make(&[290, 0, 5, 0, 300]),
+        make(&[3, 2, 9, 3, 0]),
+        Validity::from_iter((0..300).map(|n| n % 11 != 0)),
+        &mut ctx,
+    )
+    .unwrap()
+    .into_array();
+    let pressure = pool.reserve(pool.snapshot().limit_bytes - 128).unwrap();
+    assert!(compact(&original, &pool).unwrap().is_none());
+    drop(pressure);
+    let replacement = compact(&original, &pool).unwrap().unwrap();
+    let view = replacement.as_::<ListView>();
+    assert_eq!(view.offsets().dtype().as_ptype(), PType::U16);
+    assert_eq!(view.sizes().dtype().as_ptype(), PType::U16);
+    assert!(ArrayRef::ptr_eq(
+        view.elements(),
+        original.as_::<ListView>().elements()
+    ));
+    for row in 0..original.len() {
+        assert_eq!(
+            replacement.execute_scalar(row, &mut ctx).unwrap(),
+            original.execute_scalar(row, &mut ctx).unwrap()
+        );
+    }
+    assert!(pool.snapshot().reserved_bytes > 0);
+    drop(replacement);
+    assert_eq!(pool.snapshot().reserved_bytes, 0);
+}
 
 #[test]
 fn offset_width_accounts_for_unreferenced_tail_and_original_lease() {

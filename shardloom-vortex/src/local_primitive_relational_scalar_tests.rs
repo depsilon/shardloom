@@ -7,7 +7,7 @@ use vortex::array::arrays::{
     DecimalArray, ExtensionArray, FixedSizeListArray, ListViewArray, VarBinArray,
 };
 use vortex::array::dtype::DecimalDType;
-use vortex::array::extension::datetime::{Date, TimeUnit, Timestamp};
+use vortex::extension::datetime::{Date, TimeUnit, Timestamp};
 
 fn scalar(
     input: VortexRelationalPlan,

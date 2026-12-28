@@ -73,6 +73,16 @@ fn schema_admission_uses_real_width_names_and_metadata_before_construction() {
     let large = decode(&named, &memory).unwrap();
     assert!(memory.current() > small_size);
     drop(large);
+    let annotated = schema.clone().with_metadata([("group", "identifier"), ("tag", "alpha")]);
+    let owned = decode(&annotated, &memory).unwrap();
+    assert!(memory.current() > small_size);
+    let projected = owned.schema().project(&[0]).unwrap();
+    assert!(Arc::ptr_eq(
+        projected.metadata().as_arc().unwrap(),
+        owned.schema().metadata().as_arc().unwrap(),
+    ));
+    drop(projected);
+    drop(owned);
     let denied = Memory::new(small_size - 1);
     assert!(
         decode(&schema, &denied)

@@ -1,54 +1,36 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright the Vortex contributors
-// Frozen recursive optimizer from 39986b5a1. Only imports and entry visibility differ.
+// Test-only recursive reference from Vortex 0.95.0. Production uses the
+// explicit continuation stack to avoid recursion on compound inputs.
 
-use super::{ArrayKernels, MAX_OPTIMIZER_REWRITE_PASS};
-use crate::{ArrayRef, trace_op};
+use super::{ArrayByPtr, MAX_OPTIMIZER_REWRITE_PASS, ReduceParentCandidates, reduce_parent_with_kernels};
+use crate::ArrayRef;
+use crate::optimizer::kernels::ParentReduceKernels;
+use crate::trace_op;
 use smallvec::SmallVec;
-use std::hash::{Hash, Hasher};
 use vortex_error::{VortexResult, vortex_bail};
 use vortex_utils::aliases::hash_map::HashMap;
 
-struct ArrayByPtr(ArrayRef);
-
-impl PartialEq for ArrayByPtr {
-    fn eq(&self, other: &Self) -> bool {
-        ArrayRef::ptr_eq(&self.0, &other.0)
-    }
-}
-
-impl Eq for ArrayByPtr {}
-
-impl Hash for ArrayByPtr {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.0.addr().hash(state);
-    }
-}
-
-/// The optimizer state, which can be kept for many optimize calls.
-///
-/// Execution keeps one optimizer for all of [`ArrayRef::execute_until`], so a shared node that one
-/// step rewrote is not rewritten again when a later step reaches it through another parent.
 pub(crate) struct Optimizer<'a> {
-    /// The session kernels, tried before the static parent-reduce rules.
-    ///
-    /// Without them, the optimizer rewrites only the root node and does not mark the result, so
-    /// optimizing it later with a session still tries the session kernels.
-    session_kernels: Option<&'a ArrayKernels>,
+    pub(super) kernels: &'a ParentReduceKernels,
+    /// Whether to mark the arrays this optimizer returns as optimized. Only the deprecated
+    /// [`ArrayOptimizer::optimize`] leaves them unmarked, since it misses the session's rules.
+    pub(super) mark: bool,
     /// The shared nodes this optimizer rewrote, each with the array it was rewritten into.
     ///
     /// Many parents can hold the same unoptimized node, such as the struct below every field of a
     /// projection. A rewrite returns a new array and does not mark the node, so without this each
     /// parent would rewrite the node and its whole subtree again. The key keeps the node alive
     /// for the life of the optimizer.
-    rewritten_shared: HashMap<ArrayByPtr, ArrayRef>,
+    pub(super) rewritten_shared: HashMap<ArrayByPtr, ArrayRef>,
 }
 
 impl<'a> Optimizer<'a> {
-    /// Creates an optimizer that tries `session_kernels` before the static parent-reduce rules.
-    pub(crate) fn new(session_kernels: Option<&'a ArrayKernels>) -> Self {
+    /// Creates an optimizer that tries `kernels` and marks the arrays it returns.
+    pub(crate) fn new(kernels: &'a ParentReduceKernels) -> Self {
         Self {
-            session_kernels,
+            kernels,
+            mark: true,
             rewritten_shared: HashMap::new(),
         }
     }
@@ -76,8 +58,8 @@ impl<'a> Optimizer<'a> {
         Ok(optimized)
     }
 
-    /// Optimizes the root of `array` top down: first the root, then the descendants below it that
-    /// were never optimized, then the root again while its children change. Marks the result.
+    /// Optimizes `array` top down: first the root, then the descendants below it that were never
+    /// optimized, then the root again while its children change. Marks the result.
     fn optimize(&mut self, array: ArrayRef) -> VortexResult<ArrayRef> {
         if array.optimized_state().is_optimized() {
             return Ok(array);
@@ -103,26 +85,26 @@ impl<'a> Optimizer<'a> {
             optimized.statistics().inherit_from(array.statistics());
         }
 
-        optimized.optimized_state().mark_optimized();
+        if self.mark {
+            optimized.optimized_state().mark_optimized();
+        }
+
         Ok(optimized)
     }
 
     /// Runs the reduce and parent-reduce rules on the root of `current_array` to fixpoint.
     ///
-    /// With session kernels, the nodes each rewrite built are optimized before the next pass.
-    pub(super) fn optimize_root(&mut self, mut current_array: ArrayRef) -> VortexResult<ArrayRef> {
+    /// The nodes each rewrite built are optimized before the next pass.
+    fn optimize_root(&mut self, mut current_array: ArrayRef) -> VortexResult<ArrayRef> {
         let mut any_optimizations = false;
 
-        trace_op!(record_optimize_start(
-            &current_array,
-            self.session_kernels.is_some()
-        ));
+        trace_op!(record_optimize_start(&current_array));
 
         for _ in 0..=MAX_OPTIMIZER_REWRITE_PASS {
             trace_op!(record_optimize_loop_start(&current_array));
 
             if let Some(new_array) = current_array.reduce()? {
-                current_array = self.optimize_rewritten(new_array)?;
+                current_array = self.optimize_new_nodes(new_array)?;
                 any_optimizations = true;
                 trace_op!(record_optimize_loop_end());
                 continue;
@@ -130,30 +112,31 @@ impl<'a> Optimizer<'a> {
 
             trace_op!(record_optimize_reduce_none(&current_array));
 
-            // Try children in order; the first parent rewrite restarts the fixpoint loop.
+            // Try children in order; the first parent rewrite restarts the fixpoint loop. A parent
+            // that no kernel is registered for skips its children without probing each pair.
             let mut reduced_parent = None;
-            for (slot_idx, slot) in current_array.slots().iter().enumerate() {
-                let Some(child) = slot else {
-                    continue;
-                };
-
-                // Session kernels take precedence over the child's static parent-reduce rules.
-                if let Some(session_kernels) = self.session_kernels
-                    && let Some(new_array) =
-                        try_session_parent_reduce(session_kernels, &current_array, child, slot_idx)?
-                {
-                    reduced_parent = Some(new_array);
-                    break;
-                }
-
-                if let Some(new_array) = child.reduce_parent(&current_array, slot_idx)? {
-                    reduced_parent = Some(new_array);
-                    break;
+            let candidates = ReduceParentCandidates::new(self.kernels, &current_array);
+            if !candidates.is_empty() {
+                for (slot_idx, slot) in current_array.slots().iter().enumerate() {
+                    let Some(child) = slot else {
+                        continue;
+                    };
+                    if candidates.contains(child)
+                        && let Some(new_array) = reduce_parent_with_kernels(
+                            self.kernels,
+                            &current_array,
+                            child,
+                            slot_idx,
+                        )?
+                    {
+                        reduced_parent = Some(new_array);
+                        break;
+                    }
                 }
             }
 
             if let Some(new_array) = reduced_parent {
-                current_array = self.optimize_rewritten(new_array)?;
+                current_array = self.optimize_new_nodes(new_array)?;
                 any_optimizations = true;
                 trace_op!(record_optimize_loop_end());
                 continue;
@@ -168,16 +151,6 @@ impl<'a> Optimizer<'a> {
         }
 
         vortex_bail!("Exceeded maximum optimization iterations (possible infinite loop)");
-    }
-
-    /// Optimizes the nodes that a rule built below the array it returned, if the optimizer has
-    /// session kernels.
-    fn optimize_rewritten(&mut self, array: ArrayRef) -> VortexResult<ArrayRef> {
-        if self.session_kernels.is_none() {
-            return Ok(array);
-        }
-
-        self.optimize_new_nodes(array)
     }
 
     /// Optimizes the nodes below `array` that were never optimized, such as those a rule built
@@ -200,7 +173,6 @@ impl<'a> Optimizer<'a> {
                 }
                 _ => None,
             };
-
             match optimized {
                 Some(optimized) => new_slots
                     .get_or_insert_with(|| {
@@ -216,50 +188,11 @@ impl<'a> Optimizer<'a> {
                 }
             }
         }
-
         let Some(new_slots) = new_slots else {
             return Ok(array);
         };
-
         // SAFETY: optimizer rules only replace child slots with logically equivalent arrays, so
         // the parent's logical values and statistics remain valid.
         unsafe { array.with_slots(new_slots) }
     }
-}
-
-fn try_session_parent_reduce(
-    kernels: &ArrayKernels,
-    parent: &ArrayRef,
-    child: &ArrayRef,
-    slot_idx: usize,
-) -> VortexResult<Option<ArrayRef>> {
-    let Some(reduce_parent_fns) =
-        kernels.find_reduce_parent(parent.encoding_id(), child.encoding_id())
-    else {
-        return Ok(None);
-    };
-
-    #[allow(clippy::unused_enumerate_index)]
-    for (_kernel_idx, reduce_parent) in reduce_parent_fns.iter().enumerate() {
-        if let Some(new_array) = reduce_parent(child, parent, slot_idx)? {
-            trace_op!(record_session_parent_reduce_applied(
-                parent,
-                child,
-                slot_idx,
-                _kernel_idx,
-                &new_array,
-            ));
-
-            return Ok(Some(new_array));
-        }
-
-        trace_op!(record_session_parent_reduce_declined(
-            parent,
-            child,
-            slot_idx,
-            _kernel_idx,
-        ));
-    }
-
-    Ok(None)
 }

@@ -28,7 +28,7 @@ fn hash_trace(value: &impl Hash) -> HashTrace {
     trace
 }
 
-#[allow(deprecated)]
+#[expect(deprecated)]
 pub(crate) fn cases() -> Vec<DataType> {
     let field = Arc::new(Field::new("item", DataType::Int32, true));
     let mut cases = vec![
@@ -215,17 +215,17 @@ fn deep_schema_comparison_and_hashing() {
             let a = deep(DataType::Int64, 8_192);
             let b = deep(DataType::Int64, 8_192);
             let c = deep(DataType::Int32, 8_192);
-            assert!(a == b);
+            assert_eq!(a, b);
             assert!(a.equals_datatype(&b));
             assert!(a.contains(&b));
             assert_eq!(a.cmp(&b), Ordering::Equal);
-            assert!(a != c);
+            assert_ne!(a, c);
             assert!(!a.equals_datatype(&c));
             assert!(!a.contains(&c));
             assert_eq!(a.cmp(&c), Ordering::Greater);
             assert_eq!(c.cmp(&a), Ordering::Less);
-            assert!(hash_trace(&a) == hash_trace(&b));
-            assert!(hash_trace(&a) != hash_trace(&c));
+            assert_eq!(hash_trace(&a), hash_trace(&b));
+            assert_ne!(hash_trace(&a), hash_trace(&c));
         },
     );
 }
@@ -242,12 +242,12 @@ fn wide_schema_last_sibling_and_shared_subtrees() {
             different[4_095] = Arc::new(different[4_095].as_ref().clone().with_nullable(true));
             let a = DataType::Struct(Fields::from(fields));
             let b = DataType::Struct(Fields::from(different));
-            assert!(a != b);
+            assert_ne!(a, b);
             assert!(!a.equals_datatype(&b));
             assert!(!a.contains(&b));
             assert!(b.contains(&a));
             assert_eq!(a.cmp(&b), Ordering::Less);
-            assert!(hash_trace(&a) != hash_trace(&b));
+            assert_ne!(hash_trace(&a), hash_trace(&b));
 
             let mut a = DataType::Int64;
             let mut b = DataType::Int64;
@@ -259,9 +259,9 @@ fn wide_schema_last_sibling_and_shared_subtrees() {
                     Arc::new(Field::new("item", b, true)),
                 ]));
             }
-            assert!(a == b);
+            assert_eq!(a, b);
             assert_eq!(a.cmp(&b), Ordering::Equal);
-            assert!(hash_trace(&a) == hash_trace(&b));
+            assert_eq!(hash_trace(&a), hash_trace(&b));
         },
     );
 }

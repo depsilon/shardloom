@@ -10,11 +10,12 @@
 # See Cargo.toml.orig for the original contents.
 
 [package]
+# Modified by ShardLoom for local provider integration. See README.shardloom.md.
 publish = false
 edition = "2024"
 rust-version = "1.95"
 name = "vortex-parquet-variant"
-version = "0.93.0"
+version = "0.97.0"
 authors = ["Vortex Authors <hello@vortex.dev>"]
 build = false
 include = [
@@ -46,53 +47,74 @@ name = "vortex_parquet_variant"
 path = "src/lib.rs"
 
 [dependencies.arrow-array]
-version = "59.2"
+version = "60.1.0"
 
 [dependencies.arrow-buffer]
-version = "59.2"
+version = "60.1.0"
+
+[dependencies.arrow-cast]
+version = "60.1.0"
 
 [dependencies.arrow-schema]
-version = "59.2"
+version = "60.1.0"
 
 [dependencies.chrono]
 version = "0.4.45"
 
 [dependencies.parquet-variant]
-version = "59.2"
+version = "60.1.0"
 
 [dependencies.parquet-variant-compute]
-version = "59.2"
+version = "60.1.0"
 
 [dependencies.prost]
 version = "0.14"
 
 [dependencies.vortex-array]
-version = "0.93.0"
+version = "0.97.0"
 default-features = false
 
 [dependencies.vortex-arrow]
-version = "0.93.0"
+version = "0.97.0"
 default-features = false
 
 [dependencies.vortex-buffer]
-version = "0.93.0"
+version = "0.97.0"
 default-features = false
 
 [dependencies.vortex-error]
-version = "0.93.0"
+version = "0.97.0"
+default-features = false
+
+[dependencies.vortex-functions]
+version = "0.97.0"
 default-features = false
 
 [dependencies.vortex-json]
-version = "0.93.0"
+version = "0.97.0"
 default-features = false
 
 [dependencies.vortex-mask]
-version = "0.93.0"
+version = "0.97.0"
 default-features = false
 
 [dependencies.vortex-session]
-version = "0.93.0"
+version = "0.97.0"
 default-features = false
+
+[dependencies.vortex-temporal]
+version = "0.97.0"
+default-features = false
+
+[dev-dependencies.divan]
+version = "6.0.0"
+package = "codspeed-divan-compat"
+
+[dev-dependencies.hegeltest]
+version = "0.54.3"
+
+[dev-dependencies.mimalloc]
+version = "0.1.42"
 
 [dev-dependencies.rstest]
 version = "0.26.1"
@@ -102,30 +124,39 @@ version = "1.52"
 features = ["full"]
 
 [dev-dependencies.vortex-array]
-version = "0.93.0"
+version = "0.97.0"
 features = ["_test-harness"]
 default-features = false
 
+[dev-dependencies.vortex-arrow]
+version = "0.97.0"
+features = ["_test-harness-hegel"]
+default-features = false
+
 [dev-dependencies.vortex-edition]
-version = "0.93.0"
+version = "0.97.0"
+default-features = false
+
+[dev-dependencies.vortex-expr]
+version = "0.97.0"
 default-features = false
 
 [dev-dependencies.vortex-file]
-version = "0.93.0"
+version = "0.97.0"
 features = ["tokio"]
 default-features = false
 
 [dev-dependencies.vortex-io]
-version = "0.93.0"
+version = "0.97.0"
 features = ["tokio"]
 default-features = false
 
 [dev-dependencies.vortex-layout]
-version = "0.93.0"
+version = "0.97.0"
 default-features = false
 
 [dev-dependencies.vortex-uuid]
-version = "0.93.0"
+version = "0.97.0"
 default-features = false
 
 [lints.clippy]

@@ -52,9 +52,13 @@ fn uuid() -> ArrayRef {
     )
     .unwrap()
     .into_array();
-    let dtype = ExtDType::try_with_vtable(Uuid, UuidMetadata::default(), storage.dtype().clone())
-        .unwrap()
-        .erased();
+    let dtype = ExtDType::try_from_storage_with_vtable(
+        Uuid,
+        UuidMetadata::default(),
+        storage.dtype().clone(),
+    )
+    .unwrap()
+    .erased();
     ExtensionArray::new(dtype, storage).into_array()
 }
 

@@ -2,11 +2,11 @@ use super::*;
 use crate::resident_session::ResidentVortexSession;
 use vortex::array::{
     IntoArray as _, VortexSessionExecute as _,
-    arrays::{DictArray, ExtensionArray, NullArray, StructArray, VarBinArray},
+    arrays::{DecimalArray, DictArray, ExtensionArray, NullArray, StructArray, VarBinArray},
     dtype::{FieldNames, Nullability},
-    extension::datetime::{Date, TimeUnit, Timestamp},
     validity::Validity,
 };
+use vortex::extension::datetime::{Date, TimeUnit, Timestamp};
 
 fn key(array: &ArrayRef, memory: &LiveMemoryPool, policy: FloatPolicy) -> KeyColumn {
     KeyColumn::values_with_float_policy(

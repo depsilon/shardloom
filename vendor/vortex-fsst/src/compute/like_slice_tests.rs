@@ -12,8 +12,9 @@ use vortex_array::arrays::VarBinArray;
 use vortex_array::assert_arrays_eq;
 use vortex_array::dtype::DType;
 use vortex_array::dtype::Nullability;
-use vortex_array::scalar_fn::fns::like::LikeKernel;
-use vortex_array::scalar_fn::fns::like::LikeOptions;
+use vortex_array::optimizer::ArrayOptimizer;
+use vortex_functions::like::LikeKernel;
+use vortex_functions::like::LikeOptions;
 use vortex_array::validity::Validity;
 use vortex_buffer::Buffer;
 use vortex_buffer::buffer;
@@ -117,6 +118,7 @@ fn check_prefilter_slices(reuse_enabled: bool) -> VortexResult<()> {
             } else {
                 array
                     .slice(range)?
+                    .optimize_ctx(&session)?
                     .try_downcast::<FSST>()
                     .map_err(|_| vortex_err!("nonempty mixed/valid slice must preserve FSST"))?
             };

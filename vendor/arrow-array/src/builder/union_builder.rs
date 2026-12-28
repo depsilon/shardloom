@@ -1,24 +1,11 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
+// SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
 // Modified by ShardLoom on 2026-11-08: preserve the local provider contracts.
 // See README.shardloom.md and upstream-provenance.json for the retained changes.
-// Licensed to the Apache Software Foundation (ASF) under one
-// or more contributor license agreements.  See the NOTICE file
-// distributed with this work for additional information
-// regarding copyright ownership.  The ASF licenses this file
-// to you under the Apache License, Version 2.0 (the
-// "License"); you may not use this file except in compliance
-// with the License.  You may obtain a copy of the License at
-//
-//   http://www.apache.org/licenses/LICENSE-2.0
-//
-// Unless required by applicable law or agreed to in writing,
-// software distributed under the License is distributed on an
-// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
-// KIND, either express or implied.  See the License for the
-// specific language governing permissions and limitations
-// under the License.
 
+use crate::builder::ArrayBuilder;
 use crate::builder::buffer_builder::{Int8BufferBuilder, Int32BufferBuilder};
-use crate::builder::{ArrayBuilder, BufferBuilder};
 use crate::{ArrayRef, ArrowPrimitiveType, UnionArray, make_array};
 use arrow_buffer::NullBufferBuilder;
 use arrow_buffer::{ArrowNativeType, Buffer, ScalarBuffer};
@@ -43,7 +30,7 @@ struct FieldData {
     null_buffer_builder: NullBufferBuilder,
 }
 
-/// A type-erased [`BufferBuilder`] used by [`FieldData`]
+/// A type-erased growable value buffer used by [`FieldData`]
 trait FieldDataValues: std::fmt::Debug + Send + Sync {
     fn as_mut_any(&mut self) -> &mut dyn Any;
 
@@ -54,17 +41,17 @@ trait FieldDataValues: std::fmt::Debug + Send + Sync {
     fn finish_cloned(&self) -> Buffer;
 }
 
-impl<T: ArrowNativeType> FieldDataValues for BufferBuilder<T> {
+impl<T: ArrowNativeType> FieldDataValues for Vec<T> {
     fn as_mut_any(&mut self) -> &mut dyn Any {
         self
     }
 
     fn append_null(&mut self) {
-        self.advance(1)
+        self.push(T::default())
     }
 
     fn finish(&mut self) -> Buffer {
-        self.finish()
+        Buffer::from_vec(std::mem::take(self))
     }
 
     fn finish_cloned(&self) -> Buffer {
@@ -79,7 +66,7 @@ impl FieldData {
             type_id,
             data_type,
             slots: 0,
-            values_buffer: Box::new(BufferBuilder::<T::Native>::new(capacity)),
+            values_buffer: Box::new(Vec::<T::Native>::with_capacity(capacity)),
             null_buffer_builder: NullBufferBuilder::new(capacity),
         }
     }
@@ -88,9 +75,9 @@ impl FieldData {
     fn append_value<T: ArrowPrimitiveType>(&mut self, v: T::Native) {
         self.values_buffer
             .as_mut_any()
-            .downcast_mut::<BufferBuilder<T::Native>>()
+            .downcast_mut::<Vec<T::Native>>()
             .expect("Tried to append unexpected type")
-            .append(v);
+            .push(v);
 
         self.null_buffer_builder.append(true);
         self.slots += 1;
@@ -299,6 +286,7 @@ impl UnionBuilder {
                         mut null_buffer_builder,
                     },
                 )| {
+                    // SAFETY: builder is constructed from valid value buffer, slot count, and null buffer maintained by the builder
                     let array_ref = make_array(unsafe {
                         ArrayDataBuilder::new(data_type.clone())
                             .add_buffer(values_buffer.finish())
@@ -336,6 +324,7 @@ impl UnionBuilder {
                     null_buffer_builder,
                 } = field_data;
 
+                // SAFETY: builder is constructed from valid value buffer, slot count, and null buffer maintained by the builder
                 let array_ref = make_array(unsafe {
                     ArrayDataBuilder::new(data_type.clone())
                         .add_buffer(values_buffer.finish_cloned())
@@ -380,9 +369,11 @@ impl ArrayBuilder for UnionBuilder {
     fn finish_cloned(&self) -> ArrayRef {
         // We construct the UnionArray carefully to ensure try_new cannot fail.
         // Since UnionBuilder controls all the invariants, this should never panic.
-        Arc::new(self.build_cloned().unwrap_or_else(|err| {
-            panic!("UnionBuilder::build_cloned failed unexpectedly: {}", err)
-        }))
+        Arc::new(
+            self.build_cloned().unwrap_or_else(|err| {
+                panic!("UnionBuilder::build_cloned failed unexpectedly: {err}")
+            }),
+        )
     }
 
     /// Returns the builder as a non-mutable `Any` reference

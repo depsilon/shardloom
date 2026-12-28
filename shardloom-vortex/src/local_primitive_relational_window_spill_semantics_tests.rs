@@ -9,8 +9,8 @@ use crate::relational_query::{
 use vortex::array::{
     arrays::{DecimalArray, ExtensionArray, ListViewArray, VarBinArray},
     dtype::DecimalDType,
-    extension::datetime::{Date, TimeUnit, Timestamp},
 };
+use vortex::extension::datetime::{Date, TimeUnit, Timestamp};
 
 fn column(name: &str) -> ColumnRef {
     ColumnRef::new(name).unwrap()
@@ -268,7 +268,11 @@ fn ordered_window_nonempty_frames_ignore_unobserved_invalid_decimal_storage() {
         let fixture = Fixture::new(
             single(
                 "value",
-                DecimalArray::from_iter([999i128, 2, 3], DecimalDType::new(2, 0)).into_array(),
+                crate::native_provider_memory::decimal::fixture(
+                    vec![999i128, 2, 3].into(),
+                    DecimalDType::new(2, 0),
+                    Validity::NonNullable,
+                ),
             ),
             chunk,
         );
@@ -413,7 +417,11 @@ fn ordered_window_error_order_follows_groups_partitions_functions_and_final_sele
                 PrimitiveArray::from_iter([1i64, 0]).into_array(),
                 PrimitiveArray::from_iter([0i64, 1]).into_array(),
                 PrimitiveArray::from_iter([f64::NAN, 1.0]).into_array(),
-                DecimalArray::from_iter([1i128, 999], DecimalDType::new(2, 0)).into_array(),
+                crate::native_provider_memory::decimal::fixture(
+                    vec![1i128, 999].into(),
+                    DecimalDType::new(2, 0),
+                    Validity::NonNullable,
+                ),
             ],
             2,
             Validity::NonNullable,

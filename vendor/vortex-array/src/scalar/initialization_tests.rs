@@ -21,6 +21,7 @@ fn types() -> Vec<DType> {
         DType::Bool(NonNullable),
         DType::Utf8(NonNullable),
         DType::Binary(NonNullable),
+        DType::FixedSizeBinary(7,NonNullable),
         DType::Variant(NonNullable),
     ];
     for primitive in [

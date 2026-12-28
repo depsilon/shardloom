@@ -204,10 +204,12 @@ fn export(source: &ResidentMemorySource, case: &Value) -> RecordBatch {
         .with_native_execution_context(&CancellationToken::default(), |context| {
             let mut execution = context.native_session().create_execution_ctx();
             let target = Field::new("", target, false);
-            let array = context
-                .native_session()
-                .arrow()
-                .execute_arrow(source.0.array.clone(), Some(&target), &mut execution)
+            use vortex::arrow::ExecuteArrowExt as _;
+            let array = source
+                .0
+                .array
+                .clone()
+                .execute_arrow(Some(&target), &mut execution)
                 .map_err(native_error)?;
             array.to_data().validate_full().map_err(native_error)?;
             let structure = array

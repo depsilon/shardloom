@@ -3,7 +3,9 @@
 
 use super::{DType, NativeExecutionContext, Result, Sort};
 use crate::local_primitives::native_payload;
-use vortex::array::arrays::{Struct, struct_::StructArrayExt as _};
+use vortex::array::arrays::{
+    Slice, Struct, slice::SliceArraySlotsExt as _, struct_::StructArrayExt as _,
+};
 
 impl Sort<'_> {
     /// `build` checked each key in input order. An exact integer leaf also
@@ -32,7 +34,15 @@ impl Sort<'_> {
                 if batch_index.is_multiple_of(1024) {
                     context.check_cancelled()?;
                 }
-                let Some(fields) = batch.array.as_opt::<Struct>() else {
+                // A deferred range cannot introduce an invalid value into
+                // a proven integer leaf. Inspect its owner without executing
+                // the range or relaxing the key and nullability checks.
+                let mut storage = &batch.array;
+                while let Some(slice) = storage.as_opt::<Slice>() {
+                    context.check_cancelled()?;
+                    storage = slice.child();
+                }
+                let Some(fields) = storage.as_opt::<Struct>() else {
                     return Ok(false);
                 };
                 if batch.array.dtype().is_nullable() {
@@ -42,7 +52,7 @@ impl Sort<'_> {
                     return Ok(false);
                 };
                 if column.dtype() != dtype
-                    || column.len() != batch.array.len()
+                    || column.len() != storage.len()
                     || (!key && native_payload::primitive_leaf(column).is_none())
                 {
                     return Ok(false);

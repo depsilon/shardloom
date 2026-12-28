@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright the Vortex contributors
+// Modified by ShardLoom. See README.shardloom.md for the local changes.
 
 use std::sync::Arc;
 
@@ -21,7 +22,7 @@ use vortex_array::builtins::ArrayBuiltins;
 use vortex_array::dtype::DType;
 use vortex_array::dtype::FieldNames;
 use vortex_array::matcher::Matcher;
-use vortex_array::scalar_fn::fns::pack::Pack;
+use vortex_array::scalar_fn::builtin::pack::Pack;
 use vortex_error::VortexResult;
 use vortex_error::vortex_ensure;
 use vortex_error::vortex_ensure_eq;
@@ -168,14 +169,14 @@ fn start_from_fields(
                 "StructArray field count must match the target Arrow type"
             );
             let Some((first_field, first_vx)) = fields.first().zip(vortex_fields.first()) else {
-                return Ok(ExportStep::Done(Arc::new(unsafe {
-                    ArrowStructArray::new_unchecked_with_length(
+                return Ok(ExportStep::Done(Arc::new(
+                    ArrowStructArray::try_new_with_length(
                         fields.clone(),
                         Vec::new(),
                         null_buffer,
                         len,
-                    )
-                })));
+                    )?,
+                )));
             };
             let first_target = first_field.as_ref().clone();
             let first_array = first_vx.clone();
@@ -198,17 +199,16 @@ fn start_from_fields(
         }
         Err(names) => {
             let Some((first_name, first_vx)) = names.get(0).zip(vortex_fields.first()) else {
-                return Ok(ExportStep::Done(Arc::new(unsafe {
-                    ArrowStructArray::new_unchecked_with_length(
+                return Ok(ExportStep::Done(Arc::new(
+                    ArrowStructArray::try_new_with_length(
                         Fields::empty(),
                         Vec::new(),
                         null_buffer,
                         len,
-                    )
-                })));
+                    )?,
+                )));
             };
-            let current_inferred =
-                infer_nearest_arrow_field(first_vx, first_name.as_ref(), ctx)?;
+            let current_inferred = infer_nearest_arrow_field(first_vx, first_name.as_ref(), ctx)?;
             let target = current_inferred
                 .extension_type_name()
                 .is_some()
@@ -258,8 +258,7 @@ pub(super) fn step_arrow_struct(
             );
             built.push(completed);
             let next = next_idx + 1;
-            if let (Some(next_field), Some(next_vx)) = (fields.get(next), vortex_fields.get(next))
-            {
+            if let (Some(next_field), Some(next_vx)) = (fields.get(next), vortex_fields.get(next)) {
                 let next_target = next_field.as_ref().clone();
                 let next_array = next_vx.clone();
                 return Ok(ExportStep::Descend {
@@ -278,9 +277,9 @@ pub(super) fn step_arrow_struct(
                     },
                 });
             }
-            Ok(ExportStep::Done(Arc::new(unsafe {
-                ArrowStructArray::new_unchecked_with_length(fields, built, null_buffer, len)
-            })))
+            Ok(ExportStep::Done(Arc::new(
+                ArrowStructArray::try_new_with_length(fields, built, null_buffer, len)?,
+            )))
         }
         StructExportFrame::Inferred {
             names,
@@ -303,8 +302,7 @@ pub(super) fn step_arrow_struct(
             built_arrays.push(completed);
             let next = next_idx + 1;
             if let (Some(next_name), Some(next_vx)) = (names.get(next), vortex_fields.get(next)) {
-                let next_inferred =
-                    infer_nearest_arrow_field(next_vx, next_name.as_ref(), ctx)?;
+                let next_inferred = infer_nearest_arrow_field(next_vx, next_name.as_ref(), ctx)?;
                 let target = next_inferred
                     .extension_type_name()
                     .is_some()
@@ -329,14 +327,14 @@ pub(super) fn step_arrow_struct(
                 });
             }
             let arrow_fields = Fields::from(built_fields);
-            Ok(ExportStep::Done(Arc::new(unsafe {
-                ArrowStructArray::new_unchecked_with_length(
+            Ok(ExportStep::Done(Arc::new(
+                ArrowStructArray::try_new_with_length(
                     arrow_fields,
                     built_arrays,
                     null_buffer,
                     len,
-                )
-            })))
+                )?,
+            )))
         }
     }
 }
@@ -365,13 +363,13 @@ mod tests {
     use vortex_array::arrays::StructArray;
     use vortex_array::assert_arrays_eq;
     use vortex_array::dtype::FieldNames;
-    use vortex_array::scalar_fn::fns::mask::Mask;
+    use vortex_array::scalar_fn::builtin::mask::Mask;
     use vortex_array::validity::Validity;
     use vortex_buffer::buffer;
     use vortex_error::VortexResult;
     use vortex_session::VortexSession;
 
-    use crate::ArrowArrayExecutor;
+    use crate::ExecuteArrowExt;
     use crate::convert::from_arrow_dyn;
     use crate::dtype::to_data_type_naive;
 
@@ -394,7 +392,7 @@ mod tests {
 
         let actual = struct_a
             .into_array()
-            .execute_arrow(Some(&arrow_dt), &mut ctx)?;
+            .execute_arrow(Some(&Field::new("", arrow_dt, true)), &mut ctx)?;
         let expected = ArrowStructArray::new(
             vec![Field::new("xs", DataType::Int64, false)].into(),
             vec![Arc::new(Int64Array::from(vec![0, 1, 2, 3, 4]))],
@@ -422,7 +420,7 @@ mod tests {
 
         let error = struct_a
             .into_array()
-            .execute_arrow(Some(&arrow_dt), &mut ctx)
+            .execute_arrow(Some(&Field::new("", arrow_dt, true)), &mut ctx)
             .unwrap_err();
         assert!(
             error
@@ -452,7 +450,7 @@ mod tests {
 
         let err = struct_a
             .into_array()
-            .execute_arrow(Some(&arrow_dt), &mut ctx)
+            .execute_arrow(Some(&Field::new("", arrow_dt, true)), &mut ctx)
             .err()
             .unwrap();
         assert!(
@@ -499,7 +497,7 @@ mod tests {
         assert_eq!(
             &array
                 .into_array()
-                .execute_arrow(Some(&arrow_dtype), &mut ctx)?,
+                .execute_arrow(Some(&Field::new("", arrow_dtype, true)), &mut ctx)?,
             &arrow_array
         );
         Ok(())

@@ -4,6 +4,8 @@
 use crate::resident_session::NativeExecutionContext;
 use shardloom_core::native_io_decisions::NativeIoCapabilityDecisions;
 use std::fmt::Write as _;
+#[cfg(feature = "vortex-local-primitives")]
+use vortex::expr::ArrayExprExt as _;
 #[cfg(all(test, feature = "vortex-local-primitives"))]
 #[path = "local_primitives/admitted_context_tests.rs"]
 mod admitted_context_tests;
@@ -5170,27 +5172,75 @@ fn prepare_output_target(
     Ok(())
 }
 
+/// Keep a native projection over multiple chunks in the same admitted
+/// session as its input. The provider pushes `get_item` into the physical
+/// children, retaining their dictionaries and private value ownership.
+#[cfg(all(feature = "vortex-local-primitives", unix))]
+fn projected_native_field(
+    array: &vortex::array::ArrayRef,
+    column: &str,
+    session: &vortex::session::VortexSession,
+) -> Result<vortex::array::ArrayRef> {
+    use vortex::array::{arrays::ScalarFn, optimizer::ArrayOptimizer as _};
+    let field = logical_field_from_native_array(array, column)?;
+    if field.is::<ScalarFn>() {
+        field.optimize_ctx(session).map_err(vortex_error)
+    } else {
+        Ok(field)
+    }
+}
+
 #[cfg(feature = "vortex-local-primitives")]
 pub(crate) fn logical_field_from_native_array(
     array: &vortex::array::ArrayRef,
     column: &str,
 ) -> Result<vortex::array::ArrayRef> {
     use vortex::array::{
-        arrays::{Struct, struct_::StructArrayExt as _},
-        dtype::Nullability,
+        arrays::{
+            ScalarFn, Slice, Struct, scalar_fn::ScalarFnArrayExt as _, struct_::StructArrayExt as _,
+        },
+        dtype::{DType, Nullability},
     };
     use vortex::expr::{get_item, root};
 
-    // Physical child slots are not logical fields for chunked, constant, or
-    // expression arrays. A nonnullable physical Struct is the one exact direct
-    // accessor; get_item also applies parent validity for nullable structures.
-    if array.dtype().nullability() == Nullability::NonNullable
-        && let Some(struct_array) = array.as_opt::<Struct>()
-    {
-        return struct_array
-            .unmasked_field_by_name(column)
-            .cloned()
-            .map_err(vortex_error);
+    // A selection may still be a logical record when a native consumer
+    // asks for its keys. Follow only proven field forwarding and physical
+    // row intervals. Nullable parents must apply their own validity.
+    let mut record = array;
+    let mut start = 0usize;
+    for _ in 0..16 {
+        let DType::Struct(fields, Nullability::NonNullable) = record.dtype() else {
+            break;
+        };
+        if let Some(physical) = record.as_opt::<Struct>() {
+            let field = physical
+                .unmasked_field_by_name(column)
+                .map_err(vortex_error)?;
+            return if start == 0 && field.len() == array.len() {
+                Ok(field.clone())
+            } else {
+                field
+                    .slice(start..start + array.len())
+                    .map_err(vortex_error)
+            };
+        }
+        if let Some(slice) = record.as_opt::<Slice>() {
+            start += slice.slice_range().start;
+            let Some(Some(child)) = slice.slots().first() else {
+                break;
+            };
+            record = child;
+        } else if let Some(view) = record.as_opt::<ScalarFn>()
+            && view.scalar_fn().is::<vortex::functions::select::Select>()
+            && let Some(name) = fields.find(column).and_then(|i| fields.field_name(i))
+            && let Some(index) = view.scalar_fn().signature().forwarded_field(name)
+            && let Some(Some(child)) = record.slots().get(index)
+            && child.len() == record.len()
+        {
+            record = child;
+        } else {
+            break;
+        }
     }
     let projection = get_item(column, root())
         .bind(array.dtype())
@@ -10624,8 +10674,8 @@ fn fast_utf8_contains_fsst_matches(
     use vortex::array::IntoArray as _;
     use vortex::array::arrays::ConstantArray;
     use vortex::array::arrays::bool::BoolArrayExt as _;
-    use vortex::array::scalar_fn::fns::like::{LikeKernel, LikeOptions};
     use vortex::array::validity::Validity;
+    use vortex::functions::like::{LikeKernel, LikeOptions};
 
     let Some(fsst) = array.as_opt::<vortex::encodings::fsst::FSST>() else {
         return Ok(None);
@@ -13265,6 +13315,7 @@ fn stat_values_from_vortex_array(
         DType::Null
         | DType::Decimal(_, _)
         | DType::Binary(_)
+        | DType::FixedSizeBinary(..)
         | DType::Struct(_, _)
         | DType::List(_, _)
         | DType::Map(_, _)
@@ -13847,6 +13898,7 @@ fn shardloom_logical_dtype_from_vortex_dtype(
         vortex::array::dtype::DType::Null
         | vortex::array::dtype::DType::Decimal(_, _)
         | vortex::array::dtype::DType::Binary(_)
+        | vortex::array::dtype::DType::FixedSizeBinary(..)
         | vortex::array::dtype::DType::Struct(_, _)
         | vortex::array::dtype::DType::List(_, _)
         | vortex::array::dtype::DType::Map(_, _)
@@ -31662,10 +31714,8 @@ pub(crate) fn predicate_to_vortex_expr(
     predicate: &PredicateExpr,
     dtype: &vortex::array::dtype::DType,
     primitive_kind: VortexQueryPrimitiveKind,
-) -> Result<vortex::array::expr::Expression> {
-    use vortex::array::expr::{
-        and_collect, eq, gt, gt_eq, is_not_null, is_null, lit, lt, lt_eq, not_eq,
-    };
+) -> Result<vortex::expr::Expression> {
+    use vortex::expr::{and_collect, eq, gt, gt_eq, is_not_null, is_null, lit, lt, lt_eq, not_eq};
 
     match predicate {
         PredicateExpr::AlwaysTrue => Ok(lit(true)),
@@ -31730,8 +31780,8 @@ fn string_contains_to_vortex_expr(
     negated: bool,
     dtype: &vortex::array::dtype::DType,
     primitive_kind: VortexQueryPrimitiveKind,
-) -> Result<vortex::array::expr::Expression> {
-    use vortex::array::expr::{like, lit, not_like};
+) -> Result<vortex::expr::Expression> {
+    use vortex::expr::{like, lit, not_like};
 
     let (lhs, field_dtype) = predicate_field_expr(dtype, column.as_str(), primitive_kind)?;
     if !field_dtype.is_utf8() {
@@ -31758,8 +31808,8 @@ fn in_list_to_vortex_expr(
     negated: bool,
     dtype: &vortex::array::dtype::DType,
     primitive_kind: VortexQueryPrimitiveKind,
-) -> Result<vortex::array::expr::Expression> {
-    use vortex::array::expr::{and_collect, eq, is_not_null, is_null, lit, not, or_collect};
+) -> Result<vortex::expr::Expression> {
+    use vortex::expr::{and_collect, eq, is_not_null, is_null, lit, not, or_collect};
 
     let (lhs, field_dtype) = predicate_field_expr(dtype, column.as_str(), primitive_kind)?;
     let mut has_null_literal = false;
@@ -31834,9 +31884,9 @@ fn predicate_field_expr(
     dtype: &vortex::array::dtype::DType,
     column: &str,
     primitive_kind: VortexQueryPrimitiveKind,
-) -> Result<(vortex::array::expr::Expression, vortex::array::dtype::DType)> {
+) -> Result<(vortex::expr::Expression, vortex::array::dtype::DType)> {
     use vortex::array::dtype::DType;
-    use vortex::array::expr::{col, root};
+    use vortex::expr::{col, root};
 
     match dtype {
         DType::Primitive(_, _) if column == "value" => Ok((root(), dtype.clone())),
@@ -31865,9 +31915,9 @@ fn stat_value_to_vortex_literal(
     dtype: &vortex::array::dtype::DType,
     column: Option<&str>,
     primitive_kind: VortexQueryPrimitiveKind,
-) -> Result<vortex::array::expr::Expression> {
+) -> Result<vortex::expr::Expression> {
     use vortex::array::dtype::{DType, PType};
-    use vortex::array::expr::lit;
+    use vortex::expr::lit;
 
     match dtype {
         DType::Bool(_) => match value {

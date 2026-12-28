@@ -1,6 +1,10 @@
 # ShardLoom Arrow storage boundaries
 
-This directory contains the Apache-2.0 `vortex-arrow` 0.93.0 published registry
+The December 24 port marks null Arrow datums as scalars. The deep
+negative tests now use a valid Arrow interval because the provider accepts
+fixed-size binary leaves.
+
+This directory contains the Apache-2.0 `vortex-arrow` 0.97.0 published registry
 source. The provenance record binds its archive, complete member hashes and
 upstream license. The archive's lock is recorded but omitted; the workspace and
 reviewed standalone lockfiles control resolution. Publishing is disabled.
@@ -48,3 +52,11 @@ and `ArrowSession` / `ArrowExporter::execute_arrow` container import/export path
 `src/executor/{mod,dictionary,fixed_size_list,list,list_view,map,run_end,struct_}.rs`),
 verified with 128-KiB small-stack tests up to depth 2,048, shallow parity checks, and
 error-unwind assertions.
+
+## Dictionary export on Vortex 0.97
+
+ShardLoom drives child conversion through the existing heap frame stack.
+Chunk joins validate each source code in its own value domain before
+rebasing. A failed values conversion gets one attempt using the referenced
+rows, so an unused value outside the target range can be discarded. The
+packing frame has no retry. Final Arrow dictionaries use checked keys.

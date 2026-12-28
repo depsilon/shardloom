@@ -673,19 +673,26 @@ fn held_membership_moves_across_proven_inputs_and_stops_at_unchecked_values() {
 
 fn decimal_build(proven: bool, last: i128) -> super::super::super::Fixture {
     use super::super::super::Fixture;
-    use vortex::array::{
-        IntoArray as _, arrays::DecimalArray, dtype::DecimalDType, expr::stats::Stat,
-    };
+    use vortex::array::{IntoArray as _, arrays::DecimalArray, dtype::DecimalDType, stats::Stat};
 
     let amounts = StructArray::new(
         FieldNames::from(["entity", "amount"]),
         vec![
             PrimitiveArray::from_iter([2_u64, 1, 2, 3]).into_array(),
-            DecimalArray::from_option_iter(
-                [Some(270_i128), None, Some(-900), Some(last)],
-                DecimalDType::new(4, 2),
-            )
-            .into_array(),
+            if (-9999..=9999).contains(&last) {
+                DecimalArray::from_option_iter(
+                    [Some(270_i128), None, Some(-900), Some(last)],
+                    DecimalDType::new(4, 2),
+                )
+                .into_array()
+            } else {
+                // An unchecked stored value must fail when its first match is observed.
+                crate::native_provider_memory::decimal::fixture(
+                    vortex::buffer::Buffer::copy_from([270_i128, 0, -900, last]),
+                    DecimalDType::new(4, 2),
+                    Validity::from_iter([true, false, true, true]),
+                )
+            },
         ],
         4,
         Validity::NonNullable,

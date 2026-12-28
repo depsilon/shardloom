@@ -8,14 +8,12 @@ use crate::local_primitives::native_payload::{self, CopyPolicy};
 use std::sync::Arc;
 use vortex::{
     array::{
-        IntoArray as _, VortexSessionExecute as _,
-        arrays::ChunkedArray,
-        builtins::ArrayBuiltins as _,
-        memory::HostMemorySessionExt as _,
-        scalar_fn::fns::variant_get::{VariantGet, VariantGetOptions},
+        IntoArray as _, VortexSessionExecute as _, arrays::ChunkedArray,
+        builtins::ArrayBuiltins as _, memory::HostMemorySessionExt as _,
     },
-    arrow::ArrowSessionExt as _,
+    arrow::{ArrowSessionExt as _, ExecuteArrowExt as _},
     encodings::parquet_variant::{ParquetVariant, ParquetVariantArraySlotsExt as _},
+    functions::variant_get::{VariantGet, VariantGetOptions},
 };
 
 const CHUNK_ROWS: usize = 256;
@@ -150,8 +148,9 @@ fn normalize_storage(
     let field = arrow
         .to_arrow_field("variant", selected.dtype())
         .map_err(vortex_error)?;
-    let storage = arrow
-        .execute_arrow(selected.clone(), Some(&field), execution)
+    let storage = selected
+        .clone()
+        .execute_arrow(Some(&field), execution)
         .map_err(vortex_error)?;
     let input = arrow
         .from_arrow_array(storage, &field)

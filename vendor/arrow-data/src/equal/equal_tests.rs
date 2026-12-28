@@ -138,8 +138,7 @@ fn wrap_dict(child: ArrayData, nulls: Option<Vec<bool>>) -> ArrayData {
 
 fn wrap_union(child: ArrayData, mode: UnionMode) -> ArrayData {
     let len = child.len();
-    let fields: UnionFields = [(0_i8, Arc::new(Field::new("u", child.data_type().clone(), true)))]
-        .into_iter()
+    let fields: UnionFields = std::iter::once((0_i8, Arc::new(Field::new("u", child.data_type().clone(), true))))
         .collect();
     let type_ids = Buffer::from_slice_ref(vec![0_i8; len]);
     let buffers = match mode {

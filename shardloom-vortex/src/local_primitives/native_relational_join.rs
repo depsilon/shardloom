@@ -253,6 +253,7 @@ impl<'a> Join<'a> {
         context: &NativeExecutionContext<'_>,
     ) -> Result<std::ops::Range<usize>> {
         context.check_cancelled()?;
+        let array = super::native_local_selection::narrow_slices(array, context)?;
         let batch = Batch::new(array, &self.spec.right_keys, context)?;
         self.build_positions(batch.array.len())?;
         self.right.push(batch)

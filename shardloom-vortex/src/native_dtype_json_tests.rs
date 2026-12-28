@@ -51,7 +51,11 @@ fn wrap(kind: &str, child: DType, nullable: Nullability) -> DType {
             UnionVariants::try_new(["é\\\""].into(), vec![child], vec![255]).unwrap(),
             nullable,
         ),
-        "extension" => DType::Extension(ExtDType::<Plain>::try_new(0, child).unwrap().erased()),
+        "extension" => DType::Extension(
+            ExtDType::<Plain>::try_from_storage(0, child)
+                .unwrap()
+                .erased(),
+        ),
         _ => panic!("unknown native JSON test shape"),
     }
 }
@@ -59,19 +63,23 @@ fn wrap(kind: &str, child: DType, nullable: Nullability) -> DType {
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
 struct Plain;
 impl ExtVTable for Plain {
-    type Metadata = u8;
+    type Metadata = DType;
+    type StoredMetadata = u8;
     type NativeValue<'a> = &'a ScalarValue;
     fn id(&self) -> ExtId {
         ExtId::new("test.native_json.é\"")
     }
-    fn serialize_metadata(&self, _: &u8) -> VortexResult<Vec<u8>> {
+    fn serialize_metadata(&self, _: &DType) -> VortexResult<Vec<u8>> {
         Ok(vec![0, 255, 13, 10])
     }
     fn deserialize_metadata(&self, _: &[u8]) -> VortexResult<u8> {
         Ok(0)
     }
-    fn validate_dtype(_: &ExtDType<Self>) -> VortexResult<()> {
-        Ok(())
+    fn metadata_from_storage(&self, _: u8, storage: &DType) -> VortexResult<DType> {
+        Ok(storage.clone())
+    }
+    fn storage_dtype(metadata: &DType) -> DType {
+        metadata.clone()
     }
     fn unpack_native<'a>(
         _: &'a ExtDType<Self>,
@@ -184,12 +192,13 @@ impl fmt::Display for Metadata {
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
 struct Recording;
 impl ExtVTable for Recording {
-    type Metadata = Metadata;
+    type Metadata = crate::native_extensions::Declaration<Metadata>;
+    type StoredMetadata = Metadata;
     type NativeValue<'a> = &'a ScalarValue;
     fn id(&self) -> ExtId {
         ExtId::new("test.native_json.order")
     }
-    fn serialize_metadata(&self, metadata: &Metadata) -> VortexResult<Vec<u8>> {
+    fn serialize_metadata(&self, metadata: &Self::Metadata) -> VortexResult<Vec<u8>> {
         metadata.events.lock().unwrap().push(metadata.id);
         if metadata.fail {
             return Err(vortex_err!("metadata failure {}", metadata.id));
@@ -199,8 +208,18 @@ impl ExtVTable for Recording {
     fn deserialize_metadata(&self, _: &[u8]) -> VortexResult<Metadata> {
         Err(vortex_err!("test has no metadata reader"))
     }
-    fn validate_dtype(_: &ExtDType<Self>) -> VortexResult<()> {
-        Ok(())
+    fn metadata_from_storage(
+        &self,
+        logical: Self::StoredMetadata,
+        storage: &DType,
+    ) -> VortexResult<Self::Metadata> {
+        Ok(crate::native_extensions::Declaration {
+            logical,
+            storage: storage.clone(),
+        })
+    }
+    fn storage_dtype(metadata: &Self::Metadata) -> DType {
+        metadata.storage.clone()
     }
     fn unpack_native<'a>(
         _: &'a ExtDType<Self>,
@@ -213,7 +232,7 @@ impl ExtVTable for Recording {
 fn recorded(events: &Arc<Mutex<Vec<u8>>>, fail: bool) -> DType {
     let extension = |id, child| {
         DType::Extension(
-            ExtDType::<Recording>::try_new(
+            ExtDType::<Recording>::try_from_storage(
                 Metadata {
                     id,
                     fail: fail && id == 3,

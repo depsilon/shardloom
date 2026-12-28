@@ -1,6 +1,7 @@
 //! Receiving ownership for encoded Zstd frame tables and payloads.
 
 use super::*;
+use vortex::array::optimizer::ArrayOptimizer as _;
 use vortex::encodings::zstd::{Zstd, ZstdData};
 
 fn owned_source(producer: &ResidentVortexSession, dictionary: bool) -> ArrayRef {
@@ -18,7 +19,9 @@ fn owned_source(producer: &ResidentVortexSession, dictionary: bool) -> ArrayRef 
                 .map_err(native_error)?
                 .into_array()
                 .slice(11..207)
+                .and_then(|slice| slice.optimize_ctx(context.native_session()))
                 .map_err(native_error)?;
+            assert!(column.is::<Zstd>());
             Ok(record(column))
         })
         .unwrap()

@@ -5,13 +5,11 @@ use serde::{Deserialize as _, Deserializer as _};
 use serde_json::{Map, Value, value::RawValue};
 use shardloom_core::Result;
 use shardloom_exec::live_memory::{LiveMemoryPool, MemoryLease};
-use vortex::array::{
-    dtype::{
-        DType, DecimalDType, FieldNames, Nullability, PType, StructFields,
-        extension::{ExtDType, ExtVTable},
-    },
-    extension::datetime::{Date, Time, Timestamp},
+use vortex::array::dtype::{
+    DType, DecimalDType, FieldNames, Nullability, PType, StructFields,
+    extension::{ExtDType, ExtVTable},
 };
+use vortex::extension::datetime::{Date, Time, Timestamp};
 
 use super::{native_typed_input::failed, vortex_error};
 
@@ -328,7 +326,7 @@ fn binary_object_dtype(value: &Value, depth: usize, nodes: &mut usize) -> Result
         return Err(failed("invalid binary-object metadata"));
     }
     let storage = dtype(&fields["storage_dtype"], depth, nodes)?;
-    ExtDType::<crate::native_binary_type::BinaryObjectType>::try_new(
+    ExtDType::<crate::native_binary_type::BinaryObjectType>::try_from_storage(
         crate::native_binary_type::Metadata,
         storage,
     )
@@ -353,7 +351,7 @@ fn embedding_dtype(value: &Value, depth: usize, nodes: &mut usize) -> Result<DTy
         .deserialize_metadata(&metadata)
         .map_err(vortex_error)?;
     Ok(DType::Extension(
-        ExtDType::<crate::native_embedding::Embedding>::try_new(metadata, storage)
+        ExtDType::<crate::native_embedding::Embedding>::try_from_storage(metadata, storage)
             .map_err(vortex_error)?
             .erased(),
     ))
@@ -376,7 +374,7 @@ fn tensor_dtype(value: &Value, depth: usize, nodes: &mut usize) -> Result<DType>
         .deserialize_metadata(&metadata)
         .map_err(vortex_error)?;
     Ok(DType::Extension(
-        ExtDType::<crate::native_tensor::FixedShapeTensor>::try_new(metadata, storage)
+        ExtDType::<crate::native_tensor::FixedShapeTensor>::try_from_storage(metadata, storage)
             .map_err(vortex_error)?
             .erased(),
     ))
@@ -399,9 +397,11 @@ fn variable_tensor_dtype(value: &Value, depth: usize, nodes: &mut usize) -> Resu
         .deserialize_metadata(&metadata)
         .map_err(vortex_error)?;
     Ok(DType::Extension(
-        ExtDType::<crate::native_variable_tensor::VariableShapeTensor>::try_new(metadata, storage)
-            .map_err(vortex_error)?
-            .erased(),
+        ExtDType::<crate::native_variable_tensor::VariableShapeTensor>::try_from_storage(
+            metadata, storage,
+        )
+        .map_err(vortex_error)?
+        .erased(),
     ))
 }
 
@@ -534,7 +534,7 @@ fn temporal_dtype(value: &Value) -> Result<DType> {
                 ));
             }
             DType::Extension(
-                ExtDType::<$ty>::try_new(decoded, storage)
+                ExtDType::<$ty>::try_from_storage(decoded, storage)
                     .map_err(vortex_error)?
                     .erased(),
             )

@@ -475,6 +475,7 @@ mod tests {
                 VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(1, 2).unwrap(),
             );
             let session = VortexSession::default().with_handle(runtime.handle());
+            crate::native_provider_memory::decimal::register(&session);
             let mut file = fs::File::create(fixture.path()).unwrap();
             let mut writer = session
                 .write_options()
@@ -659,11 +660,15 @@ mod tests {
     fn prepared_distinct_limits_do_not_extract_unobserved_invalid_keys() {
         use super::super::prepared_unary::prepare_unary;
         use shardloom_exec::compute_pool::CancellationToken;
-        use vortex::array::{arrays::DecimalArray, dtype::DecimalDType};
+        use vortex::array::dtype::DecimalDType;
 
         let array = StructArray::new(
             FieldNames::from(["key"]),
-            vec![DecimalArray::from_iter([1_i128, 999, 2], DecimalDType::new(2, 0)).into_array()],
+            vec![crate::native_provider_memory::decimal::fixture(
+                vortex::buffer::Buffer::copy_from([1_i128, 999, 2]),
+                DecimalDType::new(2, 0),
+                Validity::NonNullable,
+            )],
             3,
             Validity::NonNullable,
         )

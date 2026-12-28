@@ -143,6 +143,10 @@ fn run<'a, const DETAILED: bool>(
                         matches!(value, ScalarValue::Utf8(_)),
                         "utf8 dtype expected Utf8 value, got {shown}"
                     ),
+                    DType::FixedSizeBinary(size, _) => require!(
+                        matches!(value, ScalarValue::Binary(bytes) if bytes.len() == *size as usize),
+                        "fixed-size binary dtype expected {size} bytes, got {shown}"
+                    ),
                     DType::Binary(_) => require!(
                         matches!(value, ScalarValue::Binary(_)),
                         "binary dtype expected Binary value, got {shown}"

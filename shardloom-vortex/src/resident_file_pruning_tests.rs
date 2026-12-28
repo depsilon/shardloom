@@ -10,11 +10,11 @@ use vortex::{
         IntoArray as _,
         arrays::{DictArray, PrimitiveArray, StructArray, VarBinViewArray},
         dtype::FieldNames,
-        expr::{
-            Expression, and, byte_length, eq, get_item, gt, gt_eq, is_not_null, is_null, like, lit,
-            lt, lt_eq, root,
-        },
         validity::Validity,
+    },
+    expr::{
+        Expression, and, byte_length, eq, get_item, gt, gt_eq, is_not_null, is_null, like, lit, lt,
+        lt_eq, root,
     },
     file::WriteOptionsSessionExt as _,
     layout::{

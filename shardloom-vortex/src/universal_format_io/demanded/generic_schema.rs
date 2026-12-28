@@ -60,7 +60,7 @@ impl Projected {
 /// A projected or retained schema can own arbitrary user metadata in
 /// addition to the individual fields. Count both strings and map storage.
 pub(in crate::universal_format_io::demanded) fn metadata_bytes(source: &SchemaRef) -> Result<u64> {
-    let capacity = mul(source.metadata().capacity() as u64, 128)?;
+    let capacity = mul(source.metadata().len() as u64, 128)?;
     source
         .metadata()
         .iter()
@@ -69,8 +69,8 @@ pub(in crate::universal_format_io::demanded) fn metadata_bytes(source: &SchemaRe
         })
 }
 
-/// Arrow projection shares fields but creates a field-reference table and
-/// clones schema metadata. Admit those structures before calling the provider.
+/// Projection shares fields and immutable metadata. Charge the reference
+/// table and the retained map for as long as the projection may own them.
 /// Complete projections can reuse the already admitted source schema.
 pub(super) fn project(
     source: &SchemaRef,

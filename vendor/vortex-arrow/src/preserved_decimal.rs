@@ -7,10 +7,10 @@ use arrow_array::Array;
 use arrow_array::cast::AsArray;
 use arrow_array::types::{Decimal32Type, Decimal64Type, Decimal128Type, Decimal256Type};
 use arrow_schema::DataType;
-use vortex_array::arrays::DecimalArray;
+use vortex_array::ArrayRef;
+use vortex_array::arrays::decimal::StoredDecimalArray;
 use vortex_array::buffer::BufferHandle;
 use vortex_array::dtype::{DecimalDType, DecimalType};
-use vortex_array::{ArrayRef, IntoArray};
 use vortex_buffer::Buffer;
 use vortex_error::{VortexResult, vortex_bail};
 
@@ -23,13 +23,12 @@ pub(crate) fn from_arrow(array: &dyn Array, nullable: bool) -> VortexResult<Arra
             // Byte ownership preserves the sliced Arrow allocation, including
             // Decimal256, without casting between native integer types.
             let values = Buffer::from_arrow_scalar_buffer(decimal.values().clone());
-            DecimalArray::try_new_handle(
+            StoredDecimalArray::from_storage(
                 BufferHandle::new_host(values.into_byte_buffer()),
                 DecimalType::$physical,
                 dtype,
                 validity,
             )
-            .map(IntoArray::into_array)
         }};
     }
     match array.data_type() {
@@ -48,12 +47,13 @@ mod tests {
     use arrow_array::{Array as _, ArrayRef as ArrowArrayRef, Decimal128Array, StructArray};
     use arrow_schema::{DataType, Field};
     use vortex_array::VortexSessionExecute;
+    use vortex_array::arrays::decimal::StoredDecimal;
     use vortex_array::arrays::struct_::StructArrayExt;
     use vortex_array::arrays::{Decimal, Struct};
     use vortex_array::dtype::DecimalType;
     use vortex_session::VortexSession;
 
-    use crate::ArrowSession;
+    use crate::ArrowSessionExt;
 
     macro_rules! check {
         ($name:ident, $array:ty, $value:expr, $physical:ident) => {
@@ -66,11 +66,12 @@ mod tests {
                 let data = input.to_data();
                 let pointer = input.values().as_ptr().cast::<u8>();
                 let input: ArrowArrayRef = Arc::new(input);
-                let original = ArrowSession::default();
+                let owner = VortexSession::empty();
+                let original = owner.arrow();
                 let scoped = original.with_preserved_decimal_storage();
                 assert!(original.from_arrow_array(Arc::clone(&input), true).is_err());
                 let result = scoped.from_arrow_array(Arc::clone(&input), true).unwrap();
-                let decimal = result.as_::<Decimal>();
+                let decimal = result.as_::<StoredDecimal>();
                 assert_eq!(result.len(), 2);
                 assert_eq!(decimal.values_type(), DecimalType::$physical);
                 assert_eq!(decimal.buffer_handle().as_host().as_ptr(), pointer);
@@ -116,6 +117,23 @@ mod tests {
     );
 
     #[test]
+    fn canonical_storage_uses_the_standard_decimal_encoding() {
+        let input = Decimal128Array::from(vec![i128::MAX / 10, -9])
+            .with_precision_and_scale(38, 0)
+            .unwrap();
+        let pointer = input.values().as_ptr().cast::<u8>();
+        let result = VortexSession::empty()
+            .arrow()
+            .with_preserved_decimal_storage()
+            .from_arrow_array(Arc::new(input), false)
+            .unwrap();
+        let leaf = result.as_::<Decimal>();
+        assert_eq!(leaf.values_type(), DecimalType::I128);
+        assert_eq!(leaf.buffer_handle().as_host().as_ptr(), pointer);
+        assert_eq!(leaf.buffer::<i128>().as_slice(), &[i128::MAX / 10, -9]);
+    }
+
+    #[test]
     fn preserved_decimal_policy_recurses_without_mutating_default_session() {
         let values = Decimal128Array::from(vec![123i128, 9])
             .with_precision_and_scale(2, 0)
@@ -126,7 +144,8 @@ mod tests {
             vec![Arc::new(values)],
             Some(vec![false, true].into()),
         ));
-        let session = ArrowSession::default();
+        let owner = VortexSession::empty();
+        let session = owner.arrow();
         assert!(session.from_arrow_array(Arc::clone(&input), true).is_err());
         let result = session
             .with_preserved_decimal_storage()
@@ -134,7 +153,7 @@ mod tests {
             .unwrap();
         let structure = result.as_::<Struct>();
         let child = structure.unmasked_field(0);
-        let decimal = child.as_::<Decimal>();
+        let decimal = child.as_::<StoredDecimal>();
         assert_eq!(decimal.values_type(), DecimalType::I128);
         assert_eq!(decimal.buffer_handle().as_host().as_ptr(), pointer);
         assert_eq!(decimal.buffer::<i128>().as_slice(), &[123, 9]);

@@ -44,18 +44,16 @@ fn native_builder_fixed_width_admission_precedes_unowned_upstream_builder() {
             BoolArray::new(BitBuffer::new_unset(5), Validity::NonNullable).into_array(),
         ]),
         chunks(vec![
-            DecimalArray::new(
+            crate::native_provider_memory::decimal::fixture(
                 buffer![123i128],
                 DecimalDType::new(18, 2),
                 Validity::NonNullable,
-            )
-            .into_array(),
-            DecimalArray::new(
+            ),
+            crate::native_provider_memory::decimal::fixture(
                 buffer![-456i128],
                 DecimalDType::new(18, 2),
                 Validity::NonNullable,
-            )
-            .into_array(),
+            ),
         ]),
     ];
     for input in cases {
@@ -287,12 +285,11 @@ fn native_builder_constant_validity_releases_unused_bitmap_credit() {
         let cases = [
             PrimitiveArray::new(buffer![7i32; 17], validity.clone()).into_array(),
             BoolArray::new(BitBuffer::new_set(17), validity.clone()).into_array(),
-            DecimalArray::new(
+            crate::native_provider_memory::decimal::fixture(
                 buffer![7i128; 17],
                 DecimalDType::new(38, 2),
                 validity.clone(),
-            )
-            .into_array(),
+            ),
         ];
         for (source, data_size) in cases.into_iter().zip([17 * 4, 3, 17 * 16]) {
             let input = chunks(vec![
@@ -407,8 +404,11 @@ fn native_builder_preserves_float_bits_and_widest_decimal_payload() {
     let large = i256::from_parts(17, 1 << 70);
     let dtype = DecimalDType::new(76, -2);
     let expected = [large, -large, i256::from_i128(0)];
-    let source = DecimalArray::new(expected.into_iter().collect(), dtype, Validity::NonNullable)
-        .into_array();
+    let source = crate::native_provider_memory::decimal::fixture(
+        expected.into_iter().collect(),
+        dtype,
+        Validity::NonNullable,
+    );
     let input = chunks(vec![
         source.slice(0..1).unwrap(),
         source.slice(1..3).unwrap(),

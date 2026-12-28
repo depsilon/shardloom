@@ -103,6 +103,7 @@ fn display(mut work: Work<'_>, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 }
                 DType::Utf8(nullable) => output.write(format_args!("utf8{nullable}"))?,
                 DType::Binary(nullable) => output.write(format_args!("binary{nullable}"))?,
+                DType::FixedSizeBinary(size, nullable) => output.write(format_args!("fixed_size_binary[{size}]{nullable}"))?,
                 DType::Variant(nullable) => output.write(format_args!("variant{nullable}"))?,
                 DType::List(child, nullable) => {
                     output.write(format_args!("list("))?;
@@ -366,6 +367,7 @@ enum ShallowDebug<'a> {
     Decimal(&'a DecimalDType, &'a Nullability),
     Utf8(&'a Nullability),
     Binary(&'a Nullability),
+    FixedSizeBinary(&'a u32, &'a Nullability),
     List(&'a DType, &'a Nullability),
     FixedSizeList(&'a DType, &'a u32, &'a Nullability),
     Map(&'a MapDType, &'a Nullability),
@@ -396,6 +398,7 @@ impl fmt::Debug for DType {
             Self::Decimal(decimal, nullable) => ShallowDebug::Decimal(decimal, nullable),
             Self::Utf8(nullable) => ShallowDebug::Utf8(nullable),
             Self::Binary(nullable) => ShallowDebug::Binary(nullable),
+            Self::FixedSizeBinary(size, nullable) => ShallowDebug::FixedSizeBinary(size,nullable),
             Self::List(child, nullable) => ShallowDebug::List(child, nullable),
             Self::FixedSizeList(child, size, nullable) => {
                 ShallowDebug::FixedSizeList(child, size, nullable)

@@ -140,7 +140,8 @@ impl Hash for Embedding {
 }
 
 impl ExtVTable for Embedding {
-    type Metadata = Metadata;
+    type Metadata = crate::native_extensions::Declaration<Metadata>;
+    type StoredMetadata = Metadata;
     type NativeValue<'a> = &'a ScalarValue;
 
     fn id(&self) -> ExtId {
@@ -148,7 +149,7 @@ impl ExtVTable for Embedding {
         *NAME
     }
 
-    fn serialize_metadata(&self, metadata: &Metadata) -> VortexResult<Vec<u8>> {
+    fn serialize_metadata(&self, metadata: &Self::Metadata) -> VortexResult<Vec<u8>> {
         Ok(metadata.as_str().as_bytes().to_vec())
     }
 
@@ -191,9 +192,22 @@ impl ExtVTable for Embedding {
         Ok(metadata)
     }
 
-    fn validate_dtype(dtype: &ExtDType<Self>) -> VortexResult<()> {
+    fn metadata_from_storage(
+        &self,
+        logical: Self::StoredMetadata,
+        storage: &DType,
+    ) -> VortexResult<Self::Metadata> {
+        Ok(crate::native_extensions::Declaration {
+            logical,
+            storage: storage.clone(),
+        })
+    }
+    fn storage_dtype(metadata: &Self::Metadata) -> DType {
+        metadata.storage.clone()
+    }
+    fn validate_metadata(metadata: &Self::Metadata) -> VortexResult<()> {
         vortex_ensure!(
-            matches!(dtype.storage_dtype(), DType::FixedSizeList(child, size, _)
+            matches!(&metadata.storage, DType::FixedSizeList(child, size, _)
             if *size > 0 && matches!(child.as_ref(), DType::Primitive(PType::F16 | PType::F32 | PType::F64, _))),
             "embedding storage requires a positive fixed-size Float16/Float32/Float64 list"
         );
@@ -265,7 +279,13 @@ mod tests {
             metadata.as_str(),
             r#"{"normalization":null,"space_id":"未知 Ω","version":1}"#
         );
-        let bytes = Embedding::default().serialize_metadata(&metadata).unwrap();
+        let storage = DType::FixedSizeList(
+            DType::Primitive(PType::F32, Nullability::NonNullable).into(),
+            8,
+            Nullability::Nullable,
+        );
+        let declared = ExtDType::<Embedding>::try_from_storage(metadata.clone(), storage).unwrap();
+        let bytes = declared.serialize_metadata().unwrap();
         assert_eq!(
             Embedding::default().deserialize_metadata(&bytes).unwrap(),
             metadata
@@ -333,9 +353,12 @@ mod tests {
                             outer,
                         );
                         let dtype = DType::Extension(
-                            ExtDType::<Embedding>::try_new(metadata.clone(), storage.clone())
-                                .unwrap()
-                                .erased(),
+                            ExtDType::<Embedding>::try_from_storage(
+                                metadata.clone(),
+                                storage.clone(),
+                            )
+                            .unwrap()
+                            .erased(),
                         );
                         assert_eq!(super::storage(&dtype), Some(&storage));
                         assert_eq!(dtype.nullability(), outer);
@@ -362,7 +385,7 @@ mod tests {
                 Nullability::Nullable,
             ),
         ] {
-            assert!(ExtDType::<Embedding>::try_new(metadata.clone(), storage).is_err());
+            assert!(ExtDType::<Embedding>::try_from_storage(metadata.clone(), storage).is_err());
         }
     }
 }

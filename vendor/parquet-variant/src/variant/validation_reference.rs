@@ -15,7 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Frozen recursive validation oracle from parquet-variant 59.3.2.
+//! Frozen recursive validation oracle from parquet-variant 60.2.0.
+//! Source src/variant.rs (00bf76a7091c39fa153e66c3f5369327615bf1155ee5a5a0bb00f0bc78b6d56c).
 
 use super::*;
 
@@ -25,14 +26,23 @@ impl<'m, 'v> Variant<'m, 'v> {
         metadata: VariantMetadata<'m>,
         value: &'v [u8],
     ) -> Result<Self, ArrowError> {
-        Self::try_new_with_metadata_and_shallow_validation(metadata, value)?.with_full_validation_reference()
+        Self::try_new_with_metadata_at_depth_reference(metadata, value, 0)
     }
 
-    pub(crate) fn with_full_validation_reference(self) -> Result<Self, ArrowError> {
+    pub(crate) fn try_new_with_metadata_at_depth_reference(
+        metadata: VariantMetadata<'m>,
+        value: &'v [u8],
+        depth: usize,
+    ) -> Result<Self, ArrowError> {
+        Self::try_new_with_metadata_and_shallow_validation(metadata, value)?
+            .with_full_validation_at_depth_reference(depth)
+    }
+
+    pub(crate) fn with_full_validation_at_depth_reference(self, depth: usize) -> Result<Self, ArrowError> {
         use Variant::*;
         match self {
-            List(list) => list.with_full_validation_reference().map(List),
-            Object(obj) => obj.with_full_validation_reference().map(Object),
+            List(list) => list.with_full_validation_at_depth_reference(depth).map(List),
+            Object(obj) => obj.with_full_validation_at_depth_reference(depth).map(Object),
             _ => Ok(self),
         }
     }

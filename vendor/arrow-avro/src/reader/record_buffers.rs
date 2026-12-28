@@ -41,7 +41,7 @@ impl<T: Copy> Values<T> {
                 "Avro decoder memory must be attached before decoding",
             ));
         }
-        self.memory = memory.clone();
+        self.memory.clone_from(memory);
         Ok(())
     }
 
@@ -67,12 +67,11 @@ impl<T: Copy> Values<T> {
             return Ok(());
         }
         let hint = std::mem::take(&mut self.first_capacity);
-        if hint > required {
-            if let (Some(memory), Some(bytes)) = (&self.memory, hint.checked_mul(size_of::<T>())) {
-                if let Some(credit) = memory.try_reserve_output(bytes)? {
-                    return self.replace(hint, Some(credit));
-                }
-            }
+        if hint > required
+            && let (Some(memory), Some(bytes)) = (&self.memory, hint.checked_mul(size_of::<T>()))
+            && let Some(credit) = memory.try_reserve_output(bytes)?
+        {
+            return self.replace(hint, Some(credit));
         }
         let capacity = required.max(
             self.values
@@ -122,10 +121,9 @@ impl<T: Copy> Values<T> {
         Ok(())
     }
 
-    pub(crate) fn extend(&mut self, values: impl IntoIterator<Item = T>) -> Result<(), AvroError> {
-        for value in values {
-            self.push(value)?;
-        }
+    pub(crate) fn extend_repeat(&mut self, count: usize, value: T) -> Result<(), AvroError> {
+        self.reserve(count)?;
+        self.values.resize(self.values.len() + count, value);
         Ok(())
     }
 
@@ -191,7 +189,7 @@ impl Bits {
     pub(crate) fn append(&mut self, value: bool) -> Result<(), AvroError> {
         self.append_n(1, value)
     }
-    fn append_n(&mut self, count: usize, value: bool) -> Result<(), AvroError> {
+    pub(crate) fn append_n(&mut self, count: usize, value: bool) -> Result<(), AvroError> {
         let length = self
             .length
             .checked_add(count)
@@ -229,13 +227,20 @@ impl Nulls {
         if self.length != 0 {
             return Err(invalid("Avro null memory must precede decoding"));
         }
-        self.memory = memory.clone();
+        self.memory.clone_from(memory);
         Ok(())
     }
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.length
+    }
     pub(crate) fn append(&mut self, value: bool) -> Result<(), AvroError> {
+        self.append_n(1, value)
+    }
+    pub(crate) fn append_n(&mut self, count: usize, value: bool) -> Result<(), AvroError> {
         let length = self
             .length
-            .checked_add(1)
+            .checked_add(count)
             .ok_or_else(|| invalid("Avro null length overflow"))?;
         if !value && self.bits.is_none() {
             let mut bits = Bits::new();
@@ -244,7 +249,7 @@ impl Nulls {
             self.bits = Some(bits);
         }
         if let Some(bits) = &mut self.bits {
-            bits.append(value)?;
+            bits.append_n(count, value)?;
         }
         self.length = length;
         Ok(())
@@ -317,8 +322,8 @@ impl<T: ArrowPrimitiveType> PrimitiveBuilder<T> {
     pub(crate) fn append_value(&mut self, value: T::Native) -> Result<(), AvroError> {
         self.values.push(value)
     }
-    pub(crate) fn append_null(&mut self) -> Result<(), AvroError> {
-        self.values.push(T::Native::default())
+    pub(crate) fn append_nulls(&mut self, count: usize) -> Result<(), AvroError> {
+        self.values.extend_repeat(count, T::Native::default())
     }
     pub(crate) fn finish(&mut self) -> PrimitiveArray<T> {
         PrimitiveArray::new(ScalarBuffer::from(self.values.take_buffer()), None)

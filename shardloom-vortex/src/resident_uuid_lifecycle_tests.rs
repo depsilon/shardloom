@@ -60,9 +60,9 @@ fn native_uuid_arrow_empty_invalid_declarations_fail_before_publication() {
     let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
     let canonical = crate::native_uuid::arrow::field("id", true);
     let mut versioned = canonical.metadata().clone();
-    versioned.insert("ARROW:extension:metadata".into(), "4".into());
+    versioned.insert("ARROW:extension:metadata", "4");
     let mut foreign = canonical.metadata().clone();
-    foreign.insert("ARROW:extension:name".into(), "other.uuid".into());
+    foreign.insert("ARROW:extension:name", "other.uuid");
     for field in [
         canonical.clone().with_metadata(versioned),
         canonical.clone().with_metadata(foreign),

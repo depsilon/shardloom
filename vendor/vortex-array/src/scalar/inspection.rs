@@ -89,6 +89,7 @@ pub(super) fn is_zero(mut current: Value<'_>) -> Option<bool> {
             DType::Decimal(..) => value.as_decimal().is_zero(),
             DType::Utf8(_) => value.as_utf8().is_empty(),
             DType::Binary(_) => value.as_binary().is_empty(),
+            DType::FixedSizeBinary(..) => value.as_binary().iter().all(|&byte| byte == 0),
             DType::List(..) | DType::Map(..) => value.as_list().is_empty(),
             DType::FixedSizeList(child, size, _) => {
                 let values = value.as_list();
@@ -215,6 +216,7 @@ pub(super) fn approx_nbytes(mut current: Value<'_>) -> usize {
             }
             DType::Utf8(_) => value.map_or(0, |value| value.as_utf8().len()),
             DType::Binary(_) => value.map_or(0, |value| value.as_binary().len()),
+            DType::FixedSizeBinary(size, _) => *size as usize,
             DType::List(child, _) | DType::FixedSizeList(child, _, _) => {
                 let values = value.map_or(&[][..], ScalarValue::as_list);
                 // elements() originally constructs every child before any

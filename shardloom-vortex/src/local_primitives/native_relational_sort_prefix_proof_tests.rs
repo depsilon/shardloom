@@ -5,8 +5,8 @@ use crate::local_primitives::{logical_field_from_native_array, native_relational
 use vortex::array::{
     arrays::{ExtensionArray, Primitive, VarBinViewArray},
     dtype::Nullability,
-    extension::datetime::{Date, TimeUnit, Timestamp},
 };
+use vortex::extension::datetime::{Date, TimeUnit, Timestamp};
 
 #[path = "native_relational_sort_batch_tests.rs"]
 mod batch_tests;

@@ -318,9 +318,7 @@ pub trait HostMemorySessionExt: SessionExt {
     /// returning it for chaining.
     fn with_host_allocator(self, allocator: HostAllocatorRef) -> VortexSession {
         let session = self.session();
-        session
-            .get_mut::<HostMemorySession>()
-            .set_host_allocator(allocator);
+        session.register(HostMemorySession::new(allocator));
         session
     }
 }

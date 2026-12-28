@@ -8,8 +8,8 @@ use serde_json::{Value, json};
 use vortex::array::{
     arrays::{DecimalArray, ExtensionArray, ListViewArray, VarBinArray},
     dtype::DecimalDType,
-    extension::datetime::{Date, TimeUnit, Timestamp},
 };
+use vortex::extension::datetime::{Date, TimeUnit, Timestamp};
 
 #[cfg(feature = "universal-format-io")]
 #[path = "local_primitive_relational_typed_io_tests.rs"]
@@ -247,11 +247,12 @@ fn native_typed_payload_schema_rejects_other_metadata_and_decimal_domains() {
 
 #[test]
 fn native_typed_payload_decimal_precision_is_checked_after_selection() {
-    let input = DecimalArray::from_option_iter(
-        [Some(9i128), Some(10), Some(-9), None],
+    // Keep the invalid coefficient in storage until selection validates it.
+    let input = crate::native_provider_memory::decimal::fixture(
+        vec![9i128, 10, -9, 0].into(),
         DecimalDType::new(1, 1),
-    )
-    .into_array();
+        Validity::from_iter([true, true, true, false]),
+    );
     let session = ResidentVortexSession::new(1 << 20, 1).unwrap();
     let select = |rows: &[usize]| {
         session.with_native_execution_context(&CancellationToken::default(), |context| {

@@ -1,19 +1,7 @@
-// Licensed to the Apache Software Foundation (ASF) under one
-// or more contributor license agreements.  See the NOTICE file
-// distributed with this work for additional information
-// regarding copyright ownership.  The ASF licenses this file
-// to you under the Apache License, Version 2.0 (the
-// "License"); you may not use this file except in compliance
-// with the License.  You may obtain a copy of the License at
-//
-//   http://www.apache.org/licenses/LICENSE-2.0
-//
-// Unless required by applicable law or agreed to in writing,
-// software distributed under the License is distributed on an
-// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
-// KIND, either express or implied.  See the License for the
-// specific language governing permissions and limitations
-// under the License.
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
+// SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
+// Modified by ShardLoom. See README.shardloom.md for the local changes.
 
 use arrow_schema::{DataType, UnionMode};
 
@@ -47,7 +35,7 @@ pub(super) fn push_union_equal<'a>(
             if lhs_type_id_range != rhs_type_id_range {
                 return false;
             }
-            step_sparse_union_children(slice, 0, stack)
+            step_sparse_union_runs(slice, 0, stack)
         }
         _ => unimplemented!(
             "Logical equality not yet implemented between dense and sparse union arrays"
@@ -97,34 +85,32 @@ pub(super) fn step_dense_union_rows<'a>(
     true
 }
 
-pub(super) fn step_sparse_union_children<'a>(
+pub(super) fn step_sparse_union_runs<'a>(
     slice: EqualSlice<'a>,
-    child_idx: usize,
+    row_idx: usize,
     stack: &mut Vec<EqualFrame<'a>>,
 ) -> bool {
-    let EqualSlice {
-        lhs,
-        rhs,
-        lhs_start,
-        rhs_start,
-        len,
-    } = slice;
-    let num_children = lhs.child_data().len();
-    if child_idx >= num_children {
+    if row_idx >= slice.len {
         return true;
     }
-    if child_idx + 1 < num_children {
-        stack.push(EqualFrame::SparseUnionChildren {
-            slice,
-            child_idx: child_idx + 1,
-        });
+    let EqualSlice { lhs, rhs, lhs_start, rhs_start, len } = slice;
+    let DataType::Union(fields, UnionMode::Sparse) = lhs.data_type() else {
+        unreachable!()
+    };
+    // Only the active child is logical data. Both tags and field types
+    // already matched. Compare an entire contiguous run in one frame.
+    let tags = &lhs.buffer::<i8>(0)[lhs_start + row_idx..lhs_start + len];
+    let run = tags.iter().take_while(|tag| **tag == tags[0]).count();
+    let index = fields.iter().position(|(id, _)| id == tags[0]).unwrap();
+    if row_idx + run < len {
+        stack.push(EqualFrame::SparseUnionRuns { slice, row_idx: row_idx + run });
     }
     stack.push(EqualFrame::Range(EqualSlice {
-        lhs: &lhs.child_data()[child_idx],
-        rhs: &rhs.child_data()[child_idx],
-        lhs_start: lhs_start + lhs.offset(),
-        rhs_start: rhs_start + rhs.offset(),
-        len,
+        lhs: &lhs.child_data()[index],
+        rhs: &rhs.child_data()[index],
+        lhs_start: lhs_start + lhs.offset() + row_idx,
+        rhs_start: rhs_start + rhs.offset() + row_idx,
+        len: run,
     }));
     true
 }

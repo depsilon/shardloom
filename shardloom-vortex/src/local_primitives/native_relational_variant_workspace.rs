@@ -9,9 +9,9 @@ use shardloom_exec::live_memory::MemoryLease;
 use vortex::array::{
     ExecutionCtx, VortexSessionExecute as _,
     arrays::{StructArray, struct_::StructArrayExt as _},
-    scalar_fn::fns::variant_get::{VariantGetOptions, VariantPathElement},
 };
 use vortex::encodings::parquet_variant::{ParquetVariant, ParquetVariantArraySlotsExt as _};
+use vortex::functions::variant_get::{VariantGetOptions, VariantPathElement};
 
 pub(super) fn reserve(
     source: &ArrayRef,

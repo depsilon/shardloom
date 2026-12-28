@@ -403,7 +403,7 @@ fn admit_buffer(
     } else {
         match buffer.into_mutable() {
             Ok(mutable) => {
-                // Arrow 59.3.2 succeeds only for Arc-unique Standard(Layout)
+                // Arrow 60.2.0 succeeds only for Arc-unique Standard(Layout)
                 // owners. MutableBuffer capacity is that complete Layout size;
                 // opaque allocations never reach this branch.
                 let capacity = mutable.capacity();

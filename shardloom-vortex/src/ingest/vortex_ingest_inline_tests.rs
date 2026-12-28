@@ -153,7 +153,7 @@ fn reopen_vortex_artifact_as_arrow_struct(
     use vortex::VortexSessionDefault as _;
     use vortex::array::VortexSessionExecute as _;
     use vortex::array::stream::ArrayStreamExt as _;
-    use vortex::arrow::ArrowSessionExt as _;
+    use vortex::arrow::ExecuteArrowExt as _;
     use vortex::file::OpenOptionsSessionExt as _;
     use vortex::io::runtime::BlockingRuntime as _;
     use vortex::io::runtime::single::SingleThreadRuntime;
@@ -182,9 +182,8 @@ fn reopen_vortex_artifact_as_arrow_struct(
         arrow_schema::DataType::Struct(schema.fields.clone()),
         false,
     );
-    session
-        .arrow()
-        .execute_arrow(array, Some(&target), &mut ctx)
+    array
+        .execute_arrow(Some(&target), &mut ctx)
         .expect("execute vortex artifact to arrow struct")
 }
 
@@ -1347,6 +1346,27 @@ fn local_flat_scalar_mixed_null_rows_write_reopens_nullable_scalars() {
 
     assert!(path.exists());
     std::fs::remove_file(path).expect("remove artifact");
+}
+
+#[test]
+fn scalar_decimal_rows_reject_out_of_precision_before_building() {
+    let amount = |value| {
+        vec![(
+            "amount".to_owned(),
+            ScalarValue::Decimal128 {
+                value,
+                precision: 2,
+                scale: 1,
+            },
+        )]
+    };
+    for value in [100, -100, i128::MIN, i128::MAX] {
+        let rows = vec![amount(99), amount(value)];
+        assert!(scalar_decimal128_to_vortex_array("amount", 0, "decimal128(2,1)", &rows).is_err());
+    }
+    let rows = vec![amount(-99), amount(99)];
+    let actual = scalar_decimal128_to_vortex_array("amount", 0, "decimal128(2,1)", &rows).unwrap();
+    assert_eq!(actual.len(), rows.len());
 }
 
 #[cfg(feature = "universal-format-io")]
@@ -3875,9 +3895,10 @@ fn local_flat_columnar_dictionary_source_writes_reopens_values() {
         .expect("utf8 dictionary values");
     assert_eq!(typed.value(0), "alpha");
     assert_eq!(typed.value(1), "beta");
-    assert!(typed.is_null(2));
+    // A dictionary null can live in its values or in the keys.
+    assert!(category.logical_nulls().unwrap().is_null(2));
     assert_eq!(typed.value(3), "alpha");
-    assert_eq!(category.null_count(), 1);
+    assert_eq!(category.logical_null_count(), 1);
     let payload = struct_array
         .column_by_name("payload")
         .expect("payload column")
@@ -3889,9 +3910,9 @@ fn local_flat_columnar_dictionary_source_writes_reopens_values() {
         .expect("binary dictionary values");
     assert_eq!(typed_payload.value(0), b"raw");
     assert_eq!(typed_payload.value(1), &[0x00, 0xff]);
-    assert!(typed_payload.is_null(2));
+    assert!(payload.logical_nulls().unwrap().is_null(2));
     assert_eq!(typed_payload.value(3), b"raw");
-    assert_eq!(payload.null_count(), 1);
+    assert_eq!(payload.logical_null_count(), 1);
 
     assert!(path.exists());
     std::fs::remove_file(path).expect("remove artifact");

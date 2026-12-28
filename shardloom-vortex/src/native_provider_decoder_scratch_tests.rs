@@ -1,4 +1,5 @@
 use super::*;
+use vortex::array::optimizer::ArrayOptimizer as _;
 use vortex::{
     VortexSessionDefault as _,
     array::{
@@ -178,7 +179,11 @@ fn native_decoder_delta_uses_padded_physical_extent_including_slices() {
         &values.clone().into_array(),
         2048 * 4 + 256,
     );
-    let sliced = encoded.slice(1010..1031).unwrap();
+    let sliced = encoded
+        .slice(1010..1031)
+        .unwrap()
+        .optimize_ctx(&ctx)
+        .unwrap();
     assert!(sliced.is::<Delta>());
     assert_eq!(sliced.as_::<Delta>().deltas().len(), 2048);
     check_case(
@@ -195,6 +200,8 @@ fn native_decoder_sliced_rle_admits_touched_chunks_and_offset_collection() {
     let full = RLE::encode(values.as_view(), &mut ctx).unwrap();
     let encoded = RLE::slice(full.as_view(), 1010..1043, &mut ctx)
         .unwrap()
+        .unwrap()
+        .optimize_ctx(&ctx)
         .unwrap();
     assert!(encoded.is::<RLE>());
     assert_eq!(encoded.as_::<RLE>().values_idx_offsets().len(), 2);
@@ -381,23 +388,21 @@ fn native_decoder_boolean_dictionary_counts_small_source_and_whole_output_words(
 #[test]
 fn native_decoder_dictionary_preserves_decimal_physical_width_and_gather_alignment() {
     let dtype = DecimalDType::new(18, 2);
-    let values = DecimalArray::new(
+    let values = crate::native_provider_memory::decimal::fixture(
         Buffer::copy_from_aligned([123i128, -456, 789], Alignment::new(4096)),
         dtype,
         Validity::NonNullable,
-    )
-    .into_array();
+    );
     let dict = DictArray::try_new(buffer![2u32, 0, 2, 1].into_array(), values)
         .unwrap()
         .into_array();
     check_case(
         dict,
-        &DecimalArray::new(
+        &crate::native_provider_memory::decimal::fixture(
             buffer![789i128, 123, 789, -456],
             dtype,
             Validity::NonNullable,
-        )
-        .into_array(),
+        ),
         4 * 16 + 4096 + 4 * 16 + 256,
     );
 }
@@ -416,18 +421,16 @@ fn native_decoder_shared_dictionary_rewrite_keeps_code_and_gather_admission() {
             8 * 8 + 4096 + 8 * 8 + 256,
         ),
         (
-            DecimalArray::new(
+            crate::native_provider_memory::decimal::fixture(
                 Buffer::copy_from_aligned([123i128, -456, 789], Alignment::new(4096)),
                 decimal,
                 Validity::NonNullable,
-            )
-            .into_array(),
-            DecimalArray::new(
+            ),
+            crate::native_provider_memory::decimal::fixture(
                 buffer![789i128, 123, 789, -456],
                 decimal,
                 Validity::NonNullable,
-            )
-            .into_array(),
+            ),
             8 * 16 + 4096 + 8 * 16 + 256,
         ),
         (
@@ -789,28 +792,30 @@ fn native_decoder_temporary_grant_respects_concurrent_owner_and_retry() {
 }
 
 #[test]
-fn native_decoder_constant_decimal_accounts_for_physical_and_null_widths() {
+fn native_decoder_constant_decimal_accounts_for_canonical_and_null_widths() {
     let rows = 19;
-    for (precision, null_width) in [(2, 1), (4, 2), (9, 4), (18, 8), (38, 16), (76, 32)] {
+    for (precision, width) in [(2, 1), (4, 2), (9, 4), (18, 8), (38, 16), (76, 32)] {
         let dtype = DecimalDType::new(precision, 1);
         let mut context = VortexSession::default().create_execution_ctx();
-        // During the provider's canonical-width migration, non-null constants
-        // still preserve their scalar width, even when it differs from precision.
-        let narrow = DecimalArray::new(buffer![7i8], dtype, Validity::NonNullable)
-            .into_array()
-            .execute_scalar(0, &mut context)
-            .unwrap();
-        let wide = DecimalArray::new(buffer![-7i128], dtype, Validity::NonNullable)
-            .into_array()
-            .execute_scalar(0, &mut context)
-            .unwrap();
-        for (scalar, width) in [
-            (narrow, 1),
-            (wide, 16),
-            (
-                Scalar::null(DType::Decimal(dtype, Nullability::Nullable)),
-                null_width,
-            ),
+        // Exercise both signs and nulls, starting from different storage widths.
+        let narrow = crate::native_provider_memory::decimal::fixture(
+            buffer![7i8],
+            dtype,
+            Validity::NonNullable,
+        )
+        .execute_scalar(0, &mut context)
+        .unwrap();
+        let wide = crate::native_provider_memory::decimal::fixture(
+            buffer![-7i128],
+            dtype,
+            Validity::NonNullable,
+        )
+        .execute_scalar(0, &mut context)
+        .unwrap();
+        for scalar in [
+            narrow,
+            wide,
+            Scalar::null(DType::Decimal(dtype, Nullability::Nullable)),
         ] {
             let constant = ConstantArray::new(scalar.clone(), rows).into_array();
             let output = constant
@@ -862,14 +867,20 @@ fn native_decoder_sparse_boolean_and_decimal_fill_keep_physical_widths_explicit(
     );
     let dtype = DecimalDType::new(18, 2);
     let mut ctx = VortexSession::default().create_execution_ctx();
-    let scalar = DecimalArray::new(buffer![123i128], dtype, Validity::NonNullable)
-        .into_array()
-        .execute_scalar(0, &mut ctx)
-        .unwrap();
-    let fill = DecimalArray::new(buffer![0i128], dtype, Validity::NonNullable)
-        .into_array()
-        .execute_scalar(0, &mut ctx)
-        .unwrap();
+    let scalar = crate::native_provider_memory::decimal::fixture(
+        buffer![123i128],
+        dtype,
+        Validity::NonNullable,
+    )
+    .execute_scalar(0, &mut ctx)
+    .unwrap();
+    let fill = crate::native_provider_memory::decimal::fixture(
+        buffer![0i128],
+        dtype,
+        Validity::NonNullable,
+    )
+    .execute_scalar(0, &mut ctx)
+    .unwrap();
     let patches = Patches::new(
         9,
         0,
@@ -885,16 +896,15 @@ fn native_decoder_sparse_boolean_and_decimal_fill_keep_physical_widths_explicit(
         Sparse::try_new_from_patches(patches, fill)
             .unwrap()
             .into_array(),
-        &DecimalArray::new(
+        &crate::native_provider_memory::decimal::fixture(
             (0..9)
                 .map(|row| if row == 1 || row == 8 { 123i128 } else { 0 })
                 .collect(),
             dtype,
             Validity::NonNullable,
-        )
-        .into_array(),
-        // Constant patches retain i128; dense DecimalBuilder uses i64.
-        2 * 16 + 256 + 2 * (9 * 8 + 256) + 256,
+        ),
+        // Both constant patches and dense output use the canonical i64 width.
+        2 * 8 + 256 + 2 * (9 * 8 + 256) + 256,
     );
 }
 
@@ -1050,13 +1060,13 @@ fn native_decoder_shallow_host_checks_exclude_device_values_children_and_validit
         PrimitiveArray::from_buffer_handle(device(12), PType::U32, Validity::NonNullable)
             .into_array();
     let boolean = BoolArray::new_handle(device(1), 0, 3, Validity::NonNullable).into_array();
-    let decimal = DecimalArray::new_handle(
+    let decimal = vortex::array::arrays::decimal::StoredDecimalArray::from_storage(
         device(48),
         DecimalType::I128,
         DecimalDType::new(18, 2),
         Validity::NonNullable,
     )
-    .into_array();
+    .unwrap();
     let nested = FoR::try_new(primitive.clone(), 7u32.into())
         .unwrap()
         .into_array();

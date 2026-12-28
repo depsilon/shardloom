@@ -1,6 +1,7 @@
 //! Frame table ownership through the actual admitted provider/session boundary.
 
 use super::*;
+use vortex::array::{ArrayDeserialization, ArrayPlugin};
 use vortex::{buffer::ByteBuffer, encodings::zstd::ZstdArray};
 
 fn owned_primitive(memory: &LiveMemoryPool) -> ArrayRef {
@@ -23,14 +24,19 @@ fn deserialize(
     buffers: &[BufferHandle],
     session: &VortexSession,
 ) -> VortexResult<ZstdArray> {
-    ZstdArray::try_from_parts(Zstd.deserialize(
+    let children = Vec::<ArrayRef>::new();
+    let parts = ArrayDeserialization::new(
+        ArrayPlugin::id(&Zstd),
         input.dtype(),
         input.len(),
         metadata,
         buffers,
-        &Vec::<ArrayRef>::new(),
-        session,
-    )?)
+        &children,
+    );
+    Ok(Zstd
+        .deserialize(parts, session)?
+        .try_downcast::<Zstd>()
+        .expect("zstd plugin produced a different encoding"))
 }
 
 #[test]
@@ -46,12 +52,23 @@ fn native_zstd_metadata_clones_slices_and_casts_share_credit_at_a_full_grant() {
         .reserve(memory.snapshot().limit_bytes - retained)
         .unwrap();
     let cloned = table.clone();
-    let slice = input.slice(3..61).unwrap().slice(2..8).unwrap();
+    let owner = session(&memory);
+    let slice = input
+        .slice(3..61)
+        .unwrap()
+        .slice(2..8)
+        .unwrap()
+        .optimize_ctx(&owner)
+        .unwrap();
     let cast = slice
         .cast(DType::Primitive(PType::I64, Nullability::Nullable))
+        .unwrap()
+        .optimize_ctx(&owner)
         .unwrap();
     let cast_back = cast
         .cast(DType::Primitive(PType::I64, Nullability::NonNullable))
+        .unwrap()
+        .optimize_ctx(&owner)
         .unwrap();
     for array in [&slice, &cast, &cast_back] {
         assert_eq!(array.as_::<Zstd>().frame_metadata().as_ptr(), address);
@@ -79,9 +96,7 @@ fn native_zstd_metadata_clones_slices_and_casts_share_credit_at_a_full_grant() {
 fn native_zstd_metadata_deserialization_is_admitted_and_survives_session_close() {
     let input = primitive(&PrimitiveArray::from_iter(0i64..33));
     let control = VortexSession::default();
-    let metadata = Zstd::serialize(input.as_::<Zstd>(), &control)
-        .unwrap()
-        .unwrap();
+    let metadata = Zstd.serialize(&input, &control).unwrap().unwrap().metadata;
     let buffers = input.buffer_handles();
     let capacity = u64::try_from(input.as_::<Zstd>().metadata_capacity_bytes().unwrap()).unwrap();
     let denied = LiveMemoryPool::new(capacity - 1).unwrap();
@@ -97,12 +112,17 @@ fn native_zstd_metadata_deserialization_is_admitted_and_survives_session_close()
         .into_array();
     assert_eq!(memory.snapshot().reserved_bytes, capacity);
     assert_eq!(
-        Zstd::serialize(reopened.as_::<Zstd>(), &control)
+        Zstd.serialize(&reopened, &control)
             .unwrap()
-            .unwrap(),
+            .unwrap()
+            .metadata,
         metadata
     );
-    let slice = reopened.slice(7..12).unwrap();
+    let slice = reopened
+        .slice(7..12)
+        .unwrap()
+        .optimize_ctx(&session(&memory))
+        .unwrap();
     assert_eq!(
         slice.as_::<Zstd>().frame_metadata().as_ptr(),
         reopened.as_::<Zstd>().frame_metadata().as_ptr()
@@ -120,9 +140,11 @@ fn native_zstd_metadata_deserialization_is_admitted_and_survives_session_close()
 #[test]
 fn native_zstd_metadata_deserialization_refunds_checked_constructor_failure() {
     let input = primitive(&PrimitiveArray::from_iter(0i64..33));
-    let metadata = Zstd::serialize(input.as_::<Zstd>(), &VortexSession::default())
+    let metadata = Zstd
+        .serialize(&input, &VortexSession::default())
         .unwrap()
-        .unwrap();
+        .unwrap()
+        .metadata;
     let mut buffers = input.buffer_handles();
     buffers[0] = BufferHandle::new_host(ByteBuffer::from(vec![0u8]));
     let memory = LiveMemoryPool::new(1 << 20).unwrap();
@@ -187,6 +209,8 @@ fn native_zstd_metadata_selected_table_uses_only_selected_capacity_and_refunds_d
 fn native_zstd_metadata_buffer_replacement_uses_the_explicit_receiving_allocator() {
     let input = primitive(&PrimitiveArray::from_iter(0i64..33))
         .slice(5..29)
+        .unwrap()
+        .optimize_ctx(&VortexSession::default())
         .unwrap();
     let capacity = u64::try_from(input.as_::<Zstd>().metadata_capacity_bytes().unwrap()).unwrap();
     let denied = LiveMemoryPool::new(capacity - 1).unwrap();

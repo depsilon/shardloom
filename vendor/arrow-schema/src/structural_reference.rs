@@ -1,27 +1,15 @@
-// Licensed to the Apache Software Foundation (ASF) under one
-// or more contributor license agreements.  See the NOTICE file
-// distributed with this work for additional information
-// regarding copyright ownership.  The ASF licenses this file
-// to you under the Apache License, Version 2.0 (the
-// "License"); you may not use this file except in compliance
-// with the License.  You may obtain a copy of the License at
-//
-//   http://www.apache.org/licenses/LICENSE-2.0
-//
-// Unless required by applicable law or agreed to in writing,
-// software distributed under the License is distributed on an
-// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
-// KIND, either express or implied.  See the License for the
-// specific language governing permissions and limitations
-// under the License.
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
+// SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
 
-// Frozen shallow oracle from the verified 59.3.2 registry archive.
+// Frozen shallow oracle from the verified 60.2.0 registry archive.
 // See structural_reference.source.json. Only type plumbing is adapted.
 #![allow(dead_code, deprecated)]
-use std::{cmp::Ordering, collections::HashMap, fmt, hash::{Hash, Hasher}, sync::Arc};
+use std::{cmp::Ordering, fmt, hash::{Hash, Hasher}, sync::Arc};
 use std::fmt::Display;
-use crate::{TimeUnit, IntervalUnit, UnionMode};
+use crate::{TimeUnit, IntervalUnit, UnionMode, Metadata};
 type FieldRef = Arc<Field>;
+
 
 // The conversion only builds bounded fixtures; it is not production traversal.
 impl Field {
@@ -64,6 +52,8 @@ impl From<&crate::DataType> for DataType {
         }
     }
 }
+
+
 
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -293,7 +283,7 @@ pub enum DataType {
     /// A list of some logical data type with variable length.
     ///
     /// Logically the same as [`List`], but the internal representation differs in how child
-    /// data is referenced, allowing flexibility in how data is layed out.
+    /// data is referenced, allowing flexibility in how data is laid out.
     ///
     /// [`List`]: Self::List
     ListView(FieldRef),
@@ -306,7 +296,7 @@ pub enum DataType {
     /// A list of some logical data type with variable length and 64-bit offsets.
     ///
     /// Logically the same as [`LargeList`], but the internal representation differs in how child
-    /// data is referenced, allowing flexibility in how data is layed out.
+    /// data is referenced, allowing flexibility in how data is laid out.
     ///
     /// [`LargeList`]: Self::LargeList
     LargeListView(FieldRef),
@@ -389,6 +379,11 @@ pub enum DataType {
     /// has two children: key type and the second the value type. The names of the
     /// child fields may be respectively "entries", "key", and "value", but this is
     /// not enforced.
+    ///
+    /// # Requirements
+    /// - The entries [`Field`] (first argument) must be non-nullable.
+    /// - The entries field must be a [`DataType::Struct`] with exactly 2 children.
+    /// - The first child (key) must be non-nullable.
     Map(FieldRef, bool),
     /// A run-end encoding (REE) is a variation of run-length encoding (RLE). These
     /// encodings are well-suited for representing data containing sequences of the
@@ -401,6 +396,10 @@ pub enum DataType {
     ///
     /// These child arrays are prescribed the standard names of "run_ends" and "values"
     /// respectively.
+    ///
+    /// # Requirements
+    /// - The run_ends [`Field`] (first argument) must be non-nullable and of type
+    ///   [`DataType::Int16`], [`DataType::Int32`], or [`DataType::Int64`].
     RunEndEncoded(FieldRef, FieldRef),
 }
 
@@ -416,7 +415,7 @@ pub struct Field {
     dict_id: i64,
     dict_is_ordered: bool,
     /// A map of key-value pairs containing additional custom meta data.
-    metadata: HashMap<String, String>,
+    metadata: Metadata,
 }
 
 impl std::fmt::Debug for Field {
@@ -482,31 +481,7 @@ impl Ord for Field {
             .cmp(other.name())
             .then_with(|| self.data_type.cmp(other.data_type()))
             .then_with(|| self.nullable.cmp(&other.nullable))
-            .then_with(|| {
-                // ensure deterministic key order
-                let mut keys: Vec<&String> =
-                    self.metadata.keys().chain(other.metadata.keys()).collect();
-                keys.sort();
-                for k in keys {
-                    match (self.metadata.get(k), other.metadata.get(k)) {
-                        (None, None) => {}
-                        (Some(_), None) => {
-                            return Ordering::Less;
-                        }
-                        (None, Some(_)) => {
-                            return Ordering::Greater;
-                        }
-                        (Some(v1), Some(v2)) => match v1.cmp(v2) {
-                            Ordering::Equal => {}
-                            other => {
-                                return other;
-                            }
-                        },
-                    }
-                }
-
-                Ordering::Equal
-            })
+            .then_with(|| self.metadata.cmp(&other.metadata))
     }
 }
 
@@ -515,14 +490,8 @@ impl Hash for Field {
         self.name.hash(state);
         self.data_type.hash(state);
         self.nullable.hash(state);
-
-        // ensure deterministic key order
-        let mut keys: Vec<&String> = self.metadata.keys().collect();
-        keys.sort();
-        for k in keys {
-            k.hash(state);
-            self.metadata.get(k).expect("key valid").hash(state);
-        }
+        // `Metadata` iterates in deterministic (sorted) key order
+        self.metadata.hash(state);
     }
 }
 
@@ -558,12 +527,12 @@ impl Field {
 fn name(&self) -> &String { &self.name }
 fn data_type(&self) -> &DataType { &self.data_type }
 fn is_nullable(&self) -> bool { self.nullable }
-fn metadata(&self) -> &HashMap<String, String> { &self.metadata }
+fn metadata(&self) -> &Metadata { &self.metadata }
 pub fn size(&self) -> usize {
         std::mem::size_of_val(self) - std::mem::size_of_val(&self.data_type)
             + self.data_type.size()
             + self.name.capacity()
-            + (std::mem::size_of::<(String, String)>() * self.metadata.capacity())
+            + (std::mem::size_of::<(String, String)>() * self.metadata.len())
             + self
                 .metadata
                 .iter()
@@ -578,7 +547,7 @@ pub fn contains(&self, other: &Field) -> bool {
         && (self.nullable || !other.nullable)
         // make sure self.metadata is a superset of other.metadata
         && other.metadata.iter().all(|(k, v1)| {
-            self.metadata.get(k).map(|v2| v1 == v2).unwrap_or_default()
+            self.metadata.get(k).is_some_and(|v2| v1 == v2)
         })
     }
 }
@@ -667,9 +636,11 @@ pub fn contains(&self, other: &DataType) -> bool {
             (DataType::Struct(f1), DataType::Struct(f2)) => f1.contains(f2),
             (DataType::Union(f1, s1), DataType::Union(f2, s2)) => {
                 s1 == s2
-                    && f1
-                        .iter()
-                        .all(|f1| f2.iter().any(|f2| f1.0 == f2.0 && f1.1.contains(f2.1)))
+                    && f2.iter().all(|(other_id, other_field)| {
+                        f1.iter().any(|(self_id, self_field)| {
+                            self_id == other_id && self_field.contains(other_field)
+                        })
+                    })
             }
             (DataType::Dictionary(k1, v1), DataType::Dictionary(k2, v2)) => {
                 k1.contains(k2) && v1.contains(v2)
@@ -746,7 +717,7 @@ pub fn is_nested(&self) -> bool {
 
 impl Display for DataType {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fn format_metadata(metadata: &HashMap<String, String>) -> String {
+        fn format_metadata(metadata: &Metadata) -> String {
             format!("{}", FormatMetadata(metadata))
         }
 
@@ -760,6 +731,15 @@ impl Display for DataType {
             let data_type = field.data_type();
             let metadata_str = format_metadata(field.metadata());
             format!("{name:?}: {maybe_nullable}{data_type}{metadata_str}")
+        }
+
+        fn format_list_field_name(name: &str) -> String {
+            if name == "item" {
+                String::new()
+            } else {
+                let escaped: String = name.chars().flat_map(char::escape_debug).collect();
+                format!(", field: '{escaped}'")
+            }
         }
 
         // A lot of these can still be improved a lot.
@@ -821,11 +801,7 @@ impl Display for DataType {
                 let name = field.name();
                 let maybe_nullable = format_nullability(field);
                 let data_type = field.data_type();
-                let field_name_str = if name == "item" {
-                    String::default()
-                } else {
-                    format!(", field: '{name}'")
-                };
+                let field_name_str = format_list_field_name(name);
                 let metadata_str = format_metadata(field.metadata());
 
                 // e.g. `LargeList(non-null Uint32)
@@ -838,11 +814,7 @@ impl Display for DataType {
                 let name = field.name();
                 let maybe_nullable = format_nullability(field);
                 let data_type = field.data_type();
-                let field_name_str = if name == "item" {
-                    String::default()
-                } else {
-                    format!(", field: '{name}'")
-                };
+                let field_name_str = format_list_field_name(name);
                 let metadata_str = format_metadata(field.metadata());
 
                 write!(
@@ -897,18 +869,32 @@ impl Display for DataType {
                 Ok(())
             }
             Self::RunEndEncoded(run_ends_field, values_field) => {
+                let default_names = run_ends_field.name() == crate::Field::REE_RUN_ENDS_FIELD_DEFAULT_NAME
+                    && values_field.name() == crate::Field::REE_VALUES_FIELD_DEFAULT_NAME;
+                let no_metadata =
+                    run_ends_field.metadata().is_empty() && values_field.metadata().is_empty();
                 write!(f, "RunEndEncoded(")?;
-                let run_ends_str = format_field(run_ends_field);
-                let values_str = format_field(values_field);
-
-                write!(f, "{run_ends_str}, {values_str})")?;
+                if default_names && no_metadata {
+                    let re_null = format_nullability(run_ends_field);
+                    let v_null = format_nullability(values_field);
+                    write!(
+                        f,
+                        "{re_null}{}, {v_null}{})",
+                        run_ends_field.data_type(),
+                        values_field.data_type(),
+                    )?;
+                } else {
+                    let run_ends_str = format_field(run_ends_field);
+                    let values_str = format_field(values_field);
+                    write!(f, "{run_ends_str}, {values_str})")?;
+                }
                 Ok(())
             }
         }
     }
 }
 
-struct FormatMetadata<'a>(&'a HashMap<String, String>);
+struct FormatMetadata<'a>(&'a Metadata);
 
 impl fmt::Display for FormatMetadata<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -916,10 +902,9 @@ impl fmt::Display for FormatMetadata<'_> {
         if metadata.is_empty() {
             Ok(())
         } else {
-            let mut entries: Vec<(&String, &String)> = metadata.iter().collect();
-            entries.sort_by(|a, b| a.0.cmp(b.0));
+            // `Metadata` iterates in sorted key order
             write!(f, ", metadata: ")?;
-            f.debug_map().entries(entries).finish()
+            f.debug_map().entries(metadata.iter()).finish()
         }
     }
 }

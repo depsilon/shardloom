@@ -1,11 +1,31 @@
 # Standalone patched-provider validation locks
 
-These thirty lockfiles freeze the current excluded provider test configurations.
+These 36 lockfiles freeze the current excluded provider test configurations.
 `scripts/ci_provider_tests.py` copies the matching lock to each provider before
 running its recorded feature/patch/target configuration with `--locked`.
 The four CI groups share compatible Cargo fingerprints within each job; they
 do not combine every provider into a maximal-feature graph. The buffer command
 still includes integration tests and doctests.
+
+## December 27 Flight transport
+
+The Flight lock uses the same Arrow 60.2.0 graph as the workspace with
+its [reviewed tonic dependency](../../vendor/arrow-flight/README.shardloom.md).
+The formats job runs the library and integration tests with Flight SQL and
+the ring TLS provider. Other readers do not enable this transport.
+
+## December 24 provider graph
+
+Arrow and Parquet use 60.2.0. Vortex uses 0.97.0. The arrays group includes
+the expression, aggregate, temporal and compressor crates. The I/O group checks the
+scan provider. ORC now exercises the same Arrow version in its library
+and standalone tests. Parquet Variant directly uses Arrow Schema alone.
+
+The dated reviews below and the JSON reviews for Arrow Avro, Arrow IPC and
+ORC describe their original snapshots. The current package versions and
+checksums are in the 36 lockfiles. The provider command tests compare
+local provider ownership with the standalone graphs. The root Cargo lock
+owns the runtime dependency graph.
 
 ## November 17 Arrow ownership checkpoint
 

@@ -108,15 +108,18 @@ fn fixed_tensor_storage_checks_element_width_shape_and_nullability() {
                     let storage = DType::FixedSizeList(child.clone().into(), size, outer);
                     let metadata = Metadata::parse(&format!(r#"{{"shape":{shape}}}"#)).unwrap();
                     let dtype = DType::Extension(
-                        ExtDType::<FixedShapeTensor>::try_new(metadata.clone(), storage.clone())
-                            .unwrap()
-                            .erased(),
+                        ExtDType::<FixedShapeTensor>::try_from_storage(
+                            metadata.clone(),
+                            storage.clone(),
+                        )
+                        .unwrap()
+                        .erased(),
                     );
                     assert_eq!(super::storage(&dtype), Some(&storage));
                     assert_eq!(dtype.nullability(), outer);
                     assert!(!crate::native_payload_schema::admitted_scalar(&dtype));
                     assert!(
-                        ExtDType::<FixedShapeTensor>::try_new(
+                        ExtDType::<FixedShapeTensor>::try_from_storage(
                             metadata,
                             DType::FixedSizeList(child.clone().into(), size + 1, outer)
                         )
@@ -132,7 +135,7 @@ fn fixed_tensor_storage_checks_element_width_shape_and_nullability() {
         DType::Null,
     ] {
         assert!(
-            ExtDType::<FixedShapeTensor>::try_new(
+            ExtDType::<FixedShapeTensor>::try_from_storage(
                 Metadata::parse(r#"{"shape":[1]}"#).unwrap(),
                 DType::FixedSizeList(child.into(), 1, false.into())
             )

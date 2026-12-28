@@ -139,7 +139,7 @@ pub(in super::super) fn same_tree_and_buffers(left: &ArrayData, right: &ArrayDat
     let mut count = 0;
     while let Some((a, b)) = work.pop() {
         count += 1;
-        assert!(a.data_type == b.data_type);
+        assert_eq!(a.data_type, b.data_type);
         assert_eq!(
             (a.len, a.offset, a.buffers.len(), a.child_data.len()),
             (b.len, b.offset, b.buffers.len(), b.child_data.len())
@@ -245,7 +245,7 @@ fn buffer(label: &'static str, events: &Arc<Mutex<Vec<&'static str>>>, panic: bo
         events: events.clone(),
         panic,
     });
-    let ptr = std::ptr::NonNull::new(owner.values.as_ptr() as *mut u8).unwrap();
+    let ptr = std::ptr::NonNull::from(&owner.values[0]).cast::<u8>();
     // SAFETY: owner retains this aligned, immutable four-byte allocation for
     // the complete custom buffer lifetime.
     unsafe { Buffer::from_custom_allocation(ptr, 4, owner) }

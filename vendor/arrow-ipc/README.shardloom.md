@@ -1,6 +1,6 @@
 # ShardLoom Arrow IPC provider controls
 
-This is the Apache-2.0 `arrow-ipc` 59.3.2 registry provider with local decoder
+This is the Apache-2.0 `arrow-ipc` 60.2.0 registry provider with local decoder
 controls. Original source identities and preserved license/notice files remain
 recorded in `upstream-provenance.json`. The optional Zstandard dependency stays
 pinned to `=0.14.3`; `publish = false` prevents publishing this local provider.
@@ -92,7 +92,7 @@ provider tests reconcile each field total with actual range requests and
 reject invalid projections, counter widths and malformed skipped buffers.
 
 The root lock owns shipped dependencies. The separate reviewed
-`.github/provider-locks/arrow-ipc.lock` fixes standalone tests at Arrow 59.3.2.
+`.github/provider-locks/arrow-ipc.lock` fixes standalone tests at Arrow 60.2.0.
 The `formats` provider CI group runs all library tests with `lz4,zstd` and strict
 library/test Clippy; all fixtures are generated locally. At the initial ownership revision,
 154 library tests and strict library/test Clippy pass with both codecs; the
@@ -103,7 +103,7 @@ units. The broader selected source/ingestion suite passes all 287 tests, and
 native Vortex/CLI all-target strict lint passes. Complete engine acceptance
 remains separate.
 
-On the current 59.3.2 standalone lock the range and directory checks are
+On the earlier 59.3.2 standalone lock the range and directory checks are
 included in 158 library tests with both codecs and 149 with default features. Both sets
 passed without ignores, as did strict codec-enabled library and test Clippy.
 The [native tests](../../shardloom-vortex/src/universal_format_io/demanded/ipc_tests.rs)

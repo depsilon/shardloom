@@ -1,4 +1,5 @@
 use super::*;
+use vortex::array::optimizer::ArrayOptimizer as _;
 
 #[path = "native_provider_zstd_workspace_tests.rs"]
 mod workspace_tests;
@@ -457,12 +458,15 @@ fn native_zstd_direct_append_uses_the_same_payload_admission() {
 fn native_zstd_preserves_native_cast_and_serialization_identity() {
     let input = primitive(&PrimitiveArray::from_iter(0i64..33));
     let dtype = DType::Primitive(PType::I64, Nullability::Nullable);
-    let cast = input.cast(dtype.clone()).unwrap();
-    assert!(cast.is::<Zstd>());
-    let sliced = cast.slice(9..14).unwrap();
-    assert!(sliced.is::<Zstd>());
-
     let control = VortexSession::default();
+    let cast = input
+        .cast(dtype.clone())
+        .unwrap()
+        .optimize_ctx(&control)
+        .unwrap();
+    assert!(cast.is::<Zstd>());
+    let sliced = cast.slice(9..14).unwrap().optimize_ctx(&control).unwrap();
+    assert!(sliced.is::<Zstd>());
     let context = ArrayContext::empty();
     let mut bytes = ByteBufferMut::empty();
     for buffer in cast

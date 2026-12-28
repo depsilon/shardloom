@@ -9,9 +9,9 @@ use super::{
 };
 use vortex::array::{
     dtype::{DType, Nullability, PType},
-    expr::stats::{Precision, Stat},
     scalar::Scalar,
     stats::StatsSet,
+    stats::{Precision, Stat},
 };
 use vortex::file::{FileStatistics, VortexFile};
 

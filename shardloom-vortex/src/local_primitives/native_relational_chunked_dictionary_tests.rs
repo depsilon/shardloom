@@ -196,6 +196,14 @@ fn chunked_dictionaries_keep_source_credit_through_last_hash_or_value_owner() {
         };
         for input in [
             chunks(vec![leaf(), leaf()]),
+            repeated(
+                views(VarBinArray::from(vec!["long string value", "next"]).into_array()),
+                1030,
+            )
+            .slice(1..1029)
+            .unwrap()
+            .slice(3..1027)
+            .unwrap(),
             chunks(vec![repeated(
                 VarBinArray::from(vec!["long string value", "next"]).into_array(),
                 1024,
@@ -216,6 +224,14 @@ fn chunked_dictionaries_keep_source_credit_through_last_hash_or_value_owner() {
                     )
                 })
                 .unwrap();
+            if input.is::<vortex::array::arrays::Slice>() {
+                let KeyColumn::Variable(values) = &prepared else {
+                    panic!("expected text owner")
+                };
+                let (codes, labels) = values.dictionary_parts().expect("preserve code positions");
+                assert_eq!((codes.len(), labels), (1024, 2));
+                assert_eq!(codes.integer_ordinal(1).unwrap(), Some(1));
+            }
             drop(input);
             assert_eq!(producer.snapshot().reserved_bytes, 8192);
             assert_eq!(prepared.cell(512).unwrap(), prepared.cell(0).unwrap());

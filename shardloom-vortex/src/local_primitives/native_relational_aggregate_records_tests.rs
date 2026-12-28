@@ -6,7 +6,10 @@ use crate::{
 };
 use shardloom_exec::compute_pool::CancellationToken;
 use shardloom_exec::live_memory::LiveMemoryPool;
-use vortex::array::arrays::Primitive;
+use vortex::{
+    VortexSessionDefault as _,
+    array::{arrays::Primitive, optimizer::ArrayOptimizer as _},
+};
 
 fn columns(context: &NativeExecutionContext<'_>) -> Result<ReservedVec<ArrayRef>> {
     let mut columns = ReservedVec::new(context.memory())?;
@@ -317,7 +320,11 @@ fn ordered_aggregate_record_metadata_follows_required_ordinal_without_copying_pa
         .unwrap();
     drop(session);
     let ordinal = logical_field_from_native_array(&array, ORDINAL).unwrap();
-    let slice = ordinal.slice(1..2).unwrap();
+    let slice = ordinal
+        .slice(1..2)
+        .unwrap()
+        .optimize_ctx(&vortex::session::VortexSession::default())
+        .unwrap();
     drop((array, ordinal));
     assert!(memory.snapshot().reserved_bytes >= metadata);
     assert_eq!(slice.as_opt::<Primitive>().unwrap().as_slice::<u64>(), &[1]);
@@ -343,7 +350,11 @@ fn ordered_aggregate_public_metadata_follows_selected_child_and_denies_before_pa
         .unwrap();
     drop(session);
     let child = logical_field_from_native_array(&array, "y").unwrap();
-    let clone = child.slice(0..1).unwrap();
+    let clone = child
+        .slice(0..1)
+        .unwrap()
+        .optimize_ctx(&vortex::session::VortexSession::default())
+        .unwrap();
     drop((array, child));
     assert!(memory.snapshot().reserved_bytes >= metadata);
     assert_eq!(clone.as_opt::<Primitive>().unwrap().as_slice::<u64>(), &[0]);

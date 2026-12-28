@@ -36,7 +36,7 @@ fn malformed_tensor_fixture(hide_bad: bool) -> Fixture {
         Validity::NonNullable,
     )
     .into_array();
-    let dtype = ExtDType::<VariableShapeTensor>::try_new(
+    let dtype = ExtDType::<VariableShapeTensor>::try_from_storage(
         Metadata::parse("{}").unwrap(),
         storage.dtype().clone(),
     )

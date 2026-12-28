@@ -110,7 +110,7 @@ fn native_tensor_shape_keeps_order_rank_zero_and_nonfloat_components() {
     )
     .unwrap()
     .into_array();
-    let fixed_dtype = ExtDType::<fixed::FixedShapeTensor>::try_new(
+    let fixed_dtype = ExtDType::<fixed::FixedShapeTensor>::try_from_storage(
         fixed::Metadata::parse(r#"{"shape":[2,3],"permutation":[1,0]}"#).unwrap(),
         fixed_storage.dtype().clone(),
     )
@@ -141,7 +141,7 @@ fn native_tensor_shape_keeps_order_rank_zero_and_nonfloat_components() {
         ],
         2,
     );
-    let variable_dtype = ExtDType::<variable::VariableShapeTensor>::try_new(
+    let variable_dtype = ExtDType::<variable::VariableShapeTensor>::try_from_storage(
         variable::Metadata::parse(r#"{"permutation":[1,0],"uniform_shape":[null,3]}"#).unwrap(),
         variable_storage.dtype().clone(),
     )
@@ -195,7 +195,7 @@ fn native_tensor_shape_rank_zero_is_an_empty_fixed_list() {
     )
     .unwrap()
     .into_array();
-    let dtype = ExtDType::<fixed::FixedShapeTensor>::try_new(
+    let dtype = ExtDType::<fixed::FixedShapeTensor>::try_from_storage(
         fixed::Metadata::parse(r#"{"shape":[]}"#).unwrap(),
         storage.dtype().clone(),
     )

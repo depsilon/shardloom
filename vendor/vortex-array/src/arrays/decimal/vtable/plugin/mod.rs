@@ -3,14 +3,22 @@
 // Modified by ShardLoom on 2026-11-17: shared ordered deserialization continuations.
 // Modified by ShardLoom: opt-in physical-width preserving decimal reads.
 
-//! Serde for `vortex.decimal` nodes, including legacy nodes.
+//! [`ArrayPlugin`] implementation for [`Decimal`], including legacy nodes.
 //!
-//! [`StoredDecimal::is_legacy`] defines a legacy node, which [`DecimalPlugin`] reads as the
-//! canonical array or a [`Widen`].
+//! [`Decimal`] writes a [`DecimalArray`] as a `vortex.decimal` node, and reads every such node as
+//! the canonical decimal array or a decimal [`Widen`]. [`StoredDecimal::is_legacy`] defines a
+//! legacy node.
+//!
+//! A canonical node keeps its buffer without a copy or a scan, so the buffer can stay on a device,
+//! and its valid values are trusted to fit the precision. A legacy node goes through
+//! [`WidenArray::from_stored_decimal`], which scans its valid values on the host, so a legacy node
+//! in device memory fails to read.
 //!
 //! Each legacy read scans the valid values once, because the deserializer attaches stored
 //! statistics only after the plugin returns. This cost is not limited to old files, because IPC
 //! and writes without a compressor still write a decimal `Widen` as a legacy node.
+//!
+//! [`DecimalArray`]: super::DecimalArray
 
 mod stored;
 
@@ -35,18 +43,19 @@ use crate::array::VTable;
 use crate::arrays::Widen;
 use crate::arrays::WidenArray;
 use crate::arrays::decimal::DecimalDataParts;
+use crate::arrays::decimal::StoredDecimalArray;
 use crate::dtype::DecimalType;
-use crate::expr::stats::Precision;
+use crate::stats::Precision;
 
 /// The metadata of a `vortex.decimal` node.
 #[derive(prost::Message)]
-struct DecimalMetadata {
+pub(in crate::arrays::decimal) struct DecimalMetadata {
     /// The [`DecimalType`] discriminant of the stored width.
     ///
     /// The width is recorded apart from the dtype, because a legacy node can store a width other
     /// than the canonical width of its precision.
     #[prost(int32, tag = "1")]
-    values_type: i32,
+    pub(in crate::arrays::decimal) values_type: i32,
 }
 
 impl DecimalMetadata {
@@ -60,23 +69,7 @@ impl DecimalMetadata {
     }
 }
 
-/// Writes a [`DecimalArray`] as a `vortex.decimal` node, and reads every such node as the
-/// canonical decimal array or a decimal [`Widen`].
-///
-/// A canonical node keeps its buffer without a copy or a scan, so the buffer can stay on a device,
-/// and its valid values are trusted to fit the precision. A legacy node goes through
-/// [`WidenArray::from_stored_decimal`], which scans its valid values on the host, so a legacy node
-/// in device memory fails to read.
-///
-/// The [`Decimal`] vtable does not serialize or deserialize, so the default [`ArraySession`]
-/// registers this plugin in its place.
-///
-/// [`DecimalArray`]: super::DecimalArray
-/// [`ArraySession`]: crate::session::ArraySession
-#[derive(Clone, Debug)]
-pub struct DecimalPlugin;
-
-impl DecimalPlugin {
+impl Decimal {
     /// Read checked storage without scanning or narrowing decimal values.
     ///
     /// This is an opt-in provider boundary for consumers that validate logical
@@ -102,7 +95,7 @@ impl DecimalPlugin {
         parts: ArrayDeserialization<'a>,
     ) -> crate::serde::DeserializeFuture<'a, ArrayRef> {
         Box::pin(async move {
-            vortex_ensure_eq!(parts.serialized_id, self.id());
+            vortex_ensure_eq!(parts.serialized_id, ArrayPlugin::id(self));
             let stored = StoredDecimal::deserialize(
                 parts.dtype,
                 parts.len,
@@ -111,22 +104,16 @@ impl DecimalPlugin {
                 parts.children,
             )
             .await?;
-            Ok(Array::<Decimal>::try_from_parts(stored.into_array_parts()?)?.into_array())
+            StoredDecimalArray::from_storage(
+                stored.values, stored.values_type, stored.decimal_dtype, stored.validity,
+            )
         })
     }
 }
 
-impl ArrayPlugin for DecimalPlugin {
+impl ArrayPlugin for Decimal {
     fn id(&self) -> ArrayId {
-        VTable::id(&Decimal)
-    }
-
-    fn read_ids(&self) -> Vec<ArrayId> {
-        vec![self.id()]
-    }
-
-    fn write_ids(&self) -> Vec<ArrayId> {
-        vec![self.id()]
+        VTable::id(self)
     }
 
     fn serialize(
@@ -136,7 +123,7 @@ impl ArrayPlugin for DecimalPlugin {
     ) -> VortexResult<Option<ArraySerialization>> {
         let Some(decimal) = array.as_opt::<Decimal>() else {
             vortex_bail!(
-                "DecimalPlugin serializes only Decimal arrays, got {}",
+                "Decimal plugin serializes only Decimal arrays, got {}",
                 array.encoding_id()
             );
         };
@@ -145,7 +132,7 @@ impl ArrayPlugin for DecimalPlugin {
         };
 
         Ok(Some(ArraySerialization::from_array(
-            self.id(),
+            ArrayPlugin::id(self),
             array,
             metadata.encode_to_vec(),
         )))
@@ -174,8 +161,8 @@ impl ArrayPlugin for DecimalPlugin {
         Box::pin(async move {
             vortex_ensure_eq!(
                 parts.serialized_id,
-                self.id(),
-                "DecimalPlugin reads only its own serialized ID",
+                ArrayPlugin::id(self),
+                "Decimal plugin reads only its own serialized ID",
             );
 
             let stored = StoredDecimal::deserialize(
@@ -189,7 +176,7 @@ impl ArrayPlugin for DecimalPlugin {
 
             if !stored.is_legacy() {
                 return Ok(
-                    Array::<Decimal>::try_from_parts(stored.into_array_parts()?)?.into_array(),
+                    Array::<Decimal>::try_from_parts(stored.into_array_parts())?.into_array(),
                 );
             }
 

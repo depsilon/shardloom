@@ -82,16 +82,16 @@ impl<'v> Children<'v> {
     }
 }
 
-fn children<'v>(value: &mut Variant<'_, 'v>) -> Result<Option<Children<'v>>, ArrowError> {
+fn children<'v>(value: &mut Variant<'_, 'v>, depth: usize) -> Result<Option<Children<'v>>, ArrowError> {
     match value {
-        Variant::Object(object) => object.validation_children(),
-        Variant::List(list) => list.validation_children(),
+        Variant::Object(object) => object.validation_children(depth),
+        Variant::List(list) => list.validation_children(depth),
         _ => Ok(None),
     }
 }
 
 pub(super) fn validate<'m, 'v>(mut value: Variant<'m, 'v>) -> Result<Variant<'m, 'v>, ArrowError> {
-    let Some(mut current) = children(&mut value)? else {
+    let Some(mut current) = children(&mut value, 0)? else {
         return Ok(value);
     };
     // Every child uses the same dictionary, validated by the root before child
@@ -104,7 +104,7 @@ pub(super) fn validate<'m, 'v>(mut value: Variant<'m, 'v>) -> Result<Variant<'m,
     let mut parents = Vec::new();
     loop {
         if let Some(mut child) = current.next(&metadata)? {
-            if let Some(nested) = children(&mut child)? {
+            if let Some(nested) = children(&mut child, parents.len() + 1)? {
                 parents.push(current);
                 current = nested;
             }

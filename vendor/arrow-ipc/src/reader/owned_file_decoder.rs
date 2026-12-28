@@ -142,11 +142,11 @@ impl OwnedFileDecoder {
         let mut value_type = None;
         for input in self.schema.schema().fields() {
             field(input, &mut |f| {
-                #[allow(deprecated)]
-                if value_type.is_none() && f.dict_id() == Some(id) {
-                    if let DataType::Dictionary(_, value) = f.data_type() {
-                        value_type = Some(value.as_ref());
-                    }
+                #[expect(deprecated)]
+                if value_type.is_none() && f.dict_id() == Some(id)
+                    && let DataType::Dictionary(_, value) = f.data_type()
+                {
+                    value_type = Some(value.as_ref());
                 }
             });
         }

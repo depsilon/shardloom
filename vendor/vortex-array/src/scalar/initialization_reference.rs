@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright the Vortex contributors
+// Modified by ShardLoom for fixed-size binary reference coverage.
 
 //! Original a67af167c scalar initializers, with only function/type names adapted.
 
@@ -16,6 +17,7 @@ pub(super) fn zero(dtype: &DType) -> Option<ScalarValue> {
         DType::Decimal(dt, ..) => ScalarValue::Decimal(DecimalValue::zero(dt)),
         DType::Utf8(_) => ScalarValue::Utf8(BufferString::empty()),
         DType::Binary(_) => ScalarValue::Binary(ByteBuffer::empty()),
+        DType::FixedSizeBinary(size,_) => ScalarValue::Binary(vec![0u8; *size as usize].into()),
         DType::List(..) => ScalarValue::Tuple(vec![]),
         DType::Map(..) => ScalarValue::Tuple(vec![]),
         DType::FixedSizeList(edt, size, _) => {
@@ -64,6 +66,7 @@ pub(super) fn default(dtype: &DType) -> Option<Option<ScalarValue>> {
         DType::Decimal(dt, ..) => ScalarValue::Decimal(DecimalValue::zero(dt)),
         DType::Utf8(_) => ScalarValue::Utf8(BufferString::empty()),
         DType::Binary(_) => ScalarValue::Binary(ByteBuffer::empty()),
+        DType::FixedSizeBinary(size,_) => ScalarValue::Binary(vec![0u8; *size as usize].into()),
         DType::List(..) => ScalarValue::Tuple(vec![]),
         DType::Map(..) => ScalarValue::Tuple(vec![]),
         DType::FixedSizeList(edt, size, _) => {

@@ -6,6 +6,7 @@ use crate::{
     local_primitives::logical_field_from_native_array, resident_session::ResidentVortexSession,
 };
 use shardloom_exec::compute_pool::CancellationToken;
+use vortex::array::optimizer::ArrayOptimizer as _;
 use vortex::{
     array::arrays::{Primitive, primitive::PrimitiveArrayExt as _},
     buffer::ByteBuffer,
@@ -112,6 +113,47 @@ fn record_detachment_keeps_one_integer_allocation_and_independent_schema_credit(
     assert_eq!(memory.snapshot().reserved_bytes, 0);
 }
 
+fn check_integer_widths(context: &NativeExecutionContext<'_>) -> Result<()> {
+    for ptype in [
+        PType::U8,
+        PType::U16,
+        PType::U32,
+        PType::U64,
+        PType::I8,
+        PType::I16,
+        PType::I32,
+        PType::I64,
+    ] {
+        let data = result_batch::build_column(
+            &DType::Primitive(ptype, Nullability::NonNullable),
+            5,
+            &context.native_session().host_allocator(),
+            |row| {
+                Ok(if ptype.is_signed_int() {
+                    Value::Int(i64::try_from(row).unwrap() - 4)
+                } else {
+                    Value::UInt(row as u64 + 9)
+                })
+            },
+        )?;
+        let raw = bytes(&data);
+        for validity in [Validity::NonNullable, Validity::AllValid] {
+            let value = PrimitiveArray::from_byte_buffer(raw.clone(), ptype, validity).into_array();
+            let result = take_with_policy(
+                &value,
+                None,
+                value.dtype(),
+                CopyPolicy::ValidateValues,
+                context,
+            )?;
+            assert_eq!(result.dtype(), value.dtype());
+            assert_eq!(bytes(&result).as_ptr(), raw.as_ptr());
+            assert_eq!(bytes(&result), raw);
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn record_detachment_reuses_all_integer_widths_and_refuses_other_owners() {
     let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
@@ -125,44 +167,7 @@ fn record_detachment_reuses_all_integer_widths_and_refuses_other_owners() {
         .unwrap();
     session
         .with_native_execution_context(&CancellationToken::default(), |context| {
-            for ptype in [
-                PType::U8,
-                PType::U16,
-                PType::U32,
-                PType::U64,
-                PType::I8,
-                PType::I16,
-                PType::I32,
-                PType::I64,
-            ] {
-                let data = result_batch::build_column(
-                    &DType::Primitive(ptype, Nullability::NonNullable),
-                    5,
-                    &context.native_session().host_allocator(),
-                    |row| {
-                        Ok(if ptype.is_signed_int() {
-                            Value::Int(i64::try_from(row).unwrap() - 4)
-                        } else {
-                            Value::UInt(row as u64 + 9)
-                        })
-                    },
-                )?;
-                let raw = bytes(&data);
-                for validity in [Validity::NonNullable, Validity::AllValid] {
-                    let value =
-                        PrimitiveArray::from_byte_buffer(raw.clone(), ptype, validity).into_array();
-                    let result = take_with_policy(
-                        &value,
-                        None,
-                        value.dtype(),
-                        CopyPolicy::ValidateValues,
-                        context,
-                    )?;
-                    assert_eq!(result.dtype(), value.dtype());
-                    assert_eq!(bytes(&result).as_ptr(), raw.as_ptr());
-                    assert_eq!(bytes(&result), raw);
-                }
-            }
+            check_integer_widths(context)?;
             let original = integers(context, 8)?;
             let folded = take_with_policy(
                 &original,
@@ -176,7 +181,11 @@ fn record_detachment_reuses_all_integer_widths_and_refuses_other_owners() {
             for value in [
                 other,
                 PrimitiveArray::from_iter(100u64..108).into_array(),
-                original.slice(1..7).map_err(vortex_error)?,
+                original
+                    .slice(1..7)
+                    .map_err(vortex_error)?
+                    .optimize_ctx(context.native_session())
+                    .map_err(vortex_error)?,
                 folded,
                 PrimitiveArray::from_byte_buffer(attached, PType::U64, Validity::NonNullable)
                     .into_array(),

@@ -6,6 +6,7 @@ mod benchmark;
 #[path = "vortex_ingest_temporal_tests.rs"]
 mod temporal;
 use vortex::{
+    array::stats::Stat,
     array::{
         ArrayRef, IntoArray as _, VortexSessionExecute as _,
         arrays::{DictArray, PrimitiveArray, StructArray, VarBinViewArray},
@@ -14,7 +15,6 @@ use vortex::{
         scalar::Scalar,
         validity::Validity,
     },
-    expr::stats::Stat,
     file::OpenOptionsSessionExt as _,
     io::runtime::BlockingRuntime as _,
     layout::{
@@ -30,12 +30,14 @@ const BASE: i64 = 1_i64 << 60;
 struct Directory(PathBuf);
 impl Directory {
     fn new() -> Self {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let stamp = std::time::SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
         let path = std::env::temp_dir().join(format!(
-            "shardloom-column-compositions-{}-{stamp}",
+            "shardloom-column-compositions-{}-{stamp}-{id}",
             std::process::id()
         ));
         fs::create_dir(&path).unwrap();
@@ -211,16 +213,23 @@ fn assert_values(file: &vortex::file::VortexFile, context: &LocalVortexWriteCont
     assert_eq!(seen, ROWS * GROUPS);
 }
 
-fn subtree(layout: &LayoutRef) -> String {
+fn subtree(layout: &LayoutRef, session: &vortex::session::VortexSession) -> String {
+    use vortex::layout::session::LayoutSessionExt as _;
     let children = (0..layout.nslots())
-        .map(|slot| layout.slot(slot).unwrap().as_ref().map(subtree))
+        .map(|slot| {
+            layout
+                .slot(slot)
+                .unwrap()
+                .as_ref()
+                .map(|node| subtree(node, session))
+        })
         .collect::<Vec<_>>();
     format!(
         "{:?}/{:?}/{}/{:?}/{:?}/{children:?}",
         layout.encoding_id(),
         layout.dtype(),
         layout.row_count(),
-        layout.metadata(),
+        session.layout_serialize(layout.as_ref()).unwrap().metadata,
         layout.segment_ids()
     )
 }
@@ -243,7 +252,12 @@ struct ArtifactProof {
     statistics: String,
 }
 
-fn artifact_proof(file: &vortex::file::VortexFile, bytes: &[u8], candidate: bool) -> ArtifactProof {
+fn artifact_proof(
+    file: &vortex::file::VortexFile,
+    bytes: &[u8],
+    candidate: bool,
+    session: &vortex::session::VortexSession,
+) -> ArtifactProof {
     let geometry = file
         .footer()
         .segment_map()
@@ -271,7 +285,7 @@ fn artifact_proof(file: &vortex::file::VortexFile, bytes: &[u8], candidate: bool
             assert!(column.is::<Chunked>());
             assert_eq!(column.nchildren(), GROUPS);
             for group in 0..GROUPS {
-                target.push(subtree(&column.slot(group).unwrap().unwrap()));
+                target.push(subtree(&column.slot(group).unwrap().unwrap(), session));
             }
         }
     } else {
@@ -281,7 +295,7 @@ fn artifact_proof(file: &vortex::file::VortexFile, bytes: &[u8], candidate: bool
             let batch = root.slot(group).unwrap().unwrap();
             assert!(batch.is::<Struct>());
             for (field, target) in fields.iter_mut().enumerate() {
-                target.push(subtree(&batch.slot(field + 1).unwrap().unwrap()));
+                target.push(subtree(&batch.slot(field + 1).unwrap().unwrap(), session));
             }
         }
     }
@@ -391,7 +405,7 @@ fn write_composition(
     assert_eq!(file.row_count(), summary.row_count());
     assert_values(&file, context);
     let candidate = choice == StreamFooterLayout::ColumnAddressable;
-    let proof = artifact_proof(&file, &bytes, candidate);
+    let proof = artifact_proof(&file, &bytes, candidate, &context.session);
     let mut applied = String::new();
     evidence.append_to(&mut applied);
     if candidate {

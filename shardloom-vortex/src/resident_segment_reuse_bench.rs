@@ -11,6 +11,7 @@ use vortex::array::{
     Columnar,
     dtype::{DType, Nullability, PType},
 };
+use vortex::expr::ArrayExprExt as _;
 
 const PAIRS: usize = 7;
 const ARRAY_LIMIT: usize = 64;

@@ -15,7 +15,7 @@ use vortex::{
     },
     arrow::{
         ArrowExport, ArrowExportOptions, ArrowExportVTable, ArrowImport, ArrowImportVTable,
-        ArrowSession, ArrowSessionExt as _,
+        ArrowSession, ArrowSessionExt as _, ExecuteArrowExt as _,
     },
     error::{VortexResult, vortex_ensure, vortex_err},
     session::{VortexSession, registry::Id},
@@ -104,8 +104,11 @@ fn dtype(field: &Field) -> VortexResult<DType> {
         field.is_nullable().into(),
     );
     Ok(DType::Extension(
-        ExtDType::<Embedding>::try_new(Metadata::parse(&field.metadata()[META])?, storage)?
-            .erased(),
+        ExtDType::<Embedding>::try_from_storage(
+            Metadata::parse(&field.metadata()[META])?,
+            storage,
+        )?
+        .erased(),
     ))
 }
 
@@ -174,11 +177,10 @@ impl ArrowExportVTable for EmbeddingArrow {
             target.data_type().clone(),
             target.is_nullable(),
         );
-        let exported = ArrowSession::default().exporter(options).execute_arrow(
-            extension.storage_array().clone(),
-            Some(&physical),
-            ctx,
-        )?;
+        let exported = extension
+            .storage_array()
+            .clone()
+            .execute_arrow_with_options(Some(&physical), options, ctx)?;
         Ok(ArrowExport::Exported(exported))
     }
 }
@@ -235,9 +237,8 @@ mod tests {
                 .to_arrow_field("embedding", native.dtype())
                 .unwrap();
             assert_eq!(exported_field, target);
-            let output = session
-                .arrow()
-                .execute_arrow(native, Some(&target), &mut session.create_execution_ctx())
+            let output = native
+                .execute_arrow(Some(&target), &mut session.create_execution_ctx())
                 .unwrap();
             let output = output
                 .as_any()
@@ -304,7 +305,7 @@ mod tests {
         }
         let metadata = Metadata::parse(r#"{"version":1}"#).unwrap();
         let dtype = DType::Extension(
-            ExtDType::<Embedding>::try_new(
+            ExtDType::<Embedding>::try_from_storage(
                 metadata,
                 DType::FixedSizeList(
                     DType::Primitive(PType::F64, false.into()).into(),

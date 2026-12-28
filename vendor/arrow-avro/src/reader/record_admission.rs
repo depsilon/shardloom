@@ -46,7 +46,7 @@ impl Decoder {
             | Self::String(o, _)
             | Self::StringView(o, _)
             | Self::Array(_, o, _) => o.hint_rows(rows),
-            Self::Nullable(_, _, inner) => inner.hint_rows(rows),
+            Self::Nullable(nullable) => nullable.values.hint_rows(rows),
             _ => {}
         }
     }
@@ -81,7 +81,7 @@ impl Decoder {
                 offsets.set_memory(memory)?;
                 values.set_memory(memory)
             }
-            Self::Record(_, fields, _, _, _) => {
+            Self::Record { decoders: fields, .. } => {
                 for field in fields {
                     field.set_memory(memory)?;
                 }
@@ -98,9 +98,9 @@ impl Decoder {
             Self::Duration(v) => v.set_memory(memory),
             Self::Decimal128(_, _, _, v) => v.set_memory(memory),
             Self::Decimal256(_, _, _, v) => v.set_memory(memory),
-            Self::Nullable(_, nulls, values) => {
-                nulls.set_memory(memory)?;
-                values.set_memory(memory)
+            Self::Nullable(nullable) => {
+                nullable.validity.set_memory(memory)?;
+                nullable.values.set_memory(memory)
             }
             Self::Union(union) => {
                 union.branches.type_ids.set_memory(memory)?;

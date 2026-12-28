@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright the Vortex contributors
+// Modified by ShardLoom. See README.shardloom.md for the local changes.
 
 use std::sync::Arc;
 
@@ -53,7 +54,8 @@ pub(super) fn start_arrow_fixed_list(
     );
 
     let elements = fixed_size_list.elements().clone();
-    let null_buffer = to_arrow_null_buffer(fixed_size_list.validity()?, fixed_size_list.len(), ctx)?;
+    let null_buffer =
+        to_arrow_null_buffer(fixed_size_list.validity()?, fixed_size_list.len(), ctx)?;
     let len = fixed_size_list.len();
     Ok(ExportStep::Descend {
         frame: FixedSizeListExportFrame {

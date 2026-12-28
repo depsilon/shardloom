@@ -262,8 +262,9 @@ fn text_filter_pruning_skips_unprojected_disjoint_and_null_only_payloads_with_co
         let zoned = text
             .as_opt::<Zoned>()
             .expect("selected text leaf must retain zoning");
-        assert_eq!(zoned.zone_len(), 8);
-        assert_eq!(zoned.nzones(), 5);
+        assert_eq!(zoned.zone_maps().len(), 1);
+        assert_eq!(zoned.zone_maps()[0].zone_len(), 8);
+        assert_eq!(zoned.children().child_row_count(1), 5);
         for aggregate in ["bounded_min", "bounded_max", "null_count"] {
             assert!(
                 zoned

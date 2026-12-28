@@ -93,7 +93,7 @@ fn bounded_merges_match_original_values_errors_and_partial_states() {
             &[0x1a, 1, 0x80],
             &[0x2b, 0x33, 0x34, 0x2c],
         ];
-        for tag in 1..=13 {
+        for tag in 1..=14 {
             for body in bodies {
                 let wire = message(tag, body);
                 for limit in [0, 1, 2, 4, 100] {

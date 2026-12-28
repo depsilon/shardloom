@@ -1,196 +1,80 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright the Vortex contributors
-// ShardLoom test-only recursive reference, adapted from the pinned pre-iteration writer.
+// Vortex 0.97.0 recursive reference for shallow writer conformance tests.
+// ShardLoom retains the upstream traversal with the same wire helpers.
 
-use crate::dtype::{DType, flatbuffers as fb};
-use flatbuffers::{FlatBufferBuilder, WIPOffset};
-use itertools::Itertools;
-use vortex_error::VortexResult;
+use super::super::*;
 
 pub(super) fn write_reference<'fb>(
     dtype: &DType,
     fbb: &mut FlatBufferBuilder<'fb>,
 ) -> VortexResult<WIPOffset<fb::DType<'fb>>> {
-    let dtype_union = match dtype {
-        DType::Null => fb::Null::create(fbb, &fb::NullArgs {}).as_union_value(),
-        DType::Bool(n) => fb::Bool::create(
-            fbb,
-            &fb::BoolArgs {
-                nullable: (*n).into(),
-            },
-        )
-        .as_union_value(),
-        DType::Primitive(ptype, n) => fb::Primitive::create(
-            fbb,
-            &fb::PrimitiveArgs {
-                ptype: (*ptype).into(),
-                nullable: (*n).into(),
-            },
-        )
-        .as_union_value(),
-        DType::Decimal(dt, n) => fb::Decimal::create(
-            fbb,
-            &fb::DecimalArgs {
-                precision: dt.precision(),
-                scale: dt.scale(),
-                nullable: (*n).into(),
-            },
-        )
-        .as_union_value(),
-        DType::Utf8(n) => fb::Utf8::create(
-            fbb,
-            &fb::Utf8Args {
-                nullable: (*n).into(),
-            },
-        )
-        .as_union_value(),
-        DType::Binary(n) => fb::Binary::create(
-            fbb,
-            &fb::BinaryArgs {
-                nullable: (*n).into(),
-            },
-        )
-        .as_union_value(),
-        DType::List(edt, n) => {
-            let element_type = Some(write_reference(edt.as_ref(), fbb)?);
-            fb::List::create(
-                fbb,
-                &fb::ListArgs {
-                    element_type,
-                    nullable: (*n).into(),
-                },
-            )
-            .as_union_value()
+    Interner::default().write_recursive(fbb, dtype)
+}
+
+impl Interner {
+    fn write_recursive<'fb>(
+        &mut self,
+        fbb: &mut FlatBufferBuilder<'fb>,
+        dtype: &DType,
+    ) -> VortexResult<WIPOffset<fb::DType<'fb>>> {
+        let key = match dtype {
+            DType::Null => DTypeKey::Null,
+            DType::Bool(n) => DTypeKey::Bool(*n),
+            DType::Primitive(ptype, n) => DTypeKey::Primitive(*ptype, *n),
+            DType::Decimal(dt, n) => DTypeKey::Decimal(*dt, *n),
+            DType::Utf8(n) => DTypeKey::Utf8(*n),
+            DType::Binary(n) => DTypeKey::Binary(*n),
+            DType::FixedSizeBinary(size, n) => DTypeKey::FixedSizeBinary(*size, *n),
+            DType::Variant(n) => DTypeKey::Variant(*n),
+            DType::List(edt, n) => DTypeKey::List(self.write_recursive(fbb, edt)?.value(), *n),
+            DType::FixedSizeList(edt, size, n) => {
+                DTypeKey::FixedSizeList(self.write_recursive(fbb, edt)?.value(), *size, *n)
+            }
+            DType::Map(map, n) => DTypeKey::Map(
+                self.write_recursive(fbb, &map.key_dtype())?.value(),
+                self.write_recursive(fbb, &map.value_dtype())?.value(),
+                map.keys_sorted(),
+                *n,
+            ),
+            DType::Struct(st, n) => DTypeKey::Struct(
+                self.write_names(fbb, st.names()),
+                self.write_recursive_fields(fbb, st.fields())?,
+                *n,
+            ),
+            DType::Union(uv, n) => {
+                // The FlatBuffers schema retains its original signed byte wire type for backwards
+                // compatibility. Reinterpreting the bits preserves the full u8 tag range.
+                DTypeKey::Union(
+                    self.write_names(fbb, uv.names()),
+                    self.write_recursive_fields(fbb, uv.variants())?,
+                    self.write_bytes(fbb, uv.type_ids()),
+                    *n,
+                )
+            }
+            DType::Extension(ext) => DTypeKey::Extension(
+                self.write_string(fbb, ext.id().as_ref()),
+                self.write_recursive(fbb, ext.storage_dtype())?.value(),
+                self.write_bytes(fbb, &ext.serialize_metadata()?),
+            ),
+        };
+
+        if let Some(&offset) = self.dtypes.get(&key) {
+            return Ok(WIPOffset::new(offset));
         }
-        DType::FixedSizeList(edt, size, n) => {
-            let element_type = Some(write_reference(edt.as_ref(), fbb)?);
-            fb::FixedSizeList::create(
-                fbb,
-                &fb::FixedSizeListArgs {
-                    element_type,
-                    size: *size,
-                    nullable: (*n).into(),
-                },
-            )
-            .as_union_value()
-        }
-        DType::Map(map, n) => {
-            let key_type = Some(write_reference(&map.key_dtype(), fbb)?);
-            let value_type = Some(write_reference(&map.value_dtype(), fbb)?);
-            fb::Map::create(
-                fbb,
-                &fb::MapArgs {
-                    key_type,
-                    value_type,
-                    keys_sorted: map.keys_sorted(),
-                    nullable: (*n).into(),
-                },
-            )
-            .as_union_value()
-        }
-        DType::Struct(st, n) => {
-            let names = st
-                .names()
-                .iter()
-                .map(|n| fbb.create_string(n.as_ref()))
-                .collect_vec();
-            let names = Some(fbb.create_vector(&names));
+        let offset = write_dtype_table(fbb, &key);
+        self.dtypes.insert(key, offset.value());
+        Ok(offset)
+    }
 
-            let dtypes = st
-                .fields()
-                .map(|dtype| write_reference(&dtype, fbb))
-                .collect::<VortexResult<Vec<_>>>()?;
-            let dtypes = Some(fbb.create_vector(&dtypes));
-
-            fb::Struct_::create(
-                fbb,
-                &fb::Struct_Args {
-                    names,
-                    dtypes,
-                    nullable: (*n).into(),
-                },
-            )
-            .as_union_value()
-        }
-        DType::Union(uv, n) => {
-            let names = uv
-                .names()
-                .iter()
-                .map(|name| fbb.create_string(name.as_ref()))
-                .collect_vec();
-            let names = Some(fbb.create_vector(&names));
-
-            let dtypes = uv
-                .variants()
-                .map(|dtype| write_reference(&dtype, fbb))
-                .collect::<VortexResult<Vec<_>>>()?;
-            let dtypes = Some(fbb.create_vector(&dtypes));
-
-            // The FlatBuffers schema retains its original signed byte wire type for backwards
-            // compatibility. Reinterpreting the bits preserves the full u8 tag range.
-            let type_ids = uv
-                .type_ids()
-                .iter()
-                .copied()
-                .map(u8::cast_signed)
-                .collect_vec();
-            let type_ids = Some(fbb.create_vector(&type_ids));
-
-            fb::Union::create(
-                fbb,
-                &fb::UnionArgs {
-                    names,
-                    dtypes,
-                    type_ids,
-                    nullable: (*n).into(),
-                },
-            )
-            .as_union_value()
-        }
-        DType::Variant(n) => fb::Variant::create(
-            fbb,
-            &fb::VariantArgs {
-                nullable: (*n).into(),
-            },
-        )
-        .as_union_value(),
-        DType::Extension(ext) => {
-            let id = Some(fbb.create_string(ext.id().as_ref()));
-            let storage_dtype = Some(write_reference(ext.storage_dtype(), fbb)?);
-            let metadata = Some(fbb.create_vector(&ext.serialize_metadata()?));
-            fb::Extension::create(
-                fbb,
-                &fb::ExtensionArgs {
-                    id,
-                    storage_dtype,
-                    metadata,
-                },
-            )
-            .as_union_value()
-        }
-    };
-
-    let dtype_type = match dtype {
-        DType::Null => fb::Type::Null,
-        DType::Bool(_) => fb::Type::Bool,
-        DType::Primitive(..) => fb::Type::Primitive,
-        DType::Decimal(..) => fb::Type::Decimal,
-        DType::Utf8(_) => fb::Type::Utf8,
-        DType::Binary(_) => fb::Type::Binary,
-        DType::List(..) => fb::Type::List,
-        DType::FixedSizeList(..) => fb::Type::FixedSizeList,
-        DType::Map(..) => fb::Type::Map,
-        DType::Struct(..) => fb::Type::Struct_,
-        DType::Union(..) => fb::Type::Union,
-        DType::Variant(_) => fb::Type::Variant,
-        DType::Extension { .. } => fb::Type::Extension,
-    };
-
-    Ok(fb::DType::create(
-        fbb,
-        &fb::DTypeArgs {
-            type_type: dtype_type,
-            type_: Some(dtype_union),
-        },
-    ))
+    fn write_recursive_fields<'fb>(
+        &mut self,
+        fbb: &mut FlatBufferBuilder<'fb>,
+        dtypes: impl Iterator<Item = DType>,
+    ) -> VortexResult<UOffsetT> {
+        let offsets = dtypes
+            .map(|dtype| Ok(self.write_recursive(fbb, &dtype)?.value()))
+            .collect::<VortexResult<Vec<_>>>()?;
+        Ok(self.write_offsets(fbb, offsets))
+    }
 }

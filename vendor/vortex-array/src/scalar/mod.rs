@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright the Vortex contributors
+// Modified by ShardLoom. See README.shardloom.md for the local changes.
 
 //! Scalar values and types for the Vortex system.
 //!
@@ -36,6 +37,7 @@ mod typed_view;
 mod validate;
 mod validate_walk;
 
+pub use cast::StructCastMode;
 pub use scalar_value::*;
 pub use truncation::*;
 pub use typed_view::*;

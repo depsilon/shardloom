@@ -802,11 +802,9 @@ fn concurrent_prepared_calls_share_one_session_admission_boundary() {
 
 fn write_zoned_slot_fixture(path: &std::path::Path, total_rows_i64: i64) {
     use std::num::NonZeroUsize;
+    use vortex::aggregates::{max::Max, min::Min, null_count::NullCount};
     use vortex::{
-        array::aggregate_fn::{
-            AggregateFnVTableExt as _, NumericalAggregateOpts,
-            fns::{max::Max, min::Min, null_count::NullCount},
-        },
+        array::aggregate_fn::{AggregateFnVTableExt as _, NumericalAggregateOpts},
         layout::{
             LayoutStrategy,
             layouts::{
@@ -881,7 +879,7 @@ fn scan_zoned_key_gt_count(
     threshold: i64,
 ) -> Result<(usize, usize)> {
     use futures::TryStreamExt as _;
-    use vortex::array::expr::{get_item, gt, lit, root};
+    use vortex::expr::{get_item, gt, lit, root};
 
     let reader = file.layout_reader().map_err(native_error)?;
     let ptr = Arc::as_ptr(&reader).cast::<()>() as usize;

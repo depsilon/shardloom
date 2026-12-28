@@ -13,14 +13,14 @@ use vortex::{
     array::{
         ArrayRef, ExecutionCtx, IntoArray,
         arrays::ExtensionArray,
-        builtins::ArrayBuiltins as _,
         dtype::{DType, extension::ExtVTable},
     },
     arrow::{
         ArrowExport, ArrowExportOptions, ArrowExportVTable, ArrowImport, ArrowImportVTable,
-        ArrowSession, ArrowSessionExt as _,
+        ArrowSession, ArrowSessionExt as _, ExecuteArrowExt as _,
     },
     error::{VortexResult, vortex_ensure, vortex_err},
+    expr::{ArrayExprExt as _, ext_storage, root},
     session::{VortexSession, registry::Id},
 };
 
@@ -343,15 +343,8 @@ impl ArrowExportVTable for DurationArrow {
             "duration export metadata mismatch"
         );
         let primitive = Field::new(target.name(), DataType::Int64, target.is_nullable());
-        let storage = array.cast(DType::Primitive(
-            vortex::array::dtype::PType::I64,
-            array.dtype().nullability(),
-        ))?;
-        let result = ArrowSession::default().exporter(options).execute_arrow(
-            storage,
-            Some(&primitive),
-            ctx,
-        )?;
+        let storage = array.apply(&ext_storage(root()))?;
+        let result = storage.execute_arrow_with_options(Some(&primitive), options, ctx)?;
         let result = make_array(
             result
                 .to_data()
@@ -410,9 +403,8 @@ mod tests {
                 let column = native.as_::<Struct>().unmasked_field(0).clone();
                 let logical = super::super::temporal_dtype(column.dtype()).unwrap();
                 assert_eq!(crate::temporal_arrow::data_type(&logical), dtype);
-                let exported = session
-                    .arrow()
-                    .execute_arrow(column, Some(tagged.field(0)), &mut ctx)
+                let exported = column
+                    .execute_arrow(Some(tagged.field(0)), &mut ctx)
                     .unwrap();
                 assert_eq!(exported.to_data(), source.to_data());
             }
@@ -449,13 +441,8 @@ mod tests {
             super::super::temporal_dtype(child).unwrap().as_str(),
             "duration(ns)"
         );
-        let exported = session
-            .arrow()
-            .execute_arrow(
-                column,
-                Some(tagged.field(0)),
-                &mut session.create_execution_ctx(),
-            )
+        let exported = column
+            .execute_arrow(Some(tagged.field(0)), &mut session.create_execution_ctx())
             .unwrap();
         let output = exported.as_any().downcast_ref::<ListArray>().unwrap();
         let input = source.as_any().downcast_ref::<ListArray>().unwrap();

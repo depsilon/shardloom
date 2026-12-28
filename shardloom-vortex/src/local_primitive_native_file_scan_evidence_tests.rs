@@ -78,7 +78,7 @@ fn native_file_scan_evidence_alias_probe_skips_the_fact_and_counts_only_executed
 
 #[test]
 fn native_file_scan_evidence_alias_probe_maps_the_physical_key_and_assesses_it_once() {
-    use vortex::array::expr::stats::Stat;
+    use vortex::array::stats::Stat;
 
     let fact = Fixture::with_strategy_statistics(
         keyed(&[Some(1), Some(2), None, Some(1000)], &[10, 20, 30, 40]),
@@ -150,7 +150,7 @@ fn native_file_scan_evidence_alias_probe_maps_the_physical_key_and_assesses_it_o
 
 #[test]
 fn native_file_scan_evidence_grouped_join_uses_input_keys_when_output_names_collide() {
-    use vortex::array::expr::stats::Stat;
+    use vortex::array::stats::Stat;
     let fact = Fixture::with_strategy_statistics(
         keyed(&[Some(1), Some(2), None, Some(1000)], &[10, 20, 30, 40]),
         4,
@@ -389,7 +389,7 @@ fn native_file_scan_evidence_metadata_counts_survive_two_nested_kernels() {
 
 #[test]
 fn native_file_scan_evidence_pruned_count_reports_zero_reads_and_actual_predicate() {
-    use vortex::array::expr::stats::Stat;
+    use vortex::array::stats::Stat;
     for statistics in [vec![], vec![Stat::Min, Stat::Max, Stat::NullCount]] {
         let pruned = !statistics.is_empty();
         let fixture = Fixture::with_strategy_statistics(

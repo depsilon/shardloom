@@ -293,10 +293,16 @@ fn full_validation_continuations_deep_small_stack() {
         .stack_size(128 * 1024)
         .spawn(|| {
             for shape in 0..3 {
-                let bytes = deep_bytes(8192, shape, &[12, 42]);
+                let limit = super::MAX_NESTING_DEPTH;
+                let bytes = deep_bytes(limit, shape, &[12, 42]);
+                for depth in [limit + 1, 8192] {
+                    let rejected = deep_bytes(depth, shape, &[12, 42]);
+                    let error = Variant::try_new(METADATA, &rejected).unwrap_err();
+                    assert!(error.to_string().contains("nesting depth"));
+                }
                 let mut value = Variant::try_new(METADATA, &bytes).unwrap();
                 assert!(value.is_fully_validated());
-                for _ in 0..8192 {
+                for _ in 0..limit {
                     value = match value {
                         Variant::Object(object) => object.field(0).unwrap(),
                         Variant::List(list) => list.get(0).unwrap(),
@@ -305,7 +311,8 @@ fn full_validation_continuations_deep_small_stack() {
                 }
                 assert_eq!(value, Variant::Int8(42));
                 assert!(Variant::try_new(METADATA, &deep_bytes(8192, shape, &[0xff])).is_err());
-                let late = list(&[&bytes, &[0xff]]);
+                let accepted = deep_bytes(limit - 1, shape, &[12, 42]);
+                let late = list(&[&accepted, &[0xff]]);
                 assert!(Variant::try_new(METADATA, &late).is_err());
                 // The returned wrapper borrows flat bytes; no descendant owners are
                 // recursively destroyed when dropping the root or an intermediate.

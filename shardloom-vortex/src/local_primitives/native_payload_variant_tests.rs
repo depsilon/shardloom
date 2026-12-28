@@ -340,7 +340,7 @@ fn native_variant_malformed_selected_bytes_fail_without_observing_unselected_val
 fn native_variant_arrow_export_terminates_for_chunked_and_canonical_cores() {
     use crate::native_arrow_conversion::{ConversionLimits, canonical};
     use arrow_array::{Array as _, cast::AsArray as _};
-    use vortex::{array::arrays::VariantArray, arrow::ArrowSessionExt as _};
+    use vortex::{array::arrays::VariantArray, arrow::ExecuteArrowExt as _};
     let first = raw(
         &[PqValue::Int64(i64::MIN), PqValue::Null],
         Validity::AllValid,
@@ -367,10 +367,8 @@ fn native_variant_arrow_export_terminates_for_chunked_and_canonical_cores() {
                 let prepared = canonical(&source, &mut execution, &limits, &mut expanded)?;
                 assert!(expanded > 0);
                 let target = crate::native_variant::arrow::field("payload", true);
-                let output = context
-                    .native_session()
-                    .arrow()
-                    .execute_arrow(prepared, Some(&target), &mut execution)
+                let output = prepared
+                    .execute_arrow(Some(&target), &mut execution)
                     .map_err(vortex_error)?;
                 assert_eq!(output.len(), 3);
                 let payload = output.as_struct();
@@ -400,7 +398,7 @@ fn native_variant_canonical_shredding_keeps_native_selection_and_export_values()
     use arrow_array::{Array as _, cast::AsArray as _};
     use vortex::{
         array::{Canonical, arrays::ListArray, dtype::FieldNames},
-        arrow::ArrowSessionExt as _,
+        arrow::ExecuteArrowExt as _,
     };
     let session = ResidentVortexSession::new(32 << 20, 1).unwrap();
     session
@@ -465,11 +463,8 @@ fn native_variant_canonical_shredding_keeps_native_selection_and_export_values()
                     },
                     &mut expanded,
                 )?;
-                let output = context
-                    .native_session()
-                    .arrow()
+                let output = prepared
                     .execute_arrow(
-                        prepared,
                         Some(&crate::native_variant::arrow::field("payload", true)),
                         &mut execution,
                     )

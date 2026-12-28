@@ -14,15 +14,29 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
-//! Frozen recursive validation oracle from parquet-variant 59.3.2.
+//! Frozen recursive validation oracle from parquet-variant 60.2.0.
+//! Source src/variant/list.rs (a53f62c57b154594b7ef1a7c0783e220848ae5dd5260a65077a3c1666436c88e).
 
 use super::*;
 use crate::decoder::map_bytes_to_offsets;
 
 #[rustfmt::skip]
-impl<'m, 'v> VariantList<'m, 'v> {
-    pub(crate) fn with_full_validation_reference(mut self) -> Result<Self, ArrowError> {
+impl VariantList<'_, '_> {
+    pub(crate) fn with_full_validation_reference(self) -> Result<Self, ArrowError> {
+        self.with_full_validation_at_depth_reference(0)
+    }
+
+    pub(crate) fn with_full_validation_at_depth_reference(
+        mut self,
+        depth: usize,
+    ) -> Result<Self, ArrowError> {
         if !self.validated {
+            if depth >= MAX_NESTING_DEPTH {
+                return Err(ArrowError::InvalidArgumentError(format!(
+                    "Variant nesting depth exceeds the maximum of {MAX_NESTING_DEPTH}"
+                )));
+            }
+
             // Validate the metadata dictionary first, if not already validated, because we pass it
             // by value to all the children (who would otherwise re-validate it repeatedly).
             self.metadata = self.metadata.with_full_validation()?;
@@ -43,7 +57,11 @@ impl<'m, 'v> VariantList<'m, 'v> {
 
             for next_offset in offset_iter {
                 let value_bytes = slice_from_slice(value_buffer, current_offset..next_offset)?;
-                Variant::try_new_with_metadata_reference(self.metadata.clone(), value_bytes)?;
+                Variant::try_new_with_metadata_at_depth_reference(
+                    self.metadata.clone(),
+                    value_bytes,
+                    depth + 1,
+                )?;
                 current_offset = next_offset;
             }
 
