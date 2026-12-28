@@ -1,7 +1,6 @@
 //! Static nested admission at the existing Arrow-to-Vortex intake boundary.
 
 use arrow_array::{Array, cast::AsArray as _};
-use arrow_buffer::ArrowNativeType as _;
 use arrow_schema::{DataType, Field};
 use shardloom_core::{FloatPolicy, Result, ShardLoomError};
 use shardloom_exec::live_memory::LiveMemoryPool;
@@ -304,6 +303,26 @@ pub(crate) fn validate_values_with_float_policy(
     validate_reachable(column, root, float_policy, false)
 }
 
+fn push_list_children<O: arrow_array::OffsetSizeTrait>(
+    list: &arrow_array::GenericListArray<O>,
+    field: &Field,
+    policy: FloatPolicy,
+    stack: &mut Vec<(ValidationArray<'_>, FloatPolicy, bool)>,
+) {
+    let offsets = list.value_offsets();
+    let child_policy = field_float_policy(field, policy);
+    for (start, end) in valid_ranges(list).into_iter().rev() {
+        push_child_range(
+            list.values(),
+            offsets[start].as_usize(),
+            offsets[end].as_usize(),
+            child_policy,
+            !field.is_nullable(),
+            stack,
+        );
+    }
+}
+
 fn validate_reachable(
     column: &str,
     root: &dyn Array,
@@ -343,34 +362,10 @@ fn validate_reachable(
                 decimal!(arrow_array::types::Decimal256Type, precision)?;
             }
             DataType::List(field) => {
-                let list = array.as_list::<i32>();
-                let offsets = list.value_offsets();
-                let child_policy = field_float_policy(field, policy);
-                for (start, end) in valid_ranges(list).into_iter().rev() {
-                    push_child_range(
-                        list.values(),
-                        offsets[start].as_usize(),
-                        offsets[end].as_usize(),
-                        child_policy,
-                        !field.is_nullable(),
-                        &mut stack,
-                    );
-                }
+                push_list_children(array.as_list::<i32>(), field, policy, &mut stack);
             }
             DataType::LargeList(field) => {
-                let list = array.as_list::<i64>();
-                let offsets = list.value_offsets();
-                let child_policy = field_float_policy(field, policy);
-                for (start, end) in valid_ranges(list).into_iter().rev() {
-                    push_child_range(
-                        list.values(),
-                        offsets[start].as_usize(),
-                        offsets[end].as_usize(),
-                        child_policy,
-                        !field.is_nullable(),
-                        &mut stack,
-                    );
-                }
+                push_list_children(array.as_list::<i64>(), field, policy, &mut stack);
             }
             DataType::FixedSizeList(field, _) => {
                 let list = array.as_fixed_size_list();
