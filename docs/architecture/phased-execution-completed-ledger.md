@@ -23,6 +23,54 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 shared integer membership on December 27
+
+- [x] [Retain the shared integer DISTINCT owner by explicit decision](../benchmarks/overall-workload-2026-12-22/shared-integer-distinct/README.md).
+  Keep `b70f8ff98` as the next parent. All 444 answers passed.
+  The Parquet workflow took 102.688 ms more than `ed47fe375`.
+  Preserve the original loss and the exception. The 20 DISTINCT
+  workflows across inputs fell from 475.83 to 347.13 ms.
+  The [separate CPU measurement](../benchmarks/overall-workload-2026-12-22/worker-scaling-membership/README.md)
+  checked 1,332 answers and averaged 84.6% at four workers and
+  64.3% on automatic. Direct Vortex used more process CPU on the
+  clustered scalar and filtered grouped cases. The broader Vortex
+  change cannot be attributed to those cases alone.
+
+#### Item 20 shared source budgets on December 27
+
+- [x] [Charge queued work and retained state before granting workers](../benchmarks/overall-workload-2026-12-22/shared-source-grants/README.md).
+  Keep `ed47fe375`. All 444 answers passed. Parquet took 14.444 ms
+  less and the sum across inputs took 131.907 ms more. The separate
+  [CPU measurement](../benchmarks/overall-workload-2026-12-22/worker-scaling-budget/README.md)
+  checked 1,332 answers. Four workers averaged 84.7% and automatic
+  averaged 67.9%. The 90% goal remains open.
+
+#### Item 20 shared ordered publication on December 27
+
+- [x] [Protect ordered publication across readers](../benchmarks/overall-workload-2026-12-22/shared-ordered-publication/README.md).
+  Keep `a72e7e23c` as a correctness fix. Record the original
+  Parquet loss of 28.425 ms. All 444 workflow checks and the
+  [1,332 CPU checks](../benchmarks/overall-workload-2026-12-22/worker-scaling-publication/README.md)
+  passed. Four workers averaged 84.6% and automatic averaged 68.0%.
+  One dispatcher owns task credit, ordered delivery and cleanup
+  after a refusal. A later batch cannot replace an earlier failure.
+
+#### Item 20 shared reduction ownership on December 27
+
+- [x] [Move an open table between workers](../benchmarks/overall-workload-2026-12-22/shared-reduction-ownership/README.md).
+  Retain `1b45840df` by explicit decision. Preserve the original
+  Parquet loss of 62.581 ms. All 444 workflow checks and the separate
+  [1,332 CPU checks](../benchmarks/overall-workload-2026-12-22/worker-scaling-ownership/README.md)
+  passed. Average CPU use was 84.5% at four and 67.8% on automatic.
+  The earlier fixed reader pair has been removed.
+
+#### Item 20 shared row progress on December 27
+
+- [x] [Check progress at bounded batch and collision boundaries](../benchmarks/overall-workload-2026-12-22/shared-batch-progress/README.md).
+  Retain `fb962db69`. Parquet SQL through Arrow fell by 274.430 ms
+  across 111 calls. All four workflows and the separate [1,332 CPU checks](../benchmarks/overall-workload-2026-12-22/worker-scaling-progress/README.md)
+  passed. Aggregate CPU use reached 84.3% at four and 66.9% at ten.
+
 #### Item 20 worker use on live readers on December 27
 
 - [x] [Lend owned batches to ready workers](../benchmarks/overall-workload-2026-12-22/shared-live-reductions/README.md).

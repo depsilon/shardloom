@@ -1098,6 +1098,36 @@ if loaded:
                 "ORC": (8_510_793_004, 8_900_317_208),
                 "IPC": (5_652_047_003, 6_047_623_119),
             }),
+            ("shared-live-reductions", "shared-batch-progress", "retain", {
+                "ShardLoom": (5_697_568_301, 6_093_148_457),
+                "Vortex": (10_354_523_629, 10_864_179_580),
+                "ORC": (8_244_416_176, 8_631_039_626),
+                "IPC": (5_444_258_875, 5_836_846_751),
+            }),
+            ("shared-batch-progress", "shared-reduction-ownership", "drop", {
+                "ShardLoom": (5_751_016_584, 6_155_729_126),
+                "Vortex": (10_391_274_004, 10_902_611_372),
+                "ORC": (8_111_585_872, 8_495_441_378),
+                "IPC": (5_446_592_749, 5_837_415_750),
+            }),
+            ("shared-reduction-ownership", "shared-ordered-publication", "drop", {
+                "ShardLoom": (5_782_117_707, 6_184_154_543),
+                "Vortex": (10_321_911_462, 10_837_783_039),
+                "ORC": (8_098_449_710, 8_488_476_965),
+                "IPC": (5_437_043_372, 5_828_304_914),
+            }),
+            ("shared-ordered-publication", "shared-source-grants", "retain", {
+                "ShardLoom": (5_772_081_249, 6_169_710_780),
+                "Vortex": (10_393_886_630, 10_907_875_042),
+                "ORC": (8_194_197_957, 8_578_122_416),
+                "IPC": (5_429_957_249, 5_814_917_750),
+            }),
+            ("shared-source-grants", "shared-integer-distinct", "drop", {
+                "ShardLoom": (5_854_210_626, 6_272_398_709),
+                "Vortex": (10_653_667_545, 11_185_314_243),
+                "ORC": (8_191_542_381, 8_587_958_087),
+                "IPC": (5_394_036_258, 5_776_912_334),
+            }),
         ]:
             with self.subTest(trial=name):
                 self.check_transition(root / parent, root / name, 110, 0)
