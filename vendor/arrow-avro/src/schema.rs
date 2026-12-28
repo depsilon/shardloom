@@ -2002,7 +2002,7 @@ mod tests {
     fn assert_json_contains(avro_json: &str, needle: &str) {
         assert!(
             avro_json.contains(needle),
-            "JSON did not contain `{needle}` : {avro_json}"
+            "expected schema fragment is absent"
         )
     }
 

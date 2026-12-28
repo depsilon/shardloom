@@ -566,7 +566,7 @@ fn record_then_reduce_keeps_runtime_membership_out_of_the_shared_read() {
     assert_eq!(input.columnar_key_filter_rows_decoded, 0);
     assert_eq!(input.persistent_aggregate_states, 8);
     let work = &result.execution.native_io_certificate.join_work;
-    assert_eq!(work.direct_aggregate.probe_filters_pushed, 1, "{work:?}");
+    assert_eq!(work.direct_aggregate.probe_filters_pushed, 1);
     drop(result);
     assert_eq!(
         prepared.snapshot().reserved_without_source_segment_cache(),
