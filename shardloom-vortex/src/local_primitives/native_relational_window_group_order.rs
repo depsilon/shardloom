@@ -120,18 +120,36 @@ fn reorder(
     context: &NativeExecutionContext<'_>,
 ) -> Result<bool> {
     if group.partition.is_empty() {
-        return match &group.order[..] {
-            [key] => native_relational_order::counting_sort(
-                &window.table,
-                key.key,
-                key.descending,
-                key.nulls,
-                &mut ordinals.values,
-                context,
-            ),
-            _ => Ok(false),
-        };
+        return native_relational_order::order_ranges(
+            &window.table,
+            group
+                .order
+                .iter()
+                .map(|key| native_relational_order::OrderColumn {
+                    slot: key.key,
+                    descending: key.descending,
+                    nulls: key.nulls,
+                }),
+            &mut ordinals.values,
+            window
+                .grant
+                .as_ref()
+                .map(|grant| native_relational_order::Grant {
+                    session: grant.session,
+                    operator_workers: grant.operator_workers,
+                }),
+            context,
+        );
     }
+    reorder_partitions(window, group, ordinals, context)
+}
+
+fn reorder_partitions(
+    window: &Window<'_>,
+    group: &Group,
+    ordinals: &mut ReservedVec<usize>,
+    context: &NativeExecutionContext<'_>,
+) -> Result<bool> {
     if ordinals.values.len() < 2 {
         return Ok(false);
     }

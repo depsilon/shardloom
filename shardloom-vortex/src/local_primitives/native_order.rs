@@ -17,7 +17,7 @@ pub(super) enum Finish {
     Sort,
 }
 
-fn sift<T: Copy>(
+pub(super) fn sift<T: Copy>(
     rows: &mut [T],
     mut root: usize,
     compare: &mut impl FnMut(T, T) -> Result<Ordering>,

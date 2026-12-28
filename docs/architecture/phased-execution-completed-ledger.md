@@ -23,6 +23,34 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 reader and join work on December 28
+
+- [x] [Test overlapping join builds with independent readers](../benchmarks/overall-workload-2026-12-22/shared-build-assistance/README.md).
+  All 444 answers passed. Drop after a 95.124 ms Parquet workflow loss.
+  All four inputs took longer. Skip a separate CPU run.
+
+#### Item 20 strictly ordered join builds on December 28
+
+- [x] [Test membership without offsets for unique keys](../benchmarks/overall-workload-2026-12-22/shared-unique-marks/README.md).
+  All 444 results passed. Drop after a 12.739 ms Parquet workflow loss.
+  The separate CPU check still describes the retained ordering build.
+
+#### Item 20 shared worker stages and group scheduling on December 28
+
+- [x] [Account for 1,146 worker stages](../benchmarks/overall-workload-2026-12-22/worker-stage-costs/README.md).
+  The unscored trace verified 1,332 answers and separated blocking reads,
+  caller work, task completion and memory-limited grants.
+- [x] [Test two bounded windows of exact groups](../benchmarks/overall-workload-2026-12-22/shared-group-windows/README.md).
+  Drop after 444 correct answers and four slower input totals.
+  The partial CPU observation cannot establish a utilization change.
+
+#### Item 20 shared full ordering on December 28
+
+- [x] [Order validated positions across workers](../benchmarks/overall-workload-2026-12-22/shared-order-ranges/README.md).
+  Retain after 444 answers and [1,332 CPU checks](../benchmarks/overall-workload-2026-12-22/worker-scaling-order-ranges/README.md)
+  passed. All inputs improved. Four workers averaged 84.8% and
+  automatic averaged 67.6%. Both settings remain below the target.
+
 #### Item 20 repeated scalar inputs on December 28
 
 - [x] [Prune unused fields across bound scalars](../benchmarks/overall-workload-2026-12-22/shared-scalar-demand/README.md).

@@ -39,7 +39,7 @@ impl PrefixProgram {
             validation_rows: self.validation_rows,
             sort: Sort {
                 spec: SharedRef::Shared(Arc::clone(&self.spec)),
-                table: Table::new(context.memory())?,
+                table: Arc::new(Table::new(context.memory())?),
             },
             positions: ReservedVec::new(context.memory())?,
             retained_buffer_bytes: 0,
@@ -187,9 +187,11 @@ impl<'a> StreamingPrefix<'a> {
         {
             return Err(failed("ordering range changed its bound prefix"));
         }
+        let partial_table = Arc::try_unwrap(partial.sort.table)
+            .map_err(|_| failed("ordering partial is still in use by a worker"))?;
         self.sort
-            .table
-            .append_owned(partial.sort.table, None, context)?;
+            .build_table()?
+            .append_owned(partial_table, None, context)?;
         let retained = self
             .retained_buffer_bytes
             .checked_add(partial.retained_buffer_bytes)
@@ -270,7 +272,7 @@ impl<'a> StreamingPrefix<'a> {
                 if settled && super::numeric::outside_prefix(&self.sort, &batch, context)? {
                     return Ok(());
                 }
-                self.sort.table.push(batch)?;
+                self.sort.build_table()?.push(batch)?;
                 Ok(())
             };
             if !covered && input_rows > self.validation_rows {
@@ -330,7 +332,7 @@ impl<'a> StreamingPrefix<'a> {
         let ordinals = &self.positions.values;
         // Payload and keys have already been validated, even for losers.
         // Drop the incoming owner before requesting the next batch.
-        if let Some(bytes) = self.sort.table.retain_first_if_unchanged(ordinals) {
+        if let Some(bytes) = self.sort.build_table()?.retain_first_if_unchanged(ordinals) {
             self.retained_buffer_bytes = bytes;
             return Ok((0, 0));
         }
@@ -339,7 +341,7 @@ impl<'a> StreamingPrefix<'a> {
             .then(|| self.sort.gather_rows(Rows::Positions(ordinals), context))
             .transpose()?;
         let bytes = retained.as_ref().map_or(0, ArrayRef::nbytes);
-        self.sort.table = Table::new(context.memory())?;
+        self.sort.table = Arc::new(Table::new(context.memory())?);
         self.retained_buffer_bytes = bytes;
         if let Some(retained) = retained {
             self.sort.build(retained, context)?;

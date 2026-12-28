@@ -464,11 +464,15 @@ impl PreparedVortexRelational {
         } else {
             self.run(input, context, metrics, batch_rows, parameter, &mut build)?;
         }
-        sort.finish_prefix(
+        sort.finish_with_grant(
             context,
             batch_rows,
             *output_prefix,
             metrics.input.is_some(),
+            Some(super::super::native_relational_order::Grant {
+                session: &self.session,
+                operator_workers: &metrics.operator_workers,
+            }),
             consume,
         )
     }

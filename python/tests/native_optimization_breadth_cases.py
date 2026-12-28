@@ -139,6 +139,52 @@ def check_cast_comparisons(test):
                     test.assertEqual(table.to_pylist(), expected.to_pylist())
 
 
+def check_full_order_workers(test):
+    """Full sorting and window ranking agree on ties, nulls and source coordinates."""
+    import shardloom as sl
+    from shardloom import functions as f
+    if __package__:
+        from .native_group_dictionary_cases import write_columnar_inputs
+    else:
+        from native_group_dictionary_cases import write_columnar_inputs
+
+    rows = 16417
+    priority = [None if i % 13 == 0 else i % 23 - 11 for i in range(rows)]
+    labels = [["b", "bb", "A", "ab", ""][i % 5] for i in range(rows)]
+    data = test.pa.table({"id": range(rows), "priority": priority, "label": labels})
+    order = sorted(range(rows), key=lambda i: (priority[i] is None, priority[i] or 0, labels[i]))
+    positions = [0] * rows
+    for index, row in enumerate(order, 1):
+        positions[row] = index
+
+    def check(get):
+        workers = int(get("execution_resource_admitted_max_parallelism"))
+        test.assertEqual(int(get("native_relational_operator_workers")), workers)
+
+    with tempfile.TemporaryDirectory() as folder, sl.context(
+        transport="native", memory_bytes=128 << 20, max_parallelism=2,
+    ) as ctx:
+        for suffix, path in write_columnar_inputs(test, folder, data, parquet_group_rows=2917):
+            with test.subTest(suffix=suffix):
+                keys = [("priority", False, "last"), ("label", False, "last")]
+                source = ctx.read(path)
+                relation = test.native.Relation.scan(str(path))
+                clause = "ORDER BY priority ASC NULLS LAST, label ASC NULLS LAST"
+                statement = f"SELECT * FROM '{path}' {clause}"
+                frame = source.sort("priority", "label", descending=False, nulls="last")
+                for actual in test.all_surfaces(frame, relation.sort(keys), statement, report_check=check):
+                    test.assertEqual(actual["id"].to_pylist(), order)
+                by_keys = sl.Window.order_by("priority", "label", descending=False, nulls="last")
+                ranked = source.select("id", f.row_number().over(by_keys).alias("pos"))
+                typed = relation.window(["id"], [
+                    test.native.WindowExpression("row_number", "pos", order_by=keys)
+                ])
+                sql = f"SELECT id, ROW_NUMBER() OVER ({clause}) AS pos FROM '{path}'"
+                for actual in test.all_surfaces(ranked, typed, sql, report_check=check):
+                    test.assertEqual(actual["id"].to_pylist(), list(range(rows)))
+                    test.assertEqual(actual["pos"].to_pylist(), positions)
+
+
 def check_partition_workers(test):
     """Ranking, ties and source publication share one order over disjoint pieces."""
     import shardloom as sl
