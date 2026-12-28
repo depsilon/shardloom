@@ -1,11 +1,12 @@
 use super::*;
 use crate::{
     local_primitives::{native_capacity::ReservedVec, native_relational_expression::keys},
+    native_provider_memory::decimal,
     resident_session::ResidentVortexSession,
 };
 use shardloom_exec::compute_pool::CancellationToken;
 use vortex::{
-    array::{IntoArray as _, arrays::DecimalArray, dtype::i256, validity::Validity},
+    array::{dtype::i256, validity::Validity},
     buffer::Buffer,
 };
 
@@ -41,13 +42,8 @@ fn decimal_blocks_match_checked_totals_for_every_group_width_and_partial_tail() 
                                 expected[group * 3 + 1].add(value, dtype)?;
                             }
                         }
-                        let input = DecimalArray::try_new(
-                            Buffer::from(data),
-                            dtype,
-                            Validity::from_iter(valid),
-                        )
-                        .unwrap()
-                        .into_array();
+                        let input =
+                            decimal::fixture(Buffer::from(data), dtype, Validity::from_iter(valid));
                         let column = keys(&input, ctx)?;
                         let ordinals = if groups == 1 {
                             GroupOrdinals::Scalar(n)
@@ -89,9 +85,7 @@ fn decimal_blocks_keep_the_valid_prefix_and_ignore_bad_null_payloads() {
                         reference.add(11, dtype)?;
                     }
                 }
-                let array = DecimalArray::try_new(Buffer::from(data), dtype, validity)
-                    .unwrap()
-                    .into_array();
+                let array = decimal::fixture(Buffer::from(data), dtype, validity);
                 let column = keys(&array, ctx)?;
                 let mut total = [Total::default()];
                 let error = accumulate(
@@ -127,13 +121,11 @@ fn decimal_blocks_preserve_physical_width_nulls_and_ordered_precision_errors() {
             }
             macro_rules! compare {
                 ($value:expr) => {{
-                    let input = DecimalArray::try_new(
+                    let input = decimal::fixture(
                         Buffer::from(vec![$value; n]),
                         dtype,
                         Validity::NonNullable,
-                    )
-                    .unwrap()
-                    .into_array();
+                    );
                     let mut total = [Total::default()];
                     accumulate(
                         &mut total,
@@ -157,13 +149,11 @@ fn decimal_blocks_preserve_physical_width_nulls_and_ordered_precision_errors() {
             data[0] = i256::MAX;
             data[512] = i256::MIN;
             data[514] = i256::from_i128(100_i128);
-            let array = DecimalArray::try_new(
+            let array = decimal::fixture(
                 Buffer::from(data),
                 dtype,
                 Validity::from_iter((0..n).map(|i| i != 0)),
-            )
-            .unwrap()
-            .into_array();
+            );
             let mut total = [Total::default()];
             let err = accumulate(
                 &mut total,
@@ -191,13 +181,11 @@ fn decimal_blocks_respect_cancellation_before_the_first_update() {
     let err = session
         .with_native_execution_context(&token, |ctx| {
             let dtype = DecimalDType::new(12, 2);
-            let array = DecimalArray::try_new(
+            let array = decimal::fixture(
                 Buffer::from(vec![7_i128; 1024]),
                 dtype,
                 Validity::NonNullable,
-            )
-            .unwrap()
-            .into_array();
+            );
             let column = keys(&array, ctx)?;
             let mut total = [Total::default()];
             token.cancel();

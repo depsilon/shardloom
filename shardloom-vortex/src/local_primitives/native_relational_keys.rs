@@ -1139,7 +1139,7 @@ impl DecimalColumn {
 
     /// A consumer may borrow a typed view for the lifetime of this key.
     /// It still owns ordered precision and validity checks on visited rows.
-    pub(super) fn storage(&self) -> &DecimalArray {
+    pub(super) fn storage(&self) -> &crate::native_provider_memory::decimal::Leaf {
         &self.values
     }
 

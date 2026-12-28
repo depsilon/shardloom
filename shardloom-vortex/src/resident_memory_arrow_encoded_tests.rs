@@ -746,7 +746,7 @@ mod admitted {
             };
             *field = field
                 .clone()
-                .with_metadata([("ARROW:extension:name".into(), "untrusted".into())].into());
+                .with_metadata([("ARROW:extension:name", "untrusted")]);
             assert!(metadata(&DataType::RunEndEncoded(Arc::new(ends), Arc::new(values))).is_err());
         }
         let mut nested = dictionary().data_type().clone();

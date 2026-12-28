@@ -3,12 +3,13 @@ use crate::{
     local_primitives::native_relational_expression::{
         Expression, Kind, binary_with_float_policy, keys,
     },
+    native_provider_memory::decimal,
     resident_session::ResidentVortexSession,
 };
 use shardloom_exec::compute_pool::CancellationToken;
 use vortex::array::{
     IntoArray as _, VortexSessionExecute as _,
-    arrays::{Decimal, DecimalArray, PrimitiveArray, StructArray},
+    arrays::{DecimalArray, PrimitiveArray, StructArray},
     dtype::{DecimalDType, FieldNames, Nullability},
     validity::Validity,
 };
@@ -78,7 +79,8 @@ fn agrees(left: ArrayRef, op: BinaryOp, right: ArrayRef, admitted: bool) {
                 (Ok(expected), Ok(actual)) => {
                     assert_eq!(actual.dtype(), expected.dtype());
                     assert_eq!(actual.len(), expected.len());
-                    let bytes = |array: &ArrayRef| array.as_::<Decimal>().buffer::<i128>();
+                    let bytes =
+                        |array: &ArrayRef| decimal::Leaf::bind(array).unwrap().buffer::<i128>();
                     assert_eq!(bytes(&expected), bytes(&actual));
                     let mut execution = context.native_session().create_execution_ctx();
                     let validity = |array: &ArrayRef, execution: &mut _| {
@@ -136,13 +138,11 @@ fn decimal_output_respects_narrow_domains_credit_and_cancellation() {
         assert!(memory.snapshot().reserved_bytes > initial);
         drop(tail);
         assert_eq!(memory.snapshot().reserved_bytes, initial);
-        let input = DecimalArray::try_new(
+        let input = decimal::fixture(
             Buffer::from(vec![1_i32; 32]),
             DecimalDType::new(4, 2),
             Validity::NonNullable,
-        )
-        .unwrap()
-        .into_array();
+        );
         let values = keys(&input, context)?;
         let output = DType::Decimal(DecimalDType::new(8, 4), Nullability::NonNullable);
         token.cancel();
@@ -194,8 +194,11 @@ fn decimal_binary_preserves_mixed_scales_slices_signed_order_and_integer_values(
 #[test]
 fn decimal_binary_checks_both_operands_before_nulls_and_keeps_first_error() {
     let domain = DecimalDType::new(2, 0);
-    let invalid =
-        DecimalArray::from_option_iter([Some(11_i128), Some(160), Some(2)], domain).into_array();
+    let invalid = decimal::fixture(
+        Buffer::from(vec![11_i128, 160, 2]),
+        domain,
+        Validity::AllValid,
+    );
     let nullable =
         DecimalArray::from_option_iter([Some(50_i8), None, Some(7)], domain).into_array();
     agrees(nullable.clone(), BinaryOp::Multiply, invalid.clone(), true);
@@ -212,20 +215,16 @@ fn decimal_binary_checks_both_operands_before_nulls_and_keeps_first_error() {
 #[test]
 fn decimal_binary_never_observes_null_storage_and_keeps_empty_domains() {
     let domain = DecimalDType::new(8, 2);
-    let a = DecimalArray::try_new(
+    let a = decimal::fixture(
         Buffer::from(vec![1_i128, i128::MIN, -3]),
         domain,
         Validity::from_iter([true, false, true]),
-    )
-    .unwrap()
-    .into_array();
-    let b = DecimalArray::try_new(
+    );
+    let b = decimal::fixture(
         Buffer::from(vec![1_i32, 2, 3]),
         domain,
         Validity::NonNullable,
-    )
-    .unwrap()
-    .into_array();
+    );
     agrees(a.clone(), BinaryOp::Multiply, b.clone(), true);
     agrees(
         a.slice(0..0).unwrap(),
