@@ -84,6 +84,52 @@ impl Ranked {
         Ok(())
     }
 
+    /// A worker marks offsets from its first key, in encounter direction.
+    /// Range starts need not share a word boundary. At a duplicate seam
+    /// the last bit of one range is also the first bit of the next.
+    pub(super) fn include(
+        &mut self,
+        first: i64,
+        bits: &[u64],
+        context: &crate::resident_session::NativeExecutionContext<'_>,
+    ) -> Result<()> {
+        let (start, bit) = self.position(first).ok_or_else(failed)?;
+        let shift = bit.trailing_zeros();
+        let words = &mut self.words.values[start..];
+        for (i, &word) in bits.iter().enumerate() {
+            if i.is_multiple_of(1024) {
+                context.check_cancelled()?;
+            }
+            words.get_mut(i).ok_or_else(failed)?.bits |= word << shift;
+            if shift != 0 {
+                let carry = word >> (u64::BITS - shift);
+                if carry != 0 {
+                    words.get_mut(i + 1).ok_or_else(failed)?.bits |= carry;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn finish(
+        &mut self,
+        count: usize,
+        context: &crate::resident_session::NativeExecutionContext<'_>,
+    ) -> Result<()> {
+        let mut before = 0;
+        for (i, word) in self.words.values.iter_mut().enumerate() {
+            if i.is_multiple_of(1024) {
+                context.check_cancelled()?;
+            }
+            word.before = before;
+            before += word.bits.count_ones() as usize;
+        }
+        if before != count {
+            return Err(failed());
+        }
+        Ok(())
+    }
+
     #[inline]
     pub(super) fn entry(&self, key: i64) -> Option<usize> {
         let (index, bit) = self.position(key)?;

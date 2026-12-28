@@ -283,15 +283,7 @@ impl<'a, 'session> Reader<'a, 'session> {
             observation
         };
         let unique = ordinals.len();
-        let indices =
-            StrictSortedBuffer::try_new(Buffer::from_iter(ordinals)).map_err(vortex_error)?;
-        let scan = file
-            .scan()
-            .map_err(vortex_error)?
-            .with_ordered(true)
-            .with_row_indices(indices)
-            .with_split_by(SplitBy::RowCount(WINDOW))
-            .with_concurrency(concurrency);
+        let scan = selected_scan(file, ordinals, concurrency, WINDOW)?;
         let scan = reader.expressions.apply(scan);
         let mut cursor = 0;
         let mut rows = 0;
@@ -346,6 +338,23 @@ impl<'a, 'session> Reader<'a, 'session> {
 }
 
 const WINDOW: usize = 512;
+
+/// Keep selected positions strict and ordered for both ranking consumers.
+pub(super) fn selected_scan(
+    file: &vortex::file::VortexFile,
+    ordinals: impl IntoIterator<Item = u64>,
+    concurrency: usize,
+    page_rows: usize,
+) -> Result<vortex::layout::scan::scan_builder::ScanBuilder<ArrayRef>> {
+    let indices = StrictSortedBuffer::try_new(Buffer::from_iter(ordinals)).map_err(vortex_error)?;
+    Ok(file
+        .scan()
+        .map_err(vortex_error)?
+        .with_ordered(true)
+        .with_row_indices(indices)
+        .with_split_by(SplitBy::RowCount(page_rows))
+        .with_concurrency(concurrency))
+}
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn deliver(

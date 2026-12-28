@@ -103,8 +103,8 @@ impl Binder<'_> {
     }
 
     /// Distinguish the fields the parent consumes from the values the
-    /// subquery must still check before publishing its membership marker.
-    pub(super) fn narrow_membership_inputs<'name>(
+    /// subquery must still check before publishing its result.
+    pub(super) fn narrow_subquery_inputs<'name>(
         &mut self,
         outer: &mut Node,
         inner: &mut Node,
@@ -140,9 +140,20 @@ impl Binder<'_> {
                 }
             }
         }
+        // Scalar-only projections still need the outer row population.
+        // Preserve one bound carrier through aliases, filters and limits.
+        if columns.is_empty()
+            && let Some((name, _)) = outer.fields.first()
+        {
+            columns.insert(name.clone());
+        }
         self.narrow_source_demand(outer, columns.iter().map(String::as_str))?;
         if scope == ProjectionScope::Local {
-            self.narrow_source_demand(inner, spec.right_keys.iter().map(String::as_str))?;
+            // A scalar has no right keys. Its one bound output, including
+            // cardinality and expression errors, is always required.
+            if matches!(spec.kind, Kind::In) {
+                self.narrow_source_demand(inner, spec.right_keys.iter().map(String::as_str))?;
+            }
             spec.fields.clone_from(&outer.fields);
             spec.fields.push(marker);
         } else {
@@ -151,7 +162,7 @@ impl Binder<'_> {
             let supplied: BTreeSet<_> =
                 outer.fields.iter().map(|(name, _)| name.as_str()).collect();
             if columns.iter().any(|name| !supplied.contains(name.as_str())) {
-                return Err(failed("membership projection lost a required outer field"));
+                return Err(failed("subquery projection lost a required outer field"));
             }
             spec.fields
                 .retain(|(name, _)| name == &marker.0 || supplied.contains(name.as_str()));
@@ -163,7 +174,7 @@ impl Binder<'_> {
                     || !crate::native_payload_schema::supported(dtype, self.schema_scope())?,
             );
         }
-        retained.push(true); // The final field is the bound membership marker.
+        retained.push(true); // Always publish the bound subquery result.
         spec.retained = (!retained.iter().all(|&keep| keep)).then_some(retained);
         Ok(())
     }

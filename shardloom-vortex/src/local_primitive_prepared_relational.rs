@@ -103,9 +103,8 @@ mod probe_domain;
 mod provider;
 #[path = "local_primitive_relational_ranges.rs"]
 pub(crate) mod ranges;
-#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 #[path = "local_primitive_relational_ranked.rs"]
-mod ranked;
+pub(crate) mod ranked;
 #[path = "local_primitive_relational_report.rs"]
 mod report;
 #[path = "local_primitive_relational_sample_preparation.rs"]
@@ -449,14 +448,6 @@ pub struct PreparedVortexRelational {
     source_paths: Vec<PathBuf>,
     root: PreparedRoot,
     policy: VortexLocalPrimitiveExecutionPolicy,
-    // Every build retains the lease; ranked demand additionally reads its bound.
-    #[cfg_attr(
-        not(all(feature = "vortex-write", any(feature = "universal-format-io", test))),
-        expect(
-            dead_code,
-            reason = "the binding owns its reservation even without ranked source demand"
-        )
-    )]
     binding_metadata: MemoryLease,
     #[cfg(feature = "vortex-write")]
     spill: Option<BoundSpill>,

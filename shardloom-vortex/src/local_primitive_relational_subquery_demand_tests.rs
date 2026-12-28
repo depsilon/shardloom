@@ -1,4 +1,4 @@
-//! Validation of outer values belongs to membership, before any later filter.
+//! Validation of outer values belongs to the subquery, before any later filter.
 use super::*;
 use crate::relational_query::{
     VortexRelationalFilter, VortexRelationalProject, VortexRelationalSpillPolicy,
@@ -447,4 +447,57 @@ fn held_membership_demand_allows_an_empty_result_after_cancellation_and_pressure
         prepared.snapshot().reserved_without_source_segment_cache(),
         before
     );
+}
+
+#[test]
+fn held_scalar_demand_keeps_ordered_validation_and_returns_only_visible_fields() {
+    let right = Fixture::new(
+        single("k", PrimitiveArray::from_iter([13_i64]).into_array()),
+        1,
+    );
+    for bad_tail in [false, true] {
+        let left = outer(bad_tail);
+        for active in [false, true] {
+            let mut full = plan(&left, &right, Kind::Scalar, false, vec![]);
+            if !active && let VortexRelationalPlan::Subquery(query) = &mut full {
+                query.evaluation_guard = Some(Expression::literal(
+                    ExprId::new("off").unwrap(),
+                    ScalarValue::Boolean(false),
+                ));
+            }
+            let narrow = project(full.clone(), &[("predicate", "value"), ("id", "row")]);
+            let prepared = prepare_relational(&narrow, policy()).unwrap();
+            let (input, spec) = bound(&prepared);
+            assert!(!input.fields.iter().any(|(name, _)| name == "unused"));
+            assert!(input.fields.iter().any(|(name, _)| name == "z_payload"));
+            assert_eq!(
+                spec.visible_fields()
+                    .map(|(name, _)| name.as_str())
+                    .collect::<Vec<_>>(),
+                ["id", "predicate"]
+            );
+            let initial = prepared.snapshot().reserved_without_source_segment_cache();
+            let result = prepared.collect_jsonl(&CancellationToken::default());
+            if bad_tail {
+                let error = result.err().expect("hidden non-finite value").to_string();
+                let reference = prepare_relational(&full, policy())
+                    .unwrap()
+                    .collect_jsonl(&CancellationToken::default())
+                    .err()
+                    .unwrap()
+                    .to_string();
+                assert!(error.contains("finite"), "{error}");
+                assert_eq!(error, reference);
+            } else {
+                let expected = (0..4)
+                    .map(|row| json!({"row":row,"value":active.then_some(13)}))
+                    .collect::<Vec<_>>();
+                assert_eq!(json_rows(&result.unwrap()), expected);
+            }
+            assert_eq!(
+                prepared.snapshot().reserved_without_source_segment_cache(),
+                initial
+            );
+        }
+    }
 }

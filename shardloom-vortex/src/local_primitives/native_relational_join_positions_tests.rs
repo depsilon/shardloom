@@ -3,6 +3,9 @@
 use super::*;
 use crate::local_primitives::native_relational_index::PositionParts;
 
+#[path = "native_relational_join_ordered_tests.rs"]
+mod ordered_tests;
+
 fn mixed(base: i64) -> Vec<Option<i64>> {
     (0..1024)
         .map(|i| {

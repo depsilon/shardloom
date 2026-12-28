@@ -23,6 +23,36 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 repeated scalar inputs on December 28
+
+- [x] [Prune unused fields across bound scalars](../benchmarks/overall-workload-2026-12-22/shared-scalar-demand/README.md).
+  All 444 answers and [1,332 CPU checks](../benchmarks/overall-workload-2026-12-22/worker-scaling-scalar-demand/README.md)
+  passed. Parquet improved by 14.527 ms. The pooled workflow improved
+  by 50.94 ms. CPU utilization fell, keeping the worker target open.
+
+#### Item 20 shared join index on December 28
+
+- [x] [Reuse key membership and duplicate offsets](../benchmarks/overall-workload-2026-12-22/shared-join-marks/README.md).
+  All 444 answers and [1,332 CPU checks](../benchmarks/overall-workload-2026-12-22/worker-scaling-join-marks/README.md)
+  passed. Keep the Parquet gain of 5.745 ms and disclose the 213 ms
+  increase over all four inputs. Close the preparation review. Work
+  on repeated reads continues in the shared engine.
+
+#### Item 20 filtered membership on December 28
+
+- [x] [Check physical membership inputs on workers](../benchmarks/overall-workload-2026-12-22/shared-witness-inputs/README.md).
+  All 444 answers and [1,332 worker checks](../benchmarks/overall-workload-2026-12-22/worker-scaling-witness-inputs/README.md)
+  passed. Parquet took 18 ms longer. The other three totals also rose.
+  Drop the trial. Keep the ranked payload change as the reference.
+
+#### Item 20 ranked payloads on December 28
+
+- [x] [Reuse winning positions for late integer payloads](../benchmarks/overall-workload-2026-12-22/shared-ranked-payloads/README.md).
+  All 444 answers and [1,332 worker checks](../benchmarks/overall-workload-2026-12-22/worker-scaling-ranked-payloads/README.md)
+  passed. Parquet saved 23 ms. The nine direct Vortex Top-K workflows
+  saved 460 ms. Across inputs four workers averaged 84.3% and automatic
+  averaged 68.3%. The CPU objective remains open.
+
 #### Item 20 physical group assignment on December 28
 
 - [x] [Share physical read boundaries with exact reductions](../benchmarks/overall-workload-2026-12-22/shared-physical-groups/README.md).

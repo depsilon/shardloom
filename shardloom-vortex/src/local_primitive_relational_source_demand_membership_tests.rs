@@ -1,4 +1,4 @@
-//! Subquery demand keeps only membership keys and explicitly hidden guards.
+//! Narrow bound subqueries while preserving guards, keys and scalar cardinality.
 
 use super::*;
 use crate::relational_query::{
@@ -281,4 +281,118 @@ fn parquet_membership_demand_retains_hidden_guard_and_inner_filter_columns() {
         .shared_memory_pool()
         .reclaim_optional_memory();
     assert_eq!(prepared.snapshot().memory.reserved_bytes, initial);
+}
+
+fn scalar(
+    input: VortexRelationalPlan,
+    relation: VortexRelationalPlan,
+    evaluation_guard: Option<Expression>,
+) -> VortexRelationalPlan {
+    let subquery = VortexRelationalPlan::Subquery(Box::new(VortexRelationalSubquery {
+        input,
+        relation,
+        kind: SubqueryKind::Scalar,
+        evaluation_guard,
+        correlation: vec![],
+        output_column: "answer".into(),
+        negated: false,
+    }));
+    project(subquery, &[("answer", "chosen")])
+}
+
+#[test]
+fn scalar_demand_shares_guard_and_reduction_columns_before_replay() {
+    use super::super::aggregate_tests::{aggregate, measure};
+    let input = fixture(&[
+        (0, None),
+        (1, Some("ignore")),
+        (2, None),
+        (4, Some("also unused")),
+    ]);
+    input.corrupt_chunk(0, 2);
+    let reduction = aggregate(
+        input.scan(&[], None),
+        &[],
+        vec![measure("max", Some("other"), "highest")],
+    );
+    let plan = scalar(
+        input.scan(&[], None),
+        reduction,
+        Some(compare("n", ComparisonOp::Gt, 1)),
+    );
+    let prepared = prepare(&[&input], &plan);
+    let initial = prepared.snapshot().memory.reserved_bytes;
+    let cancellation = CancellationToken::default();
+    cancellation.cancel();
+    assert!(prepared.collect_jsonl(&cancellation).is_err());
+    for _ in 0..2 {
+        let result = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        assert_eq!(
+            json_rows(&result),
+            [
+                json!({"chosen": null}),
+                json!({"chosen": null}),
+                json!({"chosen": 104}),
+                json!({"chosen": 104}),
+            ]
+        );
+        let report = result.execution.input.as_ref().unwrap();
+        assert_eq!(
+            (
+                report.columnar_projected_columns,
+                report.columnar_available_columns
+            ),
+            (2, 3)
+        );
+        assert_eq!(report.replay_sources, 1);
+        assert!(report.output_ownership_detached);
+        assert!(result.execution.native_io_certificate.is_certified());
+        drop(result);
+        prepared
+            .session
+            .shared_memory_pool()
+            .reclaim_optional_memory();
+        assert_eq!(prepared.snapshot().memory.reserved_bytes, initial);
+    }
+}
+
+#[test]
+fn scalar_demand_keeps_row_population_and_guarded_cardinality_error() {
+    let outer = fixture(&[(0, None), (1, Some("hidden")), (2, None)]);
+    let inner = fixture(&[(4, None), (9, None)]);
+    outer.corrupt_chunk(0, 2);
+    for threshold in [8, 0] {
+        let plan = scalar(
+            project(
+                outer.scan(&[], None),
+                &[("n", "n_alias"), ("text", "passenger")],
+            ),
+            project(inner.scan(&[], None), &[("other", "value")]),
+            Some(compare("n_alias", ComparisonOp::Gt, threshold)),
+        );
+        let prepared = prepare(&[&outer, &inner], &plan);
+        let result = prepared.collect_jsonl(&CancellationToken::default());
+        if threshold == 8 {
+            assert_eq!(
+                json_rows(&result.unwrap()),
+                vec![json!({"chosen": null}); 3]
+            );
+        } else {
+            let error = result.err().expect("active scalar must check cardinality");
+            assert!(error.to_string().contains("more than one row"), "{error}");
+        }
+    }
+    let one = fixture(&[(12, None)]);
+    let plan = scalar(
+        project(outer.scan(&[], None), &[("n", "first"), ("text", "unused")]),
+        project(one.scan(&[], None), &[("other", "value")]),
+        None,
+    );
+    let prepared = prepare(&[&outer, &one], &plan);
+    let rows = prepared
+        .collect_jsonl(&CancellationToken::default())
+        .unwrap();
+    assert_eq!(json_rows(&rows), vec![json!({"chosen":112}); 3]);
 }

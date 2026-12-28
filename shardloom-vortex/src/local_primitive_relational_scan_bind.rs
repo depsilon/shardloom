@@ -28,7 +28,7 @@ impl Binder<'_> {
         if matches!(input.kind, NodeKind::Join { .. }) {
             return self.narrow_join_outputs(input, needed);
         }
-        let Some(scope) = self.projection_scope(input) else {
+        let Some(scope) = self.field_demand_scope(input) else {
             return Ok(());
         };
         match &mut input.kind {
@@ -102,7 +102,7 @@ impl Binder<'_> {
             } => {
                 let spec = std::sync::Arc::get_mut(spec)
                     .ok_or_else(|| failed("subquery source demand changed after binding"))?;
-                self.narrow_membership_inputs(outer, inner, spec, needed, scope)?;
+                self.narrow_subquery_inputs(outer, inner, spec, needed, scope)?;
                 input.fields.clear();
                 input.fields.extend(spec.visible_fields().cloned());
             }
@@ -246,7 +246,7 @@ impl Binder<'_> {
         // Binding has already checked every expression, including unused or
         // fallible computations. Only narrow its input; do not remove or move
         // the computation across a predicate or range.
-        let demanded = self.projection_scope(input).is_some();
+        let demanded = self.field_demand_scope(input).is_some();
         let pushdown_capable = matches!(input.kind, NodeKind::Scan { .. } | NodeKind::Join { .. });
         if !demanded && !pushdown_capable {
             return Ok(());

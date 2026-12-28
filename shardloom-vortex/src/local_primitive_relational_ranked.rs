@@ -2,28 +2,102 @@
 //! Source adapters own generation and read granularity, never ordering semantics.
 
 use super::super::native_relational_batch::{Batch, Table};
-use super::super::{logical_field_from_native_array as column, native_payload, result_batch};
-use super::batch_input::{RankedConsumer, Source};
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+use super::super::result_batch;
+use super::super::{logical_field_from_native_array as column, native_payload};
+use super::batch_input::RankedConsumer;
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+use super::batch_input::Source;
 use super::{
     ArrayRef, DType, FieldNames, Metrics, NativeExecutionContext, Node, NodeKind,
     PreparedVortexRelational, ReservedVec, Result, ScanSource, StructArray, Validity, add, failed,
     native_relational_expression, native_relational_sort, vortex_error,
 };
 use shardloom_core::PredicateExpr;
-use vortex::array::{
-    IntoArray as _, VortexSessionExecute as _,
-    dtype::{Nullability, PType},
-    memory::HostMemorySessionExt as _,
-};
+use vortex::array::dtype::{Nullability, PType};
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+use vortex::array::{IntoArray as _, VortexSessionExecute as _, memory::HostMemorySessionExt as _};
 
+#[path = "local_primitive_relational_ranked_file.rs"]
+mod file;
 #[path = "local_primitive_relational_ranked_projection.rs"]
 mod projection;
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 #[path = "local_primitive_relational_ranked_ranges.rs"]
 mod ranges;
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 pub(super) use projection::orders_output;
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 pub(super) use ranges::{KeyPartial, KeyProgram};
 
+/// Price distinct input columns rather than aliases. At most one position
+/// in 64 may survive, and the two reads must halve delivered cells.
+pub(crate) fn sparse_integer_payload(rows: u128, width: usize, keys: usize, prefix: usize) -> bool {
+    let width = width as u128;
+    let keys = keys as u128;
+    let winners = prefix as u128;
+    // Bound the number of seeks and the retained permutation relative
+    // to a scan even for a very wide payload.
+    keys != 0
+        && winners * 64 <= rows
+        && keys < width
+        && 2 * (keys * rows + winners * (width - keys)) <= width * rows
+}
+
 impl PreparedVortexRelational {
+    fn ranked_input<'a, 'n>(
+        &'a self,
+        input: &'n Node,
+        spec: &native_relational_sort::Spec,
+        metrics: &Metrics<'_>,
+        prefix: usize,
+    ) -> Option<(projection::Path<'n>, &'a DType)> {
+        let path = projection::Path::inspect(input)?;
+        let NodeKind::Scan {
+            source,
+            predicate,
+            residual: None,
+            #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+            file_expressions,
+            plan,
+            ..
+        } = path.scan
+        else {
+            return None;
+        };
+        let dtype = match (source, metrics.input) {
+            #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+            (ScanSource::Batch { index, .. }, Some(_))
+                if file_expressions.is_none() && (plan.filter.is_none() || predicate.is_some()) =>
+            {
+                let declaration = &self.batch_sources[*index];
+                if !declaration.usage.admits_independent_read()
+                    || !source_has_ranked_payload(
+                        declaration,
+                        input,
+                        spec,
+                        predicate.as_ref(),
+                        path.computed,
+                    )
+                {
+                    return None;
+                }
+                declaration.schema.dtype()
+            }
+            (ScanSource::File(index), _)
+                if prefix > 0
+                    && !path.computed
+                    && self.sources[*index].has_file_generation()
+                    && predicate.is_none()
+                    && file::may_defer(plan, spec) =>
+            {
+                self.sources[*index].dtype()
+            }
+            _ => return None,
+        };
+        Some((path, dtype))
+    }
+
     #[allow(clippy::too_many_arguments)] // Existing native operator callback contract.
     pub(super) fn run_ranked_sort(
         &self,
@@ -42,36 +116,22 @@ impl PreparedVortexRelational {
         else {
             return Ok(false);
         };
-        let Some(producer) = metrics.input else {
-            return Ok(false);
-        };
-        if *prefix > 16_384 || parameter.is_some() {
+        if *prefix > super::super::native_order::MAX_PREFIX || parameter.is_some() {
             return Ok(false);
         }
-        let Some(path) = projection::Path::inspect(input) else {
+        context.check_cancelled()?;
+        let Some((path, dtype)) = self.ranked_input(input, spec, metrics, *prefix) else {
             return Ok(false);
         };
         let NodeKind::Scan {
-            source: ScanSource::Batch { index, .. },
-            predicate,
-            residual: None,
-            file_expressions: None,
-            plan,
-            ..
+            source, predicate, ..
         } = path.scan
         else {
             return Ok(false);
         };
-        let declaration = &self.batch_sources[*index];
-        if !declaration.usage.admits_independent_read()
-            || (plan.filter.is_some() && predicate.is_none())
-        {
+        let Some(source_fields) = dtype.as_struct_fields_opt() else {
             return Ok(false);
-        }
-        context.check_cancelled()?;
-        if !source_has_ranked_payload(declaration, input, spec, predicate.as_ref(), path.computed) {
-            return Ok(false);
-        }
+        };
         // All temporary plan/schema copies are bounded by the already admitted
         // binding, plus the one private position field. This optional admission
         // must not prevent the ordinary native route from using its own budget.
@@ -94,7 +154,6 @@ impl PreparedVortexRelational {
             predicate_columns(predicate, &mut rank_columns);
         }
         let mut position_name = "__shardloom_source_position".to_owned();
-        let source_fields = declaration.schema.dtype().as_struct_fields();
         while source_fields.field(&position_name).is_some()
             || program.has_name(&position_name)
             || spec.fields.iter().any(|(name, _)| name == &position_name)
@@ -112,7 +171,9 @@ impl PreparedVortexRelational {
             output_spec: spec,
             program: &program,
             position_name: &position_name,
+            #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
             predicate: predicate.as_ref(),
+            #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
             filter: None,
             positions: ReservedVec::new(context.memory())?,
             winners: None,
@@ -120,7 +181,18 @@ impl PreparedVortexRelational {
             delivered: 0,
             metrics,
         };
-        if !producer.run_ranked(*index, &rank_columns, *prefix, context, &mut consumer)? {
+        let executed = match source {
+            #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+            ScanSource::Batch { index, .. } => metrics
+                .input
+                .ok_or_else(|| failed("ranked input lost its bound provider"))?
+                .run_ranked(*index, &rank_columns, *prefix, context, &mut consumer)?,
+            ScanSource::File(_) => {
+                consumer.read_file(self, path.scan, &rank_columns, *prefix, context, batch_rows)?
+            }
+            _ => return Err(failed("ranked input changed after admission")),
+        };
+        if !executed {
             return Ok(false);
         }
         consumer
@@ -130,6 +202,7 @@ impl PreparedVortexRelational {
     }
 }
 
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 fn source_has_ranked_payload(
     declaration: &Source,
     input: &Node,
@@ -180,6 +253,7 @@ fn predicate_columns(predicate: &PredicateExpr, columns: &mut Vec<String>) {
     }
 }
 
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 fn predicate_uses_column(predicate: &PredicateExpr, name: &str) -> bool {
     predicate
         .column()
@@ -201,7 +275,9 @@ struct Consumer<'a, 'm> {
     output_spec: &'a native_relational_sort::Spec,
     program: &'a projection::Program<'a>,
     position_name: &'a str,
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
     predicate: Option<&'a PredicateExpr>,
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
     filter: Option<vortex::expr::BoundExpression>,
     positions: ReservedVec<u64>,
     winners: Option<WinningKeys>,
@@ -210,6 +286,7 @@ struct Consumer<'a, 'm> {
     metrics: &'a Metrics<'m>,
 }
 
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 fn positions(
     array: &ArrayRef,
     first_row: u64,
@@ -234,10 +311,12 @@ fn positions(
 }
 
 impl RankedConsumer for Consumer<'_, '_> {
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
     fn key_program(&mut self, context: &NativeExecutionContext<'_>) -> Result<Option<KeyProgram>> {
         KeyProgram::bind(self, context)
     }
 
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
     fn merge_keys(
         &mut self,
         partial: KeyPartial,
@@ -246,11 +325,13 @@ impl RankedConsumer for Consumer<'_, '_> {
         partial.merge(self, context)
     }
 
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
     fn can_reuse_keys(&self) -> bool {
         // Predicate-only fields are absent from the winning key record.
         self.predicate.is_none() && !self.program.computed()
     }
 
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
     fn rank(
         &mut self,
         array: &ArrayRef,

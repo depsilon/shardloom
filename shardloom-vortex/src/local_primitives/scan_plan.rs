@@ -457,10 +457,6 @@ pub(super) fn projection_request_from_declared_columns(
 }
 
 fn sort_rows_source_row_id_projection_expr(projected_columns: &[String]) -> Result<Expression> {
-    use vortex::array::dtype::Nullability;
-    use vortex::expr::{col, pack};
-    use vortex::layout::layouts::row_idx::row_idx;
-
     if projected_columns
         .iter()
         .any(|column| column == SHARDLOOM_SOURCE_ROW_ID_COLUMN)
@@ -469,12 +465,27 @@ fn sort_rows_source_row_id_projection_expr(projected_columns: &[String]) -> Resu
             "local Vortex sort cannot reserve internal row-id projection column '{SHARDLOOM_SOURCE_ROW_ID_COLUMN}' because the source already exposes that name; no fallback execution was attempted"
         )));
     }
-    let mut elements = Vec::with_capacity(projected_columns.len() + 1);
-    for column in projected_columns {
-        elements.push((column.clone(), col(column.clone())));
-    }
-    elements.push((SHARDLOOM_SOURCE_ROW_ID_COLUMN.to_string(), row_idx()));
-    Ok(pack(elements, Nullability::NonNullable))
+    Ok(located_projection(
+        projected_columns
+            .iter()
+            .map(|name| (name.clone(), name.clone())),
+        SHARDLOOM_SOURCE_ROW_ID_COLUMN,
+    ))
+}
+
+/// Project logical keys and their absolute source positions in the same scan.
+pub(super) fn located_projection(
+    columns: impl Iterator<Item = (String, String)>,
+    position: &str,
+) -> Expression {
+    use vortex::array::dtype::Nullability;
+    use vortex::expr::{col, pack};
+    use vortex::layout::layouts::row_idx::row_idx;
+
+    let mut elements = Vec::with_capacity(columns.size_hint().0 + 1);
+    elements.extend(columns.map(|(name, source)| (name, col(source))));
+    elements.push((position.to_owned(), row_idx()));
+    pack(elements, Nullability::NonNullable)
 }
 
 /// A raw declaration can have empty or singleton conjunctions. Preserve

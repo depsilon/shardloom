@@ -1,7 +1,7 @@
 # Overall workload, December 22
 
-The [physical groups](shared-physical-groups/README.md) build is the
-current four-input reference. The [timing table](shared-physical-groups/timings.md)
+The [scalar demand](shared-scalar-demand/README.md) build is the
+current four-input reference. The [timing table](shared-scalar-demand/timings.md)
 covers all 111 statements per input, plus the 109 answers comparable
 across all four engines. Every row below keeps the original timing
 decision and links to its own parent and measurements.
@@ -79,11 +79,37 @@ decision and links to its own parent and measurements.
 | [Filtered consumers](shared-filtered-consumers/README.md) | Native provider update | 5.412360 | 5.817975 | Retain |
 | [Filtered pages](shared-filtered-pages/README.md) | Filtered consumers | 5.398317 | 5.802033 | Retain |
 | [Physical groups](shared-physical-groups/README.md) | Filtered pages | 5.429024 | 5.837340 | Retain CPU change, timing loss preserved |
+| [Ranked payloads](shared-ranked-payloads/README.md) | Physical groups | 5.407777 | 5.814803 | Retain |
+| [Witness inputs](shared-witness-inputs/README.md) | Ranked payloads | 5.422098 | 5.832706 | Drop |
+| [Join marks](shared-join-marks/README.md) | Ranked payloads | 5.401006 | 5.809059 | Retain |
+| [Scalar demand](shared-scalar-demand/README.md) | Join marks | 5.380977 | 5.794531 | Retain |
 
 ### CPU and parallelism
 
-The [physical group change](shared-physical-groups/README.md) is the
-retained parent by maintainer exception. The original Parquet verdict
+The [scalar demand change](shared-scalar-demand/README.md) is the
+retained reference. All 444 answers passed. Parquet improved by
+14.527 ms and the four inputs together by 50.94 ms. The
+[CPU check](worker-scaling-scalar-demand/README.md) verified 1,332
+answers. Four workers averaged 84.3% and automatic averaged 67.6%.
+
+The [shared join index](shared-join-marks/README.md) was retained. All 444 answers passed. Parquet improved by 5.745 ms.
+The combined workflow rose by 213 ms. The [CPU check](worker-scaling-join-marks/README.md)
+verified 1,332 answers at 84.7% for four workers and 68.5% for
+automatic ten. The CPU target remains open.
+
+The [membership trial](shared-witness-inputs/README.md) was dropped.
+The [worker check](worker-scaling-witness-inputs/README.md) showed
+why one faster call can require more CPU. All four scored input
+totals rose.
+
+The [ranked payload change](shared-ranked-payloads/README.md) was
+retained. All 444 answers and [1,332 CPU checks](worker-scaling-ranked-payloads/README.md)
+passed. Four workers averaged 84.3% and automatic averaged 68.3%.
+The direct Vortex Top-K family used 50% less CPU time at four workers
+and 48% less at automatic ten. The shared CPU target remains open.
+
+The [physical group change](shared-physical-groups/README.md) was
+retained by maintainer exception. The original Parquet verdict
 is a loss. The [worker check](worker-scaling-physical-groups/README.md)
 verified all 1,332 answers. Direct Vortex used 4.7% less CPU at four
 workers and 4.8% less at automatic ten. Across all inputs the averages

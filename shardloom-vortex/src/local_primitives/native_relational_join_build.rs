@@ -3,7 +3,7 @@
 //! order proof or a bounded list of positions grouped by integer key.
 //! Only the coordinator assigns global positions and seals the join.
 
-use super::super::native_relational_index::{PositionParts, Positions};
+use super::super::native_relational_index::{Marks, PositionParts, Positions};
 use super::{
     ArrayRef, Batch, Coverage, DType, Join, NativeExecutionContext, Result, Sequence, Table, failed,
 };
@@ -13,6 +13,7 @@ use vortex::array::dtype::PType;
 pub(in crate::local_primitives) struct BuildRange {
     records: Table,
     order: Option<Sequence>,
+    marks: Option<Marks>,
     positions: Option<Positions>,
 }
 
@@ -21,6 +22,7 @@ impl BuildRange {
         Ok(Self {
             records: Table::new(context.memory())?,
             order: Some(Sequence::default()),
+            marks: None,
             positions: None,
         })
     }
@@ -48,9 +50,10 @@ impl BuildRange {
             .checked_add(batch.array.len())
             .ok_or_else(|| failed("join build cardinality overflow"))?;
         if let Some(sequence) = &mut self.order
-            && !sequence.extend(&batch, start, end, context)?
+            && !sequence.extend_recording(&batch, start, end, context, Some(&mut self.marks))?
         {
             self.order = None;
+            self.marks = None;
         }
         self.records.push(batch)?;
         Ok(())
@@ -85,6 +88,7 @@ impl Join<'_> {
         let BuildRange {
             records,
             order,
+            marks,
             positions,
         } = range;
         let rows = records.rows();
@@ -100,7 +104,11 @@ impl Join<'_> {
             {
                 self.sequence = None;
             }
-            parts.append(extent.start, positions)?;
+            if self.sequence.is_some() {
+                parts.append_ordered(extent.start, marks, context)?;
+            } else {
+                parts.append(extent.start, positions)?;
+            }
         }
         Ok(())
     }
@@ -113,10 +121,17 @@ impl Join<'_> {
         context: &NativeExecutionContext<'_>,
     ) -> Result<()> {
         context.check_cancelled()?;
-        if self.sequence.is_some() {
-            return Ok(());
-        }
-        if let Some(keys) = parts.complete(self.right.rows(), context)? {
+        let keys = if let Some(sequence) = &self.sequence {
+            let Some(keys) = parts.complete_ordered(sequence, self.right.rows(), context)? else {
+                // Even without marks, the ordinary seal can use the proof.
+                return Ok(());
+            };
+            self.sequence = None;
+            Some(keys)
+        } else {
+            parts.complete(self.right.rows(), context)?
+        };
+        if let Some(keys) = keys {
             self.index.seal_join(keys, context.cancellation())?;
             self.build_finished = true;
             Ok(())

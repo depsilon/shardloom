@@ -365,6 +365,35 @@ impl PreparedVortexRelational {
         self.run(input, context, metrics, batch_rows, parameter, build)
     }
 
+    /// One admission and ordered reduction for full rows or keys with source positions.
+    pub(super) fn build_prefix(
+        &self,
+        input: &Node,
+        context: &NativeExecutionContext<'_>,
+        metrics: &Metrics<'_>,
+        batch_rows: usize,
+        parameter: Option<&ArrayRef>,
+        sort: &mut native_relational_sort::StreamingPrefix<'_>,
+    ) -> Result<()> {
+        let input_rows = if parameter.is_none() && batch_rows == super::BATCH_ROWS {
+            sort.admit_scan_batch(
+                batch_rows,
+                prefix_input_rows(input, metrics, batch_rows),
+                context,
+            )
+        } else {
+            batch_rows
+        };
+        if parameter.is_none()
+            && super::scan_parallel::try_prefix(self, input, context, metrics, input_rows, sort)?
+        {
+            return Ok(());
+        }
+        // Unproven types or insufficient range headroom keep one retention owner.
+        let mut build = |array| metrics.ordering.build_ordering_prefix(sort, array, context);
+        self.run_ordered_input(input, context, metrics, input_rows, parameter, &mut build)
+    }
+
     fn run_sort(
         &self,
         kind: &NodeKind,
@@ -402,7 +431,6 @@ impl PreparedVortexRelational {
             )?;
             return sort.finish(context, batch_rows, consume);
         }
-        #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
         if spec.unobserved_fields.is_empty()
             && self.run_ranked_sort(kind, context, metrics, batch_rows, parameter, consume)?
         {
@@ -413,29 +441,7 @@ impl PreparedVortexRelational {
             && let Some(mut sort) =
                 native_relational_sort::StreamingPrefix::try_new(spec, *output_prefix, context)?
         {
-            let input_rows = if parameter.is_none() && batch_rows == super::BATCH_ROWS {
-                sort.admit_scan_batch(
-                    batch_rows,
-                    prefix_input_rows(input, metrics, batch_rows),
-                    context,
-                )
-            } else {
-                batch_rows
-            };
-            if parameter.is_none()
-                && super::scan_parallel::try_prefix(
-                    self, input, context, metrics, input_rows, &mut sort,
-                )?
-            {
-                return sort.finish(context, batch_rows, consume);
-            }
-            // Unproven types or insufficient range headroom keep one retention owner.
-            let mut build = |array| {
-                metrics
-                    .ordering
-                    .build_ordering_prefix(&mut sort, array, context)
-            };
-            self.run_ordered_input(input, context, metrics, input_rows, parameter, &mut build)?;
+            self.build_prefix(input, context, metrics, batch_rows, parameter, &mut sort)?;
             return sort.finish(context, batch_rows, consume);
         }
         let mut sort = native_relational_sort::Sort::new(spec, context.memory())?;

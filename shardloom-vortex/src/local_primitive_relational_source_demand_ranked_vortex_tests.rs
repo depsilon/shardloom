@@ -144,6 +144,196 @@ fn parallel_prefix_operates_on_ipc_and_native_vortex_with_one_ordering_contract(
     }
 }
 
+fn ranked_integer_batches(
+    rows: i64,
+    score: impl Fn(i64) -> Option<i64> + Copy,
+    value: impl Fn(i64) -> Option<i64> + Copy,
+) -> Vec<RecordBatch> {
+    (0..rows)
+        .step_by(7901)
+        .map(|start| {
+            let ids = start..(start + 7901).min(rows);
+            RecordBatch::try_from_iter_with_nullable(vec![
+                (
+                    "id",
+                    Arc::new(Int64Array::from_iter_values(ids.clone())) as arrow_array::ArrayRef,
+                    true,
+                ),
+                (
+                    "score",
+                    Arc::new(Int64Array::from_iter(ids.clone().map(score))),
+                    true,
+                ),
+                (
+                    "a",
+                    Arc::new(Int64Array::from_iter(ids.clone().map(value))),
+                    true,
+                ),
+                (
+                    "tie",
+                    Arc::new(Int64Array::from_iter_values(ids.clone().map(|i| i % 7))),
+                    true,
+                ),
+                (
+                    "b",
+                    Arc::new(UInt64Array::from_iter_values(
+                        ids.map(|id| u64::MAX - id.unsigned_abs()),
+                    )),
+                    true,
+                ),
+            ])
+            .unwrap()
+        })
+        .collect::<Vec<_>>()
+}
+
+#[test]
+fn direct_vortex_top_k_reads_only_winning_payload_once_in_source_order() {
+    use super::super::track_a_tests::with_parallelism;
+    use shardloom_core::native_file_scan::NativeFileScanRoute;
+
+    let input = Indexed::new();
+    let output = Indexed::new();
+    let path = output.0.join("payload.vortex");
+    let rows = 131_089_i64;
+    let score = |i: i64| (i % 8191 != 0).then_some(i % 79);
+    let value = |i: i64| (i % 3 != 0).then_some(i * 19);
+    let batches = ranked_integer_batches(rows, score, value);
+    input.write("source.arrow", &batches, None);
+    input
+        .with_policy(with_parallelism(1, 256 << 20), |scan| scan)
+        .write(&path, Format::Vortex, false)
+        .unwrap();
+
+    // Duplicate the ordering key under a second name, scatter null winners
+    // across the file and cut through a tie after a nonzero offset.
+    // A nullable second key without a NULLS clause needs the shared
+    // relational check even though these rows all have a value.
+    let mut tie = key("tie", false, NullOrder::Last);
+    tie.nulls = None;
+    let plan = limit(
+        sorted(
+            project(
+                native_scan(&path),
+                &[
+                    ("a", "a"),
+                    ("score", "s"),
+                    ("id", "i"),
+                    ("score", "alias"),
+                    ("b", "b"),
+                    ("tie", "tie"),
+                ],
+            ),
+            vec![key("s", true, NullOrder::First), tie],
+        ),
+        3,
+        31,
+    );
+    let mut order = (0..rows).collect::<Vec<_>>();
+    order.sort_by_key(|&i| (score(i).map(std::cmp::Reverse), i % 7));
+    let expected = order[3..34].iter().map(|&i| json!({
+        "i": i,"tie":i%7, "s": score(i), "alias": score(i), "a":value(i), "b":u64::MAX-i.unsigned_abs(),
+    })).collect::<Vec<_>>();
+    for lanes in [1, 4] {
+        let prepared = prepare_relational(&plan, with_parallelism(lanes, 256 << 20)).unwrap();
+        let memory = prepared.session.shared_memory_pool();
+        let result = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        assert_eq!(json_rows(&result), expected);
+        let cert = &result.execution.native_io_certificate;
+        assert!(cert.is_certified() && !cert.fallback_attempted);
+        let scans = &cert.file_scans.contracts;
+        assert_eq!(scans.len(), 2);
+        let rank = scans
+            .iter()
+            .find(|s| s.route == NativeFileScanRoute::RelationalScan)
+            .expect("key scan evidence");
+        let payload = scans
+            .iter()
+            .find(|s| s.route == NativeFileScanRoute::SortPayload)
+            .unwrap();
+        assert_eq!(rank.delivered_rows, rows.unsigned_abs());
+        assert_eq!(rank.source, payload.source);
+        let mut projected = rank.projected_columns.clone().unwrap();
+        projected.sort();
+        assert_eq!(projected, ["score", "tie"]);
+        assert_eq!(payload.delivered_rows, 34);
+        assert_eq!(payload.invocations, 1);
+        let mut columns = payload.projected_columns.clone().unwrap();
+        columns.sort();
+        assert_eq!(columns, ["a", "b", "id"]);
+        drop((prepared, result));
+        assert_eq!(memory.snapshot().reserved_bytes, 0);
+    }
+}
+
+#[test]
+fn direct_vortex_top_k_checks_losing_keys_and_declines_dense_payloads() {
+    use super::super::track_a_tests::with_parallelism;
+    use shardloom_core::native_file_scan::NativeFileScanRoute;
+    let input = Indexed::new();
+    let output = Indexed::new();
+    let path = output.0.join("dense.vortex");
+    let rows = 32_791_i64;
+    let batches = ranked_integer_batches(rows, |i| (i != rows - 1).then_some(i), Some);
+    input.write("source.arrow", &batches, None);
+    let policy = with_parallelism(4, 256 << 20);
+    input
+        .with_policy(policy, |scan| scan)
+        .write(&path, Format::Vortex, false)
+        .unwrap();
+    let order = |bounded: bool| {
+        let mut first = key("id", false, NullOrder::Last);
+        first.nulls = None;
+        let mut tie = key("score", false, NullOrder::Last);
+        if bounded {
+            tie.nulls = None;
+        }
+        limit(
+            sorted(native_scan(&path), vec![first, tie]),
+            0,
+            if bounded { 10 } else { 1024 },
+        )
+    };
+
+    // The only NULL belongs to the last row. No payload may be returned
+    // before the secondary key's missing ordering policy is diagnosed.
+    let prepared = prepare_relational(&order(true), policy).unwrap();
+    let pool = prepared.session.shared_memory_pool();
+    let cancelled = CancellationToken::default();
+    cancelled.cancel();
+    assert!(prepared.collect_jsonl(&cancelled).is_err());
+    let failure = prepared
+        .for_each_batch(&CancellationToken::default(), |_, _| {
+            panic!("delivered payload before validating the losing key")
+        })
+        .err()
+        .expect("the last row needs a null policy");
+    assert!(failure.to_string().contains("NULLS FIRST"));
+    drop(prepared);
+    assert_eq!(pool.snapshot().reserved_bytes, 0);
+
+    // The same input with a wider prefix keeps a single scan, even after
+    // compaction, and returns the same rows as a source-order reference.
+    let complete = prepare_relational(&order(false).compact_streaming(), policy).unwrap();
+    let result = complete
+        .collect_jsonl(&CancellationToken::default())
+        .unwrap();
+    let cert = &result.execution.native_io_certificate;
+    assert!(cert.is_certified() && !cert.fallback_attempted);
+    let scans = &cert.file_scans.contracts;
+    assert_eq!(scans.len(), 1);
+    assert_ne!(scans[0].route, NativeFileScanRoute::SortPayload);
+    assert_eq!(scans[0].delivered_rows, rows.unsigned_abs());
+    let actual = json_rows(&result);
+    assert_eq!(actual.len(), 1024);
+    for (i, row) in actual.iter().enumerate() {
+        assert_eq!(row["id"], i);
+        assert_eq!(row["score"], i);
+    }
+}
+
 #[test]
 fn direct_vortex_top_k_preserves_rich_values_across_import_boundaries() {
     let input = Indexed::new();

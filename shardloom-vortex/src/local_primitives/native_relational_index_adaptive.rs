@@ -10,7 +10,7 @@ use std::sync::{
 };
 
 const FILTER_MIN_KEYS: usize = 128;
-const HOT_MIN_ROWS: usize = 64;
+pub(super) const HOT_MIN_ROWS: usize = 64;
 
 /// Ordinals in the sealed index, not source row numbers. A build duplicate
 /// retains its original list of row numbers at the matching entry.
@@ -243,14 +243,19 @@ impl RowIndex {
         // Set entries have no duplicate chain to accelerate.
         work.skew.considered = u64::from(matches!(self.entries, Entries::Linked(_)));
         if runs.has_duplicates() {
-            for entry in 0..runs.len() {
-                if entry.is_multiple_of(1024) {
-                    cancellation.check()?;
-                }
-                let len = runs.range(entry).ok_or_else(failed)?.len();
-                if len >= HOT_MIN_ROWS {
-                    work.skew.hot_groups += 1;
-                    work.skew.hot_rows += len as u64;
+            if let Some((groups, rows)) = runs.counted_hot_runs() {
+                work.skew.hot_groups = groups;
+                work.skew.hot_rows = rows;
+            } else {
+                for entry in 0..runs.len() {
+                    if entry.is_multiple_of(1024) {
+                        cancellation.check()?;
+                    }
+                    let len = runs.range(entry).ok_or_else(failed)?.len();
+                    if len >= HOT_MIN_ROWS {
+                        work.skew.hot_groups += 1;
+                        work.skew.hot_rows += len as u64;
+                    }
                 }
             }
             work.skew.admitted_groups = work.skew.hot_groups;

@@ -39,7 +39,18 @@ fn check(key: impl Fn(usize) -> Option<i64>, probe: &[Option<i64>], kind: JoinKi
             .unwrap();
         #[cfg(debug_assertions)]
         {
-            let hashed = observer.finish().join_build_hash_rows;
+            let observed = observer.finish();
+            let hashed = observed.join_build_hash_rows;
+            let combined = build == Build::Ordered && lanes > 1;
+            let replayed = build == Build::Ordered && lanes == 1;
+            assert_eq!(
+                observed.join_ordered_combined_rows,
+                u64::from(combined) * ROWS as u64
+            );
+            assert_eq!(
+                observed.join_ordered_replayed_rows,
+                u64::from(replayed) * ROWS as u64
+            );
             if build != Build::Ordered {
                 assert_eq!(hashed == 0, lanes > 1 && build == Build::Positions);
             }

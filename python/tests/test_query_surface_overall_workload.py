@@ -1200,6 +1200,30 @@ if loaded:
                 "ORC": (7_612_712_209, 8_006_584_383),
                 "IPC": (4_994_500_918, 5_388_028_546),
             }),
+            ("shared-physical-groups", "shared-ranked-payloads", "retain", {
+                "ShardLoom": (5_407_776_623, 5_814_803_455),
+                "Vortex": (8_438_054_966, 8_962_400_916),
+                "ORC": (7_592_770_124, 7_983_925_131),
+                "IPC": (5_007_456_588, 5_402_935_081),
+            }),
+            ("shared-ranked-payloads", "shared-witness-inputs", "drop", {
+                "ShardLoom": (5_422_097_837, 5_832_705_954),
+                "Vortex": (8_447_355_496, 8_973_037_248),
+                "ORC": (7_663_131_624, 8_060_728_167),
+                "IPC": (5_028_983_955, 5_427_731_375),
+            }),
+            ("shared-ranked-payloads", "shared-join-marks", "retain", {
+                "ShardLoom": (5_401_005_831, 5_809_058_503),
+                "Vortex": (8_640_797_329, 9_171_447_958),
+                "ORC": (7_616_950_585, 8_011_376_582),
+                "IPC": (4_984_454_178, 5_385_124_753),
+            }),
+            ("shared-join-marks", "shared-scalar-demand", "retain", {
+                "ShardLoom": (5_380_976_629, 5_794_531_042),
+                "Vortex": (8_623_372_667, 9_155_377_124),
+                "ORC": (7_566_038_955, 7_963_881_792),
+                "IPC": (5_012_385_295, 5_412_280_667),
+            }),
         ]:
             with self.subTest(trial=name):
                 self.check_transition(root / parent, root / name, 110, 0)
