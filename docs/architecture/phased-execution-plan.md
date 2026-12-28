@@ -288,11 +288,12 @@ That ledger preserves earlier results, decisions and exceptions.
 
 #### CPU, shared execution and Vortex work queue
 
-**Current task — use ordered join proofs during index construction in group 3.**
-The [row distribution trial](../benchmarks/overall-workload-2026-12-22/shared-row-extents/README.md)
-passed. Three queries with ordered join indexes account for 0.638 s of
-the automatic shortfall inside `collect()`. The caller reads the keys
-again after worker validation. Measure that work before increasing grants.
+**Current task — measure worker handoffs in group 1.**
+The [index admission correction](../benchmarks/overall-workload-2026-12-22/shared-index-admission/README.md)
+removed the low-memory failure. The previous trace used fixed pairs of
+readers and reducers. Measure how often helpers receive work with the
+current scheduler, how long a reader waits to regain state and what still
+runs on the caller. Keep the trace separate from the timing decision.
 Finish the CPU objective
 before returning to general speed work. Use one shared Rust execution plan
 for every interface. A reader proves what it can supply. The scheduler
@@ -311,15 +312,15 @@ investigations. PR maintenance proceeds separately.
 | Separate | [Previously tested work](#previously-tested-work) | Keep decisions, evidence and exceptions separate from open tasks. |
 
 **First priority within item 20 — measured CPU use and worker scaling.**
-The [retained build](../benchmarks/overall-workload-2026-12-22/shared-row-extents/README.md)
-is `c240f2261`. The [separate CPU check](../benchmarks/overall-workload-2026-12-22/worker-scaling-row-extents/README.md)
+The [retained build](../benchmarks/overall-workload-2026-12-22/shared-index-admission/README.md)
+is `22429d7f8`. The [separate CPU check](../benchmarks/overall-workload-2026-12-22/worker-scaling-index-admission/README.md)
 verified 1,332 answers. The target remains open for both settings.
 
 | Scope | Four workers | Automatic with ten available |
 | --- | ---: | ---: |
-| All requests | 85.5% | 69.1% |
-| Outside TPC-H | 87.5% | 71.7% |
-| Including session setup | 84.1% | 67.3% |
+| All requests | 85.6% | 69.0% |
+| Outside TPC-H | 87.7% | 71.6% |
+| Including session setup | 84.2% | 67.1% |
 
 Use all 111 requests on each of Parquet, direct Vortex, ORC and Arrow IPC.
 Divide total process CPU by total SQL-through-Arrow elapsed time and
@@ -327,7 +328,7 @@ then by the requested or available workers. Keep a one-worker control.
 Never lower the denominator, spin or repeat work to raise the percentage.
 A shorter run with lower CPU cost can still leave the target open.
 
-The largest [automatic shortfalls by family](../benchmarks/overall-workload-2026-12-22/worker-scaling-row-extents/README.md#cpu-use-by-family-and-input)
+The largest [automatic shortfalls by family](../benchmarks/overall-workload-2026-12-22/worker-scaling-index-admission/README.md#cpu-use-by-family-and-input)
 are TPC-H, lookups, grouping, joins and Top-K. TPC-H mixes operators.
 Start with the shared work behind those families. Shortfalls hold CPU
 cost fixed and cannot predict savings. Check the [111-call decision](../skills/benchmarking.md#overall-parquet-workload-from-december-22)
@@ -433,11 +434,12 @@ here with the measurement or correctness failure that prompted it.
   Use TPC-H alongside standalone, star, fanout and outer joins. No query
   name, workload or SQL text selects a strategy.
   - **Execution checklist**
-    - [ ] **In progress.** Carry the first position of each ordered
-      duplicate run from worker validation to sealing. Check the compact
-      offsets against exact ranks, hot keys and cross-worker duplicates.
-      The [previous directory trial](../benchmarks/overall-workload-2026-12-22/shared-join-directories/README.md)
-      built additional indexes in a second pass. Keep one final directory.
+    - [x] [Check worker run boundaries](../benchmarks/overall-workload-2026-12-22/shared-ordered-key-proofs/README.md).
+      The four Parquet cases with smaller indexes improved together,
+      but the full cohort lost time. Keep one final directory.
+    - [x] [Reserve the complete ordered index](../benchmarks/overall-workload-2026-12-22/shared-index-admission/README.md).
+      Verify tight grants, ordered duplicates, sparse keys, existence
+      tests, failed publication, exact credit return and reuse.
     - [ ] Split build validation, position construction, index sealing,
       runtime filter creation and ordered probes in the trace. Reuse a
       proven domain across the boundary. Reuse RowIndex for membership,
