@@ -5,8 +5,8 @@
 //! in source order.
 
 use super::{
-    Admission, MIN_PARALLEL_ROWS, NativeExecutionContext, Result, TASK_RESERVATION_BYTES,
-    WorkerExecutionDelta, failed, flow_inventory_capacity, guarded, split,
+    Admission, MIN_PARALLEL_ROWS, NativeExecutionContext, Result, Schedule, WorkerExecutionDelta,
+    failed, guarded, split,
 };
 use crate::local_primitives::native_capacity::ReservedVec;
 use std::{
@@ -23,10 +23,10 @@ impl Admission {
         context: &NativeExecutionContext<'_>,
         streaming: bool,
     ) -> Result<Option<Arc<Tail<T>>>> {
-        if !self.claim_tail {
+        if self.schedule != Schedule::Claims {
             return Ok(None);
         }
-        if streaming || self.yield_partials || self.ranges.len() <= self.workers {
+        if streaming || self.ranges.len() <= self.workers {
             return Err(failed("unassigned ranges require a blocking summary"));
         }
         let mut slots =
@@ -55,8 +55,6 @@ impl Admission {
         }
         self.share_tail(
             prepared.policy.resource_envelope.capillary_unit_target_rows,
-            bytes,
-            bytes,
             context,
         );
         true
@@ -69,13 +67,11 @@ impl Admission {
     pub(in crate::local_primitives) fn share_tail(
         &mut self,
         target_rows: usize,
-        state: u64,
-        retained: u64,
         context: &NativeExecutionContext<'_>,
     ) {
         let lanes = self.workers;
         let units = self.ranges.last().map_or(0, |r| r.end);
-        if self.yield_partials
+        if self.schedule != Schedule::Ranges
             || self.ranges.len() != lanes
             || lanes < 2
             || units / 2 < lanes
@@ -90,23 +86,9 @@ impl Admission {
         if tail < lanes {
             return;
         }
-        // The working set belongs to a lane, the completed summary to
-        // one ordinal. Price the receiver and every first-round state
-        // before asking PulseWeave how many tail slots are affordable.
-        let live = context.memory().snapshot();
-        let per_lane = self
-            .workspace
-            .saturating_add(TASK_RESERVATION_BYTES)
-            .saturating_add(state);
-        let available = live
-            .limit_bytes
-            .saturating_sub(live.reserved_bytes)
-            .saturating_sub(retained)
-            .saturating_sub(per_lane.saturating_mul(lanes as u64));
-        let per_slot = state
-            .saturating_add(size_of::<Slot<()>>() as u64)
-            .saturating_add(TASK_RESERVATION_BYTES);
-        let slots = flow_inventory_capacity(tail, tail, available, per_slot);
+        let slots = self
+            .budget
+            .tail_slots(lanes, tail, size_of::<Slot<()>>() as u64, context);
         if slots < lanes {
             return;
         }
@@ -120,7 +102,7 @@ impl Admission {
         self.mean_rows =
             usize::try_from(self.rows.div_ceil(ranges.len() as u64)).unwrap_or(usize::MAX);
         self.ranges = ranges;
-        self.claim_tail = true;
+        self.schedule = Schedule::Claims;
     }
 }
 
@@ -164,14 +146,13 @@ impl<T> Tail<T> {
     ) -> Result<()> {
         for slot in &self.slots.values {
             context.check_cancelled()?;
-            let (summary, delta) = slot
+            let result = slot
                 .result
                 .lock()
                 .map_err(|_| failed("range completion poisoned"))?
                 .take()
                 .ok_or_else(|| failed("range completion missing"))??;
-            context.merge_worker_delta(delta)?;
-            merge(summary)?;
+            super::publish(context, result, merge)?;
         }
         Ok(())
     }

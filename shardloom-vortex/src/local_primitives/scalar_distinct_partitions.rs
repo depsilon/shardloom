@@ -181,10 +181,10 @@ impl NumericDistinctPartitions {
             *stop = end;
         }
         let mut next = starts;
-        let mut swaps = 0_usize;
+        let mut visited = 0_usize;
         for (part, &part_end) in ends.iter().enumerate() {
             while next[part] < part_end {
-                if swaps.is_multiple_of(4096) {
+                if visited.is_multiple_of(4096) {
                     worker.check_cancelled()?;
                 }
                 let target = partition(hash_u64(keys[next[part]]));
@@ -193,8 +193,8 @@ impl NumericDistinctPartitions {
                 } else {
                     keys.swap(next[part], next[target]);
                     next[target] += 1;
-                    swaps += 1;
                 }
+                visited += 1;
             }
         }
         let mut done = [false; PARTITIONS];
@@ -327,7 +327,9 @@ impl NumericPartition {
             let mut slot = bucket(hash, self.slots.len());
             let mut probes = 0_usize;
             loop {
-                if probes.is_multiple_of(4096) {
+                // The enclosing visit checks rows and partition entry.
+                // Poll again only as a single collision chain grows.
+                if probes != 0 && probes.is_multiple_of(4096) {
                     worker.check_cancelled()?;
                 }
                 let existing = self.slots[slot];
@@ -383,6 +385,7 @@ impl NumericPartition {
                 probes += 1;
             }
             replacement[slot] = key;
+            worker.check_cancelled()?;
             self.slots = replacement;
             self.lease = lease;
             self.non_zero_len = next;
@@ -550,6 +553,35 @@ mod tests {
         assert_eq!(part.records.len(), 4100);
         drop(part);
         drop(parts);
+        assert_eq!(memory.snapshot().reserved_bytes, 0);
+    }
+
+    #[test]
+    fn numeric_partition_checks_collisions_and_growth_inside_a_batch() {
+        let memory = LiveMemoryPool::new(2 << 20).unwrap();
+        let token = CancellationToken::default();
+        let worker = ChunkWorkerContext::Inline(token.clone());
+        let mut part = NumericPartition::new(&memory).unwrap();
+        let mut cancelled = NumericPartition::new(&memory).unwrap();
+        // A deliberately long cluster exercises the inner progress check,
+        // independent of the normal periodic poll in the input owner.
+        let capacity = 16_384;
+        let (mut slots, lease) = allocate::<u64>(capacity, &memory).unwrap();
+        slots.resize(capacity, 0);
+        let start = bucket(hash_u64(1), capacity);
+        for n in 0..4097 {
+            slots[(start + n) & (capacity - 1)] = 2;
+        }
+        part.slots = slots;
+        part.lease = lease;
+        part.non_zero_len = 4097;
+        token.cancel();
+        assert!(part.insert(1, &memory, &worker).is_err());
+        assert_eq!(part.non_zero_len, 4097);
+        assert!(cancelled.insert(1, &memory, &worker).is_err());
+        assert_eq!(cancelled.slots, [] as [u64; 0]);
+        assert_eq!(cancelled.non_zero_len, 0);
+        drop((part, cancelled));
         assert_eq!(memory.snapshot().reserved_bytes, 0);
     }
 

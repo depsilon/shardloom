@@ -4,13 +4,15 @@
 //! of bitwise unions, even when matching rows never share a batch.
 
 use super::{
-    ArrayRef, KeyColumn, NativeExecutionContext, PType, ReservedVec, Result, failed,
-    integer_distinct::key, keys, logical_field_from_native_array, update_count,
+    ArrayRef, KeyColumn, NativeExecutionContext, PType, Result, failed,
+    integer_distinct::key,
+    keys, logical_field_from_native_array,
+    membership_blocks::{Block, Directory},
+    update_count,
 };
 use crate::{
     local_primitives::{
-        native_relational_expression::Expression,
-        scalar_distinct_partitions::{bucket, hash_u64},
+        native_relational_expression::Expression, scalar_distinct_partitions::hash_u64,
     },
     native_mask::mask_bit_word,
     relational_query::VortexRelationalSetKind as Kind,
@@ -38,11 +40,26 @@ struct Word {
     right: u64,
 }
 
-impl Word {
+impl Block for Word {
     fn empty(self) -> bool {
         self.left | self.right == 0
     }
 
+    fn hash(self) -> u64 {
+        hash_u64(self.index)
+    }
+    fn matches(self, other: Self) -> bool {
+        self.index == other.index
+    }
+    fn vacant(self) -> Self {
+        Self {
+            index: self.index,
+            ..Self::default()
+        }
+    }
+}
+
+impl Word {
     fn count(self, kind: Kind) -> u64 {
         let bits = match kind {
             Kind::Intersect => self.left & self.right,
@@ -67,8 +84,7 @@ impl Word {
 
 pub(super) struct State {
     plan: Arc<SetCount>,
-    words: ReservedVec<Word>,
-    used: usize,
+    words: Directory<Word>,
     nulls: Word,
     count: u64,
 }
@@ -77,67 +93,16 @@ impl State {
     pub(super) fn new(plan: &Arc<SetCount>, memory: &LiveMemoryPool) -> Result<Self> {
         Ok(Self {
             plan: Arc::clone(plan),
-            words: ReservedVec::new(memory)?,
-            used: 0,
+            words: Directory::new(memory)?,
             nulls: Word::default(),
             count: 0,
         })
     }
 
-    fn find(words: &[Word], index: u64, context: &NativeExecutionContext<'_>) -> Result<usize> {
-        let mut slot = bucket(hash_u64(index), words.len());
-        let mut probes = 0_usize;
-        while !words[slot].empty() && words[slot].index != index {
-            probes += 1;
-            if probes.is_multiple_of(1024) {
-                context.check_cancelled()?;
-            }
-            slot = (slot + 1) & (words.len() - 1);
-        }
-        Ok(slot)
-    }
-
-    fn grow(&mut self, context: &NativeExecutionContext<'_>) -> Result<()> {
-        let capacity = self
-            .words
-            .values
-            .len()
-            .max(8)
-            .checked_mul(2)
-            .ok_or_else(|| failed("set membership extent overflow"))?;
-        let mut next = ReservedVec::with_capacity(context.memory(), capacity)?;
-        for base in (0..capacity).step_by(1024) {
-            context.check_cancelled()?;
-            next.values
-                .resize((base + 1024).min(capacity), Word::default());
-        }
-        for (i, word) in self.words.values.iter().enumerate() {
-            if i.is_multiple_of(1024) {
-                context.check_cancelled()?;
-            }
-            if !word.empty() {
-                let slot = Self::find(&next.values, word.index, context)?;
-                next.values[slot] = *word;
-            }
-        }
-        self.words = next;
-        Ok(())
-    }
-
     fn insert(&mut self, word: Word, context: &NativeExecutionContext<'_>) -> Result<()> {
-        if self.words.values.is_empty() {
-            self.grow(context)?;
-        }
-        let mut slot = Self::find(&self.words.values, word.index, context)?;
-        if self.words.values[slot].empty() {
-            if self.used >= self.words.values.len() / 2 {
-                self.grow(context)?;
-                slot = Self::find(&self.words.values, word.index, context)?;
-            }
-            self.words.values[slot].index = word.index;
-            self.used += 1;
-        }
-        self.words.values[slot].combine(word, self.plan.kind, &mut self.count)
+        self.words
+            .entry(word, context)?
+            .combine(word, self.plan.kind, &mut self.count)
     }
 
     pub(super) fn consume(
@@ -254,14 +219,9 @@ impl State {
         } else {
             self.nulls
                 .combine(other.nulls, self.plan.kind, &mut self.count)?;
-            for (i, word) in other.words.values.iter().enumerate() {
-                if i.is_multiple_of(1024) {
-                    context.check_cancelled()?;
-                }
-                if !word.empty() {
-                    self.insert(*word, context)?;
-                }
-            }
+            other
+                .words
+                .visit(context, |word| self.insert(word, context))?;
         }
         Ok(self.count)
     }

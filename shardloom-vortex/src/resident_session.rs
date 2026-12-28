@@ -54,6 +54,8 @@ pub(crate) mod columnar_coverage;
 mod exclusive_admission;
 #[path = "resident_execution_context.rs"]
 mod execution_context;
+#[cfg(all(unix, feature = "vortex-local-primitives"))]
+pub(crate) use execution_context::WorkerContextScope;
 #[cfg(unix)]
 pub(crate) use execution_context::WorkerExecutionDelta;
 #[path = "resident_io_ownership.rs"]

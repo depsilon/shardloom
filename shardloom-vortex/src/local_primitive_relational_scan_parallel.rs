@@ -23,6 +23,8 @@ use std::{ops::Range, sync::Arc};
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 #[path = "local_primitive_relational_scan_assist.rs"]
 mod assist;
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+use ranges::Schedule;
 #[path = "local_primitive_relational_scan_build.rs"]
 mod build;
 pub(super) use build::try_build_records;
@@ -56,7 +58,18 @@ pub(super) struct Admitted<'a> {
 pub(super) enum RangeSink {
     Streaming,
     Blocking,
-    ExactReduction,
+    ExactReduction(Option<u64>),
+}
+
+impl RangeSink {
+    /// Each reader's fixed summary can overlap the receiver's state.
+    /// Dynamic groups and DISTINCT retain their allocation owners.
+    pub(super) fn budget(self, reader: ranges::Budget) -> ranges::Budget {
+        match self {
+            Self::ExactReduction(Some(bytes)) => reader.with_state(bytes, bytes),
+            _ => reader,
+        }
+    }
 }
 
 impl ScanPath<'_, '_> {
@@ -68,7 +81,7 @@ impl ScanPath<'_, '_> {
         spec: &AggregateProgram,
     ) -> Result<Option<Admitted<'a>>> {
         let sink = if spec.merges_exact_ranges() {
-            RangeSink::ExactReduction
+            RangeSink::ExactReduction(spec.fixed_summary_bytes())
         } else {
             RangeSink::Streaming
         };
@@ -87,8 +100,7 @@ impl ScanPath<'_, '_> {
             context,
             metrics,
             sink,
-            PER_WORKER_VORTEX_BUDGET_BYTES,
-            u64::MAX,
+            ranges::Budget::new(PER_WORKER_VORTEX_BUDGET_BYTES, u64::MAX),
         )
     }
 
@@ -98,11 +110,10 @@ impl ScanPath<'_, '_> {
         context: &NativeExecutionContext<'_>,
         metrics: &Metrics<'_>,
         sink: RangeSink,
-        native_workspace: u64,
-        native_budget: u64,
+        reader: ranges::Budget,
     ) -> Result<Option<Admitted<'a>>> {
         #[cfg(not(all(feature = "vortex-write", feature = "universal-format-io")))]
-        let _ = (metrics, sink);
+        let _ = metrics;
         if self.plan.source_order_limit.is_some()
             || matches!(self.file_probe, scan::FileProbe::Exclude)
         {
@@ -110,15 +121,8 @@ impl ScanPath<'_, '_> {
         }
         let vortex = |rows: u64| {
             let splits = usize::try_from(rows.div_ceil(SPLIT_ROWS)).unwrap_or(usize::MAX);
-            ranges::admit_with_budget(
-                &prepared.session,
-                rows,
-                splits,
-                native_workspace,
-                native_budget,
-                1,
-                context,
-            )
+            sink.budget(reader)
+                .admit(&prepared.session, rows, splits, 1, context)
         };
         let Some((ranges, target)) = (match self.source {
             ScanSource::File(index) => {
@@ -264,16 +268,13 @@ impl WorkerScan {
         merge: &mut impl FnMut(O::State, &mut Totals) -> Result<()>,
     ) -> Result<(Totals, u64, u64)> {
         let mut totals = Totals::default();
-        let mut accept = |(read, state): (Read, Option<O::State>)| {
+        let mut accept = |(read, state): (Read, O::State)| {
             totals.merge(read)?;
-            if let Some(state) = state {
-                merge(state, &mut totals)?;
-            }
-            Ok(())
+            merge(state, &mut totals)
         };
         let (source_workers, operator_workers) = match reader {
             #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-            Reader::Batch(input) if input.split_batches => {
+            Reader::Batch(input) if ranges.schedule == Schedule::Batches => {
                 let reader = Arc::new(Reader::Batch(input));
                 let Reader::Batch(cursor) = reader.as_ref() else {
                     return Err(failed("batch reduction lost its input cursor"));
@@ -298,7 +299,7 @@ impl WorkerScan {
                 (1, workers.min(totals.input.partials))
             }
             #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-            Reader::Batch(input) if input.helpers.is_some() => {
+            Reader::Batch(input) if matches!(ranges.schedule, Schedule::Assist { .. }) => {
                 let helpers = self.run_assisted(
                     input,
                     ranges,
@@ -308,7 +309,6 @@ impl WorkerScan {
                     operator,
                     &mut accept,
                 )?;
-                totals.input.helpers_used = helpers;
                 (workers, workers + helpers)
             }
             reader => {
@@ -324,6 +324,10 @@ impl WorkerScan {
                 (workers, if O::ORDERED_CONSUMER { 1 } else { workers })
             }
         };
+        #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+        {
+            totals.input.operator_workers = operator_workers;
+        }
         Ok((totals, source_workers, operator_workers))
     }
 
@@ -409,34 +413,12 @@ trait Operator<Output = ArrayRef>: Send + Sync + 'static {
         ctx: &NativeExecutionContext<'_>,
         batch_rows: usize,
         emit: &mut dyn FnMut(Output) -> Result<()>,
-    ) -> Result<(Read, Option<Self::State>)> {
-        // Only the reducing half of a paired range owns state.
-        #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-        let deferred = matches!(reader, Reader::Batch(input) if input.is_paired(range.range.start));
-        #[cfg(not(all(feature = "vortex-write", feature = "universal-format-io")))]
-        let deferred = false;
-        let mut state = if deferred {
-            None
-        } else {
-            Some(self.begin(ctx)?)
-        };
+    ) -> Result<(Read, Self::State)> {
+        let mut state = self.begin(ctx)?;
         let read = work.read(reader, range, ctx, &mut |array| {
-            let state = match &mut state {
-                Some(state) => state,
-                None => state.insert(self.begin(ctx)?),
-            };
-            self.consume(state, array, ctx, batch_rows, emit)
+            self.consume(&mut state, array, ctx, batch_rows, emit)
         })?;
-        #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-        if read.input.as_ref().is_some_and(|r| !r.reduce) {
-            debug_assert!(state.is_none());
-            return Ok((read, None));
-        }
-        let state = match state {
-            Some(state) => state,
-            None => self.begin(ctx)?,
-        };
-        Ok((read, Some(self.seal(state, ctx, batch_rows)?)))
+        Ok((read, self.seal(state, ctx, batch_rows)?))
     }
     fn seal(
         &self,
@@ -563,13 +545,10 @@ impl Operator for Arc<Join<'static>> {
 }
 
 impl Admitted<'_> {
-    // A cursor, a paired read and the first recording of a source
-    // already have an owner for their in-flight batches.
+    // The first recording owns its batches through publication.
     fn share_tail(
         &mut self,
         prepared: &PreparedVortexRelational,
-        state: u64,
-        retained: u64,
         context: &NativeExecutionContext<'_>,
     ) {
         #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
@@ -578,8 +557,6 @@ impl Admitted<'_> {
         }
         self.ranges.share_tail(
             prepared.policy.resource_envelope.capillary_unit_target_rows,
-            state,
-            retained,
             context,
         );
     }
@@ -598,14 +575,11 @@ impl Admitted<'_> {
         {
             let mut plan = self;
             if spec.merges_exact_ranges()
-                && let Target::Batch(input) = &mut plan.target
+                && let Target::Batch(input) = &plan.target
+                && input.lends_batches()
             {
-                input.pipeline(
-                    &mut plan.ranges,
-                    target_rows,
-                    spec.fixed_summary_bytes(),
-                    context,
-                );
+                plan.ranges
+                    .assist_readers(target_rows, spec.fixed_summary_bytes(), context);
             }
             plan
         }
@@ -614,14 +588,6 @@ impl Admitted<'_> {
             let _ = (context, spec, target_rows);
             self
         }
-    }
-
-    fn summary_count(&self) -> usize {
-        #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-        if let Target::Batch(input) = &self.target {
-            return self.ranges.task_count() - input.auxiliary_ranges();
-        }
-        self.ranges.task_count()
     }
 
     /// One merge protocol for a scan with or without a sealed join.
@@ -652,14 +618,14 @@ impl Admitted<'_> {
             spec,
             prepared.policy.resource_envelope.capillary_unit_target_rows,
         );
-        if let Some(bytes) = spec.fixed_summary_bytes() {
-            plan.share_tail(prepared, bytes, bytes, context);
+        if spec.fixed_summary_bytes().is_some() {
+            plan.share_tail(prepared, context);
         }
         // A cursor's physical row count does not predict its last batch.
         // Only fixed ranges can use the terminal merge shortcut.
-        let mut remaining = Some(plan.summary_count());
+        let mut remaining = Some(plan.ranges.summary_count());
         #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-        if matches!(&plan.target, Target::Batch(input) if input.split_batches) {
+        if plan.ranges.schedule == Schedule::Batches {
             remaining = None;
         }
         // A join may owe unmatched rows after probing. A cursor may
@@ -760,7 +726,9 @@ impl Admitted<'_> {
         consume: Option<&mut dyn FnMut(B) -> Result<()>>,
         mut merge: impl FnMut(O::State, &mut Totals) -> Result<()>,
     ) -> Result<()> {
-        let summaries = self.summary_count();
+        let summaries = self.ranges.summary_count();
+        #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+        let batches = self.ranges.schedule == Schedule::Batches;
         let workers = self.ranges.workers.min(summaries) as u64;
         let Self {
             target,
@@ -829,7 +797,12 @@ impl Admitted<'_> {
                 let provider = metrics
                     .input
                     .ok_or_else(|| failed("admitted input provider disappeared"))?;
-                reader.execute(provider, workers, summaries as u64, context, |source| {
+                let (physical, tasks) = if batches {
+                    (0, 0)
+                } else {
+                    (workers, summaries as u64)
+                };
+                reader.execute(provider, physical, tasks, context, |source| {
                     let probes = source.consumer_probes(&chain.probes);
                     Ok(run(Reader::Batch(source), probes, context)?.input)
                 })?;
@@ -870,15 +843,13 @@ pub(super) fn try_ordered_scan(
     let estimate = cost
         .fixed_bytes
         .saturating_add(cost.bytes_per_unit.saturating_mul(rows as u64))
-        .max(PER_WORKER_VORTEX_BUDGET_BYTES)
-        .saturating_mul(ranges::ORDERED_BATCHES_PER_READER);
+        .max(PER_WORKER_VORTEX_BUDGET_BYTES);
     let Some(admitted) = chain.admit_with_limits(
         prepared,
         context,
         metrics,
         RangeSink::Streaming,
-        estimate,
-        optional_headroom(context.memory()),
+        ranges::Budget::ordered(estimate, optional_headroom(context.memory())),
     )?
     else {
         return Ok(false);
@@ -1027,7 +998,7 @@ pub(super) fn try_build_witnesses(
     if !admitted.ranges.fit_retained(directory_bytes, 0, context) {
         return Ok(false);
     }
-    admitted.share_tail(stage.prepared, 0, directory_bytes, context);
+    admitted.share_tail(stage.prepared, context);
     super::native_pipeline::record_operator(stage.metrics)?;
     admitted.execute(
         chain,
