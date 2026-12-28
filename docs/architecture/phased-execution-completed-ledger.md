@@ -23,6 +23,14 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 worker handoffs on December 28
+
+- [x] [Account for 1,332 instrumented calls](../benchmarks/overall-workload-2026-12-22/worker-handoffs/README.md).
+  Separate early completion from blocked output and waiting for input.
+  Check all 10,877 task intervals against the 1,108 stage totals. Use
+  the uninstrumented study for CPU percentages. Keep the original
+  Parquet decision and retained build unchanged.
+
 #### Item 20 ordered join admission on December 28
 
 - [x] [Reserve one complete index for the required state](../benchmarks/overall-workload-2026-12-22/shared-index-admission/README.md).

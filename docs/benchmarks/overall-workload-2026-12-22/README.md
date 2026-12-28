@@ -76,6 +76,11 @@ decision and links to its own parent and measurements.
 
 ### CPU and parallelism
 
+The [worker trace](worker-handoffs/README.md) accounts for all 1,332
+calls separately. The largest shared opportunity inside admitted stages
+was uneven completion across lanes. Trace instrumentation is excluded
+from the timing trials.
+
 The [index admission fix](shared-index-admission/README.md) removes two
 low-memory join failures. Its [worker check](worker-scaling-index-admission/README.md)
 verified 1,332 answers. Four workers averaged 85.6% and automatic ten

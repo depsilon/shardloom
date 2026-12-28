@@ -288,12 +288,13 @@ That ledger preserves earlier results, decisions and exceptions.
 
 #### CPU, shared execution and Vortex work queue
 
-**Current task — measure worker handoffs in group 1.**
-The [index admission correction](../benchmarks/overall-workload-2026-12-22/shared-index-admission/README.md)
-removed the low-memory failure. The previous trace used fixed pairs of
-readers and reducers. Measure how often helpers receive work with the
-current scheduler, how long a reader waits to regain state and what still
-runs on the caller. Keep the trace separate from the timing decision.
+**Current task — share unfinished work in group 1.**
+The [worker trace](../benchmarks/overall-workload-2026-12-22/worker-handoffs/README.md)
+measured 1,229.7 ms of uneven completion at automatic ten. Of that,
+566.3 ms occurred in ordinary single-task aggregation and join reductions.
+Preserve one ordered state per active reader. Keep the input contract
+and grant independent of file type. Check the shared scan admission
+when a blocking consumer has been assigned just one reader.
 Finish the CPU objective
 before returning to general speed work. Use one shared Rust execution plan
 for every interface. A reader proves what it can supply. The scheduler
@@ -338,7 +339,7 @@ here with the measurement or correctness failure that prompted it.
 ##### 1. CPU scheduling and ordered output
 
 - [ ] **Keep workers productive while results wait for an earlier range (4, 7, 14).**
-  The [worker trace](../benchmarks/overall-workload-2026-12-22/worker-entire-study/README.md)
+  The [earlier trace](../benchmarks/overall-workload-2026-12-22/worker-entire-study/README.md)
   separates time outside stages, waiting, limited grants and CPU inside tasks.
   For example, filtering completed groups can block every later worker on
   the caller even when consuming the output takes very little time.
@@ -351,10 +352,11 @@ here with the measurement or correctness failure that prompted it.
     - [x] [Divide exact reductions by selected rows](../benchmarks/overall-workload-2026-12-22/shared-row-extents/README.md).
       Use existing scan pages or whole physical groups. Require a smaller
       peak range, preserve source order and check cancellation and pruning.
-    - [ ] Separate time blocked on output from reader starvation and
-      non-running task time. Compare the caller, senders and queue at the
-      same worker grant before increasing any buffer allowance.
-    - [ ] Let idle lanes take independent unfinished units while the
+    - [x] [Separate output waits from reader and helper waits](../benchmarks/overall-workload-2026-12-22/worker-handoffs/README.md).
+      At automatic ten the three waits accounted for 102.8, 430.5 and
+      311.1 ms of unused capacity. A larger output buffer cannot shorten
+      a wait for a reader's state to return.
+    - [ ] **In progress.** Let idle lanes take independent unfinished units while the
       earliest owner publishes. Transfer only unstarted work or a complete
       credited state. Check long tails, a short final unit and skew.
     - [ ] Carry the same admission through multiple stages. Trace runnable,
@@ -469,8 +471,8 @@ here with the measurement or correctness failure that prompted it.
 ##### 4. Remaining operator families
 
 - [ ] **Rank remaining work by lost capacity and cost per answer (7, 8, 10–14).**
-  Use the [CPU family table](../benchmarks/overall-workload-2026-12-22/worker-scaling-row-extents/README.md#cpu-use-by-family-and-input)
-  together with the [matched workflow differences](../benchmarks/overall-workload-2026-12-22/shared-row-extents/timings.md#where-to-investigate-first).
+  Use the [CPU family table](../benchmarks/overall-workload-2026-12-22/worker-scaling-index-admission/README.md#cpu-use-by-family-and-input)
+  together with the [matched workflow differences](../benchmarks/overall-workload-2026-12-22/shared-index-admission/timings.md#where-to-investigate-first).
   Gaps refer to entire requests. A low percentage on a metadata answer
   can be correct. A high percentage accompanied by extra work can be a loss.
   - **Execution checklist**

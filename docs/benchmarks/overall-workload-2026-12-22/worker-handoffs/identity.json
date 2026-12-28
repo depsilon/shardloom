@@ -1,0 +1,869 @@
+{
+  "diagnostic": {
+    "cpu_counters.py": "903a228b7e0bc7e9fc3640d7844b79a1d2e3a6362858e87d6920bbe2396fbbf2",
+    "cpu_study.py": "3e84e99446fafcd024a9891251c7f7904c778407db82ef1de7c14e8981fd6d18",
+    "cpu_worker.py": "f2a3a2fc4f050e6690fd8163d918762dfa532ac837ad1babc7d76bc928ef3713",
+    "stage_map.py": "d0d18cd931df9b9973422ba07f3654740b1a1296f2bbd0c212a87be7dcf8b741",
+    "trace-current.patch": "d1c3b9cc889bbaa90c9e678104a1b87779c962557826e180c2ccd223cb4f55b5"
+  },
+  "files": {
+    "caller.csv": "0641a5df0a01d8361a3dad0796b159fdd231e43482b7a69e09ca66d919c77a6c",
+    "calls.csv": "4fa02d4f383562da039b3b567a79926b41ea26c896c447511a5ebef856adb531",
+    "handoffs.csv": "3b4a5cb7ee22ac4e1bf786d18fc731f95af876a76e595f253efc71ff655d5096",
+    "stages.csv": "f2c0056c2191fccb8204c7102e6da1448e83504dfffa8ae2dca1e7a58d26de54",
+    "tasks.csv": "63f75b578825f796e2c02cbef05b01b120deb3b381494eb41d0353030d99d9dd"
+  },
+  "instrumented_build": {
+    "cli_sha256": "4a08747d2adaf7c18b150e86032e0bbd25728a9f6d21d42a8be609c170569236",
+    "harness": "71cb59d5108349f8df7e3d2c7c3de3b34ee3a47e",
+    "library_sha256": "279432169fdbf3c0ddb3fc9cbc0550d3e5f83c7a1494ea475fc7333a4a0d9737",
+    "package": {
+      "sha256": "6710aaf939e7e778689f9032a746eaa08654ba8dd42f8c1b84d1e4eb3e7cd3ab",
+      "version": "1.4.0"
+    },
+    "source": "71cb59d5108349f8df7e3d2c7c3de3b34ee3a47e",
+    "tree": "96ac2d53f66aaa57f104a5109115321569317b12"
+  },
+  "observations": {
+    "ipc": {
+      "admission": "0812c948e19ad94b9464173c312bd942e2137b4324c6ca415b04932ea063f39c",
+      "completion": "dc49835547c7622fbc9afe32829b12da3e8ec5ab3066503dab9b4bf629b007c7",
+      "files": {
+        "clustered.ipc": {
+          "generation": {
+            "bytes": 378533026,
+            "ctime_ns": 1798036655338991856,
+            "device": 16777230,
+            "inode": 309684063,
+            "mtime_ns": 1798036655338991856
+          },
+          "path": "/Users/dylan/LocalData/shardloom/overall-replay-20261222-a6srd6cR/ipc/inputs/overall/arrow-ipc/clustered.ipc",
+          "sha256": "79d3bbcc91a8a56686bfabc01d288287c34cd81befe7cc394d0cbd4f6c4998c6"
+        },
+        "customer.ipc": {
+          "generation": {
+            "bytes": 23354058,
+            "ctime_ns": 1798036674339710164,
+            "device": 16777230,
+            "inode": 309684226,
+            "mtime_ns": 1798036674339710164
+          },
+          "path": "/Users/dylan/LocalData/shardloom/overall-replay-20261222-a6srd6cR/ipc/inputs/overall/arrow-ipc/customer.ipc",
+          "sha256": "b8aa8c6d26518e445b63bf2ff7861704c87fb11a20a1b582c4e3a9ed5eecda9d"
+        },
+        "dim100.ipc": {
+          "generation": {
+            "bytes": 4122,
+            "ctime_ns": 1798036657448067426,
+            "device": 16777230,
+            "inode": 309684094,
+            "mtime_ns": 1798036657448067426
+          },
+          "path": "/Users/dylan/LocalData/shardloom/overall-replay-20261222-a6srd6cR/ipc/inputs/overall/arrow-ipc/dim100.ipc",
+          "sha256": "5463894d6d8b9ea66a5e7550fc0ac6be114d03fd7d53dbd253215983f0072a0b"
+        },
+        "dim10000.ipc": {
+          "generation": {
+            "bytes": 320922,
+            "ctime_ns": 1798036658500433742,
+            "device": 16777230,
+            "inode": 309684109,
+            "mtime_ns": 1798036658500433742
+          },
+          "path": "/Users/dylan/LocalData/shardloom/overall-replay-20261222-a6srd6cR/ipc/inputs/overall/arrow-ipc/dim10000.ipc",
+          "sha256": "be650a4058573e0da7eb1ec4c15f9175265dff272cf0b0988c4317460ca15ec0"
+        },
+        "dim100000.ipc": {
+          "generation": {
+            "bytes": 3201234,
+            "ctime_ns": 1798036659608468666,
+            "device": 16777230,
+            "inode": 309684126,
+            "mtime_ns": 1798036659608468666
+          },
+          "path": "/Users/dylan/LocalData/shardloom/overall-replay-20261222-a6srd6cR/ipc/inputs/overall/arrow-ipc/dim100000.ipc",
+          "sha256": "af6bb6c48ee15950245ea379db2385e5712172e2d5a43f67845bbf67fbbe4303"
+        },
+        "dim1000000.ipc": {
+          "generation": {
+            "bytes": 32005602,
+            "ctime_ns": 1798036660679636699,
+            "device": 16777230,
+            "inode": 309684142,
+            "mtime_ns": 1798036660679636699
+          },
+          "path": "/Users/dylan/LocalData/shardloom/overall-replay-20261222-a6srd6cR/ipc/inputs/overall/arrow-ipc/dim1000000.ipc",
+          "sha256": "8b5e094003e27e29b1fce91a0ff840c9c288500feea35d7917e5c4693cdedd54"
+        },
+        "fan.ipc": {
+          "generation": {
+            "bytes": 8618,
+            "ctime_ns": 1798036661838322873,
+            "device": 16777230,
+            "inode": 309684159,
+            "mtime_ns": 1798036661838322873
+          },
+          "path": "/Users/dylan/LocalData/shardloom/overall-replay-20261222-a6srd6cR/ipc/inputs/overall/arrow-ipc/fan.ipc",
+          "sha256": "19a8f3c460467b5ad8f665756b2b92a4e4e624576e70b8b81e6b489c9603e8a9"
+        },
+        "lineitem.ipc": {
+          "generation": {
+            "bytes": 860709082,
+            "ctime_ns": 1798036676125243847,
+            "device": 16777230,
+            "inode": 309684242,
+            "mtime_ns": 1798036676125243847
+          },
+          "path": "/Users/dylan/LocalData/shardloom/overall-replay-20261222-a6srd6cR/ipc/inputs/overall/arrow-ipc/lineitem.ipc",
+          "sha256": "48b3ef68f27567b49ff2255889a0d7af7b8074ab5276851dc42603d70a86e934"
+        },
+        "nation.ipc": {
+          "generation": {
+            "bytes": 3418,
+            "ctime_ns": 1798036679656550932,
+            "device": 16777230,
+            "inode": 309684267,
+            "mtime_ns": 1798036679656550932
+          },
+          "path": "/Users/dylan/LocalData/shardloom/overall-replay-20261222-a6srd6cR/ipc/inputs/overall/arrow-ipc/nation.ipc",
+          "sha256": "bcb042eecd49abc52809f99ea86405d0e52453fbd9feca889eade10e55ed5944"
+        },
+        "orders.ipc": {
+          "generation": {
+            "bytes": 160528018,
+            "ctime_ns": 1798036680881695600,
+            "device": 16777230,
+            "inode": 309684282,
+            "mtime_ns": 1798036680881695600
+          },
+          "path": "/Users/dylan/LocalData/shardloom/overall-replay-20261222-a6srd6cR/ipc/inputs/overall/arrow-ipc/orders.ipc",
+          "sha256": "cc7bc3d8db6e792ea656b7225f5c13d013590ef29635cfc46e0757b89edb8c8d"
+        },
+        "part.ipc": {
+          "generation": {
+            "bytes": 24644706,
+            "ctime_ns": 1798036682482215163,
+            "device": 16777230,
+            "inode": 309684298,
+            "mtime_ns": 1798036682482215163
+          },
+          "path": "/Users/dylan/LocalData/shardloom/overall-replay-20261222-a6srd6cR/ipc/inputs/overall/arrow-ipc/part.ipc",
+          "sha256": "1fb95243e48175de27a1531454c9f777966e88e0779ad59756933e030189f9f0"
+        },
+        "partsupp.ipc": {
+          "generation": {
+            "bytes": 111299162,
+            "ctime_ns": 1798036683743310924,
+            "device": 16777230,
+            "inode": 309684315,
+            "mtime_ns": 1798036683743310924
+          },
+          "path": "/Users/dylan/LocalData/shardloom/overall-replay-20261222-a6srd6cR/ipc/inputs/overall/arrow-ipc/partsupp.ipc",
+          "sha256": "17f6aa9e7650f938cefe837a1a97da2b843ba297b214bc52196179d39e515d08"
+        },
+        "region.ipc": {
+          "generation": {
+            "bytes": 1242,
+            "ctime_ns": 1798036685264145218,
+            "device": 16777230,
+            "inode": 309684331,
+            "mtime_ns": 1798036685264145218
+          },
+          "path": "/Users/dylan/LocalData/shardloom/overall-replay-20261222-a6srd6cR/ipc/inputs/overall/arrow-ipc/region.ipc",
+          "sha256": "1fe9d516c4b35ef7cc53e5008f56eae4ca7a290d1c91c913f8d7c3ce958302f1"
+        },
+        "skew.ipc": {
+          "generation": {
+            "bytes": 378533026,
+            "ctime_ns": 1798036663150034219,
+            "device": 16777230,
+            "inode": 309684174,
+            "mtime_ns": 1798036663150034219
+          },
+          "path": "/Users/dylan/LocalData/shardloom/overall-replay-20261222-a6srd6cR/ipc/inputs/overall/arrow-ipc/skew.ipc",
+          "sha256": "c503ca78853091c8745ade524d36b3661342f6ac3c4c40b4a366b4b2acc60467"
+        },
+        "supplier.ipc": {
+          "generation": {
+            "bytes": 1367026,
+            "ctime_ns": 1798036686352918797,
+            "device": 16777230,
+            "inode": 309684347,
+            "mtime_ns": 1798036686352918797
+          },
+          "path": "/Users/dylan/LocalData/shardloom/overall-replay-20261222-a6srd6cR/ipc/inputs/overall/arrow-ipc/supplier.ipc",
+          "sha256": "e02e71c67ef83178472a94f9bcac9bbc10af8580817e3a5b0451030af0db3e55"
+        },
+        "uniform.ipc": {
+          "generation": {
+            "bytes": 378533026,
+            "ctime_ns": 1798036665505437004,
+            "device": 16777230,
+            "inode": 309684193,
+            "mtime_ns": 1798036665505437004
+          },
+          "path": "/Users/dylan/LocalData/shardloom/overall-replay-20261222-a6srd6cR/ipc/inputs/overall/arrow-ipc/uniform.ipc",
+          "sha256": "76f5da8d1d22b4c473388b2a899b3b115c428f96df023a7113daa550f8af5dd3"
+        },
+        "wide.ipc": {
+          "generation": {
+            "bytes": 1678654370,
+            "ctime_ns": 1798036668878228766,
+            "device": 16777230,
+            "inode": 309684209,
+            "mtime_ns": 1798036668878228766
+          },
+          "path": "/Users/dylan/LocalData/shardloom/overall-replay-20261222-a6srd6cR/ipc/inputs/overall/arrow-ipc/wide.ipc",
+          "sha256": "2135284e98ef927607e58b36ce8c86a96ffb31775af7732510b03ff1701d90f7"
+        }
+      },
+      "manifest_sha256": "c42cc977ea43ca253b660e37cad7c544e74fb4d047f188a4c8c377354487b4b5",
+      "protocol": {
+        "answers": "36fc76aba7af6391b49c0ab02d50a04ce0ee75e59f119fc2a592d938b557ed91",
+        "archive": "610a9e1eda15d4bab9435fb8fafeec733d44b2f82c28ed16ffdcfc059745832b",
+        "clock": "SQL construction through Arrow return",
+        "format": "Arrow IPC",
+        "rpc_timeout_s": 9,
+        "samples": 1,
+        "threads": 4,
+        "timeout_s": 5,
+        "warmups": 0
+      },
+      "verified": {
+        "auto": 111,
+        "four": 111,
+        "one": 111
+      }
+    },
+    "orc": {
+      "admission": "a81483bbd8ce012b06fc4998475feccc938ee425c2e53c1eb0746b11bdfa0e28",
+      "completion": "bb7bf17d9d18e4004c24365d6c9d8bd7e20037c523b17636e1d4057d14cc35c5",
+      "files": {
+        "clustered.orc": {
+          "generation": {
+            "bytes": 41184034,
+            "ctime_ns": 1798036617941540717,
+            "device": 16777230,
+            "inode": 309683763,
+            "mtime_ns": 1798036617941540717
+          },
+          "path": "/Users/dylan/LocalData/shardloom/overall-replay-20261222-a6srd6cR/orc/inputs/overall/orc/clustered.orc",
+          "sha256": "3c065d95343d59115247227e22b47a9bc8634f806375d5f33387332f74720c1b"
+        },
+        "customer.orc": {
+          "generation": {
+            "bytes": 6258161,
+            "ctime_ns": 1798036638894852158,
+            "device": 16777230,
+            "inode": 309683912,
+            "mtime_ns": 1798036638894852158
+          },
+          "path": "/Users/dylan/LocalData/shardloom/overall-replay-20261222-a6srd6cR/orc/inputs/overall/orc/customer.orc",
+          "sha256": "fa5d2ec5887ca7cf5f15d6e024256287ad7383d47b8bd0165ee770e9376b5290"
+        },
+        "dim100.orc": {
+          "generation": {
+            "bytes": 571,
+            "ctime_ns": 1798036619730449000,
+            "device": 16777230,
+            "inode": 309683779,
+            "mtime_ns": 1798036619730449000
+          },
+          "path": "/Users/dylan/LocalData/shardloom/overall-replay-20261222-a6srd6cR/orc/inputs/overall/orc/dim100.orc",
+          "sha256": "fa464c2578d5e6d3e248c2d8f9ff1295f5a6dc4d2f4b11fff96576c38abea083"
+        },
+        "dim10000.orc": {
+          "generation": {
+            "bytes": 1021,
+            "ctime_ns": 1798036620802263329,
+            "device": 16777230,
+            "inode": 309683793,
+            "mtime_ns": 1798036620802263329
+          },
+          "path": "/Users/dylan/LocalData/shardloom/overall-replay-20261222-a6srd6cR/orc/inputs/overall/orc/dim10000.orc",
+          "sha256": "3bea75c7dcc4899ed7acfb4254f2fba8aa621e8f0860ca7b7aa8b966d5ca9055"
+        },
+        "dim100000.orc": {
+          "generation": {
+            "bytes": 2313,
+            "ctime_ns": 1798036621898820696,
+            "device": 16777230,
+            "inode": 309683810,
+            "mtime_ns": 1798036621898820696
+          },
+          "path": "/Users/dylan/LocalData/shardloom/overall-replay-20261222-a6srd6cR/orc/inputs/overall/orc/dim100000.orc",
+          "sha256": "f79e7da4cf46cafb6cec15e16231f7184d67404a6d35a966e3cc0d872071d383"
+        },
+        "dim1000000.orc": {
+          "generation": {
+            "bytes": 13571,
+            "ctime_ns": 1798036623020373687,
+            "device": 16777230,
+            "inode": 309683826,
+            "mtime_ns": 1798036623020373687
+          },
+          "path": "/Users/dylan/LocalData/shardloom/overall-replay-20261222-a6srd6cR/orc/inputs/overall/orc/dim1000000.orc",
+          "sha256": "2654ec4981c825b5ae01db1f9cea4938f74cd05a78b62e63e384171934ace044"
+        },
+        "fan.orc": {
+          "generation": {
+            "bytes": 529,
+            "ctime_ns": 1798036624166744592,
+            "device": 16777230,
+            "inode": 309683843,
+            "mtime_ns": 1798036624166744592
+          },
+          "path": "/Users/dylan/LocalData/shardloom/overall-replay-20261222-a6srd6cR/orc/inputs/overall/orc/fan.orc",
+          "sha256": "fd39e28140acfeb7cbc523fb2f61303d1affe6908987ef3de64064c2c5db1a69"
+        },
+        "lineitem.orc": {
+          "generation": {
+            "bytes": 135407016,
+            "ctime_ns": 1798036642672113998,
+            "device": 16777230,
+            "inode": 309683927,
+            "mtime_ns": 1798036642672113998
+          },
+          "path": "/Users/dylan/LocalData/shardloom/overall-replay-20261222-a6srd6cR/orc/inputs/overall/orc/lineitem.orc",
+          "sha256": "2b244ddfe31cfd80d4ba0c33e7f59aff195db9f536dfe4008e13a73984694e19"
+        },
+        "nation.orc": {
+          "generation": {
+            "bytes": 1891,
+            "ctime_ns": 1798036645722646337,
+            "device": 16777230,
+            "inode": 309683948,
+            "mtime_ns": 1798036645722646337
+          },
+          "path": "/Users/dylan/LocalData/shardloom/overall-replay-20261222-a6srd6cR/orc/inputs/overall/orc/nation.orc",
+          "sha256": "3b5c175d74c32ccb97575cba3e8762de49c65c4a8e542ea844f23048362d839f"
+        },
+        "orders.orc": {
+          "generation": {
+            "bytes": 31209494,
+            "ctime_ns": 1798036647280558189,
+            "device": 16777230,
+            "inode": 309683963,
+            "mtime_ns": 1798036647280558189
+          },
+          "path": "/Users/dylan/LocalData/shardloom/overall-replay-20261222-a6srd6cR/orc/inputs/overall/orc/orders.orc",
+          "sha256": "aa2f3de0a98d1ef6647daa580f0fe099d3065e17d98db1c2930d0e7d10995b96"
+        },
+        "part.orc": {
+          "generation": {
+            "bytes": 3885782,
+            "ctime_ns": 1798036648790309761,
+            "device": 16777230,
+            "inode": 309683987,
+            "mtime_ns": 1798036648790309761
+          },
+          "path": "/Users/dylan/LocalData/shardloom/overall-replay-20261222-a6srd6cR/orc/inputs/overall/orc/part.orc",
+          "sha256": "ecd1de67a00b68056753487cbb06d8a43086045d801c0319f260ed0dd5ade375"
+        },
+        "partsupp.orc": {
+          "generation": {
+            "bytes": 24594651,
+            "ctime_ns": 1798036650511341834,
+            "device": 16777230,
+            "inode": 309684004,
+            "mtime_ns": 1798036650511341834
+          },
+          "path": "/Users/dylan/LocalData/shardloom/overall-replay-20261222-a6srd6cR/orc/inputs/overall/orc/partsupp.orc",
+          "sha256": "ce154096609b01971e8e47c8f1dd49dcc93c7ac279dbe48b7247a6ae986173f8"
+        },
+        "region.orc": {
+          "generation": {
+            "bytes": 1110,
+            "ctime_ns": 1798036651863380586,
+            "device": 16777230,
+            "inode": 309684019,
+            "mtime_ns": 1798036651863380586
+          },
+          "path": "/Users/dylan/LocalData/shardloom/overall-replay-20261222-a6srd6cR/orc/inputs/overall/orc/region.orc",
+          "sha256": "a4e34d19e0c90c9c1174d5dfe47280dc7ce161cdc714958a26709f2b9dd3cfc3"
+        },
+        "skew.orc": {
+          "generation": {
+            "bytes": 44254349,
+            "ctime_ns": 1798036626090414580,
+            "device": 16777230,
+            "inode": 309683860,
+            "mtime_ns": 1798036626090414580
+          },
+          "path": "/Users/dylan/LocalData/shardloom/overall-replay-20261222-a6srd6cR/orc/inputs/overall/orc/skew.orc",
+          "sha256": "afe08f46fa7eaf6b86aa4075de40a53a8a905fa9e1e95a61d03f7271f2cd3ce1"
+        },
+        "supplier.orc": {
+          "generation": {
+            "bytes": 388490,
+            "ctime_ns": 1798036652958452529,
+            "device": 16777230,
+            "inode": 309684037,
+            "mtime_ns": 1798036652958452529
+          },
+          "path": "/Users/dylan/LocalData/shardloom/overall-replay-20261222-a6srd6cR/orc/inputs/overall/orc/supplier.orc",
+          "sha256": "c825cbb6aa64e12748a6f0d0c666a8234cb92397da4d20c80b6940c1e2280b2b"
+        },
+        "uniform.orc": {
+          "generation": {
+            "bytes": 53351181,
+            "ctime_ns": 1798036628729711599,
+            "device": 16777230,
+            "inode": 309683876,
+            "mtime_ns": 1798036628729711599
+          },
+          "path": "/Users/dylan/LocalData/shardloom/overall-replay-20261222-a6srd6cR/orc/inputs/overall/orc/uniform.orc",
+          "sha256": "bcab4c54ad7fc60df462fff1a7b5d5d37c2b51673a1c414d6cd061257a2072cb"
+        },
+        "wide.orc": {
+          "generation": {
+            "bytes": 360154059,
+            "ctime_ns": 1798036634410285120,
+            "device": 16777230,
+            "inode": 309683892,
+            "mtime_ns": 1798036634410285120
+          },
+          "path": "/Users/dylan/LocalData/shardloom/overall-replay-20261222-a6srd6cR/orc/inputs/overall/orc/wide.orc",
+          "sha256": "910d5668a27a9039988941dcc5253783632a8da5f690c7e3db928c6c48559344"
+        }
+      },
+      "manifest_sha256": "96caed81adf1c2b0a863748adb3f9706bb096133906d11fa70a5679dfdf9d831",
+      "protocol": {
+        "answers": "36fc76aba7af6391b49c0ab02d50a04ce0ee75e59f119fc2a592d938b557ed91",
+        "archive": "610a9e1eda15d4bab9435fb8fafeec733d44b2f82c28ed16ffdcfc059745832b",
+        "clock": "SQL construction through Arrow return",
+        "format": "ORC",
+        "rpc_timeout_s": 9,
+        "samples": 1,
+        "threads": 4,
+        "timeout_s": 5,
+        "warmups": 0
+      },
+      "verified": {
+        "auto": 111,
+        "four": 111,
+        "one": 111
+      }
+    },
+    "parquet": {
+      "admission": "d0b60fccd1fcf5c5e8dd40b6ba62ea97d1e53aba3442848198e250f180090552",
+      "completion": "caa985c691df3a37d14de23d7f1ea513c6da7ef4e3cf00e7b71f08ae45ff60ea",
+      "files": {
+        "clustered.parquet": {
+          "generation": {
+            "bytes": 53106011,
+            "ctime_ns": 1797923547004257335,
+            "device": 16777230,
+            "inode": 308040450,
+            "mtime_ns": 1797923547004257335
+          },
+          "path": "/Users/dylan/LocalData/shardloom/overall-replay-20261222-a6srd6cR/inputs/clustered.parquet",
+          "sha256": "250aa856dc1941dac2fcce6af9922b4271a2025e9cd85bc48b90574871a212f8"
+        },
+        "customer.parquet": {
+          "generation": {
+            "bytes": 6665144,
+            "ctime_ns": 1797923554761447095,
+            "device": 16777230,
+            "inode": 308040463,
+            "mtime_ns": 1797923554761447095
+          },
+          "path": "/Users/dylan/LocalData/shardloom/overall-replay-20261222-a6srd6cR/inputs/customer.parquet",
+          "sha256": "8408c4073cbec348178c76c300459ff6216b4f4ecca371f05966dafc53adb9d9"
+        },
+        "dim100.parquet": {
+          "generation": {
+            "bytes": 1951,
+            "ctime_ns": 1797923547024913864,
+            "device": 16777230,
+            "inode": 308040452,
+            "mtime_ns": 1797923547024913864
+          },
+          "path": "/Users/dylan/LocalData/shardloom/overall-replay-20261222-a6srd6cR/inputs/dim100.parquet",
+          "sha256": "f25619449cceaa32ba4da00d6e39f4d683cacc182017eb2333ba2c86a3d31cf9"
+        },
+        "dim10000.parquet": {
+          "generation": {
+            "bytes": 30017,
+            "ctime_ns": 1797923547026382449,
+            "device": 16777230,
+            "inode": 308040453,
+            "mtime_ns": 1797923547026382449
+          },
+          "path": "/Users/dylan/LocalData/shardloom/overall-replay-20261222-a6srd6cR/inputs/dim10000.parquet",
+          "sha256": "b2d95c493d634190bb17143202a2bebc7f2b47f08c72fc7545fdc8935acb3d7f"
+        },
+        "dim100000.parquet": {
+          "generation": {
+            "bytes": 303031,
+            "ctime_ns": 1797923547033237750,
+            "device": 16777230,
+            "inode": 308040454,
+            "mtime_ns": 1797923547033237750
+          },
+          "path": "/Users/dylan/LocalData/shardloom/overall-replay-20261222-a6srd6cR/inputs/dim100000.parquet",
+          "sha256": "ded26a9ce314f41a3f0a15190f18197911c536a56c9b5ee3000139fd97f465b9"
+        },
+        "dim1000000.parquet": {
+          "generation": {
+            "bytes": 1325238,
+            "ctime_ns": 1797923547074940141,
+            "device": 16777230,
+            "inode": 308040455,
+            "mtime_ns": 1797923547074940141
+          },
+          "path": "/Users/dylan/LocalData/shardloom/overall-replay-20261222-a6srd6cR/inputs/dim1000000.parquet",
+          "sha256": "f20652a8f1cf690e3d20c3dca165fb29d281d9e5903d54ce63e80654d5aeaea8"
+        },
+        "fan.parquet": {
+          "generation": {
+            "bytes": 1447,
+            "ctime_ns": 1797923547076566268,
+            "device": 16777230,
+            "inode": 308040456,
+            "mtime_ns": 1797923547076566268
+          },
+          "path": "/Users/dylan/LocalData/shardloom/overall-replay-20261222-a6srd6cR/inputs/fan.parquet",
+          "sha256": "94e7368234f14fe4e32dfc592f45f28d78ddd1dafca01d8ceacbd72555c46803"
+        },
+        "lineitem.parquet": {
+          "generation": {
+            "bytes": 121958952,
+            "ctime_ns": 1797923556096892975,
+            "device": 16777230,
+            "inode": 308040464,
+            "mtime_ns": 1797923556096892975
+          },
+          "path": "/Users/dylan/LocalData/shardloom/overall-replay-20261222-a6srd6cR/inputs/lineitem.parquet",
+          "sha256": "efb601c814ff9497eae016d60a338f8a87d9513809e4688af03aa8d7bb684c07"
+        },
+        "nation.parquet": {
+          "generation": {
+            "bytes": 2022,
+            "ctime_ns": 1797923556098349602,
+            "device": 16777230,
+            "inode": 308040467,
+            "mtime_ns": 1797923556098349602
+          },
+          "path": "/Users/dylan/LocalData/shardloom/overall-replay-20261222-a6srd6cR/inputs/nation.parquet",
+          "sha256": "91879e3dab1866b8396c6e863317bb63da7d26c65036e26c840ab4fd6a826ac6"
+        },
+        "orders.parquet": {
+          "generation": {
+            "bytes": 30177955,
+            "ctime_ns": 1797923556420103128,
+            "device": 16777230,
+            "inode": 308040468,
+            "mtime_ns": 1797923556420103128
+          },
+          "path": "/Users/dylan/LocalData/shardloom/overall-replay-20261222-a6srd6cR/inputs/orders.parquet",
+          "sha256": "3d648739ec74b4fa89e5deea4143c288392858f8aa280d4b53e7fa80c5b44b15"
+        },
+        "part.parquet": {
+          "generation": {
+            "bytes": 3608995,
+            "ctime_ns": 1797923556468780904,
+            "device": 16777230,
+            "inode": 308040469,
+            "mtime_ns": 1797923556468780904
+          },
+          "path": "/Users/dylan/LocalData/shardloom/overall-replay-20261222-a6srd6cR/inputs/part.parquet",
+          "sha256": "bdc00ff02288fe23a8fbec20af51098e1bb745fc89a0a9b5df73adabbf5dbfd6"
+        },
+        "partsupp.parquet": {
+          "generation": {
+            "bytes": 23843778,
+            "ctime_ns": 1797923556659319333,
+            "device": 16777230,
+            "inode": 308040470,
+            "mtime_ns": 1797923556659319333
+          },
+          "path": "/Users/dylan/LocalData/shardloom/overall-replay-20261222-a6srd6cR/inputs/partsupp.parquet",
+          "sha256": "789c4f8b786252d6ca990fbff361a3ead13ffccda0b718372cd560bbee629851"
+        },
+        "region.parquet": {
+          "generation": {
+            "bytes": 1009,
+            "ctime_ns": 1797923556691010418,
+            "device": 16777230,
+            "inode": 308040471,
+            "mtime_ns": 1797923556691010418
+          },
+          "path": "/Users/dylan/LocalData/shardloom/overall-replay-20261222-a6srd6cR/inputs/region.parquet",
+          "sha256": "aa60e5576ee6ff2ec7501769f6653306121437d1c4950c5ed28b4f3f62af1a16"
+        },
+        "skew.parquet": {
+          "generation": {
+            "bytes": 58239336,
+            "ctime_ns": 1797923548027053409,
+            "device": 16777230,
+            "inode": 308040457,
+            "mtime_ns": 1797923548027053409
+          },
+          "path": "/Users/dylan/LocalData/shardloom/overall-replay-20261222-a6srd6cR/inputs/skew.parquet",
+          "sha256": "1650a2db0ea82e616e5d16d2cd936eaf4be1361a7b10ed35cc0e02d0daf36394"
+        },
+        "supplier.parquet": {
+          "generation": {
+            "bytes": 434258,
+            "ctime_ns": 1797923556696266134,
+            "device": 16777230,
+            "inode": 308040472,
+            "mtime_ns": 1797923556696266134
+          },
+          "path": "/Users/dylan/LocalData/shardloom/overall-replay-20261222-a6srd6cR/inputs/supplier.parquet",
+          "sha256": "ff386b5547cb211223be6995d6446e532d20f33ceea01007ad16c3055a9009ed"
+        },
+        "uniform.parquet": {
+          "generation": {
+            "bytes": 68644207,
+            "ctime_ns": 1797923548997935746,
+            "device": 16777230,
+            "inode": 308040458,
+            "mtime_ns": 1797923548997935746
+          },
+          "path": "/Users/dylan/LocalData/shardloom/overall-replay-20261222-a6srd6cR/inputs/uniform.parquet",
+          "sha256": "54a038605997a65d2230c0b5b2f25bc9fbaf0d061ae940d30b4eff05d7f4248b"
+        },
+        "wide.parquet": {
+          "generation": {
+            "bytes": 386133673,
+            "ctime_ns": 1797923552430427720,
+            "device": 16777230,
+            "inode": 308040459,
+            "mtime_ns": 1797923552430427720
+          },
+          "path": "/Users/dylan/LocalData/shardloom/overall-replay-20261222-a6srd6cR/inputs/wide.parquet",
+          "sha256": "ab51cc5d5f21359c5a813cd4e7fc6e79d5fc1f31846ea180d273e79b71fe68a2"
+        }
+      },
+      "protocol": {
+        "answers": "36fc76aba7af6391b49c0ab02d50a04ce0ee75e59f119fc2a592d938b557ed91",
+        "archive": "610a9e1eda15d4bab9435fb8fafeec733d44b2f82c28ed16ffdcfc059745832b",
+        "clock": "SQL construction through Arrow return",
+        "format": "Parquet",
+        "rpc_timeout_s": 9,
+        "samples": 1,
+        "threads": 4,
+        "timeout_s": 5,
+        "warmups": 0
+      },
+      "verified": {
+        "auto": 111,
+        "four": 111,
+        "one": 111
+      }
+    },
+    "vortex": {
+      "admission": "a5e1f7342bc306207a24b2be7614f942eefe27e64c78b93fb3d3fc7bc9b9ff33",
+      "completion": "57926a557b713a41a529e11585111090c7cd99f82a1c9cf7f953632713748779",
+      "files": {
+        "clustered.vortex": {
+          "generation": {
+            "bytes": 53442764,
+            "ctime_ns": 1798021108452765843,
+            "device": 16777230,
+            "inode": 309182877,
+            "mtime_ns": 1798021108425059305
+          },
+          "path": "/Users/dylan/LocalData/shardloom/overall-replay-20261222-a6srd6cR/vortex/inputs/overall/direct-vortex/clustered.vortex",
+          "sha256": "4900f030357decd8298b3a9579b867a88788e55632265c3cd48a3e872199cbeb"
+        },
+        "customer.vortex": {
+          "generation": {
+            "bytes": 8024352,
+            "ctime_ns": 1798021132582279793,
+            "device": 16777230,
+            "inode": 309183050,
+            "mtime_ns": 1798021132573979544
+          },
+          "path": "/Users/dylan/LocalData/shardloom/overall-replay-20261222-a6srd6cR/vortex/inputs/overall/direct-vortex/customer.vortex",
+          "sha256": "eafa7a6da33fff8d1b6db1ca637a2c485bcdc44d8d93e5e7531514563e6a4e88"
+        },
+        "dim100.vortex": {
+          "generation": {
+            "bytes": 6352,
+            "ctime_ns": 1798021109682215034,
+            "device": 16777230,
+            "inode": 309182895,
+            "mtime_ns": 1798021109677757368
+          },
+          "path": "/Users/dylan/LocalData/shardloom/overall-replay-20261222-a6srd6cR/vortex/inputs/overall/direct-vortex/dim100.vortex",
+          "sha256": "3870f78f6f71723d66abf1886c718112f3c7c5b7dd271d422b9100b5891cb1ed"
+        },
+        "dim10000.vortex": {
+          "generation": {
+            "bytes": 29680,
+            "ctime_ns": 1798021110339511958,
+            "device": 16777230,
+            "inode": 309182913,
+            "mtime_ns": 1798021110334650125
+          },
+          "path": "/Users/dylan/LocalData/shardloom/overall-replay-20261222-a6srd6cR/vortex/inputs/overall/direct-vortex/dim10000.vortex",
+          "sha256": "f0776fbd66259534f1fe046213bb532e471f8d1a2956dc2108826815d4494a72"
+        },
+        "dim100000.vortex": {
+          "generation": {
+            "bytes": 253808,
+            "ctime_ns": 1798021111007080588,
+            "device": 16777230,
+            "inode": 309182929,
+            "mtime_ns": 1798021111001663048
+          },
+          "path": "/Users/dylan/LocalData/shardloom/overall-replay-20261222-a6srd6cR/vortex/inputs/overall/direct-vortex/dim100000.vortex",
+          "sha256": "e1771cde64a7126daf329481f0adf774f2a38319e007e562e70c23bd8e1268ee"
+        },
+        "dim1000000.vortex": {
+          "generation": {
+            "bytes": 2494304,
+            "ctime_ns": 1798021111756305585,
+            "device": 16777230,
+            "inode": 309182949,
+            "mtime_ns": 1798021111749705836
+          },
+          "path": "/Users/dylan/LocalData/shardloom/overall-replay-20261222-a6srd6cR/vortex/inputs/overall/direct-vortex/dim1000000.vortex",
+          "sha256": "200bbf304c4ce433bb8bf0d09b965a7e67065e8b00ae9892396770a9a39a4e94"
+        },
+        "fan.vortex": {
+          "generation": {
+            "bytes": 5072,
+            "ctime_ns": 1798021112449932504,
+            "device": 16777230,
+            "inode": 309182968,
+            "mtime_ns": 1798021112444493255
+          },
+          "path": "/Users/dylan/LocalData/shardloom/overall-replay-20261222-a6srd6cR/vortex/inputs/overall/direct-vortex/fan.vortex",
+          "sha256": "70ed8dd95e601c3ce2137a18d1e7d49776463f7a712d96b489098c67c5402025"
+        },
+        "lineitem.vortex": {
+          "generation": {
+            "bytes": 152697188,
+            "ctime_ns": 1798021139241381186,
+            "device": 16777230,
+            "inode": 309183067,
+            "mtime_ns": 1798021139173433778
+          },
+          "path": "/Users/dylan/LocalData/shardloom/overall-replay-20261222-a6srd6cR/vortex/inputs/overall/direct-vortex/lineitem.vortex",
+          "sha256": "d126737beb5e388ad32d93ef65bb8939418265ae71f35b7b505ced2af8c30af4"
+        },
+        "nation.vortex": {
+          "generation": {
+            "bytes": 8268,
+            "ctime_ns": 1798021141396863186,
+            "device": 16777230,
+            "inode": 309183088,
+            "mtime_ns": 1798021141391500562
+          },
+          "path": "/Users/dylan/LocalData/shardloom/overall-replay-20261222-a6srd6cR/vortex/inputs/overall/direct-vortex/nation.vortex",
+          "sha256": "f77a7e761baf172c1a70b18ef45c36a800c09e130033c3e27812cb0052077675"
+        },
+        "orders.vortex": {
+          "generation": {
+            "bytes": 37343904,
+            "ctime_ns": 1798021143590092557,
+            "device": 16777230,
+            "inode": 309183104,
+            "mtime_ns": 1798021143570336559
+          },
+          "path": "/Users/dylan/LocalData/shardloom/overall-replay-20261222-a6srd6cR/vortex/inputs/overall/direct-vortex/orders.vortex",
+          "sha256": "824ebcde7cee7665cf86f0328807434ae29935a0e2c06f59262b81d180c6e089"
+        },
+        "part.vortex": {
+          "generation": {
+            "bytes": 4727284,
+            "ctime_ns": 1798021144971435688,
+            "device": 16777230,
+            "inode": 309183128,
+            "mtime_ns": 1798021144964427439
+          },
+          "path": "/Users/dylan/LocalData/shardloom/overall-replay-20261222-a6srd6cR/vortex/inputs/overall/direct-vortex/part.vortex",
+          "sha256": "62966e76da0155b5c793dcfeb300b4232832ab045da4b0ebb5105e907276b417"
+        },
+        "partsupp.vortex": {
+          "generation": {
+            "bytes": 22664452,
+            "ctime_ns": 1798021146198143629,
+            "device": 16777230,
+            "inode": 309183148,
+            "mtime_ns": 1798021146183021256
+          },
+          "path": "/Users/dylan/LocalData/shardloom/overall-replay-20261222-a6srd6cR/vortex/inputs/overall/direct-vortex/partsupp.vortex",
+          "sha256": "17f473986e27dd21540cb493ef8367ec14bcacb1593d4fa0617065d2b172965a"
+        },
+        "region.vortex": {
+          "generation": {
+            "bytes": 4896,
+            "ctime_ns": 1798021147152033435,
+            "device": 16777230,
+            "inode": 309183169,
+            "mtime_ns": 1798021147146694602
+          },
+          "path": "/Users/dylan/LocalData/shardloom/overall-replay-20261222-a6srd6cR/vortex/inputs/overall/direct-vortex/region.vortex",
+          "sha256": "195271626bbe01ad8bf1d96527898d0dc892e353cce9c08b21472e2f3513579c"
+        },
+        "skew.vortex": {
+          "generation": {
+            "bytes": 63642564,
+            "ctime_ns": 1798021116398689546,
+            "device": 16777230,
+            "inode": 309182985,
+            "mtime_ns": 1798021116368014050
+          },
+          "path": "/Users/dylan/LocalData/shardloom/overall-replay-20261222-a6srd6cR/vortex/inputs/overall/direct-vortex/skew.vortex",
+          "sha256": "3e48fd94f695509b61240b9d92483c1d41a8b129585ff9fbfe0e1eeb58dd2d4a"
+        },
+        "supplier.vortex": {
+          "generation": {
+            "bytes": 586084,
+            "ctime_ns": 1798021147841513605,
+            "device": 16777230,
+            "inode": 309183188,
+            "mtime_ns": 1798021147835063439
+          },
+          "path": "/Users/dylan/LocalData/shardloom/overall-replay-20261222-a6srd6cR/vortex/inputs/overall/direct-vortex/supplier.vortex",
+          "sha256": "cd67d5bd95c775f15ac2c88490b43bc8c576ecdbf6b458d26d79205ce54d16ce"
+        },
+        "uniform.vortex": {
+          "generation": {
+            "bytes": 63642588,
+            "ctime_ns": 1798021120956918267,
+            "device": 16777230,
+            "inode": 309183008,
+            "mtime_ns": 1798021120925785604
+          },
+          "path": "/Users/dylan/LocalData/shardloom/overall-replay-20261222-a6srd6cR/vortex/inputs/overall/direct-vortex/uniform.vortex",
+          "sha256": "688057168ab19ae57431ef122fecfc911fd7db41d1f4304c3297aee20e83ceef"
+        },
+        "wide.vortex": {
+          "generation": {
+            "bytes": 400334300,
+            "ctime_ns": 1798021129462651280,
+            "device": 16777230,
+            "inode": 309183026,
+            "mtime_ns": 1798021129305297548
+          },
+          "path": "/Users/dylan/LocalData/shardloom/overall-replay-20261222-a6srd6cR/vortex/inputs/overall/direct-vortex/wide.vortex",
+          "sha256": "2643c7a9deba1091f22b509aa0105c93974eab1f26ed09191e2898efbe11e35f"
+        }
+      },
+      "manifest_sha256": "3e9e6aef2b2009d2a1d70ea9c44480fc1d2134004e7beb7a8405d59cc58496d6",
+      "protocol": {
+        "answers": "36fc76aba7af6391b49c0ab02d50a04ce0ee75e59f119fc2a592d938b557ed91",
+        "archive": "610a9e1eda15d4bab9435fb8fafeec733d44b2f82c28ed16ffdcfc059745832b",
+        "clock": "SQL construction through Arrow return",
+        "format": "Direct Vortex",
+        "rpc_timeout_s": 9,
+        "samples": 1,
+        "threads": 4,
+        "timeout_s": 5,
+        "warmups": 0
+      },
+      "verified": {
+        "auto": 111,
+        "four": 111,
+        "one": 111
+      }
+    }
+  },
+  "retained_revision": "22429d7f849dfc9b9b1f393b89badff8e7ff8323"
+}
