@@ -8,7 +8,7 @@ use super::super::{
     native_relational_batch::Table,
     native_relational_matches::IntegerKey,
 };
-use super::{JoinKeys, failed, integer::MIN_KEYS, rank::Ranked, runs::Runs};
+use super::{JoinKeys, failed, integer::MIN_KEYS, rank::RankPlan, runs::Runs};
 use crate::resident_session::NativeExecutionContext;
 use shardloom_core::Result;
 
@@ -227,16 +227,26 @@ impl Parts {
             return Ok(None);
         }
         let capacity = width.min(live);
-        let bytes = bytes::<u32>(live)?.saturating_add(bytes::<u32>(capacity)?);
-        let Some(mut keys) = Ranked::admit(low, high, capacity, bytes, context.memory())? else {
+        let Some(plan) = RankPlan::new(low, high, capacity) else {
             return Ok(None);
         };
-        let Some(mut starts) = ReservedVec::try_with_capacity(context.memory(), capacity)? else {
+        // The unordered permutation is an optional accelerator. Admit
+        // its entire footprint while the worker pages are still live.
+        let key_bytes = plan.bytes()?;
+        let start_bytes = bytes::<u32>(capacity)?;
+        let total = bytes::<u32>(live)?
+            .checked_add(start_bytes)
+            .and_then(|v| v.checked_add(key_bytes))
+            .ok_or_else(failed)?;
+        if !has_headroom(context.memory(), total) {
+            return Ok(None);
+        }
+        let Some(mut lease) = context.memory().try_reserve(total)? else {
             return Ok(None);
         };
-        let Some(mut positions) = ReservedVec::try_with_capacity(context.memory(), live)? else {
-            return Ok(None);
-        };
+        let mut keys = plan.allocate(lease.split(key_bytes)?)?;
+        let mut starts = ReservedVec::from_admitted(lease.split(start_bytes)?, capacity)?;
+        let mut positions = ReservedVec::from_admitted(lease, live)?;
         for (slot, key) in (low..=high).enumerate() {
             if slot.is_multiple_of(1024) {
                 context.check_cancelled()?;

@@ -81,7 +81,12 @@ impl<T> ReservedVec<T> {
         Self::from_admitted(lease, capacity)
     }
 
-    fn from_admitted(lease: MemoryLease, capacity: usize) -> Result<Self> {
+    /// Build one fixed-size part of an already reserved allocation. A
+    /// caller splitting a lease must account for the exact element width.
+    pub(super) fn from_admitted(lease: MemoryLease, capacity: usize) -> Result<Self> {
+        if lease.bytes() != bytes::<T>(capacity)? {
+            return Err(failed());
+        }
         let mut values = Vec::new();
         values.try_reserve_exact(capacity).map_err(vortex_error)?;
         if values.capacity() > capacity {
@@ -149,5 +154,28 @@ impl<T> ReservedVec<T> {
 
     pub(crate) fn into_parts(self) -> (Vec<T>, MemoryLease) {
         (self.values, self.lease)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_split_lease_must_cover_exactly_its_part_and_release_on_error() {
+        let memory = LiveMemoryPool::new(64).unwrap();
+        for size in [15, 17] {
+            let grant = memory.reserve(size).unwrap();
+            assert!(ReservedVec::<i64>::from_admitted(grant, 2).is_err());
+            assert_eq!(memory.snapshot().reserved_bytes, 0);
+        }
+        let mut grant = memory.reserve(24).unwrap();
+        let keys = ReservedVec::<i64>::from_admitted(grant.split(16).unwrap(), 2).unwrap();
+        assert_eq!(memory.snapshot().reserved_bytes, 24);
+        drop(keys);
+        assert_eq!(memory.snapshot().reserved_bytes, 8);
+        drop(grant);
+        assert_eq!(memory.snapshot().reserved_bytes, 0);
+        assert_eq!(memory.snapshot().denied_reservations, 0);
     }
 }
