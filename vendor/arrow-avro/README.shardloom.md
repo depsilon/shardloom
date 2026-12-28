@@ -190,3 +190,7 @@ engine or fallback. Physical geometry and shared source
 integration are exercised through the workspace's pinned provider graph.
 
 Format reference: [Apache Avro OCF specification](https://avro.apache.org/docs/1.12.0/specification/#object-container-files).
+
+The schema test helper checks the expected JSON fragment without including
+schema metadata or the fragment in a failure message. This change only
+affects test diagnostics.

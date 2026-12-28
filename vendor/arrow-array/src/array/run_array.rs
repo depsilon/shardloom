@@ -138,6 +138,14 @@ impl<R: RunEndIndexType> Clone for RunArray<R> {
     }
 }
 
+fn require_run_end_type(data_type: &DataType) -> (&FieldRef, &FieldRef) {
+    let DataType::RunEndEncoded(run_ends, values) = data_type else {
+        // Nested field names and metadata belong to the caller's schema.
+        panic!("RunArray requires DataType::RunEndEncoded");
+    };
+    (run_ends, values)
+}
+
 impl<R: RunEndIndexType> RunArray<R> {
     // Isolate final-owner proof from the separately recursive ArrayData bridge
     // used by the public constructor. This fixture always has one valid run.
@@ -270,26 +278,16 @@ impl<R: RunEndIndexType> RunArray<R> {
         values: ArrayRef,
     ) -> Self {
         if cfg!(feature = "force_validate") {
-            match &data_type {
-                DataType::RunEndEncoded(run_ends, values_field) => {
-                    assert!(!run_ends.is_nullable(), "run_ends should not be nullable");
-                    assert_eq!(
-                        run_ends.data_type(),
-                        &R::DATA_TYPE,
-                        "Incorrect run ends type"
-                    );
-                    assert_eq!(
-                        values_field.data_type(),
-                        values.data_type(),
-                        "Incorrect values type"
-                    );
-                }
-                _ => {
-                    panic!(
-                        "Invalid data type {data_type:?} for RunArray. Should be DataType::RunEndEncoded"
-                    );
-                }
-            }
+            let (run_field, values_field) = require_run_end_type(&data_type);
+            assert!(!run_field.is_nullable(), "run_ends should not be nullable");
+            assert!(
+                run_field.data_type() == &R::DATA_TYPE,
+                "Incorrect run ends type"
+            );
+            assert!(
+                values_field.data_type() == values.data_type(),
+                "Incorrect values type"
+            );
 
             let run_array = Self {
                 data_type,
@@ -517,18 +515,11 @@ impl<R: RunEndIndexType> RunArray<R> {
     ) -> (DataType, RunEndBuffer<R::Native>, ArrayData) {
         let (data_type, len, _nulls, offset, _buffers, child_data) = data.into_parts();
 
-        match &data_type {
-            DataType::RunEndEncoded(_, _) => {}
-            _ => {
-                panic!(
-                    "Invalid data type {data_type:?} for RunArray. Should be DataType::RunEndEncoded"
-                );
-            }
-        }
+        require_run_end_type(&data_type);
 
         let [run_end_child, values_child]: [ArrayData; 2] = child_data
             .try_into()
-            .expect("RunArray data should have exactly two child arrays");
+            .unwrap_or_else(|_| panic!("RunArray data should have exactly two child arrays"));
 
         // deconstruct the run ends child array
         let (
@@ -539,10 +530,10 @@ impl<R: RunEndIndexType> RunArray<R> {
             run_end_buffers,
             _run_end_child_data,
         ) = run_end_child.into_parts();
-        assert_eq!(run_end_data_type, R::DATA_TYPE, "Incorrect run ends type");
+        assert!(run_end_data_type == R::DATA_TYPE, "Incorrect run ends type");
         let [run_end_buffer]: [arrow_buffer::Buffer; 1] = run_end_buffers
             .try_into()
-            .expect("Run ends should have exactly one buffer");
+            .unwrap_or_else(|_| panic!("Run ends should have exactly one buffer"));
         let scalar = ScalarBuffer::new(run_end_buffer, run_end_offset, run_end_len);
         let run_ends = unsafe { RunEndBuffer::new_unchecked(scalar, offset, len) };
 
@@ -1693,9 +1684,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(
-        expected = "Invalid data type Int64 for RunArray. Should be DataType::RunEndEncoded"
-    )]
+    #[should_panic(expected = "RunArray requires DataType::RunEndEncoded")]
     #[cfg(feature = "force_validate")]
     fn should_not_be_able_to_create_invalid_array_using_new_unchecked_when_force_validate_is_enabled()
      {
@@ -1706,6 +1695,27 @@ mod tests {
             // mismatch data type
             RunArray::<Int32Type>::new_unchecked(DataType::Int64, buffer, values)
         };
+    }
+
+    #[test]
+    fn run_type_message_has_no_field_values() {
+        let field = Field::new("private_field", DataType::Int64, true)
+            .with_metadata([("owner".to_owned(), "private_metadata".to_owned())]);
+        for dtype in [
+            DataType::Struct(vec![field.clone()].into()),
+            DataType::List(Arc::new(field)),
+        ] {
+            let data = new_empty_array(&dtype).to_data();
+            let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                RunArray::<Int32Type>::from(data)
+            }))
+            .expect_err("a struct cannot be a run-end array");
+            let message = failure
+                .downcast_ref::<&str>()
+                .copied()
+                .or_else(|| failure.downcast_ref::<String>().map(String::as_str));
+            assert_eq!(message, Some("RunArray requires DataType::RunEndEncoded"));
+        }
     }
 
     #[test]
