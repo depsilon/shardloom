@@ -162,7 +162,7 @@ REQUIRED_LANES: tuple[CiLane, ...] = (
             "target/provider-evidence/${{ matrix.group }}",
         ),
         release_blocker_refs=(
-            "all thirty patched-provider configurations",
+            "all 33 patched-provider configurations",
         ),
         workflow_markers=(
             "group: [arrays, io, buffer, formats]",

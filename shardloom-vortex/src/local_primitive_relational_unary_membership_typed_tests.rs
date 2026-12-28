@@ -9,8 +9,8 @@ use vortex::array::{
         VarBinViewArray,
     },
     dtype::DecimalDType,
-    extension::datetime::{Date, TimeUnit, Timestamp},
 };
+use vortex::extension::datetime::{Date, TimeUnit, Timestamp};
 
 pub(in crate::local_primitives) const FIELDS: [&str; 10] = [
     "id",

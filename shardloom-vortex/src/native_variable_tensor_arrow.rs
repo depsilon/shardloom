@@ -15,7 +15,7 @@ use vortex::{
     },
     arrow::{
         ArrowExport, ArrowExportOptions, ArrowExportVTable, ArrowImport, ArrowImportVTable,
-        ArrowSession, ArrowSessionExt as _,
+        ArrowSession, ArrowSessionExt as _, ExecuteArrowExt as _,
     },
     error::{VortexResult, vortex_ensure, vortex_err},
     session::{
@@ -77,7 +77,8 @@ pub(crate) fn field(name: &str, dtype: &DType) -> VortexResult<Field> {
         .ok_or_else(|| vortex_err!("variable tensor requires typed metadata"))?;
     i32::try_from(super::rank(extension.storage_dtype())?)
         .map_err(|_| vortex_err!("tensor rank exceeds Arrow's signed 32-bit list width"))?;
-    let physical = ArrowSession::default().to_arrow_field(name, extension.storage_dtype())?;
+    let physical = crate::native_extensions::physical_arrow()
+        .to_arrow_field(name, extension.storage_dtype())?;
     Ok(physical.with_metadata(HashMap::from([
         (NAME.into(), super::ARROW_ID.into()),
         (META.into(), metadata.as_str().into()),
@@ -90,9 +91,9 @@ pub(crate) fn dtype(field: &Field) -> VortexResult<DType> {
         "invalid Arrow variable tensor extension or storage"
     );
     let physical = Field::new(field.name(), field.data_type().clone(), field.is_nullable());
-    let storage = ArrowSession::default().from_arrow_field(&physical)?;
+    let storage = crate::native_extensions::physical_arrow().from_arrow_field(&physical)?;
     Ok(DType::Extension(
-        ExtDType::<VariableShapeTensor>::try_new(
+        ExtDType::<VariableShapeTensor>::try_from_storage(
             Metadata::parse(field.metadata().get(META).map_or("", String::as_str))?,
             storage,
         )?
@@ -166,11 +167,10 @@ impl ArrowExportVTable for TensorArrow {
             target.data_type().clone(),
             target.is_nullable(),
         );
-        let exported = ArrowSession::default().exporter(options).execute_arrow(
-            extension.storage_array().clone(),
-            Some(&physical),
-            ctx,
-        )?;
+        let exported = extension
+            .storage_array()
+            .clone()
+            .execute_arrow_with_options(Some(&physical), options, ctx)?;
         Ok(ArrowExport::Exported(exported))
     }
 }

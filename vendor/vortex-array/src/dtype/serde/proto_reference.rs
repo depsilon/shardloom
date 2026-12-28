@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright the Vortex contributors
+// Modified by ShardLoom for fixed-size binary reference coverage.
 
 // Original recursive converters, adapted only to standalone test functions.
 // Exact source adaptation is checked by check_dtype_proto_reference.py.
@@ -42,6 +43,7 @@ pub(crate) fn read(value: &pb::DType, session: &VortexSession) -> VortexResult<D
         )),
         DtypeType::Utf8(u) => Ok(DType::Utf8(u.nullable.into())),
         DtypeType::Binary(b) => Ok(DType::Binary(b.nullable.into())),
+        DtypeType::FixedSizeBinary(b) => Ok(DType::FixedSizeBinary(b.size,b.nullable.into())),
         DtypeType::List(l) => {
             let nullable = l.nullable.into();
             Ok(DType::List(
@@ -158,6 +160,10 @@ pub(crate) fn write(value: &DType) -> VortexResult<pb::DType> {
                 nullable: (*null).into(),
             }),
             DType::Utf8(null) => DtypeType::Utf8(pb::Utf8 {
+                nullable: (*null).into(),
+            }),
+            DType::FixedSizeBinary(size,null) => DtypeType::FixedSizeBinary(pb::FixedSizeBinary {
+                size: *size,
                 nullable: (*null).into(),
             }),
             DType::Binary(null) => DtypeType::Binary(pb::Binary {

@@ -102,13 +102,13 @@ fn columnar_identity_projection_reuses_the_admitted_schema_without_new_capacity(
 }
 
 #[test]
-fn columnar_projection_admits_metadata_copies_and_preserves_field_order_and_sharing() {
+fn columnar_projection_admits_retained_metadata_and_preserves_field_order_and_sharing() {
     let schema = Arc::new(Schema::new_with_metadata(
         vec![
             Field::new("a", DataType::Int64, false),
             Field::new("b", DataType::Utf8, true),
         ],
-        [("large".into(), "x".repeat(64 << 10))].into(),
+        [("large", "x".repeat(64 << 10))],
     ));
     let denied = LiveMemoryPool::new(32 << 10).unwrap();
     let error = project(&schema, &[1, 0], &denied).unwrap_err();
@@ -121,6 +121,10 @@ fn columnar_projection_admits_metadata_copies_and_preserves_field_order_and_shar
     let memory = LiveMemoryPool::new(1 << 20).unwrap();
     let (projected, credit) = project(&schema, &[1, 0, 1], &memory).unwrap();
     assert_eq!(projected.metadata(), schema.metadata());
+    assert!(Arc::ptr_eq(
+        projected.metadata().as_arc().unwrap(),
+        schema.metadata().as_arc().unwrap(),
+    ));
     assert!(Arc::ptr_eq(&projected.fields()[0], &schema.fields()[1]));
     assert!(Arc::ptr_eq(&projected.fields()[1], &schema.fields()[0]));
     assert!(Arc::ptr_eq(&projected.fields()[2], &schema.fields()[1]));

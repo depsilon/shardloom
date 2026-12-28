@@ -222,7 +222,7 @@ fn native_pipeline_flat_projection_filter_and_limit_admit_one_file_kernel() {
 fn native_pipeline_judges_probe_selectivity_on_the_physical_column_after_aliases() {
     use crate::local_primitives::native_relational_probe_filter::ProbeRuntimeFilter;
     use shardloom_core::{PredicateExpr, StatValue};
-    use vortex::array::expr::stats::Stat;
+    use vortex::array::stats::Stat;
 
     let fixture = Fixture::with_strategy_statistics(
         keyed(&[Some(1), Some(2), Some(1000)], &[1, 2, 3]),

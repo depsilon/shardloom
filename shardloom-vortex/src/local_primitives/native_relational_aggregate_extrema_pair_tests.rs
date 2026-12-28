@@ -4,6 +4,7 @@ use crate::local_primitives::native_capacity::ReservedVec;
 use crate::local_primitives::native_relational_keys::KeyColumn;
 use crate::resident_session::ResidentVortexSession;
 use shardloom_exec::compute_pool::CancellationToken;
+use vortex::array::optimizer::ArrayOptimizer as _;
 use vortex::array::{
     IntoArray as _,
     arrays::{
@@ -11,10 +12,10 @@ use vortex::array::{
         PrimitiveArray, StructArray,
     },
     dtype::{DType, DecimalDType, FieldNames, Nullability, PType},
-    extension::datetime::{Date, TimeUnit},
     scalar::Scalar,
     validity::Validity,
 };
+use vortex::extension::datetime::{Date, TimeUnit};
 
 fn measure(function: Function, dtype: &DType) -> Measure {
     Measure {
@@ -230,6 +231,8 @@ fn wrapped(column: &ArrayRef, depth: usize) -> ArrayRef {
 
 #[test]
 fn integer_extrema_pairs_match_every_width_nulls_slices_and_exact_limits() {
+    use vortex::VortexSessionDefault as _;
+    let session = vortex::session::VortexSession::default();
     macro_rules! check {
         ($($ty:ty),+) => { $(
             let values = PrimitiveArray::from_iter([
@@ -238,9 +241,9 @@ fn integer_extrema_pairs_match_every_width_nulls_slices_and_exact_limits() {
             compare_column(&values);
             compare_column(&wrapped(&values, 1));
             compare_column(&wrapped(&values, 8));
-            compare_column(&values.slice(1..7).unwrap());
-            compare_column(&values.slice(2..2).unwrap());
-            compare_column(&values.slice(2..3).unwrap());
+            compare_column(&values.slice(1..7).unwrap().optimize_ctx(&session).unwrap());
+            compare_column(&values.slice(2..2).unwrap().optimize_ctx(&session).unwrap());
+            compare_column(&values.slice(2..3).unwrap().optimize_ctx(&session).unwrap());
             let values = PrimitiveArray::from_option_iter((0..2053).map(|row| match row % 7 {
                 0 | 4 => None,
                 1 | 5 => Some(<$ty>::MIN),

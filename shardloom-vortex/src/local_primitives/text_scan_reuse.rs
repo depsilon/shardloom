@@ -12,6 +12,7 @@ use std::{
         atomic::{AtomicU64, Ordering},
     },
 };
+use vortex::expr::ArrayExprExt as _;
 
 use shardloom_core::{PredicateExpr, StatValue};
 use shardloom_exec::{

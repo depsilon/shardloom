@@ -13,6 +13,7 @@ use vortex_buffer::{BufferString, ByteBuffer};
 use vortex_error::{VortexResult, vortex_err};
 use vortex_session::{VortexSession, registry::CachedId};
 
+use crate::dtype::extension::ProbeMetadata;
 use crate::dtype::extension::{ExtDType, ExtId, ExtVTable};
 use crate::dtype::half::f16;
 use crate::dtype::session::DTypeSessionExt;
@@ -288,13 +289,15 @@ fn event(value: String) {
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
 struct Probe;
 impl ExtVTable for Probe {
-    type Metadata = u8;
+    type Metadata = ProbeMetadata<u8>;
+    type StoredMetadata = u8;
     type NativeValue<'a> = &'a ScalarValue;
     fn id(&self) -> ExtId {
         static ID: CachedId = CachedId::new("test.scalar_proto.order");
         *ID
     }
-    fn serialize_metadata(&self, id: &u8) -> VortexResult<Vec<u8>> {
+    fn serialize_metadata(&self, complete: &Self::Metadata) -> VortexResult<Vec<u8>> {
+        let id = &complete.stored;
         event(format!("write{id}"));
         if *id == 255 {
             return Err(vortex_err!("metadata write failure"));
@@ -311,13 +314,27 @@ impl ExtVTable for Probe {
         }
         Ok(id)
     }
-    fn validate_dtype(dtype: &ExtDType<Self>) -> VortexResult<()> {
-        event(format!("dtype{}", dtype.metadata()));
+    fn metadata_from_storage(
+        &self,
+        stored: Self::StoredMetadata,
+        storage: &DType,
+    ) -> VortexResult<Self::Metadata> {
+        Ok(ProbeMetadata {
+            stored,
+            storage: storage.clone(),
+        })
+    }
+    fn storage_dtype(metadata: &Self::Metadata) -> DType {
+        metadata.storage.clone()
+    }
+    fn validate_metadata(complete: &Self::Metadata) -> VortexResult<()> {
+        let metadata = &complete.stored;
+        event(format!("dtype{}", metadata));
         Ok(())
     }
     fn validate_scalar_value(dtype: &ExtDType<Self>, _: &ScalarValue) -> VortexResult<()> {
-        event(format!("value{}", dtype.metadata()));
-        if *dtype.metadata() == 254 {
+        event(format!("value{}", dtype.metadata().stored));
+        if dtype.metadata().stored == 254 {
             return Err(vortex_err!("scalar validation failure"));
         }
         Ok(())
@@ -332,7 +349,11 @@ impl ExtVTable for Probe {
 fn probe(id: u8, child: Scalar) -> Scalar {
     let (dtype, value) = child.into_parts();
     Scalar {
-        dtype: DType::Extension(ExtDType::<Probe>::try_new(id, dtype).unwrap().erased()),
+        dtype: DType::Extension(
+            ExtDType::<Probe>::try_from_storage(id, dtype)
+                .unwrap()
+                .erased(),
+        ),
         value,
     }
 }
@@ -455,7 +476,8 @@ fn scalar_proto_preserves_callback_counts_order_and_lazy_failures() {
         let value = message(Kind::ListValue(pb::ListValue { values }));
         let mut reads = Vec::new();
         for original in [true, false] {
-            let lazy = DType::from_flatbuffer(FlatBuffer::from(bytes.clone()), &session).unwrap();
+            let lazy =
+                DType::malformed_lazy_fixture(FlatBuffer::from(bytes.clone()), &session).unwrap();
             events();
             let result = outcome(|| {
                 if original {

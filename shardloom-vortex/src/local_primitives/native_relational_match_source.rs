@@ -18,7 +18,7 @@ use shardloom_exec::live_memory::MemoryLease;
 use std::sync::OnceLock;
 use vortex::array::{
     ArrayRef, IntoArray as _,
-    arrays::{ChunkedArray, Filter, Patched},
+    arrays::{ChunkedArray, Filter, Patched, decimal::StoredDecimal},
     dtype::DType,
 };
 use vortex::encodings::decimal_byte_parts::DecimalByteParts;
@@ -67,6 +67,13 @@ impl Column {
                 array, dictionary, ..
             } => dictionary.admit(array, matches, context),
         }
+    }
+
+    pub(super) fn packed_integers(&self) -> Result<&ArrayRef> {
+        let Some(KeyColumn::Numeric(values)) = self.borrowed()?.single() else {
+            return Err(failed("shared integer build must be one numeric domain"));
+        };
+        Ok(values.primitive().as_array())
     }
 
     pub(super) fn matched<'a>(&'a self, positions: &'a [usize]) -> Result<KeyView<'a>> {
@@ -384,12 +391,14 @@ fn known_storage(array: &ArrayRef, context: &NativeExecutionContext<'_>) -> Resu
         if index.is_multiple_of(1024) {
             context.check_cancelled()?;
         }
-        // Vortex 0.93 registers OnPair but does not re-export its vtable.
         let supported = VortexEncodedChunkDescriptor::inspect(&node).is_some()
             || node.is::<Filter>()
             || node.is::<Patched>()
             || node.is::<DecimalByteParts>()
-            || (node.encoding_id().as_ref() == "vortex.onpair"
+            // Private decimal storage is readable only by the selected
+            // decimal path. It is not a new wire or transfer encoding.
+            || node.is::<StoredDecimal>()
+            || (node.is::<vortex_onpair::OnPair>()
                 && matches!(node.dtype(), DType::Utf8(_) | DType::Binary(_)));
         if !supported
             || node

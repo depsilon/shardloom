@@ -15,7 +15,7 @@ use vortex_buffer::{Alignment, BufferString, ByteBuffer};
 use crate::IntoArray;
 use crate::arrays::ConstantArray;
 use crate::dtype::{DType, Nullability, StructFields, UnionVariants};
-use crate::expr::stats::{Precision, Stat};
+use crate::stats::{Precision, Stat};
 use crate::memory::HostMemoryReservation;
 use crate::scalar::{Scalar, ScalarValue, UnionValue};
 use crate::stats::StatsSet;

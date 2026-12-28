@@ -92,6 +92,7 @@ impl Drop for DType {
                     | DtypeType::Decimal(_)
                     | DtypeType::Utf8(_)
                     | DtypeType::Binary(_)
+                    | DtypeType::FixedSizeBinary(_)
                     | DtypeType::Variant(_) => {}
                 }
             } else if let Some(frame) = pending.last_mut() {

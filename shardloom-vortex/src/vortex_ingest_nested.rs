@@ -1,18 +1,18 @@
 //! Static nested admission at the existing Arrow-to-Vortex intake boundary.
 
 use arrow_array::{Array, cast::AsArray as _};
-use arrow_buffer::ArrowNativeType as _;
 use arrow_schema::{DataType, Field};
 use shardloom_core::{FloatPolicy, Result, ShardLoomError};
 use shardloom_exec::live_memory::LiveMemoryPool;
 
-/// Arrow 59 validates a nonnullable fixed-list child by expanding the parent's
+/// Arrow validates a nonnullable fixed-list child by expanding the parent's
 /// validity bitmap. Its recursive validation releases each bitmap before the
 /// next child, so reserve the largest aligned scratch buffer, not their sum.
 pub(crate) fn validation_workspace_bytes(data: &arrow_data::ArrayData) -> Result<u64> {
     let mut maximum = 0_u64;
-    let mut stack = vec![data];
-    while let Some(node) = stack.pop() {
+    let mut next = Some(data);
+    let mut stack = Vec::new();
+    while let Some(node) = next.take().or_else(|| stack.pop()) {
         let own = match (node.data_type(), node.nulls()) {
             (DataType::FixedSizeList(field, width), Some(nulls)) if !field.is_nullable() => {
                 u64::try_from(*width)
@@ -138,17 +138,25 @@ pub(crate) fn provider_batch(
     check: &dyn Fn() -> Result<()>,
 ) -> Result<arrow_array::RecordBatch> {
     crate::native_cross_field_arrow::validate_batch(&batch, memory, check)?;
+    let nested = |array: &arrow_array::ArrayRef| {
+        matches!(
+            array.data_type(),
+            DataType::Struct(_)
+                | DataType::List(_)
+                | DataType::LargeList(_)
+                | DataType::FixedSizeList(..)
+        )
+    };
+    // Ownership admission already built and checked this record batch.
+    // Only a nested child can require a different physical null mask.
+    if !batch.columns().iter().any(nested) {
+        return Ok(batch);
+    }
     let (schema, columns, rows) = batch.into_parts();
     let columns = columns
         .into_iter()
         .map(|array| {
-            if !matches!(
-                array.data_type(),
-                DataType::Struct(_)
-                    | DataType::List(_)
-                    | DataType::LargeList(_)
-                    | DataType::FixedSizeList(..)
-            ) {
+            if !nested(&array) {
                 return Ok(array);
             }
             let data = array.to_data();
@@ -229,7 +237,8 @@ fn push_child_range(
     start: usize,
     end: usize,
     float_policy: FloatPolicy,
-    stack: &mut Vec<(ValidationArray<'_>, FloatPolicy)>,
+    required: bool,
+    stack: &mut Vec<(ValidationArray<'_>, FloatPolicy, bool)>,
 ) {
     if start == end {
         return;
@@ -239,7 +248,7 @@ fn push_child_range(
     } else {
         child.slice(start, end - start)
     };
-    stack.push((ValidationArray::Owned(slice), float_policy));
+    stack.push((ValidationArray::Owned(slice), float_policy, required));
 }
 
 fn valid_ranges(array: &dyn Array) -> Vec<(usize, usize)> {
@@ -253,6 +262,37 @@ fn valid_ranges(array: &dyn Array) -> Vec<(usize, usize)> {
     }
 }
 
+/// Arrow checks the physical null mask on required fields. A dictionary can
+/// still point at a null value and a run can represent a logical null. Check
+/// only reachable rows before the provider fills required storage with zero.
+fn encoded_has_null(array: &dyn Array) -> bool {
+    match array.data_type() {
+        DataType::Dictionary(..) => array.logical_null_count() != 0,
+        DataType::RunEndEncoded(..) => {
+            // Never expand a long run into a row-sized validity bitmap.
+            use arrow_array::downcast_run_array;
+            downcast_run_array!(
+                array => array.values_slice().null_count() != 0,
+                _ => unreachable!(),
+            )
+        }
+        _ => false,
+    }
+}
+
+pub(crate) fn validate_field_values(
+    field: &Field,
+    root: &dyn Array,
+    policy: FloatPolicy,
+) -> Result<()> {
+    validate_reachable(
+        field.name(),
+        root,
+        field_float_policy(field, policy),
+        !field.is_nullable(),
+    )
+}
+
 /// The explicit floating domain changes only nonfinite admission. Decimal,
 /// nested reachability and all structural validations remain identical.
 pub(crate) fn validate_values_with_float_policy(
@@ -260,9 +300,46 @@ pub(crate) fn validate_values_with_float_policy(
     root: &dyn Array,
     float_policy: FloatPolicy,
 ) -> Result<()> {
-    let mut stack = vec![(ValidationArray::Borrowed(root), float_policy)];
-    while let Some((node, policy)) = stack.pop() {
+    validate_reachable(column, root, float_policy, false)
+}
+
+fn push_list_children<O: arrow_array::OffsetSizeTrait>(
+    list: &arrow_array::GenericListArray<O>,
+    field: &Field,
+    policy: FloatPolicy,
+    stack: &mut Vec<(ValidationArray<'_>, FloatPolicy, bool)>,
+) {
+    let offsets = list.value_offsets();
+    let child_policy = field_float_policy(field, policy);
+    for (start, end) in valid_ranges(list).into_iter().rev() {
+        push_child_range(
+            list.values(),
+            offsets[start].as_usize(),
+            offsets[end].as_usize(),
+            child_policy,
+            !field.is_nullable(),
+            stack,
+        );
+    }
+}
+
+fn validate_reachable(
+    column: &str,
+    root: &dyn Array,
+    float_policy: FloatPolicy,
+    required: bool,
+) -> Result<()> {
+    // Most inputs are leaves. Keep the root inline and allocate traversal
+    // storage only for visible descendants. Every value check stays here.
+    let mut next = Some((ValidationArray::Borrowed(root), float_policy, required));
+    let mut stack = Vec::new();
+    while let Some((node, policy, required)) = next.take().or_else(|| stack.pop()) {
         let array = node.as_array();
+        if required && encoded_has_null(array) {
+            return Err(ShardLoomError::InvalidOperation(format!(
+                "native columnar intake column '{column}' contains a null in a required encoded field; no fallback execution was attempted"
+            )));
+        }
         macro_rules! decimal {
             ($kind:ty, $precision:expr) => {
                 array.as_primitive::<$kind>().validate_decimal_precision(*$precision)
@@ -285,32 +362,10 @@ pub(crate) fn validate_values_with_float_policy(
                 decimal!(arrow_array::types::Decimal256Type, precision)?;
             }
             DataType::List(field) => {
-                let list = array.as_list::<i32>();
-                let offsets = list.value_offsets();
-                let child_policy = field_float_policy(field, policy);
-                for (start, end) in valid_ranges(list).into_iter().rev() {
-                    push_child_range(
-                        list.values(),
-                        offsets[start].as_usize(),
-                        offsets[end].as_usize(),
-                        child_policy,
-                        &mut stack,
-                    );
-                }
+                push_list_children(array.as_list::<i32>(), field, policy, &mut stack);
             }
             DataType::LargeList(field) => {
-                let list = array.as_list::<i64>();
-                let offsets = list.value_offsets();
-                let child_policy = field_float_policy(field, policy);
-                for (start, end) in valid_ranges(list).into_iter().rev() {
-                    push_child_range(
-                        list.values(),
-                        offsets[start].as_usize(),
-                        offsets[end].as_usize(),
-                        child_policy,
-                        &mut stack,
-                    );
-                }
+                push_list_children(array.as_list::<i64>(), field, policy, &mut stack);
             }
             DataType::FixedSizeList(field, _) => {
                 let list = array.as_fixed_size_list();
@@ -326,6 +381,7 @@ pub(crate) fn validate_values_with_float_policy(
                         start * width,
                         end * width,
                         child_policy,
+                        !field.is_nullable(),
                         &mut stack,
                     );
                 }
@@ -339,6 +395,7 @@ pub(crate) fn validate_values_with_float_policy(
                             start,
                             end,
                             field_float_policy(field, policy),
+                            !field.is_nullable(),
                             &mut stack,
                         );
                     }
@@ -366,18 +423,20 @@ pub(crate) fn field_float_policy(field: &Field, policy: FloatPolicy) -> FloatPol
     }
 }
 
-/// Replace the provider's flat decimal scan at legacy/streaming conversion with
-/// the same ancestor-aware check used by resident intake. This does not admit
-/// additional types or change the caller's floating-point policy.
-pub(crate) fn validate_provider_decimal_values(batch: &arrow_array::RecordBatch) -> Result<()> {
-    fn contains_decimal(root: &DataType) -> bool {
-        let mut stack = vec![root];
-        while let Some(dtype) = stack.pop() {
+/// Both legacy and streaming writers share resident intake's precision and
+/// required-field checks, including nested children visible through a parent.
+pub(crate) fn validate_provider_values(batch: &arrow_array::RecordBatch) -> Result<()> {
+    fn needs_validation(root: &DataType) -> bool {
+        let mut next = Some(root);
+        let mut stack = Vec::new();
+        while let Some(dtype) = next.take().or_else(|| stack.pop()) {
             match dtype {
                 DataType::Decimal32(..)
                 | DataType::Decimal64(..)
                 | DataType::Decimal128(..)
-                | DataType::Decimal256(..) => return true,
+                | DataType::Decimal256(..)
+                | DataType::Dictionary(..)
+                | DataType::RunEndEncoded(..) => return true,
                 DataType::Struct(fields) => {
                     stack.extend(fields.iter().map(|field| field.data_type()));
                 }
@@ -390,8 +449,8 @@ pub(crate) fn validate_provider_decimal_values(batch: &arrow_array::RecordBatch)
         false
     }
     for (field, array) in batch.schema().fields().iter().zip(batch.columns()) {
-        if contains_decimal(field.data_type()) {
-            validate_values_with_float_policy(field.name(), array.as_ref(), FloatPolicy::Extended)?;
+        if needs_validation(field.data_type()) {
+            validate_field_values(field, array.as_ref(), FloatPolicy::Extended)?;
         }
     }
     Ok(())
@@ -586,7 +645,7 @@ mod tests {
             assert!(family(&dtype).is_err());
         }
         let extension = Field::new("item", DataType::Utf8, true)
-            .with_metadata([("ARROW:extension:name".into(), "custom".into())].into());
+            .with_metadata([("ARROW:extension:name", "custom")]);
         assert!(family(&DataType::List(Arc::new(extension))).is_err());
     }
 
@@ -762,7 +821,7 @@ mod tests {
                     vec![dec_arr],
                 )
                 .unwrap();
-                assert!(validate_provider_decimal_values(&dec_batch).is_err());
+                assert!(validate_provider_values(&dec_batch).is_err());
             })
             .unwrap();
         handle.join().unwrap();

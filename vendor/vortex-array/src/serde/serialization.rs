@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 ShardLoom contributors
+// SPDX-FileCopyrightText: Copyright the Vortex contributors
+// Modified by ShardLoom for bounded-stack wire traversal and ownership.
 
 //! Native serialization owners and ordered FlatBuffer writing without recursion.
 
 use flatbuffers::{FlatBufferBuilder, Vector, WIPOffset};
 use vortex_buffer::ByteBuffer;
-use vortex_error::{VortexResult, vortex_bail, vortex_err};
+use vortex_error::{VortexResult, vortex_bail, vortex_ensure_eq, vortex_err};
 use vortex_session::VortexSession;
 
 use crate::array::ArrayId;
@@ -29,17 +30,43 @@ pub(super) struct ArraySerializationTree {
 }
 
 impl ArraySerializationTree {
-    fn try_new(session: &VortexSession, source: &ArrayRef) -> VortexResult<Self> {
+    fn try_new(
+        ctx: &ArrayContext,
+        session: &VortexSession,
+        source: &ArrayRef,
+    ) -> VortexResult<Self> {
         let mut nodes = Vec::<Node>::new();
         let mut pending = Vec::<(usize, std::vec::IntoIter<ArrayRef>)>::new();
         let mut source = source.clone();
         'descend: loop {
+            let Some(serialized_id) = session.array_serialized_id(&source)? else {
+                vortex_bail!(
+                    "Array {} does not support serialization",
+                    source.encoding_id()
+                );
+            };
+
+            // Check edition permissions before calling `serialize` (which may compact or copy buffers)
+            // and before flatbuffer encoding interns any ancestor or sibling IDs into `ctx`.
+            if !ctx.permits(&serialized_id) {
+                vortex_bail!("Serialized array ID {serialized_id} not permitted by ctx");
+            }
+
             let Some(serialization) = session.array_serialize(&source)? else {
                 vortex_bail!(
                     "Array {} does not support serialization",
                     source.encoding_id()
                 );
             };
+
+            vortex_ensure_eq!(
+                serialization.serialized_id,
+                serialized_id,
+                "array serializer {} reported wire ID {} from serialized_id, got {} from serialize",
+                source.encoding_id(),
+                serialized_id,
+                serialization.serialized_id,
+            );
             let index = nodes.len();
             nodes.push(Node {
                 source,
@@ -103,7 +130,7 @@ struct Frame<'fb> {
     node: usize,
     next_child: usize,
     encoding: u16,
-    metadata: WIPOffset<Vector<'fb, u8>>,
+    metadata: Option<WIPOffset<Vector<'fb, u8>>>,
     buffer_idx: u16,
     nbuffers: u16,
     child_buffer_idx: u16,
@@ -116,7 +143,7 @@ impl<'a> ArrayNodeFlatBuffer<'a> {
         session: &'a VortexSession,
         array: &ArrayRef,
     ) -> VortexResult<Self> {
-        let array = ArraySerializationTree::try_new(session, array)?;
+        let array = ArraySerializationTree::try_new(ctx, session, array)?;
         if array.nbuffers > u16::MAX as usize {
             vortex_bail!(
                 "Array and all descendent arrays can have at most u16::MAX buffers: {}",
@@ -139,7 +166,8 @@ impl<'a> ArrayNodeFlatBuffer<'a> {
                 node.serialized_id
             )
         })?;
-        let metadata = fbb.create_vector(node.metadata.as_slice());
+        let metadata =
+            (!node.metadata.is_empty()).then(|| fbb.create_vector(node.metadata.as_slice()));
         let nbuffers = u16::try_from(node.buffers.len())
             .map_err(|_| vortex_err!("Array can have at most u16::MAX buffers"))?;
         Ok(Frame {
@@ -170,16 +198,19 @@ impl<'a> ArrayNodeFlatBuffer<'a> {
                 frame = self.enter(fbb, child, buffer_idx)?;
                 continue;
             }
-            let children = Some(fbb.create_vector(&frame.children));
-            let buffers = Some(
-                fbb.create_vector_from_iter((0..frame.nbuffers).map(|i| i + frame.buffer_idx)),
-            );
-            let stats = Some(node.source.statistics().write_flatbuffer(fbb)?);
+            let children = (!frame.children.is_empty()).then(|| fbb.create_vector(&frame.children));
+            let buffers = (frame.nbuffers > 0).then(|| {
+                fbb.create_vector_from_iter((0..frame.nbuffers).map(|i| i + frame.buffer_idx))
+            });
+            let statistics = node.source.statistics();
+            let stats = (!statistics.with_typed_stats_set(|stats| stats.values.is_empty()))
+                .then(|| statistics.write_flatbuffer(fbb))
+                .transpose()?;
             let result = fba::ArrayNode::create(
                 fbb,
                 &fba::ArrayNodeArgs {
                     encoding: frame.encoding,
-                    metadata: Some(frame.metadata),
+                    metadata: frame.metadata,
                     children,
                     buffers,
                     stats,

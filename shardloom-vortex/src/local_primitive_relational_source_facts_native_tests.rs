@@ -1,5 +1,5 @@
 use super::*;
-use vortex::{array::expr::stats::Stat, encodings::alp::alp_encode};
+use vortex::{array::stats::Stat, encodings::alp::alp_encode};
 
 const VALUES: [Option<f64>; 8] = [
     Some(-1.5),
@@ -1045,11 +1045,21 @@ fn source_facts_partitioned_decimal_alignment_requires_each_held_file() {
     use vortex::array::{arrays::DecimalArray, dtype::DecimalDType};
     let file = |statistics: bool, last: i128| {
         payload_fixture(
-            DecimalArray::from_option_iter(
-                [Some(-9999_i128), None, Some(last)],
-                DecimalDType::new(4, 2),
-            )
-            .into_array(),
+            if last > 9999 {
+                // Production storage may carry a value outside its declared
+                // precision, even though a canonical constructor rejects it.
+                crate::native_provider_memory::decimal::fixture(
+                    vortex::buffer::Buffer::copy_from([-9999_i128, 0, last]),
+                    DecimalDType::new(4, 2),
+                    Validity::from_iter([true, false, true]),
+                )
+            } else {
+                DecimalArray::from_option_iter(
+                    [Some(-9999_i128), None, Some(last)],
+                    DecimalDType::new(4, 2),
+                )
+                .into_array()
+            },
             statistics,
         )
     };

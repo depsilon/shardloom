@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright the Vortex contributors
+// Modified by ShardLoom. See README.shardloom.md for the local changes.
 
 //! An array that uses the [Fast Static Symbol Table][fsst] compression scheme
 //! to compress string arrays.
@@ -30,20 +31,21 @@ mod tests;
 
 pub use array::*;
 pub use compress::*;
+use vortex_aggregates::uncompressed_size_in_bytes::UncompressedSizeInBytes;
 use vortex_array::ArrayVTable;
 use vortex_array::aggregate_fn::AggregateFnVTable;
-use vortex_array::aggregate_fn::fns::uncompressed_size_in_bytes::UncompressedSizeInBytes;
 use vortex_array::aggregate_fn::session::AggregateFnSessionExt;
-use vortex_array::session::ArraySessionExt;
+use vortex_array::session::SessionRegisterExt;
 use vortex_session::VortexSession;
 
 /// Initialize FSST encoding in the given session.
 pub fn initialize(session: &VortexSession) {
-    session.arrays().register(FSST);
+    session.register_array(FSST, FSST);
     kernel::initialize(session);
     session.aggregate_fns().register_aggregate_kernel(
         FSST.id(),
         Some(UncompressedSizeInBytes.id()),
         &compute::uncompressed_size_in_bytes::FsstUncompressedSizeKernel,
     );
+    rules::register_parent_rules(session);
 }

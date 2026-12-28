@@ -6,7 +6,7 @@ use vortex::{
     array::{
         ArrayRef, IntoArray as _, VortexSessionExecute as _,
         arrays::{PrimitiveArray, StructArray},
-        expr::stats::Stat,
+        stats::Stat,
     },
     encodings::{
         alp::alp_encode,
@@ -119,7 +119,7 @@ fn write(root: &Path, profile: &str, public: bool) -> Result<()> {
     } else {
         [Stat::Min, Stat::Max, Stat::NullCount, Stat::NaNCount]
             .into_iter()
-            .filter_map(|stat| stat.aggregate_fn())
+            .filter_map(vortex::aggregates::stat_aggregate_fn)
             .collect()
     };
     let mut writer = session

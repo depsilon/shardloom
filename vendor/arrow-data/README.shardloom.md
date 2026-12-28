@@ -1,6 +1,6 @@
 # ShardLoom Arrow data slice correction
 
-This is the Apache-2.0 `arrow-data` 59.3.2 registry source. The exact archive,
+This is the Apache-2.0 `arrow-data` 60.2.0 registry source. The exact archive,
 every original source member, and unchanged license and notice files are recorded
 in `upstream-provenance.json`. The root lockfile owns runtime resolution;
 `publish = false` prevents publishing this provider.

@@ -12,10 +12,7 @@ use crate::{
 use shardloom_exec::compute_pool::CancellationToken;
 use vortex::{
     array::{
-        arrays::{
-            DecimalArray, DictArray, MaskedArray, PrimitiveArray, decimal::DecimalArrayExt as _,
-            list::ListArraySlotsExt as _,
-        },
+        arrays::{DictArray, MaskedArray, PrimitiveArray, list::ListArraySlotsExt as _},
         dtype::{DecimalDType, FieldNames, i256},
         scalar::DecimalValue,
     },
@@ -157,10 +154,8 @@ fn native_payload_record_admission_preserves_wide_values_empty_children_and_nest
 
 #[test]
 fn empty_native_payload_children_retain_schema_after_parent_and_session_drop() {
-    use vortex::array::{
-        dtype::StructFields,
-        extension::datetime::{Date, TimeUnit, Timestamp},
-    };
+    use vortex::array::dtype::StructFields;
+    use vortex::extension::datetime::{Date, TimeUnit, Timestamp};
 
     fn paths(array: &ArrayRef, path: &[usize], output: &mut Vec<Vec<usize>>) {
         output.push(path.to_vec());
@@ -235,7 +230,7 @@ fn measures(rows: usize) -> ArrayRef {
                 .into_array(),
             PrimitiveArray::from_iter((0..rows).map(|i| f64::from_bits(F64_BITS[i % 8])))
                 .into_array(),
-            DecimalArray::try_new(
+            crate::native_provider_memory::decimal::fixture(
                 Buffer::from(
                     (0..rows)
                         .map(|i| [123_i128, -999, 7][i % 3])
@@ -243,9 +238,7 @@ fn measures(rows: usize) -> ArrayRef {
                 ),
                 decimal,
                 Validity::NonNullable,
-            )
-            .unwrap()
-            .into_array(),
+            ),
         ],
         rows,
         Validity::NonNullable,
@@ -349,9 +342,8 @@ fn verify(
     let f64s = field(source, "f64")?
         .execute::<PrimitiveArray>(&mut execution)
         .map_err(vortex_error)?;
-    let decimals = field(source, "decimal")?
-        .execute::<DecimalArray>(&mut execution)
-        .map_err(vortex_error)?;
+    let decimals = crate::native_provider_memory::decimal::Leaf::bind(&field(source, "decimal")?)
+        .expect("stored decimal");
     for (row, original) in originals.into_iter().enumerate() {
         assert_eq!(
             f32s.to_buffer::<f32>()[row].to_bits(),
@@ -409,13 +401,11 @@ fn private_window_payload_preserves_wide_decimal_limbs_through_native_selection_
         i256::MIN,
     ];
     let decimal = DecimalDType::new(2, 0);
-    let source = DecimalArray::try_new(
+    let source = crate::native_provider_memory::decimal::fixture(
         Buffer::from(values.to_vec()),
         decimal,
         Validity::NonNullable,
-    )
-    .unwrap()
-    .into_array();
+    );
     let masked = MaskedArray::try_new(
         source,
         Validity::from_iter([true, true, false, true, true]),
@@ -454,16 +444,15 @@ fn private_window_payload_preserves_wide_decimal_limbs_through_native_selection_
                 context,
             )?;
             let mut execution = context.native_session().create_execution_ctx();
-            let output = output
-                .execute::<DecimalArray>(&mut execution)
-                .map_err(vortex_error)?;
+            let stored = crate::native_provider_memory::decimal::Leaf::bind(&output)
+                .expect("stored decimal");
             assert_eq!(output.dtype(), source.dtype());
             let valid = output
                 .validity()
                 .map_err(vortex_error)?
                 .execute_mask(6, &mut execution)
                 .map_err(vortex_error)?;
-            let actual = output.buffer::<i256>();
+            let actual = stored.buffer::<i256>();
             for (row, expected) in [
                 Some(values[1]),
                 Some(values[0]),
@@ -480,7 +469,7 @@ fn private_window_payload_preserves_wide_decimal_limbs_through_native_selection_
                     assert_eq!(actual[row].to_parts(), expected.to_parts());
                 }
             }
-            Ok(output.into_array())
+            Ok(output)
         })
         .unwrap();
     assert!(session.memory().snapshot().reserved_bytes > 0);
@@ -490,13 +479,11 @@ fn private_window_payload_preserves_wide_decimal_limbs_through_native_selection_
 
 #[test]
 fn private_window_payload_observed_decimal_rejects_wrapped_values_without_panicking() {
-    let source = DecimalArray::try_new(
+    let source = crate::native_provider_memory::decimal::fixture(
         Buffer::from(vec![-999_i128, 7]),
         DecimalDType::new(2, 0),
         Validity::NonNullable,
-    )
-    .unwrap()
-    .into_array();
+    );
     let chunks = ChunkedArray::try_new(
         vec![source.slice(0..1).unwrap(), source.slice(1..2).unwrap()],
         source.dtype().clone(),

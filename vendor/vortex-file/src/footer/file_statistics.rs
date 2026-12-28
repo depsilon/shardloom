@@ -17,10 +17,9 @@ use prost::encoding::decode_varint;
 use prost::encoding::encode_varint;
 use vortex_array::aggregate_fn::AggregateFnId;
 use vortex_array::aggregate_fn::AggregateFnRef;
-use vortex_array::aggregate_fn::session::AggregateFnSessionExt;
 use vortex_array::dtype::DType;
 use vortex_array::dtype::FieldPath;
-use vortex_array::expr::stats::Stat;
+use vortex_array::stats::Stat;
 use vortex_array::flatbuffers::FlatBufferRoot;
 use vortex_array::flatbuffers::WriteFlatBuffer;
 use vortex_array::memory::HostMemoryReservation;
@@ -37,6 +36,7 @@ use vortex_layout::layouts::file_stats::AggregateStat;
 use vortex_layout::layouts::file_stats::AggregateStats;
 use vortex_layout::layouts::file_stats::FileStatsAccumulator;
 use vortex_layout::layouts::file_stats::postorder_stats_layout;
+use vortex_layout::layouts::file_stats::try_postorder_stats_layout;
 use vortex_session::VortexSession;
 use vortex_utils::aliases::hash_map::HashMap;
 
@@ -455,7 +455,7 @@ impl FileStatistics {
             let layout = if count == 0 {
                 Vec::new()
             } else {
-                postorder_stats_layout(file_dtype)
+                try_postorder_stats_layout(file_dtype)?
             };
             vortex_ensure_eq!(layout.len(), count);
             let mut partials =
@@ -652,7 +652,7 @@ fn checked_table_add(left: usize, right: usize) -> VortexResult<usize> {
 fn aggregates_from_stats(stats: &StatsSet, dtype: &DType) -> VortexResult<AggregateStats> {
     let mut aggregates = Vec::with_capacity(stats.len());
     for (stat, value) in stats.iter() {
-        let (Some(aggregate_fn), Some(stat_dtype)) = (stat.aggregate_fn(), stat.dtype(dtype))
+        let (Some(aggregate_fn), Some(stat_dtype)) = (vortex_aggregates::stat_aggregate_fn(*stat), stat.dtype(dtype))
         else {
             continue;
         };
@@ -665,30 +665,19 @@ fn aggregates_from_stats(stats: &StatsSet, dtype: &DType) -> VortexResult<Aggreg
     Ok(AggregateStats::new(aggregates))
 }
 
-/// Resolves an [`fb::AggregateSpec`]'s aggregate function, or `None` if the session doesn't
-/// know it.
+/// Resolves an [`fb::AggregateSpec`]'s aggregate function, or `None` if neither the session nor
+/// the built-in aggregates know it.
 fn aggregate_fn_from_spec(
     spec: &fb::AggregateSpec<'_>,
     session: &VortexSession,
 ) -> VortexResult<Option<AggregateFnRef>> {
     #[expect(clippy::disallowed_methods, reason = "interning a dynamic id")]
     let id = AggregateFnId::new(spec.id());
-    let Some(plugin) = session.aggregate_fns().find_plugin(&id) else {
-        return Ok(None);
-    };
     let options = spec
         .options()
         .map(|options| options.bytes())
         .unwrap_or_default();
-    let aggregate_fn = plugin.deserialize(options, session)?;
-    if aggregate_fn.id() != id {
-        vortex_bail!(
-            "Aggregate function ID mismatch: expected {}, got {}",
-            id,
-            aggregate_fn.id()
-        );
-    }
-    Ok(Some(aggregate_fn))
+    vortex_aggregates::resolve_aggregate_fn(id, options, session)
 }
 
 /// Reads one entry's partial states, one per spec in `set`, from `partials`.
@@ -853,12 +842,7 @@ impl WriteFlatBuffer for FileStatistics {
             .values
             .into_iter()
             .map(|aggregate_fn| {
-                let options = aggregate_fn.options().serialize()?.ok_or_else(|| {
-                    vortex_err!(
-                        "Aggregate function '{}' is not serializable",
-                        aggregate_fn.id()
-                    )
-                })?;
+                let options = aggregate_fn.serialize_options()?;
                 let id = fbb.create_string(aggregate_fn.id().as_ref());
                 let options = (!options.is_empty()).then(|| fbb.create_vector(options.as_slice()));
                 Ok(fb::AggregateSpec::create(
@@ -899,29 +883,37 @@ impl WriteFlatBuffer for FileStatistics {
 #[cfg(test)]
 mod tests {
     use std::num::NonZeroUsize;
+    use std::sync::LazyLock;
 
     use flatbuffers::FlatBufferBuilder;
     use rstest::rstest;
+    use vortex_aggregates::bounded_max::BoundedMax;
+    use vortex_aggregates::bounded_max::BoundedMaxOptions;
+    use vortex_aggregates::max::Max;
+    use vortex_aggregates::min::Min;
+    use vortex_aggregates::null_count::NullCount;
     use vortex_array::IntoArray;
     use vortex_array::VortexSessionExecute;
     use vortex_array::aggregate_fn::AggregateFnVTableExt;
     use vortex_array::aggregate_fn::EmptyOptions;
     use vortex_array::aggregate_fn::NumericalAggregateOpts;
-    use vortex_array::aggregate_fn::fns::bounded_max::BoundedMax;
-    use vortex_array::aggregate_fn::fns::bounded_max::BoundedMaxOptions;
-    use vortex_array::aggregate_fn::fns::max::Max;
-    use vortex_array::aggregate_fn::fns::min::Min;
-    use vortex_array::aggregate_fn::fns::null_count::NullCount;
     use vortex_array::arrays::VarBinViewArray;
     use vortex_array::dtype::FieldPath;
     use vortex_array::dtype::Nullability;
     use vortex_array::dtype::PType;
-    use vortex_array::expr::stats::Precision;
-    use vortex_array::expr::stats::Stat;
     use vortex_array::flatbuffers::WriteFlatBufferExt;
     use vortex_array::scalar::ScalarValue;
+    use vortex_array::stats::Precision;
+    use vortex_array::stats::Stat;
 
     use super::*;
+
+    /// Reading statistics back resolves their aggregate functions through the session.
+    static SESSION: LazyLock<VortexSession> = LazyLock::new(|| {
+        let session = VortexSession::empty();
+        vortex_aggregates::initialize(&session);
+        session
+    });
 
     fn i32_dtype() -> DType {
         DType::Primitive(PType::I32, Nullability::NonNullable)
@@ -958,7 +950,7 @@ mod tests {
         let bytes = file_stats.write_flatbuffer_bytes()?;
         let fb = flatbuffers::root::<fb::FileStatistics>(bytes.as_ref())
             .vortex_expect("valid flatbuffer");
-        FileStatistics::from_flatbuffer(&fb, file_dtype, &VortexSession::empty())
+        FileStatistics::from_flatbuffer(&fb, file_dtype, &SESSION)
     }
 
     #[test]
@@ -1102,7 +1094,7 @@ mod tests {
         let mut accumulator = bounded_max.accumulator(&field_dtype)?;
         accumulator.accumulate(
             &VarBinViewArray::from_iter_str(["a value past the bound"]).into_array(),
-            &mut VortexSession::empty().create_execution_ctx(),
+            &mut SESSION.create_execution_ctx(),
         )?;
         let partial = accumulator.partial_scalar()?;
         let file_stats = FileStatistics::new_with_dtype(
@@ -1180,7 +1172,7 @@ mod tests {
 
     fn read_raw(bytes: &[u8], file_dtype: &DType) -> VortexResult<FileStatistics> {
         let fb = flatbuffers::root::<fb::FileStatistics>(bytes).vortex_expect("valid flatbuffer");
-        FileStatistics::from_flatbuffer(&fb, file_dtype, &VortexSession::empty())
+        FileStatistics::from_flatbuffer(&fb, file_dtype, &SESSION)
     }
 
     /// The options of `min` and its partial state for `value`, length-prefixed as in `partials`.

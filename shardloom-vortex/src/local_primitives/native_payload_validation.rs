@@ -13,7 +13,8 @@ use vortex::array::{
 
 #[path = "native_payload_validation_typed.rs"]
 mod typed;
-pub(super) use typed::dictionary::checked_selection;
+pub(in crate::local_primitives) use typed::dictionary::expose_dictionary_codes;
+pub(super) use typed::dictionary::{checked_selection, expose_codes};
 pub(in crate::local_primitives) use typed::prove_integer_record;
 pub(super) use typed::{prove_decimal, prove_nested, prove_selection};
 
@@ -62,6 +63,7 @@ pub(in crate::local_primitives) fn validate_record(
     for (name, dtype) in fields {
         context.check_cancelled()?;
         let column = super::super::logical_field_from_native_array(array, name)?;
+        let column = expose_codes(&column, context)?.unwrap_or(column);
         let column = if column.is::<Dict>() {
             let rows = Rows::All(array.len());
             if prove_complete_dictionary(&column, dtype, rows, context)? {

@@ -135,6 +135,53 @@ impl ArrayChildren for RecordingChildren<'_> {
 }
 
 #[test]
+fn field_statistics_keep_both_proofs_without_retaining_reader_expressions() {
+    use vortex::{
+        array::dtype::{Nullability::NonNullable, PType, StructFields},
+        expr::{WeakBoundExprKey, col, gt, lit, stats::rewrite::BoundExpressionPruneExt as _},
+    };
+
+    let memory = LiveMemoryPool::new(1 << 20).unwrap();
+    let session = session(&memory);
+    let dtype = DType::Struct(
+        StructFields::from_iter([("n", DType::Primitive(PType::I32, NonNullable))]),
+        NonNullable,
+    );
+    let filter = gt(col("n"), lit(3_i32)).bind(&dtype).unwrap();
+    let field = WeakBoundExprKey::new(filter.child(0));
+    let falsify = filter.falsify(&session).unwrap().unwrap();
+    let satisfy = filter.satisfy(&session).unwrap().unwrap();
+    assert_eq!(filter.falsify(&session).unwrap().unwrap(), falsify);
+    assert_eq!(filter.satisfy(&session).unwrap().unwrap(), satisfy);
+    drop((filter, falsify, satisfy));
+    assert!(!field.is_live());
+    // The session outlives both readers and their proofs.
+    drop(session);
+}
+
+#[test]
+fn stored_decimal_declares_the_same_codec_it_writes() {
+    let memory = LiveMemoryPool::new(1 << 20).unwrap();
+    let session = session(&memory);
+    // Preserve out-of-precision input until selection performs validation.
+    let array = super::decimal::fixture(
+        vec![10_000_i128].into(),
+        vortex::array::dtype::DecimalDType::new(4, 2),
+        vortex::array::validity::Validity::NonNullable,
+    );
+    let declared = session.array_serialized_id(&array).unwrap().unwrap();
+    assert_eq!(declared.as_ref(), "vortex.decimal");
+    assert_eq!(
+        session
+            .array_serialize(&array)
+            .unwrap()
+            .unwrap()
+            .serialized_id,
+        declared
+    );
+}
+
+#[test]
 fn native_registered_codec_continuations_preserve_child_failures_and_metadata_errors() {
     let memory = LiveMemoryPool::new(1 << 30).unwrap();
     {

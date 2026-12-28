@@ -147,7 +147,12 @@ fn checked_coordinate_prefix_has_its_own_mask_and_original_extent() {
                 assert!(head.checked(len + 1).is_err());
                 assert!(head.checked(len)?.0.all_valid());
                 assert!(!indices.checked(len)?.0.all_valid());
-                assert_eq!(indices.prefix(0, context)?.array().len(), 0);
+                let empty = indices.prefix(0, context)?;
+                assert_eq!(empty.array().len(), 0);
+                assert_eq!(empty.array().dtype(), indices.array().dtype());
+                assert_eq!(empty.array().buffers()[0].backing_capacity(), 0);
+                assert!(!empty.checked(len)?.1);
+                assert!(empty.checked(len + 1).is_err());
                 let input = PrimitiveArray::from_iter(0..u64::try_from(len).unwrap()).into_array();
                 drop(indices);
                 let output = take_column(&input, &head, input.dtype(), context)?;

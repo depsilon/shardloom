@@ -4,7 +4,7 @@ use arrow_schema::{DataType, Field, Schema};
 use vortex::{
     VortexSessionDefault as _,
     array::VortexSessionExecute as _,
-    arrow::ArrowSessionExt as _,
+    arrow::ExecuteArrowExt as _,
     file::OpenOptionsSessionExt as _,
     io::{
         runtime::{BlockingRuntime as _, current::CurrentThreadRuntime},
@@ -89,9 +89,9 @@ fn verify_complete(path: &Path, schema: &Schema, grant: usize, memory: u64) {
     let mut execution = session.create_execution_ctx();
     let mut row = 0_usize;
     for array in file.scan().unwrap().into_array_iter(&runtime).unwrap() {
-        let decoded = session
-            .arrow()
-            .execute_arrow(array.unwrap(), Some(&target), &mut execution)
+        let decoded = array
+            .unwrap()
+            .execute_arrow(Some(&target), &mut execution)
             .unwrap();
         let fields = decoded.as_any().downcast_ref::<StructArray>().unwrap();
         let identifiers = fields
@@ -146,9 +146,9 @@ fn verify_complete(path: &Path, schema: &Schema, grant: usize, memory: u64) {
             let mut execution = result.create_execution_ctx();
             let mut values = Vec::new();
             for array in result.arrays() {
-                let decoded = session
-                    .arrow()
-                    .execute_arrow(array.clone(), Some(&target), &mut execution)
+                let decoded = array
+                    .clone()
+                    .execute_arrow(Some(&target), &mut execution)
                     .unwrap();
                 let fields = decoded.as_any().downcast_ref::<StructArray>().unwrap();
                 let column = fields

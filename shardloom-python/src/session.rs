@@ -1,5 +1,5 @@
 use super::{native_error, plan::NativePlan, resources::NativeResources, result::NativeResult};
-use arrow_array::{RecordBatch, RecordBatchReader, ffi_stream::ArrowArrayStreamReader};
+use arrow_array::{RecordBatch, RecordBatchReader, ffi_stream::RecordBatchStreamReader};
 use arrow_pyarrow::FromPyArrow as _;
 use pyo3::{
     exceptions::{PyRuntimeError, PyTypeError, PyValueError},
@@ -599,7 +599,7 @@ impl NativeSession {
                     if !producer.hasattr("__arrow_c_stream__")? {
                         return Err(PyTypeError::new_err("native columnar input requires __arrow_c_stream__; no row conversion is implied"));
                     }
-                    ArrowArrayStreamReader::from_pyarrow_bound(producer)
+                    RecordBatchStreamReader::from_pyarrow_bound(producer)
                 });
                 let mut reader = match imported {
                     Ok(reader) => reader,

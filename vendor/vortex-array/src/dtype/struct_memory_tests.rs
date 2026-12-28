@@ -318,13 +318,8 @@ fn detached_initialized_field_keeps_child_storage_until_its_final_drop() -> Vort
 #[test]
 fn lazy_schema_expression_binding_propagates_admission_errors() -> VortexResult<()> {
     use crate::dtype::FieldName;
-    use crate::dtype::FieldNames;
-    use crate::expr::root;
-    use crate::expr::select;
     use crate::scalar_fn::ScalarFnVTable;
-    use crate::scalar_fn::fns::get_item::GetItem;
-    use crate::scalar_fn::fns::select::FieldSelection;
-    use crate::scalar_fn::fns::select::Select;
+    use crate::scalar_fn::builtin::get_item::GetItem;
 
     let admission = Admission::default();
     admission.0.lock().limit = 32 << 20;
@@ -333,8 +328,6 @@ fn lazy_schema_expression_binding_propagates_admission_errors() -> VortexResult<
     let root_bytes = admission.0.lock().live;
     admission.0.lock().limit = root_bytes;
     let name = FieldName::from("payload");
-    let included = FieldSelection::Include(FieldNames::from(["payload"]));
-    let selected = select(vec![name.clone()], root()).bind(&dtype)?;
     for error in [
         dtype
             .as_struct_fields_opt()
@@ -344,13 +337,6 @@ fn lazy_schema_expression_binding_propagates_admission_errors() -> VortexResult<
         GetItem
             .return_dtype(&name, std::slice::from_ref(&dtype))
             .unwrap_err(),
-        Select
-            .return_dtype(
-                &FieldSelection::Exclude(FieldNames::empty()),
-                std::slice::from_ref(&dtype),
-            )
-            .unwrap_err(),
-        Select.simplify(&included, &selected).unwrap_err(),
     ] {
         assert!(error.to_string().contains("test schema grant denied"));
         assert_eq!(admission.0.lock().live, root_bytes);
@@ -365,8 +351,7 @@ fn lazy_schema_expression_binding_propagates_admission_errors() -> VortexResult<
     admission.0.lock().limit = 32 << 20;
     let payload = GetItem.return_dtype(&name, std::slice::from_ref(&dtype))?;
     assert_eq!(payload.as_struct_fields_opt().unwrap().nfields(), 1025);
-    Select.simplify(&included, &selected)?;
-    drop((selected, payload, dtype, session));
+    drop((payload, dtype, session));
     assert_eq!(admission.0.lock().live, 0);
     Ok(())
 }

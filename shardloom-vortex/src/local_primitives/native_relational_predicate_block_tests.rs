@@ -220,7 +220,7 @@ fn decimal_blocks_match_exact_order_on_sliced_nullable_words_and_reversed_bounds
 
 #[test]
 fn decimal_blocks_validate_only_live_values_and_keep_full_precision() {
-    use vortex::{array::arrays::DecimalArray, buffer::Buffer};
+    use vortex::buffer::Buffer;
     let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
     let dtype = DecimalDType::new(38, 2);
     let bound = 10_i128.pow(38) - 1;
@@ -233,13 +233,11 @@ fn decimal_blocks_validate_only_live_values_and_keep_full_precision() {
     let input = |visible| {
         batch(&[(
             "d",
-            DecimalArray::try_new(
+            crate::native_provider_memory::decimal::fixture(
                 Buffer::from(vec![bound - 1, bound, i128::MAX, i128::MIN]),
                 dtype,
                 Validity::from_iter([true, true, visible, false]),
-            )
-            .unwrap()
-            .into_array(),
+            ),
         )])
     };
     check(

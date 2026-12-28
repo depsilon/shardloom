@@ -9,7 +9,7 @@ use vortex::{
         Array, ArrayRef, ArrayVTable, ArrayView, IntoArray as _, VortexSessionExecute as _,
         arrays::{
             Bool, Chunked, Constant, ConstantArray, Decimal, Dict, Extension, Primitive,
-            PrimitiveArray, Slice, VarBin, VarBinArray, VarBinView,
+            PrimitiveArray, Slice, VarBin, VarBinArray, VarBinView, decimal::StoredDecimal,
         },
         buffer::BufferHandle,
         dtype::{DType, NativePType, Nullability},
@@ -226,6 +226,8 @@ pub(crate) fn retain_metadata(array: &ArrayRef, credit: &Arc<MemoryLease>) -> Re
         retain(&Primitive, array, credit)
     } else if let Some(array) = array.as_opt::<Decimal>() {
         retain(&Decimal, array, credit)
+    } else if let Some(array) = array.as_opt::<StoredDecimal>() {
+        retain(&StoredDecimal, array, credit)
     } else if let Some(array) = array.as_opt::<Extension>()
         && crate::native_temporal::temporal_storage(array.dtype()).is_some()
     {

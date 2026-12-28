@@ -15,8 +15,8 @@ use super::*;
 use crate::array::{ArrayDeserialization, new_foreign_array};
 use crate::buffer::BufferHandle;
 use crate::dtype::{DType, Nullability};
-use crate::expr::stats::{Precision, Stat};
 use crate::serde::SerializeOptions;
+use crate::stats::{Precision, Stat};
 use crate::{ArrayPlugin, ArraySerialization};
 
 #[path = "serialization_reference.rs"]
@@ -51,6 +51,18 @@ impl ArrayPlugin for Plugin {
 
     fn read_ids(&self) -> Vec<ArrayId> {
         vec![]
+    }
+
+    fn serialized_id(
+        &self,
+        array: &ArrayRef,
+        _session: &VortexSession,
+    ) -> VortexResult<Option<ArrayId>> {
+        Ok(Some(if array.len().is_multiple_of(2) {
+            wire_id()
+        } else {
+            memory_id()
+        }))
     }
 
     fn serialize(
@@ -167,7 +179,7 @@ fn wire_bytes_buffers_padding_and_callback_order_match_original() {
         }
     }
     let (session, _) = session(None, None, None);
-    let tree = ArraySerializationTree::try_new(&session, &root).unwrap();
+    let tree = ArraySerializationTree::try_new(&ArrayContext::empty(), &session, &root).unwrap();
     let buffers = tree.buffers();
     assert_eq!(buffers.len(), 3);
     assert_eq!(buffers[0].as_ptr(), root.buffers()[0].as_ptr());
@@ -188,7 +200,7 @@ fn substituted_wire_children_and_buffers_are_used_once() {
     let expected = reference::serialize(&root, &ArrayContext::empty(), &session, &options).unwrap();
     assert_eq!(*calls.lock(), vec![1, 8]);
     compare_buffers(&actual, &expected);
-    let tree = ArraySerializationTree::try_new(&session, &root).unwrap();
+    let tree = ArraySerializationTree::try_new(&ArrayContext::empty(), &session, &root).unwrap();
     assert_eq!(tree.buffers().len(), 2);
     assert!(
         tree.buffers()
@@ -225,34 +237,25 @@ fn callback_failure_unsupported_and_allowed_ids_preserve_error_boundaries() {
         assert_eq!(actual, expected);
         assert_eq!(*calls.lock(), vec![1, 2, 4]);
     }
-    // Context refusal occurs during writing, after every serializer has run.
-    // Compare the unfinished builder too: prior metadata must remain identical.
+    // Reject each node before running its serializer. Until every node
+    // passes, the caller's dictionary must remain unchanged.
     let (session, calls) = session(None, None, None);
-    for allowed in [vec![], vec![memory_id()]] {
+    for (allowed, expected_calls) in [(vec![], vec![]), (vec![memory_id()], vec![1])] {
         let ctx = ArrayContext::empty().with_allowed_ids(allowed.iter().copied().collect());
         let old_ctx = ArrayContext::empty().with_allowed_ids(allowed.iter().copied().collect());
-        let actual = ArrayNodeFlatBuffer::try_new(&ctx, &session, &root).unwrap();
-        assert_eq!(*calls.lock(), vec![1, 2, 4, 3, 4]);
+        let actual = ArrayNodeFlatBuffer::try_new(&ctx, &session, &root)
+            .err()
+            .unwrap();
+        assert_eq!(*calls.lock(), expected_calls);
         calls.lock().clear();
-        let expected = reference::ArrayNodeFlatBuffer::try_new(&old_ctx, &session, &root).unwrap();
-        assert_eq!(*calls.lock(), vec![1, 2, 4, 3, 4]);
+        let expected = reference::ArrayNodeFlatBuffer::try_new(&old_ctx, &session, &root)
+            .err()
+            .unwrap();
+        assert_eq!(*calls.lock(), expected_calls);
         calls.lock().clear();
-        let mut builder = FlatBufferBuilder::new();
-        let mut old_builder = FlatBufferBuilder::new();
-        assert_eq!(
-            actual
-                .try_write_flatbuffer(&mut builder)
-                .err()
-                .unwrap()
-                .to_string(),
-            expected
-                .try_write_flatbuffer(&mut old_builder)
-                .err()
-                .unwrap()
-                .to_string(),
-        );
-        assert_eq!(builder.unfinished_data(), old_builder.unfinished_data());
+        assert_eq!(actual.to_string(), expected.to_string());
         assert_eq!(ctx.to_ids(), old_ctx.to_ids());
+        assert!(ctx.to_ids().is_empty());
     }
 }
 

@@ -7,12 +7,12 @@ use crate::local_primitives::{
 use crate::native_temporal::Duration;
 use crate::resident_session::ResidentVortexSession;
 use shardloom_exec::compute_pool::CancellationToken;
+use vortex::extension::datetime::{Date, Time, TimeUnit, Timestamp};
 use vortex::{
     array::{
         IntoArray as _, VortexSessionExecute as _,
         arrays::{BoolArray, ChunkedArray, ConstantArray, DictArray, ExtensionArray},
         dtype::{Nullability, half::f16},
-        extension::datetime::{Date, Time, TimeUnit, Timestamp},
         memory::HostMemorySessionExt as _,
         scalar::Scalar,
     },

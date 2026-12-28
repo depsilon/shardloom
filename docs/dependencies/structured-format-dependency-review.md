@@ -1,5 +1,36 @@
 # Structured Format And Regex Dependency Review
 
+## December 27, 2026 Flight transport
+
+The published Arrow Flight 60.2.0 manifest requires tonic 0.14.9 exactly.
+That conflicts with the reviewed [transport update](runtime-refresh-2026-12-27.md)
+to 0.14.11. Arrow's [upstream discussion](https://github.com/apache/arrow-rs/pull/12860)
+describes the same restriction in later releases. The [unpublished patch](../../vendor/arrow-flight/README.shardloom.md)
+pins tonic 0.14.11 and keeps the published tonic-prost dependency.
+The original generated service and API remain unchanged. One Flight test
+checks the precise error the patched IPC reader returns for a misaligned
+dense union. An unexpected panic fails that check. Remove the patch once
+a compatible release permits the workspace transport and preserves
+the alignment check.
+Check the standalone Flight tests, the native exchange feature and the
+locked dependency inventory together.
+
+## December 24, 2026 Arrow and Parquet 60.2 integration
+
+The [native provider review](vortex-upstream-review.md#december-24-2026-native-provider-integration)
+records the matching Vortex 0.97.0 graph and provenance. The three
+requested [Dependabot updates](https://github.com/depsilon/shardloom/pull/1714)
+cover Arrow Buffer, Flight and PyArrow. The root and local patches move
+the Arrow family together. A single 60.2.0 graph keeps data types and
+buffer ownership consistent at Parquet, IPC, ORC, Flight and Python
+boundaries. The local ORC 0.9.0 patch retains its bounded decoder.
+Earlier reviews remain attached to their original archives.
+
+The release checks use `scripts/check_python_license_bundle.py` for
+packaged notices and `scripts/ci_provider_tests.py` for standalone
+provider locks. Both require the current vendored source identities.
+No application gained an external engine dependency or implicit export.
+
 ## November 5, 2026 Arrow validation correction
 
 The [run-end validation correction](arrow-run-end-validation-2026-11-05.md)

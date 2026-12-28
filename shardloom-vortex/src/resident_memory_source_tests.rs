@@ -10,8 +10,8 @@ fn owned_typed_columns_retain_the_schema_credit_with_the_last_slice() {
     use vortex::array::{
         arrays::{DecimalArray, ExtensionArray},
         dtype::DecimalDType,
-        extension::datetime::{Date, TimeUnit, Timestamp},
     };
+    use vortex::extension::datetime::{Date, TimeUnit, Timestamp};
     let session = ResidentVortexSession::new(1024 * 1024, 1).unwrap();
     for source in [
         DecimalArray::from_option_iter(

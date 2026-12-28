@@ -1,21 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
+// SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
 // Modified by ShardLoom on 2026-11-08: preserve the local provider contracts.
 // See README.shardloom.md and upstream-provenance.json for the retained changes.
-// Licensed to the Apache Software Foundation (ASF) under one
-// or more contributor license agreements.  See the NOTICE file
-// distributed with this work for additional information
-// regarding copyright ownership.  The ASF licenses this file
-// to you under the Apache License, Version 2.0 (the
-// "License"); you may not use this file except in compliance
-// with the License.  You may obtain a copy of the License at
-//
-//   http://www.apache.org/licenses/LICENSE-2.0
-//
-// Unless required by applicable law or agreed to in writing,
-// software distributed under the License is distributed on an
-// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
-// KIND, either express or implied.  See the License for the
-// specific language governing permissions and limitations
-// under the License.
 
 use crate::arrow::array_reader::{ArrayReader, ListArrayReader, StructArrayReader};
 use crate::errors::Result;
@@ -31,7 +18,6 @@ pub struct MapArrayReader {
 }
 
 impl MapArrayReader {
-    #[allow(rustdoc::private_intra_doc_links)]
     /// Creates a new [`MapArrayReader`] with a `def_level`, `rep_level` and `nullable`
     /// as defined on [`ParquetField`][crate::arrow::schema::ParquetField]
     pub fn new(
@@ -105,7 +91,7 @@ impl ArrayReader for MapArrayReader {
     fn consume_batch(&mut self) -> Result<ArrayRef> {
         // A MapArray is just a ListArray with a StructArray child
         // we can therefore just alter the ArrayData
-        let array = self.reader.consume_batch().unwrap();
+        let array = self.reader.consume_batch()?;
         let data = array.to_data();
         let builder = data.into_builder().data_type(self.data_type.clone());
 
@@ -147,6 +133,40 @@ mod tests {
     use bytes::Bytes;
 
     #[test]
+    fn test_map_reader_propagates_mismatched_child_lengths() {
+        use crate::arrow::array_reader::test_util::make_int32_page_reader;
+        use crate::errors::ParquetError;
+
+        // One map row has two keys but only one value.
+        let keys = make_int32_page_reader(&[1, 2], &[1, 1], &[0, 1], 1, 1, Some(1));
+        let values = make_int32_page_reader(&[10], &[1], &[0], 1, 1, Some(1));
+        let entries = Arc::new(Field::new(
+            "entries",
+            ArrowType::Struct(Fields::from(vec![
+                Field::new("key", ArrowType::Int32, false),
+                Field::new("value", ArrowType::Int32, false),
+            ])),
+            false,
+        ));
+        let mut reader = MapArrayReader::new(
+            keys,
+            values,
+            ArrowType::Map(entries, false),
+            1,
+            1,
+            false,
+            None,
+        );
+
+        assert_eq!(reader.read_records(1).unwrap(), 1);
+        let error = reader.consume_batch().unwrap_err();
+        assert!(matches!(
+            error,
+            ParquetError::General(message) if message == "Not all children array length are the same!"
+        ));
+    }
+
+    #[test]
     // This test writes a parquet file with the following data:
     // +--------------------------------------------------------+
     // |map                                                     |
@@ -164,10 +184,10 @@ mod tests {
             "map",
             ArrowType::Map(
                 Arc::new(Field::new(
-                    "entries",
+                    Field::MAP_ENTRIES_FIELD_DEFAULT_NAME,
                     ArrowType::Struct(Fields::from(vec![
-                        Field::new("keys", ArrowType::Utf8, false),
-                        Field::new("values", ArrowType::Int32, true),
+                        Field::new(Field::MAP_KEY_FIELD_DEFAULT_NAME, ArrowType::Utf8, false),
+                        Field::new(Field::MAP_VALUE_FIELD_DEFAULT_NAME, ArrowType::Int32, true),
                     ])),
                     false,
                 )),

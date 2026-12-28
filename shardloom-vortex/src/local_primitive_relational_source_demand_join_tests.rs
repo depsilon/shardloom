@@ -566,7 +566,7 @@ fn record_then_reduce_keeps_runtime_membership_out_of_the_shared_read() {
     assert_eq!(input.columnar_key_filter_rows_decoded, 0);
     assert_eq!(input.persistent_aggregate_states, 8);
     let work = &result.execution.native_io_certificate.join_work;
-    assert_eq!(work.direct_aggregate.probe_filters_pushed, 1, "{work:?}");
+    assert_eq!(work.direct_aggregate.probe_filters_pushed, 1);
     drop(result);
     assert_eq!(
         prepared.snapshot().reserved_without_source_segment_cache(),
@@ -1281,7 +1281,7 @@ fn vortex_multifile_inner_join_prunes_probe_files_via_runtime_filter() {
     use super::super::{Fixture, keyed};
     use crate::relational_query::{VortexRelationalSet, VortexRelationalSetKind};
     use shardloom_core::native_file_scan::NativeFileScanRoute as Route;
-    use vortex::array::expr::stats::Stat;
+    use vortex::array::stats::Stat;
 
     let stats = vec![Stat::Min, Stat::Max, Stat::NullCount];
     let strategy = |rows: usize| {
@@ -1387,7 +1387,7 @@ fn vortex_multifile_inner_join_prunes_probe_files_via_runtime_filter() {
 #[test]
 fn vortex_dense_probe_interval_skips_only_an_applied_range() {
     use super::super::{Fixture, join};
-    use vortex::array::{IntoArray as _, arrays::PrimitiveArray, expr::stats::Stat};
+    use vortex::array::{IntoArray as _, arrays::PrimitiveArray, stats::Stat};
 
     let fixture = |keys: Vec<Option<i64>>| {
         let rows = keys.len();

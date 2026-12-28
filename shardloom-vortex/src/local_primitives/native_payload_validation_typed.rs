@@ -10,9 +10,8 @@ use crate::local_primitives::{
 use vortex::array::{
     ArrayRef, ExecutionCtx, VortexSessionExecute as _,
     arrays::{
-        Bool, Decimal, Dict, Primitive, Struct, VarBin, VarBinView,
+        Bool, Dict, Primitive, Struct, VarBin, VarBinView,
         bool::BoolArrayExt,
-        decimal::DecimalArrayExt as _,
         struct_::StructArrayExt as _,
         varbin::{VarBinArrayExt as _, VarBinArraySlotsExt as _},
         varbinview::VarBinViewArrayExt as _,
@@ -44,9 +43,11 @@ pub(in super::super) fn prove_decimal(
     dtype: &DType,
     context: &NativeExecutionContext<'_>,
 ) -> Result<bool> {
-    let (Rows::All(len), DType::Decimal(decimal, _), Some(values)) =
-        (rows, dtype, column.as_opt::<Decimal>())
-    else {
+    let (Rows::All(len), DType::Decimal(decimal, _), Some(values)) = (
+        rows,
+        dtype,
+        crate::native_provider_memory::decimal::Leaf::bind(column),
+    ) else {
         return Ok(false);
     };
     if column.dtype() != dtype
@@ -327,8 +328,12 @@ pub(in super::super) fn prove_selection(
         }
         return Ok(proved);
     }
-    if column.is::<Dict>() {
-        return dictionary::prove(column, rows, context);
+    if column.is::<Dict>() || column.is::<vortex::array::arrays::Slice>() {
+        let resolved = dictionary::expose_codes(column, context)?;
+        let physical = resolved.as_ref().unwrap_or(column);
+        if physical.is::<Dict>() {
+            return dictionary::prove(physical, rows, context);
+        }
     }
     prove_views(column, rows.len(), rows.len(), context, |i| Ok(rows.at(i)))
 }
@@ -460,13 +465,10 @@ mod tests {
     #[test]
     fn nested_decimal_proofs_check_visible_codes_only_and_stop_at_opaque_layers() {
         use super::super::super::{Rows, decimal::selected_coefficients};
-        use vortex::{
-            array::{
-                ArrayRef, IntoArray as _,
-                arrays::{DictArray, PrimitiveArray},
-                dtype::DecimalDType,
-            },
-            encodings::decimal_byte_parts::DecimalByteParts,
+        use vortex::array::{
+            ArrayRef, IntoArray as _,
+            arrays::{DictArray, PrimitiveArray},
+            dtype::DecimalDType,
         };
         let layer = |values: ArrayRef| {
             DictArray::try_new(
@@ -477,9 +479,10 @@ mod tests {
             .into_array()
         };
         let as_decimal = |array, precision| {
-            DecimalByteParts::try_new(array, DecimalDType::new(precision, 0))
-                .unwrap()
-                .into_array()
+            crate::native_provider_memory::decimal::parts_fixture(
+                array,
+                DecimalDType::new(precision, 0),
+            )
         };
         let session = ResidentVortexSession::new(1 << 20, 1).unwrap();
         let memory = session.memory().clone();

@@ -170,8 +170,8 @@ pub(super) fn scalar(
     context: &mut vortex::array::ExecutionCtx,
 ) -> Result<vortex::array::scalar::Scalar> {
     use vortex::array::{
-        arrays::{VarBinView, decimal::DecimalArrayExt as _, varbinview::VarBinViewArrayExt as _},
-        scalar::{DecimalValue, Scalar, ScalarValue},
+        arrays::{VarBinView, varbinview::VarBinViewArrayExt as _},
+        scalar::{Scalar, ScalarValue},
     };
     if row >= array.len() {
         return Err(failed("selected scalar exceeds its source domain"));
@@ -199,25 +199,28 @@ pub(super) fn scalar(
         return Scalar::try_new(array.dtype().clone(), value).map_err(vortex_error);
     }
     if let DType::Decimal(dtype, _) = array.dtype() {
+        use crate::native_provider_memory::decimal::Leaf;
         if !crate::native_payload_schema::admitted_decimal(*dtype) {
             return Err(failed(
                 "decimal payload exceeds admitted precision or scale",
             ));
         }
-        let decimal = array
-            .clone()
-            .execute::<DecimalArray>(context)
-            .map_err(vortex_error)?;
+        let decimal = match Leaf::bind(&array) {
+            Some(leaf) => leaf,
+            None => Leaf::Canonical(
+                array
+                    .clone()
+                    .execute::<DecimalArray>(context)
+                    .map_err(vortex_error)?,
+            ),
+        };
         let value = if decimal
             .validity()
             .map_err(vortex_error)?
             .execute_is_valid(row, context)
             .map_err(vortex_error)?
         {
-            Some(vortex::array::match_each_decimal_value_type!(
-                decimal.values_type(),
-                |D| { DecimalValue::from(decimal.buffer::<D>()[row]).into() }
-            ))
+            Some(decimal.coefficient_at(row).map_err(vortex_error)?.into())
         } else {
             None
         };
@@ -903,11 +906,12 @@ fn finish_column(
             .map(vortex::array::IntoArray::into_array)
             .map_err(vortex_error),
         DType::Primitive(ptype, _) => Ok(primitive(*ptype, data, validity)),
-        DType::Decimal(decimal, _) => {
-            DecimalArray::try_new(Buffer::<i128>::from_byte_buffer(data), *decimal, validity)
-                .map(vortex::array::IntoArray::into_array)
-                .map_err(vortex_error)
-        }
+        DType::Decimal(decimal, _) => crate::native_provider_memory::decimal::from_buffer(
+            Buffer::<i128>::from_byte_buffer(data),
+            *decimal,
+            validity,
+        )
+        .map_err(vortex_error),
         DType::Extension(extension) if crate::native_uuid::storage(dtype).is_some() => {
             let bytes = retain_empty_array_credit(
                 primitive(PType::U8, data, Validity::NonNullable),

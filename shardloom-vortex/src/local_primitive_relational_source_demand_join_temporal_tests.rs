@@ -3,11 +3,8 @@
 use super::*;
 use crate::native_temporal::Duration;
 use shardloom_core::temporal::TemporalUnit;
-use vortex::array::{
-    arrays::ExtensionArray,
-    dtype::Nullability,
-    extension::datetime::{Date, Time, TimeUnit, Timestamp},
-};
+use vortex::array::{arrays::ExtensionArray, dtype::Nullability};
+use vortex::extension::datetime::{Date, Time, TimeUnit, Timestamp};
 
 fn scan_plan(fact: &Fixture, build: &Fixture, swap: bool) -> VortexRelationalPlan {
     let swap_names = |source| {

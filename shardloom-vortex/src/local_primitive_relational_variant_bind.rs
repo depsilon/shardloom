@@ -5,10 +5,8 @@ use super::{
     ScalarDefinition, ScalarTypeRule, failed, literal_text,
 };
 use crate::local_primitives::native_relational_expression::variant::Kernel;
-use vortex::array::{
-    dtype::extension::ExtDType,
-    scalar_fn::fns::variant_get::{VariantGetOptions, VariantPath, VariantPathElement},
-};
+use vortex::array::dtype::extension::ExtDType;
+use vortex::functions::variant_get::{VariantGetOptions, VariantPath, VariantPathElement};
 
 pub(super) fn bind(
     binder: &mut Binder<'_>,
@@ -160,7 +158,7 @@ fn target(text: &str) -> Result<DType> {
         "binary" => return Ok(DType::Binary(n)),
         "variant" => return Ok(DType::Variant(n)),
         "uuid" => {
-            return ExtDType::<vortex::encodings::uuid::Uuid>::try_new(
+            return ExtDType::<vortex::encodings::uuid::Uuid>::try_from_storage(
                 vortex::encodings::uuid::UuidMetadata::default(),
                 DType::FixedSizeList(
                     DType::Primitive(PType::U8, Nullability::NonNullable).into(),

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright the Vortex contributors
+// Modified by ShardLoom. See README.shardloom.md for the local changes.
 
 //! [`MapScalar`] typed view implementation.
 
@@ -16,6 +17,8 @@ use crate::dtype::DType;
 use crate::dtype::MapDType;
 use crate::scalar::Scalar;
 use crate::scalar::ScalarValue;
+use crate::scalar::StructCastMode;
+use crate::scalar::check_struct_cast_dtypes;
 use crate::scalar::formatting;
 
 /// A scalar value representing an ordered sequence of map key/value entries.
@@ -126,7 +129,7 @@ impl<'a> MapScalar<'a> {
         self.entries().map(|(_, value)| value)
     }
 
-    /// Casts this map scalar to another map dtype.
+    /// Casts this map scalar to another map dtype using `mode` for nested struct fields.
     ///
     /// # Errors
     ///
@@ -134,7 +137,11 @@ impl<'a> MapScalar<'a> {
     /// target claims sorted keys when this scalar's dtype does not make that assertion. Also
     /// returns an error for direct null-map casts; callers should use [`Scalar::cast`] so null
     /// handling and sortedness checks stay centralized.
-    pub(crate) fn cast(&self, dtype: &DType) -> VortexResult<Scalar> {
+    pub(crate) fn cast_with_mode(
+        &self,
+        dtype: &DType,
+        mode: StructCastMode,
+    ) -> VortexResult<Scalar> {
         let target = dtype
             .as_map_opt()
             .ok_or_else(|| vortex_err!("Cannot cast map to {dtype}: target must be a map"))?;
@@ -155,6 +162,10 @@ impl<'a> MapScalar<'a> {
 
         let target_key = target.key_dtype();
         let target_value = target.value_dtype();
+        if entries.is_empty() {
+            check_struct_cast_dtypes(&self.map_dtype().key_dtype(), &target_key, mode)?;
+            check_struct_cast_dtypes(&self.map_dtype().value_dtype(), &target_value, mode)?;
+        }
         let entries = entries
             .iter()
             .map(|entry| {
@@ -165,8 +176,8 @@ impl<'a> MapScalar<'a> {
                         .as_list(),
                 );
                 Ok(Some(ScalarValue::Tuple(vec![
-                    key.cast(&target_key)?.into_value(),
-                    value.cast(&target_value)?.into_value(),
+                    key.cast_with_mode(&target_key, mode)?.into_value(),
+                    value.cast_with_mode(&target_value, mode)?.into_value(),
                 ])))
             })
             .collect::<VortexResult<Vec<_>>>()?;
@@ -201,6 +212,7 @@ mod tests {
     use crate::dtype::PType;
     use crate::scalar::Scalar;
     use crate::scalar::ScalarValue;
+    use crate::scalar::StructCastMode;
 
     fn dtype() -> VortexResult<DType> {
         DType::map(
@@ -406,7 +418,12 @@ mod tests {
         )?;
         let scalar = Scalar::null(dtype()?);
 
-        assert!(scalar.as_map().cast(&target_dtype).is_err());
+        assert!(
+            scalar
+                .as_map()
+                .cast_with_mode(&target_dtype, StructCastMode::ByPosition)
+                .is_err()
+        );
 
         Ok(())
     }

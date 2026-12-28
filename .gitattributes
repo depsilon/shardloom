@@ -25,6 +25,7 @@ vendor/parquet-variant/** -text linguist-vendored=true
 # These unchanged upstream documents include whitespace bound by provenance.
 vendor/flatbuffers/README.md -whitespace
 vendor/orc-rust/README.md -whitespace
+vendor/arrow-flight/src/encode.rs -whitespace
 vendor/parquet/src/bin/parquet-fromcsv-help.txt -whitespace
 vendor/parquet-variant/README.md -whitespace
 vendor/parquet-variant/test/parquet-testing/variant/README.md -whitespace

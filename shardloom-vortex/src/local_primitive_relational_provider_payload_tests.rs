@@ -444,8 +444,8 @@ fn computed_order_fixture(bad_last: bool) -> (Fixture, Vec<serde_json::Value>) {
     use vortex::array::{
         arrays::{ExtensionArray, VarBinViewArray},
         dtype::Nullability,
-        extension::datetime::{TimeUnit, Timestamp},
     };
+    use vortex::extension::datetime::{TimeUnit, Timestamp};
     const N: usize = 1031;
     let ids = (0..N).map(|i| {
         if bad_last && i + 1 == N {

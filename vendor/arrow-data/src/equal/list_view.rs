@@ -1,19 +1,7 @@
-// Licensed to the Apache Software Foundation (ASF) under one
-// or more contributor license agreements.  See the NOTICE file
-// distributed with this work for additional information
-// regarding copyright ownership.  The ASF licenses this file
-// to you under the Apache License, Version 2.0 (the
-// "License"); you may not use this file except in compliance
-// with the License.  You may obtain a copy of the License at
-//
-//   http://www.apache.org/licenses/LICENSE-2.0
-//
-// Unless required by applicable law or agreed to in writing,
-// software distributed under the License is distributed on an
-// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
-// KIND, either express or implied.  See the License for the
-// specific language governing permissions and limitations
-// under the License.
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
+// SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
+// Modified by ShardLoom. See README.shardloom.md for the local changes.
 
 use crate::data::count_nulls;
 use arrow_buffer::ArrowNativeType;
@@ -33,10 +21,8 @@ pub(super) fn push_list_view_equal<'a, T: ArrowNativeType + Integer>(
         rhs_start,
         len,
     } = slice;
-    let lhs_offsets = lhs.buffer::<T>(0);
     let lhs_sizes = lhs.buffer::<T>(1);
 
-    let rhs_offsets = rhs.buffer::<T>(0);
     let rhs_sizes = rhs.buffer::<T>(1);
 
     let lhs_null_count = count_nulls(lhs.nulls(), lhs_start, len);
@@ -48,15 +34,6 @@ pub(super) fn push_list_view_equal<'a, T: ArrowNativeType + Integer>(
 
     let lhs_range_sizes = &lhs_sizes[lhs_start..lhs_start + len];
     let rhs_range_sizes = &rhs_sizes[rhs_start..rhs_start + len];
-    let lhs_range_offsets = &lhs_offsets[lhs_start..lhs_start + len];
-    let rhs_range_offsets = &rhs_offsets[rhs_start..rhs_start + len];
-
-    if lhs_range_sizes.len() != rhs_range_sizes.len()
-        || lhs_range_offsets.len() != rhs_range_offsets.len()
-    {
-        return false;
-    }
-
     let has_nulls = lhs_null_count != 0;
     if !has_nulls && lhs_range_sizes != rhs_range_sizes {
         return false;

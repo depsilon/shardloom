@@ -1,21 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
+// SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
 // Modified by ShardLoom on 2026-11-08: preserve the local provider contracts.
 // See README.shardloom.md and upstream-provenance.json for the retained changes.
-// Licensed to the Apache Software Foundation (ASF) under one
-// or more contributor license agreements.  See the NOTICE file
-// distributed with this work for additional information
-// regarding copyright ownership.  The ASF licenses this file
-// to you under the Apache License, Version 2.0 (the
-// "License"); you may not use this file except in compliance
-// with the License.  You may obtain a copy of the License at
-//
-//   http://www.apache.org/licenses/LICENSE-2.0
-//
-// Unless required by applicable law or agreed to in writing,
-// software distributed under the License is distributed on an
-// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
-// KIND, either express or implied.  See the License for the
-// specific language governing permissions and limitations
-// under the License.
 
 use crate::arrow::array_reader::{ArrayReader, read_records, skip_records};
 use crate::arrow::buffer::view_buffer::ViewBuffer;
@@ -383,11 +370,10 @@ impl ByteViewArrayDecoderPlain {
                     .unwrap(),
             );
 
-            end_offset = start_offset + len as usize;
-
-            if end_offset > buf_len {
-                return Err(ParquetError::EOF("eof decoding byte array".into()));
-            }
+            end_offset = start_offset
+                .checked_add(len as usize)
+                .filter(|&end| end <= buf_len)
+                .ok_or_else(|| ParquetError::EOF("eof decoding byte array".into()))?;
 
             if VALIDATE_UTF8 {
                 // It seems you are trying to understand what's going on here, take a breath and be patient.
@@ -459,8 +445,11 @@ impl ByteViewArrayDecoderPlain {
             }
             let len_bytes: [u8; 4] = buf[self.offset..self.offset + 4].try_into().unwrap();
             let len = u32::from_le_bytes(len_bytes) as usize;
+            self.offset = (self.offset + 4)
+                .checked_add(len)
+                .filter(|&end| end <= buf.len())
+                .ok_or_else(|| ParquetError::EOF("eof decoding byte array".into()))?;
             skip += 1;
-            self.offset = self.offset + 4 + len;
         }
         self.max_remaining_values -= skip;
         Ok(skip)
@@ -507,7 +496,7 @@ impl ByteViewArrayDecoderDictionary {
         };
 
         if need_to_create_new_buffer {
-            for b in dict.buffers.iter() {
+            for b in &dict.buffers {
                 output.buffers.push(b.clone());
             }
         }
@@ -535,7 +524,6 @@ impl ByteViewArrayDecoderDictionary {
                             0
                         }
                     }));
-                Ok(())
             } else {
                 output
                     .views
@@ -557,8 +545,8 @@ impl ByteViewArrayDecoderDictionary {
                             0
                         }
                     }));
-                Ok(())
             }
+            Ok(())
         })?;
         if let Some(e) = error {
             return Err(e);
@@ -594,7 +582,7 @@ impl ByteViewArrayDecoderDeltaLength {
 
         let mut total_bytes = 0;
 
-        for l in lengths.iter() {
+        for l in &lengths {
             if *l < 0 {
                 return Err(ParquetError::General(
                     "negative delta length byte array length".to_string(),
@@ -808,7 +796,7 @@ mod tests {
             assert_eq!(output.views.len(), 4);
 
             let valid = [false, false, true, true, false, true, true, false, false];
-            let valid_buffer = Buffer::from_iter(valid.iter().cloned());
+            let valid_buffer = Buffer::from_iter(valid.iter().copied());
 
             output
                 .pad_nulls(0, 4, valid.len(), valid_buffer.as_slice())
@@ -850,5 +838,32 @@ mod tests {
 
         decoder.read(&mut view_buffer, 1).unwrap();
         assert_eq!(view_buffer.buffers.len(), 1);
+    }
+
+    #[test]
+    fn test_byte_view_array_plain_decoder_read_length_overflow_returns_error() {
+        // A length of 0xFFFF_FFFC after a 4 byte prefix ends at offset 2^32,
+        // which is 0 in a 32-bit usize.
+        let buffer = Bytes::from_static(&[0xFC, 0xFF, 0xFF, 0xFF, b'a', b'b', b'c', b'd']);
+        for validate_utf8 in [false, true] {
+            let mut decoder =
+                ByteViewArrayDecoderPlain::new(buffer.clone(), 1, Some(1), validate_utf8);
+            let mut output = ViewBuffer::with_capacity(0);
+
+            let error = decoder.read(&mut output, 1).unwrap_err();
+            assert!(matches!(error, ParquetError::EOF(_)), "{error}");
+            assert!(output.views.is_empty());
+        }
+    }
+
+    #[test]
+    fn test_byte_view_array_plain_decoder_skip_past_end_returns_error() {
+        let buffer = Bytes::from_static(&[0xFF, 0xFF, 0, 0, b'a']);
+        let mut decoder = ByteViewArrayDecoderPlain::new(buffer, 2, Some(2), false);
+
+        let error = decoder.skip(1).unwrap_err();
+        assert!(matches!(error, ParquetError::EOF(_)), "{error}");
+        assert_eq!(decoder.offset, 0);
+        assert_eq!(decoder.max_remaining_values, 2);
     }
 }

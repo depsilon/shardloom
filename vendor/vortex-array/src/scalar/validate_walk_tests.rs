@@ -12,6 +12,7 @@ use parking_lot::Mutex;
 use vortex_error::{VortexResult, vortex_ensure};
 use vortex_session::{VortexSession, registry::CachedId};
 
+use crate::dtype::extension::ProbeMetadata;
 use crate::dtype::extension::{ExtDType, ExtId, ExtVTable};
 use crate::dtype::half::f16;
 use crate::dtype::{
@@ -203,26 +204,34 @@ impl Hash for Metadata {
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
 struct Probe;
 impl ExtVTable for Probe {
-    type Metadata = Metadata;
+    type Metadata = ProbeMetadata<Metadata>;
+    type StoredMetadata = Metadata;
     type NativeValue<'a> = &'a ScalarValue;
     fn id(&self) -> ExtId {
         static ID: CachedId = CachedId::new("test.scalar_validation");
         *ID
     }
-    fn serialize_metadata(&self, _: &Metadata) -> VortexResult<Vec<u8>> {
+    fn serialize_metadata(&self, _: &Self::Metadata) -> VortexResult<Vec<u8>> {
         panic!("no metadata serialization")
     }
     fn deserialize_metadata(&self, _: &[u8]) -> VortexResult<Metadata> {
         panic!("no metadata deserialization")
     }
-    fn validate_dtype(_: &ExtDType<Self>) -> VortexResult<()> {
-        Ok(())
+    fn metadata_from_storage(
+        &self,
+        stored: Self::StoredMetadata,
+        storage: &DType,
+    ) -> VortexResult<Self::Metadata> {
+        Ok(ProbeMetadata { stored, storage: storage.clone() })
+    }
+    fn storage_dtype(metadata: &Self::Metadata) -> DType {
+        metadata.storage.clone()
     }
     fn unpack_native<'a>(
         dtype: &'a ExtDType<Self>,
         value: &'a ScalarValue,
     ) -> VortexResult<&'a ScalarValue> {
-        let metadata = dtype.metadata();
+        let metadata = &dtype.metadata().stored;
         metadata.events.lock().push(metadata.id);
         vortex_ensure!(!metadata.fail, "extension {} rejected value", metadata.id);
         Ok(value)
@@ -230,7 +239,7 @@ impl ExtVTable for Probe {
 }
 fn extension(dtype: DType, id: u8, fail: bool, events: &Arc<Mutex<Vec<u8>>>) -> DType {
     DType::Extension(
-        ExtDType::<Probe>::try_new(
+        ExtDType::<Probe>::try_from_storage(
             Metadata {
                 id,
                 fail,
@@ -363,7 +372,7 @@ fn lazy_fixture(kind: &str) -> DType {
         },
     );
     builder.finish_minimal(root);
-    DType::from_flatbuffer(
+    DType::malformed_lazy_fixture(
         FlatBuffer::align_from(builder.finished_data().to_vec()),
         &VortexSession::empty(),
     )

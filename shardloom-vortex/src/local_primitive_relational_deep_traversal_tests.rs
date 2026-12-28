@@ -181,7 +181,7 @@ fn check_ops(
 }
 
 fn run_vortex_array_small_stack_audit(depth: usize) {
-    use vortex::array::extension::datetime::{TimeUnit, Timestamp};
+    use vortex::extension::datetime::{TimeUnit, Timestamp};
     let session = VortexSession::default();
     let mut ctx = session.create_execution_ctx();
 

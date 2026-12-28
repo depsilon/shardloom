@@ -2,13 +2,27 @@
 // Original ShardLoom regression tests for dictionary extension metadata.
 
 use super::*;
+use arrow_schema::Field;
 use arrow_schema::{UnionMode, ffi::Flags};
 
+fn import(raw: &FFI_ArrowSchema) -> Result<arrow_schema::Schema> {
+    let field = super::import(raw)?;
+    let DataType::Struct(fields) = field.data_type() else {
+        panic!("expected test record schema");
+    };
+    Ok(arrow_schema::Schema::new(fields.clone()).with_metadata(field.metadata().clone()))
+}
+
+#[test]
+fn array_stream_preserves_dictionary_extension_metadata() {
+    let field = super::import(&dictionary(uuid())).unwrap();
+    assert_uuid(&field);
+}
+
 fn uuid() -> FFI_ArrowSchema {
-    FFI_ArrowSchema::try_new("w:16", vec![], None)
-        .unwrap()
-        .with_metadata([(EXTENSION_NAME, "arrow.uuid"), (EXTENSION_METADATA, "")])
-        .unwrap()
+    // SAFETY: this fixture is built by FFI_ArrowSchema::try_new in this crate.
+        unsafe { FFI_ArrowSchema::try_new("w:16", vec![], None)
+        .unwrap().with_metadata([(EXTENSION_NAME, "arrow.uuid"), (EXTENSION_METADATA, "")]).unwrap() }
 }
 
 fn dictionary(values: FFI_ArrowSchema) -> FFI_ArrowSchema {
@@ -21,10 +35,9 @@ fn dictionary(values: FFI_ArrowSchema) -> FFI_ArrowSchema {
 }
 
 fn schema(field: FFI_ArrowSchema) -> FFI_ArrowSchema {
-    FFI_ArrowSchema::try_new("+s", vec![field], None)
-        .unwrap()
-        .with_metadata([("table-note", "kept")])
-        .unwrap()
+    // SAFETY: this fixture is built by FFI_ArrowSchema::try_new in this crate.
+        unsafe { FFI_ArrowSchema::try_new("+s", vec![field], None)
+        .unwrap().with_metadata([("table-note", "kept")]).unwrap() }
 }
 
 fn assert_uuid(field: &Field) {
@@ -42,9 +55,8 @@ fn assert_uuid(field: &Field) {
 #[test]
 fn dictionary_values_preserve_extensions_and_field_attributes() {
     let raw = schema(
-        dictionary(uuid())
-            .with_metadata([("field-note", "also kept")])
-            .unwrap(),
+        // SAFETY: this fixture is built by FFI_ArrowSchema::try_new in this crate.
+        unsafe { dictionary(uuid()).with_metadata([("field-note", "also kept")]).unwrap() },
     );
     let imported = import(&raw).unwrap();
     assert_eq!(imported.metadata()["table-note"], "kept");
@@ -141,9 +153,8 @@ fn dictionary_struct_values_keep_child_extension_metadata() {
 #[test]
 fn matching_declarations_and_dictionary_chains_are_preserved() {
     let raw = schema(
-        dictionary(uuid())
-            .with_metadata([(EXTENSION_NAME, "arrow.uuid")])
-            .unwrap(),
+        // SAFETY: this fixture is built by FFI_ArrowSchema::try_new in this crate.
+        unsafe { dictionary(uuid()).with_metadata([(EXTENSION_NAME, "arrow.uuid")]).unwrap() },
     );
     assert_uuid(import(&raw).unwrap().field(0));
     let imported = import(&schema(dictionary(dictionary(uuid())))).unwrap();
@@ -164,7 +175,8 @@ fn conflicting_declarations_fail_instead_of_selecting_an_identity() {
         ],
         vec![(EXTENSION_METADATA, "")],
     ] {
-        let raw = schema(dictionary(uuid()).with_metadata(metadata).unwrap());
+        let raw = schema(// SAFETY: this fixture is built by FFI_ArrowSchema::try_new in this crate.
+        unsafe { dictionary(uuid()).with_metadata(metadata).unwrap() });
         assert!(
             import(&raw)
                 .unwrap_err()
@@ -184,10 +196,9 @@ fn unannotated_and_incomplete_declarations_are_not_inferred_or_erased() {
             .metadata()
             .is_empty()
     );
-    let incomplete = FFI_ArrowSchema::try_new("w:16", vec![], None)
-        .unwrap()
-        .with_metadata([(EXTENSION_METADATA, "unexpected")])
-        .unwrap();
+    let incomplete = // SAFETY: this fixture is built by FFI_ArrowSchema::try_new in this crate.
+        unsafe { FFI_ArrowSchema::try_new("w:16", vec![], None)
+        .unwrap().with_metadata([(EXTENSION_METADATA, "unexpected")]).unwrap() };
     let imported = import(&schema(dictionary(incomplete))).unwrap();
     assert!(!imported.field(0).metadata().contains_key(EXTENSION_NAME));
     assert_eq!(

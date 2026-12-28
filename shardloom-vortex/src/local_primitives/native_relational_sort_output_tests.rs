@@ -11,7 +11,7 @@ use shardloom_exec::{compute_pool::CancellationToken, live_memory::MemoryLease};
 use vortex::array::{
     IntoArray as _, VortexSessionExecute as _,
     arrays::fixed_size_list::FixedSizeListArraySlotsExt as _,
-    arrays::{DecimalArray, FixedSizeListArray, PrimitiveArray, StructArray},
+    arrays::{FixedSizeListArray, PrimitiveArray, StructArray},
     dtype::{DecimalDType, FieldNames},
     validity::Validity,
 };
@@ -202,11 +202,14 @@ fn adaptive_sort_keeps_unvalidated_payload_error_windows_under_pressure() {
         FieldNames::from(["key", "decimal", "float", "wide"]),
         vec![
             PrimitiveArray::from_iter(0..ROWS as u64).into_array(),
-            DecimalArray::from_option_iter(
-                (0..ROWS).map(|row| Some(if row == 31 { 1000_i128 } else { 1 })),
+            crate::native_provider_memory::decimal::fixture(
+                (0..ROWS)
+                    .map(|row| if row == 31 { 1000_i128 } else { 1 })
+                    .collect::<Vec<_>>()
+                    .into(),
                 DecimalDType::new(3, 0),
-            )
-            .into_array(),
+                Validity::AllValid,
+            ),
             PrimitiveArray::from_iter(
                 (0..ROWS).map(|row| if row == 0 { f64::NAN } else { 1.0_f64 }),
             )

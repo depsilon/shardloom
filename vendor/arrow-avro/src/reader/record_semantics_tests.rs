@@ -137,7 +137,13 @@ fn projected_empty_record_still_validates_each_omitted_field() {
         writer_projections: vec![FieldProjection::Skip(Skipper::Boolean)],
         default_injections: vec![].into(),
     };
-    let mut decoder = Decoder::Record(Fields::empty(), vec![], vec![], Some(projector), 0);
+    let mut decoder = Decoder::Record {
+        fields: Fields::empty(),
+        decoders: vec![],
+        defaults: vec![],
+        projector: Some(projector),
+        row_count: 0,
+    };
     let mut input = AvroCursor::new(&[0, 7, 1, 18]);
     let error = decoder.decode_run(&mut input, 3).unwrap_err().to_string();
     assert!(error.contains("boolean byte 7"), "{error}");

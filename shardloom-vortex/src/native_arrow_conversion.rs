@@ -793,17 +793,13 @@ mod tests {
     #[test]
     fn native_typed_payload_avro_decimal_metadata_must_match_its_exact_dtype() {
         let expected = Field::new("amount", DataType::Decimal128(38, 6), true);
-        let actual = expected.clone().with_metadata(
-            [
-                ("precision".into(), "38".into()),
-                ("scale".into(), "6".into()),
-            ]
-            .into(),
-        );
+        let actual = expected
+            .clone()
+            .with_metadata([("precision", "38"), ("scale", "6")]);
         assert!(avro_field_matches(&actual, &expected));
         for (key, value) in [("precision", "37"), ("scale", "5"), ("unknown", "x")] {
             let mut metadata = actual.metadata().clone();
-            metadata.insert(key.into(), value.into());
+            metadata.insert(key, value);
             assert!(!avro_field_matches(
                 &expected.clone().with_metadata(metadata),
                 &expected

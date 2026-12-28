@@ -31,12 +31,10 @@ fn native_spatial_metadata_roundtrip_canonical_crs_and_edge_identity() {
             let declared = dtype(parsed.clone(), physical(kind)).unwrap();
             assert_eq!(metadata(&declared), Some(&parsed));
             assert_eq!(storage(&declared), Some(&physical(kind)));
-            let bytes = match kind {
-                Kind::Point => Point::default().serialize_metadata(&parsed),
-                Kind::LineString => LineString::default().serialize_metadata(&parsed),
-                Kind::Polygon => Polygon::default().serialize_metadata(&parsed),
-            }
-            .unwrap();
+            let DType::Extension(extension) = &declared else {
+                unreachable!()
+            };
+            let bytes = extension.serialize_metadata().unwrap();
             let restored = match kind {
                 Kind::Point => Point::default().deserialize_metadata(&bytes),
                 Kind::LineString => LineString::default().deserialize_metadata(&bytes),
@@ -56,7 +54,10 @@ fn native_spatial_metadata_roundtrip_canonical_crs_and_edge_identity() {
     assert!(Point::default().deserialize_metadata(&[0xff]).is_err());
     assert!(
         Point::default()
-            .serialize_metadata(&Metadata::parse(Kind::Polygon, "{}").unwrap())
+            .serialize_metadata(&crate::native_extensions::Declaration {
+                logical: Metadata::parse(Kind::Polygon, "{}").unwrap(),
+                storage: physical(Kind::Point),
+            })
             .is_err()
     );
 }

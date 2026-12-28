@@ -1,11 +1,11 @@
 use super::*;
 use vortex::array::{
     IntoArray as _, VortexSessionExecute as _,
-    arrays::{DictArray, ExtensionArray, VarBinArray},
+    arrays::{DecimalArray, DictArray, ExtensionArray, VarBinArray},
     dtype::Nullability,
-    extension::datetime::{Date, TimeUnit, Timestamp},
     validity::Validity,
 };
+use vortex::extension::datetime::{Date, TimeUnit, Timestamp};
 
 fn key(array: &ArrayRef, memory: &LiveMemoryPool) -> KeyColumn {
     KeyColumn::new(
@@ -253,12 +253,11 @@ fn native_typed_keys_decimal_equality_is_exact_across_physical_widths() {
 #[test]
 fn native_typed_keys_invalid_decimal_is_fallible_and_hidden_null_storage_is_ignored() {
     let memory = LiveMemoryPool::new(4096).unwrap();
-    let values = DecimalArray::new(
+    let values = crate::native_provider_memory::decimal::fixture(
         vec![9i128, 10, i128::MIN].into(),
         DecimalDType::new(1, 0),
         Validity::from_iter([true, true, false]),
-    )
-    .into_array();
+    );
     let column = key(&values, &memory);
     assert_eq!(
         column.cell(0).unwrap(),

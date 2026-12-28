@@ -12,7 +12,7 @@ use vortex::{
     },
     arrow::{
         ArrowExport, ArrowExportOptions, ArrowExportVTable, ArrowImport, ArrowImportVTable,
-        ArrowSession, ArrowSessionExt as _,
+        ArrowSession, ArrowSessionExt as _, ExecuteArrowExt as _,
     },
     error::{VortexResult, vortex_ensure, vortex_err},
     session::{
@@ -95,7 +95,7 @@ pub(crate) fn admitted(field: &Field) -> bool {
 pub(crate) fn field(name: &str, dtype: &DType) -> VortexResult<Field> {
     let metadata =
         super::metadata(dtype).ok_or_else(|| vortex_err!("spatial metadata is absent"))?;
-    let physical = ArrowSession::default()
+    let physical = crate::native_extensions::physical_arrow()
         .to_arrow_field(name, super::storage(dtype).expect("typed spatial storage"))?;
     let mut fields = HashMap::from([(NAME.into(), metadata.kind().id().into())]);
     if metadata.as_str() != "{}" {
@@ -114,7 +114,7 @@ pub(crate) fn dtype(field: &Field) -> VortexResult<DType> {
             kind(field).expect("admitted spatial field"),
             field.metadata().get(META).map_or("{}", String::as_str),
         )?,
-        ArrowSession::default().from_arrow_field(&physical)?,
+        crate::native_extensions::physical_arrow().from_arrow_field(&physical)?,
     )
 }
 impl ArrowImportVTable for SpatialArrow {
@@ -191,11 +191,10 @@ impl ArrowExportVTable for SpatialArrow {
             target.is_nullable(),
         );
         Ok(ArrowExport::Exported(
-            ArrowSession::default().exporter(options).execute_arrow(
-                extension.storage_array().clone(),
-                Some(&physical),
-                ctx,
-            )?,
+            extension
+                .storage_array()
+                .clone()
+                .execute_arrow_with_options(Some(&physical), options, ctx)?,
         ))
     }
 }

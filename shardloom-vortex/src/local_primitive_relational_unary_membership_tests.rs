@@ -432,10 +432,14 @@ fn unary_membership_private_payload_movement_preserves_unobserved_float_values()
 
 #[test]
 fn unary_membership_prefix_limit_skips_invalid_keys_but_future_policies_observe_them() {
-    use vortex::array::{arrays::DecimalArray, dtype::DecimalDType};
+    use vortex::array::dtype::DecimalDType;
     let array = StructArray::new(
         FieldNames::from(["key"]),
-        vec![DecimalArray::from_iter([1_i128, 999, 2], DecimalDType::new(2, 0)).into_array()],
+        vec![crate::native_provider_memory::decimal::fixture(
+            vortex::buffer::Buffer::copy_from([1_i128, 999, 2]),
+            DecimalDType::new(2, 0),
+            Validity::NonNullable,
+        )],
         3,
         Validity::NonNullable,
     )

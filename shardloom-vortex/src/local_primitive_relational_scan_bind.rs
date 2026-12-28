@@ -580,7 +580,7 @@ impl Binder<'_> {
                     // original predicates' binding credits cover these borrowed
                     // expression handles and the overlapping balanced tree.
                     plan.filter = Some(match plan.filter.take() {
-                        Some(prior) => vortex::array::expr::and_collect(
+                        Some(prior) => vortex::expr::and_collect(
                             vortex::expr::forms::conjuncts(&prior)
                                 .into_iter()
                                 .chain(std::iter::once(filter)),

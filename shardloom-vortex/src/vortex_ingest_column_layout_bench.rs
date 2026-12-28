@@ -8,6 +8,7 @@ use crate::resident_session::read_observer::{
 use serde_json::{Value, json};
 use shardloom_exec::live_memory::Budgeted;
 use std::time::Duration;
+use vortex::expr::ArrayExprExt as _;
 use vortex::{
     array::memory::HostMemorySessionExt as _,
     expr::{get_item, gt_eq, lit, root, select},

@@ -11,7 +11,7 @@ use vortex::{
         },
         scalar::ScalarValue,
     },
-    error::{VortexResult, vortex_ensure, vortex_err},
+    error::{VortexResult, vortex_err},
     session::registry::CachedId,
 };
 
@@ -20,8 +20,7 @@ pub(crate) struct Duration;
 
 impl Duration {
     pub(crate) fn new(unit: TemporalUnit, nullable: Nullability) -> ExtDType<Self> {
-        ExtDType::try_new(unit, DType::Primitive(PType::I64, nullable))
-            .expect("duration has fixed signed-64-bit storage")
+        ExtDType::try_new(unit, nullable).expect("duration has fixed signed-64-bit storage")
     }
 }
 
@@ -35,6 +34,7 @@ impl fmt::Display for DurationValue {
 
 impl ExtVTable for Duration {
     type Metadata = TemporalUnit;
+    type StoredMetadata = Self::Metadata;
     type NativeValue<'a> = DurationValue;
 
     fn id(&self) -> ExtId {
@@ -65,12 +65,16 @@ impl ExtVTable for Duration {
         })
     }
 
-    fn validate_dtype(dtype: &ExtDType<Self>) -> VortexResult<()> {
-        vortex_ensure!(
-            matches!(dtype.storage_dtype(), DType::Primitive(PType::I64, _)),
-            "ShardLoom duration storage must be signed 64-bit ticks"
-        );
-        Ok(())
+    fn metadata_from_storage(
+        &self,
+        stored: Self::StoredMetadata,
+        _: &DType,
+    ) -> VortexResult<Self::Metadata> {
+        Ok(stored)
+    }
+
+    fn storage_dtype(_: &Self::Metadata) -> DType {
+        DType::Primitive(PType::I64, vortex::array::dtype::Nullability::Nullable)
     }
 
     fn unpack_native<'a>(

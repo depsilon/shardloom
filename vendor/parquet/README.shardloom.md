@@ -5,7 +5,7 @@ for the row-number and row-group-index readers. This accommodates the reviewed
 same-version `DataType` destructor without changing their returned data types,
 values or read behavior.
 
-This is the `parquet` 59.3.2 registry source with the following local corrections. Normal and
+This is the `parquet` 60.2.0 registry source with the following local corrections. Normal and
 development Zstandard dependencies are pinned to `=0.14.3`, and `publish = false` prevents
 publishing this local provider. Source and preserved license files come from the SHA-256 verified
 crates.io archive.
@@ -59,7 +59,7 @@ remain selected. Optional async, CRC, encryption and variant capabilities are
 not enabled by this recipe. Disabled-encryption rejection tests still run.
 
 The fixture directories `test/parquet-testing/{data,bad_data}` and
-`test/arrow-testing/data/parquet` come from Arrow 59.3.2's pinned upstream test
+`test/arrow-testing/data/parquet` come from Arrow 60.2.0's pinned upstream test
 repositories. Their Apache licenses, exact commits and per-file Git/SHA-256
 identities are retained in `upstream-provenance.json`. The runner sets both
 `PARQUET_TEST_DATA` and `ARROW_TEST_DATA` to those committed inputs. One corrupt

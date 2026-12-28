@@ -2,12 +2,10 @@
 
 use super::*;
 use vortex::{
-    array::{
-        arrays::{BoolArray, ConstantArray, bool::BoolArrayExt as _},
-        expr::{get_item, like, lit, not_like, root},
-        scalar_fn::fns::like::{Like, LikeKernel, LikeOptions},
-    },
+    array::arrays::{BoolArray, ConstantArray, bool::BoolArrayExt as _},
     encodings::fsst::{FSST, fsst_compress, fsst_train_compressor},
+    expr::{get_item, like, lit, not_like, root},
+    functions::like::{Like, LikeKernel, LikeOptions},
 };
 
 const SELECTED: [&str; 2] = ["Title", "URL"];

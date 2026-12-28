@@ -16,8 +16,9 @@ fn failed(message: impl std::fmt::Display) -> ShardLoomError {
 }
 
 fn contains(root: &Field) -> bool {
-    let mut stack = vec![root];
-    while let Some(field) = stack.pop() {
+    let mut next = Some(root);
+    let mut stack = Vec::new();
+    while let Some(field) = next.take().or_else(|| stack.pop()) {
         if field
             .metadata()
             .get(NAME)

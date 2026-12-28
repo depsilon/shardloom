@@ -17,10 +17,10 @@ use vortex::{
         arrays::{BoolArray, ConstantArray, PrimitiveArray, VarBinArray, bool::BoolArrayExt as _},
         dtype::{DType, Nullability},
         scalar::Scalar,
-        scalar_fn::fns::like::{LikeKernel, LikeOptions},
     },
     buffer::Buffer,
     encodings::fsst::FSST,
+    functions::like::{LikeKernel, LikeOptions},
     session::VortexSession,
 };
 

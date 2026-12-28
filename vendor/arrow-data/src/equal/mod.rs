@@ -1,19 +1,7 @@
-// Licensed to the Apache Software Foundation (ASF) under one
-// or more contributor license agreements.  See the NOTICE file
-// distributed with this work for additional information
-// regarding copyright ownership.  The ASF licenses this file
-// to you under the Apache License, Version 2.0 (the
-// "License"); you may not use this file except in compliance
-// with the License.  You may obtain a copy of the License at
-//
-//   http://www.apache.org/licenses/LICENSE-2.0
-//
-// Unless required by applicable law or agreed to in writing,
-// software distributed under the License is distributed on an
-// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
-// KIND, either express or implied.  See the License for the
-// specific language governing permissions and limitations
-// under the License.
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
+// SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
+// Modified by ShardLoom. See README.shardloom.md for the local changes.
 
 //! Module containing functionality to compute array equality.
 //! This module uses [ArrayData] and does not
@@ -55,7 +43,7 @@ use list::{push_list_equal_kind, step_list_null_rows_kind};
 use null::null_equal;
 use primitive::primitive_equal;
 use structure::{push_struct_equal, step_struct_children, step_struct_null_rows};
-use union::{push_union_equal, step_dense_union_rows, step_sparse_union_children};
+use union::{push_union_equal, step_dense_union_rows, step_sparse_union_runs};
 use variable_size::variable_sized_equal;
 
 #[derive(Clone, Copy)]
@@ -104,9 +92,9 @@ enum EqualFrame<'a> {
         slice: EqualSlice<'a>,
         row_idx: usize,
     },
-    SparseUnionChildren {
+    SparseUnionRuns {
         slice: EqualSlice<'a>,
-        child_idx: usize,
+        row_idx: usize,
     },
     RunEndStepper(RunEqualStepper<'a>),
 }
@@ -263,8 +251,8 @@ pub fn equal(lhs: &ArrayData, rhs: &ArrayData) -> bool {
             EqualFrame::DenseUnionRows { slice, row_idx } => {
                 step_dense_union_rows(slice, row_idx, &mut stack)
             }
-            EqualFrame::SparseUnionChildren { slice, child_idx } => {
-                step_sparse_union_children(slice, child_idx, &mut stack)
+            EqualFrame::SparseUnionRuns { slice, row_idx } => {
+                step_sparse_union_runs(slice, row_idx, &mut stack)
             }
             EqualFrame::RunEndStepper(stepper) => step_run_equal(stepper, &mut stack),
         };

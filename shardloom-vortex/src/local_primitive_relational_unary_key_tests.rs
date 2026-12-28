@@ -239,7 +239,7 @@ fn unary_key_reuse_short_exact_framing_and_long_shared_prefixes() {
 
 #[test]
 fn unary_key_reuse_defers_only_proved_duplicate_payloads() {
-    use vortex::array::{arrays::DecimalArray, dtype::DecimalDType};
+    use vortex::array::dtype::DecimalDType;
 
     let run = |keep, payload: ArrayRef| {
         let rows = payload.len();
@@ -262,11 +262,13 @@ fn unary_key_reuse_defers_only_proved_duplicate_payloads() {
     };
     for keep in [Keep::Last, Keep::AllDuplicates] {
         let bad = |i| {
-            DecimalArray::from_iter(
-                (0..1024).map(|n| if n == i { 999_i128 } else { 1 }),
+            crate::native_provider_memory::decimal::fixture(
+                (0..1024)
+                    .map(|n| if n == i { 999_i128 } else { 1 })
+                    .collect(),
                 DecimalDType::new(2, 0),
+                Validity::NonNullable,
             )
-            .into_array()
         };
         let error = run(keep, bad(0)).unwrap_err().to_string();
         assert!(error.contains("precision"), "{error}");

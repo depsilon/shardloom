@@ -14,10 +14,10 @@ use vortex_array::scalar::Scalar;
 use vortex_array::{ArrayRef, ExecutionCtx, IntoArray};
 use vortex_error::VortexResult;
 
-use super::ArrowExporter;
+use super::{ArrowExportOptions, ExecuteArrowExt};
 
 pub(super) fn export(
-    exporter: &ArrowExporter<'_>,
+    options: &ArrowExportOptions,
     array: &ArrayRef,
     target: &Field,
     ctx: &mut ExecutionCtx,
@@ -45,7 +45,7 @@ pub(super) fn export(
         } else {
             chunk.clone()
         };
-        arrays.push(exporter.execute_arrow(chunk, Some(target), ctx)?);
+        arrays.push(chunk.execute_arrow_with_options(Some(target), options, ctx)?);
         offset = end;
     }
     if arrays.is_empty() {
@@ -65,7 +65,9 @@ pub(super) fn export(
             }
             None => core,
         };
-        return exporter.execute_arrow(empty, Some(target), ctx).map(Some);
+        return empty
+            .execute_arrow_with_options(Some(target), options, ctx)
+            .map(Some);
     }
     if arrays.len() == 1 {
         return Ok(arrays.pop());
@@ -95,7 +97,7 @@ mod tests {
     use vortex_session::registry::{CachedId, Id};
 
     use super::*;
-    use crate::{ArrowExport, ArrowExportOptions, ArrowExportVTable, ArrowSession};
+    use crate::{ArrowExport, ArrowExportVTable, ArrowSession, ArrowSessionExt};
 
     static ID: CachedId = CachedId::new("shardloom.test.variant-chunks");
 
@@ -157,7 +159,7 @@ mod tests {
 
     fn field() -> Field {
         Field::new("payload", DataType::Int32, true)
-            .with_metadata([("ARROW:extension:name".into(), ID.to_string())].into())
+            .with_metadata([("ARROW:extension:name".to_string(), ID.to_string())])
     }
 
     fn constant(value: i32, len: usize) -> ArrayRef {
@@ -170,9 +172,10 @@ mod tests {
 
     #[test]
     fn variant_chunk_export_keeps_order_and_canonical_shredded_coordinates() {
-        let arrow = ArrowSession::default();
-        arrow.register_exporter(Arc::new(LeafExporter));
         let mut ctx = VortexSession::empty().create_execution_ctx();
+        ctx.session()
+            .arrow()
+            .register_exporter(Arc::new(LeafExporter));
         for (chunks, expected) in [
             (vec![constant(7, 3)], vec![7, 7, 7]),
             (
@@ -183,8 +186,9 @@ mod tests {
             let core = ChunkedArray::try_new(chunks, DType::Variant(Nullability::NonNullable))
                 .unwrap()
                 .into_array();
-            let output = arrow
-                .execute_arrow(core.clone(), Some(&field()), &mut ctx)
+            let output = core
+                .clone()
+                .execute_arrow(Some(&field()), &mut ctx)
                 .unwrap();
             assert_eq!(
                 output.as_any().downcast_ref::<Int32Array>().unwrap(),
@@ -197,9 +201,7 @@ mod tests {
             )
             .unwrap()
             .into_array();
-            let output = arrow
-                .execute_arrow(array, Some(&field()), &mut ctx)
-                .unwrap();
+            let output = array.execute_arrow(Some(&field()), &mut ctx).unwrap();
             assert_eq!(
                 output.as_any().downcast_ref::<Int32Array>().unwrap(),
                 &Int32Array::from(values)
@@ -210,25 +212,27 @@ mod tests {
     #[test]
     fn variant_empty_chunks_still_visit_registered_target_admission() {
         let mut ctx = VortexSession::empty().create_execution_ctx();
+        ctx.session()
+            .arrow()
+            .register_exporter(Arc::new(LeafExporter));
         for nullability in [Nullability::Nullable, Nullability::NonNullable] {
             let empty = ChunkedArray::try_new(Vec::new(), DType::Variant(nullability))
                 .unwrap()
                 .into_array();
-            let arrow = ArrowSession::default();
-            arrow.register_exporter(Arc::new(LeafExporter));
             for array in [
                 empty.clone(),
                 VariantArray::try_new(empty, None).unwrap().into_array(),
             ] {
-                let output = arrow
-                    .execute_arrow(array.clone(), Some(&field()), &mut ctx)
+                let output = array
+                    .clone()
+                    .execute_arrow(Some(&field()), &mut ctx)
                     .unwrap();
                 assert!(output.is_empty());
                 assert_eq!(output.data_type(), &DataType::Int32);
                 let bad_target = field().with_data_type(DataType::Float64);
                 assert!(
-                    arrow
-                        .execute_arrow(array, Some(&bad_target), &mut ctx)
+                    array
+                        .execute_arrow(Some(&bad_target), &mut ctx)
                         .unwrap_err()
                         .to_string()
                         .contains("unsupported target")

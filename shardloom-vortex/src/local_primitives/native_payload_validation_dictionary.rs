@@ -11,11 +11,12 @@ use vortex::{
     array::{
         ArrayRef, ExecutionCtx, IntoArray, VortexSessionExecute as _,
         arrays::{
-            Dict, DictArray, Primitive, PrimitiveArray, VarBinView, VarBinViewArray,
-            dict::DictArraySlotsExt as _,
+            Dict, DictArray, Primitive, PrimitiveArray, Slice, VarBinView, VarBinViewArray,
+            dict::DictArraySlotsExt as _, slice::SliceArraySlotsExt as _,
         },
         dtype::DType,
         memory::{HostAllocatorRef, HostMemorySessionExt as _},
+        optimizer::ArrayOptimizer as _,
     },
     encodings::fastlanes::BitPacked,
     layout::arrays::shared::Shared,
@@ -26,6 +27,67 @@ mod codes;
 
 #[cfg(all(test, debug_assertions))]
 use crate::local_primitives::native_relational_observation::record;
+
+/// Resolve only the integer positions of a sliced dictionary. A generic
+/// columnar execution could dereference malformed, masked-out labels before
+/// the selected codes have passed the domain check.
+pub(in super::super::super) fn expose_codes(
+    column: &ArrayRef,
+    context: &NativeExecutionContext<'_>,
+) -> Result<Option<ArrayRef>> {
+    expose_dictionary_codes(column, context.native_session(), context.cancellation())
+}
+
+/// Key preparation and payload validation must see the same code window.
+pub(in crate::local_primitives) fn expose_dictionary_codes(
+    column: &ArrayRef,
+    kernels: &impl vortex::array::optimizer::AsOptimizerKernels,
+    cancellation: &shardloom_exec::compute_pool::CancellationToken,
+) -> Result<Option<ArrayRef>> {
+    if !matches!(column.dtype(), DType::Utf8(_) | DType::Binary(_)) {
+        return Ok(None);
+    }
+    if !column.is::<Slice>()
+        && !column
+            .as_opt::<Dict>()
+            .is_some_and(|dict| dict.codes().is::<Slice>())
+    {
+        return Ok(None);
+    }
+    let mut source = column.clone();
+    let mut start = 0_usize;
+    while let Some(slice) = source.as_opt::<Slice>() {
+        cancellation.check()?;
+        start = start
+            .checked_add(slice.slice_range().start)
+            .ok_or_else(|| {
+                crate::local_primitives::native_relational_batch::failed(
+                    "dictionary slice offset overflow",
+                )
+            })?;
+        source = slice.child().clone();
+    }
+    let Some(dict) = source.as_opt::<Dict>() else {
+        return Ok(None);
+    };
+    let end = start
+        .checked_add(column.len())
+        .filter(|&end| end <= dict.codes().len())
+        .ok_or_else(|| {
+            crate::local_primitives::native_relational_batch::failed(
+                "dictionary slice exceeds codes",
+            )
+        })?;
+    let codes = dict
+        .codes()
+        .slice(start..end)
+        .map_err(vortex_error)?
+        .optimize_ctx(kernels)
+        .map_err(vortex_error)?;
+    DictArray::try_new(codes, dict.values().clone())
+        .map(|dict| Some(dict.into_array()))
+        .map_err(vortex_error)
+}
 
 enum Selection {
     Referenced(codes::References),

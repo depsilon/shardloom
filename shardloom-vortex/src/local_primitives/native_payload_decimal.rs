@@ -13,8 +13,7 @@ use crate::{
 use vortex::{
     array::{
         arrays::{
-            Chunked, Decimal, DecimalArray, Dict, Filter, chunked::ChunkedArrayExt as _,
-            decimal::DecimalArrayExt as _, dict::DictArraySlotsExt as _,
+            Chunked, Dict, Filter, chunked::ChunkedArrayExt as _, dict::DictArraySlotsExt as _,
             filter::FilterArraySlotsExt as _,
         },
         dtype::{DecimalType, PrecisionScale},
@@ -39,7 +38,10 @@ fn narrow_part(column: &ArrayRef) -> Option<ArrayRef> {
         return None;
     }
     let parts = column.as_opt::<DecimalByteParts>()?;
-    let msp = parts.msp();
+    // A single signed coefficient may be widened to the decimal's logical
+    // width. Inspect its stored child without executing it. The ordinary
+    // residency or selected-code proof below still has to succeed.
+    let msp = vortex::array::arrays::WidenArray::to_stored_integer(parts.msp());
     let DType::Primitive(physical, _) = msp.dtype() else {
         return None;
     };
@@ -51,7 +53,7 @@ fn narrow_part(column: &ArrayRef) -> Option<ArrayRef> {
     {
         return None;
     }
-    Some(msp.clone())
+    Some(msp)
 }
 
 fn resident_part(msp: &ArrayRef) -> bool {
@@ -157,7 +159,7 @@ struct Part {
 }
 
 fn coefficients(source: &ArrayRef) -> Option<Buffer<i128>> {
-    let leaf = source.as_opt::<Decimal>()?;
+    let leaf = crate::native_provider_memory::decimal::Leaf::bind(source)?;
     if leaf.values_type() != DecimalType::I128
         || leaf.buffer_handle().as_host_opt()?.len() != source.len().checked_mul(16)?
         || !matches!(leaf.validity().ok()?, Validity::NonNullable)
@@ -187,7 +189,7 @@ pub(super) fn try_copy(
     policy: CopyPolicy,
     scope: Scope<'_>,
     allocator: &HostAllocatorRef,
-) -> Result<Option<DecimalArray>> {
+) -> Result<Option<ArrayRef>> {
     let DType::Decimal(decimal, _) = dtype else {
         return Ok(None);
     };
@@ -278,11 +280,7 @@ struct DecimalCopy<'a> {
 }
 
 impl DecimalCopy<'_> {
-    fn selected(
-        self,
-        leaf: &ArrayRef,
-        range: std::ops::Range<usize>,
-    ) -> Result<Option<DecimalArray>> {
+    fn selected(self, leaf: &ArrayRef, range: std::ops::Range<usize>) -> Result<Option<ArrayRef>> {
         let Self {
             rows, dtype, scope, ..
         } = self;
@@ -355,7 +353,7 @@ impl DecimalCopy<'_> {
         self,
         len: usize,
         mut coefficient: impl FnMut(usize) -> Result<i128>,
-    ) -> Result<DecimalArray> {
+    ) -> Result<ArrayRef> {
         let Self {
             rows,
             dtype,
@@ -404,7 +402,7 @@ impl DecimalCopy<'_> {
             }
         });
         scope.check_cancelled()?;
-        DecimalArray::try_new(
+        crate::native_provider_memory::decimal::from_buffer(
             Buffer::<i128>::from_byte_buffer(output.freeze()),
             *decimal,
             Validity::NonNullable,

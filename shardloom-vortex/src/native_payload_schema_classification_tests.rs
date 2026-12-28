@@ -5,11 +5,11 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     sync::Arc,
 };
+use vortex::extension::datetime::{TimeUnit, Timestamp};
 use vortex::{
     VortexSessionDefault as _,
     array::{
         dtype::{Nullability, PType, StructFields, UnionVariants, extension::ExtDType},
-        extension::datetime::{TimeUnit, Timestamp},
         flatbuffers::{FlatBuffer, WriteFlatBufferExt as _},
         memory::HostMemorySessionExt as _,
     },
@@ -30,7 +30,7 @@ fn extension_leaves() -> Vec<DType> {
     vec![
         DType::Extension(Timestamp::new(TimeUnit::Nanoseconds, Nullability::Nullable).erased()),
         DType::Extension(
-            ExtDType::<crate::native_tensor::FixedShapeTensor>::try_new(
+            ExtDType::<crate::native_tensor::FixedShapeTensor>::try_from_storage(
                 crate::native_tensor::Metadata::parse(r#"{"shape":[2]}"#).unwrap(),
                 fixed.clone(),
             )
@@ -38,7 +38,7 @@ fn extension_leaves() -> Vec<DType> {
             .erased(),
         ),
         DType::Extension(
-            ExtDType::<crate::native_embedding::Embedding>::try_new(
+            ExtDType::<crate::native_embedding::Embedding>::try_from_storage(
                 crate::native_embedding::Metadata::parse(r#"{"version":1}"#).unwrap(),
                 fixed,
             )
@@ -46,7 +46,7 @@ fn extension_leaves() -> Vec<DType> {
             .erased(),
         ),
         DType::Extension(
-            ExtDType::<crate::native_variable_tensor::VariableShapeTensor>::try_new(
+            ExtDType::<crate::native_variable_tensor::VariableShapeTensor>::try_from_storage(
                 crate::native_variable_tensor::Metadata::parse("{}").unwrap(),
                 record([
                     (

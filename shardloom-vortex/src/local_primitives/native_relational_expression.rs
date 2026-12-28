@@ -580,6 +580,7 @@ impl Expression {
         completed: Option<&[ArrayRef]>,
     ) -> Result<ArrayRef> {
         if matches!(function, scalar::Function::ListLength) {
+            use vortex::expr::ArrayExprExt as _;
             let array = args[0].evaluate_in_scope(input, context, completed)?;
             if array.dtype() == &DType::Null {
                 return cast(&array, &self.dtype, context);

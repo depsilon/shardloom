@@ -18,7 +18,7 @@ use vortex::{
     },
     arrow::{
         ArrowExport, ArrowExportOptions, ArrowExportVTable, ArrowImport, ArrowImportVTable,
-        ArrowSession, ArrowSessionExt as _,
+        ArrowSession, ArrowSessionExt as _, ExecuteArrowExt as _,
     },
     error::{VortexResult, vortex_ensure, vortex_err},
     session::{VortexSession, registry::Id},
@@ -77,8 +77,11 @@ fn dtype(field: &Field) -> VortexResult<DType> {
         "invalid Arrow binary-object extension or storage"
     );
     Ok(DType::Extension(
-        ExtDType::<BinaryObjectType>::try_new(Metadata, DType::Binary(field.is_nullable().into()))?
-            .erased(),
+        ExtDType::<BinaryObjectType>::try_from_storage(
+            Metadata,
+            DType::Binary(field.is_nullable().into()),
+        )?
+        .erased(),
     ))
 }
 
@@ -143,11 +146,10 @@ impl ArrowExportVTable for BinaryObjectArrow {
         );
         let extension = array.execute::<ExtensionArray>(ctx)?;
         let physical = Field::new(target.name(), DataType::Binary, target.is_nullable());
-        let exported = ArrowSession::default().exporter(options).execute_arrow(
-            extension.storage_array().clone(),
-            Some(&physical),
-            ctx,
-        )?;
+        let exported = extension
+            .storage_array()
+            .clone()
+            .execute_arrow_with_options(Some(&physical), options, ctx)?;
         Ok(ArrowExport::Exported(exported))
     }
 }
@@ -198,9 +200,8 @@ mod tests {
                     .unwrap(),
                 target
             );
-            let output = session
-                .arrow()
-                .execute_arrow(native, Some(&target), &mut session.create_execution_ctx())
+            let output = native
+                .execute_arrow(Some(&target), &mut session.create_execution_ctx())
                 .unwrap();
             let output = output.as_any().downcast_ref::<BinaryArray>().unwrap();
             let input = input.as_any().downcast_ref::<BinaryArray>().unwrap();

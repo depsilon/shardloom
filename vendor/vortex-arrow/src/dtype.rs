@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright the Vortex contributors
+// Modified by ShardLoom. See README.shardloom.md for the local changes.
 
 //! Convert between Vortex [`vortex_array::dtype::DType`] and Apache Arrow [`arrow_schema::DataType`].
 //!
@@ -29,18 +30,19 @@ use vortex_array::dtype::FieldName;
 use vortex_array::dtype::Nullability;
 use vortex_array::dtype::PType;
 use vortex_array::dtype::StructFields;
-use vortex_array::extension::datetime::AnyTemporal;
-use vortex_array::extension::datetime::Date;
-use vortex_array::extension::datetime::TemporalMetadata;
-use vortex_array::extension::datetime::Time;
-use vortex_array::extension::datetime::TimeUnit;
-use vortex_array::extension::datetime::Timestamp;
 use vortex_error::VortexResult;
 use vortex_error::vortex_bail;
 use vortex_error::vortex_ensure;
 use vortex_error::vortex_ensure_eq;
 use vortex_error::vortex_err;
 use vortex_error::vortex_panic;
+use vortex_temporal::datetime::AnyTemporal;
+use vortex_temporal::datetime::Date;
+use vortex_temporal::datetime::Duration;
+use vortex_temporal::datetime::TemporalMetadata;
+use vortex_temporal::datetime::Time;
+use vortex_temporal::datetime::TimeUnit;
+use vortex_temporal::datetime::Timestamp;
 
 /// Convert an Arrow [`ArrowTimeUnit`] to a Vortex [`TimeUnit`].
 pub(crate) fn from_arrow_time_unit(value: ArrowTimeUnit) -> TimeUnit {
@@ -139,7 +141,10 @@ enum ToArrowFrame {
     },
 }
 
-fn from_arrow_leaf_data_type(data_type: &DataType, nullability: Nullability) -> VortexResult<DType> {
+fn from_arrow_leaf_data_type(
+    data_type: &DataType,
+    nullability: Nullability,
+) -> VortexResult<DType> {
     if data_type.is_integer() || data_type.is_floating() {
         return Ok(DType::Primitive(ptype_from_arrow(data_type)?, nullability));
     }
@@ -157,6 +162,9 @@ fn from_arrow_leaf_data_type(data_type: &DataType, nullability: Nullability) -> 
         DataType::Binary | DataType::LargeBinary | DataType::BinaryView => {
             DType::Binary(nullability)
         }
+        DataType::FixedSizeBinary(width) => {
+            DType::FixedSizeBinary(from_arrow_fixed_size_binary_width(*width)?, nullability)
+        }
         DataType::Date32 => DType::Extension(Date::new(TimeUnit::Days, nullability).erased()),
         DataType::Date64 => {
             DType::Extension(Date::new(TimeUnit::Milliseconds, nullability).erased())
@@ -168,6 +176,9 @@ fn from_arrow_leaf_data_type(data_type: &DataType, nullability: Nullability) -> 
             Timestamp::try_new_with_tz(from_arrow_time_unit(*unit), tz.clone(), nullability)?
                 .erased(),
         ),
+        DataType::Duration(unit) => {
+            DType::Extension(Duration::new(from_arrow_time_unit(*unit), nullability).erased())
+        }
         _ => vortex_bail!("Arrow data type not supported: {data_type:?}"),
     })
 }
@@ -403,6 +414,9 @@ fn to_data_type_naive_leaf(dtype: &DType) -> VortexResult<DataType> {
         }
         DType::Utf8(_) => DataType::Utf8View,
         DType::Binary(_) => DataType::BinaryView,
+        DType::FixedSizeBinary(width, _) => {
+            DataType::FixedSizeBinary(to_arrow_fixed_size_binary_width(*width)?)
+        }
         DType::Union(..) => vortex_bail!("TODO(connor)[Union]: unimplemented"),
         DType::Variant(_) => vortex_bail!(
             "DType::Variant requires Arrow Field metadata; use to_arrow_schema or a Field helper"
@@ -433,6 +447,9 @@ fn to_data_type_naive_leaf(dtype: &DType) -> VortexResult<DataType> {
                             vortex_panic!("Invalid TimeUnit {} for {}", unit, ext_dtype.id())
                         }
                     },
+                    TemporalMetadata::Duration(unit) => {
+                        DataType::Duration(to_arrow_time_unit(*unit)?)
+                    }
                 });
             }
 
@@ -441,6 +458,18 @@ fn to_data_type_naive_leaf(dtype: &DType) -> VortexResult<DataType> {
         DType::List(..) | DType::FixedSizeList(..) | DType::Map(..) | DType::Struct(..) => {
             unreachable!("container dtypes are handled iteratively")
         }
+    })
+}
+
+pub(crate) fn from_arrow_fixed_size_binary_width(width: i32) -> VortexResult<u32> {
+    u32::try_from(width).map_err(|_| {
+        vortex_err!("Arrow FixedSizeBinary byte width must be non-negative, got {width}")
+    })
+}
+
+pub(crate) fn to_arrow_fixed_size_binary_width(width: u32) -> VortexResult<i32> {
+    i32::try_from(width).map_err(|_| {
+        vortex_err!("FixedSizeBinary byte width must fit in Arrow's i32 range, got {width}")
     })
 }
 
@@ -500,9 +529,8 @@ pub(crate) fn to_data_type_naive(dtype: &DType) -> VortexResult<DataType> {
             };
             match frame {
                 ToArrowFrame::List { nullable } => {
-                    completed = DataType::List(FieldRef::new(Field::new_list_field(
-                        completed, nullable,
-                    )));
+                    completed =
+                        DataType::List(FieldRef::new(Field::new_list_field(completed, nullable)));
                 }
                 ToArrowFrame::FixedSizeList { size, nullable } => {
                     completed = DataType::FixedSizeList(
@@ -576,9 +604,10 @@ mod test {
     use vortex_array::dtype::Nullability;
     use vortex_array::dtype::PType;
     use vortex_array::dtype::StructFields;
+    use vortex_session::VortexSession;
 
     use super::*;
-    use crate::ArrowSession;
+    use crate::ArrowSessionExt;
 
     #[test]
     fn test_dtype_conversion_success() {
@@ -704,7 +733,8 @@ mod test {
         let schema_nonnull = DType::Struct(the_struct, Nullability::NonNullable);
 
         assert_eq!(
-            ArrowSession::default()
+            VortexSession::empty()
+                .arrow()
                 .to_arrow_schema(&schema_nonnull)
                 .unwrap(),
             Schema::new(Fields::from(vec![
@@ -864,11 +894,9 @@ mod test {
 
     // Regression test for https://github.com/vortex-data/vortex/issues/8346: unsupported Arrow
     // types must return an error instead of panicking with `unimplemented!`.
-    #[rstest]
-    #[case::duration(DataType::Duration(ArrowTimeUnit::Microsecond))]
-    #[case::interval(DataType::Interval(arrow_schema::IntervalUnit::DayTime))]
-    #[case::fixed_size_binary(DataType::FixedSizeBinary(3))]
-    fn test_try_from_arrow_unsupported_type_errors(#[case] data_type: DataType) {
+    #[test]
+    fn test_try_from_arrow_unsupported_type_errors() {
+        let data_type = DataType::Interval(arrow_schema::IntervalUnit::DayTime);
         let err = from_arrow_data_type(&data_type, Nullability::NonNullable)
             .expect_err("unsupported Arrow type should not convert")
             .to_string();
@@ -878,7 +906,12 @@ mod test {
         let field = Field::new("c0", data_type, true);
         assert!(from_arrow_field_naive(&field).is_err());
         let schema = Schema::new(vec![field]);
-        assert!(ArrowSession::default().from_arrow_schema(&schema).is_err());
+        assert!(
+            VortexSession::empty()
+                .arrow()
+                .from_arrow_schema(&schema)
+                .is_err()
+        );
     }
 
     #[test]
@@ -918,10 +951,7 @@ mod test {
                     _ => {
                         let entries = Field::new_struct(
                             "entries",
-                            Fields::from(vec![
-                                Field::new("key", DataType::Int32, false),
-                                field,
-                            ]),
+                            Fields::from(vec![Field::new("key", DataType::Int32, false), field]),
                             false,
                         );
                         DataType::Map(Arc::new(entries), false)
@@ -936,7 +966,11 @@ mod test {
         fn deep_naive_dtype_conversions_on_small_stack() -> VortexResult<()> {
             let depth = 2048;
             let deep_field = build_deep_arrow_field(depth, DataType::Int32, true);
-            let bad_field = build_deep_arrow_field(depth, DataType::FixedSizeBinary(3), true);
+            let bad_field = build_deep_arrow_field(
+                depth,
+                DataType::Interval(arrow_schema::IntervalUnit::YearMonth),
+                true,
+            );
 
             let handle = thread::Builder::new()
                 .stack_size(128 * 1024)
@@ -964,8 +998,17 @@ mod test {
             let (vx_dtype, arrow_dt) = handle
                 .join()
                 .map_err(|err| vortex_err!("128 KiB thread panicked: {err:?}"))??;
-            assert!(matches!(vx_dtype, DType::FixedSizeList(..) | DType::List(..) | DType::Map(..) | DType::Struct(..)));
-            assert!(matches!(arrow_dt, DataType::FixedSizeList(..) | DataType::List(..) | DataType::Map(..) | DataType::Struct(..)));
+            assert!(matches!(
+                vx_dtype,
+                DType::FixedSizeList(..) | DType::List(..) | DType::Map(..) | DType::Struct(..)
+            ));
+            assert!(matches!(
+                arrow_dt,
+                DataType::FixedSizeList(..)
+                    | DataType::List(..)
+                    | DataType::Map(..)
+                    | DataType::Struct(..)
+            ));
             Ok(())
         }
 
@@ -995,13 +1038,10 @@ mod test {
             let exported = to_data_type_naive(&vx)?;
             assert!(matches!(exported, DataType::Struct(_)));
 
-            let variant_field = Field::new("var", DataType::Null, true).with_metadata(
-                [(
-                    "ARROW:extension:name".to_string(),
-                    "arrow.parquet.variant".to_string(),
-                )]
-                .into(),
-            );
+            let variant_field = Field::new("var", DataType::Null, true).with_metadata([(
+                "ARROW:extension:name".to_string(),
+                "arrow.parquet.variant".to_string(),
+            )]);
             assert_eq!(
                 from_arrow_field_naive(&variant_field)?,
                 DType::Variant(Nullability::Nullable)

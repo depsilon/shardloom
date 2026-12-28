@@ -60,13 +60,14 @@ macro_rules! vector_type {
             }
         }
         impl ExtVTable for $name {
-            type Metadata = Metadata;
+            type Metadata = crate::native_extensions::Declaration<Metadata>;
+            type StoredMetadata = Metadata;
             type NativeValue<'a> = &'a ScalarValue;
             fn id(&self) -> ExtId {
                 static ID: CachedId = CachedId::new($kind.id());
                 *ID
             }
-            fn serialize_metadata(&self, metadata: &Metadata) -> VortexResult<Vec<u8>> {
+            fn serialize_metadata(&self, metadata: &Self::Metadata) -> VortexResult<Vec<u8>> {
                 vortex_ensure!(
                     metadata.kind() == $kind,
                     "vector metadata identity mismatch"
@@ -76,12 +77,25 @@ macro_rules! vector_type {
             fn deserialize_metadata(&self, raw: &[u8]) -> VortexResult<Metadata> {
                 Metadata::receive($kind, raw, self.allocator.as_ref())
             }
-            fn validate_dtype(dtype: &ExtDType<Self>) -> VortexResult<()> {
+            fn metadata_from_storage(
+                &self,
+                logical: Self::StoredMetadata,
+                storage: &DType,
+            ) -> VortexResult<Self::Metadata> {
+                Ok(crate::native_extensions::Declaration {
+                    logical,
+                    storage: storage.clone(),
+                })
+            }
+            fn storage_dtype(metadata: &Self::Metadata) -> DType {
+                metadata.storage.clone()
+            }
+            fn validate_metadata(metadata: &Self::Metadata) -> VortexResult<()> {
                 vortex_ensure!(
-                    dtype.metadata().kind() == $kind,
+                    metadata.kind() == $kind,
                     "vector metadata identity mismatch"
                 );
-                validate_storage(dtype.storage_dtype(), dtype.metadata())
+                validate_storage(&metadata.storage, metadata)
             }
             fn unpack_native<'a>(
                 _: &'a ExtDType<Self>,
@@ -98,8 +112,10 @@ vector_type!(QuantizedVector, Kind::Quantized);
 #[cfg(any(feature = "vortex-local-primitives", feature = "universal-format-io"))]
 pub(crate) fn dtype(metadata: Metadata, storage: DType) -> VortexResult<DType> {
     Ok(DType::Extension(match metadata.kind() {
-        Kind::Sparse => ExtDType::<SparseVector>::try_new(metadata, storage)?.erased(),
-        Kind::Quantized => ExtDType::<QuantizedVector>::try_new(metadata, storage)?.erased(),
+        Kind::Sparse => ExtDType::<SparseVector>::try_from_storage(metadata, storage)?.erased(),
+        Kind::Quantized => {
+            ExtDType::<QuantizedVector>::try_from_storage(metadata, storage)?.erased()
+        }
     }))
 }
 
@@ -111,6 +127,7 @@ pub(crate) fn metadata(dtype: &DType) -> Option<&Metadata> {
     extension
         .metadata_opt::<SparseVector>()
         .or_else(|| extension.metadata_opt::<QuantizedVector>())
+        .map(|declaration| &declaration.logical)
 }
 
 #[cfg(any(feature = "vortex-local-primitives", feature = "universal-format-io"))]

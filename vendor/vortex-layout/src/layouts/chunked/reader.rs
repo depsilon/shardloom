@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: Copyright the Vortex contributors
 // Modified by ShardLoom on 2026-10-21: admit reader, metadata-vector and
 // classification storage; avoid a classification array for uniform children.
+// Modified by ShardLoom on 2026-12-24 to skip filter reads of fully excluded chunks.
 
 use std::alloc::Layout as AllocationLayout;
 use std::future;
@@ -23,7 +24,6 @@ use vortex_array::MaskFuture;
 use vortex_array::arrays::ChunkedArray;
 use vortex_array::dtype::DType;
 use vortex_array::dtype::FieldMask;
-use vortex_array::expr::BoundExpression;
 use vortex_array::memory::HostAllocatorRef;
 use vortex_array::memory::HostMemoryReservation;
 use vortex_error::VortexExpect;
@@ -31,6 +31,7 @@ use vortex_error::VortexResult;
 use vortex_error::vortex_ensure;
 use vortex_error::vortex_err;
 use vortex_error::vortex_panic;
+use vortex_expr::BoundExpression;
 use vortex_mask::Mask;
 use vortex_session::VortexSession;
 
@@ -368,16 +369,23 @@ impl LayoutReader for ChunkedReader {
         expr: &BoundExpression,
         mask: MaskFuture,
     ) -> VortexResult<MaskFuture> {
-        if row_range.is_empty() {
+        if row_range.is_empty() || mask.peek().is_some_and(Mask::all_false) {
             return Ok(mask);
         }
 
         let mut chunk_evals = vec![];
 
         for (chunk_idx, _, chunk_range, mask_range) in self.ranges(row_range) {
+            let chunk_mask = mask.slice(mask_range);
+            // A split may span multiple zone boundaries. Preserve excluded positions
+            // for the combined mask without opening a child or registering its read.
+            if chunk_mask.peek().is_some_and(Mask::all_false) {
+                chunk_evals.push(chunk_mask);
+                continue;
+            }
             let chunk_reader = self.chunk_reader(chunk_idx)?;
             let chunk_eval = chunk_reader
-                .filter_evaluation(&chunk_range, expr, mask.slice(mask_range))
+                .filter_evaluation(&chunk_range, expr, chunk_mask)
                 .map_err(|err| {
                     err.with_context(format!("While evaluating filter on chunk {chunk_idx}"))
                 })?;
@@ -408,7 +416,10 @@ impl LayoutReader for ChunkedReader {
         mask: MaskFuture,
     ) -> VortexResult<BoxFuture<'static, VortexResult<ArrayRef>>> {
         if row_range.is_empty() {
-            return Ok(future::ready(Ok(Canonical::empty(expr.dtype()).into_array())).boxed());
+            return Ok(future::ready(
+                Canonical::try_empty(expr.dtype()).map(IntoArray::into_array),
+            )
+            .boxed());
         }
 
         let mut chunk_evals = vec![];
@@ -432,7 +443,10 @@ impl LayoutReader for ChunkedReader {
         }
 
         if chunk_evals.is_empty() {
-            return Ok(future::ready(Ok(Canonical::empty(expr.dtype()).into_array())).boxed());
+            return Ok(future::ready(
+                Canonical::try_empty(expr.dtype()).map(IntoArray::into_array),
+            )
+            .boxed());
         }
 
         Ok(async move {
@@ -460,6 +474,7 @@ impl LayoutReader for ChunkedReader {
 
 #[cfg(test)]
 mod test {
+    use std::ops::Range;
     use std::sync::Arc;
 
     use futures::stream;
@@ -477,8 +492,9 @@ mod test {
     use vortex_array::dtype::FieldMask;
     use vortex_array::dtype::Nullability::NonNullable;
     use vortex_array::dtype::PType;
-    use vortex_array::expr::root;
     use vortex_buffer::buffer;
+    use vortex_error::VortexResult;
+    use vortex_expr::root;
     use vortex_io::runtime::single::block_on;
     use vortex_io::session::RuntimeSessionExt;
     use vortex_mask::Mask;
@@ -566,7 +582,7 @@ mod test {
     #[case(0..30, [0, 5, 10, 15, 20, 25, 30])]
     #[case(7..23, [7, 10, 15, 20, 23])]
     fn test_nested_chunked_layout_splits(
-        #[case] row_range: std::ops::Range<u64>,
+        #[case] row_range: Range<u64>,
         #[case] expected: impl IntoIterator<Item = u64>,
     ) {
         let layout = nested_chunked_layout();
@@ -662,5 +678,105 @@ mod test {
 
         let result = evaluate(layout, pending);
         assert_arrays_eq!(result, buffer![1i32, 8].into_array(), &mut ctx);
+    }
+
+    #[rstest]
+    fn filter_preserves_mask_coordinates_across_excluded_chunks(
+        #[from(chunked_layout)] (segments, layout): (Arc<dyn SegmentSource>, LayoutRef),
+    ) {
+        block_on(|_h| async {
+            let reader = layout
+                .new_reader("".into(), segments, &SESSION, &Default::default())
+                .unwrap();
+            let expr = vortex_expr::gt(root(), vortex_expr::lit(2i32))
+                .bind(reader.dtype())
+                .unwrap();
+            // Row range 1..8 spans part of each outer chunk and all of the middle one.
+            let selected = Mask::from_indices(7, vec![0, 1, 6]);
+            let ready = MaskFuture::ready(selected.clone());
+            let pending = MaskFuture::new(7, async move { Ok(selected) });
+            for mask in [ready, pending] {
+                let result = reader
+                    .filter_evaluation(&(1..8), &expr, mask)
+                    .unwrap()
+                    .await
+                    .unwrap();
+                assert_eq!(result, Mask::from_indices(7, vec![1, 6]));
+            }
+        });
+    }
+
+    #[test]
+    fn fully_excluded_filter_needs_no_segments() {
+        block_on(|_h| async {
+            let layout = nested_chunked_layout();
+            let reader = layout
+                .new_reader(
+                    "".into(),
+                    Arc::new(TestSegments::default()),
+                    &SESSION,
+                    &Default::default(),
+                )
+                .unwrap();
+            let expr = vortex_expr::gt(root(), vortex_expr::lit(0u8))
+                .bind(reader.dtype())
+                .unwrap();
+            let mask = MaskFuture::ready(Mask::new_false(16));
+            let output = reader.filter_evaluation(&(7..23), &expr, mask).unwrap();
+            assert_eq!(output.len(), 16);
+            assert!(output.await.unwrap().all_false());
+        });
+    }
+
+    fn fixed_size_binary_flat(segment_id: u32) -> LayoutRef {
+        FlatLayout::new(
+            5,
+            DType::FixedSizeBinary(16, NonNullable),
+            SegmentId::from(segment_id),
+            ReadContext::new([]),
+        )
+        .into_layout()
+    }
+
+    fn fixed_size_binary_chunked() -> LayoutRef {
+        ChunkedLayout::new(
+            10,
+            DType::FixedSizeBinary(16, NonNullable),
+            OwnedLayoutChildren::layout_children(vec![
+                fixed_size_binary_flat(0),
+                fixed_size_binary_flat(1),
+            ]),
+        )
+        .into_layout()
+    }
+
+    /// A reader with no rows to decode returns an empty array of its dtype.
+    #[rstest]
+    #[case::flat_no_rows_selected(fixed_size_binary_flat(0), 0..5)]
+    #[case::chunked_no_rows_selected(fixed_size_binary_chunked(), 0..10)]
+    #[case::chunked_empty_row_range(fixed_size_binary_chunked(), 0..0)]
+    fn test_fixed_size_binary_without_rows_is_empty(
+        #[case] layout: LayoutRef,
+        #[case] row_range: Range<u64>,
+    ) -> VortexResult<()> {
+        block_on(|_h| async {
+            let reader = layout.new_reader(
+                "".into(),
+                Arc::new(TestSegments::default()),
+                &SESSION,
+                &Default::default(),
+            )?;
+            let expr = root().bind(reader.dtype())?;
+            let mask = MaskFuture::ready(Mask::new_false(usize::try_from(
+                row_range.end - row_range.start,
+            )?));
+
+            let array = reader
+                .projection_evaluation(&row_range, &expr, mask)?
+                .await?;
+            assert!(array.is_empty());
+            assert_eq!(array.dtype(), &DType::FixedSizeBinary(16, NonNullable));
+            Ok(())
+        })
     }
 }

@@ -10,10 +10,7 @@ use crate::local_primitives::{
     native_relational_keys::{DecimalColumn, ordinal},
 };
 use vortex::{
-    array::{
-        arrays::decimal::DecimalArrayExt as _, dtype::DecimalType,
-        memory::HostMemorySessionExt as _, scalar::DecimalValue,
-    },
+    array::{dtype::DecimalType, memory::HostMemorySessionExt as _, scalar::DecimalValue},
     buffer::Buffer,
     mask::Mask,
 };
@@ -35,7 +32,7 @@ enum Operand<'a> {
     Coefficients {
         values: Values,
         valid: Option<&'a Mask>,
-        limit: u128,
+        max_magnitude: u128,
     },
 }
 
@@ -64,7 +61,7 @@ impl<'a> Operand<'a> {
                 Some(Self::Coefficients {
                     values,
                     valid: (!valid.all_true()).then_some(valid),
-                    limit: column.maximum_coefficient(*domain)? + 1,
+                    max_magnitude: column.maximum_coefficient(*domain)?,
                 })
             }
             _ => None,
@@ -78,7 +75,7 @@ impl<'a> Operand<'a> {
             Self::Coefficients {
                 values,
                 valid,
-                limit,
+                max_magnitude,
             } => {
                 if valid.is_some_and(|mask| !mask.value(row)) {
                     return Ok(None);
@@ -90,7 +87,7 @@ impl<'a> Operand<'a> {
                     Values::I64(buffer) => DecimalValue::I64(buffer[row]),
                     Values::I128(buffer) => DecimalValue::I128(buffer[row]),
                 };
-                DecimalColumn::coefficient(value, *limit).map(Some)
+                DecimalColumn::coefficient(value, *max_magnitude).map(Some)
             }
         }
     }

@@ -152,6 +152,7 @@ impl<'a> Node<'a> {
                 | Type::Decimal(_)
                 | Type::Utf8(_)
                 | Type::Binary(_)
+                | Type::FixedSizeBinary(_)
                 | Type::Variant(_) => [None, None],
             },
             Self::Value(value) => [
@@ -196,6 +197,7 @@ impl<'a> Node<'a> {
                 Type::Decimal(value) => output.leaf_message(value),
                 Type::Utf8(value) => output.leaf_message(value),
                 Type::Binary(value) => output.leaf_message(value),
+                Type::FixedSizeBinary(value) => output.leaf_message(value),
                 Type::Variant(value) => output.leaf_message(value),
                 Type::Struct(fields) => {
                     for name in &fields.names {
@@ -272,6 +274,7 @@ impl<'a> Node<'a> {
             | Type::Decimal(_)
             | Type::Utf8(_)
             | Type::Binary(_)
+            | Type::FixedSizeBinary(_)
             | Type::Variant(_) => None,
         };
         if let Some((tag, true)) = nullable {
@@ -302,6 +305,7 @@ fn type_tag(kind: &Type) -> u32 {
         Type::Variant(_) => 11,
         Type::Union(_) => 12,
         Type::Map(_) => 13,
+        Type::FixedSizeBinary(_) => 14,
     }
 }
 

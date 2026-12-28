@@ -6,7 +6,7 @@ use std::mem::size_of;
 use vortex::{
     VortexSessionDefault as _,
     array::{
-        VortexSessionExecute as _,
+        ArrayDeserialization, ArrayPlugin, VortexSessionExecute as _,
         arrays::{
             BoolArray,
             varbinview::{BinaryView, VarBinViewArrayExt as _},
@@ -32,16 +32,18 @@ fn native_varbin_deserialize_host_table_exact_grant_and_one_byte_short() {
     for grant in [peak - 1, peak] {
         let memory = LiveMemoryPool::new(grant).unwrap();
         let session = session(&memory);
-        let result = VarBinView.deserialize(
+        let children = Vec::<ArrayRef>::new();
+        let parts = ArrayDeserialization::new(
+            ArrayPlugin::id(&VarBinView),
             raw.dtype(),
             raw.len(),
             &[],
             &buffers,
-            &Vec::<ArrayRef>::new(),
-            &session,
+            &children,
         );
+        let result = VarBinView.deserialize(parts, &session);
         if grant == peak {
-            let output = VarBinViewArray::try_from_parts(result.unwrap()).unwrap();
+            let output = result.unwrap().try_downcast::<VarBinView>().unwrap();
             assert_eq!(output.bytes_at(0), raw.bytes_at(0));
             assert!(!Arc::ptr_eq(output.data_buffers(), raw.data_buffers()));
             assert_eq!(
@@ -79,7 +81,17 @@ fn native_varbin_deserialize_rejects_malformed_shape_and_host_views() {
     ] {
         assert!(
             VarBinView
-                .deserialize(raw.dtype(), len, metadata, input, &children, &session)
+                .deserialize(
+                    ArrayDeserialization::new(
+                        ArrayPlugin::id(&VarBinView),
+                        raw.dtype(),
+                        len,
+                        metadata,
+                        input,
+                        &children
+                    ),
+                    &session
+                )
                 .is_err()
         );
         assert_eq!(memory.snapshot().peak_reserved_bytes, 0);
@@ -97,7 +109,17 @@ fn native_varbin_deserialize_rejects_malformed_shape_and_host_views() {
         ];
         assert!(
             VarBinView
-                .deserialize(raw.dtype(), 1, &[], &input, &children, &session)
+                .deserialize(
+                    ArrayDeserialization::new(
+                        ArrayPlugin::id(&VarBinView),
+                        raw.dtype(),
+                        1,
+                        &[],
+                        &input,
+                        &children
+                    ),
+                    &session
+                )
                 .is_err()
         );
         assert_eq!(memory.snapshot().reserved_bytes, 0);
@@ -169,12 +191,21 @@ fn native_varbin_deserialize_device_handles_are_admitted_without_device_access()
         BufferHandle::new_device(Arc::new(UnreadableDevice(32))),
     ];
     let dtype = DType::Utf8(Nullability::NonNullable);
-    let output = VarBinViewArray::try_from_parts(
-        VarBinView
-            .deserialize(&dtype, 2, &[], &buffers, &Vec::<ArrayRef>::new(), &session)
-            .unwrap(),
-    )
-    .unwrap();
+    let output = VarBinView
+        .deserialize(
+            ArrayDeserialization::new(
+                ArrayPlugin::id(&VarBinView),
+                &dtype,
+                2,
+                &[],
+                &buffers,
+                &Vec::<ArrayRef>::new(),
+            ),
+            &session,
+        )
+        .unwrap()
+        .try_downcast::<VarBinView>()
+        .unwrap();
     assert!(output.views_handle().is_on_device());
     assert!(output.data_buffers()[0].is_on_device());
     assert!(

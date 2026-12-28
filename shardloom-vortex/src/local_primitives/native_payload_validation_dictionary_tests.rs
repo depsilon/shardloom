@@ -214,6 +214,16 @@ fn dictionary_codes_follow_the_observed_slice_and_parent_mask() {
             Validity::NonNullable,
         )
     };
+    let sliced = column.slice(1..6).unwrap().slice(1..4).unwrap();
+    check_copy_agreement(
+        &record(vec![("value", sliced)], Validity::NonNullable),
+        None,
+    );
+    let sliced = column.slice(1..6).unwrap().slice(1..5).unwrap();
+    check_copy_agreement(
+        &record(vec![("value", sliced)], Validity::NonNullable),
+        Some("dictionary code exceeds its value domain"),
+    );
     check_copy_agreement(&whole(1, 5), None);
     check_copy_agreement(&whole(1, 1), None);
     for (start, end) in [(0, 1), (4, 6), (1, 6)] {

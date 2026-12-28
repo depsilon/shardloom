@@ -51,8 +51,8 @@ pub(super) use leaf::{copy_selected, selected_numeric};
 #[path = "native_payload_rows.rs"]
 mod rows;
 pub(super) use rows::{
-    Positions, Rows, primitive_leaf, resident_codes, resident_leaf, resident_validity,
-    scalar_position,
+    Positions, Rows, primitive_leaf, resident_codes, resident_leaf, resident_slice,
+    resident_validity, scalar_position,
 };
 
 #[path = "native_payload_decimal.rs"]
@@ -83,7 +83,9 @@ pub(super) use sizing::gather_scratch_per_row;
 
 #[path = "native_payload_validation.rs"]
 mod validation;
-pub(super) use validation::{prove_integer_record, validate_record, validate_typed_column};
+pub(super) use validation::{
+    expose_dictionary_codes, prove_integer_record, validate_record, validate_typed_column,
+};
 
 #[cfg(all(test, feature = "vortex-write"))]
 #[path = "native_payload_decimal_tests.rs"]

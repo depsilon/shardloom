@@ -28,11 +28,10 @@ use std::{
 use vortex::{
     array::{
         ArrayRef, Columnar, ExecutionCtx, IntoArray as _, VortexSessionExecute as _,
-        arrays::VarBinViewArray,
-        dtype::DType,
-        expr::{BoundExpression, get_item, root},
+        arrays::VarBinViewArray, dtype::DType,
     },
-    arrow::ArrowSessionExt as _,
+    arrow::{ArrowSessionExt as _, ExecuteArrowExt as _},
+    expr::{BoundExpression, get_item, root},
     file::VortexFile,
     io::runtime::{BlockingRuntime as _, current::CurrentThreadRuntime},
     layout::scan::split_by::SplitBy,
@@ -544,7 +543,6 @@ fn compare_window(
 
 struct Cursor<'a, I> {
     iterator: I,
-    session: &'a VortexSession,
     context: ExecutionCtx,
     column: &'a Column,
     max_rows: usize,
@@ -559,7 +557,7 @@ struct Cursor<'a, I> {
 impl<'a, I: Iterator<Item = vortex::error::VortexResult<ArrayRef>>> Cursor<'a, I> {
     fn new(
         iterator: I,
-        session: &'a VortexSession,
+        session: &VortexSession,
         column: &'a Column,
         max_rows: usize,
         limits: NativeArtifactComparisonLimits,
@@ -567,7 +565,6 @@ impl<'a, I: Iterator<Item = vortex::error::VortexResult<ArrayRef>>> Cursor<'a, I
     ) -> Result<Self> {
         Ok(Self {
             iterator,
-            session,
             context: session.create_execution_ctx(),
             column,
             max_rows,
@@ -608,10 +605,8 @@ impl<'a, I: Iterator<Item = vortex::error::VortexResult<ArrayRef>>> Cursor<'a, I
             let rows = array.len();
             let canonical =
                 admitted_canonical(array, &self.column.target, &mut self.context, self.limits)?;
-            let arrow = self
-                .session
-                .arrow()
-                .execute_arrow(canonical, Some(&self.column.target), &mut self.context)
+            let arrow = canonical
+                .execute_arrow(Some(&self.column.target), &mut self.context)
                 .map_err(provider_error)?;
             if arrow.len() != rows || arrow.data_type() != self.column.target.data_type() {
                 return Err(error("Arrow boundary changed admitted row count or dtype"));
@@ -688,6 +683,18 @@ fn provider_error(error_value: impl std::fmt::Display) -> ShardLoomError {
 #[cfg(test)]
 thread_local! {
     static AFTER_EQUAL_SPAN: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(all(test, feature = "vortex-write"))]
+fn assert_replaced_after_span(error: &str) {
+    assert!(AFTER_EQUAL_SPAN.with(|hook| hook.borrow().is_none()));
+    // A prefetched read may observe the replacement before the caller's
+    // final fence. Both observers must refuse the exact same generation.
+    assert!(
+        error.contains("prepared source changed; prepare the source again")
+            || error.contains("prepared source generation invalidated; prepare the source again"),
+        "{error}"
+    );
 }
 
 #[cfg(all(test, feature = "vortex-write"))]

@@ -847,8 +847,7 @@ fn readback_rejects_parquet_mutation_and_native_path_replacement_after_first_equ
             ParquetReferenceRecipe::ClickBenchPreparation,
             limits(),
         );
-        assert!(error.contains("prepared source changed"), "{error}");
-        assert!(AFTER_EQUAL_SPAN.with(|hook| hook.borrow().is_none()));
+        assert_replaced_after_span(&error);
     }
 }
 
@@ -885,7 +884,6 @@ fn readback_fences_caller_symlink_aliases_while_descriptors_still_read_the_old_f
             ParquetReferenceRecipe::ClickBenchPreparation,
             limits(),
         );
-        assert!(error.contains("prepared source changed"), "{error}");
-        assert!(AFTER_EQUAL_SPAN.with(|hook| hook.borrow().is_none()));
+        assert_replaced_after_span(&error);
     }
 }

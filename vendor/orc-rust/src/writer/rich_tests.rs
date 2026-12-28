@@ -219,10 +219,10 @@ fn rich_empty_file_preserves_recursive_schema() {
 fn decoded_batches_preserve_the_declared_schema_and_metadata() {
     let values: ArrayRef = Arc::new(Int32Array::from(vec![1, 2]));
     let field = Field::new("value", DataType::Int32, false)
-        .with_metadata([("meaning".to_owned(), "identifier".to_owned())].into());
+        .with_metadata([("meaning", "identifier")]);
     let schema = Arc::new(Schema::new_with_metadata(
         vec![field],
-        [("source".to_owned(), "declared".to_owned())].into(),
+        [("source", "declared")],
     ));
     let batch = RecordBatch::try_new(schema.clone(), vec![values]).unwrap();
     let mut bytes = Vec::new();

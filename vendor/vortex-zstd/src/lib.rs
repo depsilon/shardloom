@@ -12,23 +12,21 @@
 //! [`ZstdBuffers`] stores the buffers of another encoding as independently compressed zstd
 //! buffers while preserving the inner encoding metadata.
 //!
-//! This crate exposes array encodings and a bounded frame-decode provider.
-//! Compression scheme selection is wired through
-//! `vortex-btrblocks` and file writing. To deserialize arrays manually, register the encoding in the
-//! array session:
+//! This crate exposes array encodings and a bounded frame-decode provider. Compression scheme selection is wired through
+//! `vortex-btrblocks` and file writing. To deserialize arrays manually, initialize the encodings
+//! and their parent-reduce rules in the session:
 //!
 //! ```rust
-//! use vortex_array::session::ArraySessionExt;
 //! use vortex_session::VortexSession;
 //!
 //! let session = VortexSession::empty();
-//! session.arrays().register(vortex_zstd::Zstd);
+//! vortex_zstd::initialize(&session);
 //! ```
 
 pub use array::*;
 pub use decoder_workspace::{DecoderWorkspace, decompress_frame_into};
 use vortex_array::dtype::proto::dtype as pb;
-use vortex_array::session::ArraySessionExt;
+use vortex_array::session::SessionRegisterExt;
 use vortex_edition::EditionSessionExt;
 use vortex_error::VortexExpect;
 use vortex_error::VortexResult;
@@ -56,8 +54,8 @@ mod test;
 
 /// Register the Zstd encodings and their optional edition declaration with a Vortex session.
 pub fn initialize(session: &VortexSession) {
-    session.arrays().register(Zstd);
-    session.arrays().register(ZstdBuffers);
+    session.register_array(Zstd, Zstd);
+    session.register_array(ZstdBuffers, ZstdBuffers);
     if session.editions().find(&editions::ZSTD_2026_02).is_none() {
         session
             .editions()
@@ -67,6 +65,7 @@ pub fn initialize(session: &VortexSession) {
             .register_edition(&editions::DECLARATION)
             .vortex_expect("Zstd edition declaration is valid");
     }
+    rules::register_parent_rules(session);
 }
 
 /// Ensure Vortex metadata agrees with the content size declared by a zstd frame.

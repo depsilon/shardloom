@@ -68,13 +68,14 @@ macro_rules! spatial_type {
             }
         }
         impl ExtVTable for $name {
-            type Metadata = Metadata;
+            type Metadata = crate::native_extensions::Declaration<Metadata>;
+            type StoredMetadata = Metadata;
             type NativeValue<'a> = &'a ScalarValue;
             fn id(&self) -> ExtId {
                 static ID: CachedId = CachedId::new($kind.id());
                 *ID
             }
-            fn serialize_metadata(&self, metadata: &Metadata) -> VortexResult<Vec<u8>> {
+            fn serialize_metadata(&self, metadata: &Self::Metadata) -> VortexResult<Vec<u8>> {
                 vortex_ensure!(
                     metadata.kind() == $kind,
                     "spatial metadata identity mismatch"
@@ -84,12 +85,25 @@ macro_rules! spatial_type {
             fn deserialize_metadata(&self, raw: &[u8]) -> VortexResult<Metadata> {
                 Metadata::receive($kind, raw, self.allocator.as_ref())
             }
-            fn validate_dtype(dtype: &ExtDType<Self>) -> VortexResult<()> {
+            fn metadata_from_storage(
+                &self,
+                logical: Self::StoredMetadata,
+                storage: &DType,
+            ) -> VortexResult<Self::Metadata> {
+                Ok(crate::native_extensions::Declaration {
+                    logical,
+                    storage: storage.clone(),
+                })
+            }
+            fn storage_dtype(metadata: &Self::Metadata) -> DType {
+                metadata.storage.clone()
+            }
+            fn validate_metadata(metadata: &Self::Metadata) -> VortexResult<()> {
                 vortex_ensure!(
-                    dtype.metadata().kind() == $kind,
+                    metadata.kind() == $kind,
                     "spatial metadata identity mismatch"
                 );
-                validate_storage(dtype.storage_dtype(), $kind)
+                validate_storage(&metadata.storage, $kind)
             }
             fn unpack_native<'a>(
                 _: &'a ExtDType<Self>,
@@ -111,9 +125,9 @@ spatial_type!(Polygon, Kind::Polygon);
 ))]
 pub(crate) fn dtype(metadata: Metadata, storage: DType) -> VortexResult<DType> {
     Ok(DType::Extension(match metadata.kind() {
-        Kind::Point => ExtDType::<Point>::try_new(metadata, storage)?.erased(),
-        Kind::LineString => ExtDType::<LineString>::try_new(metadata, storage)?.erased(),
-        Kind::Polygon => ExtDType::<Polygon>::try_new(metadata, storage)?.erased(),
+        Kind::Point => ExtDType::<Point>::try_from_storage(metadata, storage)?.erased(),
+        Kind::LineString => ExtDType::<LineString>::try_from_storage(metadata, storage)?.erased(),
+        Kind::Polygon => ExtDType::<Polygon>::try_from_storage(metadata, storage)?.erased(),
     }))
 }
 
@@ -130,6 +144,7 @@ pub(crate) fn metadata(dtype: &DType) -> Option<&Metadata> {
         .metadata_opt::<Point>()
         .or_else(|| extension.metadata_opt::<LineString>())
         .or_else(|| extension.metadata_opt::<Polygon>())
+        .map(|declaration| &declaration.logical)
 }
 
 #[cfg(any(

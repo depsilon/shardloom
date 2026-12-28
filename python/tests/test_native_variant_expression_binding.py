@@ -363,11 +363,11 @@ class NativeVariantExpressionBindingTests(unittest.TestCase):
             target = "timestamp(ns,'UTC')" if zone else "timestamp(ns)"
             cases.append((code, "<q", [2000000000, 2000000001], target,
                           pa.timestamp("ns", tz=zone), [2000000000, 2000000001]))
-            # The pinned provider's microsecond accessor only admits its
-            # corresponding microsecond Variant tag, even for aligned nanos.
+            # Exact conversion must work on both sides of the epoch. A
+            # fractional microsecond must never be truncated or rounded.
             target = "timestamp(us,'UTC')" if zone else "timestamp(us)"
-            cases.append((code, "<q", [2000000000, 2000000001], target,
-                          pa.timestamp("us", tz=zone), [None, None]))
+            cases.append((code, "<q", [2000000000, 2000000001, -1000, -999, -1001, 0], target,
+                          pa.timestamp("us", tz=zone), [2000000, None, -1, None, None, 0]))
         for code, packing, values, target, dtype, expected in cases:
             payloads = [bytes([code]) + struct.pack(packing, value) for value in values] + [b"\x00", None]
             table = pa.Table.from_pylist([

@@ -1,7 +1,7 @@
 {
   "added_files_sha256": {
     "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
-    "README.shardloom.md": "daa67ad1f9104eebee18fa1bb5bb344a2b48cdf052bd14a8c150cf9bb9dba4bf",
+    "README.shardloom.md": "9cde6c6637af68af2ea6ef43d831172d37123b643a5c7fbfcc43db04db5e0b73",
     "src/array_decoder/decoder_memory.rs": "95602d817b0f36217b58a2027e74d5a614dc566658b6bb1420275842fa0ac416",
     "src/array_decoder/list_ownership_tests.rs": "3030bd5dc940ca13540bff0c2cc62e7675172d18ff7a29bf38bb77ce4404a8c5",
     "src/array_decoder/map_ownership_tests.rs": "174345840a65d5df50620a92e736b6cea55f93f9462946bf8dac9bae11ff8b40",
@@ -20,7 +20,7 @@
     "src/stripe_footer.rs": "610832d5dbef42955e32cc61fe0b6187372a700ed7eac4621f0cd2d01beb4012",
     "src/stripe_footer_tests.rs": "91451e4b8ed0a046688b0b3d7fb44a21467185984b007d136d4462fec4211c55",
     "src/writer/rich_column.rs": "9f27b3e53db3633e7c6c51482a31485e13d1d4a1fdc9abe261e78fafcc7aad4d",
-    "src/writer/rich_tests.rs": "b8395c6389203e3e6d599f8060996a4434ae3a5694b732bbbdf29df7c776d5e0",
+    "src/writer/rich_tests.rs": "4d4e2a4ea1f6c07b81759d53714ff197e636f028ceccc54b1a86c040823e1ecf",
     "src/writer/schema.rs": "b4c9f005a749940fc2ee6241b93320da276faa29cf2832f628d3225b70152351"
   },
   "license": "Apache-2.0",
@@ -28,11 +28,11 @@
   "license_url": "https://raw.githubusercontent.com/datafusion-contrib/orc-rust/d21a6e4d2f8b5f4465fa5c0cad046c7ec2284307/LICENSE",
   "local_changes_documentation": {
     "path": "README.shardloom.md",
-    "sha256": "daa67ad1f9104eebee18fa1bb5bb344a2b48cdf052bd14a8c150cf9bb9dba4bf"
+    "sha256": "9cde6c6637af68af2ea6ef43d831172d37123b643a5c7fbfcc43db04db5e0b73"
   },
   "migration_status": "reviewed_ownership_checkpoint; public_depth_guards_unchanged; full_deep_workflow_deferred",
   "modified_files_sha256": {
-    "Cargo.toml": "78b37ff6db0e9741007e81c0e26fb368520db1863dabeb36d164ffce4b0c7541",
+    "Cargo.toml": "e49be4426f8089e7ceca7fd24a3add6d1c65bde6dbabeeb033656398d34e837f",
     "src/array_decoder/decimal.rs": "40c9143cc64fa544e5cc4793a1fda477f991d82d9fe6a92fc34e49c38e425fdb",
     "src/array_decoder/list.rs": "d3e0fade9d762f72992aea25e6ff17e8f8c3fcdbb241e86301a42192e981ace8",
     "src/array_decoder/map.rs": "0c50db7d13588ec6310b34f16a2213cffddc359de3449637c383137ee495532a",

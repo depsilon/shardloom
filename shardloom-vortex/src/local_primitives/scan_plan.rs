@@ -7,10 +7,8 @@ use super::{
     is_shardloom_hidden_derived_column, predicate_to_vortex_expr,
     rewrite_predicate_for_embedded_derived_columns_with_evidence,
 };
-use vortex::array::{
-    dtype::{DType, FieldNames, StructFields},
-    expr::Expression,
-};
+use vortex::array::dtype::{DType, FieldNames, StructFields};
+use vortex::expr::Expression;
 
 #[derive(Clone)]
 pub(super) struct LocalVortexScanPlan {
@@ -250,7 +248,7 @@ impl LocalVortexScanPlan {
 }
 
 fn field_projection(dtype: &DType, columns: &[String]) -> Option<Expression> {
-    use vortex::array::expr::{root, select};
+    use vortex::expr::{root, select};
     if dtype.is_primitive() {
         return None;
     }
@@ -460,7 +458,7 @@ pub(super) fn projection_request_from_declared_columns(
 
 fn sort_rows_source_row_id_projection_expr(projected_columns: &[String]) -> Result<Expression> {
     use vortex::array::dtype::Nullability;
-    use vortex::array::expr::{col, pack};
+    use vortex::expr::{col, pack};
     use vortex::layout::layouts::row_idx::row_idx;
 
     if projected_columns
@@ -737,7 +735,7 @@ mod tests {
     #[test]
     fn scan_rewrite_keeps_the_original_typed_predicate_for_each_footer() {
         use shardloom_exec::live_memory::LiveMemoryPool;
-        use vortex::array::expr::{cast, get_item, gt, lit, root};
+        use vortex::expr::{cast, get_item, gt, lit, root};
 
         let dtype = source();
         let predicate = gt(

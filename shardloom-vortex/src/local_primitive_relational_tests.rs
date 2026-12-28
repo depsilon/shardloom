@@ -11,7 +11,7 @@ use std::{
 };
 use vortex::{
     VortexSessionDefault as _,
-    array::{IntoArray as _, arrays::PrimitiveArray, dtype::PType},
+    array::{IntoArray as _, arrays::PrimitiveArray, dtype::PType, optimizer::ArrayOptimizer as _},
     file::WriteOptionsSessionExt as _,
     io::{
         runtime::{BlockingRuntime as _, current::CurrentThreadRuntime},
@@ -148,7 +148,7 @@ impl Fixture {
         chunk_rows: usize,
         metadata: Vec<(&str, Vec<u8>)>,
         strategy: std::sync::Arc<dyn vortex::layout::LayoutStrategy>,
-        statistics: Vec<vortex::array::expr::stats::Stat>,
+        statistics: Vec<vortex::array::stats::Stat>,
     ) -> Self {
         let directory = std::env::temp_dir().join(format!(
             "shardloom-relational-{}-{}",
@@ -160,6 +160,7 @@ impl Fixture {
         let runtime = CurrentThreadRuntime::new();
         let session = VortexSession::default().with_handle(runtime.handle());
         crate::native_extensions::register(&session);
+        crate::native_provider_memory::decimal::register(&session);
         let mut file = fs::File::create(fixture.path()).unwrap();
         let mut writer = session
             .write_options()
@@ -168,7 +169,7 @@ impl Fixture {
             .with_file_statistics(
                 statistics
                     .into_iter()
-                    .filter_map(|stat| stat.aggregate_fn())
+                    .filter_map(vortex::aggregates::stat_aggregate_fn)
                     .collect(),
             )
             .blocking(&runtime)
@@ -181,6 +182,8 @@ impl Fixture {
                     .push(
                         array
                             .slice(start..array.len().min(start + chunk_rows))
+                            .unwrap()
+                            .optimize_ctx(&session)
                             .unwrap(),
                     )
                     .unwrap();

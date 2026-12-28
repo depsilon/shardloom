@@ -296,14 +296,11 @@ pub(super) fn filter_checked_build(
 /// Retain the compiled expression while checking file statistics.
 struct RuntimePredicate {
     predicate: PredicateExpr,
-    expression: vortex::array::expr::Expression,
+    expression: vortex::expr::Expression,
 }
 
 impl RuntimePredicate {
-    fn compile(
-        predicate: &PredicateExpr,
-        dtype: &DType,
-    ) -> Result<vortex::array::expr::Expression> {
+    fn compile(predicate: &PredicateExpr, dtype: &DType) -> Result<vortex::expr::Expression> {
         super::super::predicate_to_vortex_expr(
             predicate,
             dtype,
@@ -322,7 +319,7 @@ impl RuntimePredicate {
             combined = Some(super::provider::conjoin(combined.take(), predicate.clone()));
             Some(expression)
         });
-        let expression = vortex::array::expr::and_collect(expressions)?;
+        let expression = vortex::expr::and_collect(expressions)?;
         Some(Self {
             predicate: combined?,
             expression,
@@ -347,7 +344,7 @@ impl RuntimePredicate {
     fn apply(self, plan: &LocalVortexScanPlan) -> LocalVortexScanPlan {
         let mut updated = plan.clone();
         updated.filter = Some(match updated.filter.take() {
-            Some(prior) => vortex::array::expr::and_collect(
+            Some(prior) => vortex::expr::and_collect(
                 vortex::expr::forms::conjuncts(&prior)
                     .into_iter()
                     .chain(std::iter::once(self.expression)),

@@ -6,7 +6,7 @@ use super::{ArrayRef, DType, NativeExecutionContext, Result, failed};
 use crate::local_primitives::{
     native_bitpacked,
     native_capacity::{ReservedVec, bytes, has_headroom},
-    native_payload::scalar_position,
+    native_payload::{resident_leaf, scalar_position},
 };
 use std::sync::{
     OnceLock,
@@ -14,10 +14,10 @@ use std::sync::{
 };
 use vortex::{
     array::{
-        arrays::{Chunked, Constant, Primitive, chunked::ChunkedArrayExt},
+        arrays::{Chunked, Constant, Primitive, Slice, chunked::ChunkedArrayExt},
         dtype::{Nullability, PType},
     },
-    buffer::{Buffer, ByteBuffer},
+    buffer::{Alignment, Buffer, ByteBuffer},
     encodings::fastlanes::BitPacked,
 };
 use vortex_onpair::{CompactDictionaryView, OnPair, OnPairArraySlotsExt as _};
@@ -118,7 +118,9 @@ fn bind(array: &ArrayRef, context: &NativeExecutionContext<'_>) -> Result<Option
     let count = chunks.nchunks();
     if !matches!(array.dtype(), DType::Utf8(Nullability::NonNullable))
         || !(1..=4096).contains(&count)
-        || !chunks.non_empty_chunks().any(ArrayRef::is::<OnPair>)
+        || !chunks
+            .non_empty_chunks()
+            .any(|a| a.is::<OnPair>() || a.is::<Slice>())
     {
         return Ok(None);
     }
@@ -166,15 +168,20 @@ fn primitive(array: &ArrayRef) -> Option<Buffer<u16>> {
     if !unsigned_words(array) {
         return None;
     }
-    let values = array.as_opt::<Primitive>()?;
+    let (leaf, range) = resident_leaf(array)?;
+    let values = leaf.as_opt::<Primitive>()?;
     let host = values.buffer_handle().as_host_opt()?;
     if values.ptype() != PType::U16
-        || array.len().checked_mul(2)? != host.len()
+        || leaf.len().checked_mul(2)? != host.len()
         || !(host.as_ptr() as usize).is_multiple_of(align_of::<u16>())
     {
         return None;
     }
-    Some(values.to_buffer::<u16>())
+    Some(
+        values
+            .to_buffer::<u16>()
+            .slice_with_alignment(range, Alignment::of::<u16>()),
+    )
 }
 
 fn unsigned_words(array: &ArrayRef) -> bool {
@@ -189,15 +196,23 @@ fn prepare(
     cost: &mut u64,
     context: &NativeExecutionContext<'_>,
 ) -> Result<Option<Part>> {
-    let Some(array) = column.as_opt::<OnPair>() else {
+    // A deferred slice and an already reduced OnPair slice describe the
+    // same rows. Resolve only their resident bounds, never the text.
+    let Some((storage, rows)) = resident_leaf(column) else {
+        return Ok(None);
+    };
+    let Some(array) = storage.as_opt::<OnPair>() else {
         return Ok(None);
     };
     let lengths = array.uncompressed_lengths();
+    let Some((length_storage, _)) = resident_leaf(lengths) else {
+        return Ok(None);
+    };
     let (Some(data), Some(table), Some(starts), Some(size)) = (
         array.dict_bytes_handle().as_host_opt(),
         primitive(array.dict_offsets()),
         primitive(array.codes_offsets()),
-        lengths.as_opt::<Constant>(),
+        length_storage.as_opt::<Constant>(),
     ) else {
         return Ok(None);
     };
@@ -212,8 +227,8 @@ fn prepare(
         )
     ) || length > 1024
         || column.len() > 65_536
-        || starts.len() != column.len() + 1
-        || lengths.len() != column.len()
+        || storage.len().checked_add(1) != Some(starts.len())
+        || lengths.len() != storage.len()
         || table.len() > 65_537
         || !column.validity().is_ok_and(|v| v.definitely_no_nulls())
         || !unsigned_words(array.codes())
@@ -221,6 +236,7 @@ fn prepare(
     {
         return Ok(None);
     }
+    let starts = starts.slice_with_alignment(rows.start..=rows.end, Alignment::of::<u16>());
     let start = usize::from(starts[0]);
     let end = usize::from(starts[column.len()]);
     if start > end || end > array.codes().len() {

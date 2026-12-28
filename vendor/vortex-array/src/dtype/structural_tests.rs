@@ -13,7 +13,6 @@ use vortex_buffer::ByteBuffer;
 use vortex_session::registry::CachedId;
 
 use crate::dtype::extension::{ExtDTypeRef, ForeignExtDType};
-use crate::dtype::session::DTypeSessionExt;
 use crate::dtype::test::SESSION;
 use crate::dtype::{
     DType, DecimalDType, FieldDType, FieldNames, MapDType, Nullability, PType, StructFields,
@@ -32,6 +31,7 @@ enum Reference<'a> {
     Decimal(DecimalDType, Nullability),
     Utf8(Nullability),
     Binary(Nullability),
+    FixedSizeBinary(u32, Nullability),
     List(Box<Self>, Nullability),
     FixedSizeList(Box<Self>, u32, Nullability),
     Map(ReferenceMap<'a>, Nullability),
@@ -92,6 +92,7 @@ impl<'a> Reference<'a> {
             DType::Decimal(d, n) => Self::Decimal(*d, null(*n)),
             DType::Utf8(n) => Self::Utf8(null(*n)),
             DType::Binary(n) => Self::Binary(null(*n)),
+            DType::FixedSizeBinary(size, n) => Self::FixedSizeBinary(*size, null(*n)),
             DType::List(d, n) => Self::List(child(d), null(*n)),
             DType::FixedSizeList(d, size, n) => Self::FixedSizeList(child(d), *size, null(*n)),
             DType::Map(map, n) => {
@@ -133,6 +134,7 @@ impl<'a> Reference<'a> {
         match self {
             Self::Null | Self::Bool(_) | Self::Utf8(_) | Self::Binary(_) | Self::Variant(_) => {}
             Self::Primitive(p, _) => p.hash(state),
+            Self::FixedSizeBinary(size, _) => size.hash(state),
             Self::Decimal(d, _) => d.hash(state),
             Self::List(d, _) => d.hash_ignoring_nullability(state),
             Self::FixedSizeList(d, size, _) => {
@@ -217,9 +219,8 @@ fn chain(kind: &str, depth: usize, p: PType, n: Nullability) -> DType {
 
 #[test]
 fn native_structural_matches_recursive_reference_and_hash_feed() {
-    static ID: CachedId = CachedId::new("test.structural");
     let session = vortex_session::VortexSession::empty();
-    session.dtypes().register(ForeignExtDType::new(*ID));
+    session.allow_unknown();
     let mut fixtures = vec![
         DType::Null,
         DType::Struct(StructFields::empty(), Nullability::Nullable),
@@ -229,6 +230,8 @@ fn native_structural_matches_recursive_reference_and_hash_feed() {
             DType::Bool(n),
             DType::Utf8(n),
             DType::Binary(n),
+            DType::FixedSizeBinary(0, n),
+            DType::FixedSizeBinary(9, n),
             DType::Variant(n),
             DType::Decimal(DecimalDType::try_new(38, 7).unwrap(), n),
         ]);
@@ -324,15 +327,25 @@ fn run_deep(kind: &str) {
     assert!(a == b);
     assert!(a != changed);
     assert!(a != nullable);
-    assert!(a.eq_ignore_nullability(&nullable));
+    // A foreign extension stores a declaration with only the outer level
+    // normalized. Nested field nullability is part of that metadata.
+    assert_eq!(a.eq_ignore_nullability(&nullable), kind != "mixed");
     assert!(!a.eq_ignore_nullability(&changed));
     assert_eq!(hash(&a, false), hash(&b, false));
-    assert_eq!(hash(&a, true), hash(&nullable, true));
+    if kind != "mixed" {
+        assert_eq!(hash(&a, true), hash(&nullable, true));
+    }
     // Root clones use the established composite Arc shortcuts where available.
     assert!(a == a.clone());
     let converted = a.as_nullable();
     assert!(converted.is_nullable());
-    assert!(converted.as_nonnullable() == a);
+    // Only an owning extension plugin may make opaque storage non-nullable.
+    if converted.has_non_nullable_form() {
+        assert!(converted.as_nonnullable() == a);
+    } else {
+        assert!(matches!(converted, DType::Extension(_)));
+        assert!(catch_unwind(AssertUnwindSafe(|| { converted.as_nonnullable() })).is_err());
+    }
     assert!(converted.eq_ignore_nullability(&a));
 }
 
@@ -384,7 +397,7 @@ fn invalid_lazy_field() -> FieldDType {
     let name = fbb.create_string("bad");
     let names = fbb.create_vector(&[name]);
     // Physically valid union NONE, logically invalid as a native dtype. The
-    // parent struct must remain lazy and parse successfully.
+    // internal test view keeps the child lazy after public rejection.
     let bad = fb::DType::create(&mut fbb, &fb::DTypeArgs::default());
     let dtypes = fbb.create_vector(&[bad]);
     let structure = fb::Struct_::create(
@@ -405,7 +418,7 @@ fn invalid_lazy_field() -> FieldDType {
     fbb.finish_minimal(root);
     let (bytes, start) = fbb.collapse();
     let end = bytes.len();
-    let root = DType::from_flatbuffer(
+    let root = DType::malformed_lazy_fixture(
         FlatBuffer::align_from(ByteBuffer::from(bytes).slice(start..end)),
         &SESSION,
     )

@@ -13,8 +13,8 @@ use shardloom_core::DatasetUri;
 use std::sync::Arc;
 use vortex::array::{
     dtype::{FieldNames, Nullability, StructFields},
-    expr::stats::Precision,
     scalar::ScalarValue,
+    stats::Precision,
     stats::StatsSet,
 };
 
@@ -325,7 +325,8 @@ fn write_pruning_partition(
     let session = VortexSession::default().with_handle(runtime.handle());
     let stats_list = [Stat::Min, Stat::Max, Stat::NullCount, Stat::NaNCount]
         .iter()
-        .filter_map(Stat::aggregate_fn)
+        .copied()
+        .filter_map(vortex::aggregates::stat_aggregate_fn)
         .collect::<Vec<_>>();
     let path = dir.join(format!("{prefix}-{idx}.vortex"));
     let rows = scores.len();

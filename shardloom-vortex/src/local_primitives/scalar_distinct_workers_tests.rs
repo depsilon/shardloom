@@ -306,19 +306,15 @@ fn scalar_distinct_workers_reject_malformed_text_before_admission_and_ignore_unu
 
 #[test]
 fn scalar_distinct_workers_decline_other_shapes_before_allocating() {
-    use vortex::array::{arrays::DecimalArray, dtype::DecimalDType};
+    use vortex::array::dtype::DecimalDType;
     let memory = LiveMemoryPool::new(MEMORY).unwrap();
     let session = VortexSession::default();
     let binary = wrap(VarBinViewArray::from_iter_bin([b"a".as_slice()]).into_array());
-    let decimal = wrap(
-        DecimalArray::try_new(
-            vortex::buffer::buffer![100_i64],
-            DecimalDType::new(10, 2),
-            Validity::NonNullable,
-        )
-        .unwrap()
-        .into_array(),
-    );
+    let decimal = wrap(crate::native_provider_memory::decimal::fixture(
+        vortex::buffer::buffer![100_i64],
+        DecimalDType::new(10, 2),
+        Validity::NonNullable,
+    ));
     for input in [binary, decimal] {
         assert!(
             ScalarDistinctWorkers::admit(

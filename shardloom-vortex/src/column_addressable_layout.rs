@@ -390,7 +390,7 @@ impl ReferenceMatrix {
                 children: Arc::new(children),
                 references,
             }),
-            (),
+            vortex::layout::EmptyLayoutData,
         )
         .into_typed()
         .into_layout())

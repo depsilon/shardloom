@@ -61,11 +61,10 @@ use vortex::{
     array::{
         ArrayRef, ExecutionCtx,
         arrays::{
-            BoolArray, Chunked, DecimalArray, Dict, PrimitiveArray, VarBinViewArray,
-            bool::BoolArrayExt as _, decimal::DecimalArrayExt as _, dict::DictArraySlotsExt as _,
-            varbinview::VarBinViewArrayExt as _,
+            BoolArray, Chunked, Dict, PrimitiveArray, VarBinViewArray, bool::BoolArrayExt as _,
+            dict::DictArraySlotsExt as _, varbinview::VarBinViewArrayExt as _,
         },
-        dtype::{DType, DecimalDType, PType},
+        dtype::{DType, DecimalDType, NativeDecimalType, PType},
         scalar::DecimalValue,
     },
     buffer::ByteBuffer,
@@ -188,7 +187,7 @@ impl VariableHashes {
 }
 
 pub(super) struct DecimalColumn {
-    values: DecimalArray,
+    values: crate::native_provider_memory::decimal::Leaf,
     valid: Mask,
     dtype: DecimalDType,
 }
@@ -1109,11 +1108,18 @@ impl DecimalColumn {
     }
 
     #[inline]
-    pub(super) fn coefficient(value: DecimalValue, limit: u128) -> Result<i128> {
+    fn max_magnitude(&self) -> u128 {
+        // Decimal keys are admitted only through precision 38. Reuse the
+        // provider's exact inclusive bound for scalar and predicate reads.
+        i128::MAX_BY_PRECISION[usize::from(self.dtype.precision())].unsigned_abs()
+    }
+
+    #[inline]
+    pub(super) fn coefficient(value: DecimalValue, max_magnitude: u128) -> Result<i128> {
         let value = value
             .cast::<i128>()
             .ok_or_else(|| failed("decimal key exceeds signed 128-bit storage"))?;
-        if value.unsigned_abs() >= limit {
+        if value.unsigned_abs() > max_magnitude {
             return Err(failed("decimal key exceeds its declared precision"));
         }
         Ok(value)
@@ -1123,21 +1129,22 @@ impl DecimalColumn {
         if !self.valid.value(row) {
             return Ok(Cell::Null);
         }
-        let value = vortex::array::match_each_decimal_value_type!(self.values.values_type(), |D| {
-            DecimalValue::from(self.values.buffer::<D>()[row])
-        });
-        let limit = 10_u128.pow(u32::from(self.dtype.precision()));
-        Ok(Cell::Decimal(Self::coefficient(value, limit)?, self.dtype))
+        let value = self.values.coefficient_at(row).map_err(vortex_error)?;
+        let max_magnitude = self.max_magnitude();
+        Ok(Cell::Decimal(
+            Self::coefficient(value, max_magnitude)?,
+            self.dtype,
+        ))
     }
 
     /// A consumer may borrow a typed view for the lifetime of this key.
     /// It still owns ordered precision and validity checks on visited rows.
-    pub(super) fn storage(&self) -> &DecimalArray {
+    pub(super) fn storage(&self) -> &crate::native_provider_memory::decimal::Leaf {
         &self.values
     }
 
     pub(super) fn maximum_coefficient(&self, source: DecimalDType) -> Option<u128> {
-        (self.dtype == source).then(|| 10_u128.pow(u32::from(source.precision())) - 1)
+        (self.dtype == source).then(|| self.max_magnitude())
     }
 
     /// Preserve the scalar accessor's first error and skip null storage.
@@ -1147,13 +1154,13 @@ impl DecimalColumn {
         rows: std::ops::Range<usize>,
         mut visit: impl FnMut(usize, i128),
     ) -> Result<()> {
-        let limit = 10_u128.pow(u32::from(self.dtype.precision()));
+        let max_magnitude = self.max_magnitude();
         let all_valid = self.valid.all_true();
         vortex::array::match_each_decimal_value_type!(self.values.values_type(), |D| {
             let values = self.values.buffer::<D>();
             for row in rows {
                 if all_valid || self.valid.value(row) {
-                    let value = Self::coefficient(DecimalValue::from(values[row]), limit)?;
+                    let value = Self::coefficient(DecimalValue::from(values[row]), max_magnitude)?;
                     visit(row, value);
                 }
             }
@@ -1171,13 +1178,14 @@ impl DecimalColumn {
         accepts: impl Fn(i128) -> bool,
     ) -> Result<u64> {
         debug_assert!(start <= end && end - start <= 64 && end <= self.valid.len());
-        let limit = 10_u128.pow(u32::from(self.dtype.precision()));
+        let max_magnitude = self.max_magnitude();
         let mut matches = 0;
         vortex::array::match_each_decimal_value_type!(self.values.values_type(), |D| {
             let values = self.values.buffer::<D>();
             for (offset, &value) in values.as_slice()[start..end].iter().enumerate() {
                 let bit = 1_u64 << offset;
-                if valid & bit != 0 && accepts(Self::coefficient(DecimalValue::from(value), limit)?)
+                if valid & bit != 0
+                    && accepts(Self::coefficient(DecimalValue::from(value), max_magnitude)?)
                 {
                     matches |= bit;
                 }
@@ -1198,6 +1206,10 @@ impl VariableColumn {
         let binary = matches!(array.dtype(), DType::Binary(_));
         let normalized = if array.is::<Chunked>() {
             chunked_dictionary::concatenate(array, context, memory, cancellation)?
+        } else if array.is::<vortex::array::arrays::Slice>() {
+            // The provider now defers slices. Expose the requested positions
+            // without selecting, expanding or rebuilding their label domain.
+            super::native_payload::expose_dictionary_codes(array, &*context, cancellation)?
         } else if purpose == Preparation::Values && !binary {
             selected_dictionary::compose(array, context, cancellation)?
         } else {
@@ -1207,6 +1219,10 @@ impl VariableColumn {
             .as_ref()
             .filter(|_| array.is::<Dict>())
             .map(|_| array.clone());
+        let slice_owner = normalized
+            .as_ref()
+            .filter(|_| array.is::<vortex::array::arrays::Slice>())
+            .map(|_| array);
         let array = normalized.as_ref().unwrap_or(array);
         let dictionary = array.as_opt::<Dict>();
         let domain = dictionary
@@ -1236,7 +1252,7 @@ impl VariableColumn {
             .execute_mask(values.len(), context)
             .map_err(vortex_error)?;
         let codes = dictionary
-            .map(|dict| Self::prepare_codes(dict.codes(), array.len(), context))
+            .map(|dict| Self::prepare_codes(dict.codes(), array.len(), slice_owner, context))
             .transpose()?;
         if let Some(hashes) = &mut hashes {
             hashes
@@ -1296,6 +1312,7 @@ impl VariableColumn {
     fn prepare_codes(
         source: &ArrayRef,
         rows: usize,
+        slice_owner: Option<&ArrayRef>,
         context: &mut ExecutionCtx,
     ) -> Result<NativeNumericOwner> {
         let codes = source
@@ -1307,6 +1324,13 @@ impl VariableColumn {
                 "dictionary code execution changed dtype or row count",
             ));
         }
+        // Executing the codes can detach the outer slice. Preserve its
+        // opaque owner on a fresh header for value and hash consumers alike.
+        let codes = if let Some(parent) = slice_owner {
+            chunked_dictionary::retain_codes(parent, &codes)?
+        } else {
+            codes
+        };
         let owner = NativeNumericOwner::new(codes, context)?;
         if !owner.is_integer() {
             return Err(failed("dictionary codes must be integers"));
@@ -1427,6 +1451,42 @@ mod tests {
         let mut hash = rustc_hash::FxHasher::default();
         let present = column.hash_into(row, &mut hash).unwrap();
         (present, hash.finish())
+    }
+
+    #[test]
+    fn native_decimal_keys_and_words_share_inclusive_precision_bounds() {
+        use vortex::{array::arrays::BoolArray, buffer::buffer};
+
+        let memory = LiveMemoryPool::new(1 << 20).unwrap();
+        for precision in 1_u8..=38 {
+            let dtype = DecimalDType::new(precision, 0);
+            let bound = 10_i128.pow(u32::from(precision));
+            let validity = BoolArray::new(
+                [false, true, true, true, true].into_iter().collect(),
+                Validity::NonNullable,
+            )
+            .into_array();
+            let source = crate::native_provider_memory::decimal::fixture(
+                buffer![i128::MIN, 1 - bound, bound - 1, -bound, bound],
+                dtype,
+                Validity::Array(validity),
+            );
+            let key = column(source, &memory);
+            assert_eq!(key.cell(0).unwrap(), Cell::Null);
+            assert_eq!(key.cell(1).unwrap(), Cell::Decimal(1 - bound, dtype));
+            assert_eq!(key.cell(2).unwrap(), Cell::Decimal(bound - 1, dtype));
+            let KeyColumn::Decimal(owner) = &key else {
+                panic!("expected decimal keys")
+            };
+            assert_eq!(owner.matching_word(0, 5, 0b110, |x| x < 0).unwrap(), 0b010);
+            for row in 3..=4 {
+                let error = key.cell(row).unwrap_err();
+                assert!(error.to_string().contains("declared precision"), "{error}");
+                let word_error = owner.matching_word(0, 5, 1 << row, |_| true).unwrap_err();
+                assert_eq!(error.to_string(), word_error.to_string());
+            }
+        }
+        assert_eq!(memory.snapshot().reserved_bytes, 0);
     }
 
     #[test]

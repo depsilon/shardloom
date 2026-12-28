@@ -445,6 +445,50 @@ fn direct_columnar_intake_snapshot_preserves_shared_buffer_ownership() {
 }
 
 #[test]
+fn flat_intake_has_no_traversal_workspace_and_keeps_view_credit() {
+    use arrow_array::builder::StringViewBuilder;
+    let mut views = StringViewBuilder::new();
+    for value in ["a non-inline view", "a second distinct view"] {
+        let buffer = arrow_buffer::Buffer::from_vec(value.as_bytes().to_vec());
+        let index = views.append_block(buffer);
+        views
+            .try_append_view(index, 0, u32::try_from(value.len()).unwrap())
+            .unwrap();
+    }
+    let views = views.finish();
+    let ids = Int32Array::from(vec![3, 4]);
+    let session = ResidentVortexSession::new(1 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let pool = context.memory();
+            let state = pool.snapshot();
+            let full = pool.reserve(state.limit_bytes - state.reserved_bytes)?;
+            assert_eq!(variadic_metadata_bytes(&ids, context)?, 0);
+            assert_eq!(variadic_metadata_bytes(&views, context)?, 2 * 512);
+            assert_eq!(
+                pool.snapshot().denied_reservations,
+                state.denied_reservations
+            );
+            drop(full);
+            assert_eq!(pool.snapshot().reserved_bytes, state.reserved_bytes);
+            Ok(())
+        })
+        .unwrap();
+    let input = batch(vec![("ids", Arc::new(ids)), ("views", Arc::new(views))]);
+    let columns = input.columns().as_ptr();
+    let checked = nested::provider_batch(input, None, &|| Ok(())).unwrap();
+    assert_eq!(checked.columns().as_ptr(), columns);
+    assert_eq!(checked.num_rows(), 2);
+    assert_eq!(
+        checked.column(1).as_string_view().value(1),
+        "a second distinct view"
+    );
+    let token = CancellationToken::default();
+    token.cancel();
+    assert!(nested::provider_batch(checked, None, &|| token.check()).is_err());
+}
+
+#[test]
 fn columnar_view_metadata_is_admitted_before_vectors_and_follows_last_buffer() {
     use arrow_array::builder::StringViewBuilder;
     use arrow_ownership::ArrowOwnershipPolicy::{ControlledParquet, ValidatedCopy};
@@ -609,7 +653,7 @@ fn direct_columnar_denial_and_cancellation_release_credits_and_allow_retry() {
         RecordBatch::try_new(
             Arc::new(Schema::new(vec![
                 Field::new("n", DataType::Int64, true)
-                    .with_metadata([("ARROW:extension:name".into(), "unsupported".into())].into()),
+                    .with_metadata([("ARROW:extension:name", "unsupported")]),
             ])),
             vec![Arc::new(Int64Array::from(vec![1]))],
         )

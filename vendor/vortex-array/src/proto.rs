@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright the Vortex contributors
+// Modified by ShardLoom. See README.shardloom.md for the local changes.
 
 //! Bindings generated from this crate's `proto` schemas, checked in under `generated/`.
 //! Regenerate with `cargo run -p xtask -- generate-proto`.

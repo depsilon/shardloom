@@ -4,7 +4,7 @@
 use std::{collections::HashMap, sync::Arc};
 
 use arrow_schema::{
-    ArrowError, DataType, Field, FieldRef, Schema, UnionFields, ffi::FFI_ArrowSchema,
+    ArrowError, DataType, Field, FieldRef, UnionFields, ffi::FFI_ArrowSchema,
 };
 
 type Result<T> = std::result::Result<T, ArrowError>;
@@ -16,20 +16,13 @@ const EXTENSION_METADATA: &str = "ARROW:extension:metadata";
 /// that declaration on dictionary values, which have no separate Rust Field.
 /// Preserve those declarations while retaining the ordinary Arrow parser for
 /// physical types, nullability, names, ordering and unrelated field metadata.
-pub(super) fn import(raw: &FFI_ArrowSchema) -> Result<Schema> {
-    let schema = Schema::try_from(raw)?;
-    let fields = schema
-        .fields()
-        .iter()
-        .enumerate()
-        .map(|(index, field)| import_field(field, raw.child(index)))
-        .collect::<Result<Vec<_>>>()?;
-    Ok(Schema::new(fields).with_metadata(schema.metadata().clone()))
+pub(super) fn import(raw: &FFI_ArrowSchema) -> Result<FieldRef> {
+    import_field(&Field::try_from(raw)?, raw)
 }
 
 fn import_field(field: &Field, raw: &FFI_ArrowSchema) -> Result<FieldRef> {
     let data_type = import_type(field.data_type(), raw)?;
-    let mut metadata = field.metadata().clone();
+    let mut metadata = HashMap::from(field.metadata());
     let mut values = raw.dictionary();
     while let Some(dictionary) = values {
         merge_extension(&mut metadata, &dictionary.metadata()?)?;

@@ -51,8 +51,6 @@ pub(super) fn visit<T: vortex::encodings::fastlanes::unpack_iter::BitPacked>(
     array: &ArrayView<'_, BitPacked>,
     mut consume: impl FnMut(&[T]) -> Result<()>,
 ) -> Result<()> {
-    use lending_iterator::prelude::LendingIterator as _;
-
     debug_assert!(global_width(array).is_some());
     let mut scratch = [std::mem::MaybeUninit::uninit(); FL_CHUNK_SIZE];
     let mut chunks = array
@@ -68,7 +66,7 @@ pub(super) fn visit<T: vortex::encodings::fastlanes::unpack_iter::BitPacked>(
     }
     {
         let mut blocks = chunks.full_chunks();
-        while let Some(chunk) = blocks.next() {
+        while let Some(chunk) = blocks.next_chunk() {
             consume(chunk)?;
         }
     }

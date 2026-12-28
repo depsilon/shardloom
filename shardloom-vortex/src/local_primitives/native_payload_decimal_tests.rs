@@ -1,13 +1,13 @@
 //! Selected decimal byte parts must preserve raw width, validation order and buffer ownership.
 
 use super::*;
+use crate::native_provider_memory::decimal::Leaf;
 use crate::{
     local_primitives::native_relational_batch::index_array, resident_session::ResidentVortexSession,
 };
 use shardloom_exec::compute_pool::CancellationToken;
 use vortex::{
     array::{
-        arrays::{DecimalArray, decimal::DecimalArrayExt as _},
         dtype::DecimalDType,
         scalar::{DecimalValue, Scalar, ScalarValue},
     },
@@ -17,13 +17,11 @@ use vortex::{
 #[test]
 fn decimal_key_selection_preserves_unobserved_bits_and_credits() {
     use vortex::buffer::Buffer;
-    let source = DecimalArray::try_new(
+    let source = crate::native_provider_memory::decimal::fixture(
         Buffer::from(vec![i128::MAX, -99, i128::MIN, 0]),
         DecimalDType::new(2, 0),
         Validity::NonNullable,
-    )
-    .unwrap()
-    .into_array();
+    );
     let selected = source
         .take(PrimitiveArray::from_iter([2_u32, 3, 1, 1]).into_array())
         .unwrap();
@@ -64,18 +62,16 @@ fn decimal_key_selection_preserves_unobserved_bits_and_credits() {
 #[test]
 fn decimal_filter_slice_skips_hidden_errors_and_keeps_raw_width() {
     use vortex::{
-        array::arrays::{Decimal, FilterArray, SliceArray},
+        array::arrays::{FilterArray, SliceArray},
         buffer::Buffer,
         mask::Mask,
     };
     let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
-    let raw = DecimalArray::try_new(
+    let raw = crate::native_provider_memory::decimal::fixture(
         Buffer::from(vec![i128::MAX, i128::MIN, 17, 10_000, -99, 100]),
         DecimalDType::new(2, 0),
         Validity::NonNullable,
-    )
-    .unwrap()
-    .into_array();
+    );
     let filtered =
         FilterArray::try_new(raw, Mask::from_iter([true, false, true, false, true, true]))
             .unwrap()
@@ -98,7 +94,10 @@ fn decimal_filter_slice_skips_hidden_errors_and_keeps_raw_width() {
             let work = crate::local_primitives::native_relational_observation::Session::start();
             let valid = select(1..3, CopyPolicy::ValidateValues)?;
             assert_eq!(
-                valid.as_::<Decimal>().buffer::<i128>().as_slice(),
+                Leaf::bind(&valid)
+                    .expect("typed decimal storage")
+                    .buffer::<i128>()
+                    .as_slice(),
                 &[17, -99]
             );
             drop(valid);
@@ -114,7 +113,10 @@ fn decimal_filter_slice_skips_hidden_errors_and_keeps_raw_width() {
             }
             let private = select(0..4, CopyPolicy::PreserveUnobserved)?;
             assert_eq!(
-                private.as_::<Decimal>().buffer::<i128>().as_slice(),
+                Leaf::bind(&private)
+                    .expect("typed decimal storage")
+                    .buffer::<i128>()
+                    .as_slice(),
                 &[i128::MAX, 17, -99, 100]
             );
             drop(private);
@@ -131,10 +133,14 @@ fn complete_decimal_ranges_resolve_only_the_intersecting_parts_once() {
     use vortex::array::arrays::SliceArray;
     let part = |start: i32| {
         DecimalByteParts::try_new(
-            PrimitiveArray::from_option_iter(
-                (start..start + 2048).map(|i| (i % 13 != 0).then_some(i)),
+            vortex::array::arrays::WidenArray::from_stored_integer(
+                PrimitiveArray::from_option_iter(
+                    (start..start + 2048).map(|i| (i % 13 != 0).then_some(i)),
+                )
+                .into_array(),
+                DType::Primitive(PType::I64, Nullability::Nullable),
             )
-            .into_array(),
+            .unwrap(),
             DecimalDType::new(18, 2),
         )
         .unwrap()
@@ -166,11 +172,11 @@ fn complete_decimal_ranges_resolve_only_the_intersecting_parts_once() {
 
 #[test]
 fn decimal_keys_and_copies_share_only_selected_chunk_ranges() {
-    use vortex::array::arrays::{Decimal, SliceArray};
-    let part = |base: i32| {
+    use vortex::array::arrays::SliceArray;
+    let part = |base: i16| {
         DecimalByteParts::try_new(
             PrimitiveArray::from_option_iter((base..base + 4096).map(|i| match i {
-                0 | 12_287 => Some(99_999),
+                0 | 12_287 => Some(19_999),
                 i if i % 31 == 0 => None,
                 _ => Some(i - 6_144),
             }))
@@ -197,7 +203,9 @@ fn decimal_keys_and_copies_share_only_selected_chunk_ranges() {
                 #[cfg(debug_assertions)]
                 let work = crate::local_primitives::native_relational_observation::Session::start();
                 let result = if keys {
-                    decimal_key(&selected, &mut exec, memory, context.cancellation())?.into_array()
+                    decimal_key(&selected, &mut exec, memory, context.cancellation())?
+                        .as_ref()
+                        .clone()
                 } else {
                     take(&selected, None, selected.dtype(), context)?
                 };
@@ -207,7 +215,9 @@ fn decimal_keys_and_copies_share_only_selected_chunk_ranges() {
                     assert_eq!(counts.decimal_provider_rows, selected.len() as u64);
                     assert_eq!(counts.decimal_provider_calls, 3);
                 }
-                let values = result.as_::<Decimal>().buffer::<i128>();
+                let values = Leaf::bind(&result)
+                    .expect("typed decimal storage")
+                    .buffer::<i128>();
                 let valid = result
                     .validity()
                     .unwrap()
@@ -232,7 +242,7 @@ fn decimal_keys_and_copies_share_only_selected_chunk_ranges() {
 
 fn sliced_decimal_parts() -> ArrayRef {
     use vortex::array::arrays::SliceArray;
-    let part = |values: &[Option<i32>]| {
+    let part = |values: &[Option<i8>]| {
         DecimalByteParts::try_new(
             PrimitiveArray::from_option_iter(values.iter().copied()).into_array(),
             DecimalDType::new(2, 0),
@@ -246,7 +256,7 @@ fn sliced_decimal_parts() -> ArrayRef {
         vec![
             first,
             part(&[]),
-            part(&[Some(19), Some(127), Some(-23), Some(197)]),
+            part(&[Some(19), Some(127), Some(-23), Some(119)]),
         ],
         dtype.clone(),
     )
@@ -257,7 +267,7 @@ fn sliced_decimal_parts() -> ArrayRef {
 
 #[test]
 fn filtered_decimal_codes_resolve_only_visible_runs_across_slices() {
-    use vortex::array::arrays::{Decimal, DictArray, SliceArray};
+    use vortex::array::arrays::{DictArray, SliceArray};
     let wrapped = sliced_decimal_parts();
     let dtype = wrapped.dtype().clone();
     let positions = [2_u16, 0, 1, 2, 6, 4, 4, 6, 2, 0];
@@ -289,7 +299,8 @@ fn filtered_decimal_codes_resolve_only_visible_runs_across_slices() {
                 let copy = match operation {
                     0 => Some(
                         decimal_key(&selected, &mut exec, memory, context.cancellation())?
-                            .into_array(),
+                            .as_ref()
+                            .clone(),
                     ),
                     1 => Some(take(&selected, None, &dtype, context)?),
                     2 => Some(take(&wrapped, &indices, &dtype, context)?),
@@ -308,7 +319,7 @@ fn filtered_decimal_codes_resolve_only_visible_runs_across_slices() {
                     );
                 }
                 if let Some(copy) = copy {
-                    let actual = copy.as_::<Decimal>();
+                    let actual = Leaf::bind(&copy).expect("typed decimal storage");
                     assert_eq!(actual.buffer::<i128>().as_slice(), &expected);
                     let mask = actual
                         .validity()
@@ -324,7 +335,7 @@ fn filtered_decimal_codes_resolve_only_visible_runs_across_slices() {
             let failure = validate_selection(&wrapped, &bad, &dtype, context).unwrap_err();
             let expected = Scalar::try_new(
                 dtype.clone(),
-                Some(ScalarValue::Decimal(DecimalValue::I32(-123))),
+                Some(ScalarValue::Decimal(DecimalValue::I8(-123))),
             )
             .map_err(vortex_error)
             .unwrap_err();
@@ -337,7 +348,10 @@ fn filtered_decimal_codes_resolve_only_visible_runs_across_slices() {
                 context,
             )?;
             assert_eq!(
-                raw.as_::<Decimal>().buffer::<i128>().as_slice(),
+                Leaf::bind(&raw)
+                    .expect("typed decimal storage")
+                    .buffer::<i128>()
+                    .as_slice(),
                 &[-123, 127, 71]
             );
             Ok(())
@@ -348,16 +362,16 @@ fn filtered_decimal_codes_resolve_only_visible_runs_across_slices() {
 
 #[test]
 fn sparse_required_coefficients_skip_sibling_validation_and_singleton_assembly() {
-    use vortex::array::arrays::{ChunkedArray, Decimal};
+    use vortex::array::arrays::ChunkedArray;
     use vortex::encodings::fastlanes::{FoR, bitpack_compress::bitpack_encode};
     let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
     session
         .with_native_execution_context(&CancellationToken::default(), |context| {
             let mut execution = context.native_session().create_execution_ctx();
             let decimal = DecimalDType::new(3, 1);
-            let mut chunk = |base: i32| {
+            let mut chunk = |base: i16| {
                 let values = PrimitiveArray::from_iter(
-                    (0..1024).map(|row| if row == 11 { 9999_i32 } else { row % 8 }),
+                    (0..1024).map(|row| if row == 11 { 9999_i16 } else { row % 8 }),
                 );
                 let packed = bitpack_encode(&values, 3, None, &mut execution)
                     .unwrap()
@@ -381,7 +395,10 @@ fn sparse_required_coefficients_skip_sibling_validation_and_singleton_assembly()
             #[cfg(debug_assertions)]
             assert_eq!(work.finish().decimal_provider_calls, 0);
             assert_eq!(
-                output.as_::<Decimal>().buffer::<i128>().as_slice(),
+                Leaf::bind(&output)
+                    .expect("typed decimal storage")
+                    .buffer::<i128>()
+                    .as_slice(),
                 &[504, -294, 504, -298]
             );
             let invalid = index_array(2, false, context, |i| Ok(Some([1027, 11][i])))?;
@@ -393,9 +410,9 @@ fn sparse_required_coefficients_skip_sibling_validation_and_singleton_assembly()
 
 #[test]
 fn decimal_selected_runs_keep_missing_coordinates_and_propagate_cancellation() {
-    use vortex::array::arrays::{Decimal, DictArray, SliceArray};
+    use vortex::array::arrays::{DictArray, SliceArray};
     let source = DecimalByteParts::try_new(
-        PrimitiveArray::from_iter([7_i32, 9999, 8, 11, -1, -1111]).into_array(),
+        PrimitiveArray::from_iter([7_i8, 119, 8, 11, -1, -111]).into_array(),
         DecimalDType::new(2, 0),
     )
     .unwrap()
@@ -425,14 +442,20 @@ fn decimal_selected_runs_keep_missing_coordinates_and_propagate_cancellation() {
             assert_eq!(memory.snapshot().reserved_bytes, before);
             let copy = take(&nullable, None, nullable.dtype(), context)?;
             assert_eq!(
-                copy.as_::<Decimal>().buffer::<i128>().as_slice(),
+                Leaf::bind(&copy)
+                    .expect("typed decimal storage")
+                    .buffer::<i128>()
+                    .as_slice(),
                 &[7, 0, -1, 11]
             );
             assert!(!copy.is_valid(1, &mut exec).map_err(vortex_error)?);
             drop(copy);
             let copy = take(&required, None, required.dtype(), context)?;
             assert_eq!(
-                copy.as_::<Decimal>().buffer::<i128>().as_slice(),
+                Leaf::bind(&copy)
+                    .expect("typed decimal storage")
+                    .buffer::<i128>()
+                    .as_slice(),
                 &[-1, 11, 8, 7, 11, -1]
             );
             drop(copy);
@@ -447,7 +470,7 @@ fn decimal_selected_runs_keep_missing_coordinates_and_propagate_cancellation() {
 fn wrapped_decimal_validation_observes_only_the_selected_span() {
     use super::validation_tests::{check_copy_agreement, record};
     use vortex::array::arrays::SliceArray;
-    let part = |values: &[i32]| {
+    let part = |values: &[i8]| {
         DecimalByteParts::try_new(
             PrimitiveArray::from_iter(values.iter().copied()).into_array(),
             DecimalDType::new(2, 0),
@@ -455,7 +478,7 @@ fn wrapped_decimal_validation_observes_only_the_selected_span() {
         .unwrap()
         .into_array()
     };
-    let parts = vec![part(&[12_345, 99]), part(&[]), part(&[-99, 0, -10_000])];
+    let parts = vec![part(&[120, 99]), part(&[]), part(&[-99, 0, -120])];
     let dtype = parts[0].dtype().clone();
     let chunks = ChunkedArray::try_new(parts, dtype).unwrap().into_array();
     for (span, error) in [
@@ -482,13 +505,11 @@ fn discarded_decimal_checks_every_coefficient_without_a_result_validity_buffer()
         .with_native_execution_context(&CancellationToken::default(), |context| {
             let indices = index_array(rows, false, context, |row| Ok(Some(rows - row - 1)))?;
             for valid in [Validity::NonNullable, Validity::AllValid] {
-                let source = DecimalArray::try_new(
+                let source = crate::native_provider_memory::decimal::fixture(
                     Buffer::from(vec![98_i128; rows]),
                     DecimalDType::new(2, 0),
                     valid,
-                )
-                .unwrap()
-                .into_array();
+                );
                 let memory = context.memory();
                 let before = memory.snapshot();
                 let pressure =
@@ -521,8 +542,8 @@ fn decimal_parts_selection_bounds_assembly_and_preserves_hidden_values() {
     let source = DecimalByteParts::try_new(
         PrimitiveArray::from_option_iter((0..1024).map(|row| match row {
             1 => None,
-            7 => Some(12_345_i32), // outside precision, never observed by a valid selection
-            _ => Some(row % 99 - 50),
+            7 => Some(120_i8), // outside precision, never observed by a valid selection
+            _ => Some(i8::try_from(row % 99 - 50).unwrap()),
         }))
         .into_array(),
         DecimalDType::new(2, 0),
@@ -546,9 +567,9 @@ fn decimal_parts_selection_bounds_assembly_and_preserves_hidden_values() {
             }
             let mut execution = context.native_session().create_execution_ctx();
             let copy = take(&source, &indices, source.dtype(), context)?;
-            let values = copy
-                .execute::<DecimalArray>(&mut execution)
-                .map_err(vortex_error)?;
+            let values =
+                crate::native_provider_memory::decimal::Leaf::bind(&copy).expect("stored decimal");
+            drop(copy);
             assert_eq!(values.buffer::<i128>().as_slice(), &[41, 0, -50, 41]);
             assert!(
                 !values
@@ -561,7 +582,7 @@ fn decimal_parts_selection_bounds_assembly_and_preserves_hidden_values() {
             let bad = index_array(1, false, context, |_| Ok(Some(7)))?;
             let expected = Scalar::try_new(
                 source.dtype().clone(),
-                Some(ScalarValue::Decimal(DecimalValue::I32(12_345))),
+                Some(ScalarValue::Decimal(DecimalValue::I8(120))),
             )
             .map_err(vortex_error)
             .unwrap_err();
@@ -578,10 +599,9 @@ fn decimal_parts_selection_bounds_assembly_and_preserves_hidden_values() {
                 CopyPolicy::PreserveUnobserved,
                 context,
             )?;
-            let raw = raw
-                .execute::<DecimalArray>(&mut execution)
-                .map_err(vortex_error)?;
-            assert_eq!(raw.buffer::<i128>()[0], 12_345);
+            let raw =
+                crate::native_provider_memory::decimal::Leaf::bind(&raw).expect("stored decimal");
+            assert_eq!(raw.buffer::<i128>()[0], 120);
             Ok(())
         })
         .unwrap();
@@ -662,9 +682,9 @@ fn decimal_parts_keep_wide_limbs_across_chunks_and_missing_coordinates() {
                         assert_eq!(counts.decimal_provider_rows, if missing { 3 } else { 4 });
                     }
                     let mut execution = context.native_session().create_execution_ctx();
-                    let values = selected
-                        .execute::<DecimalArray>(&mut execution)
-                        .map_err(vortex_error)?;
+                    let values = crate::native_provider_memory::decimal::Leaf::bind(&selected)
+                        .expect("stored decimal");
+                    drop(selected);
                     let wide = (1_i128 << 64) + 9;
                     assert_eq!(values.buffer::<i128>().as_slice(), &[wide, 0, -1, wide]);
                     assert!(

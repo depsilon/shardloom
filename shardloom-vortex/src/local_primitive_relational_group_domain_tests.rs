@@ -308,7 +308,7 @@ fn partial_key_must_be_a_positive_witness_on_the_actual_group_column() {
 
 #[test]
 fn grouped_pairs_validate_rejected_decimal_coefficients_before_selection() {
-    use vortex::array::{arrays::DecimalArray, dtype::DecimalDType};
+    use vortex::array::dtype::DecimalDType;
     let ints = |keys: &[i64]| PrimitiveArray::from_iter(keys.iter().copied()).into_array();
     let file = |fields: &[(&str, ArrayRef)]| {
         Fixture::new(StructArray::from_fields(fields).unwrap().into_array(), 2)
@@ -321,11 +321,10 @@ fn grouped_pairs_validate_rejected_decimal_coefficients_before_selection() {
             ("other", ints(&[2, 4, 2, 4, 4, 8])),
             (
                 "amount",
-                DecimalArray::from_option_iter(
+                crate::native_provider_memory::decimal::option_fixture(
                     [None, Some(70_i128), Some(20), None, Some(30), Some(last)],
                     DecimalDType::new(4, 2),
-                )
-                .into_array(),
+                ),
             ),
         ]);
         let VortexRelationalPlan::Scan(mut filtered) = dim.scan() else {
@@ -682,17 +681,16 @@ fn held_text_dimension_can_lend_an_alias_to_a_checked_decimal_build() {
 }
 
 fn decimals(last: i128, precision: u8) -> Fixture {
-    use vortex::array::{arrays::DecimalArray, dtype::DecimalDType};
+    use vortex::array::dtype::DecimalDType;
     Fixture::with_strategy_statistics(
         StructArray::new(
             FieldNames::from(["n", "price"]),
             vec![
                 PrimitiveArray::from_iter([1_i64, 2, 1, 1, 7]).into_array(),
-                DecimalArray::from_option_iter(
+                crate::native_provider_memory::decimal::option_fixture(
                     [Some(100_i128), Some(20), None, Some(201), Some(last)],
                     DecimalDType::new(precision, 2),
-                )
-                .into_array(),
+                ),
             ],
             5,
             Validity::NonNullable,

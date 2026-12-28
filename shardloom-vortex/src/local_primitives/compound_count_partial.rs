@@ -513,8 +513,6 @@ impl vortex::session::SessionVar for ProviderFault {
     }
 }
 #[cfg(test)]
-impl vortex::session::VortexSessionVar for ProviderFault {}
-#[cfg(test)]
 fn injected_provider_error(ctx: &ExecutionCtx) -> vortex::error::VortexResult<()> {
     use vortex::{array::memory::HostAllocator as _, session::SessionExt as _};
     let Some(fault) = ctx.session().get_opt::<ProviderFault>() else {

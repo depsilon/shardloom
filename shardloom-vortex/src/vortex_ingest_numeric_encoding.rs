@@ -211,7 +211,15 @@ fn more_than_half_distinct<T: std::hash::Hash>(values: &[T]) -> bool {
 fn excludes_integer_dictionary(chunk: &ArrayRef) -> VortexResult<bool> {
     use vortex::array::{match_each_integer_ptype, validity::Validity};
 
-    let Some(array) = chunk.as_opt::<Primitive>() else {
+    use vortex::array::arrays::{Slice, slice::SliceArraySlotsExt as _};
+
+    // A lazy slice carries the same integer proof only over its actual
+    // range. Inspect the child without executing any encoded expression.
+    let (leaf, range) = chunk.as_opt::<Slice>().map_or_else(
+        || (chunk, 0..chunk.len()),
+        |slice| (slice.child(), slice.slice_range().clone()),
+    );
+    let Some(array) = leaf.as_opt::<Primitive>() else {
         return Ok(false);
     };
     let ptype = array.data().ptype();
@@ -225,7 +233,7 @@ fn excludes_integer_dictionary(chunk: &ArrayRef) -> VortexResult<bool> {
         return Ok(false);
     }
     Ok(match_each_integer_ptype!(ptype, |P| {
-        more_than_half_distinct(array.as_slice::<P>())
+        more_than_half_distinct(&array.as_slice::<P>()[range])
     }))
 }
 
@@ -234,12 +242,13 @@ mod layout_probe;
 
 pub(crate) fn default_layout_probe(session: &VortexSession) -> impl CompressorPlugin {
     use vortex_compressor::builtins::{
-        BinaryDictScheme, FloatDictScheme, IntDictScheme, StringDictScheme,
+        BinaryDictScheme, DecimalDictScheme, FloatDictScheme, IntDictScheme, StringDictScheme,
     };
 
     let known = [
         IntDictScheme.id(),
         FloatDictScheme.id(),
+        DecimalDictScheme.id(),
         StringDictScheme.id(),
         BinaryDictScheme.id(),
     ];

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright the Vortex contributors
+// Modified by ShardLoom. See README.shardloom.md for the local changes.
 
 //! Conversions between [`Scalar`] and Arrow scalar types.
 
@@ -12,12 +13,10 @@ use arrow_buffer::OffsetBuffer;
 use arrow_data::transform::MutableArrayData;
 use arrow_schema::Field;
 use arrow_schema::Fields;
+use vortex_array::ExecutionCtx;
 use vortex_array::dtype::DType;
 use vortex_array::dtype::PType;
 use vortex_array::dtype::i256;
-use vortex_array::extension::datetime::AnyTemporal;
-use vortex_array::extension::datetime::TemporalMetadata;
-use vortex_array::extension::datetime::TimeUnit;
 use vortex_array::scalar::BinaryScalar;
 use vortex_array::scalar::BoolScalar;
 use vortex_array::scalar::DecimalScalar;
@@ -26,10 +25,18 @@ use vortex_array::scalar::MapScalar;
 use vortex_array::scalar::PrimitiveScalar;
 use vortex_array::scalar::Scalar;
 use vortex_array::scalar::Utf8Scalar;
+use vortex_buffer::ByteBuffer;
 use vortex_error::VortexError;
+use vortex_error::VortexResult;
 use vortex_error::vortex_bail;
+use vortex_error::vortex_ensure;
 use vortex_error::vortex_err;
+use vortex_temporal::datetime::AnyTemporal;
+use vortex_temporal::datetime::TemporalMetadata;
+use vortex_temporal::datetime::TimeUnit;
 
+use crate::convert::from_arrow_dyn;
+use crate::dtype::to_arrow_fixed_size_binary_width;
 use crate::dtype::to_data_type_naive;
 
 /// Arrow represents scalars as single-element arrays. This constant is the length of those arrays.
@@ -66,18 +73,45 @@ pub trait ToArrowDatum {
     fn to_arrow_datum(&self) -> Result<Arc<dyn Datum>, VortexError>;
 }
 
+/// Convert an Arrow scalar datum into a Vortex scalar using the canonical Arrow type mapping.
+///
+/// A datum carries no field metadata. `nullable` sets the scalar's nullability using the
+/// [array import rules](crate::ArrowSession::from_arrow_array).
+///
+/// # Errors
+///
+/// Returns an error if the datum is not marked scalar, does not contain exactly one row, or
+/// has an unsupported Arrow type.
+pub fn from_arrow_datum(
+    datum: &dyn Datum,
+    nullable: bool,
+    ctx: &mut ExecutionCtx,
+) -> VortexResult<Scalar> {
+    let (array, is_scalar) = datum.get();
+    let row_count = array.len();
+    vortex_ensure!(
+        is_scalar && row_count == SCALAR_ARRAY_LEN,
+        "An Arrow scalar datum must mark exactly one row as scalar, got {row_count} rows (scalar: {is_scalar})"
+    );
+
+    from_arrow_dyn(array, nullable)?.execute_scalar(0, ctx)
+}
+
 impl ToArrowDatum for Scalar {
     fn to_arrow_datum(&self) -> Result<Arc<dyn Datum>, VortexError> {
         let mut stack = Vec::<ScalarMapFrame>::new();
         let mut current = self.clone();
         loop {
             let mut completed: Arc<dyn Datum> = match current.dtype() {
-                DType::Null => Arc::new(NullArray::new(SCALAR_ARRAY_LEN)),
+                DType::Null => Arc::new(ArrowScalar::new(NullArray::new(SCALAR_ARRAY_LEN))),
                 DType::Bool(_) => bool_to_arrow(current.as_bool())?,
                 DType::Primitive(..) => primitive_to_arrow(current.as_primitive())?,
                 DType::Decimal(..) => decimal_to_arrow(current.as_decimal())?,
                 DType::Utf8(_) => utf8_to_arrow(current.as_utf8())?,
                 DType::Binary(_) => binary_to_arrow(current.as_binary())?,
+                DType::FixedSizeBinary(width, _) => {
+                    fixed_size_binary_to_arrow(current.as_binary(), *width)?
+                }
                 DType::List(..) => {
                     vortex_bail!("list scalar conversion is not supported")
                 }
@@ -185,7 +219,11 @@ fn finish_map_frame(frame: ScalarMapFrame) -> Result<Arc<dyn Datum>, VortexError
     let key_array = concat_scalar_arrays(&frame.built_keys, &frame.key_dtype)?;
     let value_array = concat_scalar_arrays(&frame.built_values, &frame.value_dtype)?;
     let key_field = Field::new("key", key_array.data_type().clone(), false);
-    let value_field = Field::new("value", value_array.data_type().clone(), frame.value_nullable);
+    let value_field = Field::new(
+        "value",
+        value_array.data_type().clone(),
+        frame.value_nullable,
+    );
     let fields = Fields::from(vec![key_field, value_field]);
     let entries = StructArray::try_new_with_length(
         fields.clone(),
@@ -205,13 +243,7 @@ fn finish_map_frame(frame: ScalarMapFrame) -> Result<Arc<dyn Datum>, VortexError
     let nulls = frame
         .is_null
         .then(|| NullBuffer::new_null(SCALAR_ARRAY_LEN));
-    let map = MapArray::try_new(
-        entries_field,
-        offsets,
-        entries,
-        nulls,
-        frame.keys_sorted,
-    )?;
+    let map = MapArray::try_new(entries_field, offsets, entries, nulls, frame.keys_sorted)?;
     Ok(Arc::new(ArrowScalar::new(map)))
 }
 
@@ -291,6 +323,26 @@ fn utf8_to_arrow(scalar: Utf8Scalar<'_>) -> Result<Arc<dyn Datum>, VortexError> 
 /// Convert a [`BinaryScalar`] to an Arrow [`Datum`].
 fn binary_to_arrow(scalar: BinaryScalar<'_>) -> Result<Arc<dyn Datum>, VortexError> {
     value_to_arrow_scalar!(scalar.value(), BinaryViewArray)
+}
+
+fn fixed_size_binary_to_arrow(
+    scalar: BinaryScalar<'_>,
+    byte_width: u32,
+) -> VortexResult<Arc<dyn Datum>> {
+    let arrow_width = to_arrow_fixed_size_binary_width(byte_width)?;
+
+    let (values, nulls) = match scalar.value() {
+        Some(bytes) => (bytes.clone().into_arrow_buffer(), None),
+        None => (
+            ByteBuffer::zeroed(usize::try_from(byte_width)?).into_arrow_buffer(),
+            Some(NullBuffer::new_null(SCALAR_ARRAY_LEN)),
+        ),
+    };
+
+    let array =
+        FixedSizeBinaryArray::try_new_with_len(arrow_width, values, nulls, SCALAR_ARRAY_LEN)?;
+
+    Ok(Arc::new(ArrowScalar::new(array)))
 }
 
 fn concat_scalar_arrays(
@@ -382,6 +434,23 @@ fn extension_to_arrow(scalar: ExtScalar<'_>) -> Result<Arc<dyn Datum>, VortexErr
                 vortex_bail!("Unsupported TimeUnit {unit} for {}", ext_dtype.id())
             }
         },
+        TemporalMetadata::Duration(unit) => match unit {
+            TimeUnit::Nanoseconds => {
+                value_to_arrow_scalar!(primitive.as_::<i64>(), DurationNanosecondArray)
+            }
+            TimeUnit::Microseconds => {
+                value_to_arrow_scalar!(primitive.as_::<i64>(), DurationMicrosecondArray)
+            }
+            TimeUnit::Milliseconds => {
+                value_to_arrow_scalar!(primitive.as_::<i64>(), DurationMillisecondArray)
+            }
+            TimeUnit::Seconds => {
+                value_to_arrow_scalar!(primitive.as_::<i64>(), DurationSecondArray)
+            }
+            TimeUnit::Days => {
+                vortex_bail!("Unsupported TimeUnit {unit} for {}", ext_dtype.id())
+            }
+        },
     }
 }
 
@@ -420,6 +489,7 @@ mod tests {
     use arrow_array::UInt64Array;
     use arrow_schema::DataType;
     use rstest::rstest;
+    use vortex_array::VortexSessionExecute;
     use vortex_array::dtype::DType;
     use vortex_array::dtype::DecimalDType;
     use vortex_array::dtype::FieldDType;
@@ -431,24 +501,33 @@ mod tests {
     use vortex_array::dtype::extension::ExtId;
     use vortex_array::dtype::extension::ExtVTable;
     use vortex_array::dtype::i256;
-    use vortex_array::extension::datetime::Date;
-    use vortex_array::extension::datetime::Time;
-    use vortex_array::extension::datetime::TimeUnit;
-    use vortex_array::extension::datetime::Timestamp;
-    use vortex_array::extension::datetime::TimestampOptions;
     use vortex_array::scalar::DecimalValue;
     use vortex_array::scalar::Scalar;
     use vortex_array::scalar::ScalarValue;
     use vortex_error::VortexResult;
     use vortex_error::vortex_bail;
+    use vortex_session::VortexSession;
+    use vortex_temporal::datetime::Date;
+    use vortex_temporal::datetime::Time;
+    use vortex_temporal::datetime::TimeUnit;
+    use vortex_temporal::datetime::Timestamp;
+    use vortex_temporal::datetime::TimestampOptions;
 
     use super::ToArrowDatum;
+    use super::from_arrow_datum;
 
     #[test]
-    fn test_null_scalar_to_arrow() {
+    fn test_null_scalar_round_trip() -> VortexResult<()> {
+        let ctx = &mut VortexSession::empty().create_execution_ctx();
         let scalar = Scalar::null(DType::Null);
-        let datum = scalar.to_arrow_datum().unwrap();
-        assert_eq!(datum.get().0.to_data(), NullArray::new(1).to_data());
+        let datum = scalar.to_arrow_datum()?;
+        let (array, is_scalar) = datum.get();
+
+        assert!(is_scalar);
+        assert_eq!(array.to_data(), NullArray::new(1).to_data());
+        assert_eq!(from_arrow_datum(datum.as_ref(), true, ctx)?, scalar);
+
+        Ok(())
     }
 
     #[test]
@@ -926,6 +1005,7 @@ mod tests {
         struct SomeExt;
         impl ExtVTable for SomeExt {
             type Metadata = String;
+            type StoredMetadata = Self::Metadata;
             type NativeValue<'a> = &'a str;
 
             #[expect(clippy::disallowed_methods, reason = "test-only id")]
@@ -937,12 +1017,20 @@ mod tests {
                 vortex_bail!("not implemented")
             }
 
-            fn deserialize_metadata(&self, _data: &[u8]) -> VortexResult<Self::Metadata> {
+            fn deserialize_metadata(&self, _data: &[u8]) -> VortexResult<Self::StoredMetadata> {
                 vortex_bail!("not implemented")
             }
 
-            fn validate_dtype(_ext_dtype: &ExtDType<Self>) -> VortexResult<()> {
-                Ok(())
+            fn metadata_from_storage(
+                &self,
+                stored_metadata: Self::StoredMetadata,
+                _storage_dtype: &DType,
+            ) -> VortexResult<Self::Metadata> {
+                Ok(stored_metadata)
+            }
+
+            fn storage_dtype(_metadata: &Self::Metadata) -> DType {
+                DType::Primitive(PType::I32, Nullability::NonNullable)
             }
 
             fn unpack_native<'a>(
@@ -1127,7 +1215,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "Time storage dtype must be primitive, got utf8")]
+    #[should_panic(expected = "vortex.time storage must match its declaration")]
     fn test_temporal_non_primitive_storage_error() {
         let _scalar = Scalar::extension::<Time>(
             TimeUnit::Nanoseconds,
@@ -1169,18 +1257,12 @@ mod tests {
         #[test]
         fn deep_map_scalar_to_arrow_on_small_stack() -> VortexResult<()> {
             let depth = 2048;
-            let deep_ok = build_deep_map_scalar(
-                depth,
-                Scalar::primitive(99i32, Nullability::Nullable),
-            )?;
-            let deep_two_a = build_deep_map_scalar(
-                depth,
-                Scalar::primitive(11i32, Nullability::Nullable),
-            )?;
-            let deep_two_b = build_deep_map_scalar(
-                depth,
-                Scalar::primitive(22i32, Nullability::Nullable),
-            )?;
+            let deep_ok =
+                build_deep_map_scalar(depth, Scalar::primitive(99i32, Nullability::Nullable))?;
+            let deep_two_a =
+                build_deep_map_scalar(depth, Scalar::primitive(11i32, Nullability::Nullable))?;
+            let deep_two_b =
+                build_deep_map_scalar(depth, Scalar::primitive(22i32, Nullability::Nullable))?;
             let key_dtype = DType::Primitive(PType::I32, Nullability::NonNullable);
             let multi_dtype = DType::map(
                 key_dtype,
@@ -1191,8 +1273,14 @@ mod tests {
             let deep_multi = Scalar::try_map(
                 multi_dtype,
                 [
-                    (Scalar::primitive(0i32, Nullability::NonNullable), deep_two_a),
-                    (Scalar::primitive(1i32, Nullability::NonNullable), deep_two_b),
+                    (
+                        Scalar::primitive(0i32, Nullability::NonNullable),
+                        deep_two_a,
+                    ),
+                    (
+                        Scalar::primitive(1i32, Nullability::NonNullable),
+                        deep_two_b,
+                    ),
                 ],
             )?;
             let deep_err = build_deep_map_scalar(
@@ -1221,10 +1309,7 @@ mod tests {
                 .map_err(|err| vortex_err!("128 KiB thread panicked: {err:?}"))??;
             assert_eq!(len, 1);
 
-            let shallow = build_deep_map_scalar(
-                3,
-                Scalar::primitive(7i32, Nullability::Nullable),
-            )?;
+            let shallow = build_deep_map_scalar(3, Scalar::primitive(7i32, Nullability::Nullable))?;
             let shallow_datum = shallow.to_arrow_datum()?;
             assert_eq!(shallow_datum.get().0.len(), 1);
             Ok(())

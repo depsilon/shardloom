@@ -6,7 +6,7 @@ use vortex::array::scalar::Scalar;
 use vortex::layout::layouts::file_stats::{AggregateStat, AggregateStats};
 
 fn null_count(value: u64, dtype: &DType) -> AggregateStats {
-    let aggregate = Stat::NullCount.aggregate_fn().unwrap();
+    let aggregate = vortex::aggregates::stat_aggregate_fn(Stat::NullCount).unwrap();
     let partial = Scalar::from(value)
         .cast(&aggregate.state_dtype(dtype).unwrap())
         .unwrap();

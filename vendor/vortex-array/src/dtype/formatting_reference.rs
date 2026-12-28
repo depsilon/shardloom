@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright the Vortex contributors
+// Modified by ShardLoom for fixed-size binary reference coverage.
 // Recursive Display reference adapted from b99a1299c. Child wrappers keep it
 // independent of the continuation formatter while retaining the original calls.
 
@@ -24,6 +25,7 @@ impl fmt::Display for DTypeDisplay<'_> {
             DType::Decimal(ddt, null) => write!(f, "{ddt}{null}"),
             DType::Utf8(null) => write!(f, "utf8{null}"),
             DType::Binary(null) => write!(f, "binary{null}"),
+            DType::FixedSizeBinary(size,null) => write!(f, "fixed_size_binary[{size}]{null}"),
             DType::List(edt, null) => write!(f, "list({}){null}", DTypeDisplay(edt)),
             DType::FixedSizeList(edt, size, null) => {
                 write!(f, "fixed_size_list({})[{size}]{null}", DTypeDisplay(edt))

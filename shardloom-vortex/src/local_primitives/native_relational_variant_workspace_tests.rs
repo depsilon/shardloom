@@ -306,7 +306,16 @@ fn deep_child() {
     }
     for object in [false, true] {
         let bytes = raw_chain(8192, object);
-        let parsed = Variant::try_new(&metadata, &bytes).unwrap();
+        // The provider rejects a deep raw input during full validation.
+        // Exercise the internal continuation separately on this known-valid
+        // chain with shallow validation. No public read can bypass the limit.
+        assert!(
+            Variant::try_new(&metadata, &bytes)
+                .unwrap_err()
+                .to_string()
+                .contains("depth")
+        );
+        let parsed = Variant::new(&metadata, &bytes);
         let input = Input::Expanded(&parsed);
         assert_eq!(
             observe(&input, false, 0, usize::MAX, 128 << 20),
@@ -373,7 +382,7 @@ fn deep_unwind(metadata: &[u8]) {
                 let before = context.memory().snapshot().reserved_bytes;
                 let mut credit = context.memory().reserve(4096)?;
                 let mut execution = context.native_session().create_execution_ctx();
-                let panic = catch_unwind(AssertUnwindSafe(|| match input {
+                let mut visit = || match input {
                     Input::Physical(array) => {
                         walk::physical(array, &mut credit, context, 0, usize::MAX)
                     }
@@ -388,8 +397,15 @@ fn deep_unwind(metadata: &[u8]) {
                         usize::MAX,
                     ),
                     Input::Expanded(_) => unreachable!(),
-                }));
-                assert!(panic.is_err());
+                };
+                let error = visit().unwrap_err();
+                assert!(error.to_string().contains("NaiveDate"), "{error}");
+                crate::native_variant::PANIC_ON_RAW.set(true);
+                let panic = catch_unwind(AssertUnwindSafe(visit));
+                assert_eq!(
+                    panic.unwrap_err().downcast_ref::<&str>(),
+                    Some(&"injected Variant validation panic")
+                );
                 assert_eq!(
                     context.memory().snapshot().reserved_bytes,
                     before + credit.bytes()

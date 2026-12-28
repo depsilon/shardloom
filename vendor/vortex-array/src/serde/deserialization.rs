@@ -17,7 +17,7 @@ use vortex_session::registry::ReadContext;
 use super::{ArrayChildren, SerializedArray};
 use crate::array::{ArrayDeserialization, new_foreign_array};
 use crate::dtype::DType;
-use crate::expr::stats::{Precision, Stat};
+use crate::stats::{Precision, Stat};
 use crate::optimizer::mark_decoded_optimized;
 use crate::session::ArraySessionExt;
 use crate::stats::StatsSet;

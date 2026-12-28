@@ -2,8 +2,8 @@ use super::*;
 use vortex::array::{
     arrays::{DecimalArray, ExtensionArray, FixedSizeListArray, ListViewArray},
     dtype::DecimalDType,
-    extension::datetime::{Date, TimeUnit, Timestamp},
 };
+use vortex::extension::datetime::{Date, TimeUnit, Timestamp};
 
 fn lists(rows: &[Option<Vec<Option<i64>>>]) -> ArrayRef {
     let mut children = Vec::new();

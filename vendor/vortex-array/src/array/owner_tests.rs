@@ -27,6 +27,7 @@ use crate::arrays::ConstantArray;
 use crate::arrays::PrimitiveArray;
 use crate::arrays::StructArray;
 use crate::arrays::{Bool, Chunked, Primitive, Struct, VarBin};
+use crate::optimizer::ArrayOptimizer;
 use crate::validity::Validity;
 
 struct Owner(Arc<AtomicUsize>);
@@ -177,7 +178,10 @@ fn rebuilt_parts_preserve_provider_owners_and_reject_conflicts() {
 #[test]
 fn ownerless_slices_keep_existing_reduction_and_measure_array_footprint() {
     let original = ConstantArray::new(7i64, 100).into_array();
-    assert!(original.slice(3..7).unwrap().is::<Constant>());
+    let slice = original.slice(3..7).unwrap();
+    assert!(slice.is::<crate::arrays::Slice>());
+    let session = vortex_session::VortexSession::empty();
+    assert!(slice.optimize_ctx(&session).unwrap().is::<Constant>());
     assert!(original.dyn_array().retained_owner().is_none());
 
     // Compare the common allocation with the identical pre-hook data fields.

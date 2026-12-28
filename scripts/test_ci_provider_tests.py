@@ -17,11 +17,13 @@ import ci_provider_tests as providers
 FROZEN_CRATES = ("vortex-array", "vortex-fsst", "vortex-runend", "vortex-layout",
                  "vortex-file", "vortex-io", "vortex-buffer", "vortex-zstd")
 NEW_PROVIDERS = (
+    "vortex-aggregates", "vortex-temporal",
+    "vortex-functions", "vortex-scan", "vortex-compressor",
     "vortex-datetime-parts", "orc-rust", "arrow-avro", "arrow-ipc", "arrow-data",
     "arrow-array", "parquet", "vortex-arrow", "flatbuffers", "prost", "vortex-alp",
     "vortex-bytebool", "vortex-decimal-byte-parts", "vortex-fastlanes", "vortex-onpair",
     "vortex-parquet-variant", "vortex-pco", "vortex-sparse", "vortex-zigzag", "parquet-variant",
-    "arrow-schema", "arrow-json", "arrow-row",
+    "arrow-schema", "arrow-json", "arrow-row", "arrow-flight",
 )
 RETIRED_PROVIDERS = {"vortex-runend"}  # 0.93 moves its implementation/tests into vortex-array.
 CURRENT_PROVIDERS = (set(FROZEN_CRATES) | set(NEW_PROVIDERS)) - RETIRED_PROVIDERS
@@ -73,12 +75,18 @@ def normalize_ownership_command(command: list[str]) -> list[str]:
     crate = command[position].removeprefix("vendor/").removesuffix("/Cargo.toml")
     frozen = Path(__file__).resolve().parents[1] / ".github/provider-locks" / f"{crate}.lock"
     packages = tomllib.loads(frozen.read_text())["package"]
-    names = {p["name"] for p in packages if p["version"] == "59.3.2"}
+    names = {p["name"] for p in packages if p["version"] == "60.2.0"}
     position += 1
     while position < len(command) and command[position] == "--config":
         position += 2
     added = []
-    for name in ("arrow-schema", "arrow-array", "arrow-data", "arrow-json", "arrow-row"):
+    # Mirror only the additional local dependencies recorded in this
+    # standalone graph. The frozen command list remains an independent witness.
+    for name in ("vortex-functions", "vortex-scan", "vortex-compressor", "vortex-aggregates", "vortex-temporal"):
+        if any(p["name"] == name and "source" not in p for p in packages):
+            names.add(name)
+    for name in ("vortex-functions", "vortex-scan", "vortex-compressor", "vortex-aggregates", "vortex-temporal",
+                 "arrow-schema", "arrow-array", "arrow-data", "arrow-json", "arrow-row"):
         value = f'patch.crates-io.{name}.path="vendor/{name}"'
         if name in names and name != crate and value not in command:
             added += ["--config", value]
@@ -124,7 +132,7 @@ class ProviderCommandTests(unittest.TestCase):
                 covered.add(crate)
                 self.assertIn("vortex-array", providers.provider_patches(crate))
                 self.assertIn("vortex-datetime-parts", providers.provider_patches(crate))
-                self.assertEqual(datetime["version"], "0.93.0")
+                self.assertEqual(datetime["version"], "0.97.0")
                 self.assertNotIn("source", datetime)
                 self.assertNotIn("checksum", datetime)
         self.assertEqual(covered, {"vortex-layout", "vortex-file", "vortex-parquet-variant"})
@@ -135,7 +143,7 @@ class ProviderCommandTests(unittest.TestCase):
         for crate in CURRENT_PROVIDERS:
             with self.subTest(crate=crate):
                 packages = tomllib.loads((root / ".github/provider-locks" / f"{crate}.lock").read_text())["package"]
-                matching = [p for p in packages if p["name"] in owned and p["version"] == "59.3.2"]
+                matching = [p for p in packages if p["name"] in owned and p["version"] == "60.2.0"]
                 self.assertEqual(set(providers.provider_patches(crate)) & owned,
                                  {p["name"] for p in matching} - {crate})
                 for package in matching:
@@ -150,17 +158,62 @@ class ProviderCommandTests(unittest.TestCase):
             self.assertEqual(lint[-5:], ["--lib", "--tests", "--", "-D", "warnings"])
             self.assertNotIn("arrow_test_data", providers.CONFIGURATIONS[crate])
 
+    def test_flight_matches_the_reviewed_transport_and_runs_integration(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+        provider = root / ".github/provider-locks/arrow-flight.lock"
+        standalone = tomllib.loads(provider.read_text())["package"]
+        workspace = tomllib.loads((root / "Cargo.lock").read_text())["package"]
+        names = {"arrow-flight", "arrow-ipc", "prost", "flatbuffers", "tonic", "tonic-prost"}
+        for name in names:
+            with self.subTest(package=name):
+                def identities(packages):
+                    return {(p["version"], p.get("source"), p.get("checksum"))
+                            for p in packages if p["name"] == name
+                            and (name != "prost" or "source" not in p)}
+
+                current = identities(workspace)
+                self.assertEqual(len(current), 1)
+                self.assertEqual(identities(standalone), current)
+        test, lint = providers.commands("arrow-flight")
+        for command in (test, lint):
+            self.assertIn("--locked", command)
+            self.assertIn("--no-default-features", command)
+            self.assertEqual(command[command.index("--features") + 1], "flight-sql,tls-ring")
+            self.assertIn("--lib", command)
+            self.assertIn("--tests", command)
+        self.assertEqual(lint[-3:], ["--", "-D", "warnings"])
+
     def test_all_providers_are_assigned_once_to_four_groups(self) -> None:
         assigned = [crate for group in providers.GROUPS.values() for crate in group]
-        self.assertEqual(len(assigned), 30)
+        self.assertEqual(len(assigned), 36)
         self.assertEqual(set(assigned), CURRENT_PROVIDERS)
         self.assertEqual(len(set(assigned)), len(assigned))
         self.assertEqual(set(providers.CONFIGURATIONS), CURRENT_PROVIDERS)
         self.assertEqual(set(providers.GROUPS), {"arrays", "io", "buffer", "formats"})
 
+    def test_shared_expression_and_scan_dependencies_are_locked_to_the_local_providers(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+        names = {"vortex-functions", "vortex-compressor", "vortex-scan", "vortex-aggregates", "vortex-temporal"}
+        for crate in CURRENT_PROVIDERS:
+            with self.subTest(crate=crate):
+                packages = tomllib.loads((root / ".github/provider-locks" / f"{crate}.lock").read_text())["package"]
+                selected = set(providers.provider_patches(crate)) & names
+                for name in selected | ({crate} & names):
+                    matches = [p for p in packages if p["name"] == name]
+                    self.assertEqual(len(matches), 1)
+                    self.assertEqual(matches[0]["version"], "0.97.0")
+                    self.assertNotIn("source", matches[0])
+                    self.assertNotIn("checksum", matches[0])
+        for name in names:
+            test, lint = providers.commands(name)
+            self.assertIn("--lib", test)
+            self.assertIn("--tests", lint)
+            self.assertEqual(lint[-3:], ["--", "-D", "warnings"])
+
     def test_new_datetime_parts_provider_is_configured_without_rewriting_frozen_history(self) -> None:
-        self.assertEqual(providers.GROUPS["arrays"][:4], (
-            "vortex-array", "vortex-fsst", "vortex-zstd", "vortex-datetime-parts"))
+        self.assertEqual(providers.GROUPS["arrays"][:6], (
+            "vortex-array", "vortex-functions", "vortex-fsst", "vortex-zstd",
+            "vortex-compressor", "vortex-datetime-parts"))
         self.assertEqual(providers.CONFIGURATIONS["vortex-datetime-parts"], {
             "features": "vortex-array/table-display", "patches": ["vortex-array", "flatbuffers", "prost"]})
         test_command, clippy_command = providers.commands("vortex-datetime-parts")
@@ -184,7 +237,7 @@ class ProviderCommandTests(unittest.TestCase):
     def test_orc_provider_matches_admitted_runtime_features_and_checks_tests(self) -> None:
         self.assertEqual(providers.GROUPS["formats"],
                          ("orc-rust", "arrow-avro", "arrow-ipc", "arrow-data", "arrow-array", "parquet", "parquet-variant",
-                          "arrow-schema", "arrow-json", "arrow-row"))
+                          "arrow-schema", "arrow-json", "arrow-row", "arrow-flight"))
         self.assertEqual(providers.commands("orc-rust"), [normalize_ownership_command(c) for c in [
             ["cargo", "test", "--locked", "--manifest-path", "vendor/orc-rust/Cargo.toml",
              "--config", 'patch.crates-io.flatbuffers.path="vendor/flatbuffers"',
@@ -316,7 +369,7 @@ class ProviderCommandTests(unittest.TestCase):
         for crate, patches in expected.items():
             with self.subTest(crate=crate):
                 features = {
-                    "vortex-decimal-byte-parts": "vortex-array/_test-harness,vortex-array/table-display",
+                    "vortex-decimal-byte-parts": "vortex-array/_test-harness-hegel,vortex-array/table-display",
                     "vortex-fastlanes": "_test-harness,vortex-array/table-display",
                 }.get(crate, "vortex-array/table-display")
                 self.assertEqual(providers.CONFIGURATIONS[crate], {
@@ -412,7 +465,7 @@ class RunGroupTests(unittest.TestCase):
             with patch.object(providers.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as run:
                 report = providers.run_group("formats", self.root / "out", root=self.root)
         self.assertEqual(report["status"], "passed")
-        self.assertEqual(run.call_count, 20)
+        self.assertEqual(run.call_count, 22)
         for call, command in zip(run.call_args_list, report["commands"]):
             crate = command["crate"]
             expected = str(self.root / "vendor" / crate)

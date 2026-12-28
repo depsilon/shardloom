@@ -1034,18 +1034,11 @@ fn composition_nullable_struct_batches_preserve_logical_fields_and_mixed_widths(
         Nullability::NonNullable,
     );
     assert_eq!(generation.dtype(), &expected_dtype);
-    assert!(
-        generation
-            .evidence()
-            .construction_native_materialization_calls
-            > 0
-    );
-    assert!(
-        generation
-            .evidence()
-            .construction_native_materialization_rows
-            >= 6
-    );
+    // The provider reduces the parent mask and chunk slices to admitted
+    // children before serialization. No recursive completion is needed.
+    let evidence = generation.evidence();
+    assert_eq!(evidence.construction_native_materialization_calls, 0);
+    assert_eq!(evidence.construction_native_materialization_rows, 0);
     let result = generation
         .prepare_projection(&["small", "wide", "text"], None, 6, 64 << 10)
         .unwrap()

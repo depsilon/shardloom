@@ -3,7 +3,7 @@
 
 use super::{
     ArrayRef, DType, NativeExecutionContext, NativeNumericOwner, PType, Result, failed,
-    result_batch, vortex_error,
+    native_payload::resident_slice, result_batch, vortex_error,
 };
 use vortex::array::{
     VortexSessionExecute as _, arrays::Primitive, dtype::Nullability,
@@ -63,6 +63,13 @@ impl TakeIndices {
             return Err(failed("native selection source extent changed"));
         }
         Ok((&self.owner, self.identity))
+    }
+
+    // The checked owner is already a primitive. Keep a physical view over
+    // its buffer and validity instead of a deferred expression at this boundary.
+    fn primitive_prefix(&self, rows: usize) -> Result<ArrayRef> {
+        resident_slice(self.owner.primitive().as_view(), 0..rows)?
+            .ok_or_else(|| failed("provider declined a checked primitive prefix"))
     }
 
     /// A validation-only selection may turn already proved entries into
@@ -147,7 +154,7 @@ impl TakeIndices {
         )
         .map_err(vortex_error)?
         .into_array();
-        let prefix = self.array().slice(0..rows).map_err(vortex_error)?;
+        let prefix = self.primitive_prefix(rows)?;
         let Some(values) = prefix.as_opt::<Primitive>() else {
             return Ok(None);
         };
@@ -171,7 +178,7 @@ impl TakeIndices {
         if rows > self.owner.len() {
             return Err(failed("retained positions exceed the checked selection"));
         }
-        let indices = self.array().slice(0..rows).map_err(vortex_error)?;
+        let indices = self.primitive_prefix(rows)?;
         Self::bind(
             &indices,
             self.source_len,

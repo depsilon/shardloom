@@ -32,8 +32,10 @@ fn wrap(kind: &str, child: DType) -> DType {
     match kind {
         "list" => DType::List(Arc::new(child), nullable),
         "fixed_list" => DType::FixedSizeList(Arc::new(child), 7, nullable),
-        "map_key" => DType::map(child, DType::Bool(nullable), true, nullable).unwrap(),
-        "map_value" => DType::map(DType::Bool(nullable), child, false, nullable).unwrap(),
+        // The writer interns identical tables. Give shallow siblings a
+        // distinct type so corrupting the deep Bool leaf reaches full depth.
+        "map_key" => DType::map(child, DType::Binary(nullable), true, nullable).unwrap(),
+        "map_value" => DType::map(DType::Binary(nullable), child, false, nullable).unwrap(),
         "struct" => DType::Struct(StructFields::from_iter([("naïve\"", child)]), nullable),
         "union" => DType::Union(
             UnionVariants::try_new(["child"].into(), vec![child], vec![255]).unwrap(),
@@ -85,6 +87,7 @@ fn fixtures() -> Vec<Vec<u8>> {
         dtypes.extend([
             DType::Bool(nullable),
             DType::Binary(nullable),
+            DType::FixedSizeBinary(16, nullable),
             DType::Utf8(nullable),
             DType::Variant(nullable),
             DType::Decimal(DecimalDType::try_new(38, -4).unwrap(), nullable),

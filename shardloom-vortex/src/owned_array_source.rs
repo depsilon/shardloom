@@ -22,25 +22,30 @@ use std::{
         atomic::{AtomicU64, Ordering},
     },
 };
+use vortex::aggregates::{max::Max, min::Min, nan_count::NanCount, null_count::NullCount};
+use vortex::expr::ArrayExprExt as _;
 use vortex::{
     array::{
         ArrayRef, MaskFuture, VortexSessionExecute as _,
-        aggregate_fn::{
-            AggregateFnVTableExt as _, EmptyOptions, NumericalAggregateOpts,
-            fns::{max::Max, min::Min, nan_count::NanCount, null_count::NullCount},
-        },
+        aggregate_fn::{AggregateFnVTableExt as _, EmptyOptions, NumericalAggregateOpts},
         arrays::{StructArray, struct_::StructArrayExt as _},
         builtins::ArrayBuiltins as _,
         dtype::{DType, FieldMask, FieldName, Nullability, PType},
         scalar::Scalar,
-        scalar_fn::fns::{
-            between::Between, binary::Binary, get_item::GetItem, is_not_null::IsNotNull,
-            is_null::IsNull, literal::Literal, not::Not, operators::Operator,
+        scalar_fn::builtin::{
+            boolean::Boolean,
+            compare::Compare,
+            get_item::GetItem,
+            is_not_null::IsNotNull,
+            literal::Literal,
+            not::Not,
+            operators::{BooleanOperator, CompareOperator},
         },
     },
     buffer::BitBufferMut,
     error::{VortexResult, vortex_err},
     expr::BoundExpression,
+    functions::{between::Between, is_null::IsNull},
     layout::{ArrayFuture, LayoutReader, RowSplits, SplitRange, scan::scan_builder::ScanBuilder},
     mask::Mask,
     session::VortexSession,
@@ -677,16 +682,6 @@ fn root_item_name(expr: &BoundExpression) -> Option<&FieldName> {
         .then_some(field)
 }
 
-fn flip_cmp(op: Operator) -> Operator {
-    match op {
-        Operator::Gt => Operator::Lt,
-        Operator::Gte => Operator::Lte,
-        Operator::Lt => Operator::Gt,
-        Operator::Lte => Operator::Gte,
-        other => other,
-    }
-}
-
 fn can_prune_split(expr: &BoundExpression, split_idx: usize, zones: &ZoneIndex) -> bool {
     if let Some(scalar) = expr.as_opt::<Literal>() {
         return !scalar
@@ -713,35 +708,23 @@ fn can_prune_split(expr: &BoundExpression, split_idx: usize, zones: &ZoneIndex) 
             zones,
         );
     }
-    if let Some(&operator) = expr.as_opt::<Binary>() {
-        let children = expr.children();
-        if children.len() != 2 {
-            return false;
+    if let [left, right] = expr.children() {
+        if let Some(operator) = expr.as_opt::<Boolean>() {
+            return match operator {
+                BooleanOperator::And => {
+                    can_prune_split(left, split_idx, zones)
+                        || can_prune_split(right, split_idx, zones)
+                }
+                BooleanOperator::Or => {
+                    can_prune_split(left, split_idx, zones)
+                        && can_prune_split(right, split_idx, zones)
+                }
+            };
         }
-        match operator {
-            Operator::And => {
-                return can_prune_split(&children[0], split_idx, zones)
-                    || can_prune_split(&children[1], split_idx, zones);
-            }
-            Operator::Or => {
-                return can_prune_split(&children[0], split_idx, zones)
-                    && can_prune_split(&children[1], split_idx, zones);
-            }
-            Operator::Eq
-            | Operator::NotEq
-            | Operator::Gt
-            | Operator::Gte
-            | Operator::Lt
-            | Operator::Lte => {
-                return can_prune_comparison(
-                    operator,
-                    &children[0],
-                    &children[1],
-                    split_idx,
-                    zones,
-                );
-            }
-            _ => return false,
+        if let Some(operator) = expr.as_opt::<Compare>()
+            && operator.compare_mode().is_total_order()
+        {
+            return can_prune_comparison(operator.operator(), left, right, split_idx, zones);
         }
     }
     if expr.as_opt::<IsNull>().is_some()
@@ -777,7 +760,7 @@ fn can_prune_split(expr: &BoundExpression, split_idx: usize, zones: &ZoneIndex) 
 }
 
 fn can_prune_comparison(
-    operator: Operator,
+    operator: CompareOperator,
     left: &BoundExpression,
     right: &BoundExpression,
     split_idx: usize,
@@ -787,7 +770,7 @@ fn can_prune_comparison(
         if let (Some(col), Some(lit)) = (root_item_name(left), right.as_opt::<Literal>()) {
             (col, operator, lit)
         } else if let (Some(lit), Some(col)) = (left.as_opt::<Literal>(), root_item_name(right)) {
-            (col, flip_cmp(operator), lit)
+            (col, operator.swap(), lit)
         } else {
             return false;
         };
@@ -814,13 +797,12 @@ fn can_prune_comparison(
         return false;
     };
     match cmp {
-        Operator::Eq => min_cmp.is_gt() || max_cmp.is_lt(),
-        Operator::NotEq => min_cmp.is_eq() && max_cmp.is_eq(),
-        Operator::Gt => max_cmp.is_le(),
-        Operator::Gte => max_cmp.is_lt(),
-        Operator::Lt => min_cmp.is_ge(),
-        Operator::Lte => min_cmp.is_gt(),
-        _ => false,
+        CompareOperator::Eq => min_cmp.is_gt() || max_cmp.is_lt(),
+        CompareOperator::NotEq => min_cmp.is_eq() && max_cmp.is_eq(),
+        CompareOperator::Gt => max_cmp.is_le(),
+        CompareOperator::Gte => max_cmp.is_lt(),
+        CompareOperator::Lt => min_cmp.is_ge(),
+        CompareOperator::Lte => min_cmp.is_gt(),
     }
 }
 

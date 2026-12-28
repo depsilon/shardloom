@@ -12,6 +12,7 @@ use super::super::{
     collect, native_list, native_payload, native_relational_batch, result_batch, vortex_error,
 };
 use shardloom_exec::{compute_pool::CancellationToken, live_memory::LiveMemoryPool};
+use vortex::extension::datetime::{Date, TimeUnit};
 use vortex::{
     VortexSessionDefault as _,
     array::{
@@ -21,7 +22,6 @@ use vortex::{
             PrimitiveArray, StructArray, VarBinArray,
         },
         dtype::{DType, FieldNames, Nullability, extension::ExtDType},
-        extension::datetime::{Date, TimeUnit},
         scalar::Scalar,
         validity::Validity,
     },
@@ -100,8 +100,12 @@ fn extension_fixtures() -> [ArrayRef; 2] {
     )
     .unwrap()
     .into_array();
-    let dtype =
-        ExtDType::try_with_vtable(Uuid, UuidMetadata::default(), storage.dtype().clone()).unwrap();
+    let dtype = ExtDType::try_from_storage_with_vtable(
+        Uuid,
+        UuidMetadata::default(),
+        storage.dtype().clone(),
+    )
+    .unwrap();
     let uuid = ExtensionArray::new(dtype.erased(), storage).into_array();
     let storage = FixedSizeListArray::try_new(
         PrimitiveArray::from_option_iter([
@@ -119,7 +123,7 @@ fn extension_fixtures() -> [ArrayRef; 2] {
     )
     .unwrap()
     .into_array();
-    let dtype = ExtDType::<crate::native_embedding::Embedding>::try_new(
+    let dtype = ExtDType::<crate::native_embedding::Embedding>::try_from_storage(
         crate::native_embedding::Metadata::parse(r#"{"version":1}"#).unwrap(),
         storage.dtype().clone(),
     )

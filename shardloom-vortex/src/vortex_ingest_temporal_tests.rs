@@ -14,8 +14,8 @@ use vortex::array::{
         extension::ExtensionArraySlotsExt as _, fixed_size_list::FixedSizeListArrayExt as _,
         listview::ListViewArraySlotsExt as _, struct_::StructArrayExt as _,
     },
-    extension::datetime::{Date, TimeUnit, Timestamp},
 };
+use vortex::extension::datetime::{Date, TimeUnit, Timestamp};
 
 #[derive(Debug, Clone, Copy)]
 enum Values {

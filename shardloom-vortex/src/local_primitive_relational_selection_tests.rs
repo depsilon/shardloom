@@ -317,6 +317,195 @@ fn native_selection_preserves_values_nulls_and_row_order() {
 }
 
 #[test]
+fn native_selection_wide_projections_keep_late_owners_and_optimize_unowned_chunks() {
+    use crate::local_primitives::native_local_selection::FieldProjection;
+    use std::sync::Arc;
+    use vortex::array::arrays::{ChunkedArray, ScalarFn};
+
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let memory = context.memory();
+            let before = memory.snapshot().reserved_bytes;
+            for retained in [false, true] {
+                let mut chunks = (0..64_u32)
+                    .map(|i| keyed(&[Some(u64::from(i))], &[100 + i]))
+                    .collect::<Vec<_>>();
+                if retained {
+                    let last = chunks.pop().unwrap();
+                    chunks.push(
+                        last.with_retained_owner(Arc::new(memory.reserve(4096)?))
+                            .unwrap(),
+                    );
+                }
+                let dtype = chunks[0].dtype().clone();
+                let record = ChunkedArray::try_new(chunks, dtype).unwrap().into_array();
+                let mut projection = FieldProjection::new(&record, context.native_session());
+                let key = projection.field("entity")?;
+                let amount = projection.field("amount")?;
+                drop(record);
+                assert_eq!(key.is::<ScalarFn>(), retained);
+                assert_eq!(amount.is::<ScalarFn>(), retained);
+                drop(key);
+                assert_eq!(
+                    memory.snapshot().reserved_bytes,
+                    before + if retained { 4096 } else { 0 }
+                );
+                let mut exec = context.native_session().create_execution_ctx();
+                assert_eq!(
+                    amount.execute_scalar(63, &mut exec).unwrap(),
+                    163_u32.into()
+                );
+                drop((exec, amount));
+                assert_eq!(memory.snapshot().reserved_bytes, before);
+            }
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn native_selection_preserves_record_and_view_owners_through_field_projection() {
+    use crate::local_primitives::{
+        logical_field_from_native_array, native_local_selection::FieldProjection,
+    };
+    use std::sync::Arc;
+    use vortex::array::arrays::SliceArray;
+    use vortex::expr::{ArrayExprExt as _, root, select};
+
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let memory = context.memory();
+            let before = memory.snapshot().reserved_bytes;
+            for projection in [false, true] {
+                for layout in [
+                    "record", "slice", "select", "nested", "take", "codes", "chunks",
+                ] {
+                    let mut record = keyed(&[Some(1), None, Some(3), Some(4)], &[5, 6, 7, 8]);
+                    let lease = |bytes| Arc::new(memory.reserve(bytes).unwrap());
+                    let mut held = 4096;
+                    if matches!(layout, "record" | "nested" | "take") {
+                        record = record.with_retained_owner(lease(4096)).unwrap();
+                    }
+                    let expected: &[u32] = match layout {
+                        "slice" => {
+                            record = SliceArray::new(record, 1..3)
+                                .into_array()
+                                .with_retained_owner(lease(4096))
+                                .unwrap();
+                            &[6, 7]
+                        }
+                        "select" | "nested" => {
+                            let select = select(["amount"], root()).bind(record.dtype()).unwrap();
+                            record = record
+                                .apply_bound(&select)
+                                .unwrap()
+                                .with_retained_owner(lease(4096))
+                                .unwrap();
+                            if layout == "nested" {
+                                held += 4096;
+                                record = SliceArray::new(record, 1..4).into_array();
+                                &[6, 7, 8]
+                            } else {
+                                &[5, 6, 7, 8]
+                            }
+                        }
+                        "take" | "codes" => {
+                            let mut codes = PrimitiveArray::from_iter([3_u32, 1, 1]).into_array();
+                            if layout == "codes" {
+                                codes = codes.with_retained_owner(lease(4096)).unwrap();
+                            }
+                            record = record.take(codes).unwrap();
+                            &[8, 6, 6]
+                        }
+                        "chunks" => {
+                            use vortex::array::arrays::ChunkedArray;
+                            let dtype = record.dtype().clone();
+                            let last = keyed(&[Some(8)], &[9])
+                                .with_retained_owner(lease(4096))
+                                .unwrap();
+                            record = ChunkedArray::try_new([record, last], dtype)
+                                .unwrap()
+                                .into_array();
+                            &[5, 6, 7, 8, 9]
+                        }
+                        _ => &[5, 6, 7, 8],
+                    };
+                    let field = if projection {
+                        FieldProjection::new(&record, context.native_session()).field("amount")?
+                    } else {
+                        logical_field_from_native_array(&record, "amount")?
+                    };
+                    drop(record);
+                    assert_eq!(
+                        memory.snapshot().reserved_bytes,
+                        before + held,
+                        "{layout}, optimize={projection}"
+                    );
+                    let mut exec = context.native_session().create_execution_ctx();
+                    assert_eq!(field.len(), expected.len());
+                    for (i, &value) in expected.iter().enumerate() {
+                        assert_eq!(field.execute_scalar(i, &mut exec).unwrap(), value.into());
+                    }
+                    drop((exec, field));
+                    assert_eq!(
+                        memory.snapshot().reserved_bytes,
+                        before,
+                        "{layout}, optimize={projection}"
+                    );
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn native_selection_exposes_integer_ranges_and_holds_explicit_owners() {
+    use std::sync::Arc;
+
+    let input = keyed(&[Some(11), None, Some(29), Some(41)], &[5, 6, 7, 8]);
+    let fields = [(
+        "amount".to_owned(),
+        DType::Primitive(PType::U32, Nullability::NonNullable),
+    )];
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let selected = select_batch(&input, &fields, &[1, 2], context)?;
+            let field =
+                crate::local_primitives::logical_field_from_native_array(&selected, "amount")?;
+            assert!(field.is::<vortex::array::arrays::Primitive>());
+            let mut execution = context.native_session().create_execution_ctx();
+            for (index, expected) in [6u32, 7].into_iter().enumerate() {
+                assert_eq!(
+                    field.execute_scalar(index, &mut execution).unwrap(),
+                    expected.into()
+                );
+            }
+
+            let owner = Arc::new(());
+            let array = PrimitiveArray::from_iter([5u32, 6, 7, 8])
+                .into_array()
+                .with_retained_owner(owner.clone())
+                .unwrap();
+            let slice = crate::local_primitives::native_local_selection::selected_range(
+                &array,
+                1..3,
+                context,
+            )?;
+            drop(array);
+            assert!(Arc::strong_count(&owner) > 1);
+            drop(slice);
+            assert_eq!(Arc::strong_count(&owner), 1);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.snapshot().memory.reserved_bytes, 0);
+}
+
+#[test]
 fn consecutive_native_selection_needs_no_row_index_buffer() {
     let column = vortex::array::arrays::ConstantArray::new(37i64, 4096).into_array();
     let input = StructArray::from_fields(&[("value", column)])

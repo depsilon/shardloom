@@ -20,6 +20,7 @@ use vortex::array::{
     arrays::ChunkedArray,
     dtype::{DType, Nullability, PType},
     memory::HostMemorySessionExt as _,
+    optimizer::ArrayOptimizer as _,
     scalar::Scalar,
 };
 
@@ -274,7 +275,7 @@ fn survivor_admission_small_views_keep_full_credited_sources_live() {
         let mut visible = 0;
         for value in 0..8 {
             let source = record(32_768, value, context)?;
-            let selected = source.slice(0..1).map_err(vortex_error)?;
+            let selected = source.slice(0..1).and_then(|slice|slice.optimize_ctx(context.native_session())).map_err(vortex_error)?;
             visible += selected.nbytes();
             drop(source);
             buffer.push(selected, context, &mut |_| panic!("unexpected early flush"))?;
@@ -314,7 +315,10 @@ fn survivor_admission_pending_slices_release_after_consumer_error_and_cancellati
             for value in 0..4 {
                 let source = record(8192, value, context)?;
                 buffer.push(
-                    source.slice(0..1).map_err(vortex_error)?,
+                    source
+                        .slice(0..1)
+                        .and_then(|slice| slice.optimize_ctx(context.native_session()))
+                        .map_err(vortex_error)?,
                     context,
                     &mut |_| panic!("unexpected early flush"),
                 )?;

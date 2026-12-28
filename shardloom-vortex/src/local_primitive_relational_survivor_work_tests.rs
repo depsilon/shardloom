@@ -12,12 +12,10 @@ use serde_json::json;
 use sha2::{Digest as _, Sha256};
 use shardloom_core::{BinaryOp, ComparisonOp, ExprId, Expression, ExpressionKind, ScalarValue};
 use std::{num::NonZeroUsize, sync::Arc};
+use vortex::aggregates::{max::Max, min::Min};
 use vortex::{
     array::{
-        aggregate_fn::{
-            AggregateFnVTableExt as _, NumericalAggregateOpts,
-            fns::{max::Max, min::Min},
-        },
+        aggregate_fn::{AggregateFnVTableExt as _, NumericalAggregateOpts},
         arrays::VarBinViewArray,
     },
     layout::{
@@ -134,7 +132,7 @@ fn layout_zones(prepared: &PreparedVortexRelational) -> Vec<serde_json::Value> {
         while let Some(layout) = pending.pop() {
             if let Some(zoned) = layout.as_opt::<Zoned>() {
                 output.push(json!({"source":source, "rows":layout.row_count(),
-                    "zone_rows":zoned.zone_len(), "zone_count":zoned.nzones()}));
+                    "zone_rows":zoned.zone_maps()[0].zone_len(), "zone_count":zoned.children().child_row_count(1)}));
             }
             for slot in 0..layout.nslots() {
                 if let Some(child) = layout.slot(slot).unwrap() {

@@ -249,17 +249,15 @@ fn fixtures() -> Vec<ArrayRef> {
 
 #[test]
 fn decimal_buffers_keep_selected_order_precision_and_private_values() {
-    use vortex::array::{arrays::DecimalArray, dtype::DecimalDType};
+    use vortex::array::dtype::DecimalDType;
     use vortex::buffer::Buffer;
 
     let part = |values: Vec<i128>| {
-        DecimalArray::try_new(
+        crate::native_provider_memory::decimal::fixture(
             Buffer::from(values),
             DecimalDType::new(15, 2),
             Validity::NonNullable,
         )
-        .unwrap()
-        .into_array()
     };
     let flat = part(vec![
         1,
@@ -327,15 +325,13 @@ fn decimal_buffers_keep_selected_order_precision_and_private_values() {
 
 #[test]
 fn selected_decimal_codes_preserve_error_order_and_skip_hidden_codes() {
-    use vortex::array::{arrays::DecimalArray, dtype::DecimalDType};
+    use vortex::array::dtype::DecimalDType;
     use vortex::buffer::Buffer;
-    let values = DecimalArray::try_new(
+    let values = crate::native_provider_memory::decimal::fixture(
         Buffer::from(vec![71_i128, 101, -99]),
         DecimalDType::new(2, 0),
         Validity::NonNullable,
-    )
-    .unwrap()
-    .into_array();
+    );
     for codes in [
         PrimitiveArray::from_iter([2_i8, -1, 1, 0]).into_array(),
         PrimitiveArray::from_iter([2_u64, u64::MAX, 1, 0]).into_array(),

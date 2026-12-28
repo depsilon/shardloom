@@ -192,7 +192,14 @@ fn native_variant_shredded_objects_keep_raw_residuals_and_floating_bits() {
     assert!(payload.is_valid(3));
     // An absent raw value with no shredded value denotes Variant null. Its
     // outer struct is still valid, unlike the SQL-null row immediately after it.
-    assert!(payload.column(1).is_null(3));
+    assert_eq!(
+        Variant::try_new(
+            payload.column(0).as_binary::<i32>().value(3),
+            payload.column(1).as_binary::<i32>().value(3),
+        )
+        .unwrap(),
+        Variant::Null
+    );
     assert!(payload.is_null(4));
     drop((stream, output, result));
     assert_eq!(session.memory().snapshot().reserved_bytes, 0);

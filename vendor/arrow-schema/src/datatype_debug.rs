@@ -5,7 +5,7 @@
 //! Scalar Debug implementations receive the original formatter flags. Containers
 //! supply indentation directly, without a recursive chain of padding writers.
 
-use std::collections::{HashMap, hash_map};
+use crate::{Metadata, MetadataIter};
 use std::fmt::{self, Debug};
 use std::sync::Arc;
 
@@ -18,7 +18,7 @@ enum Node<'a> {
     Union(&'a UnionFields),
     Pair(&'a (i8, FieldRef)),
     Timezone(&'a Option<Arc<str>>),
-    Metadata(&'a HashMap<String, String>),
+    Metadata(&'a Metadata),
     Scalar(&'a dyn Debug),
     DictionaryId(i64),
 }
@@ -30,7 +30,7 @@ enum Sequence<'a> {
     Union(&'a UnionFields, usize),
     Pair(&'a (i8, FieldRef), usize),
     Timezone(&'a Arc<str>, bool),
-    Metadata(hash_map::Iter<'a, String, String>),
+    Metadata(MetadataIter<'a>),
 }
 
 enum Label<'a> {
@@ -62,19 +62,19 @@ impl<'a> Sequence<'a> {
             Self::Type(dtype, index) => {
                 let index = std::mem::replace(index, *index + 1);
                 let value = match (*dtype, index) {
-                    (DataType::Timestamp(unit, _), 0)
-                    | (DataType::Time32(unit), 0)
-                    | (DataType::Time64(unit), 0)
-                    | (DataType::Duration(unit), 0) => Node::Scalar(unit),
+                    (DataType::Timestamp(unit, _)
+                    | DataType::Time32(unit)
+                    | DataType::Time64(unit)
+                    | DataType::Duration(unit), 0) => Node::Scalar(unit),
                     (DataType::Timestamp(_, zone), 1) => Node::Timezone(zone),
                     (DataType::Interval(unit), 0) => Node::Scalar(unit),
                     (DataType::FixedSizeBinary(size), 0) => Node::Scalar(size),
-                    (DataType::List(field), 0)
-                    | (DataType::ListView(field), 0)
-                    | (DataType::FixedSizeList(field, _), 0)
-                    | (DataType::LargeList(field), 0)
-                    | (DataType::LargeListView(field), 0)
-                    | (DataType::Map(field, _), 0) => Node::Field(field),
+                    (DataType::List(field)
+                    | DataType::ListView(field)
+                    | DataType::FixedSizeList(field, _)
+                    | DataType::LargeList(field)
+                    | DataType::LargeListView(field)
+                    | DataType::Map(field, _), 0) => Node::Field(field),
                     (DataType::FixedSizeList(_, size), 1) => Node::Scalar(size),
                     (DataType::Map(_, sorted), 1) => Node::Scalar(sorted),
                     (DataType::Struct(fields), 0) => Node::Fields(fields),
@@ -82,14 +82,14 @@ impl<'a> Sequence<'a> {
                     (DataType::Union(_, mode), 1) => Node::Scalar(mode),
                     (DataType::Dictionary(key, _), 0) => Node::Type(key),
                     (DataType::Dictionary(_, value), 1) => Node::Type(value),
-                    (DataType::Decimal32(precision, _), 0)
-                    | (DataType::Decimal64(precision, _), 0)
-                    | (DataType::Decimal128(precision, _), 0)
-                    | (DataType::Decimal256(precision, _), 0) => Node::Scalar(precision),
-                    (DataType::Decimal32(_, scale), 1)
-                    | (DataType::Decimal64(_, scale), 1)
-                    | (DataType::Decimal128(_, scale), 1)
-                    | (DataType::Decimal256(_, scale), 1) => Node::Scalar(scale),
+                    (DataType::Decimal32(precision, _)
+                    | DataType::Decimal64(precision, _)
+                    | DataType::Decimal128(precision, _)
+                    | DataType::Decimal256(precision, _), 0) => Node::Scalar(precision),
+                    (DataType::Decimal32(_, scale)
+                    | DataType::Decimal64(_, scale)
+                    | DataType::Decimal128(_, scale)
+                    | DataType::Decimal256(_, scale), 1) => Node::Scalar(scale),
                     (DataType::RunEndEncoded(ends, _), 0) => Node::Field(ends),
                     (DataType::RunEndEncoded(_, values), 1) => Node::Field(values),
                     _ => return None,

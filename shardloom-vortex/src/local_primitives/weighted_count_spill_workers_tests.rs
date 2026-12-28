@@ -184,7 +184,7 @@ fn weighted_count_workers_pressure_transfers_committed_prefix_and_untouched_suff
 #[test]
 fn weighted_count_workers_preserve_projected_dictionary_domains_and_actual_evidence() {
     use vortex::array::arrays::Dict;
-    use vortex::array::scalar_fn::fns::get_item::GetItem;
+    use vortex::array::scalar_fn::builtin::get_item::GetItem;
 
     let projected = |first: &str, second: &str, codes: Vec<u8>| {
         let mut values = vec![first.to_owned(), second.to_owned()];

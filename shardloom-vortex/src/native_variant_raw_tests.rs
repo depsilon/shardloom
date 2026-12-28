@@ -188,7 +188,11 @@ fn deep_child() {
         let memory = LiveMemoryPool::new(allowance).unwrap();
         {
             let _credit = memory.reserve(allowance).unwrap();
-            let value = raw::value(&metadata, &bytes, &|| Ok(()), usize::MAX).unwrap();
+            let error = value(&metadata, &bytes, &|| Ok(())).unwrap_err();
+            assert!(error.to_string().contains("depth boundary"), "{error}");
+            let error = raw::value(&metadata, &bytes, &|| Ok(()), usize::MAX).unwrap_err();
+            assert!(error.to_string().contains("depth"), "{error}");
+            let value = raw::walk_deep_fixture(&metadata, &bytes, &|| Ok(())).unwrap();
             inspect_deep(value, 8192);
             for fail in [1, 4096, 8193, 8194, 12288, 16386] {
                 let calls = Cell::new(0);
@@ -199,7 +203,7 @@ fn deep_child() {
                     }
                     Ok(())
                 };
-                assert!(raw::value(&metadata, &bytes, &check, usize::MAX).is_err());
+                assert!(raw::walk_deep_fixture(&metadata, &bytes, &check).is_err());
                 assert_eq!(calls.get(), fail);
             }
             let bad = chain(shape, 8192, &[252]);
@@ -213,16 +217,11 @@ fn deep_child() {
             assert!(raw::value(&metadata, &late, &|| Ok(()), usize::MAX).is_err());
             let calls = Cell::new(0);
             let result = catch_unwind(AssertUnwindSafe(|| {
-                raw::value(
-                    &metadata,
-                    &bytes,
-                    &|| {
-                        calls.set(calls.get() + 1);
-                        assert!(calls.get() != 12288, "injected deep callback panic");
-                        Ok(())
-                    },
-                    usize::MAX,
-                )
+                raw::walk_deep_fixture(&metadata, &bytes, &|| {
+                    calls.set(calls.get() + 1);
+                    assert!(calls.get() != 12288, "injected deep callback panic");
+                    Ok(())
+                })
             }));
             assert!(result.is_err());
             assert_eq!(calls.get(), 12288);

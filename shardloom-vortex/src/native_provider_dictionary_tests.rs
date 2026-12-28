@@ -6,6 +6,7 @@ use vortex::{
         arrays::{ChunkedArray, DictArray, VarBinArray},
         dtype::Nullability,
         memory::HostMemorySessionExt as _,
+        optimizer::ArrayOptimizer as _,
     },
     buffer::buffer,
     encodings::fsst::{fsst_compress, fsst_train_compressor},
@@ -37,19 +38,26 @@ fn suspended_only(
     child_idx: usize,
     ctx: &mut ExecutionCtx,
 ) -> VortexResult<Option<ArrayRef>> {
-    if child_idx != 0 || parent.slots()[0].is_some() {
-        return Ok(None);
-    }
-    ctx.session()
+    vortex_ensure!(child_idx == 0, "expected the dictionary code slot");
+    vortex_ensure!(
+        ArrayRef::ptr_eq(parent.as_::<Dict>().codes(), child),
+        "dictionary codes must be attached on both probes"
+    );
+    let prior = ctx
+        .session()
         .get::<SuspendedCalls>()
         .0
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if prior == 0 {
+        // Decline the eager probe so the executor has to request the codes.
+        return Ok(None);
+    }
+    vortex_ensure!(prior == 1, "dictionary re-entered the same code child");
     chunked::execute_shared_dictionary(child, parent, child_idx, ctx)
 }
 
-/// Restrict the registry so eager take kernels cannot bypass `ExecuteSlot`.
-/// Vortex itself detaches the slot; the test never constructs an incomplete
-/// array or mutates the parent. The ordinary installed session is tested above.
+/// Exercise the resumed callback through the provider's own `ExecuteSlot` loop.
+/// The provider now restores the codes before calling the kernel a second time.
 fn suspended_session(memory: &LiveMemoryPool) -> VortexSession {
     let session = VortexSession::empty()
         .with_some(vortex::array::optimizer::kernels::KernelSession::empty())
@@ -97,18 +105,25 @@ fn code_chunks(rows: usize, nullable: bool) -> ArrayRef {
     } else {
         PrimitiveArray::from_iter(codes).into_array()
     };
+    // This session deliberately registers no slice kernels. Give it physical code chunks.
+    let session = VortexSession::default();
     chunks(vec![
-        codes.slice(0..rows / 2).unwrap(),
-        codes.slice(rows / 2..rows).unwrap(),
+        codes
+            .slice(0..rows / 2)
+            .unwrap()
+            .optimize_ctx(&session)
+            .unwrap(),
+        codes
+            .slice(rows / 2..rows)
+            .unwrap()
+            .optimize_ctx(&session)
+            .unwrap(),
     ])
 }
 
 #[test]
 fn native_dictionary_suspended_fixed_width_preserves_admission_and_last_owner() {
-    use vortex::array::{
-        arrays::{BoolArray, DecimalArray},
-        dtype::DecimalDType,
-    };
+    use vortex::array::{arrays::BoolArray, dtype::DecimalDType};
     let decimal = DecimalDType::new(18, 2);
     for rows in [1usize, 7, 8, 65] {
         for (values, expected, output_bytes, gather_bytes) in [
@@ -126,16 +141,18 @@ fn native_dictionary_suspended_fixed_width_preserves_admission_and_last_owner() 
                 rows.div_ceil(64) as u64 * 8 + 256 + 8,
             ),
             (
-                DecimalArray::new(buffer![123i128, -456, 789], decimal, Validity::NonNullable)
-                    .into_array(),
-                DecimalArray::new(
+                crate::native_provider_memory::decimal::fixture(
+                    buffer![123i128, -456, 789],
+                    decimal,
+                    Validity::NonNullable,
+                ),
+                crate::native_provider_memory::decimal::fixture(
                     (0..rows)
                         .map(|row| [789i128, 123, 789, -456][row % 4])
                         .collect(),
                     decimal,
                     Validity::NonNullable,
-                )
-                .into_array(),
+                ),
                 rows as u64 * 8 + 256,
                 rows as u64 * 16 + 256,
             ),
@@ -158,7 +175,7 @@ fn native_dictionary_suspended_fixed_width_preserves_admission_and_last_owner() 
                             .get::<SuspendedCalls>()
                             .0
                             .load(std::sync::atomic::Ordering::Relaxed),
-                        1,
+                        2,
                     );
                     if limit < grant {
                         let error = result.unwrap_err();
@@ -217,7 +234,7 @@ fn native_dictionary_suspended_nullable_and_empty_preserve_values_and_release() 
                             .get::<SuspendedCalls>()
                             .0
                             .load(std::sync::atomic::Ordering::Relaxed),
-                        usize::from(rows != 0),
+                        1 + usize::from(rows != 0),
                     );
                     if rows != 0 && limit == 1 {
                         let error = result.unwrap_err();
@@ -242,8 +259,67 @@ fn chunks(values: Vec<ArrayRef>) -> ArrayRef {
     ChunkedArray::try_new(values, dtype).unwrap().into_array()
 }
 
+/// A sparse dictionary append can ask the provider to execute the original
+/// dictionary. Catch a second visit to the same unfinished code child before
+/// it can exhaust the process stack.
 #[test]
-fn native_dictionary_suspended_text_codes_execute_without_parent_slot_access() {
+fn native_dictionary_sparse_chunked_codes_make_progress_before_gather() {
+    for nullable in [false, true] {
+        for rows in [1_usize, 7, 64] {
+            let values = Sequence::try_new_typed(-17i64, 3, Nullability::NonNullable, 1024)
+                .unwrap()
+                .into_array();
+            let input = DictArray::try_new(code_chunks(rows, nullable), values)
+                .unwrap()
+                .into_array();
+            let expected = (0..rows).map(|i| [-11i64, -17, -11, -14][i % 4]);
+            let expected = if nullable {
+                PrimitiveArray::from_option_iter(
+                    expected.enumerate().map(|(i, v)| (i % 4 != 1).then_some(v)),
+                )
+                .into_array()
+            } else {
+                PrimitiveArray::from_iter(expected).into_array()
+            };
+            for limit in [1, 1 << 20] {
+                let memory = LiveMemoryPool::new(limit).unwrap();
+                let isolated = suspended_session(&memory);
+                let result = input
+                    .clone()
+                    .execute::<Canonical>(&mut isolated.create_execution_ctx());
+                assert_eq!(
+                    isolated
+                        .get::<SuspendedCalls>()
+                        .0
+                        .load(std::sync::atomic::Ordering::Relaxed),
+                    2
+                );
+                if limit == 1 {
+                    assert!(crate::owned_buffers::is_owned_reservation_denial(
+                        &result.unwrap_err()
+                    ));
+                } else {
+                    let output = result.unwrap().into_array();
+                    assert_values(&output, &expected);
+                    let held = output.buffers()[0].clone();
+                    drop(output);
+                    assert_eq!(memory.snapshot().reserved_bytes, rows as u64 * 8 + 256);
+                    drop(held);
+                    let actual = input
+                        .clone()
+                        .execute::<Canonical>(&mut session(&memory).create_execution_ctx())
+                        .unwrap()
+                        .into_array();
+                    assert_values(&actual, &expected);
+                }
+                assert_eq!(memory.snapshot().reserved_bytes, 0);
+            }
+        }
+    }
+}
+
+#[test]
+fn native_dictionary_text_codes_execute_outside_fixed_width_decoder() {
     let source = VarBinArray::from_iter(
         [
             Some("first long dictionary value"),

@@ -6,11 +6,11 @@ use crate::relational_query::VortexRelationalOrderKey;
 use crate::resident_session::ResidentVortexSession;
 use shardloom_core::ColumnRef;
 use shardloom_exec::compute_pool::CancellationToken;
+use vortex::extension::datetime::{Time, TimeUnit};
 use vortex::{
     array::{
         arrays::{BoolArray, ConstantArray, DictArray, ExtensionArray, VarBinViewArray},
         dtype::FieldNames,
-        extension::datetime::{Time, TimeUnit},
         scalar::Scalar,
     },
     buffer::Buffer,

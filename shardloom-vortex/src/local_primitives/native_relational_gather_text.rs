@@ -59,7 +59,23 @@ impl Slot {
 
 struct Bound<'a> {
     start: usize,
+    offset: usize,
     prepared: &'a Prepared,
+}
+
+// Keep the logical length for layout and the physical offset for the codec.
+// A view crossing two leaves stays on the regular native take.
+fn segment_field(record: &Segment, name: &str) -> Option<(ArrayRef, usize)> {
+    let source = &record.batch.array;
+    let fields = source
+        .as_opt::<Struct>()
+        .filter(|_| !source.dtype().is_nullable())?;
+    let array = fields.unmasked_field_by_name_opt(name)?;
+    if array.len() != source.len() || array.is_empty() {
+        return None;
+    }
+    let (leaf, range) = super::native_payload::resident_leaf(array)?;
+    (Prepared::supports(&leaf) && leaf.dtype() == array.dtype()).then_some((leaf, range.start))
 }
 
 pub(super) fn try_segments<'a>(
@@ -84,29 +100,24 @@ pub(super) fn try_segments<'a>(
     let mut start = 0_usize;
     for (i, record) in records.enumerate() {
         context.check_cancelled()?;
-        let source = &record.batch.array;
-        let Some(fields) = source
-            .as_opt::<Struct>()
-            .filter(|_| !source.dtype().is_nullable())
-        else {
+        let Some((leaf, offset)) = segment_field(record, name) else {
             return Ok(None);
         };
-        let Some(array) = fields.unmasked_field_by_name_opt(name) else {
-            return Ok(None);
-        };
-        if array.len() != source.len() || !Prepared::supports(array) {
-            return Ok(None);
-        }
+        let length = record.batch.array.len();
         let Some(prepared) = record
             .text
-            .prepared(array, &mut execution, context, count)?
+            .prepared(&leaf, &mut execution, context, count)?
         else {
             return Ok(None);
         };
-        layout.observe(i, start, array.len());
-        segments.values.push(Bound { start, prepared });
+        layout.observe(i, start, length);
+        segments.values.push(Bound {
+            start,
+            offset,
+            prepared,
+        });
         start = start
-            .checked_add(array.len())
+            .checked_add(length)
             .ok_or_else(|| failed("gather offset overflow"))?;
     }
     let (owner, _) = indices.checked(start)?;
@@ -116,7 +127,8 @@ pub(super) fn try_segments<'a>(
             let index = layout.partition(&segments.values, row, |s| s.start) - 1;
             (index, row - segments.values[index].start)
         });
-        (segments.values[index].prepared, local)
+        let segment = &segments.values[index];
+        (segment.prepared, segment.offset + local)
     };
     let column = result_batch::build_selected_utf8(
         dtype,

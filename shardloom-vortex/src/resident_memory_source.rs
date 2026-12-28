@@ -8,6 +8,7 @@
 
 use crate::vortex_ingest::ArrowCopyReasons;
 use std::sync::Arc;
+use vortex::expr::ArrayExprExt as _;
 
 use shardloom_core::{Result, ShardLoomError};
 use shardloom_exec::live_memory::MemoryLease;

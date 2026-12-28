@@ -9,7 +9,7 @@ fn batch() -> RecordBatch {
                 Field::new("number", DataType::Int64, true),
                 Field::new("renamed_text", DataType::Utf8, true),
             ],
-            [("application".to_string(), "preserve metadata".to_string())].into(),
+            [("application", "preserve metadata")],
         )),
         vec![
             Arc::new(Int64Array::from(vec![Some(3), None, Some(-8)])),

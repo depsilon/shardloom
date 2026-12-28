@@ -2,7 +2,7 @@
 //! batches use the direct construction adapter; columnar batches use capsules.
 
 use super::{native_error, object_input, session::failed};
-use arrow_array::{RecordBatch, RecordBatchReader as _, ffi_stream::ArrowArrayStreamReader};
+use arrow_array::{RecordBatch, RecordBatchReader as _, ffi_stream::RecordBatchStreamReader};
 use arrow_pyarrow::FromPyArrow as _;
 use arrow_schema::SchemaRef;
 use pyo3::{
@@ -197,7 +197,7 @@ struct BatchReader<'a> {
     errors: InputErrors,
     iterator: Option<Py<PyIterator>>,
     objects: Option<ObjectBatch>,
-    arrow: Option<ArrowArrayStreamReader>,
+    arrow: Option<RecordBatchStreamReader>,
     conversion: Option<MemoryLease>,
     closed: bool,
 }
@@ -308,7 +308,7 @@ impl<'a> BatchReader<'a> {
             Python::attach(|py| {
                 let next = next.bind(py);
                 if next.hasattr("__arrow_c_stream__")? {
-                    let reader = ArrowArrayStreamReader::from_pyarrow_bound(next)?;
+                    let reader = RecordBatchStreamReader::from_pyarrow_bound(next)?;
                     if reader.schema().fields() != self.schema.value().fields() {
                         return Err(PyValueError::new_err(
                             "columnar batch changed its declared schema",

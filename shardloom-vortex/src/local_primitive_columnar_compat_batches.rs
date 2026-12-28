@@ -4,6 +4,7 @@ use super::*;
 use crate::resident_session::NativeExecutionContext;
 use shardloom_exec::live_memory::MemoryLease;
 use vortex::array::dtype::PType;
+use vortex::arrow::ExecuteArrowExt as _;
 
 fn orc_encoder_overhead(dtype: &DType) -> Result<u64> {
     // The pinned provider reserves 512 literals per variable integer-RLE run.
@@ -296,11 +297,8 @@ impl PreparedCompatibilityExport {
                 let target = Field::new("", DataType::Struct(batch_schema.fields().clone()), false);
                 let export_options =
                     ArrowExportOptions::default().with(CompactBuffers(view_target.is_none()));
-                let arrow = execution
-                    .native_session()
-                    .arrow()
-                    .exporter(&export_options)
-                    .execute_arrow(canonical, Some(&target), ctx)
+                let arrow = canonical
+                    .execute_arrow_with_options(Some(&target), &export_options, ctx)
                     .map_err(vortex_error)?;
                 let structure = arrow
                     .as_any()

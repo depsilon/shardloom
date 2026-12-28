@@ -1,5 +1,40 @@
 //! One registration boundary for `ShardLoom`'s admitted logical extensions.
 
+use vortex::array::dtype::DType;
+
+/// The wire metadata for structured payloads omits their physical child.
+/// Carry the checked child with the logical metadata in memory. Vortex
+/// supplies it with a nullable root and preserves all nested nullability.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct Declaration<M> {
+    pub(crate) logical: M,
+    pub(crate) storage: DType,
+}
+
+impl<M> std::ops::Deref for Declaration<M> {
+    type Target = M;
+    fn deref(&self) -> &M {
+        &self.logical
+    }
+}
+
+impl<M: std::fmt::Display> std::fmt::Display for Declaration<M> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.logical.fmt(f)
+    }
+}
+
+/// Map only the physical children of a logical extension. This registry
+/// has no plugins, request configuration or input buffers.
+#[cfg(feature = "universal-format-io")]
+pub(crate) fn physical_arrow() -> &'static vortex::arrow::ArrowSession {
+    use vortex::arrow::ArrowSessionExt as _;
+
+    static PHYSICAL: std::sync::LazyLock<vortex::arrow::ArrowSession> =
+        std::sync::LazyLock::new(|| vortex::session::VortexSession::empty().arrow().clone());
+    &PHYSICAL
+}
+
 pub(crate) fn register(session: &vortex::session::VortexSession) {
     crate::native_temporal::register(session);
     crate::native_uuid::register(session);

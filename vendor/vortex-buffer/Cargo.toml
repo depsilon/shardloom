@@ -10,11 +10,12 @@
 # See Cargo.toml.orig for the original contents.
 
 [package]
+# Modified by ShardLoom for local provider integration. See README.shardloom.md.
 publish = false
 edition = "2024"
 rust-version = "1.95"
 name = "vortex-buffer"
-version = "0.93.0"
+version = "0.97.0"
 authors = ["Vortex Authors <hello@vortex.dev>"]
 build = false
 include = [
@@ -61,16 +62,13 @@ path = "src/lib.rs"
 version = "0.2.21"
 
 [dependencies.arrow-buffer]
-version = "59.2"
-
-[dependencies.bitvec]
-version = "1.0.1"
+version = "60.1.0"
 
 [dependencies.bytes]
 version = "1.11.1"
 
 [dependencies.fearless_simd]
-version = "1.0.0"
+version = "1.2.0"
 
 [dependencies.fearless_simd_macros]
 version = "0.1.0"
@@ -86,7 +84,7 @@ optional = true
 version = "0.2.19"
 
 [dependencies.serde]
-version = "1.0.221"
+version = "1.0.228"
 optional = true
 
 [dependencies.simdutf8]
@@ -98,7 +96,7 @@ optional = true
 default-features = false
 
 [dependencies.vortex-error]
-version = "0.93.0"
+version = "0.97.0"
 default-features = false
 
 [dev-dependencies.divan]
@@ -106,7 +104,7 @@ version = "6.0.0"
 package = "codspeed-divan-compat"
 
 [dev-dependencies.hegeltest]
-version = "0.28.7"
+version = "0.54.3"
 
 [dev-dependencies.mimalloc]
 version = "0.1.42"

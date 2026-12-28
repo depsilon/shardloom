@@ -9,10 +9,8 @@ use shardloom_core::temporal::{
     timezone::BoundTimeZone,
 };
 use std::borrow::Cow;
-use vortex::array::{
-    dtype::DType,
-    extension::datetime::{Date, Timestamp},
-};
+use vortex::array::dtype::DType;
+use vortex::extension::datetime::{Date, Timestamp};
 
 pub(in crate::local_primitives) struct Cast {
     source: Option<TemporalDType>,

@@ -259,11 +259,44 @@ fn repeated_native_segment_consumers_reduce_completed_read_bytes_including_copy_
     );
 }
 
+// Native positional reads may include alignment padding when the provider
+// coalesces the two fields. Distinguish this small gap from a repeated read.
+struct FixtureBytes {
+    payload: u64,
+    span: u64,
+}
+
+impl FixtureBytes {
+    fn from_file(file: &vortex::file::VortexFile) -> Self {
+        let segments = file.footer().segment_map();
+        let payload = segments.iter().map(|s| u64::from(s.length)).sum::<u64>();
+        let first = segments.iter().map(|s| s.offset).min().unwrap();
+        let last = segments.iter().map(|s| s.byte_range().end).max().unwrap();
+        Self {
+            payload,
+            span: last - first,
+        }
+    }
+
+    fn assert_single_pass(&self, bytes: u64) {
+        assert!(
+            (self.payload..=self.span).contains(&bytes),
+            "expected one pass over {}..={} bytes, read {bytes}",
+            self.payload,
+            self.span
+        );
+    }
+}
+
 #[test]
 #[allow(clippy::too_many_lines)] // Paired physical-layout controls share one exact scan oracle.
 fn duplicate_predicate_native_scan_preserves_flat_control_and_reduces_columnar_reads() {
     use shardloom_core::{ComparisonOp, StatValue};
-    for columnar in [false, true] {
+    use vortex::layout::scan::split_by::SplitBy;
+    // Vortex groups conjuncts reading the same field. In one split they
+    // consume a single text segment. Independent, nonoverlapping splits can
+    // request that segment again after the first reader has released it.
+    for (columnar, split) in [(false, false), (true, false), (true, true)] {
         let fixture = Fixture::with_layout(columnar);
         let mut observed = Vec::new();
         for cached in [false, true] {
@@ -335,6 +368,12 @@ fn duplicate_predicate_native_scan_preserves_flat_control_and_reduces_columnar_r
                                 .unwrap(),
                         )
                         .with_filter(filter.bind(file.dtype()).unwrap());
+                    let scan = if split {
+                        scan.with_split_by(SplitBy::RowCount(ROWS / 2))
+                            .with_some_max_splits_in_flight(std::num::NonZeroUsize::new(1))
+                    } else {
+                        scan
+                    };
                     let mut context = session.create_execution_ctx();
                     let mut rows = 0;
                     for array in scan.into_array_iter(runtime).unwrap() {
@@ -350,9 +389,16 @@ fn duplicate_predicate_native_scan_preserves_flat_control_and_reduces_columnar_r
                     assert_eq!(rows, fixture.selected.len());
                     if let Some(cache) = &cache {
                         let snapshot = cache.close().unwrap();
-                        assert!(snapshot.counters.hits + snapshot.counters.shared_requests > 0);
-                        assert!(snapshot.counters.copied_bytes > 0);
+                        let counters = snapshot.counters;
+                        let segments = if columnar { 2 } else { 1 };
+                        let reused = if split { 2 } else { u64::from(!columnar) };
+                        assert_eq!(counters.hits + counters.shared_requests, reused);
+                        assert_eq!(counters.downstream_requests, segments);
+                        assert_eq!(counters.completed_segments, segments);
+                        assert_eq!(counters.copied_bytes, counters.completed_segment_bytes);
+                        assert!(counters.copied_bytes > 0);
                     }
+                    let expected = FixtureBytes::from_file(&file);
                     drop(file);
                     drop(cache);
                     let completed = reader.close_and_drain(Duration::from_secs(10)).unwrap();
@@ -361,25 +407,31 @@ fn duplicate_predicate_native_scan_preserves_flat_control_and_reduces_columnar_r
                         completed.failed_read_calls + completed.failed_before_read,
                         0
                     );
-                    Ok(completed.completed_read_bytes - opened.completed_read_bytes)
+                    let bytes = completed.completed_read_bytes - opened.completed_read_bytes;
+                    if !split || cached {
+                        expected.assert_single_pass(bytes);
+                    } else {
+                        assert!(bytes > expected.span);
+                    }
+                    Ok(bytes)
                 })
                 .unwrap();
             assert_session_released(resident);
             observed.push(read_bytes);
         }
-        if columnar {
+        if split {
             assert!(
                 observed[1] < observed[0],
                 "columnar duplicate-consumer completed read bytes did not decline: {observed:?}"
             );
-        } else {
+        } else if !columnar {
             assert_eq!(
                 observed[1], observed[0],
                 "whole-struct Flat already shares its physical segment through projection"
             );
         }
         eprintln!(
-            "scan_segment_reuse_native_predicate columnar={columnar} baseline_bytes={} candidate_bytes={}",
+            "scan_segment_reuse_native_predicate columnar={columnar} split={split} baseline_bytes={} candidate_bytes={}",
             observed[0], observed[1]
         );
     }

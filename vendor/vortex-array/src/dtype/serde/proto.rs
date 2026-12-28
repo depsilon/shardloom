@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright the Vortex contributors
+// Modified by ShardLoom. See README.shardloom.md for the local changes.
 
 use vortex_error::VortexError;
 use vortex_error::VortexResult;
@@ -112,12 +113,15 @@ mod tests {
     use crate::dtype::proto::dtype::d_type::DtypeType;
     use crate::dtype::proto::dtype::field::FieldType;
     use crate::dtype::test::SESSION;
-    use crate::extension::datetime::TimeUnit;
-    use crate::extension::datetime::Timestamp;
+    use crate::extension::tests::extension_dtype;
 
     fn round_trip_dtype(dtype: &DType) -> DType {
+        round_trip_dtype_with_session(dtype, &SESSION)
+    }
+
+    fn round_trip_dtype_with_session(dtype: &DType, session: &VortexSession) -> DType {
         let pb_dtype = pb::DType::try_from(dtype).unwrap();
-        DType::from_proto(&pb_dtype, &SESSION).expect("Failed to convert from protobuf")
+        DType::from_proto(&pb_dtype, session).expect("Failed to convert from protobuf")
     }
 
     #[test]
@@ -131,6 +135,8 @@ mod tests {
             DType::Primitive(PType::F64, Nullability::NonNullable),
             DType::Utf8(Nullability::Nullable),
             DType::Binary(Nullability::NonNullable),
+            DType::FixedSizeBinary(16, Nullability::NonNullable),
+            DType::FixedSizeBinary(4, Nullability::Nullable),
         ];
 
         for dtype in test_cases {
@@ -259,11 +265,16 @@ mod tests {
     }
 
     #[test]
-    fn test_extension_round_trip() {
-        let ext_dtype =
-            DType::Extension(Timestamp::new(TimeUnit::Seconds, Nullability::Nullable).erased());
-        let converted = round_trip_dtype(&ext_dtype);
+    fn test_extension_round_trip() -> VortexResult<()> {
+        let ext_dtype = DType::Extension(extension_dtype(
+            vec![0],
+            DType::Primitive(PType::I64, Nullability::Nullable),
+        )?);
+        let session = VortexSession::empty();
+        session.allow_unknown();
+        let converted = round_trip_dtype_with_session(&ext_dtype, &session);
         assert_eq!(ext_dtype, converted);
+        Ok(())
     }
 
     #[test]
@@ -524,10 +535,10 @@ mod tests {
 
     #[test]
     fn test_missing_extension_storage() {
-        // Use a registered extension type ID so we can reach the storage_dtype check
+        // Storage presence is validated before looking up the extension ID in the registry.
         let pb_dtype = pb::DType {
             dtype_type: Some(DtypeType::Extension(Box::new(pb::Extension {
-                id: "vortex.date".to_string(),
+                id: "test.generic".to_string(),
                 storage_dtype: None,
                 metadata: None,
             }))),
@@ -566,6 +577,10 @@ mod tests {
         };
         assert_eq!(ext.id().as_ref(), "vortex.test.foreign_ext");
         assert_eq!(ext.serialize_metadata().unwrap(), vec![1, 2, 3]);
+        assert_eq!(
+            ext.storage_dtype(),
+            &DType::Primitive(PType::I32, Nullability::NonNullable)
+        );
 
         let mut roundtrip = pb::DType::try_from(&dtype).unwrap();
         let DtypeType::Extension(roundtrip_ext) = roundtrip.dtype_type.take().unwrap() else {

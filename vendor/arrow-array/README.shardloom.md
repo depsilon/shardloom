@@ -1,6 +1,6 @@
 # ShardLoom Arrow array provider corrections
 
-This is the `arrow-array` 59.3.2 registry source, licensed Apache-2.0 AND MIT.
+This is the `arrow-array` 60.2.0 registry source, licensed Apache-2.0 AND MIT.
 `upstream-provenance.json` records the exact archive, original source members,
 and preserved Apache license, MIT license and notice files. The root lockfile
 owns runtime resolution; `publish = false` prevents publishing this provider.
@@ -62,3 +62,9 @@ Step 3C completion adds ordered iterative slicing (`src/array/slice_iter.rs`) fo
 parity, 128-level public `UnionArray::try_new` slicing, and 2,048-level pure
 `Struct` and mixed `Struct`/`FixedSizeList`/sparse `Union` `RecordBatch::slice`
 on 128-KiB stacks.
+
+Run-end array type checks report the failed invariant without formatting
+caller-supplied types, child arrays or buffers. The checked import and the
+optional validation of unchecked construction use the same type guard.
+Tests cover incorrect run-end types, nested field names, metadata and a
+successful round trip.

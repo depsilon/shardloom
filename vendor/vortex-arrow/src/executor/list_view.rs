@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright the Vortex contributors
+// Modified by ShardLoom. See README.shardloom.md for the local changes.
 
 use std::marker::PhantomData;
 use std::sync::Arc;
@@ -169,7 +170,7 @@ mod tests {
     use vortex_error::VortexResult;
     use vortex_session::VortexSession;
 
-    use crate::ArrowArrayExecutor;
+    use crate::ExecuteArrowExt;
     use crate::executor::list_view::ListViewArray;
     use crate::executor::list_view::PrimitiveArray;
 
@@ -201,7 +202,7 @@ mod tests {
         let arrow_dt = DataType::ListView(field.into());
         let arrow_array = list_array
             .into_array()
-            .execute_arrow(Some(&arrow_dt), &mut ctx)?;
+            .execute_arrow(Some(&Field::new("", arrow_dt, true)), &mut ctx)?;
 
         let listview = arrow_array
             .as_any()
@@ -243,7 +244,7 @@ mod tests {
         let arrow_dt = DataType::ListView(field.into());
         let arrow_array = list_array
             .into_array()
-            .execute_arrow(Some(&arrow_dt), &mut ctx)?;
+            .execute_arrow(Some(&Field::new("", arrow_dt.clone(), true)), &mut ctx)?;
 
         // Verify the type is correct.
         assert_eq!(arrow_array.data_type(), &arrow_dt);
@@ -307,7 +308,7 @@ mod tests {
         let arrow_dt = DataType::LargeListView(field.into());
         let arrow_array = list_array
             .into_array()
-            .execute_arrow(Some(&arrow_dt), &mut ctx)?;
+            .execute_arrow(Some(&Field::new("", arrow_dt.clone(), true)), &mut ctx)?;
 
         // Verify the type is correct.
         assert_eq!(arrow_array.data_type(), &arrow_dt);

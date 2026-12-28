@@ -204,6 +204,10 @@ fn read_leaf(dtype: fb::DType<'_>) -> Result<DType, VortexError> {
                 .nullable()
                 .into(),
         ),
+        fb::Type::FixedSizeBinary => {
+            let bytes = dtype.type__as_fixed_size_binary().ok_or_else(|| vortex_err!("failed to parse fixed-size binary from flatbuffer"))?;
+            DType::FixedSizeBinary(bytes.size(), bytes.nullable().into())
+        }
         fb::Type::Binary => DType::Binary(
             dtype
                 .type__as_binary()

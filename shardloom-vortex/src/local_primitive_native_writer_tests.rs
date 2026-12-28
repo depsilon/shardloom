@@ -279,7 +279,7 @@ fn native_writer_producer_drop_layout_denial_and_interrupted_writes_release_owne
 
 #[test]
 fn native_file_statistics_never_publish_partial_sum_after_chunk_overflow() {
-    use vortex::array::expr::stats::{Precision, Stat};
+    use vortex::array::stats::{Precision, Stat};
 
     let runtime = CurrentThreadRuntime::new();
     let session = VortexSession::default().with_handle(runtime.handle());
@@ -306,8 +306,8 @@ fn native_file_statistics_never_publish_partial_sum_after_chunk_overflow() {
 #[test]
 fn native_file_count_statistic_merges_reject_overflow() {
     use vortex::array::{
-        expr::stats::{Precision, Stat},
         stats::StatsSet,
+        stats::{Precision, Stat},
     };
     let dtype = DType::Primitive(PType::F64, vortex::array::dtype::Nullability::Nullable);
     for stat in [
@@ -330,7 +330,7 @@ fn native_file_count_statistic_merges_reject_overflow() {
 #[cfg(all(feature = "vortex-write", unix))]
 #[test]
 fn persisted_writer_retains_only_statistics_credit_until_footer_release() {
-    use vortex::array::{arrays::VarBinArray, dtype::Nullability, expr::stats::Stat};
+    use vortex::array::{arrays::VarBinArray, dtype::Nullability, stats::Stat};
     use vortex::buffer::ByteBuffer;
 
     let runtime = CurrentThreadRuntime::new();
@@ -374,11 +374,11 @@ fn persisted_writer_retains_only_statistics_credit_until_footer_release() {
     let sets = summary.footer().statistics().unwrap().stats_sets();
     assert!(matches!(
         sets[0].get(Stat::Min),
-        vortex::array::expr::stats::Precision::Inexact(_)
+        vortex::array::stats::Precision::Inexact(_)
     ));
     assert!(matches!(
         sets[0].get(Stat::Max),
-        vortex::array::expr::stats::Precision::Inexact(_)
+        vortex::array::stats::Precision::Inexact(_)
     ));
     drop(summary);
     assert_eq!(memory.snapshot().reserved_bytes, 0);

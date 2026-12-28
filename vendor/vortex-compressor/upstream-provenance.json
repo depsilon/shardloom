@@ -1,0 +1,83 @@
+{
+  "provider": "vortex-compressor",
+  "version": "0.97.0",
+  "license": "Apache-2.0",
+  "source_of_truth": "https://static.crates.io/crates/vortex-compressor/vortex-compressor-0.97.0.crate",
+  "registry_archive_sha256": "fd0e03c7eba2842b80a9b5e93dc8cf03b31f4e8496ae9bd4e9b9963ac29d00d7",
+  "registry_archive_uncompressed_bytes": 494868,
+  "registry_archive_file_count": 39,
+  "original_files_sha256": {
+    ".cargo_vcs_info.json": "903688feb576b85bb29731742794b2bfb2ad3b74bc716521f2e8104036124639",
+    "Cargo.lock": "71559445b2b25e67d91d86058724015ea53b26a9fa0ace2893a2edff51846d43",
+    "Cargo.toml": "9d6864e2d68d63c04772aa0e6bc3a214255518029c92752e89ec4f4570c15822",
+    "Cargo.toml.orig": "831f1fc83bb7d6c0a9d425a22f1a4dc845b11ee8e3ecb96e4043fc76218bb57f",
+    "README.md": "de52daf589118b6dfdc1055aa050056dc6090b58908abbfbc6a6eff6d345b80e",
+    "src/builtins/dict/binary.rs": "4be7b9f065ea8c996aba9d43cc003ca81e16583802bdc2e08fc9902179558b72",
+    "src/builtins/dict/bytes_candidate/tests.rs": "f408ab589f05c44d5839b840183e6fafc9518ecb73cb44c6e1ff2b50cf70fbbd",
+    "src/builtins/dict/bytes_candidate.rs": "b16338b5c77b92b2a26b86b889a6646e1bb464112e4c90f8ace2645e1880cff0",
+    "src/builtins/dict/decimal.rs": "babf41b0a869a2f9659c93701b2a6dd2705e21e07272ece128ea2d031c2c3f73",
+    "src/builtins/dict/float.rs": "b5b493bec6ce2c61c37dda9b7423dcf4e9cc56013d85484f2ead982643cf5310",
+    "src/builtins/dict/integer.rs": "c182687b464fe5778fcd9d641c0bf9c9399b2396f741e78b9bd3c737090dad76",
+    "src/builtins/dict/mod.rs": "880ed54995fdd4f65d50961d49410e06b0ba533b19c35a3eb5ab433d76fb8e97",
+    "src/builtins/dict/string.rs": "b2820263fb5b6fc1c784b600ba4da3bc2446661eeacb0823416bc71c04eb99d0",
+    "src/builtins/mod.rs": "e555516f475eb20481b5a34c95f3cdc52fdc3573b80549f838a3a63b94445a47",
+    "src/compressor/cascade.rs": "b05b9be8b2e38d3b01f45085a91344d62564c7e8c208133850b16517cc25ca4e",
+    "src/compressor/constant/mod.rs": "9fe698b64814c45e060a26c96238782537e864968de5312b9be6327c9e9a98df",
+    "src/compressor/constant/tests.rs": "2b052e9a04d13545709857fa16851c9011bfae801e4c4eb022653688e8630104",
+    "src/compressor/encoded.rs": "14183154075610a71bb60e4078dda4902d20736c3b1902769538d494f1657125",
+    "src/compressor/mod.rs": "dbc3747dd8f9d3acb96b362dda22efc9c5f136f609f2d844700df36854d2e8ff",
+    "src/compressor/sample.rs": "3ab34ba7d9727056518d8bb7952f8bd129ee9630c6287b165ed493c10fef7296",
+    "src/compressor/select.rs": "19f61e10dce60ecd82517c760d8d7fcc202ebcdb326ee1360eae8d79ca6da22d",
+    "src/compressor/structural.rs": "0c41a7d7a7d67e0b23f6bf391d628ea360b951434458c15f6a87e8f6239c7514",
+    "src/compressor/tests.rs": "9409bb3d6f1d8729326e8055f8609fbc9e4f37cd4dc6e77d7192eac591a6090a",
+    "src/lib.rs": "77285278edf20aae7529535abc687d0b86f9fbe77f648a887ec919babbc5b223",
+    "src/scheme/ctx.rs": "e017584f8ffdbbdbdcb47bc18b64262d1f089ed977cb98409c5dd47835e74d70",
+    "src/scheme/encoded.rs": "b977c00b6ba533b53e8e91ba3b154b32cee887e3217c7d1ab2e9dbf47f1d009b",
+    "src/scheme/estimate.rs": "14726ac7b58d31346050038c092176fb49d1392f09b31d98ffbc4a87dc836f4e",
+    "src/scheme/exclusion.rs": "763c751459e5f1effd337bd4bcb37a08857192e07a3a8f884bd1eb3815f737f2",
+    "src/scheme/mod.rs": "cc1d376ddb95211f993df9c1d641ef5e8a789fe3996e26da4a22d6abe1371549",
+    "src/stats/bool.rs": "a7006a007cb38f3f3837692b2449f3cfc36cab130dbb44dadbd1c45cad4e4960",
+    "src/stats/cache.rs": "42b1d042b0ad7c5afd64a29f79b7f091d7f5f3029a62dc666f4d67ff522fe502",
+    "src/stats/chunks.rs": "543d0c005e0d2e215366dc75be0ea6b239cb0b8c82d17c8177a28c2432525e82",
+    "src/stats/decimal.rs": "73a02b8e6d69b51733ec5a823d49a3ec1e6f97fa2ed31f4d8975a2d3a34c3014",
+    "src/stats/float.rs": "8988b0b38cd14f04a15f9853ad54e176baf870f1281a8e62e5df61223347cc4e",
+    "src/stats/integer.rs": "5d10df818d0e9cc18b3e5cc2ff26d1fcd3a52e7b69e1e669399455dd5a757e10",
+    "src/stats/mod.rs": "c76d76ea493a181cc65be108aaaf5d8a6306b961ad30874170c8d6fa2f99d0ed",
+    "src/stats/options.rs": "db389250880405b95ffb6efcb5feb68c35afa9ce0f77fd15f9ee5e58b5428a70",
+    "src/stats/varbinview.rs": "d3af7545a3a925ff4bcb4d474ae37484e4048bcc242d17d6942c7d5aa0ea9c8d",
+    "src/trace.rs": "b3ff2be4e4608d0e22bd4a4b1d5e7868540a4a6cea6b81f944e5f8395521f4f6"
+  },
+  "vcs_info": {
+    "git": {
+      "sha1": "390302a43979701c9f59c015291237ea6e85da44",
+      "dirty": true
+    },
+    "path_in_vcs": "vortex-compressor"
+  },
+  "migration_status": "retained_local_contract_port",
+  "omitted_files": {
+    "Cargo.lock": "Workspace and standalone checked lockfiles own resolution"
+  },
+  "license_url": "https://github.com/vortex-data/vortex/blob/390302a43979701c9f59c015291237ea6e85da44/LICENSE",
+  "license_sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+  "license_git_blob_sha1": "d645695673349e3947e8e5ae42332d0ac3164cd7",
+  "added_files_sha256": {
+    "LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+    "README.shardloom.md": "d5a37422c388eb6e7ec5d89a9f93fec6542cdb8ac9a92d0021547bb01a22d570"
+  },
+  "modified_files_sha256": {
+    "Cargo.toml": "8a1f26273e8a9ac0816e1e3990e0489c7b8b5f3f3929fac636d4ed798ebbfaf3",
+    "src/compressor/constant/mod.rs": "aa646a64bf5e87187475bfc59560e95239fb5d36635cf140b51c1d97432d0add",
+    "src/compressor/constant/tests.rs": "53f07f99432799a36914b9e3106f2c12bab73cfaa657a4d25c139c14824a42d2"
+  },
+  "local_changes_documentation": {
+    "path": "README.shardloom.md",
+    "sha256": "d5a37422c388eb6e7ec5d89a9f93fec6542cdb8ac9a92d0021547bb01a22d570"
+  },
+  "predecessor": {
+    "source_commit": "c95215ba09c50081484c9cb76429a14c69241f0c",
+    "version": "0.95.0",
+    "registry_archive_sha256": "b61c40b137b3f15c69208f91331c1c457bbacef00e2ea719e69cb6f9e37ec647",
+    "provenance_path": "vendor/vortex-compressor/upstream-provenance.json"
+  }
+}

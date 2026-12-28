@@ -1,20 +1,29 @@
 # ShardLoom native layout patches
 
-This directory contains the reviewed Apache-2.0 `vortex-layout` 0.93.0 registry
+The December 24 port checks dictionary code types before a filter or
+projection can attach the complete-domain flag. Lazy zone-map evaluation
+uses the explicit storage allocator of its admitted child readers. Tests
+exercise non-integer codes and masked or sliced dictionaries.
+
+This directory contains the reviewed Apache-2.0 `vortex-layout` 0.97.0 registry
 source. `upstream-provenance.json` records the authoritative archive, original
 member hashes, license and dirty upstream revision. The workspace lockfile owns
 dependency resolution; the archive's crate-local lockfile is recorded but omitted.
+
+The December 24 filter change in `src/layouts/chunked/reader.rs` retains the
+positions of an already excluded chunk without opening its reader. The 0.97
+split policy can join several physical chunks in one scan. Only completed
+all-false masks can bypass a child. Pending and failed masks follow normal
+evaluation. Tests cover partial ranges, nested chunks and request registration.
 
 The November 17 scalar cleanup compatibility change borrows a bounded-statistic
 test value before copying its bytes. This preserves the assertion while the
 pinned array provider's ScalarValue gains intrinsic nested cleanup. Production
 layout execution and metadata are unchanged by that test adaptation.
 
-The November 14 regional-aggregate experiment adds a read-only
-`ZonedLayout::aggregate_functions` getter in `src/layouts/zoned/mod.rs`. It shares
-the already retained typed declarations so ShardLoom can distinguish exact
-integer extrema/null counts from other summaries without trusting display names.
-It changes neither stored metadata nor provider execution. The experimental
+The regional-aggregate reader uses the upstream `ZonedLayout::zone_maps` and
+`ZoneMapSpec::aggregate_fns` accessors for typed integer extrema and null counts.
+The historical aggregate getter patch is no longer required. The experimental
 contract is `docs/architecture/native-regional-aggregates-2026-11-14.md`.
 
 ShardLoom changes `src/layouts/file_stats.rs` to retain one running native

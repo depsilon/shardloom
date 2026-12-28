@@ -1,51 +1,68 @@
 {
   "provider": "vortex-parquet-variant",
-  "version": "0.93.0",
+  "version": "0.97.0",
   "license": "Apache-2.0",
   "license_sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
-  "license_url": "https://github.com/vortex-data/vortex/blob/c1439e69bf833fc702a60335ed674a1674ca358d/LICENSE",
+  "license_url": "https://github.com/vortex-data/vortex/blob/390302a43979701c9f59c015291237ea6e85da44/LICENSE",
   "license_git_blob_sha1": "d645695673349e3947e8e5ae42332d0ac3164cd7",
-  "registry_archive_sha256": "6aac64cb0b59a696f8fd578675a9bd19a6866c4abe2744536856e516cb5f0677",
-  "registry_archive_file_count": 15,
-  "registry_archive_uncompressed_bytes": 293940,
-  "source_of_truth": "https://static.crates.io/crates/vortex-parquet-variant/vortex-parquet-variant-0.93.0.crate",
+  "registry_archive_sha256": "05ca95c1211f16c0122172decd412284c38f97dbe56cdc57f085e5e456b17bfe",
+  "registry_archive_file_count": 21,
+  "registry_archive_uncompressed_bytes": 475306,
+  "source_of_truth": "https://static.crates.io/crates/vortex-parquet-variant/vortex-parquet-variant-0.97.0.crate",
   "vcs_info": {
     "git": {
-      "sha1": "c1439e69bf833fc702a60335ed674a1674ca358d",
+      "sha1": "390302a43979701c9f59c015291237ea6e85da44",
       "dirty": true
     },
     "path_in_vcs": "encodings/parquet-variant"
   },
   "original_files_sha256": {
-    ".cargo_vcs_info.json": "4dba7d5217d4c72b83bfe7dbf2f1a09de25a6a8ee931796b2bccf8eddff74a07",
-    "Cargo.lock": "b7813d04ecc625b059c0d1cca3cd678993b4fe61e5255b313af892e332bbf7fc",
-    "Cargo.toml": "5075b41c9735ee92c41c52d806617edaf8ad5c16390b270aa3c4e5d1cf02bd51",
-    "Cargo.toml.orig": "05430120ddb6a57da29aca1384b3cd98802afef286a387c9b5dc15a1989c46b9",
-    "README.md": "7b33d2246600fc362e70a45b333695f29b9810fa4c519854c357e4d7f17fff7d",
-    "src/array.rs": "fbb5b80812d21086781ccaddf9e8bf523928ac3680b841322df41bf6232d4cdf",
-    "src/arrow.rs": "58570415dd0ad59ed2b308acd12980ec15cea3220a9f5c5118f49ef87c196cf0",
-    "src/compute/allnondistinct.rs": "089df83dcad601b9c104da57ba33726bb2a37a116d267a02d72612f5e7235342",
+    ".cargo_vcs_info.json": "ea213335c6acf34db622b1742abedc09afefdb8bf3f168577741145a0f414944",
+    "Cargo.lock": "287a97777f282e0200792ecb336ec07a6e63c43edfbfa996d4d6e732d7227eb9",
+    "Cargo.toml": "3eaddfa8379ac58f783a2bf8780f8a12cfc150894d742ac97f046e10f04b8580",
+    "Cargo.toml.orig": "b4b3381a9da0329d385b40b4bc4ecb7dfa6c1e5973b070eb6ac3f41f17472e54",
+    "README.md": "de52daf589118b6dfdc1055aa050056dc6090b58908abbfbc6a6eff6d345b80e",
+    "src/array.rs": "d677b405a0c607242eacbebb89ac421c13886e969d6092ecbc26f35a3db914b4",
+    "src/arrow.rs": "4c155409a7440b69cde97d465798eb329a9a93322ba15884314dc0797308a0d8",
+    "src/arrow_properties.rs": "4d91413ce76d6db7148190772af49aa1e22616e571497e656f72ccc7d12bf842",
+    "src/builder.rs": "95a74a21007f2f97b9b81b6f49f3b7b980f129a4b190150142ae0d43fa3a7082",
+    "src/compute/allnondistinct/mod.rs": "5aea130a7c339dc397b4e75e75f80406cab2bb0c40a7ede444c31642d196ead2",
+    "src/compute/allnondistinct/tests.rs": "30f48879a8abf62b19b9e344eb9169c7ed9e68e4be54d7418947e3640b1c03d4",
     "src/compute/mod.rs": "e37930f0492e3f7c955aef1429b1f8fe4f33810be7168cd8932091efdf55dc0c",
-    "src/json_to_variant_tests.rs": "dadb38ce8ee0ee2626a1a301973ddeba5208f4e0be5700ad8d7a47ccadca7377",
-    "src/kernel.rs": "fac1b373955206d6d118b27cadd840a9546ad05b00db61031ec0acab9566dffe",
-    "src/lib.rs": "51507036e69041b476890f14ed5c1db684626b0fda056936cb05c1e5f7c803ff",
-    "src/operations.rs": "0fddf27c5792601eb1d29e93637dcf02be95cbee04483128ed9f3db95b3c7db5",
+    "src/extract/boolean.rs": "e63f18ad61f55cb4b357c80e3c91121b264aac4f372e054e3db85c4caed1de84",
+    "src/extract.rs": "2f2a276467f4ed9decf1b52103d09ff8b0436fe67d06759f54864cbafe3bf4e9",
+    "src/json_to_variant_tests.rs": "203ea14c42587e422a43d72effa760f2b8c1044458f6fbc42794c561a1064a0a",
+    "src/kernel.rs": "1ca5735e9b1c73bc52b0a4778b8910ff1e8a98e9b44f9acb32b8cdb061996b4a",
+    "src/lib.rs": "dce18ed587470710bab2f78085a3fba55b8071ac90ffe5667769c6b6b596bfbb",
+    "src/operations.rs": "a94218449c4e1c61ee99df1c910dee165204cece40cefd651818e26aae8abc23",
     "src/validity.rs": "14f1d679a07990099467b44188e352cc24276d03fd00fa2a548b51296f2eabcd",
-    "src/vtable.rs": "1d74f18216b47e4203151b7f83e97f588db8266f305988c9482f20ee201b4655"
+    "src/vtable/mod.rs": "02ddd746ea85677b6ba0cc3d0e6ce7c4d875c43a582fe0727001c8ebd3012d75",
+    "src/vtable/plugin.rs": "e0b2673aeaca770562e3b85bec3415812302d5c9d76d60c9e2aafb96ad477a24"
   },
   "modified_files_sha256": {
-    "Cargo.toml": "78dcc622c05eb0c046e7a0428a596900a237b7cb084dcc59ad8368d3f558edf6",
-    "src/vtable.rs": "4ea456f4e69c82db583d93b74f77346fb727df584d683a94d35519085e958a1b"
+    "Cargo.toml": "b11acff6f3d0c3cfde17de2cb9ee3c0115b3d0dcb88a7f0026c961e2325b8f48",
+    "src/arrow.rs": "d7d815d9ec92c8d7300389e06649f39722b68b0729619005cb3e86067c3d3358",
+    "src/arrow_properties.rs": "a6d503f309d2e1bd62f3d615970a882a979d62c2411fd0d7e77a9ee13aa01176",
+    "src/kernel.rs": "c511ab7f574002ce7bde70ea36dbdf37995aba8ef4559ab33a5d9f2fb2f6a235",
+    "src/vtable/mod.rs": "9eadccc8e058b419dd242a872f96f151d9ecfe7c5c2a9a53e7fd4f5a218319b8",
+    "src/vtable/plugin.rs": "3dc211a0d94ff9adaeb0bc836cd959d2d8b105a7ffb3699d4db160937e26fbdc"
   },
   "added_files_sha256": {
     "LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
-    "README.shardloom.md": "29a8c98e5e29d6b58286c1212f0ab5bac4e99b22ea9516fdba082e14dd15421d"
+    "README.shardloom.md": "f83fe61880a9c1b21fb9e768e6d93a488bbcea5b11f733cc8764af6575a5bcb1"
   },
   "omitted_files": {
-    "Cargo.lock": "Workspace/standalone checked lockfiles own resolution"
+    "Cargo.lock": "Workspace and standalone checked lockfiles own resolution"
   },
   "local_changes_documentation": {
     "path": "README.shardloom.md",
-    "sha256": "29a8c98e5e29d6b58286c1212f0ab5bac4e99b22ea9516fdba082e14dd15421d"
-  }
+    "sha256": "f83fe61880a9c1b21fb9e768e6d93a488bbcea5b11f733cc8764af6575a5bcb1"
+  },
+  "predecessor": {
+    "source_commit": "c95215ba09c50081484c9cb76429a14c69241f0c",
+    "version": "0.95.0",
+    "registry_archive_sha256": "8342aaba9ba96243bcbf2d19edf128f0a2aa5ebb4015b3f014c4d772f95d479b",
+    "provenance_path": "vendor/vortex-parquet-variant/upstream-provenance.json"
+  },
+  "migration_status": "retained_local_contract_port"
 }

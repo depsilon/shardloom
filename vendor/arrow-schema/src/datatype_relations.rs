@@ -70,7 +70,7 @@ fn relate(mut current: Work<'_>, relation: Relation) -> bool {
                     if am != bm || (matches!(relation, Relation::TypeOnly) && a.len() != b.len()) {
                         return false;
                     }
-                    // Contains deliberately allows extra tags on the RIGHT.
+                    // Every tag on the right must have a compatible field on the left.
                     current = Work::Union(a, b, 0);
                     continue;
                 }
@@ -129,10 +129,10 @@ fn relate(mut current: Work<'_>, relation: Relation) -> bool {
                 }
             }
             Work::Union(a, b, index) => {
-                if let Some((id, field)) = a.get(index) {
+                if let Some((id, other)) = b.get(index) {
                     // All public construction and serde paths validate unique
                     // tags, so the original any() has at most one candidate.
-                    let Some((_, other)) = b.iter().find(|(other_id, _)| other_id == id) else {
+                    let Some((_, field)) = a.iter().find(|(self_id, _)| self_id == id) else {
                         return false;
                     };
                     pending.push(Work::Union(a, b, index + 1));

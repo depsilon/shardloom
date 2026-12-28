@@ -10,6 +10,17 @@ use std::sync::Arc;
 use futures::StreamExt;
 use itertools::Itertools;
 use parking_lot::Mutex;
+use vortex_aggregates::bounded_max::BoundedMax;
+use vortex_aggregates::bounded_max::BoundedMaxOptions;
+use vortex_aggregates::bounded_min::BoundedMin;
+use vortex_aggregates::bounded_min::BoundedMinOptions;
+use vortex_aggregates::is_compound_sorted::IsCompoundSorted;
+use vortex_aggregates::max::Max;
+use vortex_aggregates::min::Min;
+use vortex_aggregates::nan_count::NanCount;
+use vortex_aggregates::null_count::NullCount;
+use vortex_aggregates::sum::Sum;
+use vortex_aggregates::uncompressed_size_in_bytes::UncompressedSizeInBytes;
 use vortex_array::ArrayRef;
 use vortex_array::ExecutionCtx;
 use vortex_array::VortexSessionExecute;
@@ -19,29 +30,22 @@ use vortex_array::aggregate_fn::AggregateFnSatisfaction;
 use vortex_array::aggregate_fn::AggregateFnVTableExt;
 use vortex_array::aggregate_fn::EmptyOptions;
 use vortex_array::aggregate_fn::NumericalAggregateOpts;
-use vortex_array::aggregate_fn::fns::bounded_max::BoundedMax;
-use vortex_array::aggregate_fn::fns::bounded_max::BoundedMaxOptions;
-use vortex_array::aggregate_fn::fns::bounded_min::BoundedMin;
-use vortex_array::aggregate_fn::fns::bounded_min::BoundedMinOptions;
-use vortex_array::aggregate_fn::fns::max::Max;
-use vortex_array::aggregate_fn::fns::min::Min;
-use vortex_array::aggregate_fn::fns::nan_count::NanCount;
-use vortex_array::aggregate_fn::fns::null_count::NullCount;
-use vortex_array::aggregate_fn::fns::sum::Sum;
-use vortex_array::aggregate_fn::fns::uncompressed_size_in_bytes::UncompressedSizeInBytes;
 use vortex_array::arrays::StructArray;
 use vortex_array::arrays::struct_::StructArrayExt;
 use vortex_array::dtype::DType;
 use vortex_array::dtype::Field;
+use vortex_array::dtype::FieldName;
 use vortex_array::dtype::FieldPath;
 use vortex_array::dtype::Nullability;
-use vortex_array::expr::stats::Precision;
-use vortex_array::expr::stats::Stat;
 use vortex_array::scalar::Scalar;
+use vortex_array::stats::Precision;
+use vortex_array::stats::Stat;
 use vortex_array::stats::StatsSet;
+use vortex_error::VortexExpect;
 use vortex_error::VortexResult;
 use vortex_error::vortex_bail;
 use vortex_session::VortexSession;
+use vortex_utils::aliases::hash_map::HashMap;
 
 use crate::LayoutWriterContext;
 use crate::layouts::zoned::default_bounded_stat_max_bytes;
@@ -49,22 +53,120 @@ use crate::sequence::SendableSequentialStream;
 use crate::sequence::SequentialStreamAdapter;
 use crate::sequence::SequentialStreamExt;
 
+/// Selects which aggregates file statistics record for each field.
+///
+/// Every field records the default aggregates unless a field override applies to it. An override
+/// for a path applies to the entry at that path and to every entry beneath it, except where a
+/// deeper override takes over. Without any explicit default, each field records its own
+/// dtype-dependent pruning aggregates (see `default_pruning_aggregate_fns`).
+///
+/// Entries beneath a nullable struct record nothing regardless of the selection (see
+/// [`postorder_stats_layout`]).
+#[derive(Clone, Debug, Default)]
+pub struct FileStatsSelection {
+    default: Option<Arc<[AggregateFnRef]>>,
+    fields: Vec<(FieldPath, Arc<[AggregateFnRef]>)>,
+}
+
+impl FileStatsSelection {
+    /// A selection that records each field's dtype-dependent default aggregates.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Records `stats` for every field that no field override applies to.
+    ///
+    /// Pass an empty list to record nothing outside the overridden fields.
+    pub fn with_default(mut self, stats: Vec<AggregateFnRef>) -> Self {
+        self.default = Some(stats.into());
+        self
+    }
+
+    /// Records `stats` for the field at `path` and every field beneath it, in place of the
+    /// default. A later override for the same path replaces an earlier one.
+    ///
+    /// The path must name a field reachable through struct fields only, or the write fails.
+    pub fn with_field(mut self, path: impl Into<FieldPath>, stats: Vec<AggregateFnRef>) -> Self {
+        self.fields.push((path.into(), stats.into()));
+        self
+    }
+
+    /// Returns `true` if the selection records no aggregates for any field.
+    pub fn is_empty(&self) -> bool {
+        matches!(&self.default, Some(stats) if stats.is_empty())
+            && self.fields.iter().all(|(_, stats)| stats.is_empty())
+    }
+
+    fn aggregate_fns(&self) -> impl Iterator<Item = &AggregateFnRef> {
+        self.default
+            .iter()
+            .chain(self.fields.iter().map(|(_, stats)| stats))
+            .flat_map(|stats| stats.iter())
+    }
+
+    /// Resolves the selection against `dtype` into a tree that [`StatsNode::build`] walks.
+    fn resolve(&self, dtype: &DType) -> VortexResult<SelectionNode> {
+        let mut root = SelectionNode {
+            stats: self.default.clone(),
+            children: HashMap::default(),
+        };
+        for (path, stats) in &self.fields {
+            let mut node = &mut root;
+            let mut node_dtype = dtype.clone();
+            for field in path.parts() {
+                let Field::Name(name) = field else {
+                    vortex_bail!("File statistics can only select struct fields, got {path}");
+                };
+                let Some(field_dtype) = node_dtype
+                    .as_struct_fields_opt()
+                    .and_then(|fields| fields.field(name))
+                else {
+                    vortex_bail!("File statistics requested for {path}, which is not in {dtype}");
+                };
+                node_dtype = field_dtype;
+                node = node.children.entry(name.clone()).or_default();
+            }
+            node.stats = Some(Arc::clone(stats));
+        }
+        Ok(root)
+    }
+}
+
+/// A [`FileStatsSelection`] resolved into a tree mirroring the struct fields it overrides.
+#[derive(Default)]
+struct SelectionNode {
+    /// The aggregates for this field and the fields beneath it, or `None` to inherit them from
+    /// the parent (each field's dtype default, at the root).
+    stats: Option<Arc<[AggregateFnRef]>>,
+    children: HashMap<FieldName, SelectionNode>,
+}
+
+impl SelectionNode {
+    fn child(&self, name: &FieldName) -> Option<&SelectionNode> {
+        self.children.get(name)
+    }
+}
+
 /// Accumulates file statistics over `stream` as it passes through.
 ///
-/// `stats` are the aggregates to record for every field, or `None` for each field's default (see
-/// `default_aggregate_fns`). Only aggregates `ctx` allows are recorded in the nested
-/// statistics: an explicitly requested aggregate it forbids fails, like it does for zone maps,
-/// while forbidden defaults are left out.
+/// `stats` selects the aggregates to record for each field. Only aggregates `ctx` allows are
+/// recorded in the nested statistics: an explicitly requested aggregate it forbids fails.
 ///
 /// `write_nested_stats` and `write_legacy_stats` select which footer layouts are recorded; see
 /// [`FileStatsAccumulator`].
 ///
 /// # Errors
 ///
-/// Returns an error if nested stats are written and `stats` contains an aggregate `ctx` forbids.
+/// Returns an error if:
+///
+/// - Nested stats are written and `stats` contains an aggregate that `ctx` forbids.
+/// - The `stats` overrides a field that is not in the stream's dtype
+/// - The `stats` contains an aggregate that can only be stored on the root struct, such as
+///   [`IsCompoundSorted`], and the file statistics have no root entry. Only nested stats over a
+///   nullable root have one.
 pub fn accumulate_stats(
     stream: SendableSequentialStream,
-    stats: Option<Arc<[AggregateFnRef]>>,
+    stats: FileStatsSelection,
     session: &VortexSession,
     write_nested_stats: bool,
     write_legacy_stats: bool,
@@ -206,7 +308,7 @@ impl AggregateStats {
     pub fn to_stats_set(&self) -> StatsSet {
         let mut stats_set = StatsSet::default();
         for stat in Stat::all() {
-            let Some(requested) = stat.aggregate_fn() else {
+            let Some(requested) = vortex_aggregates::stat_aggregate_fn(stat) else {
                 continue;
             };
             let value = self.get(&requested).and_then(Scalar::into_value);
@@ -227,7 +329,7 @@ fn non_null(value: Precision<Scalar>) -> Precision<Scalar> {
 /// a string column fills the min slot.
 fn fills_legacy_stat_slot(aggregate_fn: &AggregateFnRef) -> bool {
     Stat::all()
-        .filter_map(|stat| stat.aggregate_fn())
+        .filter_map(vortex_aggregates::stat_aggregate_fn)
         .any(|requested| {
             !matches!(
                 aggregate_fn.can_satisfy(&requested),
@@ -424,16 +526,29 @@ fn default_aggregate_fns(dtype: &DType) -> Vec<AggregateFnRef> {
 /// both when accumulating stats at write time and when reconstructing them from the footer at
 /// read time, so no paths or dtypes need to be persisted in the flatbuffer itself.
 pub fn postorder_stats_layout(dtype: &DType) -> Vec<(FieldPath, DType)> {
-    let mut out = Vec::new();
-    postorder_stats_layout_into(dtype, FieldPath::root(), &mut out);
-    out
+    try_postorder_stats_layout(dtype).vortex_expect("field DType must be valid")
 }
 
-fn postorder_stats_layout_into(dtype: &DType, path: FieldPath, out: &mut Vec<(FieldPath, DType)>) {
+/// Like [`postorder_stats_layout`], but returns an error if a field [`DType`] can't be decoded.
+pub fn try_postorder_stats_layout(dtype: &DType) -> VortexResult<Vec<(FieldPath, DType)>> {
+    let mut out = Vec::new();
+    postorder_stats_layout_into(dtype, FieldPath::root(), &mut out)?;
+    Ok(out)
+}
+
+fn postorder_stats_layout_into(
+    dtype: &DType,
+    path: FieldPath,
+    out: &mut Vec<(FieldPath, DType)>,
+) -> VortexResult<()> {
     match dtype.as_struct_fields_opt() {
         Some(struct_fields) => {
-            for (name, field_dtype) in struct_fields.names().iter().zip(struct_fields.fields()) {
-                postorder_stats_layout_into(&field_dtype, path.clone().push(name.clone()), out);
+            for (name, field_dtype) in struct_fields
+                .names()
+                .iter()
+                .zip(struct_fields.try_fields()?)
+            {
+                postorder_stats_layout_into(&field_dtype, path.clone().push(name.clone()), out)?;
             }
             if dtype.nullability() == Nullability::Nullable {
                 out.push((path, dtype.clone()));
@@ -442,6 +557,7 @@ fn postorder_stats_layout_into(dtype: &DType, path: FieldPath, out: &mut Vec<(Fi
         None if !supports_file_stats(dtype) => {}
         None => out.push((path, dtype.clone())),
     }
+    Ok(())
 }
 
 /// A node in the tree of accumulators mirroring [`postorder_stats_layout`]'s walk of a `DType`.
@@ -492,19 +608,19 @@ impl StatsNode {
         }
     }
 
-    /// Builds the root node for a file of `dtype`.
+    /// Builds the root node for a file of `dtype`, with `selection` resolved against `dtype`.
     fn build_root(
         dtype: &DType,
-        stats: Option<&[AggregateFnRef]>,
+        selection: &SelectionNode,
         allowed: &dyn Fn(&AggregateFnRef) -> bool,
         write_nested_stats: bool,
         write_legacy_stats: bool,
     ) -> Self {
         if !write_nested_stats {
-            return Self::build_legacy_root(dtype, stats, allowed);
+            return Self::build_legacy_root(dtype, selection, allowed);
         }
 
-        let mut root = Self::build(dtype, stats, allowed);
+        let mut root = Self::build(dtype, None, Some(selection), allowed);
 
         // The legacy layout records each top-level field's stats over its own dtype. The nested
         // layout already accumulates those for every top-level field except a non-nullable struct,
@@ -513,10 +629,19 @@ impl StatsNode {
             && let (Self::Container { children, .. }, Some(struct_fields)) =
                 (&mut root, dtype.as_struct_fields_opt())
         {
-            for ((_, child), field_dtype) in children.iter_mut().zip_eq(struct_fields.fields()) {
+            for ((name, field_dtype), (_, child)) in struct_fields
+                .names()
+                .iter()
+                .zip(struct_fields.fields())
+                .zip_eq(children.iter_mut())
+            {
                 if let Self::Container { own, .. } = child
                     && matches!(**own, Self::Skipped)
                 {
+                    let stats = selection
+                        .child(name)
+                        .and_then(|field| field.stats.as_deref())
+                        .or(selection.stats.as_deref());
                     **own = Self::LegacyOnly(StatsAccumulator::new(&field_dtype, stats, allowed));
                 }
             }
@@ -530,11 +655,15 @@ impl StatsNode {
     /// nested entries.
     fn build_legacy_root(
         dtype: &DType,
-        stats: Option<&[AggregateFnRef]>,
+        selection: &SelectionNode,
         allowed: &dyn Fn(&AggregateFnRef) -> bool,
     ) -> Self {
         let Some(struct_fields) = dtype.as_struct_fields_opt() else {
-            return Self::LegacyOnly(StatsAccumulator::new(dtype, stats, allowed));
+            return Self::LegacyOnly(StatsAccumulator::new(
+                dtype,
+                selection.stats.as_deref(),
+                allowed,
+            ));
         };
         // Like `build`, the fields of a nullable root aren't recorded, since they're stored
         // unmasked.
@@ -544,6 +673,10 @@ impl StatsNode {
             .iter()
             .zip(struct_fields.fields())
             .map(|(name, field_dtype)| {
+                let stats = selection
+                    .child(name)
+                    .and_then(|field| field.stats.as_deref())
+                    .or(selection.stats.as_deref());
                 let child = if nullable {
                     Self::Skipped
                 } else {
@@ -558,11 +691,16 @@ impl StatsNode {
         }
     }
 
+    /// Builds the node for `dtype`, recording `inherited` unless `selection` overrides it.
     fn build(
         dtype: &DType,
-        stats: Option<&[AggregateFnRef]>,
+        inherited: Option<&[AggregateFnRef]>,
+        selection: Option<&SelectionNode>,
         allowed: &dyn Fn(&AggregateFnRef) -> bool,
     ) -> Self {
+        let stats = selection
+            .and_then(|selection| selection.stats.as_deref())
+            .or(inherited);
         match dtype.as_struct_fields_opt() {
             Some(struct_fields) => {
                 let nullable = dtype.nullability() == Nullability::Nullable;
@@ -576,7 +714,12 @@ impl StatsNode {
                                 entries: postorder_stats_layout(&field_dtype).len(),
                             }
                         } else {
-                            Self::build(&field_dtype, stats, allowed)
+                            Self::build(
+                                &field_dtype,
+                                stats,
+                                selection.and_then(|selection| selection.child(name)),
+                                allowed,
+                            )
                         };
                         (Field::Name(name.clone()), child)
                     })
@@ -710,7 +853,9 @@ pub struct FileStatsAccumulator {
     root: Arc<Mutex<StatsNode>>,
     #[cfg(test)]
     dtype: DType,
-    stats: Option<Arc<[AggregateFnRef]>>,
+    #[cfg(test)]
+    selection: Arc<SelectionNode>,
+    max_aggregate_count: usize,
     write_nested_stats: bool,
     write_legacy_stats: bool,
     writer_ctx: LayoutWriterContext,
@@ -720,13 +865,11 @@ impl FileStatsAccumulator {
     /// Upper bound for the aggregates produced per field. Consumers use this
     /// before requesting a snapshot, so allocation denial precedes production.
     pub fn max_aggregate_count(&self) -> usize {
-        self.stats.as_ref().map_or(5, |stats| stats.len())
+        self.max_aggregate_count
     }
 
     fn process(&self, chunk: &ArrayRef, ctx: &mut ExecutionCtx) -> VortexResult<()> {
-        if self.stats.as_ref().is_some_and(|stats| stats.is_empty())
-            || (!self.write_nested_stats && !self.write_legacy_stats)
-        {
+        if self.max_aggregate_count == 0 || (!self.write_nested_stats && !self.write_legacy_stats) {
             return Ok(());
         }
         self.root.lock().push_chunk(chunk, ctx)
@@ -734,7 +877,7 @@ impl FileStatsAccumulator {
 
     fn try_new(
         dtype: &DType,
-        mut stats: Option<Arc<[AggregateFnRef]>>,
+        mut stats: FileStatsSelection,
         write_nested_stats: bool,
         write_legacy_stats: bool,
         writer_ctx: &LayoutWriterContext,
@@ -743,11 +886,11 @@ impl FileStatsAccumulator {
         // ambiguous scalar partial. Preserve its existing default sum using
         // the provider's absorbing-overflow running accumulator. Nested-format
         // defaults remain upstream's until their SumV2 contract is admitted.
-        if stats.is_none() && write_legacy_stats && !write_nested_stats {
+        if stats.default.is_none() && write_legacy_stats && !write_nested_stats {
             let mut defaults = default_aggregate_fns(&DType::Null);
             defaults.retain(|aggregate| !aggregate.is::<UncompressedSizeInBytes>());
             defaults.push(Sum.bind(NumericalAggregateOpts::skip_nans()));
-            stats = Some(defaults.into());
+            stats = stats.with_default(defaults);
         }
         let accumulates = |aggregate_fn: &AggregateFnRef| {
             Self::accumulates(
@@ -758,15 +901,42 @@ impl FileStatsAccumulator {
             )
         };
 
-        for aggregate_fn in stats.iter().flat_map(|stats| stats.iter()) {
+        // Nested stats have a root entry, legacy stats don't.
+        // This is only true if the root is nullable. If it is non-nullable,
+        // the nested stats don't have a root entry either.
+        let has_root_entry = write_nested_stats && dtype.is_nullable();
+        for aggregate_fn in stats.aggregate_fns() {
             if !accumulates(aggregate_fn) {
                 vortex_bail!("Aggregate {} not permitted by ctx", aggregate_fn.id());
             }
+
+            // Aggregates fns like `IsCompoundSorted` can only be stored in the root entry.
+            // This is because the stat doesn’t belong to a single column but to different
+            // columns at the same time. If the root entry doesn't exist, the stat
+            // would be dropped and never written, which is not what someone would expect.
+            if !has_root_entry
+                && aggregate_fn.is::<IsCompoundSorted>()
+                && aggregate_fn.return_dtype(dtype).is_some()
+            {
+                vortex_bail!(
+                    "Aggregate {} applies only to the root struct, which has no file statistics \
+                     entry: one is written only with nested statistics and a nullable root",
+                    aggregate_fn.id()
+                );
+            }
         }
 
+        let max_aggregate_count = stats.fields.iter().map(|(_, field)| field.len()).fold(
+            stats
+                .default
+                .as_ref()
+                .map_or_else(|| default_aggregate_fns(dtype).len(), |fns| fns.len()),
+            usize::max,
+        );
+        let selection = stats.resolve(dtype)?;
         let root = StatsNode::build_root(
             dtype,
-            stats.as_deref(),
+            &selection,
             &accumulates,
             write_nested_stats,
             write_legacy_stats,
@@ -776,7 +946,9 @@ impl FileStatsAccumulator {
             root: Arc::new(Mutex::new(root)),
             #[cfg(test)]
             dtype: dtype.clone(),
-            stats,
+            #[cfg(test)]
+            selection: Arc::new(selection),
+            max_aggregate_count,
             write_nested_stats,
             write_legacy_stats,
             writer_ctx: writer_ctx.clone(),
@@ -789,7 +961,7 @@ impl FileStatsAccumulator {
     fn chunk_stats(&self, chunk: &ArrayRef, ctx: &mut ExecutionCtx) -> VortexResult<StatsNode> {
         let mut node = StatsNode::build_root(
             &self.dtype,
-            self.stats.as_deref(),
+            &self.selection,
             &|aggregate_fn| {
                 Self::accumulates(
                     &self.writer_ctx,
@@ -889,9 +1061,11 @@ impl FileStatsAccumulator {
 #[cfg(test)]
 mod tests {
     use std::num::NonZeroUsize;
-    use std::sync::LazyLock;
 
     use rstest::rstest;
+    use vortex_aggregates::is_compound_sorted::IsCompoundSorted;
+    use vortex_aggregates::is_compound_sorted::IsCompoundSortedOptions;
+    use vortex_aggregates::is_compound_sorted::SortDirection;
     use vortex_array::ArrayContext;
     use vortex_array::IntoArray;
     use vortex_array::aggregate_fn::AggregateFnVTable;
@@ -911,8 +1085,7 @@ mod tests {
     use vortex_utils::aliases::hash_set::HashSet;
 
     use super::*;
-
-    static SESSION: LazyLock<VortexSession> = LazyLock::new(VortexSession::empty);
+    use crate::test::SESSION;
 
     /// Pushes `chunk` through `acc` the way the write stream does.
     fn push(
@@ -937,7 +1110,7 @@ mod tests {
     }
 
     fn agg(stat: Stat) -> AggregateFnRef {
-        stat.aggregate_fn()
+        vortex_aggregates::stat_aggregate_fn(stat)
             .vortex_expect("test only uses stats with an aggregate fn")
     }
 
@@ -1225,7 +1398,7 @@ mod tests {
             StructArray::new(FieldNames::from(["a"]), [struct_a], 3, root_validity).into_array();
 
         let requested = [agg(Stat::NullCount), agg(Stat::Min), agg(Stat::Max)];
-        let mut node = StatsNode::build(root.dtype(), Some(&requested), &|_| true);
+        let mut node = StatsNode::build(root.dtype(), Some(&requested), None, &|_| true);
         node.push_chunk(&root, &mut ctx)?;
 
         let stats_sets = node_stats_sets(&node)?;
@@ -1253,7 +1426,7 @@ mod tests {
             StructArray::new(FieldNames::from(["s"]), [s], 3, Validity::NonNullable).into_array();
 
         let requested = [agg(Stat::NullCount), agg(Stat::Min), agg(Stat::Max)];
-        let mut node = StatsNode::build(root.dtype(), Some(&requested), &|_| true);
+        let mut node = StatsNode::build(root.dtype(), Some(&requested), None, &|_| true);
         node.push_chunk(&root, &mut ctx)?;
 
         let mut aggregates = Vec::new();
@@ -1281,7 +1454,7 @@ mod tests {
             StructArray::new(FieldNames::from(["s"]), [s], 3, Validity::NonNullable).into_array();
 
         let requested = [agg(Stat::NullCount), agg(Stat::Max)];
-        let mut node = StatsNode::build(root.dtype(), Some(&requested), &|_| true);
+        let mut node = StatsNode::build(root.dtype(), Some(&requested), None, &|_| true);
         node.push_chunk(&root, &mut ctx)?;
 
         let stats_sets = node_stats_sets(&node)?;
@@ -1309,7 +1482,7 @@ mod tests {
             .into_array();
 
         let requested = [agg(Stat::NullCount), agg(Stat::Min), agg(Stat::Max)];
-        let mut node = StatsNode::build(outer.dtype(), Some(&requested), &|_| true);
+        let mut node = StatsNode::build(outer.dtype(), Some(&requested), None, &|_| true);
         node.push_chunk(&outer, &mut ctx)?;
 
         let stats_sets = node_stats_sets(&node)?;
@@ -1333,11 +1506,11 @@ mod tests {
 
         let acc = FileStatsAccumulator::try_new(
             &dtype,
-            Some(Arc::from([
+            FileStatsSelection::new().with_default(vec![
                 agg(Stat::NullCount),
                 agg(Stat::Min),
                 agg(Stat::Max),
-            ])),
+            ]),
             true,
             true,
             &LayoutWriterContext::new(ArrayContext::empty()),
@@ -1373,7 +1546,7 @@ mod tests {
 
         let acc = FileStatsAccumulator::try_new(
             &dtype,
-            Some(Arc::from([agg(Stat::NullCount)])),
+            FileStatsSelection::new().with_default(vec![agg(Stat::NullCount)]),
             true,
             true,
             &LayoutWriterContext::new(ArrayContext::empty()),
@@ -1405,7 +1578,7 @@ mod tests {
 
         let acc = FileStatsAccumulator::try_new(
             &dtype,
-            Some(Arc::from([agg(Stat::NullCount), agg(Stat::Max)])),
+            FileStatsSelection::new().with_default(vec![agg(Stat::NullCount), agg(Stat::Max)]),
             true,
             true,
             &LayoutWriterContext::new(ArrayContext::empty()),
@@ -1436,7 +1609,7 @@ mod tests {
         let mut exec_ctx = SESSION.create_execution_ctx();
         let acc = FileStatsAccumulator::try_new(
             &dtype,
-            Some(Arc::from([agg(Stat::Min), agg(Stat::Max)])),
+            FileStatsSelection::new().with_default(vec![agg(Stat::Min), agg(Stat::Max)]),
             true,
             false,
             &LayoutWriterContext::new(ArrayContext::empty()),
@@ -1473,12 +1646,14 @@ mod tests {
         #[case] chunk: ArrayRef,
     ) -> VortexResult<()> {
         let mut exec_ctx = SESSION.create_execution_ctx();
-        let stats: Arc<[AggregateFnRef]> =
-            Arc::from([agg(Stat::NullCount), agg(Stat::Min), agg(Stat::Max)]);
+        let stats = FileStatsSelection::new().with_default(vec![
+            agg(Stat::NullCount),
+            agg(Stat::Min),
+            agg(Stat::Max),
+        ]);
         let ctx = LayoutWriterContext::new(ArrayContext::empty());
-        let both =
-            FileStatsAccumulator::try_new(&dtype, Some(Arc::clone(&stats)), true, true, &ctx)?;
-        let legacy_only = FileStatsAccumulator::try_new(&dtype, Some(stats), false, true, &ctx)?;
+        let both = FileStatsAccumulator::try_new(&dtype, stats.clone(), true, true, &ctx)?;
+        let legacy_only = FileStatsAccumulator::try_new(&dtype, stats, false, true, &ctx)?;
 
         push(&both, &chunk, &mut exec_ctx)?;
         push(&legacy_only, &chunk, &mut exec_ctx)?;
@@ -1574,7 +1749,8 @@ mod tests {
         }
         let ctx =
             LayoutWriterContext::new(ArrayContext::empty()).with_allowed_aggregates(aggregates);
-        let acc = FileStatsAccumulator::try_new(&dtype, None, true, true, &ctx)?;
+        let acc =
+            FileStatsAccumulator::try_new(&dtype, FileStatsSelection::new(), true, true, &ctx)?;
         for values in [buffer![1i32, 2, 3], buffer![4i32, 5]] {
             let len = values.len();
             let chunk = StructArray::new(
@@ -1619,7 +1795,7 @@ mod tests {
         // An explicitly requested aggregate the context forbids fails the write.
         let error = FileStatsAccumulator::try_new(
             &dtype,
-            Some(Arc::from([agg(Stat::Sum)])),
+            FileStatsSelection::new().with_default(vec![agg(Stat::Sum)]),
             true,
             true,
             &ctx,
@@ -1629,7 +1805,8 @@ mod tests {
         assert!(error.to_string().contains("not permitted by ctx"));
 
         // The defaults leave a forbidden aggregate out of both the nested and the legacy stats.
-        let acc = FileStatsAccumulator::try_new(&dtype, None, true, true, &ctx)?;
+        let acc =
+            FileStatsAccumulator::try_new(&dtype, FileStatsSelection::new(), true, true, &ctx)?;
         let chunk = StructArray::new(
             FieldNames::from(["a"]),
             [buffer![1i32, 2, 3].into_array()],
@@ -1659,13 +1836,49 @@ mod tests {
         Ok(())
     }
 
+    /// A compound sort key applies only to the root struct, so it needs the root entry that only
+    /// nested stats over a nullable root have. Field aggregates never need it.
+    #[rstest]
+    #[case::nullable_nested(Nullability::Nullable, true, true)]
+    #[case::nullable_legacy_only(Nullability::Nullable, false, false)]
+    #[case::non_nullable_nested(Nullability::NonNullable, true, false)]
+    #[case::non_nullable_legacy_only(Nullability::NonNullable, false, false)]
+    fn root_only_aggregate_requires_a_root_entry(
+        #[case] nullability: Nullability,
+        #[case] write_nested_stats: bool,
+        #[case] has_root_entry: bool,
+    ) -> VortexResult<()> {
+        let dtype = DType::struct_([("a", i32_dtype())], nullability);
+        let ctx = LayoutWriterContext::new(ArrayContext::empty());
+        let sort_key =
+            IsCompoundSorted.bind(IsCompoundSortedOptions::new([("a", SortDirection::Asc)]));
+
+        let result = FileStatsAccumulator::try_new(
+            &dtype,
+            FileStatsSelection::new().with_default(vec![sort_key]),
+            write_nested_stats,
+            true,
+            &ctx,
+        );
+        assert_eq!(result.is_ok(), has_root_entry);
+
+        FileStatsAccumulator::try_new(
+            &dtype,
+            FileStatsSelection::new().with_default(vec![agg(Stat::NullCount), agg(Stat::Min)]),
+            write_nested_stats,
+            true,
+            &ctx,
+        )?;
+        Ok(())
+    }
+
     #[test]
     fn defaults_do_not_record_sum() -> VortexResult<()> {
         let mut exec_ctx = SESSION.create_execution_ctx();
         let dtype = DType::struct_([("a", i32_dtype())], Nullability::NonNullable);
         let acc = FileStatsAccumulator::try_new(
             &dtype,
-            None,
+            FileStatsSelection::new(),
             true,
             true,
             &LayoutWriterContext::new(ArrayContext::empty()),
@@ -1714,6 +1927,125 @@ mod tests {
             expected.map_or(Precision::Absent, |sum| Precision::exact(Scalar::from(sum)))
         );
         Ok(())
+    }
+
+    fn recorded(stats: &AggregateStats) -> Vec<AggregateFnRef> {
+        stats
+            .iter()
+            .map(|stat| stat.aggregate_fn().clone())
+            .collect()
+    }
+
+    #[test]
+    fn field_overrides_replace_the_default_beneath_their_path() -> VortexResult<()> {
+        let mut exec_ctx = SESSION.create_execution_ctx();
+        let s_dtype = DType::struct_(
+            [("c", i32_dtype()), ("d", i32_dtype())],
+            Nullability::NonNullable,
+        );
+        let dtype = DType::struct_(
+            [("a", i32_dtype()), ("b", i32_dtype()), ("s", s_dtype)],
+            Nullability::NonNullable,
+        );
+        let selection = FileStatsSelection::new()
+            .with_default(vec![agg(Stat::NullCount)])
+            .with_field(
+                FieldPath::from_name("a"),
+                vec![agg(Stat::Min), agg(Stat::Max)],
+            )
+            .with_field(FieldPath::from_name("s"), vec![agg(Stat::Max)])
+            .with_field(
+                FieldPath::from_iter([Field::from("s"), Field::from("d")]),
+                vec![],
+            );
+        let acc = FileStatsAccumulator::try_new(
+            &dtype,
+            selection,
+            true,
+            true,
+            &LayoutWriterContext::new(ArrayContext::empty()),
+        )?;
+
+        let column = || buffer![1i32, 2, 3].into_array();
+        let s = StructArray::new(
+            FieldNames::from(["c", "d"]),
+            [column(), column()],
+            3,
+            Validity::NonNullable,
+        )
+        .into_array();
+        let chunk = StructArray::new(
+            FieldNames::from(["a", "b", "s"]),
+            [column(), column(), s],
+            3,
+            Validity::NonNullable,
+        )
+        .into_array();
+        push(&acc, &chunk, &mut exec_ctx)?;
+
+        // Entries are `a`, `b`, `s.c`, `s.d` in post-order.
+        let aggregates = acc.aggregate_stats()?;
+        assert_eq!(aggregates.len(), 4);
+        assert_eq!(recorded(&aggregates[0]), [agg(Stat::Min), agg(Stat::Max)]);
+        assert_eq!(recorded(&aggregates[1]), [agg(Stat::NullCount)]);
+        assert_eq!(recorded(&aggregates[2]), [agg(Stat::Max)]);
+        assert!(aggregates[3].is_empty());
+
+        let legacy = acc.legacy_aggregate_stats()?;
+        assert_eq!(recorded(&legacy[0]), [agg(Stat::Min), agg(Stat::Max)]);
+        assert_eq!(recorded(&legacy[1]), [agg(Stat::NullCount)]);
+        Ok(())
+    }
+
+    #[rstest]
+    #[case::missing_field(FieldPath::from_name("missing"))]
+    #[case::through_a_leaf(FieldPath::from_iter([Field::from("a"), Field::from("b")]))]
+    #[case::element_type(FieldPath::from(Field::ElementType))]
+    fn field_overrides_must_name_a_struct_field(#[case] path: FieldPath) {
+        let dtype = DType::struct_([("a", i32_dtype())], Nullability::NonNullable);
+        let selection = FileStatsSelection::new().with_field(path, vec![agg(Stat::Min)]);
+        assert!(
+            FileStatsAccumulator::try_new(
+                &dtype,
+                selection,
+                true,
+                true,
+                &LayoutWriterContext::new(ArrayContext::empty()),
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn forbidden_field_override_aggregates_fail() {
+        let dtype = DType::struct_([("a", i32_dtype())], Nullability::NonNullable);
+        let ctx = LayoutWriterContext::new(ArrayContext::empty())
+            .with_allowed_aggregates(HashSet::from_iter([Min.id(), Max.id()]));
+        let selection =
+            FileStatsSelection::new().with_field(FieldPath::from_name("a"), vec![agg(Stat::Sum)]);
+        let error = FileStatsAccumulator::try_new(&dtype, selection, true, true, &ctx)
+            .err()
+            .vortex_expect("Sum is not permitted");
+        assert!(error.to_string().contains("not permitted by ctx"));
+    }
+
+    #[rstest]
+    #[case::default_only(FileStatsSelection::new().with_default(vec![]), true)]
+    #[case::unset_default(FileStatsSelection::new(), false)]
+    #[case::empty_override(
+        FileStatsSelection::new()
+            .with_default(vec![])
+            .with_field(FieldPath::from_name("a"), vec![]),
+        true
+    )]
+    #[case::non_empty_override(
+        FileStatsSelection::new()
+            .with_default(vec![])
+            .with_field(FieldPath::from_name("a"), vec![agg(Stat::Min)]),
+        false
+    )]
+    fn selection_is_empty(#[case] selection: FileStatsSelection, #[case] expected: bool) {
+        assert_eq!(selection.is_empty(), expected);
     }
 }
 

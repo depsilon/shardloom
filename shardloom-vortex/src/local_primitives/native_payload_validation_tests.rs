@@ -6,11 +6,11 @@ use crate::relational_query::{VortexRelationalNullOrder, VortexRelationalOrderKe
 use crate::resident_session::ResidentVortexSession;
 use shardloom_core::ColumnRef;
 use shardloom_exec::compute_pool::CancellationToken;
+use vortex::extension::datetime::{Time, TimeUnit};
 use vortex::{
     array::{
-        arrays::{BoolArray, DecimalArray, DictArray, VarBinViewArray},
+        arrays::{BoolArray, DictArray, VarBinViewArray},
         dtype::{DecimalDType, FieldNames},
-        extension::datetime::{Time, TimeUnit},
     },
     buffer::Buffer,
 };
@@ -49,13 +49,11 @@ fn list(values: ArrayRef, offsets: &[u64], validity: Validity) -> ArrayRef {
 }
 
 fn decimal(values: &[i128]) -> ArrayRef {
-    DecimalArray::try_new(
+    crate::native_provider_memory::decimal::fixture(
         Buffer::from(values.to_vec()),
         DecimalDType::new(2, 0),
         Validity::NonNullable,
     )
-    .unwrap()
-    .into_array()
 }
 
 pub(super) fn check_copy_agreement(array: &ArrayRef, expected_error: Option<&str>) {
@@ -616,13 +614,11 @@ fn complete_decimal_validation_proves_only_strictly_narrower_storage() {
             let values = [<$ty>::MIN, 0, <$ty>::MAX];
             for wide in [false, true] {
                 let precision = $precision + u8::from(wide);
-                let column = DecimalArray::try_new(
+                let column = crate::native_provider_memory::decimal::fixture(
                     Buffer::from(values.to_vec()),
                     DecimalDType::new(precision, i8::try_from(precision).unwrap()),
                     Validity::from_iter([true, false, true]),
-                )
-                .unwrap()
-                .into_array();
+                );
                 let array = record(vec![("amount", column)], Validity::NonNullable);
                 check_copy_agreement(&array, (!wide).then_some("precision"));
                 #[cfg(debug_assertions)]
@@ -642,13 +638,11 @@ fn complete_decimal_validation_proves_only_strictly_narrower_storage() {
     let array = record(
         vec![(
             "amount",
-            DecimalArray::try_new(
+            crate::native_provider_memory::decimal::fixture(
                 Buffer::from(vec![i128::MIN, i128::MAX]),
                 DecimalDType::new(38, 0),
                 Validity::NonNullable,
-            )
-            .unwrap()
-            .into_array(),
+            ),
         )],
         Validity::NonNullable,
     );
@@ -660,12 +654,16 @@ fn discarded_records_share_native_width_and_list_proofs_under_pressure() {
     use vortex::encodings::decimal_byte_parts::DecimalByteParts;
     let rows = 4099_usize;
     let parts = DecimalByteParts::try_new(
-        PrimitiveArray::from_option_iter((0..rows).map(|i| match i % 3 {
-            0 => Some(i32::MIN),
-            1 => None,
-            _ => Some(i32::MAX),
-        }))
-        .into_array(),
+        vortex::array::arrays::WidenArray::from_stored_integer(
+            PrimitiveArray::from_option_iter((0..rows).map(|i| match i % 3 {
+                0 => Some(i32::MIN),
+                1 => None,
+                _ => Some(i32::MAX),
+            }))
+            .into_array(),
+            DType::Primitive(PType::I64, Nullability::Nullable),
+        )
+        .unwrap(),
         DecimalDType::new(18, 2),
     )
     .unwrap()

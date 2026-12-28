@@ -1,6 +1,6 @@
 # ShardLoom Arrow JSON schema ownership compatibility
 
-This provider uses the Apache-2.0 `arrow-json` 59.3.2 registry source. The
+This provider uses the Apache-2.0 `arrow-json` 60.2.0 registry source. The
 provenance records the exact registry archive, every original archive
 member, and byte-identical license and notice aliases. `Cargo.lock` is omitted
 from the committed provider source; workspace and reviewed standalone locks own

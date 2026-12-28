@@ -51,6 +51,7 @@ impl Hash for BinaryObjectType {
 
 impl ExtVTable for BinaryObjectType {
     type Metadata = Metadata;
+    type StoredMetadata = Self::Metadata;
     type NativeValue<'a> = &'a ScalarValue;
 
     fn id(&self) -> ExtId {
@@ -67,12 +68,16 @@ impl ExtVTable for BinaryObjectType {
         Ok(Metadata)
     }
 
-    fn validate_dtype(dtype: &ExtDType<Self>) -> VortexResult<()> {
-        vortex_ensure!(
-            matches!(dtype.storage_dtype(), DType::Binary(_)),
-            "binary-object storage must be Binary"
-        );
-        Ok(())
+    fn metadata_from_storage(
+        &self,
+        stored: Self::StoredMetadata,
+        _: &DType,
+    ) -> VortexResult<Self::Metadata> {
+        Ok(stored)
+    }
+
+    fn storage_dtype(_: &Self::Metadata) -> DType {
+        DType::Binary(vortex::array::dtype::Nullability::Nullable)
     }
 
     fn unpack_native<'a>(
@@ -120,7 +125,8 @@ pub(crate) fn contains_in_session(
 
 pub(crate) fn dtype(nullable: bool) -> VortexResult<DType> {
     Ok(DType::Extension(
-        ExtDType::<BinaryObjectType>::try_new(Metadata, DType::Binary(nullable.into()))?.erased(),
+        ExtDType::<BinaryObjectType>::try_from_storage(Metadata, DType::Binary(nullable.into()))?
+            .erased(),
     ))
 }
 
@@ -171,7 +177,7 @@ mod tests {
             assert!(BinaryObjectType.deserialize_metadata(invalid).is_err());
         }
         assert!(
-            ExtDType::<BinaryObjectType>::try_new(
+            ExtDType::<BinaryObjectType>::try_from_storage(
                 Metadata,
                 DType::Primitive(PType::I8, false.into())
             )

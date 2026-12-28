@@ -116,6 +116,7 @@ impl<'a> Owner<'a> {
                     | Type::Decimal(_)
                     | Type::Utf8(_)
                     | Type::Binary(_)
+                    | Type::FixedSizeBinary(_)
                     | Type::Variant(_),
                 ) => [None, None],
             },
@@ -195,6 +196,7 @@ impl<'a> Owner<'a> {
                     | Type::Decimal(_)
                     | Type::Utf8(_)
                     | Type::Binary(_)
+                    | Type::FixedSizeBinary(_)
                     | Type::Variant(_)) => leaf.clone(),
                 }),
             }),
@@ -241,6 +243,7 @@ fn dtype_header_eq(left: &dt::DType, right: &dt::DType) -> bool {
             (Type::Decimal(a), Type::Decimal(b)) => a == b,
             (Type::Utf8(a), Type::Utf8(b)) => a == b,
             (Type::Binary(a), Type::Binary(b)) => a == b,
+            (Type::FixedSizeBinary(a), Type::FixedSizeBinary(b)) => a == b,
             (Type::Variant(a), Type::Variant(b)) => a == b,
             (Type::Struct(a), Type::Struct(b)) => {
                 a.names == b.names && a.nullable == b.nullable && a.dtypes.len() == b.dtypes.len()
