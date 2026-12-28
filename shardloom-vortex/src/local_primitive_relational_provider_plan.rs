@@ -192,6 +192,7 @@ pub(super) fn lower(
     source: &DType,
     names: &[String],
     resident: Option<shardloom_core::FloatPolicy>,
+    parallel: bool,
 ) -> Option<Lowered> {
     let mut plan = View::Node(plan);
     let mut output = names.to_vec();
@@ -281,7 +282,7 @@ pub(super) fn lower(
         }
     }
     if let Step::Aggregate { input: child, spec } = plan.kind() {
-        let input = file_aggregate_input(child, spec, source, resident)?;
+        let input = file_aggregate_input(child, spec, source, resident, parallel)?;
         return lower_aggregate(input, spec, source, output, limit, order, having);
     }
     if !having.is_empty() {
@@ -387,6 +388,7 @@ fn file_aggregate_input(
     spec: &native_relational_aggregate::Spec,
     source: &DType,
     resident: Option<shardloom_core::FloatPolicy>,
+    parallel: bool,
 ) -> Option<Input> {
     if spec.measures.is_empty()
         || spec.measures.len() > 1024
@@ -403,9 +405,14 @@ fn file_aggregate_input(
     // bound groups, membership, masks and measure pages together. The child scan
     // still owns file pruning and projection. Computed file expressions
     // retain their separate eligibility checks below.
-    if resident
-        .is_some_and(|policy| spec.owns_typed_group_values(policy) || spec.owns_integer_distinct())
-        && input.evaluated.is_empty()
+    // Leave unfiltered metadata counts, computed inputs, spills and
+    // order-sensitive sums with their original owner. Only an exact
+    // total over a filtered column can use the shared worker states.
+    if resident.is_some_and(|policy| {
+        spec.owns_typed_group_values(policy)
+            || spec.owns_integer_distinct()
+            || (parallel && input.predicate.is_some() && spec.admits_exact_totals())
+    }) && input.evaluated.is_empty()
         && spec
             .groups
             .iter()

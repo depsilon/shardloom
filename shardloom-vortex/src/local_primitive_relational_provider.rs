@@ -157,6 +157,20 @@ fn typed_execution_requirement(
     None
 }
 
+impl view::Target<'_> {
+    // A single addressable scan can feed the ordinary reduction grant.
+    // Partitions already have their own cross-file work and validation.
+    fn permits_shared_ranges(
+        &self,
+        source: &PreparedVortexSource,
+        policy: VortexLocalPrimitiveExecutionPolicy,
+    ) -> bool {
+        policy.max_parallelism > 1
+            && self.partitions.is_none()
+            && source.file().row_count() >= super::ranges::MIN_PARALLEL_ROWS
+    }
+}
+
 pub(super) fn prepare(
     root: &Node,
     sources: &[PreparedVortexSource],
@@ -190,7 +204,8 @@ pub(super) fn prepare(
     // operation. Ordinary groups can use the same credited state as any
     // other batch source before we construct a file-specific aggregate.
     let resident = matches!(admitted, FileKernels::Equivalent(None)).then_some(float_policy);
-    let Some(mut lowered) = plan::lower(root, source.dtype(), &names, resident) else {
+    let parallel = target.permits_shared_ranges(source, policy);
+    let Some(mut lowered) = plan::lower(root, source.dtype(), &names, resident, parallel) else {
         return Ok(Selection::declined(
             "bound_semantics_have_no_equivalent_file_provider",
         ));

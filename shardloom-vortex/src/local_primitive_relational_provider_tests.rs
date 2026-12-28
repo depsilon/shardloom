@@ -1095,6 +1095,77 @@ fn shared_empty_scalar_having_keeps_metadata_counts_and_binds_integer_distinct()
 }
 
 #[test]
+fn exact_filtered_totals_use_one_shared_grant_and_keep_footer_counts() {
+    let n = 65_537_u32;
+    let keys: Vec<_> = (0..n)
+        .map(|i| (i % 11 != 0).then_some(u64::from(i % 997)))
+        .collect();
+    let values: Vec<_> = (0..n).map(|i| i % 7).collect();
+    let fixture = Fixture::new(keyed(&keys, &values), 8192);
+    let columns = project(
+        filter(
+            fixture.scan(),
+            "amount",
+            ComparisonOp::Lt,
+            ScalarValue::UInt64(3),
+        ),
+        vec![("id", column("entity")), ("v", column("amount"))],
+    );
+    let plan = aggregate(
+        columns,
+        &[],
+        vec![
+            measure("count", None, "rows"),
+            measure("count", Some("id"), "valid"),
+            measure("sum", Some("v"), "total"),
+        ],
+    );
+    let mut expected = (0_u64, 0_u64, 0.0_f64);
+    for (&v, key) in values.iter().zip(&keys).filter(|(v, _)| **v < 3) {
+        expected.0 += 1;
+        expected.1 += u64::from(key.is_some());
+        expected.2 += f64::from(v);
+    }
+    let row = serde_json::json!({"rows":expected.0,"valid":expected.1,"total":expected.2});
+    for lanes in [1, 4] {
+        let policy = VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(lanes, 1).unwrap();
+        for input in [plan.clone(), plan.clone().compact_streaming()] {
+            let prepared = prepare_relational(&input, policy).unwrap();
+            let before = prepared.snapshot().reserved_without_source_segment_cache();
+            let cancel = CancellationToken::default();
+            cancel.cancel();
+            assert!(prepared.collect_jsonl(&cancel).is_err());
+            let result = prepared
+                .collect_jsonl(&CancellationToken::default())
+                .unwrap();
+            assert_eq!(json_rows(&result), std::slice::from_ref(&row));
+            assert!(result.execution.native_io_certificate.is_certified());
+            if lanes > 1 {
+                assert!(!prepared.root_has_file_kernel());
+                let active = shardloom_exec::compute_pool::bounded_cpu_parallelism(lanes) as u64;
+                assert_eq!(result.execution.source_workers, active);
+                assert_eq!(result.execution.operator_workers, active);
+            }
+            drop(result);
+            assert_eq!(
+                prepared.snapshot().reserved_without_source_segment_cache(),
+                before
+            );
+        }
+        let count = aggregate(fixture.scan(), &[], vec![measure("count", None, "n")]);
+        let prepared = prepare_relational(&count, policy).unwrap();
+        assert!(prepared.root_has_file_kernel());
+        let result = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        assert_eq!(json_rows(&result), [serde_json::json!({"n":n})]);
+        let primitive = result.execution.primitive_execution.as_ref().unwrap();
+        assert_eq!(primitive.primitive_kind, VortexQueryPrimitiveKind::CountAll);
+        assert!(!primitive.data_read);
+    }
+}
+
+#[test]
 fn shared_reduction_separates_source_units_from_result_pages() {
     use std::collections::BTreeSet;
     let rows = 65_537_u32;

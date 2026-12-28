@@ -12,6 +12,29 @@ use crate::local_primitives::{
 use vortex::array::dtype::{DType, PType};
 
 impl Spec {
+    fn fixed_range_totals(&self) -> bool {
+        self.groups.is_empty()
+            && !self.measures.is_empty()
+            && self
+                .measures
+                .iter()
+                .all(|m| matches!(m.function, Function::Count | Function::Sum | Function::Avg))
+    }
+
+    fn exact_measures(&self) -> bool {
+        self.measures.iter().all(|measure| {
+            !matches!(measure.function, Function::Sum | Function::Avg)
+                || measure.decimal_source.is_some()
+                || measure
+                    .input_ptype
+                    .is_some_and(|ptype| ptype.is_int() && ptype != PType::U64)
+        })
+    }
+
+    pub(in crate::local_primitives) fn admits_exact_totals(&self) -> bool {
+        self.fixed_range_totals() && self.admits_parallel_range_merge() && self.exact_measures()
+    }
+
     pub(in crate::local_primitives) fn admits_matches(&self) -> bool {
         self.measures.iter().all(|measure| {
             matches!(
@@ -37,15 +60,7 @@ impl super::Program {
     /// table or group directory does not have this bound.
     pub(in crate::local_primitives) fn fixed_summary_bytes(&self) -> Option<u64> {
         use super::{Distinct, ReservedVec, State, native_decimal_reduce::Total};
-        if !self.groups.is_empty()
-            || self.set_count.is_some()
-            || self.measures.is_empty()
-            || !self.merges_exact_ranges()
-            || self
-                .measures
-                .iter()
-                .any(|m| !matches!(m.function, Function::Count | Function::Sum | Function::Avg))
-        {
+        if self.set_count.is_some() || !self.fixed_range_totals() || !self.merges_exact_ranges() {
             return None;
         }
         let width = ReservedVec::<State>::initial_capacity(self.measures.len()).ok()?;
@@ -71,14 +86,7 @@ impl super::Program {
     /// overflow. Even `u64::MAX` such values fit i256 and public precision
     /// is checked only at finalization. Never reorder a floating sum.
     pub(in crate::local_primitives) fn merges_exact_ranges(&self) -> bool {
-        self.mergeable
-            && self.measures.iter().all(|measure| {
-                !matches!(measure.function, Function::Sum | Function::Avg)
-                    || measure.decimal_source.is_some()
-                    || measure
-                        .input_ptype
-                        .is_some_and(|ptype| ptype.is_int() && ptype != PType::U64)
-            })
+        self.mergeable && self.exact_measures()
     }
 }
 
