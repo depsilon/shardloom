@@ -102,6 +102,27 @@ impl Budget {
         flow_inventory_capacity(tasks, tasks, remaining, cost)
     }
 
+    /// The first lane publishes directly. Every later producer may own
+    /// the same number of extra pages. Protect all active work first,
+    /// including the page under construction and the consuming state.
+    pub(super) fn output_depth(
+        self,
+        lanes: usize,
+        pages: usize,
+        page_bytes: u64,
+        context: &NativeExecutionContext<'_>,
+    ) -> usize {
+        if lanes < 2 || pages == 0 || page_bytes == 0 {
+            return 0;
+        }
+        let remaining = self
+            .available(context)
+            .saturating_sub(self.lane().saturating_mul(lanes as u64))
+            .min(crate::owned_buffers::optional_headroom(context.memory()));
+        let round = page_bytes.saturating_mul((lanes - 1) as u64);
+        flow_inventory_capacity(pages, pages, remaining, round)
+    }
+
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
     pub(in crate::local_primitives) fn admit_batches(
         self,
