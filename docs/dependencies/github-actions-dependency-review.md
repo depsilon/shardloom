@@ -6,6 +6,13 @@ This document records CI action-version dependency posture for ShardLoom release
 does not authorize package publication, benchmark publication, secrets usage, or fallback
 execution.
 
+## 2026-12-27 Rust cache pin
+
+[PR #1960](https://github.com/depsilon/shardloom/pull/1960) moved all 15
+uses of [rust-cache v2](https://github.com/Swatinem/rust-cache/tree/770a4141d216c808f6a0edd5ce7e70f2a7731e2f)
+in CI and the publication draft to the same immutable commit. The change
+kept the existing inputs, permissions and triggers.
+
 ## 2026-12-23 CI action pins
 
 [PR #1839](https://github.com/depsilon/shardloom/pull/1839) updates five action

@@ -1,30 +1,40 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 
-# Mimalloc Global Allocator Dependency Review (`E2E-PERF-00`)
+# CLI allocator dependency review
 
-## Purpose
+## December 27 intake
 
-This document records Apache-2.0 license compatibility and security/isolation constraints for
-adding `mimalloc` behind an opt-in binary feature in `shardloom-cli` under [RFC 0048](../rfcs/0048-cli-global-allocator-mimalloc.md).
-It authorizes the dependency policy ONLY when paired with offline crate vendoring/cache intake; it
-does not alter `Cargo.lock` prematurely or add any execution fallback.
+[PR #1957](https://github.com/depsilon/shardloom/pull/1957) moves the Rust wrapper
+from `mimalloc` 0.1.52 to 3.7.3 and `libmimalloc-sys` from 0.1.49 to 3.7.3.
+Both manifests now identify the Microsoft project. Both declare Rust 1.65
+and MIT. Cargo verifies the archives against the checksums in the workspace
+lockfile. The new pair also uses the existing `rustversion` build dependency.
 
-## Dependency & License Posture
+The wrapper archive points to the upstream license but omits its text.
+The [tagged MIT license](https://github.com/microsoft/mimalloc/blob/v3.7.3/LICENSE)
+matches `mimalloc/LICENSE` in the locked FFI archive byte for byte.
+The [notice inventory](../../python/THIRD_PARTY_LICENSES/manifest.json) records
+the tagged URL for the wrapper and the archive path for the FFI crate.
+Both records refer to the same bundled text.
 
-- Planned direct crate (pending offline intake): `mimalloc` (`0.1.x`) in `shardloom-cli/Cargo.toml`, optional behind feature `cli-mimalloc`.
-- Upstream transitive FFI crate: `libmimalloc-sys` (Microsoft `mimalloc` C library).
-- Upstream license: `MIT` (explicitly allowed by workspace `deny.toml` and compatible with ShardLoom `Apache-2.0`).
-- Zero GPL/AGPL/SSPL/BUSL code, zero external SQL/execution runtime dependencies.
+## Isolation and validation
 
-## Safety & Isolation Boundary
+[RFC 0048](../rfcs/0048-cli-global-allocator-mimalloc.md) limits the allocator
+to the [CLI binary](../../shardloom-cli/src/main.rs). The optional
+`cli-mimalloc` feature retains `default-features = false`. The default
+binary, Python extension and workspace libraries select no new allocator.
+No C allocator override or new execution provider is enabled.
 
-- All workspace library crates (`shardloom-core`, `shardloom-exec`, `shardloom-vortex`, `shardloom-plan`, `shardloom-runtime`, `shardloom-python`) continue to enforce `#![forbid(unsafe_code)]` and receive **no** `mimalloc` dependency.
-- `#[global_allocator]` resides strictly in `shardloom-cli/src/main.rs` (`#[cfg(feature = "cli-mimalloc")]`).
-- Default macOS/Linux builds remain unaffected until paired `E2E-VERIFY-01` / `evaluate_perf_ship_drop.py` Full43 telemetry passes system-CPU, RSS, and page-fault gates.
+Check the default tree and the opt-in binary independently.
 
-## Validation Requirements Upon Intake
+```sh
+cargo tree --locked -p shardloom-cli -e features
+cargo tree --locked -p shardloom-cli --features cli-mimalloc -e features -i mimalloc
+cargo clippy --locked -p shardloom-cli --features cli-mimalloc --all-targets -- -D warnings
+cargo run --locked -p shardloom-cli --features cli-mimalloc --bin shardloom -- --version
+python3 scripts/check_python_license_bundle.py
+```
 
-- `cargo deny check licenses bans advisories sources`
-- `cargo clippy --workspace --all-targets -- -D warnings`
-- `cargo clippy -p shardloom-cli --features cli-mimalloc --all-targets -- -D warnings`
-- Paired before/after `run_clickbench_query_uat.py` + `evaluate_perf_ship_drop.py` screen.
+Changing the default would still require the paired Full43 performance,
+memory, system CPU and page fault checks in RFC 0048. This update keeps
+that decision separate.
