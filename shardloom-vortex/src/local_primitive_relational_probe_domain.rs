@@ -43,32 +43,48 @@ fn signed(input: &Node, key: &str) -> bool {
 // declared position. The physical scan predicate and a row-local residual
 // are applied exactly once by the ordinary input owner.
 pub(super) fn scan(input: &Node, filtered: bool) -> Option<&ScanSource> {
-    scan_source(input, Some(filtered))
+    Some(scan_source(input, Some(filtered))?.source)
 }
 
 // The aggregate consumes rows after all original predicates, including
 // row-local filters outside the physical scan. It doesn't require a
 // second pushed predicate to supply selectivity.
 pub(super) fn group_input(input: &Node) -> Option<&ScanSource> {
+    Some(unrestricted(input)?.source)
+}
+
+/// Facts about the physical scan behind any infallible row filters.
+/// A residual outside that scan is evidence of possible selectivity,
+/// never evidence that the storage reader already applied it.
+pub(super) struct Input<'a> {
+    pub(super) source: &'a ScanSource,
+    pub(super) leaf: source_path::Source<'a>,
+    pub(super) filtered: bool,
+}
+
+pub(super) fn unrestricted(input: &Node) -> Option<Input<'_>> {
     scan_source(input, None)
 }
 
-fn scan_source(input: &Node, filtered: Option<bool>) -> Option<&ScanSource> {
+fn scan_source(input: &Node, filtered: Option<bool>) -> Option<Input<'_>> {
+    let mut row_filter = false;
     let source = source_path::walk(&input.kind, &input.fields, |step| match step {
         Step::ProjectionKernel(_) => Some(()),
         Step::Filter(_, predicate)
             if filtered != Some(false) && predicate.is_infallible_for_join_pushdown(true) =>
         {
+            row_filter = true;
             Some(())
         }
         _ => None,
     })?;
+    let leaf = source;
     let NodeKind::Scan {
         source,
         plan,
         residual: None,
         ..
-    } = source.kind
+    } = leaf.kind
     else {
         return None;
     };
@@ -81,10 +97,14 @@ fn scan_source(input: &Node, filtered: Option<bool>) -> Option<&ScanSource> {
     {
         return None;
     }
-    Some(source)
+    Some(Input {
+        source,
+        leaf,
+        filtered: row_filter || plan.pushdown_predicate.is_some() || plan.filter.is_some(),
+    })
 }
 
-fn extent(prepared: &PreparedVortexRelational, source: &ScanSource) -> Option<u64> {
+pub(super) fn extent(prepared: &PreparedVortexRelational, source: &ScanSource) -> Option<u64> {
     match source {
         ScanSource::File(index) => Some(prepared.sources.get(*index)?.file().row_count()),
         #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]

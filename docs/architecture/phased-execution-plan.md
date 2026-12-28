@@ -288,13 +288,14 @@ That ledger preserves earlier results, decisions and exceptions.
 
 #### CPU, shared execution and Vortex work queue
 
-**Current task — let available workers help build joins.**
-In the [worker trace](../benchmarks/overall-workload-2026-12-22/worker-stage-costs/README.md),
-some large builds had fewer physical groups than available lanes.
-Let readers transfer an owned portion and the existing build state.
-Check state order, credit limits and the number of physical reads.
-Then check where repeated consumers can share validated input.
-Sections 2 and 4 own these mechanisms, with section 5 active throughout.
+**Current task — share the work from scan to consumer.** The
+[overlap trial](../benchmarks/overall-workload-2026-12-22/shared-group-overlap/README.md)
+and [probe trial](../benchmarks/overall-workload-2026-12-22/shared-probe-batches/README.md)
+reduced time on some inputs and missed the Parquet decision. Next,
+use the same source and worker decisions across readers. Check where
+a change of representation forces a join, group or ordered prefix
+back to the caller. Sections 2 and 3 own the changes. Keep sections
+4 and 5 active throughout.
 
 **Universal I/O applies across all six groups.** Keep one decision for a
 given set of source capabilities. A reader proves group lengths, exclusions,
@@ -322,15 +323,15 @@ investigations. PR maintenance proceeds separately.
 | Separate | [Previously tested work](#previously-tested-work) | Keep decisions, evidence and exceptions separate from open tasks. |
 
 **First priority within item 20 — measured CPU use and worker scaling.**
-The [retained build](../benchmarks/overall-workload-2026-12-22/shared-order-ranges/README.md)
-is `1a0991791`. The [separate CPU check](../benchmarks/overall-workload-2026-12-22/worker-scaling-order-ranges/README.md)
+The [retained build](../benchmarks/overall-workload-2026-12-22/shared-selected-build/README.md)
+is `fe04570e6`. The [separate CPU check](../benchmarks/overall-workload-2026-12-22/worker-scaling-selected-build/README.md)
 verified 1,332 answers. The target remains open for both settings.
 
 | Scope | Four workers | Automatic with ten available |
 | --- | ---: | ---: |
-| All requests | 84.8% | 67.6% |
-| Outside TPC-H | 85.3% | 69.5% |
-| Including session setup | 83.3% | 65.7% |
+| All requests | 85.0% | 68.6% |
+| Outside TPC-H | 85.6% | 69.8% |
+| Including session setup | 83.5% | 66.7% |
 
 Use all 111 requests on each of Parquet, direct Vortex, ORC and Arrow IPC.
 Divide total process CPU by total SQL-through-Arrow elapsed time and
@@ -338,7 +339,7 @@ then by the requested or available workers. Keep a one-worker control.
 Never lower the denominator, spin or repeat work to raise the percentage.
 A shorter run with lower CPU cost can still leave the target open.
 
-The largest [automatic shortfalls by family](../benchmarks/overall-workload-2026-12-22/worker-scaling-order-ranges/README.md#cpu-use-by-family-and-input)
+The largest [automatic shortfalls by family](../benchmarks/overall-workload-2026-12-22/worker-scaling-selected-build/README.md#cpu-use-by-family-and-input)
 are TPC-H, lookups, grouping, joins and Top-K. TPC-H mixes operators.
 Start with the shared work behind those families. Shortfalls hold CPU
 cost fixed and cannot predict savings. Check the [111-call decision](../skills/benchmarking.md#overall-parquet-workload-from-december-22)
@@ -415,6 +416,32 @@ here with the measurement or correctness failure that prompted it.
       Q09 and Q12 improved together. Drop after the full Parquet loss.
     - [x] [Overlap credited join builds with independent readers](../benchmarks/overall-workload-2026-12-22/shared-build-assistance/README.md).
       Drop after losses on all inputs. Keep the existing range ownership.
+    - [x] [Pass a projected key domain to the next join build](../benchmarks/overall-workload-2026-12-22/shared-projected-keys/README.md).
+      Drop after losses on all four inputs. The independent checks found
+      repeated decimal conversion and extra work gathering selected chunks.
+    - [x] [Resolve the filter before decimal conversion](../benchmarks/overall-workload-2026-12-22/shared-decimal-selection/README.md).
+      An excluded value could break a valid copy. Correct the position
+      mapping for keys, copies and visible validation. Retain the fix
+      and record the original 350.602 ms Parquet timing loss.
+    - [x] [Select rows at join retention](../benchmarks/overall-workload-2026-12-22/shared-selected-build/README.md).
+      The complete workflow improved across all four inputs. Three
+      controls needed 82.3% fewer indexed keys on Parquet, ORC and IPC.
+      Q03 and Q05 still used more CPU on automatic. Check the cost of
+      the payload copy and the retained representation separately.
+    - [x] [Batch index observations and gather sparse retained values](../benchmarks/overall-workload-2026-12-22/shared-probe-batches/README.md).
+      The two changes preserved counts and results. Direct Vortex Q03
+      and Q05 improved, but the Parquet total rose. Drop the combination.
+    - [ ] Resolve source identity, independent access, known extent and
+      field validation at the shared boundary. The same proofs must
+      work for mixed local inputs. A callback cannot supply a private
+      reader's guarantees. Test rejected fields and overlapping reads.
+    - [ ] Hand a sealed join to the same range workers for position
+      and assembled results. Keep a single completion barrier for
+      unmatched rows. Feed grouping and ordered prefixes without
+      re-opening the build. Bound consumer state before admission.
+    - [ ] Share membership probes among joins, `IN`, `EXISTS` and sets
+      when null, duplicate and short-circuit rules match. Keep operator
+      semantics separate and publish an index only after validation.
     - [ ] Reuse a proven domain across the boundary. Reuse RowIndex for membership,
       Positions for matches and SegmentPositions for locating retained
       rows when their ownership and order apply. Check unordered and duplicate
@@ -452,8 +479,8 @@ here with the measurement or correctness failure that prompted it.
 ##### 3. Remaining operator families
 
 - [ ] **Rank remaining work by lost capacity and cost per answer (7, 8, 10–14).**
-  Use the [CPU family table](../benchmarks/overall-workload-2026-12-22/worker-scaling-order-ranges/README.md#cpu-use-by-family-and-input)
-  together with the [matched workflow differences](../benchmarks/overall-workload-2026-12-22/shared-order-ranges/timings.md#where-to-investigate-first).
+  Use the [CPU family table](../benchmarks/overall-workload-2026-12-22/worker-scaling-selected-build/README.md#cpu-use-by-family-and-input)
+  together with the [matched workflow differences](../benchmarks/overall-workload-2026-12-22/shared-selected-build/timings.md#where-to-investigate-first).
   Gaps refer to entire requests. A low percentage on a metadata answer
   can be correct. A high percentage accompanied by extra work can be a loss.
   - **Execution checklist**
@@ -540,6 +567,9 @@ here with the measurement or correctness failure that prompted it.
     - [x] [Test more independent ranges for exact groups](../benchmarks/overall-workload-2026-12-22/shared-group-windows/README.md).
       Drop the two-window schedule. The grant held and the physical
       batches were read once, but every input took longer overall.
+    - [x] [Test one small partial while the prior table is busy](../benchmarks/overall-workload-2026-12-22/shared-group-overlap/README.md).
+      Drop the extra partial. ORC saved 178.19 ms, but Parquet took
+      25.896 ms longer and both other inputs also slowed.
     - [ ] Let idle lanes take independent unfinished units while the
       earliest owner publishes. Transfer only unstarted work or a complete
       credited state. Check long tails, a short final unit and skew.

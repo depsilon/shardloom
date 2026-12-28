@@ -1248,6 +1248,36 @@ if loaded:
                 "ORC": (7_545_574_873, 7_940_585_546),
                 "IPC": (4_963_900_960, 5_366_527_452),
             }),
+            ("shared-order-ranges", "shared-projected-keys", "drop", {
+                "ShardLoom": (6_151_495_042, 6_567_937_041),
+                "Vortex": (8_805_765_248, 9_334_430_328),
+                "ORC": (8_386_430_617, 8_783_418_587),
+                "IPC": (5_816_999_163, 6_214_697_455),
+            }),
+            ("shared-order-ranges", "shared-decimal-selection", "drop", {
+                "ShardLoom": (5_596_222_335, 6_019_402_541),
+                "Vortex": (8_778_904_625, 9_347_273_714),
+                "ORC": (7_756_786_122, 8_171_837_161),
+                "IPC": (5_158_561_701, 5_587_180_452),
+            }),
+            ("shared-decimal-selection", "shared-selected-build", "retain", {
+                "ShardLoom": (5_386_223_760, 5_798_531_332),
+                "Vortex": (8_546_819_375, 9_079_511_958),
+                "ORC": (7_635_832_088, 8_041_250_666),
+                "IPC": (5_014_652_835, 5_426_884_994),
+            }),
+            ("shared-selected-build", "shared-group-overlap", "drop", {
+                "ShardLoom": (5_402_170_832, 5_824_427_133),
+                "Vortex": (8_563_047_249, 9_092_798_458),
+                "ORC": (7_465_574_919, 7_863_058_954),
+                "IPC": (5_040_718_625, 5_456_770_538),
+            }),
+            ("shared-selected-build", "shared-probe-batches", "drop", {
+                "ShardLoom": (5_431_442_791, 5_839_111_540),
+                "Vortex": (8_399_901_459, 8_923_947_835),
+                "ORC": (7_539_717_248, 7_933_422_210),
+                "IPC": (4_971_213_291, 5_370_075_872),
+            }),
         ]:
             with self.subTest(trial=name):
                 self.check_transition(root / parent, root / name, 110, 0)

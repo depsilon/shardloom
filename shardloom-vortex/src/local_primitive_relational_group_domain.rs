@@ -3,7 +3,9 @@
 //! to remove entire groups, even when the equality has more components.
 //! A later inner join on that same key may use the evidence to restrict
 //! its own build, including one component of a composite equality.
-//! Repeated dimension keys multiply rows only at the original join.
+//! A separate signed field in that dimension can bound a later build
+//! after every retained key has been observed. Duplicates multiply rows
+//! only at their original joins.
 
 use super::{
     ArrayRef, DType, LocalSelection, NativeExecutionContext, Node, NodeKind,
@@ -115,8 +117,18 @@ pub(super) struct Earlier<'a> {
     pub(super) dimension: &'a Node,
     pub(super) inner: &'a Spec,
     target: &'a str,
-    join: bool,
-    validate: Option<(&'a str, &'a DType)>,
+    source: Evidence<'a>,
+}
+
+enum Evidence<'a> {
+    Key {
+        join: bool,
+        validate: Option<(&'a str, &'a DType)>,
+    },
+    Projected {
+        column: &'a str,
+        rows: Option<u64>,
+    },
 }
 
 fn grouped<'a>(right: &'a Node, outer: &Spec) -> Option<(&'a Node, &'a Program)> {
@@ -169,6 +181,15 @@ fn independent(
 ) -> Option<bool> {
     let first = super::probe_domain::scan(dimension, true)?;
     let fact = super::probe_domain::scan(detail, false)?;
+    independent_sources(prepared, first, fact, second)
+}
+
+fn independent_sources(
+    prepared: &PreparedVortexRelational,
+    first: &ScanSource,
+    fact: &ScanSource,
+    second: &ScanSource,
+) -> Option<bool> {
     let independent = match (first, fact, second) {
         (ScanSource::File(a), ScanSource::File(b), ScanSource::File(c)) => {
             a != b && b != c && a != c
@@ -243,6 +264,87 @@ fn producer<'a>(
     Some((detail, dimension, inner, shared_component(inner, spec)?))
 }
 
+/// In (A join B on a=b) join C on B.p=C.q, every surviving q
+/// must occur in the filtered B.p, even when A never matches that B
+/// row. The converse need not hold. Do not substitute the b index.
+fn projected<'a>(
+    prepared: &PreparedVortexRelational,
+    left: &'a Node,
+    right: &'a Node,
+    outer: &'a Spec,
+) -> Option<Earlier<'a>> {
+    use super::{join_probe, probe_domain};
+    let NodeKind::Join {
+        left: detail,
+        right: dimension,
+        spec: inner,
+    } = &left.kind
+    else {
+        return None;
+    };
+    if !plain(inner, Kind::Inner) {
+        return None;
+    }
+    let (_, Side::Right, column_name) = inner
+        .visible_columns()
+        .find(|(name, _, _)| *name == outer.left_keys[0])?
+    else {
+        return None;
+    };
+    let target = outer.right_keys[0].as_str();
+    if column_name == inner.right_keys[0]
+        || !matches!(
+            column(dimension, column_name)?,
+            DType::Primitive(PType::I64, _)
+        )
+        || !matches!(column(right, target)?, DType::Primitive(PType::I64, _))
+        || !matches!(
+            column(detail, &inner.left_keys[0])?,
+            DType::Primitive(PType::I64, _)
+        )
+        || !matches!(
+            column(dimension, &inner.right_keys[0])?,
+            DType::Primitive(PType::I64, _)
+        )
+    {
+        return None;
+    }
+    let first = probe_domain::unrestricted(dimension)?;
+    let next = probe_domain::unrestricted(right)?;
+    if !first.filtered
+        || !join_probe::validated_scan(prepared, next.leaf.kind, next.leaf.fields)
+        || !right
+            .fields
+            .iter()
+            .all(|(_, t)| join_probe::intake_validated(t))
+    {
+        return None;
+    }
+    independent_sources(
+        prepared,
+        first.source,
+        probe_domain::group_input(detail)?,
+        next.source,
+    )?;
+    let rows = probe_domain::extent(prepared, next.source);
+    if rows.is_some_and(|n| n < super::ranges::MIN_PARALLEL_ROWS)
+        || matches!((probe_domain::extent(prepared, first.source), rows),
+            (Some(m), Some(n)) if m > n / 2)
+    {
+        return None;
+    }
+    Some(Earlier {
+        detail,
+        dimension,
+        inner,
+        target,
+        source: Evidence::Projected {
+            column: column_name,
+            rows,
+        },
+    })
+}
+
 pub(super) fn schedule<'a>(
     prepared: &PreparedVortexRelational,
     left: &'a Node,
@@ -250,6 +352,9 @@ pub(super) fn schedule<'a>(
     spec: &'a Spec,
     downstream: &[ProbeRuntimeFilter],
 ) -> Option<Earlier<'a>> {
+    if plain(spec, Kind::Inner) {
+        return projected(prepared, left, right, spec);
+    }
     let (detail, dimension, inner, target) = producer(left, spec, downstream)?;
     let single = spec.left_keys.len() == 1;
     if !matches!(column(right, target)?, DType::Primitive(PType::I64, _)) {
@@ -314,8 +419,7 @@ pub(super) fn schedule<'a>(
         dimension,
         inner,
         target,
-        join,
-        validate,
+        source: Evidence::Key { join, validate },
     })
 }
 
@@ -354,8 +458,48 @@ impl Filter {
     }
 }
 
+pub(super) enum Restriction {
+    Retained(ProbeRuntimeFilter),
+    Checked(Filter),
+}
+
+impl Restriction {
+    /// A key from a different field can only compact a retained table.
+    /// It cannot discharge a scan predicate or replace input validation.
+    pub(super) fn for_build(
+        restriction: Option<&Self>,
+    ) -> (Option<&Filter>, Option<&ProbeRuntimeFilter>) {
+        match restriction {
+            Some(Self::Retained(filter)) => (None, Some(filter)),
+            Some(Self::Checked(domain)) => (Some(domain), None),
+            None => (None, None),
+        }
+    }
+}
+
 impl Earlier<'_> {
-    pub(super) fn bind(&self, filters: &[ProbeRuntimeFilter]) -> Option<Filter> {
+    pub(super) fn bind(
+        &self,
+        build: &super::native_relational_join::Join<'_>,
+        filters: &[ProbeRuntimeFilter],
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Option<Restriction>> {
+        match self.source {
+            Evidence::Projected { column, rows } => Ok(build
+                .projected_filter(column, self.target, rows, context)?
+                .map(Restriction::Retained)),
+            Evidence::Key { join, validate } => Ok(self
+                .checked(filters, join, validate)
+                .map(Restriction::Checked)),
+        }
+    }
+
+    fn checked(
+        &self,
+        filters: &[ProbeRuntimeFilter],
+        join: bool,
+        validate: Option<(&str, &DType)>,
+    ) -> Option<Filter> {
         let [probe] = filters else {
             return None;
         };
@@ -366,13 +510,13 @@ impl Earlier<'_> {
             return None;
         }
         Some(Filter {
-            join: self.join,
+            join,
             probe: if probe.probe_columns[0] == self.target {
                 probe.clone()
             } else {
                 probe.with_columns(vec![self.target.to_owned()])
             },
-            validate: self.validate.map(|(name, t)| (name.to_owned(), t.clone())),
+            validate: validate.map(|(name, t)| (name.to_owned(), t.clone())),
         })
     }
 }

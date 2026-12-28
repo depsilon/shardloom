@@ -9,12 +9,13 @@ use vortex::{
     array::{
         ExecutionCtx, IntoArray as _, VortexSessionExecute as _,
         arrays::{
-            Bool, BoolArray, Chunked, Constant, Decimal, Dict, Masked, Primitive, PrimitiveArray,
-            Slice, WidenArray,
+            Bool, BoolArray, Chunked, Constant, Decimal, Dict, Filter, Masked, Primitive,
+            PrimitiveArray, Slice, WidenArray,
             bool::BoolArrayExt,
             chunked::ChunkedArrayExt as _,
             decimal::{StoredDecimal, StoredDecimalArray},
             dict::DictArraySlotsExt as _,
+            filter::FilterArraySlotsExt as _,
             masked::{MaskedArrayExt as _, MaskedArraySlotsExt as _},
             slice::SliceArraySlotsExt as _,
         },
@@ -317,6 +318,17 @@ fn decimal_span(
     if selection::dictionary(source, range.clone(), work, &mut visit)? {
         return Ok(());
     }
+    if let Some(filter) = source.as_opt::<Filter>() {
+        let mut position = super::decimal::filter_positions(
+            filter.filter_mask(),
+            filter.child().len(),
+            source.len(),
+        )?;
+        for row in range {
+            visit(decimal_value(filter.child(), position(row)?, work)?)?;
+        }
+        return Ok(());
+    }
     visit_leaf(source, range, work, visit)
 }
 
@@ -600,6 +612,7 @@ impl Matcher for DecimalStorage {
             || array.is::<StoredDecimal>()
             || array.as_opt::<Chunked>().is_some()
             || array.as_opt::<Dict>().is_some()
+            || array.is::<Filter>()
             || array.as_opt::<Masked>().is_some()
             || array.as_opt::<Slice>().is_some()
             || array.as_opt::<Constant>().is_some())
@@ -677,6 +690,15 @@ fn decimal_value(
             row = crate::local_primitives::native_payload::scalar_position(&index)
                 .ok_or_else(|| failed("private decimal dictionary index is invalid"))?;
             source = array.values().clone();
+        } else if let Some(filter) = source.as_opt::<Filter>() {
+            // A filter changes coordinates, not the physical decimal width.
+            // Executing it may narrow every coefficient before the mask applies.
+            row = super::decimal::filter_positions(
+                filter.filter_mask(),
+                filter.child().len(),
+                source.len(),
+            )?(row)?;
+            source = filter.child().clone();
         } else if let Some(array) = source.as_opt::<Masked>() {
             if !array
                 .masked_validity()

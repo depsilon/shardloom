@@ -70,6 +70,7 @@ impl Execution<'_, '_, '_> {
         right: &Node,
         join: &mut Join<'_>,
         build_filters: &[ProbeRuntimeFilter],
+        retained: Option<&ProbeRuntimeFilter>,
     ) -> Result<bool> {
         #[cfg(test)]
         if join_cost::is_active() {
@@ -87,7 +88,7 @@ impl Execution<'_, '_, '_> {
         match input {
             JoinBuildInput::Consume => scan_parallel::try_build_witnesses(self, &chain, join),
             JoinBuildInput::Retain(retention) => {
-                scan_parallel::try_build_records(self, &chain, right, join, retention)
+                scan_parallel::try_build_records(self, &chain, right, join, retention, retained)
             }
         }
     }
@@ -137,7 +138,7 @@ impl Execution<'_, '_, '_> {
                 &[],
                 None,
             )?;
-            let domain = choice.bind(&stage.filters);
+            let domain = choice.bind(&stage.join, &stage.filters, self.context)?;
             (Some(stage), domain)
         } else {
             (None, None)
@@ -170,7 +171,7 @@ impl Execution<'_, '_, '_> {
         spec: &'a Spec,
         pair: Option<&join_witnesses::Pair<'_>>,
         probe_filters: &[ProbeRuntimeFilter],
-        domain: Option<&super::group_domain::Filter>,
+        restriction: Option<&super::group_domain::Restriction>,
     ) -> Result<Sealed<'a>> {
         let Self {
             prepared,
@@ -188,7 +189,9 @@ impl Execution<'_, '_, '_> {
         let mut filters =
             join_probe::input_filters(prepared, metrics, left, right, spec, probe_filters);
         let mut build_filters = std::mem::take(&mut filters.build);
-        let captured = if pair.is_none() && parameter.is_none() && domain.is_none() {
+        let can_capture = restriction.is_none() && pair.is_none() && parameter.is_none();
+        let (domain, retained) = super::group_domain::Restriction::for_build(restriction);
+        let captured = if can_capture {
             self.capture_probe(left, right, spec, &mut build_filters)?
         } else {
             None
@@ -200,7 +203,7 @@ impl Execution<'_, '_, '_> {
         context.check_cancelled()?;
         let parallel = domain.is_none()
             && !filters.requires_build_callback()
-            && self.try_parallel_build(build_input, right, &mut join, &build_filters)?;
+            && self.try_parallel_build(build_input, right, &mut join, &build_filters, retained)?;
         if !parallel {
             let mut input = source_path::Input::resolve(prepared, right, &build_filters, false);
             // A grouped consumer receives evidence before reduction. A
@@ -227,7 +230,12 @@ impl Execution<'_, '_, '_> {
                     let array = {
                         #[cfg(test)]
                         let _detach_cost = cost.scope(JoinPhase::BuildDetach);
-                        build_input.receive(array, metrics, context)?
+                        let Some(held) =
+                            build_input.receive_selected(array, retained, metrics, context)?
+                        else {
+                            return Ok(());
+                        };
+                        held
                     };
                     let array = filters.select(&right.fields, array, context)?;
                     if !array.is_empty() {

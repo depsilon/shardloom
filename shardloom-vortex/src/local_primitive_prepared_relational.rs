@@ -1204,6 +1204,73 @@ enum BuildRetention {
 }
 
 impl BuildRetention {
+    /// A completed dimension can exclude build rows after their source
+    /// obligations have run. Apply that proof to the row owner once. A lazy
+    /// take here would leave each later probe to gather through it again.
+    fn hold_selected(
+        self,
+        array: ArrayRef,
+        filter: Option<&native_relational_probe_filter::ProbeRuntimeFilter>,
+        context: &NativeExecutionContext<'_>,
+        resident: impl FnOnce(usize) -> bool,
+    ) -> Result<Option<(ArrayRef, bool)>> {
+        use super::{native_payload, native_relational_batch::take_indices};
+        use native_relational_probe_filter::apply_membership_mask;
+        let Some(filter) = filter else {
+            return self.hold(array, context, resident).map(Some);
+        };
+        context.check_cancelled()?;
+        // A replay owner is shared with independent consumers. Its normal
+        // registration must never be bypassed by a private restriction.
+        #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+        if matches!(self, Self::Replay(_)) {
+            return self.hold(array, context, resident).map(Some);
+        }
+        let mask =
+            apply_membership_mask(&array, std::slice::from_ref(filter), None, context)?.into_mask();
+        if mask.all_false() {
+            return context.check_cancelled().map(|()| None);
+        }
+        let rows = mask.true_count();
+        if mask.all_true() || (matches!(self, Self::Native) && rows > array.len() / 2) {
+            return self.hold(array, context, resident).map(Some);
+        }
+        // Only short-lived sources have a mandatory copy. Do not spend
+        // a native owner's remaining grant on optional compaction.
+        let policy = if matches!(self, Self::Native) {
+            let Ok(cost) = crate::native_work_sizing::dtype_cost(array.dtype(), 2, context) else {
+                return self.hold(array, context, resident).map(Some);
+            };
+            let bytes = cost
+                .fixed_bytes
+                .saturating_add(cost.bytes_per_unit.saturating_mul(rows as u64));
+            if !crate::owned_buffers::has_headroom(context.memory(), bytes) {
+                return self.hold(array, context, resident).map(Some);
+            }
+            native_payload::CopyPolicy::PreserveUnobserved
+        } else {
+            native_payload::CopyPolicy::ValidateValues
+        };
+        let vortex::mask::AllOr::Some(bits) = mask.bit_buffer() else {
+            return Err(failed("partial build selection has no bit buffer"));
+        };
+        let mut positions = bits.set_indices();
+        let selected = take_indices(array.len(), rows, false, context, |_| {
+            positions
+                .next()
+                .map(Some)
+                .ok_or_else(|| failed("build selection lost a position"))
+        })?;
+        let held = native_payload::take_record_with_policy(
+            &array,
+            &selected,
+            array.dtype(),
+            policy,
+            context,
+        )?;
+        Ok(Some((held, true)))
+    }
+
     fn hold(
         self,
         array: ArrayRef,
@@ -1246,10 +1313,21 @@ impl JoinBuildInput {
         metrics: &Metrics<'_>,
         context: &NativeExecutionContext<'_>,
     ) -> Result<ArrayRef> {
+        self.receive_selected(array, None, metrics, context)?
+            .ok_or_else(|| failed("unfiltered join input lost a batch"))
+    }
+
+    fn receive_selected(
+        self,
+        array: ArrayRef,
+        filter: Option<&native_relational_probe_filter::ProbeRuntimeFilter>,
+        metrics: &Metrics<'_>,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Option<ArrayRef>> {
         let Self::Retain(policy) = self else {
-            return Ok(array);
+            return Ok(Some(array));
         };
-        let (held, detached) = policy.hold(array, context, |index| {
+        let Some((held, detached)) = policy.hold_selected(array, filter, context, |index| {
             #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
             return metrics
                 .input
@@ -1259,12 +1337,15 @@ impl JoinBuildInput {
                 let _ = index;
                 false
             }
-        })?;
+        })?
+        else {
+            return Ok(None);
+        };
         if detached {
             add(&metrics.join_build_batches_detached, 1)?;
             add(&metrics.join_build_rows_detached, held.len() as u64)?;
         }
-        Ok(held)
+        Ok(Some(held))
     }
 }
 

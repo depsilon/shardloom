@@ -1,7 +1,7 @@
 # Overall workload, December 22
 
-The [order ranges](shared-order-ranges/README.md) build is the
-current four-input reference. The [timing table](shared-order-ranges/timings.md)
+The [selected builds](shared-selected-build/README.md) build is the
+current four-input reference. The [timing table](shared-selected-build/timings.md)
 covers all 111 statements per input, plus the 109 answers comparable
 across all four engines. Every row below keeps the original timing
 decision and links to its own parent and measurements.
@@ -87,8 +87,39 @@ decision and links to its own parent and measurements.
 | [Group windows](shared-group-windows/README.md) | Order ranges | 5.407743 | 5.825723 | Drop |
 | [Unique join marks](shared-unique-marks/README.md) | Order ranges | 5.279000 | 5.681539 | Drop |
 | [Build assistance](shared-build-assistance/README.md) | Order ranges | 5.354392 | 5.763924 | Drop |
+| [Projected keys](shared-projected-keys/README.md) | Order ranges | 6.151495 | 6.567937 | Drop |
+| [Shared decimal selection](shared-decimal-selection/README.md) | Order ranges | 5.596222 | 6.019403 | Keep fix, timing loss preserved |
+| [Selected builds](shared-selected-build/README.md) | Shared decimal selection | 5.386224 | 5.798531 | Retain |
+| [Group overlap](shared-group-overlap/README.md) | Selected builds | 5.402171 | 5.824427 | Drop |
+| [Probe batches](shared-probe-batches/README.md) | Selected builds | 5.431443 | 5.839112 | Drop |
 
 ### CPU and parallelism
+
+The [probe and gather trial](shared-probe-batches/README.md) passed
+all 444 answers. The four-input total improved by 279.621 ms, but
+Parquet took 40.580 ms longer. Drop the combined change.
+
+The [group overlap trial](shared-group-overlap/README.md) passed
+all 444 answers. The four-input total fell by 109.12 ms, driven by
+ORC alone. Drop the trial because Parquet took 25.896 ms longer.
+
+The [selected join build](shared-selected-build/README.md) is the
+current reference. All 444 answers passed. The Parquet workflow fell
+from 6.019 to 5.799 s. All four inputs improved overall, though Q03
+took longer on each. The [CPU check](worker-scaling-selected-build/README.md)
+verified 1,332 answers. Four workers averaged 85.0% and automatic ten
+averaged 68.6%. The 90% goal remains open.
+
+The [decimal selection fix](shared-decimal-selection/README.md) was
+retained. An excluded coefficient could cause a valid selection
+to fail. Keep the fix and preserve the timing loss on all four inputs.
+All 444 answers passed. The [CPU check](worker-scaling-decimal-selection/README.md)
+verified 1,332 answers. Average use fell to 83.0% on four workers and
+67.0% on automatic ten. The 90% goal remains open.
+
+The [projected key trial](shared-projected-keys/README.md) built fewer
+keys in three independent controls, but the Parquet workflow took
+899.137 ms longer. All four totals rose. The trial was dropped.
 
 The [join build handoff](shared-build-assistance/README.md) was dropped.
 All 444 answers passed. Every input took longer, including a 95.124 ms
@@ -103,8 +134,8 @@ All 444 answers passed. Parquet took 156.9 ms longer and all four inputs
 took longer overall. Its CPU check was stopped. The separate
 [worker trace](worker-stage-costs/README.md) covers the retained build.
 
-The [shared ordering change](shared-order-ranges/README.md) is the
-retained reference. All 444 answers passed. Parquet improved by
+The [shared ordering change](shared-order-ranges/README.md) was
+retained. All 444 answers passed. Parquet improved by
 125.731 ms and the four inputs together by 581.57 ms. The
 [CPU check](worker-scaling-order-ranges/README.md) verified 1,332
 answers. Four workers averaged 84.8% and automatic averaged 67.6%.

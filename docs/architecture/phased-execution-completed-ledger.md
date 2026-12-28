@@ -23,6 +23,44 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 shared probes on December 28
+
+- [x] [Verify batched probe evidence and sparse payloads](../benchmarks/overall-workload-2026-12-22/shared-probe-batches/README.md).
+  Parquet took 40.580 ms longer and all three other inputs improved.
+  Drop the trial. Keep reader responsibilities and operator handoffs
+  visible in the shared execution queue.
+
+#### Item 20 group overlap on December 28
+
+- [x] [Test a second credited group state during a live handoff](../benchmarks/overall-workload-2026-12-22/shared-group-overlap/README.md).
+  All 444 answers passed. Parquet took 25.896 ms longer. Drop the
+  change, preserve the ORC improvement in the results and keep the
+  previous worker settings and reference.
+
+#### Item 20 selected join inputs on December 28
+
+- [x] [Select keys at the build owner](../benchmarks/overall-workload-2026-12-22/shared-selected-build/README.md).
+  All 444 answers passed. Parquet saved 220.871 ms and all four totals
+  fell. Keep the gain and record the Q03 loss. The
+  [worker check](../benchmarks/overall-workload-2026-12-22/worker-scaling-selected-build/README.md)
+  verified 1,332 answers. The target remains open at 85.0% on four
+  workers and 68.6% on automatic ten.
+
+#### Item 20 selected decimal validation on December 28
+
+- [x] [Honor visible decimal positions](../benchmarks/overall-workload-2026-12-22/shared-decimal-selection/README.md)
+  in keys, copies and validation. Keep the verified correction and the
+  original Parquet timing loss. All 444 answers and the separate
+  [1,332 CPU checks](../benchmarks/overall-workload-2026-12-22/worker-scaling-decimal-selection/README.md)
+  passed. Four workers averaged 83.0% and automatic ten averaged 67.0%.
+  The target remains open.
+
+#### Item 20 projected join keys on December 28
+
+- [x] [Test a filtered key in an adjacent join](../benchmarks/overall-workload-2026-12-22/shared-projected-keys/README.md).
+  All 444 answers passed. Drop after an 899.137 ms Parquet workflow loss.
+  All four inputs took longer. Keep the ordering build and skip scaling.
+
 #### Item 20 reader and join work on December 28
 
 - [x] [Test overlapping join builds with independent readers](../benchmarks/overall-workload-2026-12-22/shared-build-assistance/README.md).
