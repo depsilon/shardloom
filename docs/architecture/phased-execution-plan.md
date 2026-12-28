@@ -288,11 +288,11 @@ That ledger preserves earlier results, decisions and exceptions.
 
 #### CPU, shared execution and Vortex work queue
 
-**Current task — carry Vortex capabilities into shared execution.**
+**Current task — test what prepared Vortex can contribute to shared execution.**
 On December 28 the maintainer moved scheduling after the operator
-families. Start with integer DISTINCT on direct reads. Follow the same
-source and encoded values from binding to union. Check the cost of
-filtered consumers alongside it. The [physical batch check](../benchmarks/overall-workload-2026-12-22/worker-scaling-filtered-pages/README.md)
+families. Start with unnecessary work in integer DISTINCT and filtered
+reductions. Check the source, physical requests, encoded values and
+final union. The [physical batch check](../benchmarks/overall-workload-2026-12-22/worker-scaling-filtered-pages/README.md)
 left direct Vortex filters slower than before those consumers gained workers.
 Next handle joins and repeated reads, then the other operator families.
 Keep the worker settings and whole-workload checks active throughout.
@@ -305,7 +305,7 @@ investigations. PR maintenance proceeds separately.
 
 | Order | Work | How to tell it is done |
 | --- | --- | --- |
-| 1 | [Vortex capabilities in shared execution](#1-vortex-capabilities-in-shared-execution) | Direct input supplies the available proofs without a special preparation step. Inspect integer DISTINCT first. |
+| 1 | [Prepared Vortex techniques for shared execution](#1-prepared-vortex-techniques-for-shared-execution) | Only transfer a technique that materially reduces work on complete requests. Use ordinary inputs, with no preparation requirement. |
 | 2 | [Joins and repeated reads](#2-joins-and-repeated-reads) | The first read can supply independent consumers. Build, index and probe work stay parallel through completion. |
 | 3 | [Remaining operator families](#3-remaining-operator-families) | The largest remaining whole-workload gaps have an assigned cause, a measured trial or a documented constraint. |
 | 4 | [CPU scheduling and ordered output](#4-cpu-scheduling-and-ordered-output) | More useful work overlaps within one grant. Preserve the first error and return all credits on early termination. |
@@ -337,7 +337,7 @@ cost fixed and cannot predict savings. Check the [111-call decision](../skills/b
 separately. Section 5 applies throughout. Record any change of priority
 here with the measurement or correctness failure that prompted it.
 
-##### 1. Vortex capabilities in shared execution
+##### 1. Prepared Vortex techniques for shared execution
 
 - [ ] **Apply useful preparation knowledge to ordinary reads (4, 5, 7, 8, 9, 14).**
   A prepared file is an optional physical rewrite. A bound source is the
@@ -345,6 +345,18 @@ here with the measurement or correctness failure that prompted it.
   Retain this distinction in [Universal I/O](universal-input-contract.md).
   Start from the [capability inventory](../benchmarks/overall-workload-2026-12-22/shared-prefix-workers/README.md#what-can-move-out-of-preparation)
   and [direct writer tests](request-costs-2026-12-17.md#direct-vortex-imports).
+  - **Acceptance for a transfer.** Document the cost in a current workload
+    first. Identify the information an ordinary reader can actually prove.
+    Put the decision in the existing shared operator or planner and keep
+    physical access in the reader. Check the avoided work on an independent
+    fixture, compare complete requests and CPU cost with the retained parent
+    and check other inputs for regressions. A marginal fluctuation or an
+    existing implementation is not a reason to add another mechanism.
+  - **Before deprecation.** Record what is already shared, which material
+    gains survived verification, what was rejected and which benefits need
+    different bytes on disk. Preserve explicitly requested native writes,
+    metadata answers and bound file handles. Retiring the optional prepared
+    workflow is a separate decision after this review.
   - **Execution checklist**
     - [x] [Separate source and consumer batches](../benchmarks/overall-workload-2026-12-22/shared-reduction-input/README.md)
       for exact blocking reductions on all four inputs. Require headroom
