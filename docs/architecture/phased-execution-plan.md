@@ -288,8 +288,11 @@ That ledger preserves earlier results, decisions and exceptions.
 
 #### CPU, shared execution and Vortex work queue
 
-**Start at the first open task in the current group.** Finish the CPU objective before
-returning to general speed work. Use one shared Rust execution plan
+**Current task — shared scan and reduction sizing in group 2.**
+The [bounded output trial](../benchmarks/overall-workload-2026-12-22/shared-page-credits/README.md)
+passed. Check why clustered and filtered reductions repeat provider
+work before extending the queue in group 1. Finish the CPU objective
+before returning to general speed work. Use one shared Rust execution plan
 for every interface. A reader proves what it can supply. The scheduler
 assigns the work and the operator owns its result. Each numbered group
 belongs to item 20 under RFC 0044. Parentheses identify the original
@@ -306,15 +309,15 @@ investigations. PR maintenance proceeds separately.
 | Separate | [Previously tested work](#previously-tested-work) | Keep decisions, evidence and exceptions separate from open tasks. |
 
 **First priority within item 20 — measured CPU use and worker scaling.**
-The [retained build](../benchmarks/overall-workload-2026-12-22/shared-integer-distinct/README.md)
-is `b70f8ff98`. The [separate CPU check](../benchmarks/overall-workload-2026-12-22/worker-scaling-membership/README.md)
+The [retained build](../benchmarks/overall-workload-2026-12-22/shared-reduction-input/README.md)
+is `630dca9aa`. The [separate CPU check](../benchmarks/overall-workload-2026-12-22/worker-scaling-reductions/README.md)
 verified 1,332 answers. The target remains open for both settings.
 
 | Scope | Four workers | Automatic with ten available |
 | --- | ---: | ---: |
-| All requests | 84.6% | 64.3% |
-| Outside TPC-H | 87.3% | 66.2% |
-| Including session setup | 83.3% | 62.7% |
+| All requests | 84.7% | 68.2% |
+| Outside TPC-H | 87.1% | 70.9% |
+| Including session setup | 83.4% | 66.4% |
 
 Use all 111 requests on each of Parquet, direct Vortex, ORC and Arrow IPC.
 Divide total process CPU by total SQL-through-Arrow elapsed time and
@@ -322,7 +325,7 @@ then by the requested or available workers. Keep a one-worker control.
 Never lower the denominator, spin or repeat work to raise the percentage.
 A shorter run with lower CPU cost can still leave the target open.
 
-The largest [automatic shortfalls by family](../benchmarks/overall-workload-2026-12-22/worker-scaling-membership/README.md#cpu-use-by-family-and-input)
+The largest [automatic shortfalls by family](../benchmarks/overall-workload-2026-12-22/worker-scaling-reductions/README.md#cpu-use-by-family-and-input)
 are TPC-H, lookups, grouping, joins and Top-K. TPC-H mixes operators.
 Start with the shared work behind those families. Shortfalls hold CPU
 cost fixed and cannot predict savings. Check the [111-call decision](../skills/benchmarking.md#overall-parquet-workload-from-december-22)
@@ -337,7 +340,7 @@ here with the measurement or correctness failure that prompted it.
   For example, filtering completed groups can block every later worker on
   the caller even when consuming the output takes very little time.
   - **Execution checklist**
-    - [ ] **In progress.** Give immutable output pages a bounded window in
+    - [x] [Budget immutable output pages](../benchmarks/overall-workload-2026-12-22/shared-page-credits/README.md) in
       the [shared dispatcher](../../shardloom-vortex/src/local_primitive_relational_ranges.rs).
       Use filtered group completion first. Preserve immediate handoff for
       unbounded states. Check a stalled first range, a full window, a slow
@@ -368,9 +371,16 @@ here with the measurement or correctness failure that prompted it.
   Start from the [capability inventory](../benchmarks/overall-workload-2026-12-22/shared-prefix-workers/README.md#what-can-move-out-of-preparation)
   and [direct writer tests](request-costs-2026-12-17.md#direct-vortex-imports).
   - **Execution checklist**
-    - [ ] **Next.** Trace the [integer DISTINCT regression](../benchmarks/overall-workload-2026-12-22/shared-integer-distinct/README.md)
+    - [x] [Separate source and consumer batches](../benchmarks/overall-workload-2026-12-22/shared-reduction-input/README.md)
+      for exact blocking reductions on all four inputs. Require headroom
+      for both projections, keep explicit smaller pages and preserve the
+      source-aware sample. The four-format grouping total fell by 11.7%.
+    - [ ] **In progress.** Trace the [integer DISTINCT regression](../benchmarks/overall-workload-2026-12-22/shared-integer-distinct/README.md)
       through clustered scalar and filtered group reads. Compare physical
       requests, encoded values, conversion, hidden checks and final union.
+      The source batch change reduced both direct Vortex examples. Measure
+      which work still repeats when independent ranges share a file. Check
+      pruning before opening a reader, aliases, replacement and cancellation.
       Preserve the shared count owner. Check signed extremes, sparse keys,
       shifted dictionaries, a partial last page and the original error order.
     - [ ] Audit file-kernel choices for projections, filtered counts,
@@ -441,8 +451,8 @@ here with the measurement or correctness failure that prompted it.
 ##### 4. Remaining operator families
 
 - [ ] **Rank remaining work by lost capacity and cost per answer (7, 8, 10–14).**
-  Use the [CPU family table](../benchmarks/overall-workload-2026-12-22/worker-scaling-membership/README.md#cpu-use-by-family-and-input)
-  together with the [matched workflow differences](../benchmarks/overall-workload-2026-12-22/shared-integer-distinct/timings.md#where-to-investigate-first).
+  Use the [CPU family table](../benchmarks/overall-workload-2026-12-22/worker-scaling-pages/README.md#cpu-use-by-family-and-input)
+  together with the [matched workflow differences](../benchmarks/overall-workload-2026-12-22/shared-page-credits/timings.md#where-to-investigate-first).
   Gaps refer to entire requests. A low percentage on a metadata answer
   can be correct. A high percentage accompanied by extra work can be a loss.
   - **Execution checklist**
