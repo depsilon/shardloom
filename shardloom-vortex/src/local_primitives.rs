@@ -5172,24 +5172,6 @@ fn prepare_output_target(
     Ok(())
 }
 
-/// Keep a native projection over multiple chunks in the same admitted
-/// session as its input. The provider pushes `get_item` into the physical
-/// children, retaining their dictionaries and private value ownership.
-#[cfg(all(feature = "vortex-local-primitives", unix))]
-fn projected_native_field(
-    array: &vortex::array::ArrayRef,
-    column: &str,
-    session: &vortex::session::VortexSession,
-) -> Result<vortex::array::ArrayRef> {
-    use vortex::array::{arrays::ScalarFn, optimizer::ArrayOptimizer as _};
-    let field = logical_field_from_native_array(array, column)?;
-    if field.is::<ScalarFn>() && native_local_selection::can_rewrite_view(&field) {
-        field.optimize_ctx(session).map_err(vortex_error)
-    } else {
-        Ok(field)
-    }
-}
-
 #[cfg(feature = "vortex-local-primitives")]
 pub(crate) fn logical_field_from_native_array(
     array: &vortex::array::ArrayRef,

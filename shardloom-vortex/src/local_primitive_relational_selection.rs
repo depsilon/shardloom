@@ -479,21 +479,55 @@ pub(super) fn selected_range(
     }
 }
 
+/// Bind projections to the same admitted session as their input. The owner
+/// check is shared by aliases and fields of one record and needed only when
+/// the provider could push a deferred expression into physical children.
+pub(super) struct FieldProjection<'a> {
+    input: &'a ArrayRef,
+    session: &'a vortex::session::VortexSession,
+    can_rewrite: Option<bool>,
+}
+
+impl<'a> FieldProjection<'a> {
+    pub(super) fn new(input: &'a ArrayRef, session: &'a vortex::session::VortexSession) -> Self {
+        Self {
+            input,
+            session,
+            can_rewrite: None,
+        }
+    }
+
+    pub(super) fn field(&mut self, column: &str) -> Result<ArrayRef> {
+        let field = super::logical_field_from_native_array(self.input, column)?;
+        if field.is::<vortex::array::arrays::ScalarFn>()
+            && *self.can_rewrite.get_or_insert_with(|| {
+                // Chunked inputs can be wide and shallow. Bound both stack
+                // depth and total metadata work, including repeated children.
+                can_rewrite_view(self.input, 65_536)
+            })
+        {
+            field.optimize_ctx(self.session).map_err(vortex_error)
+        } else {
+            Ok(field)
+        }
+    }
+}
+
 /// A structural optimizer can replace a parent with one of its children.
 /// Require a bounded proof that it cannot discard a retained owner.
-pub(super) fn can_rewrite_view(array: &ArrayRef) -> bool {
-    fn can_rewrite(node: &ArrayRef, remaining: &mut usize) -> bool {
-        if *remaining == 0 || node.has_retained_owner() {
+fn can_rewrite_view(array: &ArrayRef, mut nodes: usize) -> bool {
+    fn can_rewrite(node: &ArrayRef, remaining: &mut usize, depth: u8) -> bool {
+        if depth == 0 || *remaining == 0 || node.has_retained_owner() {
             return false;
         }
         *remaining -= 1;
         node.slots()
             .iter()
             .flatten()
-            .all(|child| can_rewrite(child, remaining))
+            .all(|child| can_rewrite(child, remaining, depth - 1))
     }
 
-    can_rewrite(array, &mut 32)
+    can_rewrite(array, &mut nodes, 32)
 }
 
 /// A retained record can have a single range over the record or a range on
@@ -508,7 +542,7 @@ pub(super) fn narrow_slices(
 
     let sliced = array.is::<Slice>()
         || (array.is::<Struct>() && array.slots().iter().flatten().any(ArrayRef::is::<Slice>));
-    if sliced && can_rewrite_view(&array) {
+    if sliced && can_rewrite_view(&array, 32) {
         context.check_cancelled()?;
         array
             .optimize_ctx(context.native_session())
@@ -530,8 +564,9 @@ pub(super) fn project_selected_batch(
     let take = Take::bind(input.len(), rows, context)?;
     let mut columns = ReservedVec::new(context.memory())?;
     columns.reserve(fields.len())?;
+    let mut projection = FieldProjection::new(input, context.native_session());
     for (name, _) in fields {
-        let field = super::projected_native_field(input, name, context.native_session())?;
+        let field = projection.field(name)?;
         columns.values.push(take.apply(&field, context)?);
     }
     let (columns, _ownership) = columns.into_parts();

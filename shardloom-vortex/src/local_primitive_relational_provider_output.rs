@@ -42,10 +42,9 @@ fn map_fields(
     native::native_relational_observation::record(|counts| counts.provider_records_mapped += 1);
     let mut columns = native::native_capacity::ReservedVec::new(memory)?;
     columns.reserve(mapping.len())?;
+    let mut projection = native::native_local_selection::FieldProjection::new(&array, session);
     for (source, _) in mapping {
-        columns
-            .values
-            .push(native::projected_native_field(&array, source, session)?);
+        columns.values.push(projection.field(source)?);
     }
     let (columns, _ownership) = columns.into_parts();
     StructArray::try_new(

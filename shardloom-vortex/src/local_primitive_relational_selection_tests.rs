@@ -317,8 +317,58 @@ fn native_selection_preserves_values_nulls_and_row_order() {
 }
 
 #[test]
+fn native_selection_wide_projections_keep_late_owners_and_optimize_unowned_chunks() {
+    use crate::local_primitives::native_local_selection::FieldProjection;
+    use std::sync::Arc;
+    use vortex::array::arrays::{ChunkedArray, ScalarFn};
+
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let memory = context.memory();
+            let before = memory.snapshot().reserved_bytes;
+            for retained in [false, true] {
+                let mut chunks = (0..64_u32)
+                    .map(|i| keyed(&[Some(u64::from(i))], &[100 + i]))
+                    .collect::<Vec<_>>();
+                if retained {
+                    let last = chunks.pop().unwrap();
+                    chunks.push(
+                        last.with_retained_owner(Arc::new(memory.reserve(4096)?))
+                            .unwrap(),
+                    );
+                }
+                let dtype = chunks[0].dtype().clone();
+                let record = ChunkedArray::try_new(chunks, dtype).unwrap().into_array();
+                let mut projection = FieldProjection::new(&record, context.native_session());
+                let key = projection.field("entity")?;
+                let amount = projection.field("amount")?;
+                drop(record);
+                assert_eq!(key.is::<ScalarFn>(), retained);
+                assert_eq!(amount.is::<ScalarFn>(), retained);
+                drop(key);
+                assert_eq!(
+                    memory.snapshot().reserved_bytes,
+                    before + if retained { 4096 } else { 0 }
+                );
+                let mut exec = context.native_session().create_execution_ctx();
+                assert_eq!(
+                    amount.execute_scalar(63, &mut exec).unwrap(),
+                    163_u32.into()
+                );
+                drop((exec, amount));
+                assert_eq!(memory.snapshot().reserved_bytes, before);
+            }
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
 fn native_selection_preserves_record_and_view_owners_through_field_projection() {
-    use crate::local_primitives::{logical_field_from_native_array, projected_native_field};
+    use crate::local_primitives::{
+        logical_field_from_native_array, native_local_selection::FieldProjection,
+    };
     use std::sync::Arc;
     use vortex::array::arrays::SliceArray;
     use vortex::expr::{ArrayExprExt as _, root, select};
@@ -383,7 +433,7 @@ fn native_selection_preserves_record_and_view_owners_through_field_projection() 
                         _ => &[5, 6, 7, 8],
                     };
                     let field = if projection {
-                        projected_native_field(&record, "amount", context.native_session())?
+                        FieldProjection::new(&record, context.native_session()).field("amount")?
                     } else {
                         logical_field_from_native_array(&record, "amount")?
                     };
