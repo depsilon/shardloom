@@ -240,7 +240,10 @@ impl ResidentMemorySource {
         for (field, column) in schema.fields().iter().zip(batch.columns()) {
             context.check_cancelled()?;
             let data = column.to_data();
-            let _validation = memory.reserve(nested::validation_workspace_bytes(&data)?)?;
+            let scratch = nested::validation_workspace_bytes(&data)?;
+            let _validation = (scratch != 0)
+                .then(|| memory.reserve(scratch))
+                .transpose()?;
             data.validate_full().map_err(native_error)?;
             if matches!(origin, Origin::LocalFile)
                 && matches!(field.data_type(), arrow_schema::DataType::Dictionary(..))
@@ -404,13 +407,50 @@ fn variadic_metadata_bytes(
     use crate::local_primitives::native_capacity::ReservedVec;
     use arrow_schema::DataType;
 
+    // A flat field has no traversal state. Check its view handles in
+    // place. Only enter the memory-accounted worklist for descendants.
+    context.check_cancelled()?;
+    let invalid = || memory_error("columnar array does not match its declared layout");
+    let view_bytes = |buffers: usize| {
+        u64::try_from(buffers)
+            .ok()
+            .and_then(|count| count.checked_mul(512))
+            .ok_or_else(|| memory_error("columnar buffer metadata overflow"))
+    };
+    let leaf = |current: &dyn arrow_array::Array| match current.data_type() {
+        DataType::Utf8View => view_bytes(
+            current
+                .as_string_view_opt()
+                .ok_or_else(invalid)?
+                .data_buffers()
+                .len(),
+        ),
+        DataType::BinaryView => view_bytes(
+            current
+                .as_binary_view_opt()
+                .ok_or_else(invalid)?
+                .data_buffers()
+                .len(),
+        ),
+        _ => Ok(0),
+    };
+    if !matches!(
+        array.data_type(),
+        DataType::Struct(_)
+            | DataType::List(_)
+            | DataType::LargeList(_)
+            | DataType::FixedSizeList(..)
+            | DataType::Dictionary(..)
+            | DataType::RunEndEncoded(..)
+    ) {
+        return leaf(array);
+    }
     let mut traversal = context.memory().reserve(0)?;
     let mut stack = ReservedVec::<(&dyn arrow_array::Array, usize)>::new(context.memory())?;
-    stack.push((array, 0))?;
-    let invalid = || memory_error("columnar array does not match its declared layout");
+    let mut root = Some((array, 0));
     let mut total = 0_u64;
 
-    while let Some((current, depth)) = stack.values.pop() {
+    while let Some((current, depth)) = root.take().or_else(|| stack.values.pop()) {
         context.check_cancelled()?;
         if depth > 24 {
             return Err(memory_error(
@@ -424,34 +464,6 @@ fn variadic_metadata_bytes(
                 .ok_or_else(|| memory_error("columnar metadata traversal overflow"))?,
         )?;
         match current.data_type() {
-            DataType::Utf8View => {
-                let buffers = current
-                    .as_string_view_opt()
-                    .ok_or_else(invalid)?
-                    .data_buffers()
-                    .len();
-                let node_bytes = u64::try_from(buffers)
-                    .ok()
-                    .and_then(|count| count.checked_mul(512))
-                    .ok_or_else(|| memory_error("columnar buffer metadata overflow"))?;
-                total = total
-                    .checked_add(node_bytes)
-                    .ok_or_else(|| memory_error("columnar buffer metadata overflow"))?;
-            }
-            DataType::BinaryView => {
-                let buffers = current
-                    .as_binary_view_opt()
-                    .ok_or_else(invalid)?
-                    .data_buffers()
-                    .len();
-                let node_bytes = u64::try_from(buffers)
-                    .ok()
-                    .and_then(|count| count.checked_mul(512))
-                    .ok_or_else(|| memory_error("columnar buffer metadata overflow"))?;
-                total = total
-                    .checked_add(node_bytes)
-                    .ok_or_else(|| memory_error("columnar buffer metadata overflow"))?;
-            }
             DataType::Struct(_) => {
                 let columns = current.as_struct_opt().ok_or_else(invalid)?.columns();
                 stack.reserve(columns.len())?;
@@ -485,7 +497,11 @@ fn variadic_metadata_bytes(
                 let child = current.as_any_ree_opt().ok_or_else(invalid)?.values();
                 stack.push((child.as_ref(), depth + 1))?;
             }
-            _ => {}
+            _ => {
+                total = total
+                    .checked_add(leaf(current)?)
+                    .ok_or_else(|| memory_error("columnar buffer metadata overflow"))?;
+            }
         }
     }
     Ok(total)

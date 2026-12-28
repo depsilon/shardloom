@@ -6,13 +6,14 @@ use arrow_schema::{DataType, Field};
 use shardloom_core::{FloatPolicy, Result, ShardLoomError};
 use shardloom_exec::live_memory::LiveMemoryPool;
 
-/// Arrow 59 validates a nonnullable fixed-list child by expanding the parent's
+/// Arrow validates a nonnullable fixed-list child by expanding the parent's
 /// validity bitmap. Its recursive validation releases each bitmap before the
 /// next child, so reserve the largest aligned scratch buffer, not their sum.
 pub(crate) fn validation_workspace_bytes(data: &arrow_data::ArrayData) -> Result<u64> {
     let mut maximum = 0_u64;
-    let mut stack = vec![data];
-    while let Some(node) = stack.pop() {
+    let mut next = Some(data);
+    let mut stack = Vec::new();
+    while let Some(node) = next.take().or_else(|| stack.pop()) {
         let own = match (node.data_type(), node.nulls()) {
             (DataType::FixedSizeList(field, width), Some(nulls)) if !field.is_nullable() => {
                 u64::try_from(*width)
@@ -138,17 +139,25 @@ pub(crate) fn provider_batch(
     check: &dyn Fn() -> Result<()>,
 ) -> Result<arrow_array::RecordBatch> {
     crate::native_cross_field_arrow::validate_batch(&batch, memory, check)?;
+    let nested = |array: &arrow_array::ArrayRef| {
+        matches!(
+            array.data_type(),
+            DataType::Struct(_)
+                | DataType::List(_)
+                | DataType::LargeList(_)
+                | DataType::FixedSizeList(..)
+        )
+    };
+    // Ownership admission already built and checked this record batch.
+    // Only a nested child can require a different physical null mask.
+    if !batch.columns().iter().any(nested) {
+        return Ok(batch);
+    }
     let (schema, columns, rows) = batch.into_parts();
     let columns = columns
         .into_iter()
         .map(|array| {
-            if !matches!(
-                array.data_type(),
-                DataType::Struct(_)
-                    | DataType::List(_)
-                    | DataType::LargeList(_)
-                    | DataType::FixedSizeList(..)
-            ) {
+            if !nested(&array) {
                 return Ok(array);
             }
             let data = array.to_data();
@@ -301,8 +310,11 @@ fn validate_reachable(
     float_policy: FloatPolicy,
     required: bool,
 ) -> Result<()> {
-    let mut stack = vec![(ValidationArray::Borrowed(root), float_policy, required)];
-    while let Some((node, policy, required)) = stack.pop() {
+    // Most inputs are leaves. Keep the root inline and allocate traversal
+    // storage only for visible descendants. Every value check stays here.
+    let mut next = Some((ValidationArray::Borrowed(root), float_policy, required));
+    let mut stack = Vec::new();
+    while let Some((node, policy, required)) = next.take().or_else(|| stack.pop()) {
         let array = node.as_array();
         if required && encoded_has_null(array) {
             return Err(ShardLoomError::InvalidOperation(format!(
@@ -420,8 +432,9 @@ pub(crate) fn field_float_policy(field: &Field, policy: FloatPolicy) -> FloatPol
 /// required-field checks, including nested children visible through a parent.
 pub(crate) fn validate_provider_values(batch: &arrow_array::RecordBatch) -> Result<()> {
     fn needs_validation(root: &DataType) -> bool {
-        let mut stack = vec![root];
-        while let Some(dtype) = stack.pop() {
+        let mut next = Some(root);
+        let mut stack = Vec::new();
+        while let Some(dtype) = next.take().or_else(|| stack.pop()) {
             match dtype {
                 DataType::Decimal32(..)
                 | DataType::Decimal64(..)

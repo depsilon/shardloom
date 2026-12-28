@@ -158,8 +158,15 @@ enum ArrowWork<'a> {
 fn push_arrow_work<'a>(
     stack: &mut Vec<ArrowWork<'a>>,
     scratch: &mut Option<MemoryLease>,
+    pool: Option<&LiveMemoryPool>,
     item: ArrowWork<'a>,
 ) -> Result<()> {
+    // Scalar and single-child declarations never allocate a worklist.
+    if scratch.is_none()
+        && let Some(pool) = pool
+    {
+        *scratch = Some(pool.reserve(0)?);
+    }
     reserve_frame(stack, scratch.as_mut())?;
     stack.push(item);
     Ok(())
@@ -256,13 +263,16 @@ fn step_arrow_plain<'a>(
 fn visit_arrow_worklist(initial: ArrowWork<'_>, budget: &mut impl ArrowWalkBudget) -> Result<()> {
     use arrow_schema::DataType as A;
 
-    let mut scratch = budget.pool().map(|pool| pool.reserve(0)).transpose()?;
+    let mut scratch = None;
     let mut stack = Vec::new();
     let mut current = Some(initial);
     while let Some(item) = current.take().or_else(|| stack.pop()) {
         match item {
             ArrowWork::Field(child, depth) => {
-                budget.add(arrow_extension_metadata_bytes(child)?)?;
+                let extension = arrow_extension_metadata_bytes(child)?;
+                if extension != 0 {
+                    budget.add(extension)?;
+                }
                 current = Some(ArrowWork::Storage(child, depth));
             }
             ArrowWork::Storage(field, depth) => {
@@ -288,6 +298,7 @@ fn visit_arrow_worklist(initial: ArrowWork<'_>, budget: &mut impl ArrowWalkBudge
                         push_arrow_work(
                             &mut stack,
                             &mut scratch,
+                            budget.pool(),
                             ArrowWork::Uuid(values, depth + 1),
                         )?;
                         current = Some(ArrowWork::Plain(keys, depth + 1));
@@ -304,13 +315,14 @@ fn visit_arrow_worklist(initial: ArrowWork<'_>, budget: &mut impl ArrowWalkBudge
                     push_arrow_work(
                         &mut stack,
                         &mut scratch,
+                        budget.pool(),
                         ArrowWork::Variant(values, depth + 1),
                     )?;
                     current = Some(ArrowWork::Plain(keys, depth + 1));
                 } else {
                     let (next, deferred) = step_arrow_plain(dtype, depth, budget)?;
                     if let Some(deferred) = deferred {
-                        push_arrow_work(&mut stack, &mut scratch, deferred)?;
+                        push_arrow_work(&mut stack, &mut scratch, budget.pool(), deferred)?;
                     }
                     current = next;
                 }
@@ -324,6 +336,7 @@ fn visit_arrow_worklist(initial: ArrowWork<'_>, budget: &mut impl ArrowWalkBudge
                     push_arrow_work(
                         &mut stack,
                         &mut scratch,
+                        budget.pool(),
                         ArrowWork::StructChildren {
                             fields,
                             next: next + 1,
@@ -336,7 +349,7 @@ fn visit_arrow_worklist(initial: ArrowWork<'_>, budget: &mut impl ArrowWalkBudge
             ArrowWork::Plain(dtype, depth) => {
                 let (next, deferred) = step_arrow_plain(dtype, depth, budget)?;
                 if let Some(deferred) = deferred {
-                    push_arrow_work(&mut stack, &mut scratch, deferred)?;
+                    push_arrow_work(&mut stack, &mut scratch, budget.pool(), deferred)?;
                 }
                 current = next;
             }
