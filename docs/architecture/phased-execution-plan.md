@@ -309,15 +309,15 @@ investigations. PR maintenance proceeds separately.
 | Separate | [Previously tested work](#previously-tested-work) | Keep decisions, evidence and exceptions separate from open tasks. |
 
 **First priority within item 20 — measured CPU use and worker scaling.**
-The [retained build](../benchmarks/overall-workload-2026-12-22/shared-page-credits/README.md)
-is `828b34492`. The [separate CPU check](../benchmarks/overall-workload-2026-12-22/worker-scaling-pages/README.md)
+The [retained build](../benchmarks/overall-workload-2026-12-22/shared-reduction-input/README.md)
+is `630dca9aa`. The [separate CPU check](../benchmarks/overall-workload-2026-12-22/worker-scaling-reductions/README.md)
 verified 1,332 answers. The target remains open for both settings.
 
 | Scope | Four workers | Automatic with ten available |
 | --- | ---: | ---: |
-| All requests | 85.0% | 68.0% |
-| Outside TPC-H | 87.4% | 70.9% |
-| Including session setup | 83.6% | 66.3% |
+| All requests | 84.7% | 68.2% |
+| Outside TPC-H | 87.1% | 70.9% |
+| Including session setup | 83.4% | 66.4% |
 
 Use all 111 requests on each of Parquet, direct Vortex, ORC and Arrow IPC.
 Divide total process CPU by total SQL-through-Arrow elapsed time and
@@ -325,7 +325,7 @@ then by the requested or available workers. Keep a one-worker control.
 Never lower the denominator, spin or repeat work to raise the percentage.
 A shorter run with lower CPU cost can still leave the target open.
 
-The largest [automatic shortfalls by family](../benchmarks/overall-workload-2026-12-22/worker-scaling-pages/README.md#cpu-use-by-family-and-input)
+The largest [automatic shortfalls by family](../benchmarks/overall-workload-2026-12-22/worker-scaling-reductions/README.md#cpu-use-by-family-and-input)
 are TPC-H, lookups, grouping, joins and Top-K. TPC-H mixes operators.
 Start with the shared work behind those families. Shortfalls hold CPU
 cost fixed and cannot predict savings. Check the [111-call decision](../skills/benchmarking.md#overall-parquet-workload-from-december-22)
@@ -371,12 +371,16 @@ here with the measurement or correctness failure that prompted it.
   Start from the [capability inventory](../benchmarks/overall-workload-2026-12-22/shared-prefix-workers/README.md#what-can-move-out-of-preparation)
   and [direct writer tests](request-costs-2026-12-17.md#direct-vortex-imports).
   - **Execution checklist**
+    - [x] [Separate source and consumer batches](../benchmarks/overall-workload-2026-12-22/shared-reduction-input/README.md)
+      for exact blocking reductions on all four inputs. Require headroom
+      for both projections, keep explicit smaller pages and preserve the
+      source-aware sample. The four-format grouping total fell by 11.7%.
     - [ ] **In progress.** Trace the [integer DISTINCT regression](../benchmarks/overall-workload-2026-12-22/shared-integer-distinct/README.md)
       through clustered scalar and filtered group reads. Compare physical
       requests, encoded values, conversion, hidden checks and final union.
-      Inspect explicit output limits separately from internal read sizes.
-      Compare 2,048-row consumer pages with an admitted 8,192-row source
-      batch. Verify the same filter and narrow memory grants on all readers.
+      The source batch change reduced both direct Vortex examples. Measure
+      which work still repeats when independent ranges share a file. Check
+      pruning before opening a reader, aliases, replacement and cancellation.
       Preserve the shared count owner. Check signed extremes, sparse keys,
       shifted dictionaries, a partial last page and the original error order.
     - [ ] Audit file-kernel choices for projections, filtered counts,
