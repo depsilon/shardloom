@@ -23,6 +23,26 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 shared reduction inputs on December 27
+
+- [x] [Separate admitted input from public output sizes](../benchmarks/overall-workload-2026-12-22/shared-reduction-input/README.md).
+  Retain `630dca9aa` over `828b34492`. All 444 answers passed.
+  The 111 Parquet workflows took 212.719 ms less and the four inputs
+  together took 828.696 ms less. The [CPU check](../benchmarks/overall-workload-2026-12-22/worker-scaling-reductions/README.md)
+  verified 1,332 answers. Four workers averaged 84.7% and automatic
+  averaged 68.2%. Grouping took less time at both settings. TPC-H and
+  lookups still account for most of the automatic shortfall.
+
+#### Item 20 shared output credits on December 27
+
+- [x] [Bound completed group pages while earlier workers finish](../benchmarks/overall-workload-2026-12-22/shared-page-credits/README.md).
+  Retain `828b34492` over `b70f8ff98`. Parquet took 139.686 ms
+  less and all four inputs together took 641.192 ms less. All 444
+  workflows passed. The [separate CPU measurement](../benchmarks/overall-workload-2026-12-22/worker-scaling-pages/README.md)
+  checked 1,332 answers and averaged 85.0% with four workers and
+  68.0% on automatic. Direct Vortex still spent extra CPU on some
+  reductions. Keep the 90% target open.
+
 #### Item 20 shared integer membership on December 27
 
 - [x] [Retain the shared integer DISTINCT owner by explicit decision](../benchmarks/overall-workload-2026-12-22/shared-integer-distinct/README.md).

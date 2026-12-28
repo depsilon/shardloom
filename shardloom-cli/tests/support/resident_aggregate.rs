@@ -138,8 +138,8 @@ fn completed_with_footer(
     );
 }
 
-// Plain grouped reductions and transformed inputs keep the typed operator
-// evidence. A projected scan alone does not produce a root kernel report.
+// Plain grouped reductions, exact integer DISTINCT and transformed inputs keep
+// typed operator evidence. Projecting a file does not create a root kernel report.
 fn completed_by_typed_pipeline(
     result: &Value,
     expected: &Value,
@@ -237,7 +237,7 @@ fn worker_reuses_aggregate_lowering_with_complete_fresh_scalar_and_grouped_value
         "order_by":[{"column":"unique_alias","descending":true},{"column":"value","descending":false}],
         "offset":1}).to_string();
     for (lowering_reused, opened_count, completed_count) in [(false, "1", "4"), (true, "1", "5")] {
-        completed_with_footer(
+        completed_by_typed_pipeline(
             &worker.aggregate(&path, &grouped, None, Some("2"), "1", "2"),
             &json!([{"value":2,"unique_alias":1},{"value":3,"unique_alias":1}]),
             opened_count,

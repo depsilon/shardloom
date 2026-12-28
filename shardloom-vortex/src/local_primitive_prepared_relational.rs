@@ -2411,10 +2411,10 @@ impl PreparedVortexRelational {
         parameter: Option<&ArrayRef>,
         consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
     ) -> Result<()> {
+        let direct = expansion.is_none() && parameter.is_none();
         #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-        if expansion.is_none()
+        if direct
             && spec.is_scalar_count_all()
-            && parameter.is_none()
             && let Some(rows) = metadata_count::source_count(input, metrics, context)?
         {
             let mut aggregate =
@@ -2428,7 +2428,10 @@ impl PreparedVortexRelational {
                 "zero_decode count requires exact held source metadata; choose bounded materialization",
             ));
         }
-        let input_rows = self.aggregate_scan_rows(input, batch_rows, context);
+        let exact = direct && spec.plain_measures().is_some() && spec.merges_exact_ranges();
+        #[cfg(feature = "vortex-write")]
+        let exact = exact && metrics.spill.is_none();
+        let input_rows = self.aggregate_scan_rows(input, batch_rows, exact, context);
         let produce = |accept: &mut dyn FnMut(ArrayRef) -> Result<()>| {
             grouping::produce(
                 expansion,
@@ -2457,7 +2460,7 @@ impl PreparedVortexRelational {
                 &aggregate, spec, predicate, context, batch_rows, consume,
             )
         };
-        if expansion.is_none() && parameter.is_none() {
+        if direct {
             if !count_partial
                 && let NodeKind::Unary {
                     input: source,
