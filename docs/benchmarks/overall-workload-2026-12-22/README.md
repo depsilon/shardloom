@@ -1,7 +1,7 @@
 # Overall workload, December 22
 
-The [ordered index admission](shared-index-admission/README.md) build is the
-current four-input reference. The [timing table](shared-index-admission/timings.md)
+The [native provider update](flat-provider-intake/README.md) build is the
+current four-input reference. The [timing table](flat-provider-intake/timings.md)
 covers all 111 statements per input, plus the 109 answers comparable
 across all four engines. Every row below keeps the original timing
 decision and links to its own parent and measurements.
@@ -72,9 +72,17 @@ decision and links to its own parent and measurements.
 | [Shared bound readers](shared-bound-readers/README.md) | Shared reduction inputs | 5.457343 | 5.863162 | Retain |
 | [Shared row extents](shared-row-extents/README.md) | Shared bound readers | 5.413257 | 5.814554 | Retain |
 | [Ordered join boundaries](shared-ordered-key-proofs/README.md) | Shared row extents | 5.454265 | 5.855220 | Drop |
+| [Provider integration](coordinated-providers/README.md) | Shared row extents | 5.484385 | 5.893614 | Drop |
+| [Indexed record fields](indexed-record-fields/README.md) | Shared row extents | 5.438853 | 5.845257 | Drop |
 | [Ordered index admission](shared-index-admission/README.md) | Shared row extents | 5.424747 | 5.827566 | Keep fix, timing loss preserved |
+| [Native provider update](flat-provider-intake/README.md) | Ordered index admission | 5.433498 | 5.838526 | Required update, timing loss preserved |
 
 ### CPU and parallelism
+
+The [coordinated native update](flat-provider-intake/README.md) keeps the
+provider graph consistent. Its Parquet timing verdict remains a loss.
+The [worker check](worker-scaling-native-providers/README.md) verified
+1,332 calls. Four workers averaged 85.2% and automatic averaged 68.4%.
 
 The [worker trace](worker-handoffs/README.md) accounts for all 1,332
 calls separately. The largest shared opportunity inside admitted stages

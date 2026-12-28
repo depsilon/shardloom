@@ -23,6 +23,18 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 coordinated provider integration on December 28
+
+- [x] [Coordinate Arrow, Flight and Vortex](../dependencies/vortex-upstream-review.md).
+  The [initial integration](../benchmarks/overall-workload-2026-12-22/coordinated-providers/README.md)
+  and [indexed fields](../benchmarks/overall-workload-2026-12-22/indexed-record-fields/README.md)
+  used the row extent build. [Flat intake](../benchmarks/overall-workload-2026-12-22/flat-provider-intake/README.md)
+  includes the ordered index correction on both sides. Preserve all three
+  Parquet losses. Keep the dependency changes for the coordinated update,
+  including required-field and decimal checks. Use `717cd4b65` for the
+  next comparison. All 444 answers passed on each build. The [worker check](../benchmarks/overall-workload-2026-12-22/worker-scaling-native-providers/README.md)
+  measured 85.2% at four workers and 68.4% with ten available.
+
 #### Item 20 worker handoffs on December 28
 
 - [x] [Account for 1,332 instrumented calls](../benchmarks/overall-workload-2026-12-22/worker-handoffs/README.md).
