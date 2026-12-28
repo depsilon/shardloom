@@ -23,6 +23,15 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 filtered scan workers on December 28
+
+- [x] [Share worker admission for filtered totals and ordered inputs](../benchmarks/overall-workload-2026-12-22/shared-filtered-consumers/README.md).
+  All 444 answers passed. Keep the Parquet decision. The [worker check](../benchmarks/overall-workload-2026-12-22/worker-scaling-filtered-consumers/README.md)
+  verified 1,332 answers. Four workers averaged 85.4% and automatic ten
+  averaged 68.9%. Only direct Vortex changed grant counts. At four workers
+  its ten filter calls required 106.57 ms more engine time. Check physical
+  page sizes before handing off the change.
+
 #### Item 20 coordinated provider integration on December 28
 
 - [x] [Coordinate Arrow, Flight and Vortex](../dependencies/vortex-upstream-review.md).

@@ -1,7 +1,7 @@
 # Overall workload, December 22
 
-The [native provider update](flat-provider-intake/README.md) build is the
-current four-input reference. The [timing table](flat-provider-intake/timings.md)
+The [filtered consumers](shared-filtered-consumers/README.md) build is the
+current four-input reference. The [timing table](shared-filtered-consumers/timings.md)
 covers all 111 statements per input, plus the 109 answers comparable
 across all four engines. Every row below keeps the original timing
 decision and links to its own parent and measurements.
@@ -76,8 +76,15 @@ decision and links to its own parent and measurements.
 | [Indexed record fields](indexed-record-fields/README.md) | Shared row extents | 5.438853 | 5.845257 | Drop |
 | [Ordered index admission](shared-index-admission/README.md) | Shared row extents | 5.424747 | 5.827566 | Keep fix, timing loss preserved |
 | [Native provider update](flat-provider-intake/README.md) | Ordered index admission | 5.433498 | 5.838526 | Required update, timing loss preserved |
+| [Filtered consumers](shared-filtered-consumers/README.md) | Native provider update | 5.412360 | 5.817975 | Retain |
 
 ### CPU and parallelism
+
+The [filtered consumer change](shared-filtered-consumers/README.md)
+passed the Parquet decision. Its [worker check](worker-scaling-filtered-consumers/README.md)
+verified 1,332 answers. Four workers averaged 85.4% and automatic ten
+averaged 68.9%. Direct Vortex filters lost time despite higher CPU use.
+The next check separates physical reads from operator delivery.
 
 The [coordinated native update](flat-provider-intake/README.md) keeps the
 provider graph consistent. Its Parquet timing verdict remains a loss.
