@@ -1006,21 +1006,35 @@ impl<'a> Aggregate<'a> {
         count_partial: bool,
         range_rows: usize,
     ) -> Result<()> {
-        let first = range_rows != 0
+        // A wider physical input must not change the first sample's
+        // density. Repeated keys later in the same reader batch can otherwise
+        // suppress the checked directory before it sees the next key span.
+        const SAMPLE_ROWS: usize = 2048;
+        let sample = range_rows != 0
             && self
                 .groups
                 .as_ref()
-                .is_some_and(|groups| groups.rows() == 0);
-        self.consume_batch(array, context, batch_rows, count_partial)?;
-        if first
-            && let [(_, DType::Primitive(ptype, _))] = &self.spec.groups[..]
-            && ptype.is_int()
-            && let [measure] = &self.spec.measures[..]
-            && measure.function == Function::Count
-            && measure.filter_column.is_none()
-            && let Some(groups) = &mut self.groups
-        {
-            groups.review_count_sample(array.len(), range_rows, context)?;
+                .is_some_and(|groups| groups.rows() == 0)
+            && matches!(&self.spec.groups[..], [(_, DType::Primitive(p, _))] if p.is_int())
+            && matches!(&self.spec.measures[..], [m] if m.function == Function::Count && m.filter_column.is_none());
+        if !sample {
+            return self.consume_batch(array, context, batch_rows, count_partial);
+        }
+        let wide = batch_rows > SAMPLE_ROWS && array.len() > SAMPLE_ROWS;
+        let first = if wide {
+            &array.slice(0..SAMPLE_ROWS).map_err(vortex_error)?
+        } else {
+            array
+        };
+        self.consume_batch(first, context, batch_rows, count_partial)?;
+        if let Some(groups) = &mut self.groups {
+            groups.review_count_sample(first.len(), range_rows, context)?;
+        }
+        if wide {
+            let tail = array
+                .slice(SAMPLE_ROWS..array.len())
+                .map_err(vortex_error)?;
+            self.consume_batch(&tail, context, batch_rows, count_partial)?;
         }
         Ok(())
     }
