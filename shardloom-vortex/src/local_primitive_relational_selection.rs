@@ -479,16 +479,9 @@ pub(super) fn selected_range(
     }
 }
 
-/// A retained record can have a single range over the record or a range on
-/// each projected child. Resolve those views once before repeated gathers.
-/// Limit the ownership proof to small trees and leave larger or transferred
-/// owners intact. Provider reduction is metadata-only.
-pub(super) fn narrow_slices(
-    array: ArrayRef,
-    context: &NativeExecutionContext<'_>,
-) -> Result<ArrayRef> {
-    use vortex::array::arrays::{Slice, Struct};
-
+/// A structural optimizer can replace a parent with one of its children.
+/// Require a bounded proof that it cannot discard a retained owner.
+pub(super) fn can_rewrite_view(array: &ArrayRef) -> bool {
     fn can_rewrite(node: &ArrayRef, remaining: &mut usize) -> bool {
         if *remaining == 0 || node.has_retained_owner() {
             return false;
@@ -500,9 +493,22 @@ pub(super) fn narrow_slices(
             .all(|child| can_rewrite(child, remaining))
     }
 
+    can_rewrite(array, &mut 32)
+}
+
+/// A retained record can have a single range over the record or a range on
+/// each projected child. Resolve those views once before repeated gathers.
+/// Limit the ownership proof to small trees and leave larger or transferred
+/// owners intact. Provider reduction is metadata-only.
+pub(super) fn narrow_slices(
+    array: ArrayRef,
+    context: &NativeExecutionContext<'_>,
+) -> Result<ArrayRef> {
+    use vortex::array::arrays::{Slice, Struct};
+
     let sliced = array.is::<Slice>()
         || (array.is::<Struct>() && array.slots().iter().flatten().any(ArrayRef::is::<Slice>));
-    if sliced && can_rewrite(&array, &mut 32) {
+    if sliced && can_rewrite_view(&array) {
         context.check_cancelled()?;
         array
             .optimize_ctx(context.native_session())

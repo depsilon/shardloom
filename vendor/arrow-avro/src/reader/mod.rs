@@ -1592,7 +1592,7 @@ impl<R: BufRead> Reader<R> {
             if let Some(block) = self.block_decoder.flush() {
                 if block.sync != self.header.sync() {
                     return Err(AvroError::ParseError(
-                        "Avro block sync mismatch".to_string(),
+                        "Avro block sync mismatch: sync marker differs from file header".to_string(),
                     ));
                 }
                 let data = block.data;

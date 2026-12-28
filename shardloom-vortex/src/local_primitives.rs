@@ -5183,7 +5183,7 @@ fn projected_native_field(
 ) -> Result<vortex::array::ArrayRef> {
     use vortex::array::{arrays::ScalarFn, optimizer::ArrayOptimizer as _};
     let field = logical_field_from_native_array(array, column)?;
-    if field.is::<ScalarFn>() {
+    if field.is::<ScalarFn>() && native_local_selection::can_rewrite_view(&field) {
         field.optimize_ctx(session).map_err(vortex_error)
     } else {
         Ok(field)
@@ -5209,8 +5209,12 @@ pub(crate) fn logical_field_from_native_array(
     // row coordinates. Nullable parents must apply their own validity.
     let mut record = array;
     let mut start = 0usize;
-    let mut owned_view = false;
     for _ in 0..16 {
+        // Forwarding through a view or the record itself could outlive its
+        // reservation. The bound projection below retains the complete chain.
+        if record.has_retained_owner() {
+            break;
+        }
         let DType::Struct(fields, Nullability::NonNullable) = record.dtype() else {
             break;
         };
@@ -5225,9 +5229,7 @@ pub(crate) fn logical_field_from_native_array(
                     .map_err(vortex_error)?
                     .clone(),
             )
-        } else if !owned_view
-            && let Some(take) = record.as_opt::<Dict>()
-            && !record.has_retained_owner()
+        } else if let Some(take) = record.as_opt::<Dict>()
             && !take.values().has_retained_owner()
             && !take.values().dtype().is_nullable()
             && !take.codes().dtype().is_nullable()
@@ -5249,7 +5251,6 @@ pub(crate) fn logical_field_from_native_array(
                     .map_err(vortex_error)
             };
         }
-        owned_view |= record.has_retained_owner();
         if let Some(slice) = record.as_opt::<Slice>() {
             start += slice.slice_range().start;
             let Some(Some(child)) = slice.slots().first() else {

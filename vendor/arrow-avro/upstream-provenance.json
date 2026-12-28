@@ -10,7 +10,7 @@
     "src/reader/header_memory_tests.rs": "aea4b6b4470f6f252d17b7ea2b34292a0a26607c1661d256398e58690f7a99bf",
     "src/reader/record_admission.rs": "19ad0bbe23689e7725515e39cd0ce655df39e9508ee1c838b519feaf6fbae135",
     "src/reader/record_buffers.rs": "bfc0f4ea539f8112d1484316c01d4d652664cfcc6dcf196c3de47f181ed9d3f3",
-    "src/reader/record_memory_tests.rs": "193cfd02242d5ee2c453cb4b0a48a8ad616aacf4a7b8d5c6b743a3159837a0cc",
+    "src/reader/record_memory_tests.rs": "0b5807eb4483c597547363875bf4c543d8b1fb4809ff4b155811d9a7f5ef3d57",
     "src/reader/record_semantics_tests.rs": "e1247e3dbf5319b854cba703529b98128e8c7400a930c7ebd3b56decd24d2466",
     "src/reader/schema_memory.rs": "ac5be8206ce9258d854f6538e5ea846515dd18f50e01a29abd1f82e00c821831",
     "src/reader/schema_memory_tests.rs": "da104acfa45bbbeb1eae90f2588bacc193a5fdcd4293a2393fca21a2499bca1a",
@@ -75,7 +75,7 @@
     "src/reader/block.rs": "9f59fe411c0d92fe94ed6e99c2dcb9f5fcb00f4923e65246510c748368533236",
     "src/reader/cursor.rs": "c7af206460975acab4090ea59973532f6e57f555799d63141ecd54b9dc39a681",
     "src/reader/header.rs": "0093665f6b322a0147e6cf8a3cc90d8ae67835c26c6673b2a8557f38dc18c9ac",
-    "src/reader/mod.rs": "e29069b2eacd03764e0aa08c2c7b12e102a6c273ea88f17902ba463d7e0fa967",
+    "src/reader/mod.rs": "c56abe72c564149707032a1e43a5aee777ccbd8c35a3275916b53d4f5e542162",
     "src/reader/record.rs": "34633f62af0b6c576b157fb535a1093b329c991c0f923ddb3fc5d30717893296",
     "src/reader/vlq.rs": "4f8ffff6de1a6c55e79f5fd5feff23df14f91104811a60efad61743720a900a1"
   },

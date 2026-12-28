@@ -168,10 +168,13 @@ fn selected_offsets_and_nullable_values_keep_independent_credits() {
     decoder.set_memory(&pool.memory()).unwrap();
     decoder.hint_rows(3);
     assert_eq!(pool.used(), 0);
-    // The initial null creates one bitmap byte and four offset slots.
+    // A pending null needs only a counter. The next value materializes
+    // one bitmap byte, four hinted offset slots and one payload byte.
     decoder.decode(&mut AvroCursor::new(&[0])).unwrap();
-    assert_eq!(pool.used(), 1 + 4 * size_of::<i32>());
+    assert_eq!(pool.used(), 0);
+    assert_eq!(pool.calls.load(Ordering::SeqCst), 0);
     decoder.decode(&mut AvroCursor::new(&[2, 2, b'a'])).unwrap();
+    assert_eq!(pool.used(), 1 + 4 * size_of::<i32>() + 1);
     decoder.decode(&mut AvroCursor::new(&[2, 0])).unwrap();
     let data = decoder.flush(None).unwrap();
     assert_eq!(
@@ -421,20 +424,27 @@ fn growth_denial_preserves_old_credit_and_refunds_on_drop() {
 #[test]
 fn null_bitmaps_offsets_and_views_deny_before_uncredited_growth() {
     for codec in [Codec::Boolean, Codec::Utf8, Codec::Utf8View, Codec::Binary] {
-        let pool = Pool::new(0);
         let dtype = AvroDataType::new(codec, Default::default(), Some(Nullability::NullFirst));
-        let mut decoder = Decoder::try_new(&dtype).unwrap();
-        decoder.set_memory(&pool.memory()).unwrap();
-        assert!(
-            decoder
-                .decode(&mut AvroCursor::new(&[0]))
-                .unwrap_err()
-                .to_string()
-                .contains("record control limit")
-        );
-        drop(decoder);
-        assert_eq!(pool.used(), 0);
-        assert_eq!(pool.peak.load(Ordering::SeqCst), 0);
+        for flush in [true, false] {
+            let pool = Pool::new(0);
+            let mut decoder = Decoder::try_new(&dtype).unwrap();
+            decoder.set_memory(&pool.memory()).unwrap();
+            for _ in 0..17 {
+                decoder.decode(&mut AvroCursor::new(&[0])).unwrap();
+            }
+            assert_eq!(pool.used(), 0);
+            assert_eq!(pool.calls.load(Ordering::SeqCst), 0);
+            // Either boundary must admit the pending run before materializing it.
+            let error = if flush {
+                decoder.flush(None).unwrap_err()
+            } else {
+                decoder.decode(&mut AvroCursor::new(&[2, 0])).unwrap_err()
+            };
+            assert!(error.to_string().contains("record control limit"));
+            drop(decoder);
+            assert_eq!(pool.used(), 0);
+            assert_eq!(pool.peak.load(Ordering::SeqCst), 0);
+        }
     }
     let pool = Pool::new(1024);
     let dtype = AvroDataType::new(Codec::Utf8View, Default::default(), None);
