@@ -296,6 +296,15 @@ final union. The [physical batch check](../benchmarks/overall-workload-2026-12-2
 left direct Vortex filters slower than before those consumers gained workers.
 Next handle joins and repeated reads, then the other operator families.
 Keep the worker settings and whole-workload checks active throughout.
+
+**Universal I/O applies across all six groups.** Keep one decision for a
+given set of source capabilities. A reader proves group lengths, exclusions,
+positions and ownership. The shared engine chooses the work, applies the
+budget and preserves order. Test an ordinary request with each capable
+input and a control without the proof. A reader can decline an optimization.
+Keep the existing [input contract](universal-input-contract.md#one-native-workflow)
+and [output ownership](native-universal-io-implementation-2026-10-31.md#shared-ownership-and-writer-policy).
+
 Finish the CPU objective
 before returning to general speed work. Use one shared Rust execution plan
 for every interface. A reader proves what it can supply. The scheduler
@@ -365,7 +374,13 @@ here with the measurement or correctness failure that prompted it.
     - [x] [Prepare a surviving scan once](../benchmarks/overall-workload-2026-12-22/shared-bound-readers/README.md).
       Let admitted workers execute independent ranges under one file
       lease. Check that pruning still precedes preparation.
-    - [ ] **In progress.** Trace the [integer DISTINCT regression](../benchmarks/overall-workload-2026-12-22/shared-integer-distinct/README.md)
+    - [ ] **In progress.** Use physical input boundaries where they materially
+      reduce repeated work. Compare [decoder groups](../../shardloom-vortex/src/local_primitive_relational_batch_parallel.rs),
+      native chunk offsets and [shared range assignment](../../shardloom-vortex/src/local_primitive_relational_range_rows.rs).
+      Count how often an assigned interval crosses a physical boundary.
+      Check uneven and partial groups, skew, pressure, cancellation and
+      unchanged answers before deciding what to keep.
+    - [ ] Trace the [integer DISTINCT regression](../benchmarks/overall-workload-2026-12-22/shared-integer-distinct/README.md)
       through clustered scalar and filtered group reads. Compare physical
       requests, encoded values, conversion, hidden checks and final union.
       The source batch change reduced both direct Vortex examples. Check
@@ -373,22 +388,39 @@ here with the measurement or correctness failure that prompted it.
       cancellation with one shared reader.
       Preserve the shared count owner. Check signed extremes, sparse keys,
       shifted dictionaries, a partial last page and the original error order.
-    - [ ] Audit file-kernel choices for projections, filtered counts,
+    - [ ] **Segment reuse.** Compare physical consumers with predicate
+      occurrences. Two comparisons on a field can share a single provider
+      evaluation. Use the [one-split and two-split controls](../../shardloom-vortex/src/resident_segment_reuse_io_tests.rs)
+      to measure reads, retained bytes and copies. Test multiple scans,
+      source replacement, eviction and pressure before removing a reservation.
+    - [ ] **File kernels and ClickBench workers.** Audit projections, filtered counts,
       reductions and ordering. Record exactly which provider operation
       avoids data work. Measure filter CPU with one and many consumers.
       Separate page width from hidden-value conversion and revalidation.
       Move any duplicate scheduling, grouping or merge
       policy into the common owner. Keep genuine encoded and metadata answers.
+      Compare the [pair, triple and compound workers](../../shardloom-vortex/src/local_primitives/aggregate_count_workers.rs)
+      and [winner-only DISTINCT](../../shardloom-vortex/src/local_primitives/winner_distinct.rs)
+      with the current reducer on eligible and ineligible inputs. Verify
+      actual consumption, multiplicities, nulls, order and peak memory before
+      retiring a duplicated implementation. See the [earlier exclusions](clickbench-shared-execution-review-2026-12-22.md#what-stays-out).
     - [ ] Pass FileKernel field demand, exact footer bounds, masks and
       selected positions to the same operators. Missing or stale evidence
       keeps validation in force. Count reads, bytes, rows decoded, rows
       checked and rows consumed separately.
-    - [ ] Use Chrysalis coverage only for the same generation, field and
+    - [ ] **Chrysalis coverage.** Start with [verified Parquet fields](../../shardloom-vortex/src/universal_format_io/demanded/coverage.rs).
+      Test whether another reader avoids a repeated decode after accounting
+      for retention and eviction. Require the same generation, field and
       covered offsets. Test first use, partial and complete coverage, a
       replaced file, eviction, aliases and release by the last consumer.
     - [ ] Keep dictionary identity, values, validity and exact coordinates
       across batches, workers and operator boundaries. Test one dictionary
       split across batches and different dictionaries with identical codes.
+    - [ ] **Source-aware planning, order 6.** Check where observed
+      selectivity, physical layout and encoding costs change the next
+      field or range decision. Compare the predicted work with reads that
+      actually completed. Keep [Scout](../../shardloom-vortex/src/vortex_ingest.rs)
+      and writer-only choices at explicit ingest. Never rewrite on a read.
     - [ ] Separate bytes needed to open a reader from bytes held per pending
       batch. Measure the available independent ranges and the useful batch
       supply. Check single and uneven ORC stripes, IPC batches, Parquet row
@@ -514,6 +546,13 @@ here with the measurement or correctness failure that prompted it.
     - [x] [Check physical reads and output pages separately](../benchmarks/overall-workload-2026-12-22/shared-filtered-pages/README.md).
       Hidden predicate fields, explicit page sizes and memory pressure
       passed. The filter cost remains open in the provider review.
+    - [ ] **PulseWeave and Capillary, source-aware order 7.** Compare
+      [applied capacity](../../shardloom-vortex/src/local_primitive_relational_range_budget.rs)
+      and [row targets](../../shardloom-vortex/src/local_primitive_relational_scan_parallel.rs)
+      against observed pressure and skew on selective joins and multi-stage
+      queries. Test whether feedback shortens completion within the grant.
+      The ingest task manifest alone provides no evidence of query scheduling.
+      Keep [Resonance](../rfcs/0046-resonance-cells-and-leases.md) retired.
     - [ ] Let idle lanes take independent unfinished units while the
       earliest owner publishes. Transfer only unstarted work or a complete
       credited state. Check long tails, a short final unit and skew.
@@ -550,6 +589,11 @@ here with the measurement or correctness failure that prompted it.
       Report each input, family, CPU cost, utilization and elapsed time.
       Include all 111 answers per input, the cases outside TPC-H and a
       separate view with session setup. Reuse saved rival results.
+    - [ ] **Universal I/O from input to sinks.** Check that one declaration
+      and one admitted result serve an explicit multi-output call. Verify
+      field demand, delayed payloads, ownership through the last consumer,
+      independent readback, failures and cleanup. Record any repeated read
+      or execution. Avoid a new writer path when the existing replay suffices.
     - [ ] Record the actual parent, decision, exceptions, regressions
       and changed ownership in the [ledger](phased-execution-completed-ledger.md#recent-completed-session-ledger).
       Refresh this order from evidence. Leave unverified items open.
