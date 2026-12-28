@@ -23,6 +23,15 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 ordered join admission on December 28
+
+- [x] [Reserve one complete index for the required state](../benchmarks/overall-workload-2026-12-22/shared-index-admission/README.md).
+  Keep `22429d7f8` as a correctness fix against `c240f2261`. Two
+  denials reproduced on the parent. Exact fit and refusal with a byte
+  less now behave as required. Preserve the original timing loss of
+  13.012 ms for Parquet. All 444 answers passed. The [worker check](../benchmarks/overall-workload-2026-12-22/worker-scaling-index-admission/README.md)
+  verified 1,332 calls at 85.6% for four workers and 69.0% on automatic.
+
 #### Item 20 ordered join boundaries on December 27
 
 - [x] [Try building from the boundaries seen by workers](../benchmarks/overall-workload-2026-12-22/shared-ordered-key-proofs/README.md).
