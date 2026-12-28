@@ -23,6 +23,16 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 shared bound readers on December 27
+
+- [x] [Share the bound reader and lend retained build input](../benchmarks/overall-workload-2026-12-22/shared-bound-readers/README.md).
+  Retain `6eea710fb` over `630dca9aa`. All 444 answers passed.
+  The 111 Parquet workflows took 56.831 ms less and the four inputs
+  together took 120.123 ms less. The [CPU check](../benchmarks/overall-workload-2026-12-22/worker-scaling-bound-readers/README.md)
+  verified 1,332 answers. Four workers averaged 85.4% and automatic
+  averaged 68.7%. TPC-H took less time at both settings and standalone
+  joins took more. Check how uneven ranges leave workers idle next.
+
 #### Item 20 shared reduction inputs on December 27
 
 - [x] [Separate admitted input from public output sizes](../benchmarks/overall-workload-2026-12-22/shared-reduction-input/README.md).
