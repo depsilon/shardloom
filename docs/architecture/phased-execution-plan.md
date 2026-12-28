@@ -1,6 +1,6 @@
 # ShardLoom Phased Execution Plan
 
-[Current work](#current-execution) · [Shared engine](#remaining-work-within-item-20) ·
+[Current work](#current-execution) · [CPU and shared engine queue](#cpu-shared-execution-and-vortex-work-queue) ·
 [Portable workers and Foundry](#portable-execution-and-platform-integration) ·
 [AI workflows](#ai-workflow-acceptance) · [Completed work](phased-execution-completed-ledger.md#recent-completed-session-ledger)
 
@@ -265,7 +265,7 @@ memory and result semantics. A workload name cannot select an execution path.
 
 | Order | What to do next | What would close it |
 | --- | --- | --- |
-| 1. Shared analytical work | **Finish [CPU and worker scaling](#remaining-work-within-item-20) before other work.** The other investigations remain queued. | Measure about 90% CPU use with both automatic and explicit grants across the complete workflow. Preserve answers, cost, ownership and resource checks. |
+| 1. Shared analytical work | **Finish [CPU and worker scaling](#cpu-shared-execution-and-vortex-work-queue) before other work.** The other investigations remain queued. | Measure about 90% CPU use with both automatic and explicit grants across the complete workflow. Preserve answers, cost, ownership and resource checks. |
 | 2. Portable execution | [Run the existing worker on one approved host](#portable-execution-and-platform-integration). | Verify durable output after interrupted workers, selective remote reads and the host's usage record. Local leases and manifests cover only local behavior. |
 | 3. Foundry and rich data | Verify the installed package and transactions in the [target enrollment](native-foundry-integration-2026-10-25.md#three-working-deliverables). Revisit deeper payloads only after Foundry and a demonstrated user need. | Require independent readback, failed publication, recovery, resource and cancellation evidence. The public nesting limit stays at 24. Item 19 remains open. |
 | 4. AI data workflows | Complete [consumer and retrieval measurements](#ai-workflow-acceptance) after platform prerequisites. | Match the frozen population, quality, memory and ownership checks. Local loader and ranking tests establish correctness for their tested cases. |
@@ -286,67 +286,228 @@ That ledger preserves earlier results, decisions and exceptions.
 
 ### Remaining work within item 20
 
-- [ ] **First priority within item 20 — measured CPU use and worker scaling.**
-  Keep other development on hold until both automatic and explicit
-  settings average about 90% across the whole workload. The retained build’s
-  [process CPU measurement](../benchmarks/overall-workload-2026-12-22/worker-scaling-budget/README.md)
-  is 84.7% with four requested workers and 67.9% with ten available on
-  automatic. The unscored check used the shared budget build.
-  - Divide summed process CPU time by summed SQL-through-Arrow time
-    times the available lanes. Use all 111 requests on each of Parquet,
-    direct Vortex, ORC and Arrow IPC, once per setting. Report each
-    input and the weighted total. Retain a one-worker control, family
-    results and a separate view that includes session startup.
-  - Work [family by family](../benchmarks/overall-workload-2026-12-22/worker-scaling-budget/README.md#cpu-use-by-family-and-input).
-    Check both settings by input, keep the faster families as controls
-    and follow slow groups through the shared scheduler and operators.
-    Separate useful work from extra CPU cost.
-  - Check the declared, admitted and active grants through the shared
-    plan, scheduler, source, operators and final delivery. Respect
-    narrower grants, memory limits, ownership, early failure and
-    cancellation. Avoid redundant tasks, busy waiting and narrowing
-    the automatic denominator to increase the percentage.
-  - Finish the work identified by the [complete worker trace](../benchmarks/overall-workload-2026-12-22/worker-entire-study/README.md).
-    The caller ran a task in 515 of 546 automatic stages. Measure
-    the cost of repeated work, ordered handoffs and gaps between
-    stages. Keep the conditional build proof and stable order.
-    Compare process CPU cost, caller work and time to answer. Verify
-    all 1,332 answers per scaling study. Keep process CPU diagnostics
-    separate from the [111-call performance decision](../skills/benchmarking.md#overall-parquet-workload-from-december-22).
-    Correctness fixes remain independent of timing gains.
+#### CPU, shared execution and Vortex work queue
 
-- [ ] **Remove repeated work between declaration and consumption (item 20, RFC 0044)**
-  - [Source-aware execution](source-aware-execution-review-2026-12-13.md#what-an-ordinary-request-can-use)
-    applies across the entire checklist. Check actual column demand, row
-    positions and generation identity at each consumer. A plan label alone
-    cannot prove a read, copy or validation was skipped.
-  - Of the [six shared execution designs](shared-work-elimination-2026-12-25.md#six-mechanisms-to-try-in-order),
-    the engine now uses ordered group boundaries and independent lanes
-    for exact arithmetic. Keep the rejected direct join reduction separate.
-    Check repeated reads and unordered build keys next. Measure actual
-    fanout before factoring join reductions. Consider compact group
-    mappings, witness traversal direction and unstarted range transfers
-    when ownership and work counts justify them.
-    The [historical source checks](source-aware-execution-review-2026-12-13.md#what-the-original-source-aware-trials-measured)
-    and [ClickBench comparison](clickbench-shared-execution-review-2026-12-22.md#which-historical-run-was-last)
-    are controls for new trials. No query-specific strategies are enabled.
-    - **ShardLoom technique review:** Admit ordered ranges and exact
-      arithmetic inside the shared native aggregate. Use metadata to
-      reject impossible domains, verify values locally and keep capillary
-      credits through ordered merge. PulseWeave can shape future grants
-      only with evidence from the executing owner. For each input and plan
-      require the same primitive certificate, `fallback_attempted=false`
-      and `external_engine_invoked=false` across SQL, DataFrame, typed,
-      workflow and CLI entry points. A native Vortex grouped count may bind
-      directly to `SimpleAggregate`. The [five-surface test](../../python/tests/native_group_reach_cases.py)
-      checks this distinction and projected fields. Keep diagnostic work
-      counts out of scoring.
+**Start at the first open task in the current group.** Finish the CPU objective before
+returning to general speed work. Use one shared Rust execution plan
+for every interface. A reader proves what it can supply. The scheduler
+assigns the work and the operator owns its result. Each numbered group
+belongs to item 20 under RFC 0044. Parentheses identify the original
+investigations. PR maintenance proceeds separately.
+
+| Order | Work | How to tell it is done |
+| --- | --- | --- |
+| 1 | [CPU scheduling and ordered output](#1-cpu-scheduling-and-ordered-output) | More useful work overlaps within one grant. Preserve the first error and return all credits on early termination. |
+| 2 | [Vortex capabilities in shared execution](#2-vortex-capabilities-in-shared-execution) | Direct input supplies the available proofs without a special preparation step. Inspect integer DISTINCT first. |
+| 3 | [Joins and repeated reads](#3-joins-and-repeated-reads) | The first read can supply independent consumers. Build, index and probe work stay parallel through completion. |
+| 4 | [Remaining operator families](#4-remaining-operator-families) | The largest remaining whole-workload gaps have an assigned cause, a measured trial or a documented constraint. |
+| 5 | [Worker settings and whole-workload acceptance](#5-worker-settings-and-whole-workload-acceptance) | Verify all settings after each meaningful batch. Close only when four and automatic both average about 90%. |
+| 6 | [Shared requests after CPU acceptance](#6-shared-requests-after-cpu-acceptance) | One bound plan serves equivalent declarations and public entry points. |
+| Separate | [Previously tested work](#previously-tested-work) | Keep decisions, evidence and exceptions separate from open tasks. |
+
+**First priority within item 20 — measured CPU use and worker scaling.**
+The [retained build](../benchmarks/overall-workload-2026-12-22/shared-integer-distinct/README.md)
+is `b70f8ff98`. The [separate CPU check](../benchmarks/overall-workload-2026-12-22/worker-scaling-membership/README.md)
+verified 1,332 answers. The target remains open for both settings.
+
+| Scope | Four workers | Automatic with ten available |
+| --- | ---: | ---: |
+| All requests | 84.6% | 64.3% |
+| Outside TPC-H | 87.3% | 66.2% |
+| Including session setup | 83.3% | 62.7% |
+
+Use all 111 requests on each of Parquet, direct Vortex, ORC and Arrow IPC.
+Divide total process CPU by total SQL-through-Arrow elapsed time and
+then by the requested or available workers. Keep a one-worker control.
+Never lower the denominator, spin or repeat work to raise the percentage.
+A shorter run with lower CPU cost can still leave the target open.
+
+The largest [automatic shortfalls by family](../benchmarks/overall-workload-2026-12-22/worker-scaling-membership/README.md#cpu-use-by-family-and-input)
+are TPC-H, lookups, grouping, joins and Top-K. TPC-H mixes operators.
+Start with the shared work behind those families. Shortfalls hold CPU
+cost fixed and cannot predict savings. Check the [111-call decision](../skills/benchmarking.md#overall-parquet-workload-from-december-22)
+separately. Section 5 applies throughout. Record any change of priority
+here with the measurement or correctness failure that prompted it.
+
+##### 1. CPU scheduling and ordered output
+
+- [ ] **Keep workers productive while results wait for an earlier range (4, 7, 14).**
+  The [worker trace](../benchmarks/overall-workload-2026-12-22/worker-entire-study/README.md)
+  separates time outside stages, waiting, limited grants and CPU inside tasks.
+  For example, filtering completed groups can block every later worker on
+  the caller even when consuming the output takes very little time.
+  - **Execution checklist**
+    - [ ] **In progress.** Give immutable output pages a bounded window in
+      the [shared dispatcher](../../shardloom-vortex/src/local_primitive_relational_ranges.rs).
+      Use filtered group completion first. Preserve immediate handoff for
+      unbounded states. Check a stalled first range, a full window, a slow
+      receiver, a late error, cancellation, credit return and retry.
+    - [ ] Separate time blocked on output from reader starvation and
+      non-running task time. Compare the caller, senders and queue at the
+      same worker grant before increasing any buffer allowance.
+    - [ ] Let idle lanes take independent unfinished units while the
+      earliest owner publishes. Transfer only unstarted work or a complete
+      credited state. Check long tails, a short final unit and skew.
+    - [ ] Carry the same admission through multiple stages. Trace runnable,
+      executing, waiting, publishing, finished and cancelled work. Prove
+      the caller can help without an extra pool or nested oversubscription.
+    - [ ] Compare CPU work and elapsed time at fixed key locality. Separate
+      extra instructions, copying, synchronization and work on different
+      core types. Check both long scans and short, highly selective calls.
+  - **ShardLoom technique review** — use PulseWeave capacity after pruning,
+    the capillary row target and actual live credits. Keep the reader,
+    private state, pending output and final consumer in the same budget.
+    No additional worker may be charged to an already leased lane.
+
+##### 2. Vortex capabilities in shared execution
+
+- [ ] **Apply useful preparation knowledge to ordinary reads (4, 5, 7, 8, 9, 14).**
+  A prepared file is an optional physical rewrite. A bound source is the
+  live file handle, layout and generation used even on a direct read.
+  Retain this distinction in [Universal I/O](universal-input-contract.md).
+  Start from the [capability inventory](../benchmarks/overall-workload-2026-12-22/shared-prefix-workers/README.md#what-can-move-out-of-preparation)
+  and [direct writer tests](request-costs-2026-12-17.md#direct-vortex-imports).
+  - **Execution checklist**
+    - [ ] **Next.** Trace the [integer DISTINCT regression](../benchmarks/overall-workload-2026-12-22/shared-integer-distinct/README.md)
+      through clustered scalar and filtered group reads. Compare physical
+      requests, encoded values, conversion, hidden checks and final union.
+      Preserve the shared count owner. Check signed extremes, sparse keys,
+      shifted dictionaries, a partial last page and the original error order.
+    - [ ] Audit file-kernel choices for projections, filtered counts,
+      reductions and ordering. Record exactly which provider operation
+      avoids data work. Move any duplicate scheduling, grouping or merge
+      policy into the common owner. Keep genuine encoded and metadata answers.
+    - [ ] Pass FileKernel field demand, exact footer bounds, masks and
+      selected positions to the same operators. Missing or stale evidence
+      keeps validation in force. Count reads, bytes, rows decoded, rows
+      checked and rows consumed separately.
+    - [ ] Use Chrysalis coverage only for the same generation, field and
+      covered offsets. Test first use, partial and complete coverage, a
+      replaced file, eviction, aliases and release by the last consumer.
+    - [ ] Keep dictionary identity, values, validity and exact coordinates
+      across batches, workers and operator boundaries. Test one dictionary
+      split across batches and different dictionaries with identical codes.
+    - [ ] Separate bytes needed to open a reader from bytes held per pending
+      batch. Measure the available independent ranges and the useful batch
+      supply. Check single and uneven ORC stripes, IPC batches, Parquet row
+      groups and Vortex spans. A larger grant must never force a serial read.
+    - [ ] Carry positions through joins, sets, windows and Top-K. Coalesce
+      eligible sparse payload reads and restore order without another
+      full read. Check offsets, ties, late winners and malformed losers on
+      [the two layout fixtures](../benchmarks/parquet-arrow-2026-12-21/scale-review/vortex-demand.md).
+      Test broad reads, lazy field demand, explicit keys and SQL wildcards
+      on all twelve cases. Count useful bytes, completed reads, submitted
+      workers and live buffers. Closing [read gaps alone](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#local-read-gaps)
+      lost the previous trial.
+    - [ ] Distinguish blocking I/O, provider work and submitted compute on
+      one-worker Vortex. Keep all process CPU in the percentage. Compare
+      per-reader in-flight limits with actual provider and operator activity.
+  - **ShardLoom technique review** — the reader proves pruning, safe lending and
+    geometry. PulseWeave and capillary credits determine how much can run.
+    A new layout, encoding, missing statistic or different physical order
+    requires a write. Keep Scout advice and writer probes at explicit ingest.
+    No automatic rewrite or separate prepared-file timing is scheduled.
+
+##### 3. Joins and repeated reads
+
+- [ ] **Keep the build, index, probe and consumers working together (5, 9, 12, 14).**
+  The largest matched differences are selective and direct joins.
+  Use TPC-H alongside standalone, star, fanout and outer joins. No query
+  name, workload or SQL text selects a strategy.
+  - **Execution checklist**
+    - [ ] Split build validation, position construction, index sealing,
+      runtime filter creation and ordered probes in the trace. Reuse a
+      proven domain across the boundary. Check unordered and duplicate
+      keys, NULLs, unmatched tails and late errors.
+    - [ ] Carry field demand and safe key restrictions ahead of a costly
+      build. Compare the number of keys indexed with the number needed.
+      Check independent wildcard, explicit projection and hidden fields.
+    - [ ] Share the first credited record with retained join builds and
+      later scans. Bind the union of field needs once. Test disjoint filters,
+      repeated columns, one-shot sources and cancellation before publication.
+      Never publish an incomplete or differently ordered replay.
+    - [ ] Keep range-local group and join summaries through the next
+      consumer. Measure the size of the filtered group output and the
+      receiver's work. Do not gather every key before applying a proven
+      row-local condition. Verify cross-range edge contributions and overflow.
+    - [ ] Measure fanout before factoring exact contributions. Compare
+      traversal directions for existence probes on sealed inputs. Preserve
+      multiplicity, duplicate order, NULL semantics and floating update order.
+  - **ShardLoom technique review** — combine source demand and retained
+    positions under one memory owner. Keep worker publication ordered and
+    compare against [prior join controls](../benchmarks/overall-workload-2026-12-22/shared-build-ranges/README.md).
+    A repeated read or an extra index needs a documented semantic reason.
+
+##### 4. Remaining operator families
+
+- [ ] **Rank remaining work by lost capacity and cost per answer (7, 8, 10–14).**
+  Use the [CPU family table](../benchmarks/overall-workload-2026-12-22/worker-scaling-membership/README.md#cpu-use-by-family-and-input)
+  together with the [matched workflow differences](../benchmarks/overall-workload-2026-12-22/shared-integer-distinct/timings.md#where-to-investigate-first).
+  Gaps refer to entire requests. A low percentage on a metadata answer
+  can be correct. A high percentage accompanied by extra work can be a loss.
+  - **Execution checklist**
+    - [ ] **Lookups and filters.** Compare cold and reused columns,
+      clustered and scattered selections, ranges, text and membership.
+      Track useful reads and independently runnable probes. Keep early
+      rejection ahead of conversion without skipping hidden errors.
+    - [ ] **Grouping and DISTINCT.** Measure each worker's state bytes,
+      group remapping, serial union and final ranking. Check sparse and
+      high-cardinality pairs, NULL counts, overlapping keys, skew and
+      aggregate-ranked groups without an admissible key cutoff.
+    - [ ] **Top-K.** Keep a single validated bound and credit the winners
+      through final delivery. Check ranks with variable-width payloads,
+      multiple order keys and multiple consumers.
+    - [ ] **Wide and nullable scans.** Test segment exclusions, masks,
+      runs, validity and direct encoded reductions. Separate source work
+      from the cost of an initial public call.
+    - [ ] **Decimal and conditional reductions.** Share predicate results.
+      Preserve exact arithmetic, precision bounds and first overflow.
+      Check the earlier [decimal fixture](../benchmarks/overall-workload-2026-12-22/selected-decimal-reductions/README.md)
+      and its 6,681 extra indexed keys. Its disturbed timing stays excluded.
+    - [ ] **Windows.** Lend partition and peer order to compatible frames.
+      Verify ranking, shifts, rolling updates, ties, skew, rewind and spill
+      on broader fixtures than the single workload window.
+    - [ ] **Sets and subqueries.** Share exact membership and repeated
+      sources. Preserve first occurrence, NULLs, later failures, one-shot
+      ownership and every occurrence owed by UNION ALL.
+  - **ShardLoom technique review** — use shared encoded values and local masks.
+    Compare pulses of worker activity with estimated and actual memory.
+    Include the [earlier 1M and 5M cases](../benchmarks/parquet-arrow-2026-12-21/scale-review/exposure.md)
+    as correctness controls when revisiting scale. Separate prior coverage
+    from row-group size and key locality from task assignment. Include
+    first use and reused columns above the resident cap.
+
+##### 5. Worker settings and whole-workload acceptance
+
+- [ ] **Check after each meaningful worker change. Close this gate before section 6.**
+  - **Execution checklist**
+    - [ ] Compare requested, admitted, submitted and active lanes from
+      context creation through source, operator and ordered completion.
+      Check automatic, explicit one and four, a narrow request after a wide
+      one, a reduced pool and nested work. Keep the [explicit ten control](../benchmarks/overall-workload-2026-12-22/worker-scaling-recording/README.md#matching-automatic-and-explicit-parallelism).
+    - [ ] Run the [focused checks](request-costs-2026-12-17.md#verification)
+      on renamed and adverse inputs and all five public entry points.
+      Check reservations, cancellation, retry, stable errors, generation
+      changes and no execution fallback. Run `cargo fmt --all -- --check`,
+      `cargo clippy --workspace --all-targets -- -D warnings`,
+      `cargo test --workspace --all-targets` and the feature-gated tests.
+    - [ ] Verify the affected workloads and the separate CPU diagnostic.
+      Report each input, family, CPU cost, utilization and elapsed time.
+      Include all 111 answers per input, the cases outside TPC-H and a
+      separate view with session setup. Reuse saved rival results.
+    - [ ] Record the actual parent, decision, exceptions, regressions
+      and changed ownership in the [ledger](phased-execution-completed-ledger.md#recent-completed-session-ledger).
+      Refresh this order from evidence. Leave unverified items open.
+  - **ShardLoom technique review** — compare PulseWeave and capillary choices
+    with actual work. A proposed grant or peak lane count proves neither
+    sustained utilization nor faster completion. Report zero fallback and
+    zero external execution. Keep CG-5 and CG-6 open.
   - **Decision rule.** Use the [retained reference and original observations](../benchmarks/overall-workload-2026-12-22/README.md).
     Compare one execution of each of the 111 Parquet statements with the
     immediate retained parent. A lower total from SQL declaration through
     Arrow return qualifies only after every answer and resource check passes.
     A tie or loss leaves the reference unchanged. Preserve invalid runs and
-    record correctness or coverage decisions separately. Setup, ingestion
+    record correctness fixes and explicit exceptions separately. Setup, ingestion
     and instrumented traces stay separate. Engine execution is part of
     `collect()`.
   - For shared changes check the same 111 on direct Vortex, ORC and Arrow
@@ -356,299 +517,30 @@ That ledger preserves earlier results, decisions and exceptions.
     answers are comparable across all four engines. The earlier 89, 110,
     489 and scale cohorts keep their original decisions. CSV, TSV and Avro
     timing stays paused. Keep result delivery out of the optimization queue.
-  - **Keep the join restriction as a control.** The
-    [decimal reduction fixture](../benchmarks/overall-workload-2026-12-22/selected-decimal-reductions/README.md)
-    exposed 6,681 extra indexed keys. Its timings remain excluded. A later
-    trial at `273cacce8` restored the restriction on all four inputs but
-    was slower overall. Check exact membership, multiplicity, validation
-    order and resource accounting before admitting new join work.
-  - **Shared trials by potential impact, December 27.** The
-    [ranked comparison](../benchmarks/overall-workload-2026-12-22/shared-source-grants/timings.md#where-to-investigate-first)
-    covers 109 common Parquet answers on `ed47fe375`. ShardLoom took
-    5.728701 s from SQL to Arrow. Taking the fastest eligible local rival
-    on each request gives 2.293637 s. The 3.435064 s difference includes
-    wins. These are whole requests. Their gaps cannot be assigned in
-    full to individual operators. Recompute the order from the
-    [workload record](../benchmarks/overall-workload-2026-12-22/README.md)
-    after each retained change.
 
-    **CPU and worker scaling come first (4, 5, 7, 8, 9, 14, 15).**
-    The [shared budget check](../benchmarks/overall-workload-2026-12-22/worker-scaling-budget/README.md)
-    covers 444 calls on `ed47fe375`. Average CPU use was 84.7%
-    at four workers and 67.9% on automatic.
-    Outside TPC-H the figures were 87.1% and 70.8%. Automatic finished
-    27.1% sooner than four workers and used 46.1% more process CPU.
-    Keep small calls and metadata answers in both denominators. The
-    overall goal remains about 90% at both settings.
+##### 6. Shared requests after CPU acceptance
 
-    - [x] Prepare retained join keys on source workers. Merge only in
-      input order and keep the exact index, late NULLs and unmatched rows.
-    - [x] Bound the groups that reach a single consumer when the entire
-      grouping key determines the order. Include offsets and preserve
-      every contribution to surviving keys. See
-      [worker prefixes](../benchmarks/overall-workload-2026-12-22/shared-group-prefixes/README.md).
-    - [x] Rank integer keys with variable-width payloads on admitted
-      workers and hand over each bounded set of winners in source order.
-      All 48 [controls](../benchmarks/overall-workload-2026-12-22/text-prefix-workers/README.md)
-      matched.
-    - [x] Build signed membership and grouped join counts on workers.
-      The [join controls](../benchmarks/overall-workload-2026-12-22/shared-witness-partials/README.md)
-      isolate the build from a six-row probe.
-    - [x] Verify all 1,332 results and 72 sessions with one worker, four
-      workers and automatic settings. Separate elapsed time, process CPU
-      and caller CPU from the scored decision.
-    - [x] [Share a completed source across nested consumers](../benchmarks/overall-workload-2026-12-22/shared-prefilled-ranges/README.md).
-      All four Q11 controls used four workers. The four automatic Q11
-      calls fell from 237.9 to 80.6 ms. See the CPU check above.
-    - [x] [Test merging ordered key directories](../benchmarks/overall-workload-2026-12-22/shared-join-directories/README.md).
-      The 111-call decision dropped this change. Keep the prior build.
-    - [x] [Build unordered integer positions on workers](../benchmarks/overall-workload-2026-12-22/shared-integer-build-positions/README.md).
-      Reuse signed membership and exact row positions without changing
-      duplicate order, key validation or outer completion.
-    - [x] [Carry safe filters into shared join builds](../benchmarks/overall-workload-2026-12-22/shared-filtered-build-workers/README.md).
-      Reuse complete signed summary tables from the first observation
-      through the final probe. Keep domain and validation callbacks.
-    - [x] [Overlap decoding with exact reductions](../benchmarks/overall-workload-2026-12-22/shared-range-balance/README.md).
-      Preserve one read and one ordered summary per long physical unit.
-      Allow a late peer to decline the handoff without blocking.
-    - [x] [Trace work inside individual calls](../benchmarks/overall-workload-2026-12-22/worker-stage-study/README.md).
-      All 160 answers passed. At ten, 47.5% of the unused capacity was
-      outside measured range work, 27.6% was unfilled inside stages,
-      15.4% was task time without CPU and 9.5% came from smaller grants.
-    - [x] [Use the workers that fit the shared budget](../benchmarks/overall-workload-2026-12-22/shared-adaptive-grants/README.md).
-      On automatic the ORC case with a lost first reduction now takes
-      77.4 ms of engine time, down from 237.5 ms.
-    - [x] [Evaluate retained build conditions on shared workers](../benchmarks/overall-workload-2026-12-22/shared-conditional-ranges/README.md).
-      Keep physical positions until every range passes. Direct Vortex
-      Q13 fell from 125.1 to 47.4 ms of engine time at four workers.
-    - [x] [Let available workers claim the rest of a bounded reduction](../benchmarks/overall-workload-2026-12-22/shared-reduction-claims/README.md).
-      Preserve order and cap active and retained state together. IPC
-      rose from 67.0% to 71.1% on automatic. All four scored totals rose.
-    - [x] [Account for all 1,332 instrumented requests](../benchmarks/overall-workload-2026-12-22/worker-entire-study/README.md).
-      The largest automatic share of unused capacity was within
-      admitted stages, outside tasks and caller CPU. The separate
-      stack sample covered 176 verified requests.
-    - [x] [Test sharing ready reductions and replay](../benchmarks/overall-workload-2026-12-22/shared-range-handoff/README.md).
-      Drop the combined policy. The automatic [CPU check](../benchmarks/overall-workload-2026-12-22/worker-scaling-handoff/README.md)
-      showed more peak workers without a corresponding gain in use.
-    - [x] [Share a validated ordering bound](../benchmarks/overall-workload-2026-12-22/shared-ranking-cutoff/README.md).
-      Preserve all ties and validation. The four input totals fell by
-      0.679 s together. Retain the explicit exception alongside the
-      original 20.333 ms Parquet loss.
-    - [x] [Let workers that finish early help another live reader](../benchmarks/overall-workload-2026-12-22/shared-live-reductions/README.md).
-      One cursor can lend bounded batches for exact fixed-size reductions.
-      Keep ownership, ordered failure and the original worker budget.
-    - [x] [Remove duplicate checks in bounded key operations](../benchmarks/overall-workload-2026-12-22/shared-batch-progress/README.md).
-      Protect mutation, growth and long collision chains. All four
-      input totals improved. Keep [family results](../benchmarks/overall-workload-2026-12-22/worker-scaling-progress/README.md#cpu-use-by-family-and-input)
-      alongside the full workload.
-    - [x] [Share ownership across live reductions](../benchmarks/overall-workload-2026-12-22/shared-reduction-ownership/README.md).
-      Move a growing table without copying it. Check skewed keys,
-      late errors and short tails. Retain the explicit exception
-      alongside the original 62.581 ms Parquet loss.
-    - [x] [Budget readers, queued tasks and retained state together](../benchmarks/overall-workload-2026-12-22/shared-source-grants/README.md).
-      Check exact credit limits, narrower operator caps and the
-      single-reader path across grouping, joins and ordering.
-    - [ ] Keep reader capabilities at the I/O boundary. Let the shared
-      scheduler choose how to use ranges, movable buffers and reusable
-      input. Keep generation checks, predicates and recording ownership.
-    - [x] [Publish single-cursor and multi-range work in order](../benchmarks/overall-workload-2026-12-22/shared-ordered-publication/README.md).
-      Close intake after the first refusal and publish prior errors
-      first. Keep the correctness fix and the original 28.425 ms loss.
-    - [ ] Let free lanes take useful work while a prior result is
-      pending, without increasing the memory or worker grant.
-    - [ ] Attribute CPU outside the calling thread on one-worker
-      direct Vortex. The caller drives compute. File reads can still
-      use the provider blocking pool. Distinguish reads, validation
-      and other work without subtracting them from process CPU.
-    - [ ] Address the extra process CPU used as parallelism rises.
-      Across all inputs, ten workers used 2.21 times the CPU of one
-      for a 3.03× speedup. Check duplicated reads, conversion and
-      synchronization before increasing the number of tasks.
-    - [ ] Reuse credited replay for retained joins, including the first
-      physical recording, without copying or issuing a second read.
-    - [ ] Measure and address delivery blocking separately from imbalance.
-      Keep ordering, cancellation and the actual shared allocation limit.
-    - [ ] Check skew and aggregate-ranked groups that cannot use a
-      key cutoff. Verify short and wide calls under the same grant
-      and the original memory ceiling.
-    - [ ] Check how many independent reads a source can supply. Trace
-      ordering, backpressure and the caller's work before adding readers.
-      Count useful work on all inputs, including ORC stripes and direct
-      Vortex segments, and check shared set and window ownership.
-    - [x] [Merge filtered set membership by key](../benchmarks/overall-workload-2026-12-22/shared-set-membership/README.md).
-      Both calls improved on all four inputs. The shared state handles
-      disjoint matches and late removals without rereading a source.
-    - [x] [Share batches from a single reader](../benchmarks/overall-workload-2026-12-22/shared-batch-reductions/README.md).
-      One large physical unit now supplies bounded reductions while
-      preserving input order, release checks, and ownership.
-    - [x] [Test finalization and filtering of grouped results](../benchmarks/overall-workload-2026-12-22/shared-group-delivery/README.md).
-      The 111-call decision dropped this change. Its separate
-      [CPU measurement](../benchmarks/overall-workload-2026-12-22/worker-scaling-groups/README.md)
-      showed 82.7% at four and 65.7% on automatic. Check work before
-      the final filter and afterward in the join.
-    - [x] [Order integer window keys on range workers](../benchmarks/overall-workload-2026-12-22/shared-window-ranges/README.md).
-      All four inputs used the full operator grant for ordering. The
-      automatic calls still averaged 1.48 cores in collection.
-    - [x] [Test shared readers for long ranges](../benchmarks/overall-workload-2026-12-22/shared-range-pipeline/README.md).
-      ORC used more cores on automatic. The 111 Parquet calls took
-      27.528 ms longer, so the prior reference stays in use.
-    - [x] [Test join builds from a single reader](../benchmarks/overall-workload-2026-12-22/shared-batch-builds/README.md).
-      The operator peak rose on two inputs. Across 111 Parquet calls,
-      elapsed time rose by 39.151 ms. Keep the prior build.
-    - [x] [Keep reductions parallel through eager membership probes](../benchmarks/overall-workload-2026-12-22/shared-probe-partitions/README.md).
-      Share one immutable resident lookup. The four Q16 collection
-      intervals fell by 29.5 ms on automatic. Whole-workload CPU use
-      remains below the target.
-    - [x] Test [bounded ready work](../benchmarks/overall-workload-2026-12-22/shared-ready-ranges/README.md)
-      independently of the worker grant. Drop the policy. On Parquet the
-      extra ranges mostly reached calls with high occupancy already.
-    - [x] [Keep the first reduction on workers while recording input](../benchmarks/overall-workload-2026-12-22/shared-recording-workers/README.md).
-      Preserve one read, independent predicates and the original timing loss.
-    - [x] [Complete adjacent exact group ranges on workers](../benchmarks/overall-workload-2026-12-22/shared-ordered-completion/README.md).
-      Preserve source order, shared edges, invalid values and bounded output.
-    - [ ] Balance work when the source has fewer independent ranges
-      than workers or a short final group. Check issued reads, order,
-      bounded state, cancellation and work remaining on the caller.
-
-    **Carry prepared Vortex work into the shared engine (4, 5, 7, 8, 14).**
-    Review each worker change against the
-    [source-aware inventory](source-aware-execution-review-2026-12-13.md)
-    and [writer and readback checks](request-costs-2026-12-17.md#direct-vortex-imports).
-    The current Vortex control reads direct files. Keep preparation optional
-    and leave its separate timing cohort parked.
-
-    - [x] Trace footer and segment proofs, source generation, reusable
-      layouts, dictionary identity, exact row positions and sparse payload
-      reads from preparation to the bound scan. Record what the shared
-      operator already uses and what still requires a physical rewrite.
-      See the [reader and writer inventory](../benchmarks/overall-workload-2026-12-22/shared-prefix-workers/README.md#what-can-move-out-of-preparation).
-    - [ ] Share proven capabilities through Universal I/O when available.
-      Check whether PulseWeave's work limits and the capillary row target
-      control actual tasks. Preserve pruning and encoded values when a
-      reader lends a range. Keep source-specific checks in the reader.
-    - [x] Verify one, four and automatic worker grants across SQL and
-      DataFrame calls, including narrow grants after wide ones. Require the
-      same answers, generation checks, bounded ownership and cancellation.
-      Use the existing four-input controls and the 111-query decision clock
-      for new mechanisms. Record observed work and any remaining gaps.
-
-    1. **Selective joins and late payloads (5, 9, 11).** Eleven cases
-       account for 1.022 s. Q07, Q09 and Q21 now reduce chains on workers.
-       Check where a large build precedes a selective probe. Test moving
-       a proven key restriction ahead of index construction. Q03, Q05 and
-       Q10 now report four operator workers on independent fixtures.
-       [Range preparation](../benchmarks/overall-workload-2026-12-22/shared-build-ranges/README.md)
-       does not yet eliminate unnecessary build keys.
-    2. **Direct joins, outer joins and fanout (5, 14).** Twenty-two cases
-       account for 0.553 s. Measure index construction separately from
-       probing. Preserve build tails, duplicate order and floating updates.
-    3. **Grouping and DISTINCT (7).** Thirty common cases account for
-       0.472 s. Ordered decimal groups now merge at shared boundaries.
-       Check shard ownership and serial finalization on high-cardinality
-       and skewed inputs. The earlier
-       [pair table](../benchmarks/overall-workload-2026-12-22/grouped-integer-pairs/README.md)
-       lost the complete comparison.
-    4. **Wide scans (10).** Four cases account for 0.444 s. Test projected
-       reductions over encoded spans before allocating row buffers.
-    5. **Repeated inputs and subqueries (5, 9, 12).** Nine cases account
-       for 0.434 s. Replay and conditional existence checks can now use
-       range workers. Test reducing state before key output for selective
-       group filters. Preserve the validation of discarded values, group
-       identity and overflow. Q18 is a control for high discard rates.
-    6. **Lookups and filters (11).** Nineteen cases account for 0.223 s.
-       Compare segment pruning with actual rows and values touched.
-    7. **Decimal and conditional reductions (7, 10).** Q06 and Q12
-       account for 0.178 s. Identify shared conditions before generating
-       temporary columns. Check selected decimal inputs that still require
-       scalar work. DataFusion disagreed on Q01. Keep it outside
-       four-engine totals.
-    8. **Top-K (8).** Nine cases account for 0.086 s. Integer ranks now
-       include text and binary payloads. Check the remaining cost of
-       gathering sparse winners on direct Vortex.
-    9. **Sets (12).** Two cases account for 0.015 s after the shared
-        count change. Preserve first occurrence for row outputs.
-    10. **Windows (13).** One case accounts for 0.008 s. Verify partition
-       and peer reuse on broader independent fixtures before more trials.
-    11. **Shared request overhead (15).** Keep static binding parked.
-        SQL declaration and other work in collection together cost
-        0.121 s on 111 calls. Only a fraction belongs to binding. Check
-        first use and repeated calls separately. Setup stays outside the
-        decision clock.    For each item verify source generation and FileKernel demand against
-    Chrysalis coverage before skipping work. Check PulseWeave assignment
-    after pruning and Capillary reservations through last use (9, 14).
-    Treat these as parts of the affected operator. Reorder when evidence
-    supports a larger opportunity. The numbers in parentheses refer to
-    the original checks below. Closed checks and measured trials are in
-    the [decision ledger](phased-execution-completed-ledger.md#item-20-shared-tpc-h-decisions-on-december-26).
-  - Execution checklist: retain the original item numbers to track these checks.
-    - [ ] Compare the remaining join, lookup and grouping differences by
-      input. Count source rows read, validated and forwarded separately.
-      Reduce common work in fanout and star joins, grouped keys and wide
-      Top-K. Explain movement on the original 89 and score all 111.
-    - [ ] 5. Carry exact field demand through star, fanout, outer and
-      subquery joins. Keep explicit selections, wildcard semantics, keys,
-      hidden validation obligations and deterministic failure order.
-    - [ ] 7. Compare reduction work with state bytes and final merge cost
-      for each worker.
-      Include high-cardinality pairs, nullable counts and overlapping keys.
-    - [ ] 8. Delay wide Top-K payload reads behind a proven winner bound
-      where legal. Test offsets, ties, late winners and malformed losers.
-    - [ ] 9. Follow [FileKernel demand and Chrysalis coverage](source-aware-execution-review-2026-12-13.md#what-an-ordinary-request-can-use)
-      to joins, groups, sets and windows. Verify first use, prior coverage,
-      generation changes, partial coverage, eviction and last-owner release.
-    - [ ] 10. Carry masks, runs and validity into broad, nullable and wide
-      scan reductions. Count decoded, validated and consumed rows separately.
-    - [ ] 11. Check lookup, range, membership and text predicates against
-      clustered and scattered selections. Distinguish reads from probes.
-    - [ ] 12. Establish whether set operations or subqueries still repeat
-      work on the same source. Preserve first occurrence, NULLs, later
-      errors, one-shot sources and every occurrence owed by UNION ALL.
-    - [ ] 13. Reuse partition and peer order across compatible windows.
-      Check growing and skewed partitions, shifts, ties, spill and rewind.
-    - [ ] 14. Separate key locality from scheduling with a fixed grant.
-      Trace Capillary credit through the final consumer. Change PulseWeave
-      only for measured post-pruning imbalance and an applied assignment.
-    - [ ] 15. Check remaining import, context, binder and CLI variation
-      against the [first-use evidence](../benchmarks/overall-workload-2026-12-22/first-use/README.md).
-      Separate source, installed and repeated calls. Keep row delivery closed.
-    - [ ] Check the same obligations on the earlier
-      [1M and 5M controls](../benchmarks/parquet-arrow-2026-12-21/scale-review/exposure.md)
-      when revisiting scale. Separate new reads from prior column reuse.
-      Check both first use and prior coverage above the resident cap.
-      Vary key locality independently of work assignment. Keep the
-      [original controls](../benchmarks/parquet-arrow-2026-12-21/scale-review/README.md#execution-queue-and-acceptance-tests)
-      and [historical decisions](phased-execution-completed-ledger.md#scale-controls-and-first-use-decisions-through-december-21).
-    - [ ] On the [twelve requests and two Vortex layouts](../benchmarks/parquet-arrow-2026-12-21/scale-review/vortex-demand.md),
-      test whole and sparse selections through
-      the same binder as Parquet. Omit unused raw fields only where the
-      lazy DataFrame contract permits it. Verify explicit selections, SQL
-      wildcards, types, keys, expressions, nulls, first errors and masks.
-      Use a stable Top-K bound to fetch only eligible winners' payloads.
-      Check losing rows whenever a payload error could change the result.
-      Batch nearby sparse ranges under one owner. Preserve broad reads,
-      generation checks, admission and cancellation. Count useful bytes,
-      completed reads, worker submissions and live backing buffers
-      separately. Merely reducing the gap between
-      reads [lost](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#local-read-gaps).
-    - [ ] Run the [focused checks](request-costs-2026-12-17.md#verification)
-      and workspace checks. Verify renamed and adverse cases, all five
-      public interfaces, memory pressure, cancellation and error order.
-      Record which Rust operator avoided work in the ordinary plan.
-    - [ ] Record the result and exact parent in the ledger. Preserve the
-      original failures and any regressions by input and family.
-  - The [earlier operator record](operator-experiments-2026-12-17.md#results-by-proposal)
-    covers 30 measured changes and four inspection decisions. Preserve
-    seven retained changes and 23 drops. A different mechanism or new
-    physical evidence is required before reconsidering a drop.
-  - **Outside this run.** The [scale controls](../benchmarks/parquet-arrow-2026-12-21/scale-review/README.md#execution-queue-and-acceptance-tests)
-    and [two Vortex layouts](../benchmarks/parquet-arrow-2026-12-21/scale-review/vortex-demand.md)
-    supply correctness cases and historical evidence. Resume format timing
-    on those layouts only when requested. Start with field demand,
-    winner payloads and sparse ranges. Check Scout and writer advice only
-    on repeated misses with separate ingest and independent real-payload
-    readback. Keep these layout trials separate from the shared checks.
-    Keep speculative preparation, duplicate scheduling and Resonance retired.
+- [ ] **Remove repeated work between declaration and consumption (item 20, RFC 0044).**
+  - **Execution checklist**
+    - [ ] Compare fresh source, installed wheel and repeated requests.
+      Separate imports, first context, catalog registration, SQL and
+      DataFrame declarations, bind and collect overhead. Keep result
+      delivery out of the optimization queue.
+    - [ ] Check SQL, lazy DataFrame, typed, workflow and CLI requests
+      against the same Rust plan, resource budget and diagnostics. Deduplicate
+      typed and SQL declarations. Preserve lazy field demand, wildcards,
+      hidden checks and unsupported-operation errors.
+    - [ ] Trace retained techniques through ordinary requests, including
+      the [ClickBench review](clickbench-shared-execution-review-2026-12-22.md#which-historical-run-was-last)
+      and [source-aware inventory](source-aware-execution-review-2026-12-13.md#what-an-ordinary-request-can-use).
+      Require actual visits, skipped work and memory evidence before
+      deleting a duplicate route or reviving a retired idea. Keep static
+      binding parked until the mechanism changes.
+    - [ ] Check the [five interfaces](../../python/tests/native_group_reach_cases.py)
+      and the broader local workflows below. Match projected fields,
+      primitive certificates and sink contracts. Retain direct Vortex
+      counts admitted by `SimpleAggregate`. Keep metadata-only answers
+      and certificate-backed Vortex operations where they save work.
   - **Broader acceptance.** Five of the six [analytical workflows](#everyday-analytical-completion)
     have [local acceptance](native-shared-combined-acceptance-2026-11-18.md#combined-user-workflows).
     Run the [four SQL and DataFrame cases](../../python/tests/test_native_analytical_workflows_binding.py)
@@ -669,23 +561,47 @@ That ledger preserves earlier results, decisions and exceptions.
   - The [request traces and research decisions](request-costs-2026-12-17.md)
     identify the original owners. Every traced action ran a single plan.
     Keep the delivery clock visible and check complete results.
-  - Intake and scope: extend the existing join, reader, ordered output
+  - Scope includes the existing join, reader, ordered output
     and public request work. Correctness and ownership are
     `required_for_v1`. Speed changes are `v1_candidate_pending_feasibility`.
     Preserve CG-5, CG-6, CG-19, CG-20 and CG-21 requirements.
-  - ShardLoom technique review: use source demand, selected coordinates
+  - **ShardLoom technique review** — use source demand, selected coordinates
     and Vortex encodings before conversion. Keep Capillary credit until
     consumption. PulseWeave advice needs an applied grant and evidence of
     imbalance. Preserve separate diagnostic, engine and public clocks.
-  - Boundaries: all surfaces use the same admitted plan, Vortex-native
+  - All surfaces use the same admitted plan, Vortex-native
     operators and sink. Require `fallback_attempted=false` and
     `external_engine_invoked=false`. Do not change benchmark declarations,
     trust a type as a validity proof or suppress errors on discarded rows.
-  - Earlier traces and proposed controls for
-    [set inputs](phased-execution-completed-ledger.md#repeated-input-to-set-operations),
-    [dictionary filters](phased-execution-completed-ledger.md#when-a-text-filter-can-consume-a-dictionary-directly)
-    and [request overhead](phased-execution-completed-ledger.md#the-cost-of-a-public-request)
-    remain available for this checklist.
+
+##### Previously tested work
+
+The [decision ledger](phased-execution-completed-ledger.md#recent-completed-session-ledger)
+and [trial history](../benchmarks/overall-workload-2026-12-22/README.md)
+hold individual results and exact parents. Use the following as controls.
+
+- **Retained.** Shared reader and state grants, ordered publication,
+  source recording, movable reduction state, tail claims, mergeable
+  integer sets, typed group boundaries, filters on join builds, bounded
+  order keys, late payloads and parallel partition ordering. Preserve
+  [explicit exceptions](../benchmarks/overall-workload-2026-12-22/shared-integer-distinct/README.md)
+  and the timings that led to them.
+- **Dropped.** The tested join-directory merge, speculative ready ranges,
+  grouped finalization, long-range pipeline, single-reader join build and
+  combined handoff and replay proposal require a different mechanism.
+  The [earlier operator record](operator-experiments-2026-12-17.md#results-by-proposal)
+  preserves seven retained and 23 dropped trials.
+- **Research controls.** The [six shared designs](shared-work-elimination-2026-12-25.md#six-mechanisms-to-try-in-order)
+  inform the ordered group, exact arithmetic, fanout, ordinal mapping,
+  existence and unstarted-range work. Retain the original
+  [source trials](source-aware-execution-review-2026-12-13.md#what-the-original-source-aware-trials-measured),
+  [scale controls](../benchmarks/parquet-arrow-2026-12-21/scale-review/README.md#execution-queue-and-acceptance-tests)
+  and [first-use results](../benchmarks/overall-workload-2026-12-22/first-use/README.md).
+- **Parked.** Separate prepared-file timing, CSV, TSV, Avro, rival reruns,
+  result-delivery tuning, speculative preparation, duplicate scheduling
+  and Resonance. Revisit physical layout only after repeated misses on
+  the same generation. Require separate ingest and independent native
+  payload readback. A placeholder cannot satisfy CG-3.
 
 #### Applying the existing components
 

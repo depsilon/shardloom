@@ -23,6 +23,19 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 shared integer membership on December 27
+
+- [x] [Retain the shared integer DISTINCT owner by explicit decision](../benchmarks/overall-workload-2026-12-22/shared-integer-distinct/README.md).
+  Keep `b70f8ff98` as the next parent. All 444 answers passed.
+  The Parquet workflow took 102.688 ms more than `ed47fe375`.
+  Preserve the original loss and the exception. The 20 DISTINCT
+  workflows across inputs fell from 475.83 to 347.13 ms.
+  The [separate CPU measurement](../benchmarks/overall-workload-2026-12-22/worker-scaling-membership/README.md)
+  checked 1,332 answers and averaged 84.6% at four workers and
+  64.3% on automatic. Direct Vortex used more process CPU on the
+  clustered scalar and filtered grouped cases. The broader Vortex
+  change cannot be attributed to those cases alone.
+
 #### Item 20 shared source budgets on December 27
 
 - [x] [Charge queued work and retained state before granting workers](../benchmarks/overall-workload-2026-12-22/shared-source-grants/README.md).
