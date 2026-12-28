@@ -109,6 +109,7 @@ mod admitted {
             VortexSessionExecute as _,
             arrays::{Struct, struct_::StructArraySlotsExt as _},
         },
+        arrow::ExecuteArrowExt as _,
         buffer::ByteBuffer,
     };
 
@@ -786,7 +787,6 @@ mod admitted {
                         let mut execution = context.native_session().create_execution_ctx();
                         let target =
                             Field::new("", DataType::Struct(schema.fields().clone()), false);
-                        use vortex::arrow::ExecuteArrowExt as _;
                         let array = source
                             .0
                             .array

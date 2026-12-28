@@ -34,6 +34,7 @@ use vortex::array::{
     arrays::{Chunked, Struct, chunked::ChunkedArrayExt as _, struct_::StructArraySlotsExt as _},
     dtype::DType,
 };
+use vortex::arrow::ExecuteArrowExt as _;
 
 const GRANT: u64 = 256 << 20;
 
@@ -204,7 +205,6 @@ fn export(source: &ResidentMemorySource, case: &Value) -> RecordBatch {
         .with_native_execution_context(&CancellationToken::default(), |context| {
             let mut execution = context.native_session().create_execution_ctx();
             let target = Field::new("", target, false);
-            use vortex::arrow::ExecuteArrowExt as _;
             let array = source
                 .0
                 .array

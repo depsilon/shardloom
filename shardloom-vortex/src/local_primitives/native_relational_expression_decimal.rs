@@ -10,10 +10,7 @@ use crate::local_primitives::{
     native_relational_keys::{DecimalColumn, ordinal},
 };
 use vortex::{
-    array::{
-        arrays::decimal::DecimalArrayExt as _, dtype::DecimalType,
-        memory::HostMemorySessionExt as _, scalar::DecimalValue,
-    },
+    array::{dtype::DecimalType, memory::HostMemorySessionExt as _, scalar::DecimalValue},
     buffer::Buffer,
     mask::Mask,
 };
