@@ -429,9 +429,14 @@ impl PreparedColumnarSource {
         self.row_groups.len()
     }
 
+    /// In read order. Absolute offsets can have gaps after pruning.
+    pub(crate) fn selected_group_rows(&self) -> impl ExactSizeIterator<Item = u64> + Clone {
+        self.row_groups.iter().map(|group| group.rows)
+    }
+
     #[must_use]
     pub(crate) fn total_selected_rows(&self) -> u64 {
-        let sum: u64 = self.row_groups.iter().map(|group| group.rows).sum();
+        let sum: u64 = self.selected_group_rows().sum();
         self.max_rows.map_or(sum, |limit| sum.min(limit))
     }
 

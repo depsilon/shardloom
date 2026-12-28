@@ -159,6 +159,68 @@ pub(super) fn plain(start: i64, rows: usize) -> RecordBatch {
 }
 
 #[test]
+fn indexed_reductions_reassign_complete_batches_without_extra_reads() {
+    use super::super::aggregate_tests::{aggregate, measure};
+    let files = Indexed::new();
+    let headers = files.write(
+        "skew.arrow",
+        &[
+            plain(0, 18_000),
+            plain(18_000, 0),
+            plain(18_000, 14_000),
+            plain(32_000, 2_000),
+            plain(34_000, 2_000),
+        ],
+        None,
+    );
+    let token = CancellationToken::default();
+    let plan = |input| {
+        aggregate(
+            input,
+            &["g"],
+            vec![
+                measure("count", Some("v"), "hits"),
+                measure("sum", Some("id"), "total"),
+            ],
+        )
+    };
+    let serial = files.prepare(plan).collect_jsonl(&token).unwrap();
+    let expected = serial.execution.input.as_ref().unwrap();
+    let prepared = files.with_policy(super::track_a_tests::with_parallelism(2, 128 << 20), plan);
+    let before = prepared.snapshot().memory.reserved_bytes;
+    for _ in 0..2 {
+        #[cfg(debug_assertions)]
+        let observed = crate::local_primitives::native_relational_observation::Session::start();
+        let parallel = prepared.collect_jsonl(&token).unwrap();
+        #[cfg(debug_assertions)]
+        assert_eq!(
+            observed.finish().group_range_peak_rows,
+            Some((32_000, 18_000))
+        );
+        assert_eq!(json_rows(&parallel), json_rows(&serial));
+        let actual = parallel.execution.input.as_ref().unwrap();
+        assert_eq!(
+            (actual.parallel_range_workers, actual.parallel_range_tasks),
+            (2, 2)
+        );
+        assert_eq!(actual.columnar_row_groups_read, 5);
+        assert_eq!(actual.columnar_rows_decoded, 36_000);
+        assert_eq!(
+            actual.columnar_data_read_bytes,
+            expected.columnar_data_read_bytes
+        );
+        assert_eq!(
+            actual.columnar_metadata_read_bytes,
+            expected.columnar_metadata_read_bytes + headers
+        );
+        assert!(parallel.execution.native_io_certificate.is_certified());
+        assert!(!parallel.execution.native_io_certificate.fallback_attempted);
+        drop(parallel);
+        assert_eq!(prepared.snapshot().memory.reserved_bytes, before);
+    }
+}
+
+#[test]
 fn record_then_reduce_indexed_ranges_preserves_empty_blocks_and_nulls() {
     use super::super::aggregate_tests::{aggregate, measure};
     let files = Indexed::new();

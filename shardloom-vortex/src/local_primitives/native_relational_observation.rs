@@ -6,6 +6,8 @@ use std::cell::RefCell;
 pub(crate) struct Counts {
     pub(crate) file_path_bindings: u64,
     pub(crate) caller_range_partials: u64,
+    pub(crate) group_range_peak_rows: Option<(u64, u64)>,
+    pub(crate) scan_range_peak_rows: Option<(u64, u64)>,
     pub(crate) source_bloom_builds: u64,
     pub(crate) source_probe_remaps: u64,
     pub(crate) source_probe_assessments: u64,
