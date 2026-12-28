@@ -4,6 +4,49 @@
 use super::*;
 
 #[test]
+fn only_the_bound_replay_can_lend_a_record_and_the_schema_credit_follows_it() {
+    let session = ResidentVortexSession::new(16 << 20, 2).unwrap();
+    let cancel = CancellationToken::default();
+    session
+        .with_native_execution_context(&cancel, |ctx| {
+            let policy = BuildRetention::Replay(3);
+            let values = PrimitiveArray::from_iter(0..8192_i64).into_array();
+            // A projection has its own record, even while replay and another
+            // reader retain the same columns. A shared record itself must fail.
+            let source = single("n", values.clone());
+            let current = || ctx.memory().snapshot().reserved_bytes;
+            let initial = current();
+            let schema = crate::native_payload_schema::schema_bytes(source.dtype(), ctx)?;
+            assert!(
+                policy
+                    .hold(source.clone(), ctx, |index| index == 3)
+                    .is_err()
+            );
+            assert_eq!(current(), initial);
+            let (lent, detached) =
+                policy.hold(single("n", values.clone()), ctx, |index| index == 3)?;
+            assert!(!detached);
+            assert_eq!(current(), initial + schema);
+            let retained = lent.clone();
+            drop(lent);
+            assert_eq!(current(), initial + schema);
+            drop(retained);
+            assert_eq!(current(), initial);
+
+            for producer in [None, Some(4)] {
+                let (owned, detached) =
+                    policy.hold(source.clone(), ctx, |index| producer == Some(index))?;
+                assert!(detached);
+                assert!(current() > initial + schema);
+                drop(owned);
+                assert_eq!(current(), initial);
+            }
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
 fn a_terminal_aggregate_uses_the_same_parallel_build_as_a_streamed_join() {
     let probe = [Some(-1), None, Some(3), Some(3), Some(1024)];
     let keys = (0..32768_i64).map(|i| Some(i / 4)).collect::<Vec<_>>();

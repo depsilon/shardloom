@@ -127,6 +127,11 @@ pub(super) fn finish_ordered(
     if !grant.fit_yielding_reduction(4096, context) {
         return ordered();
     }
+    grant.buffer_output(
+        batch_rows,
+        workspace,
+        prepared.policy.resource_envelope.capillary_unit_target_rows,
+    );
     let lanes = grant.workers as u64;
     let groups = Arc::new(groups);
     let predicate = Arc::clone(predicate);

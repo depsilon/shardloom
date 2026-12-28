@@ -1201,31 +1201,51 @@ enum FileScanBatching {
     Output,
 }
 
-/// The reader decides whether an ordinary record can outlive its callback.
-/// Both serial and range builds use this policy before preparing any keys.
+/// The bound producer determines which batches a join may retain.
+/// A scan can lend a record only while the matching replay owns its
+/// buffers. Other batches from that same scan still need a copy.
 #[derive(Clone, Copy)]
 enum BuildRetention {
     Native,
     Detach,
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+    Replay(usize),
 }
 
 impl BuildRetention {
-    fn hold(self, array: ArrayRef, context: &NativeExecutionContext<'_>) -> Result<ArrayRef> {
+    fn hold(
+        self,
+        array: ArrayRef,
+        context: &NativeExecutionContext<'_>,
+        resident: impl FnOnce(usize) -> bool,
+    ) -> Result<(ArrayRef, bool)> {
+        #[cfg(not(all(feature = "vortex-write", feature = "universal-format-io")))]
+        let _ = resident;
         match self {
-            Self::Native => super::native_payload::compact_retained_record(array, context),
-            Self::Detach => detach_batch(&array, context),
+            Self::Native => Ok((
+                super::native_payload::compact_retained_record(array, context)?,
+                false,
+            )),
+            #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+            Self::Replay(index) if resident(index) => {
+                // The record schema and its backing arrays have independent lifetimes.
+                context.check_cancelled()?;
+                let metadata =
+                    crate::native_payload_schema::reserve_schema(array.dtype(), context)?;
+                let held = array
+                    .with_retained_owner(std::sync::Arc::new(metadata))
+                    .map_err(vortex_error)?;
+                Ok((held, false))
+            }
+            _ => Ok((detach_batch(&array, context)?, true)),
         }
     }
 }
 
-/// A build may consume signed witnesses immediately, hold fields from
-/// resident replay, or take the ordinary ownership and validation boundary.
 #[derive(Clone, Copy)]
 enum JoinBuildInput {
     Consume,
-    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-    Replay(usize),
-    Ordinary,
+    Retain(BuildRetention),
 }
 
 impl JoinBuildInput {
@@ -1235,26 +1255,25 @@ impl JoinBuildInput {
         metrics: &Metrics<'_>,
         context: &NativeExecutionContext<'_>,
     ) -> Result<ArrayRef> {
-        match self {
-            Self::Consume => Ok(array),
+        let Self::Retain(policy) = self else {
+            return Ok(array);
+        };
+        let (held, detached) = policy.hold(array, context, |index| {
             #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-            Self::Replay(index)
-                if metrics
-                    .input
-                    .is_some_and(|input| input.delivering_resident_replay(index)) =>
+            return metrics
+                .input
+                .is_some_and(|input| input.delivering_resident_replay(index));
+            #[cfg(not(all(feature = "vortex-write", feature = "universal-format-io")))]
             {
-                // The source already holds these immutable buffers through
-                // execution completion. Charge the new projected record until
-                // its table segment is released, independently of the source.
-                context.check_cancelled()?;
-                let metadata =
-                    crate::native_payload_schema::reserve_schema(array.dtype(), context)?;
-                array
-                    .with_retained_owner(std::sync::Arc::new(metadata))
-                    .map_err(vortex_error)
+                let _ = index;
+                false
             }
-            _ => metrics.detach_join_build(array, context),
+        })?;
+        if detached {
+            add(&metrics.join_build_batches_detached, 1)?;
+            add(&metrics.join_build_rows_detached, held.len() as u64)?;
         }
+        Ok(held)
     }
 }
 
@@ -1465,12 +1484,7 @@ impl Metrics<'_> {
         array: ArrayRef,
         context: &NativeExecutionContext<'_>,
     ) -> Result<ArrayRef> {
-        let held = self.build_retention().hold(array, context)?;
-        if self.detaches_join_build() {
-            add(&self.join_build_batches_detached, 1)?;
-            add(&self.join_build_rows_detached, held.len() as u64)?;
-        }
-        Ok(held)
+        JoinBuildInput::Retain(self.build_retention()).receive(array, self, context)
     }
 }
 
@@ -2411,10 +2425,10 @@ impl PreparedVortexRelational {
         parameter: Option<&ArrayRef>,
         consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
     ) -> Result<()> {
+        let direct = expansion.is_none() && parameter.is_none();
         #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-        if expansion.is_none()
+        if direct
             && spec.is_scalar_count_all()
-            && parameter.is_none()
             && let Some(rows) = metadata_count::source_count(input, metrics, context)?
         {
             let mut aggregate =
@@ -2428,7 +2442,10 @@ impl PreparedVortexRelational {
                 "zero_decode count requires exact held source metadata; choose bounded materialization",
             ));
         }
-        let input_rows = self.aggregate_scan_rows(input, batch_rows, context);
+        let exact = direct && spec.plain_measures().is_some() && spec.merges_exact_ranges();
+        #[cfg(feature = "vortex-write")]
+        let exact = exact && metrics.spill.is_none();
+        let input_rows = self.aggregate_scan_rows(input, batch_rows, exact, context);
         let produce = |accept: &mut dyn FnMut(ArrayRef) -> Result<()>| {
             grouping::produce(
                 expansion,
@@ -2457,7 +2474,7 @@ impl PreparedVortexRelational {
                 &aggregate, spec, predicate, context, batch_rows, consume,
             )
         };
-        if expansion.is_none() && parameter.is_none() {
+        if direct {
             if !count_partial
                 && let NodeKind::Unary {
                     input: source,
@@ -2666,9 +2683,9 @@ impl PreparedVortexRelational {
                 .iter()
                 .all(|(_, dtype)| join_probe::intake_validated(dtype))
         {
-            return JoinBuildInput::Replay(index);
+            return JoinBuildInput::Retain(BuildRetention::Replay(index));
         }
-        JoinBuildInput::Ordinary
+        JoinBuildInput::Retain(metrics.build_retention())
     }
 
     #[inline(never)]

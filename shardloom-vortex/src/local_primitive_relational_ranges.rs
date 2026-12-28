@@ -45,7 +45,10 @@ pub(in crate::local_primitives) const MIN_PARALLEL_ROWS: u64 = 16_384;
 pub(super) enum Schedule {
     Ranges,
     /// The caller accepts the first partial directly, then drains in order.
-    Yielding,
+    Yielding {
+        pages: usize,
+        page_bytes: u64,
+    },
     /// Mergeable summaries can leave independent tail units unassigned.
     Claims,
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
@@ -247,8 +250,60 @@ impl Admission {
         {
             return false;
         }
-        self.schedule = Schedule::Yielding;
+        self.schedule = Schedule::Yielding {
+            pages: 0,
+            page_bytes: 0,
+        };
         true
+    }
+
+    /// A page-producing operator can lend a bounded number of already
+    /// charged, immutable pages before its turn. A variable-size summary
+    /// with no page bound still requires the original rendezvous.
+    pub(super) fn buffer_output(&mut self, batch_rows: usize, page_bytes: u64, target_rows: usize) {
+        if !matches!(self.schedule, Schedule::Yielding { .. }) {
+            return;
+        }
+        let limit = target_rows.checked_div(batch_rows).unwrap_or(0);
+        let pages = self
+            .ranges
+            .iter()
+            .map(Range::len)
+            .max()
+            .unwrap_or(0)
+            .min(limit);
+        self.schedule = Schedule::Yielding { pages, page_bytes };
+    }
+
+    // Hold the additional channel slots through cancellation and drain.
+    // Each page already retains its own backing allocation credit.
+    fn output_window<B>(
+        &self,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<(usize, Option<MemoryLease>)> {
+        let Schedule::Yielding { pages, page_bytes } = self.schedule else {
+            return Ok((BOUNDED_CHANNEL_DEPTH, None));
+        };
+        if page_bytes == 0 || pages == 0 {
+            return Ok((0, None));
+        }
+        let slot = size_of::<B>().saturating_add(2 * size_of::<usize>()) as u64;
+        let depth = self.budget.output_depth(
+            self.workers,
+            pages,
+            page_bytes.saturating_add(slot),
+            context,
+        );
+        if depth == 0 {
+            return Ok((0, None));
+        }
+        let bytes = slot
+            .saturating_mul(self.workers.saturating_sub(1) as u64)
+            .saturating_mul(depth as u64);
+        Ok(match context.memory().try_reserve(bytes)? {
+            Some(lease) => (depth, Some(lease)),
+            None => (0, None),
+        })
     }
 
     /// A transferred table is retained once across all workers. Only
@@ -489,7 +544,7 @@ impl Admission {
             + Sync
             + 'static,
     {
-        let yielding = self.schedule == Schedule::Yielding;
+        let yielding = matches!(self.schedule, Schedule::Yielding { .. });
         if yielding && consume.is_none() {
             return Err(failed("yielding reduction has no consumer"));
         }
@@ -500,6 +555,7 @@ impl Admission {
         let scope = session.worker_execution_scope(context, cancel.clone())?;
         let background = self.workers.saturating_sub(1);
         let _lanes = context.lease_background(background)?;
+        let (depth, _queued) = self.output_window::<B>(context)?;
         // A one-unit final window runs entirely on the caller.
         let pool = ComputePoolGroup::new(self.pool, background.max(1))?;
         let mut active = Pending {
@@ -524,7 +580,6 @@ impl Admission {
                 return Ok(());
             }
             let (sender, output) = if consume.is_some() {
-                let depth = if yielding { 0 } else { BOUNDED_CHANNEL_DEPTH };
                 let (tx, rx) = mpsc::sync_channel(depth);
                 (Some(tx), Some(rx))
             } else {

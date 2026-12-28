@@ -74,21 +74,19 @@ impl Join<'_> {
             .then_some(&self.spec.right_keys)
     }
 
-    /// Return the number of records and rows transferred for the reader's
-    /// ownership counters. Empty ranges do not interrupt an ordered run.
+    /// Empty ranges do not interrupt an ordered run.
     pub(in crate::local_primitives) fn merge_build_range(
         &mut self,
         range: BuildRange,
         parts: &mut PositionParts,
         context: &NativeExecutionContext<'_>,
-    ) -> Result<(u64, u64)> {
+    ) -> Result<()> {
         context.check_cancelled()?;
         let BuildRange {
             records,
             order,
             positions,
         } = range;
-        let batches = records.batches().len();
         let rows = records.rows();
         let extent = self.build_positions(rows)?;
         self.right.append_owned(records, None, context)?;
@@ -104,7 +102,7 @@ impl Join<'_> {
             }
             parts.append(extent.start, positions)?;
         }
-        Ok((batches as u64, rows as u64))
+        Ok(())
     }
 
     /// Never publish a prefix. A mixed, sparse or unproved set of ranges

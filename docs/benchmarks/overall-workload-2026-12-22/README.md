@@ -1,7 +1,7 @@
 # Overall workload, December 22
 
-The [shared integer membership](shared-integer-distinct/README.md) build is the
-current four-input reference. The [timing table](shared-integer-distinct/timings.md)
+The [shared bound readers](shared-bound-readers/README.md) build is the
+current four-input reference. The [timing table](shared-bound-readers/timings.md)
 covers all 111 statements per input, plus the 109 answers comparable
 across all four engines. Every row below keeps the original timing
 decision and links to its own parent and measurements.
@@ -67,12 +67,15 @@ decision and links to its own parent and measurements.
 | [Shared ordered publication](shared-ordered-publication/README.md) | Shared reduction ownership | 5.782118 | 6.184155 | Keep fix, timing loss preserved |
 | [Shared source grants](shared-source-grants/README.md) | Shared ordered publication | 5.772081 | 6.169711 | Retain |
 | [Shared integer membership](shared-integer-distinct/README.md) | Shared source grants | 5.854211 | 6.272399 | Retain CPU change, timing loss preserved |
+| [Shared page credits](shared-page-credits/README.md) | Shared integer membership | 5.727168 | 6.132712 | Retain |
+| [Shared reduction inputs](shared-reduction-input/README.md) | Shared page credits | 5.514863 | 5.919993 | Retain |
+| [Shared bound readers](shared-bound-readers/README.md) | Shared reduction inputs | 5.457343 | 5.863162 | Retain |
 
 ### CPU and parallelism
 
-The [integer membership check by family](worker-scaling-membership/README.md#cpu-use-by-family-and-input)
-verified 1,332 calls. Four workers averaged 84.6% and automatic averaged
-64.3%. The [full worker trace](worker-entire-study/README.md) separates
+The [bound reader check by family](worker-scaling-bound-readers/README.md#cpu-use-by-family-and-input)
+verified 1,332 calls. Four workers averaged 85.4% and automatic averaged
+68.7%. The [full worker trace](worker-entire-study/README.md) separates
 limited grants, idle workers, time in tasks without CPU and work
 outside the measured stages. The [handoff trial](worker-scaling-handoff/README.md)
 increased the peak number of workers on 59 ORC calls without a

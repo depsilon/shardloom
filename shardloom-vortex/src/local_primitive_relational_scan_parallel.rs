@@ -115,6 +115,7 @@ impl ScanPath<'_, '_> {
         #[cfg(not(all(feature = "vortex-write", feature = "universal-format-io")))]
         let _ = metrics;
         if self.plan.source_order_limit.is_some()
+            || self.plan.source_order_offset != 0
             || matches!(self.file_probe, scan::FileProbe::Exclude)
         {
             return Ok(None);
@@ -173,14 +174,11 @@ struct WorkerScan {
 }
 
 enum Reader {
-    File(
-        vortex::file::VortexFile,
-        Arc<super::super::BoundScanExpressions>,
-    ),
+    File(Box<scan::FileScan>, u64),
     #[cfg(feature = "vortex-write")]
     Owned(
         crate::owned_array_source::OwnedArraySource,
-        LocalVortexScanPlan,
+        Box<LocalVortexScanPlan>,
     ),
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
     Batch(columnar::OperatorInput),
@@ -235,6 +233,14 @@ impl Totals {
 fn row_range(splits: Range<usize>, rows: u64) -> Range<u64> {
     let row = |split: usize| (split as u64).saturating_mul(SPLIT_ROWS).min(rows);
     row(splits.start)..row(splits.end)
+}
+
+/// An immutable replay can lend its buffers to a retained operator.
+/// The source index belongs to this delivery, even for a sliced projection.
+/// A copied tail from the same reader carries no such claim.
+struct ScanBatch {
+    array: ArrayRef,
+    resident: Option<usize>,
 }
 
 struct WorkUnit {
@@ -336,7 +342,7 @@ impl WorkerScan {
         reader: &Reader,
         units: WorkUnit,
         context: &NativeExecutionContext<'_>,
-        consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
+        consume: &mut dyn FnMut(ScanBatch) -> Result<()>,
     ) -> Result<Read> {
         let mut read = Read::default();
         let delivery = scan::Delivery {
@@ -346,15 +352,22 @@ impl WorkerScan {
             probes: &self.probes,
             batch_rows: self.batch_rows,
         };
-        let mut apply = |array| self.transforms.apply(array, context, consume);
-        let mut accept = |array| delivery.accept(&array, context, &mut read.counts, &mut apply);
+        let mut apply = |array, resident| {
+            self.transforms.apply(array, context, &mut |array| {
+                consume(ScanBatch { array, resident })
+            })
+        };
+        let mut accept = |array| {
+            delivery.accept(&array, context, &mut read.counts, &mut |array| {
+                apply(array, None)
+            })
+        };
         match reader {
-            Reader::File(file, expressions) => {
+            Reader::File(scan, rows) => {
                 read.delivered = scan::read_file_range(
-                    file,
-                    expressions,
+                    scan,
                     &self.fields,
-                    row_range(units.range, file.row_count()),
+                    row_range(units.range, *rows),
                     context,
                     self.scan_rows,
                     &mut accept,
@@ -431,7 +444,7 @@ trait Operator<Output = ArrayRef>: Send + Sync + 'static {
     fn consume(
         &self,
         state: &mut Self::State,
-        array: ArrayRef,
+        batch: ScanBatch,
         context: &NativeExecutionContext<'_>,
         batch_rows: usize,
         emit: &mut dyn FnMut(Output) -> Result<()>,
@@ -449,7 +462,7 @@ impl Operator for Ordered {
     fn consume(
         &self,
         (): &mut (),
-        array: ArrayRef,
+        ScanBatch { array, .. }: ScanBatch,
         _: &NativeExecutionContext<'_>,
         _: usize,
         emit: &mut dyn FnMut(ArrayRef) -> Result<()>,
@@ -498,7 +511,7 @@ where
     fn consume(
         &self,
         state: &mut Self::State,
-        array: ArrayRef,
+        ScanBatch { array, .. }: ScanBatch,
         context: &NativeExecutionContext<'_>,
         batch_rows: usize,
         _: &mut dyn FnMut(ArrayRef) -> Result<()>,
@@ -517,7 +530,7 @@ impl Operator for WitnessBuild {
     fn consume(
         &self,
         state: &mut Self::State,
-        array: ArrayRef,
+        ScanBatch { array, .. }: ScanBatch,
         context: &NativeExecutionContext<'_>,
         _: usize,
         _: &mut dyn FnMut(ArrayRef) -> Result<()>,
@@ -534,7 +547,7 @@ impl Operator for Arc<Join<'static>> {
     fn consume(
         &self,
         (): &mut (),
-        array: ArrayRef,
+        ScanBatch { array, .. }: ScanBatch,
         context: &NativeExecutionContext<'_>,
         batch_rows: usize,
         emit: &mut dyn FnMut(ArrayRef) -> Result<()>,
@@ -763,21 +776,15 @@ impl Admitted<'_> {
         };
         match target {
             Target::File(source) => {
-                scan::with_file(
-                    source,
-                    chain,
-                    context,
-                    metrics,
-                    |file, expressions, _, ctx| {
-                        let probes = chain.file_probe.remaining(&chain.probes);
-                        Ok(run(
-                            Reader::File(file.clone(), expressions),
-                            Arc::from(probes),
-                            ctx,
-                        )?
-                        .delivered)
-                    },
-                )?;
+                scan::with_file(source, chain, context, metrics, |scan, range, ctx| {
+                    let probes = chain.file_probe.remaining(&chain.probes);
+                    Ok(run(
+                        Reader::File(Box::new(scan), range.end),
+                        Arc::from(probes),
+                        ctx,
+                    )?
+                    .delivered)
+                })?;
             }
             #[cfg(feature = "vortex-write")]
             Target::Owned(source) => {
@@ -785,7 +792,7 @@ impl Admitted<'_> {
                 let plan = updated.as_ref().unwrap_or(chain.plan);
                 scan::with_owned(source, plan, true, context, metrics, || {
                     let totals = run(
-                        Reader::Owned(source.clone(), plan.clone()),
+                        Reader::Owned(source.clone(), Box::new(plan.clone())),
                         Arc::from(pending),
                         context,
                     )?;
