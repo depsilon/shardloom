@@ -190,7 +190,7 @@ fn retained_replay_build_uses_the_owned_batches_only_during_their_handoff() {
         right: join.clone(),
         kind: VortexRelationalSetKind::UnionAll,
     }));
-    for workers in [1, 4] {
+    for workers in [1, 2, 4] {
         for (input, preloaded) in [(&join, false), (&plan, true)] {
             let prepared = source.prepare_with_policy(
                 input,
@@ -220,9 +220,13 @@ fn retained_replay_build_uses_the_owned_batches_only_during_their_handoff() {
                 let report = result.execution.input.as_ref().unwrap();
                 assert_eq!(report.replay_sources, 1);
                 assert_eq!(report.replay_passes, copies as u64);
+                // The join builds three ordered ranges when enough lanes are
+                // available. Its probe has no parallel reduction of its own.
+                assert_eq!(result.execution.operator_workers, workers.min(3) as u64);
                 // This decimal field is eligible for query-local replay. The
                 // session does not retain it across independent executions.
                 assert_eq!(report.replay_rows_detached, 5);
+                assert_eq!(report.join_build_batches_detached, u64::from(!preloaded));
                 assert_eq!(report.columnar_rows_decoded, ROWS as u64);
                 let detached = if preloaded {
                     0
@@ -1276,6 +1280,7 @@ fn post_join_filter_pushdown_respects_outer_join_and_fallible_expression_contrac
 fn vortex_multifile_inner_join_prunes_probe_files_via_runtime_filter() {
     use super::super::{Fixture, keyed};
     use crate::relational_query::{VortexRelationalSet, VortexRelationalSetKind};
+    use shardloom_core::native_file_scan::NativeFileScanRoute as Route;
     use vortex::array::expr::stats::Stat;
 
     let stats = vec![Stat::Min, Stat::Max, Stat::NullCount];
@@ -1341,19 +1346,30 @@ fn vortex_multifile_inner_join_prunes_probe_files_via_runtime_filter() {
     #[cfg(debug_assertions)]
     {
         let work = observed.finish();
-        assert_eq!(
-            (work.file_view_checkouts, work.file_expression_bindings),
-            (2, 1)
-        );
+        #[cfg(unix)]
+        assert_eq!(work.file_view_checkouts, 2);
+        assert_eq!(work.file_expression_bindings, 1);
+        // Only the live probe binds a relational scan. The one-row build
+        // uses a projection and an excluded probe needs no reader.
+        assert_eq!(work.file_scan_preparations, 1);
     }
     assert_eq!(json_rows(&result), vec![json!({"k": 101, "v": 777})]);
     let scans = &result.execution.native_io_certificate.file_scans;
     assert_eq!(scans.contracts.len(), 3);
+    let build = scans
+        .contracts
+        .iter()
+        .find(|scan| scan.source_rows == 1)
+        .unwrap();
+    assert_eq!(build.route, Route::Projection);
+    assert_eq!(build.provider_scan_invocations, Some(1));
     let mut probes = scans.contracts.iter().filter(|scan| scan.source_rows == 3);
     let mut pair = [probes.next().unwrap(), probes.next().unwrap()];
     assert!(probes.next().is_none());
     pair.sort_by_key(|scan| scan.delivered_rows);
     let [excluded, matching] = pair;
+    assert_eq!(excluded.route, Route::RelationalScan);
+    assert_eq!(matching.route, Route::RelationalScan);
     assert_eq!(excluded.whole_file_exclusions, 1);
     assert_eq!(excluded.provider_scan_invocations, Some(0));
     assert_eq!(excluded.delivered_rows, 0);

@@ -86,9 +86,9 @@ impl Execution<'_, '_, '_> {
         };
         match input {
             JoinBuildInput::Consume => scan_parallel::try_build_witnesses(self, &chain, join),
-            JoinBuildInput::Ordinary => scan_parallel::try_build_records(self, &chain, right, join),
-            #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-            JoinBuildInput::Replay(_) => Ok(false),
+            JoinBuildInput::Retain(retention) => {
+                scan_parallel::try_build_records(self, &chain, right, join, retention)
+            }
         }
     }
 

@@ -7,7 +7,7 @@ use super::super::{
 };
 use super::{
     ArrayRef, Metrics, NativeExecutionContext, Node, Operator, PreparedVortexRelational, Result,
-    ScanPath,
+    ScanBatch, ScanPath,
 };
 
 pub(in crate::local_primitives) struct Partial {
@@ -65,7 +65,7 @@ impl Operator<Partial> for Ranking {
     fn consume(
         &self,
         partial: &mut Partial,
-        array: ArrayRef,
+        ScanBatch { array, .. }: ScanBatch,
         context: &NativeExecutionContext<'_>,
         _: usize,
         emit: &mut dyn FnMut(Partial) -> Result<()>,

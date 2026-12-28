@@ -519,10 +519,10 @@ fn shared_parallel_controller_covers_vortex_file_owned_array_canonical_and_float
             #[cfg(debug_assertions)]
             {
                 let work = observed.finish();
-                assert_eq!(
-                    (work.file_view_checkouts, work.file_expression_bindings),
-                    (1, 0)
-                );
+                #[cfg(unix)]
+                assert_eq!(work.file_view_checkouts, 1);
+                assert_eq!(work.file_expression_bindings, 0);
+                assert_eq!(work.file_scan_preparations, 1);
             }
             let filtered_rows = json_rows(&res_filtered);
             assert_eq!(filtered_rows.len(), expected_int.len());

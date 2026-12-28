@@ -788,7 +788,7 @@ impl OperatorInput {
         delivery: scan::Delivery<'_>,
         context: &NativeExecutionContext<'_>,
         counts: &mut scan::ScanBatchCounts,
-        consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
+        consume: &mut dyn FnMut(ArrayRef, Option<usize>) -> Result<()>,
     ) -> Result<Receipt> {
         let mut sizing = Rows::from_fields(Owner::Scan, delivery.fields, scan_rows, 2, context)?;
         let mut stats = WorkerSourceStats::default();
@@ -816,7 +816,7 @@ impl OperatorInput {
                         &mut sizing,
                         context,
                         counts,
-                        consume,
+                        &mut |array| consume(array, Some(self.index)),
                     )?;
                 }
                 return Ok(Receipt {
@@ -845,7 +845,7 @@ impl OperatorInput {
             }
             let released = source.batch_release_witness()?;
             stats.observe(&source, context)?;
-            let mut deliver = |array| {
+            let mut deliver = |array, resident| {
                 delivery.accept_input(
                     &self.projection,
                     batch.filter_status,
@@ -853,16 +853,17 @@ impl OperatorInput {
                     &mut sizing,
                     context,
                     counts,
-                    consume,
+                    &mut |array| consume(array, resident),
                 )
             };
             if let Some(recorder) = &mut recorder {
                 if recorder.accepts_local_batch(&source) {
-                    return deliver(recorder.record_local_batch(source, context)?);
+                    let held = recorder.record_local_batch(source, context)?;
+                    return deliver(held, Some(self.index));
                 }
                 recorder.build(source.batch_array(context)?, &mut copied, context)?;
             }
-            deliver(source.batch_array(context)?)?;
+            deliver(source.batch_array(context)?, None)?;
             drop(source);
             verify_released(&released)
         };
