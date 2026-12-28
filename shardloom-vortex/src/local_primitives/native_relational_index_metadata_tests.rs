@@ -249,6 +249,60 @@ fn growth_admits_or_declines_metadata_at_the_frozen_credit_boundary() {
 }
 
 #[test]
+fn batched_probes_poll_long_collisions_and_cannot_publish_after_cancellation() {
+    let memory = LiveMemoryPool::new(1 << 20).unwrap();
+    let active = CancellationToken::default();
+    let mut index = RowIndex::for_set(&memory).unwrap();
+    for row in 0..2049 {
+        index.insert_unique(0, row, &active, |_| Ok(false)).unwrap();
+    }
+    let before = memory.snapshot().reserved_bytes;
+    for scalar in [false, true] {
+        if scalar {
+            index.controls = None;
+        }
+        let token = CancellationToken::default();
+        let mut calls = 0;
+        assert!(
+            index
+                .find_in_batch(0, &token, |_| {
+                    calls += 1;
+                    token.cancel();
+                    Ok(false)
+                })
+                .is_err()
+        );
+        assert_eq!(calls, 1024);
+        let token = CancellationToken::default();
+        let insertion = index
+            .prepare_insert_in_batch(1, &token, |_| Ok(false))
+            .unwrap();
+        token.cancel();
+        assert!(
+            insertion
+                .insert_unique(2049, |_| panic!("published a cancelled key"))
+                .is_err()
+        );
+        assert_eq!(index.unique_rows(), 2049);
+        assert!(index.find(1, &active, |_| Ok(true)).unwrap().is_none());
+        let expired = active.with_deadline(std::time::Instant::now());
+        assert!(matches!(
+            index.find(0, &expired, |_| panic!("expired lookup reached equality")),
+            Err(ShardLoomError::Timeout(_))
+        ));
+        assert_eq!(
+            index
+                .find_in_batch(0, &active, |old| Ok(old == 2047))
+                .unwrap(),
+            Some(2047)
+        );
+    }
+    assert!(memory.snapshot().reserved_bytes <= before);
+    drop(index);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn metadata_lookup_errors_and_final_cancellation_do_not_publish_rows() {
     let memory = LiveMemoryPool::new(1 << 20).unwrap();
     let active = CancellationToken::default();

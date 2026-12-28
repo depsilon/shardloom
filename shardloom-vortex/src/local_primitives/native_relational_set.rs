@@ -550,7 +550,7 @@ impl<'a> RowSet<'a> {
         let Index::Hash { index, .. } = &mut self.index else {
             return Err(failed("missing integer group coordinates"));
         };
-        let insertion = index.prepare_insert(hash, context.cancellation(), equal)?;
+        let insertion = index.prepare_insert_in_batch(hash, context.cancellation(), equal)?;
         let (group, _) = insertion.insert_unique(ordinal, |group| {
             if group != ordinal {
                 return Err(failed(
