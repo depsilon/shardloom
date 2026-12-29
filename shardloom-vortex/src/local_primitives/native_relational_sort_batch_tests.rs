@@ -86,7 +86,105 @@ fn streaming_sort_borrows_complete_integer_pages_and_proves_losing_ties() {
 }
 
 #[test]
-fn integer_batch_proof_requires_the_exact_physical_fields_and_preserves_key_errors() {
+fn filtered_ordering_carries_validated_fields_through_both_prefix_consumers() {
+    use vortex::{
+        array::{
+            VortexSessionExecute as _,
+            arrays::{ChunkedArray, FilterArray, VarBinArray},
+        },
+        mask::Mask,
+    };
+
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let memory = session.shared_memory_pool();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            let count = 4103;
+            let selected = Mask::from_iter((0..count).map(|i| i % 3 != 0));
+            let field = |input: ArrayRef| {
+                let dtype = input.dtype().clone();
+                let filtered = FilterArray::try_new(input, selected.clone())
+                    .unwrap()
+                    .into_array();
+                ChunkedArray::try_new(vec![filtered], dtype)
+                    .unwrap()
+                    .into_array()
+            };
+            let order = field(
+                PrimitiveArray::from_iter((0..count).map(|i| (i * 37) % 4291_i64)).into_array(),
+            );
+            let payload = VarBinArray::from(
+                (0..count)
+                    .map(|i| match i % 4 {
+                        0 => None,
+                        1 => Some("x"),
+                        2 => Some("東京"),
+                        _ => Some("outlined text value"),
+                    })
+                    .collect::<Vec<_>>(),
+            )
+            .into_array()
+            .execute::<VarBinViewArray>(&mut ctx.native_session().create_execution_ctx())
+            .map_err(vortex_error)?
+            .into_array();
+            let input = record(order, field(payload.clone()));
+            let binding = spec(&input, &["order"]);
+            let mut reference = (0..count).filter(|i| i % 3 != 0).collect::<Vec<_>>();
+            reference.sort_by_key(|i| (*i * 37) % 4291);
+            for streaming in [true, false] {
+                let mut winners = Vec::new();
+                let mut collect = |page: ArrayRef| {
+                    let mut exec = ctx.native_session().create_execution_ctx();
+                    let key = logical_field_from_native_array(&page, "order")?;
+                    let text = logical_field_from_native_array(&page, "payload")?;
+                    for row in 0..page.len() {
+                        let src = reference[winners.len()];
+                        assert_eq!(
+                            text.execute_scalar(row, &mut exec).unwrap(),
+                            payload
+                                .execute_scalar(usize::try_from(src).unwrap(), &mut exec)
+                                .unwrap()
+                        );
+                        winners.push(key.as_::<Primitive>().as_slice::<i64>()[row]);
+                    }
+                    Ok(())
+                };
+                let observed = native_relational_observation::Session::start();
+                if streaming {
+                    let mut sort = StreamingPrefix::try_new(&binding, Some(9), ctx)?.unwrap();
+                    assert_eq!(sort.admit_scan_batch(128, input.len(), ctx), input.len());
+                    sort.build(input.clone(), ctx)?;
+                    sort.finish(ctx, 4, &mut collect)?;
+                } else {
+                    let mut sort = Sort::new(&binding, ctx.memory())?;
+                    sort.build(input.clone(), ctx)?;
+                    sort.finish_prefix(ctx, 4, Some(9), false, &mut collect)?;
+                }
+                let counts = observed.finish();
+                if streaming {
+                    assert_eq!(counts.sort_covered_batches, 1);
+                    assert_eq!(counts.sort_covered_pages, input.len().div_ceil(128) as u64);
+                    assert_eq!(counts.sort_streaming_prefix_rows_copied, 9);
+                } else {
+                    assert_eq!(counts.sort_retained_ordinals, 9);
+                    assert_eq!(counts.sort_payload_rows_validated, 9);
+                }
+                assert_eq!(
+                    winners,
+                    reference[..9]
+                        .iter()
+                        .map(|i| (*i * 37) % 4291)
+                        .collect::<Vec<_>>()
+                );
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn resident_batch_proof_requires_the_exact_physical_fields_and_preserves_key_errors() {
     let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
     let token = CancellationToken::default();
     let memory = session.shared_memory_pool();
@@ -95,15 +193,15 @@ fn integer_batch_proof_requires_the_exact_physical_fields_and_preserves_key_erro
             let keys = || PrimitiveArray::from_iter(0_u64..4097).into_array();
             let valid = record(keys(), keys());
             let binding = spec(&valid, &["order"]);
-            assert!(native_payload::prove_integer_record(
+            assert!(native_payload::prove_resident_record(
                 &valid,
                 &binding.fields,
                 ctx
             )?);
             let mut wrong = binding.fields.clone();
             wrong.swap(0, 2);
-            assert!(!native_payload::prove_integer_record(&valid, &wrong, ctx)?);
-            assert!(!native_payload::prove_integer_record(
+            assert!(!native_payload::prove_resident_record(&valid, &wrong, ctx)?);
+            assert!(!native_payload::prove_resident_record(
                 &valid,
                 &wrong[..2],
                 ctx
@@ -115,7 +213,9 @@ fn integer_batch_proof_requires_the_exact_physical_fields_and_preserves_key_erro
             for payload in [deferred, float] {
                 let input = record(keys(), payload);
                 let fields = spec(&input, &["order"]).fields;
-                assert!(!native_payload::prove_integer_record(&input, &fields, ctx)?);
+                assert!(!native_payload::prove_resident_record(
+                    &input, &fields, ctx
+                )?);
             }
             let mut nullable = vec![Some(5); 4097];
             nullable[4096] = None;
@@ -131,7 +231,7 @@ fn integer_batch_proof_requires_the_exact_physical_fields_and_preserves_key_erro
                     .contains("ORDER BY requires explicit NULLS")
             );
             token.cancel();
-            native_payload::prove_integer_record(&valid, &binding.fields, ctx)
+            native_payload::prove_resident_record(&valid, &binding.fields, ctx)
         })
         .unwrap_err();
     assert!(error.to_string().contains("cancel"));

@@ -23,6 +23,17 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 payload checks on December 29
+
+- [x] [Reuse resident values across selection and ranking](../benchmarks/overall-workload-2026-12-22/shared-filtered-payload-checks/README.md).
+  All 444 answers passed. Parquet saved 1.599 ms from SQL through
+  Arrow and the four inputs saved 291.635 ms. Top-K used 12.8% less
+  engine time. The largest reductions came from wide ORC and IPC
+  calls. Direct Vortex rose by 28.676 ms of engine time overall.
+  The [CPU check](../benchmarks/overall-workload-2026-12-22/worker-scaling-filtered-payload-checks/README.md)
+  verified all 1,332 answers. Four workers averaged 84.5% and
+  automatic ten averaged 68.3%. The 90% target remains open.
+
 #### Item 20 referenced dictionary labels on December 29
 
 - [x] [Bind only referenced labels in each mixed group](../benchmarks/overall-workload-2026-12-22/shared-referenced-labels/README.md).

@@ -25,6 +25,96 @@ mod ipc;
 mod native_file;
 
 #[test]
+fn filtered_ranking_keeps_checked_views_for_clustered_and_scattered_rows() {
+    use super::track_a_tests::with_parallelism;
+    const ROWS: i64 = 32771;
+    for clustered in [false, true] {
+        let selected = |i: i64| {
+            if clustered {
+                i % 8192 < 5000
+            } else {
+                i % 4 != 1
+            }
+        };
+        let label = |i: i64| {
+            (i % 7 != 0).then_some(if i % 11 == 0 {
+                "λ"
+            } else {
+                "longer payload for the filter"
+            })
+        };
+        let score = |i: i64| i * 59 % 239;
+        let batch = RecordBatch::try_new(
+            Arc::new(Schema::new(vec![
+                Field::new("id", DataType::Int64, false),
+                Field::new("score", DataType::Int64, false),
+                Field::new("label", DataType::Utf8, true),
+                Field::new("keep", DataType::Int64, false),
+            ])),
+            vec![
+                Arc::new(Int64Array::from_iter_values(0..ROWS)),
+                Arc::new(Int64Array::from_iter_values((0..ROWS).map(score))),
+                Arc::new(StringArray::from_iter((0..ROWS).map(label))),
+                Arc::new(Int64Array::from_iter_values(
+                    (0..ROWS).map(|i| i64::from(selected(i))),
+                )),
+            ],
+        )
+        .unwrap();
+        let fixture = ParquetFixture::with_batch_rows(batch, EnabledStatistics::Chunk, 8192);
+        let plan = limit(
+            sorted(
+                fixture.scan(&["id", "score", "label"], Some(equal("keep", 1))),
+                vec![
+                    key("score", true, NullOrder::Last),
+                    key("id", false, NullOrder::Last),
+                ],
+            ),
+            7,
+            13,
+        );
+        let mut kept = (0..ROWS).filter(|i| selected(*i)).collect::<Vec<_>>();
+        kept.sort_by_key(|i| (-score(*i), *i));
+        let expected = kept[7..20]
+            .iter()
+            .map(|&i| json!({"id":i,"score":score(i),"label":label(i)}))
+            .collect::<Vec<_>>();
+        for lanes in [1, 4] {
+            let prepared = fixture.prepare_with_policy(&plan, with_parallelism(lanes, 128 << 20));
+            let before = prepared.snapshot().reserved_without_source_segment_cache();
+            for _ in 0..2 {
+                #[cfg(debug_assertions)]
+                let work = crate::local_primitives::native_relational_observation::Session::start();
+                let output = prepared
+                    .collect_jsonl(&CancellationToken::default())
+                    .unwrap();
+                let input = output.execution.input.as_ref().unwrap();
+                assert_eq!(json_rows(&output), expected);
+                assert!(input.end_of_input_observed && input.output_ownership_detached);
+                assert_eq!(input.ranked_sources, 0);
+                assert_eq!(input.ordering_prefix_rows_validated, kept.len() as u64);
+                #[cfg(debug_assertions)]
+                if lanes == 1 {
+                    let work = work.finish();
+                    assert!(
+                        work.payload_validation_resident_rows >= kept.len() as u64
+                            || work.sort_covered_batches > 0,
+                        "clustered {clustered}, resident rows {}, covered batches {}, validated {}",
+                        work.payload_validation_resident_rows,
+                        work.sort_covered_batches,
+                        kept.len()
+                    );
+                }
+            }
+            assert_eq!(
+                prepared.snapshot().reserved_without_source_segment_cache(),
+                before
+            );
+        }
+    }
+}
+
+#[test]
 fn streamed_ordering_compacts_once_per_held_batch_and_preserves_secondary_winners() {
     const BATCH: usize = 8192;
     let count = 3 * BATCH;
