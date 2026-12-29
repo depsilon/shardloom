@@ -671,7 +671,7 @@ impl<'a> Join<'a> {
             }
             if let Some(Summary::Keys(membership)) = &self.summary {
                 let found = match integer {
-                    Some(probe) => probe.entry(row).is_some(),
+                    Some(probe) => probe.entry(row)?.is_some(),
                     None => membership.contains(left, row, context)?,
                 };
                 if self.spec.keep_unpaired_left(found) {
@@ -692,7 +692,7 @@ impl<'a> Join<'a> {
                         counts.join_exact_membership_rows += 1;
                     });
                 }
-                probe.entry(row)
+                probe.entry(row)?
             } else if let Some((keys, view, direct)) = &signed {
                 let key = if let Some(direct) = direct {
                     direct.value(row)

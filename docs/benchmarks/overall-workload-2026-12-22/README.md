@@ -1,7 +1,7 @@
 # Overall workload, December 22
 
-The [sampled grouping build](shared-sampled-group-keys/README.md) is the
-current four-input reference. The [timing table](shared-sampled-group-keys/timings.md)
+The [small interval build](shared-small-join-intervals/README.md) is the
+current four-input reference. The [timing table](shared-small-join-intervals/timings.md)
 covers all 111 statements per input, plus the 109 answers comparable
 across all four engines. Every row below keeps the original timing
 decision and links to its own parent and measurements.
@@ -97,11 +97,19 @@ decision and links to its own parent and measurements.
 | [Integer totals](shared-integer-totals/README.md) | Probe consumers | 5.086711 | 5.492456 | Retain |
 | [Scalar match fold](shared-scalar-match-fold/README.md) | Integer totals | 4.996944 | 5.406176 | Retain |
 | [Sampled group keys](shared-sampled-group-keys/README.md) | Scalar match fold | 4.959838 | 5.368258 | Retain |
+| [Small join intervals](shared-small-join-intervals/README.md) | Sampled group keys | 4.866686 | 5.271353 | Retain |
 
 ### CPU and parallelism
 
-The [sampled grouping build](shared-sampled-group-keys/README.md) is
-the current reference. All 444 answers passed. Parquet saved 37.918 ms
+The [small interval build](shared-small-join-intervals/README.md) is the
+current reference. All 444 answers passed. The Parquet workflow saved
+96.906 ms and the four inputs saved 457.103 ms. The larger join controls
+regressed. The [CPU check](worker-scaling-small-join-intervals/README.md)
+verified 1,332 answers. Four workers averaged 84.7% and automatic ten
+averaged 68.5%.
+
+The [sampled grouping build](shared-sampled-group-keys/README.md)
+passed all 444 answers. Parquet saved 37.918 ms
 and the four inputs saved 128.340 ms. The
 [CPU check](worker-scaling-sampled-group-keys/README.md) verified 1,332
 answers. Four workers averaged 84.9% and automatic ten averaged 68.8%.

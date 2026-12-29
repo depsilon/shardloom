@@ -422,7 +422,7 @@ impl Sequence {
         visit: impl FnOnce(&mut dyn FnMut(i64, usize) -> Result<()>) -> Result<()>,
     ) -> Result<Option<JoinKeys>> {
         context.check_cancelled()?;
-        if self.keys < MIN_KEYS {
+        if self.keys == 0 {
             return Ok(None);
         }
         let first = self
@@ -432,6 +432,11 @@ impl Sequence {
             && let Some(order) = Ordinals::spanning(first, self.last, rows)
         {
             return Ok(Some(JoinKeys::Consecutive(order, rows)));
+        }
+        // Only a stored directory needs to earn its reservation. The
+        // completed interval above already maps a key to its row.
+        if self.keys < MIN_KEYS {
+            return Ok(None);
         }
         let memory = context.memory();
         let starts_bytes = if self.keys == rows {

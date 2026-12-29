@@ -141,6 +141,23 @@ impl<'a> Operand<'a> {
         })
     }
 
+    /// Reuse the same selected and null-extended coordinates for a later
+    /// join key. A different physical type still needs exact key equality.
+    pub(in crate::local_primitives) fn probe(
+        batch: &'a impl super::ProbeRows,
+    ) -> Result<Option<Self>> {
+        let view = batch.first_key()?;
+        match view {
+            KeyView::Direct(_) => Ok(IntegerKey::from_view(view, batch.len())?.map(Self::Flat)),
+            KeyView::Matched { segments, .. } | KeyView::Nullable { segments, .. }
+                if segments.signed_i64() =>
+            {
+                Self::new(view, batch.len()).map(Some)
+            }
+            _ => Ok(None),
+        }
+    }
+
     /// Bind validated signed owners to their original coordinates.
     /// Each matched pair can use these views without a new gather.
     pub(in crate::local_primitives) fn source(
@@ -150,9 +167,7 @@ impl<'a> Operand<'a> {
         if let Some(key) = parts.single() {
             return Ok(IntegerKey::from_view(KeyView::Direct(key), rows)?.map(Self::Flat));
         }
-        Ok(parts.columns().all(|key| {
-            matches!(key, KeyColumn::Numeric(owner) if owner.i64_values_with_validity().is_some())
-        }).then_some(Self::Source(parts)))
+        Ok(parts.signed_i64().then_some(Self::Source(parts)))
     }
 
     #[inline]

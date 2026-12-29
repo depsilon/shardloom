@@ -193,7 +193,7 @@ impl RowIndex {
     ) -> Result<Option<Ordinals>> {
         cancellation.check()?;
         let entries = &self.entries;
-        if entries.len() < FILTER_MIN_KEYS {
+        if entries.len() == 0 {
             return Ok(None);
         }
         let Some(first) = key(entries.at(0).first)? else {
@@ -297,7 +297,6 @@ impl RowIndex {
         work.runtime_filter.considered = 1;
         let count = if let JoinKeys::Consecutive(order, rows) = keys {
             if self.unique_rows() != 0
-                || rows < FILTER_MIN_KEYS
                 || Ordinals::spanning(order.first, order.last, rows).is_none()
             {
                 return Err(failed());
@@ -309,14 +308,16 @@ impl RowIndex {
             self.unique_rows()
         };
         work.runtime_filter.build_keys = count as u64;
-        if count < FILTER_MIN_KEYS {
-            work.runtime_filter.declined_small = 1;
-        } else if let JoinKeys::Membership(Some(ordinals))
+        // An exact interval borrows the existing entry order and has
+        // no per-key allocation. Keep the size gate for Bloom storage.
+        if let JoinKeys::Membership(Some(ordinals))
         | JoinKeys::Rows(Some(ordinals))
         | JoinKeys::Consecutive(ordinals, _) = keys
         {
             state.filter = Some(Arc::new(ProbeMembership::Ordinals(ordinals)));
             work.runtime_filter.admitted = 1;
+        } else if count < FILTER_MIN_KEYS {
+            work.runtime_filter.declined_small = 1;
         } else {
             state.filter = self.build_bloom(cancellation)?;
             if let Some(ProbeMembership::Bloom(filter)) = state.filter.as_deref() {

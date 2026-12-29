@@ -20,6 +20,7 @@ struct KeySegment {
 pub(in crate::local_primitives) struct SegmentedKeys {
     segments: ReservedVec<KeySegment>,
     positions: SegmentPositions,
+    signed_i64: bool,
 }
 
 impl SegmentedKeys {
@@ -31,6 +32,7 @@ impl SegmentedKeys {
             ReservedVec::try_with_capacity(memory, capacity)?.map(|segments| Self {
                 segments,
                 positions: SegmentPositions::default(),
+                signed_i64: true,
             }),
         )
     }
@@ -53,13 +55,21 @@ impl SegmentedKeys {
         let length = selection
             .as_ref()
             .map_or_else(|| values.len(), LocalSelection::len);
+        let signed = matches!(&values, KeyColumn::Numeric(owner) if owner.i64_values_with_validity().is_some());
         self.segments.push(KeySegment {
             start,
             values,
             selection,
         })?;
+        self.signed_i64 &= signed;
         self.positions.observe(index, start, length);
         Ok(())
+    }
+
+    // Bind this physical proof once as the source is built. Repeated
+    // match pages can share it without scanning all earlier segments.
+    pub(in crate::local_primitives) fn signed_i64(&self) -> bool {
+        self.signed_i64
     }
 
     pub(in crate::local_primitives) fn columns(&self) -> impl Iterator<Item = &KeyColumn> {

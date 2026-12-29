@@ -7,7 +7,7 @@ use super::super::{
         Ordinals,
         integer::{Admission, Directory, representative},
     },
-    native_relational_matches::{IntegerKey, ProbeRows},
+    native_relational_matches::{IntegerKey, Operand, ProbeRows},
 };
 use super::{DType, Kind, NativeExecutionContext, Result, RowIndex, Spec, Table};
 
@@ -151,7 +151,7 @@ impl State {
         };
         // A changed physical key domain retains ordinary native lookup for
         // that batch. It never reconstructs or mutates the completed directory.
-        let Some(key) = IntegerKey::bind(left)? else {
+        let Some(key) = Operand::probe(left)? else {
             return Ok(None);
         };
         Ok(Some(Probe {
@@ -165,14 +165,14 @@ impl State {
 
 pub(super) struct Probe<'a> {
     directory: &'a Directory,
-    key: IntegerKey<'a>,
+    key: Operand<'a>,
     #[cfg(test)]
     work: std::cell::Cell<(u64, u64, u64)>,
 }
 
 impl Probe<'_> {
-    pub(super) fn entry(&self, row: usize) -> Option<usize> {
-        let value = self.key.value(row);
+    pub(super) fn entry(&self, row: usize) -> Result<Option<usize>> {
+        let value = self.key.value(row)?;
         let entry = value.and_then(|value| self.directory.entry(value));
         #[cfg(test)]
         {
@@ -183,7 +183,7 @@ impl Probe<'_> {
                 matches + u64::from(entry.is_some()),
             ));
         }
-        entry
+        Ok(entry)
     }
 }
 
