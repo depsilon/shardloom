@@ -60,6 +60,182 @@ fn decimal_key_selection_preserves_unobserved_bits_and_credits() {
 }
 
 #[test]
+fn selected_decimal_masks_apply_before_precision_for_copies_keys_and_validation() {
+    use vortex::{
+        array::arrays::{DictArray, FilterArray, SliceArray},
+        buffer::Buffer,
+        mask::Mask,
+    };
+    let dtype = DecimalDType::new(2, 0);
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let token = CancellationToken::default();
+    session
+        .with_native_execution_context(&token, |context| {
+            let memory = context.memory();
+            let before = memory.snapshot().reserved_bytes;
+            // Both a physically hidden value and an unselected filtered row
+            // would fail conversion to the precision's canonical width.
+            let raw = crate::native_provider_memory::decimal::fixture(
+                Buffer::from(vec![i128::MAX, 11, 12, i128::MIN, 21, 22, 10_000, 32]),
+                dtype,
+                Validity::NonNullable,
+            );
+            let mask = Mask::from_iter([false, true, false, true, false, true, true, true]);
+            let filter = FilterArray::try_new(raw, mask).unwrap().into_array();
+            let slice = SliceArray::try_new(filter.clone(), 1..5)
+                .unwrap()
+                .into_array();
+            let wrapped = ChunkedArray::try_new(vec![slice], filter.dtype().clone())
+                .unwrap()
+                .into_array();
+            let selected = DictArray::try_new(
+                PrimitiveArray::from_iter([1_u16, 3, 1, 1]).into_array(),
+                wrapped.clone(),
+            )
+            .unwrap()
+            .into_array();
+            let mut exec = context.native_session().create_execution_ctx();
+            for (source, indexed) in [(&wrapped, true), (&selected, false)] {
+                let indices = index_array(4, false, context, |i| Ok(Some([1, 3, 1, 1][i])))?;
+                let gather = indexed.then_some(&indices);
+                #[cfg(debug_assertions)]
+                let observation =
+                    crate::local_primitives::native_relational_observation::Session::start();
+                let out = take(source, gather, source.dtype(), context)?;
+                assert_eq!(
+                    Leaf::bind(&out).unwrap().buffer::<i128>().as_slice(),
+                    &[22, 32, 22, 22]
+                );
+                validate_selection(source, gather, source.dtype(), context)?;
+                #[cfg(debug_assertions)]
+                assert_eq!(observation.finish().decimal_provider_calls, 0);
+            }
+            let key = decimal_key(&selected, &mut exec, memory, context.cancellation())?;
+            assert_eq!(key.buffer::<i128>().as_slice(), &[22, 32, 22, 22]);
+            drop(key);
+            let bad = index_array(3, false, context, |i| Ok(Some([3, 2, 0][i])))?;
+            let private = take_with_policy(
+                &wrapped,
+                &bad,
+                wrapped.dtype(),
+                CopyPolicy::PreserveUnobserved,
+                context,
+            )?;
+            assert_eq!(
+                Leaf::bind(&private).unwrap().buffer::<i128>().as_slice(),
+                &[32, 10_000, i128::MIN]
+            );
+            drop(private);
+            let error = take(&wrapped, &bad, wrapped.dtype(), context)
+                .err()
+                .unwrap();
+            assert!(error.to_string().contains("precision"), "{error}");
+            let check = validate_selection(&wrapped, &bad, wrapped.dtype(), context).unwrap_err();
+            assert_eq!(error.to_string(), check.to_string());
+            drop(bad);
+            assert_eq!(memory.snapshot().reserved_bytes, before);
+            let cancelled = CancellationToken::default();
+            cancelled.cancel();
+            assert!(matches!(
+                decimal_key(&selected, &mut exec, memory, &cancelled),
+                Err(shardloom_core::ShardLoomError::Cancelled(_))
+            ));
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn selected_decimal_masks_map_offset_bits_in_encounter_order_without_new_indices() {
+    use vortex::mask::Mask;
+    let rows = 325;
+    let truth = |i: usize| i % 11 == 2 || i % 9 == 4;
+    let mask = Mask::from_iter((0..rows + 13).map(truth)).slice(13..);
+    let expected = (0..rows).filter(|i| truth(i + 13)).collect::<Vec<_>>();
+    let len = expected.len();
+    assert!(mask.values().unwrap().cached_indices().is_none());
+    for cached in [false, true] {
+        if cached {
+            let _ = mask.indices();
+        }
+        let mut position = decimal::filter_positions(&mask, rows, len).unwrap();
+        for i in
+            (0..len)
+                .chain((0..len).rev())
+                .chain([9, 2, 3, 3, 4, 17, 18, 33, 34, 0, 1, len - 1])
+        {
+            assert_eq!(position(i).unwrap(), expected[i]);
+        }
+        assert!(position(len).is_err());
+        assert_eq!(mask.values().unwrap().cached_indices().is_some(), cached);
+    }
+    assert!(decimal::filter_positions(&mask, rows - 1, len).is_err());
+    assert!(decimal::filter_positions(&mask, rows, len + 1).is_err());
+    assert_eq!(
+        decimal::filter_positions(&Mask::new_true(3), 3, 3).unwrap()(2).unwrap(),
+        2
+    );
+    assert!(decimal::filter_positions(&Mask::new_false(3), 3, 0).unwrap()(0).is_err());
+}
+
+#[test]
+fn selected_decimal_masks_respect_nested_nullable_storage_and_missing_positions() {
+    use vortex::{array::arrays::FilterArray, buffer::Buffer, mask::Mask};
+    let raw = crate::native_provider_memory::decimal::fixture(
+        Buffer::from(vec![i128::MAX, 16, i128::MIN, 128, 41, 42]),
+        DecimalDType::new(2, 0),
+        Validity::from_iter([true, true, false, true, true, true]),
+    );
+    let first = FilterArray::try_new(raw, Mask::from_iter([false, true, true, true, true, false]))
+        .unwrap()
+        .into_array();
+    let column = FilterArray::try_new(first, Mask::from_iter([true, true, false, true]))
+        .unwrap()
+        .into_array();
+    let session = ResidentVortexSession::new(2 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let mut execution = context.native_session().create_execution_ctx();
+            let key = decimal_key(
+                &column,
+                &mut execution,
+                context.memory(),
+                context.cancellation(),
+            )?;
+            assert_eq!(key.buffer::<i128>().as_slice(), &[16, 0, 41]);
+            let present = key
+                .validity()
+                .unwrap()
+                .execute_mask(3, &mut execution)
+                .unwrap();
+            assert_eq!(present.iter().collect::<Vec<_>>(), [true, false, true]);
+            validate_selection(&column, None, column.dtype(), context)?;
+            let rows = index_array(5, true, context, |row| {
+                Ok([Some(2), None, Some(0), Some(1), Some(2)][row])
+            })?;
+            let copied = take(&column, &rows, column.dtype(), context)?;
+            let valid = copied
+                .validity()
+                .unwrap()
+                .execute_mask(5, &mut execution)
+                .unwrap();
+            assert_eq!(
+                valid.iter().collect::<Vec<_>>(),
+                [true, false, true, false, true]
+            );
+            assert_eq!(
+                Leaf::bind(&copied).unwrap().buffer::<i128>().as_slice(),
+                &[41, 0, 16, 0, 41]
+            );
+            validate_selection(&column, &rows, column.dtype(), context)?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn decimal_filter_slice_skips_hidden_errors_and_keeps_raw_width() {
     use vortex::{
         array::arrays::{FilterArray, SliceArray},

@@ -4,6 +4,142 @@
 use super::*;
 
 #[test]
+fn projected_build_compacts_one_native_owner_or_keeps_the_complete_original() {
+    use crate::local_primitives::{
+        logical_field_from_native_array,
+        native_relational_index::{Ordinals, ProbeMembership},
+        native_relational_probe_filter::ProbeRuntimeFilter,
+    };
+    use vortex::array::arrays::Primitive;
+    let session = ResidentVortexSession::new(8 << 20, 2).unwrap();
+    let token = CancellationToken::default();
+    session
+        .with_native_execution_context(&token, |ctx| {
+            let filter = ProbeRuntimeFilter {
+                probe_columns: vec!["n".into()],
+                empty_build: false,
+                key_predicate: None,
+                membership: Some(Arc::new(ProbeMembership::Ordinals(
+                    Ordinals::spanning(1, 2, 2).unwrap(),
+                ))),
+            };
+            let initial = ctx.memory().snapshot();
+            let values = PrimitiveArray::from_iter([7_i64, 2, 4, 1, 5, 1, 8, 9]).into_array();
+            let record = single("n", values);
+            for retention in [BuildRetention::Native, BuildRetention::Detach] {
+                let (held, detached) = retention
+                    .hold_selected(record.clone(), Some(&filter), ctx, |_| false)?
+                    .unwrap();
+                assert!(detached);
+                let keys = logical_field_from_native_array(&held, "n")?;
+                assert_eq!(
+                    keys.as_opt::<Primitive>().unwrap().as_slice::<i64>(),
+                    &[2, 1, 1]
+                );
+                assert!(ctx.memory().snapshot().reserved_bytes > initial.reserved_bytes);
+                drop((keys, held));
+                assert_eq!(
+                    ctx.memory().snapshot().reserved_bytes,
+                    initial.reserved_bytes
+                );
+                let empty = single("n", PrimitiveArray::from_iter([8_i64, 9]).into_array());
+                assert!(
+                    retention
+                        .hold_selected(empty, Some(&filter), ctx, |_| false)?
+                        .is_none()
+                );
+            }
+            for data in [[1_i64, 2, 2, 9], [1, 1, 2, 2]] {
+                let dense = single("n", PrimitiveArray::from_iter(data).into_array());
+                let (held, detached) = BuildRetention::Native
+                    .hold_selected(dense, Some(&filter), ctx, |_| false)?
+                    .unwrap();
+                assert!(!detached);
+                assert_eq!(held.len(), data.len());
+            }
+            // A declined optional mask keeps every value for the ordinary join.
+            let lease = ctx
+                .memory()
+                .reserve(initial.limit_bytes - initial.reserved_bytes - 128)?;
+            let (held, detached) = BuildRetention::Native
+                .hold_selected(record, Some(&filter), ctx, |_| false)?
+                .unwrap();
+            assert!(!detached);
+            assert_eq!(held.len(), 8);
+            drop((held, lease));
+            let current = ctx.memory().snapshot();
+            assert_eq!(current.reserved_bytes, initial.reserved_bytes);
+            assert_eq!(current.denied_reservations, initial.denied_reservations);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn projected_build_preserves_unobserved_native_decimals_and_checks_reader_values() {
+    use crate::{
+        local_primitives::{
+            logical_field_from_native_array,
+            native_relational_index::{Ordinals, ProbeMembership},
+            native_relational_probe_filter::ProbeRuntimeFilter,
+        },
+        native_provider_memory::decimal::Leaf,
+    };
+    use vortex::{
+        array::{arrays::StructArray, dtype::DecimalDType},
+        encodings::decimal_byte_parts::DecimalByteParts,
+    };
+    let session = ResidentVortexSession::new(8 << 20, 2).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            let keys = PrimitiveArray::from_iter([3_i64, 2, 4, 1, 3, 8]).into_array();
+            let amounts = DecimalByteParts::try_new(
+                PrimitiveArray::from_iter([110_i8, -9, 11, 120, 3, 22]).into_array(),
+                DecimalDType::new(2, 0),
+            )
+            .unwrap()
+            .into_array();
+            let record = StructArray::from_fields(&[("n", keys), ("amount", amounts)])
+                .unwrap()
+                .into_array();
+            let filter = ProbeRuntimeFilter {
+                probe_columns: vec!["n".into()],
+                empty_build: false,
+                key_predicate: None,
+                membership: Some(Arc::new(ProbeMembership::Ordinals(
+                    Ordinals::spanning(1, 2, 2).unwrap(),
+                ))),
+            };
+            let before = ctx.memory().snapshot().reserved_bytes;
+            let (held, detached) = BuildRetention::Native
+                .hold_selected(record.clone(), Some(&filter), ctx, |_| false)?
+                .unwrap();
+            assert!(detached);
+            let amounts = logical_field_from_native_array(&held, "amount")?;
+            let stored = Leaf::bind(&amounts).expect("stored decimal");
+            assert_eq!(stored.buffer::<i128>().as_slice(), &[-9, 120]);
+            drop((stored, amounts, held));
+            assert_eq!(ctx.memory().snapshot().reserved_bytes, before);
+            let error = BuildRetention::Detach
+                .hold_selected(record.clone(), Some(&filter), ctx, |_| false)
+                .unwrap_err();
+            assert!(error.to_string().contains("120"), "{error}");
+            // An existing replay owner alone can lend the complete native input.
+            let (original, detached) = BuildRetention::Replay(7)
+                .hold_selected(record, Some(&filter), ctx, |owner| owner == 7)?
+                .unwrap();
+            assert!(!detached);
+            assert_eq!(original.len(), 6);
+            drop(original);
+            assert_eq!(ctx.memory().snapshot().reserved_bytes, before);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn only_the_bound_replay_can_lend_a_record_and_the_schema_credit_follows_it() {
     let session = ResidentVortexSession::new(16 << 20, 2).unwrap();
     let cancel = CancellationToken::default();

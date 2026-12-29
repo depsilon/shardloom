@@ -99,19 +99,27 @@ pub(super) fn intake_validated(dtype: &DType) -> bool {
 }
 
 fn validated_input(prepared: &PreparedVortexRelational, node: &Node, probe: bool) -> bool {
+    if probe && matches!(node.semantic_kind(), NodeKind::Join { .. }) {
+        // A previous join validates its own input in declaration order.
+        return node.fields.iter().all(|(_, dtype)| intake_validated(dtype));
+    }
+    validated_scan(prepared, node.semantic_kind(), &node.fields)
+}
+
+pub(super) fn validated_scan(
+    prepared: &PreparedVortexRelational,
+    kind: &NodeKind,
+    fields: &[(String, DType)],
+) -> bool {
     let NodeKind::Scan {
         source,
         plan,
         columns,
         residual: None,
         ..
-    } = node.semantic_kind()
+    } = kind
     else {
-        // A previous join still validates its own input in declaration order.
-        // Build filters are limited to direct scans.
-        return probe
-            && matches!(node.semantic_kind(), NodeKind::Join { .. })
-            && node.fields.iter().all(|(_, dtype)| intake_validated(dtype));
+        return false;
     };
     if plan.source_order_limit.is_some()
         || plan.residual_predicate.is_some()
@@ -125,14 +133,14 @@ fn validated_input(prepared: &PreparedVortexRelational, node: &Node, probe: bool
                 .batch_sources
                 .get(*index)
                 .is_some_and(|source| !source.external())
-                && node.fields.iter().all(|(_, dtype)| intake_validated(dtype))
+                && fields.iter().all(|(_, dtype)| intake_validated(dtype))
         }
         ScanSource::File(index) => {
             let Some(file) = prepared.sources.get(*index) else {
                 return false;
             };
             let file = file.file();
-            node.fields.iter().enumerate().all(|(i, (name, dtype))| {
+            fields.iter().enumerate().all(|(i, (name, dtype))| {
                 columns.get(i) == Some(name)
                     && (safe_storage(dtype)
                         || matches!(dtype, DType::Decimal(..))

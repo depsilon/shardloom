@@ -416,6 +416,27 @@ impl<'a> Join<'a> {
         Ok(())
     }
 
+    /// Only a completed retained build owns every projected value. A
+    /// multiplicity-only summary cannot prove another column's domain.
+    pub(super) fn projected_filter(
+        &self,
+        column: &str,
+        target: &str,
+        target_rows: Option<u64>,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Option<super::native_relational_probe_filter::ProbeRuntimeFilter>> {
+        if !self.build_finished || self.summary.is_some() || self.spec.kind != Kind::Inner {
+            return Ok(None);
+        }
+        super::native_relational_probe_filter::projected_membership(
+            &self.right,
+            column,
+            target,
+            target_rows,
+            context,
+        )
+    }
+
     pub(super) fn probe_runtime_filters(
         &self,
         context: &NativeExecutionContext<'_>,

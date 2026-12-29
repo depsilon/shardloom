@@ -5,11 +5,13 @@ use super::super::{BuildRetention, add, join_stage::Execution, native_pipeline};
 use super::{ArrayRef, Join, NativeExecutionContext, Node, Operator, Result, ScanBatch, ScanPath};
 use crate::local_primitives::{
     native_relational_index::PositionParts, native_relational_join::BuildRange,
+    native_relational_probe_filter::ProbeRuntimeFilter,
 };
 
 struct Build {
     keys: Vec<String>,
     retention: BuildRetention,
+    filter: Option<ProbeRuntimeFilter>,
 }
 
 struct Partial {
@@ -50,9 +52,14 @@ impl Operator for Build {
         if array.is_empty() {
             return Ok(());
         }
-        let (held, detached) = self
-            .retention
-            .hold(array, context, |index| resident == Some(index))?;
+        let Some((held, detached)) =
+            self.retention
+                .hold_selected(array, self.filter.as_ref(), context, |index| {
+                    resident == Some(index)
+                })?
+        else {
+            return Ok(());
+        };
         let rows = held.len() as u64;
         state.range.push(held, &self.keys, context)?;
         if detached {
@@ -70,6 +77,7 @@ pub(in crate::local_primitives::prepared_relational) fn try_build_records(
     right: &Node,
     join: &mut Join<'_>,
     retention: BuildRetention,
+    filter: Option<&ProbeRuntimeFilter>,
 ) -> Result<bool> {
     let context = stage.context;
     let Some(keys) = join.range_keys(&right.fields) else {
@@ -106,6 +114,7 @@ pub(in crate::local_primitives::prepared_relational) fn try_build_records(
     let build = Build {
         keys: keys.to_vec(),
         retention,
+        filter: filter.cloned(),
     };
     let mut parts = PositionParts::new(admitted.ranges.task_count(), context)?;
     native_pipeline::record_operator(metrics)?;

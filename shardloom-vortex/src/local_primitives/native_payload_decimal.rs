@@ -271,6 +271,58 @@ fn out_of_bounds() -> shardloom_core::ShardLoomError {
     failed("private decimal index exceeds its native owner")
 }
 
+/// Map visible ordinals without widening the child or filling the mask's
+/// uncredited index cache. Reuse an existing cache, otherwise stream adjacent
+/// ranks and use native bit selection for jumps and reversals.
+pub(super) fn filter_positions(
+    mask: &vortex::mask::Mask,
+    child: usize,
+    rows: usize,
+) -> Result<impl FnMut(usize) -> Result<usize> + '_> {
+    if mask.len() != child || mask.true_count() != rows {
+        return Err(failed("decimal selection changed dtype or row count"));
+    }
+    let values = mask.values();
+    let cached = values.and_then(|v| v.cached_indices());
+    let bits = values.map(|v| v.bit_buffer().as_view());
+    let mut stream = bits.map(|b| b.set_indices());
+    let mut base = 0;
+    let mut next = 0;
+    let mut last = 0;
+    Ok(move |rank| {
+        if rank >= rows {
+            return Err(out_of_bounds());
+        }
+        if let Some(indices) = cached {
+            return indices
+                .get(rank)
+                .copied()
+                .filter(|&i| i < child)
+                .ok_or_else(out_of_bounds);
+        }
+        let (Some(bits), Some(iter)) = (bits, &mut stream) else {
+            // No values buffer means all true or all false. The latter
+            // has no in-bounds rank.
+            return Ok(rank);
+        };
+        if rank == next {
+            last = base + iter.next().ok_or_else(out_of_bounds)?;
+        } else if rank + 1 != next {
+            // A forward jump can skip the already consumed prefix.
+            let (start, skip) = if rank > next && next > 0 {
+                (last + 1, rank - next)
+            } else {
+                (0, rank)
+            };
+            last = start + bits.slice(start..).select(skip).ok_or_else(out_of_bounds)?;
+            base = last + 1;
+            *iter = bits.slice(base..).set_indices();
+        }
+        next = rank + 1;
+        Ok(last)
+    })
+}
+
 struct DecimalCopy<'a> {
     rows: Rows<'a>,
     dtype: &'a DType,
@@ -281,41 +333,19 @@ struct DecimalCopy<'a> {
 
 impl DecimalCopy<'_> {
     fn selected(self, leaf: &ArrayRef, range: std::ops::Range<usize>) -> Result<Option<ArrayRef>> {
-        let Self {
-            rows, dtype, scope, ..
-        } = self;
+        let dtype = self.dtype;
+        #[cfg(all(test, debug_assertions))]
+        let rows = self.rows;
         let len = range.len();
         if let Some(filter) = leaf.as_opt::<Filter>()
-            && let Rows::All(n) = rows
-            && n == len
             && filter.child().dtype() == dtype
             && let Some(values) = span(filter.child())
         {
-            let mask = filter.filter_mask();
-            if mask.len() != values.len() || mask.true_count() != leaf.len() {
-                return Err(failed("decimal selection changed dtype or row count"));
-            }
-            // Avoid materializing a second position vector or a decimal
-            // provider result. Only selected, visible values are observed.
-            let mut bits = mask.iter().enumerate();
-            let mut skip = range.start;
-            let array = self.write(n, |_| {
-                for (index, keep) in bits.by_ref() {
-                    if index.is_multiple_of(CHECK_INTERVAL) {
-                        scope.check_cancelled()?;
-                    }
-                    if keep {
-                        if skip == 0 {
-                            return Ok(values[index]);
-                        }
-                        skip -= 1;
-                    }
-                }
-                Err(out_of_bounds())
-            })?;
+            let mut position = filter_positions(filter.filter_mask(), values.len(), leaf.len())?;
+            let array = self.write(len, |i| Ok(values[position(range.start + i)?]))?;
             #[cfg(all(test, debug_assertions))]
             crate::local_primitives::native_relational_observation::record(|counts| {
-                counts.decimal_filter_rows += n as u64;
+                counts.decimal_filter_rows += rows.len() as u64;
             });
             return Ok(Some(array));
         }
@@ -326,7 +356,22 @@ impl DecimalCopy<'_> {
             if dict.values().dtype() != dtype {
                 return Ok(None);
             }
-            let Some(values) = span(dict.values()) else {
+            let Some((owner, visible)) = super::resident_leaf(dict.values()) else {
+                return Ok(None);
+            };
+            if owner.dtype() != dtype || visible.len() != dict.values().len() {
+                return Ok(None);
+            }
+            let filter = owner.as_opt::<Filter>();
+            let (values, mut positions) = if let Some(ref filter) = filter {
+                let Some(values) = span(filter.child()) else {
+                    return Ok(None);
+                };
+                let positions = filter_positions(filter.filter_mask(), values.len(), owner.len())?;
+                (values, Some(positions))
+            } else if let Some(values) = coefficients(&owner) {
+                (values, None)
+            } else {
                 return Ok(None);
             };
             // A take refers to positions in the original owner. Compose the
@@ -337,7 +382,15 @@ impl DecimalCopy<'_> {
                 self.write(len, |position| {
                     let index = usize::try_from(i128::from(indices[range.start + position]))
                         .map_err(|_| failed("private decimal dictionary index is invalid"))?;
-                    values.get(index).copied().ok_or_else(out_of_bounds)
+                    if index >= visible.len() {
+                        return Err(out_of_bounds());
+                    }
+                    let row = visible.start + index;
+                    let physical = match &mut positions {
+                        Some(position) => position(row)?,
+                        None => row,
+                    };
+                    values.get(physical).copied().ok_or_else(out_of_bounds)
                 })
             })?;
             #[cfg(all(test, debug_assertions))]

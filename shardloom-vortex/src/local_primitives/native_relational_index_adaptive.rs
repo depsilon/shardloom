@@ -47,6 +47,12 @@ pub(crate) enum ProbeMembership {
     Bloom(ProbeBloomFilter),
     Ordinals(Ordinals),
     Runs(Arc<Runs>),
+    /// A second key from a completed table. The interval maps values to
+    /// bits only. Neither its endpoints nor the bits identify build rows.
+    Covered {
+        range: Ordinals,
+        bits: vortex::buffer::BitBuffer,
+    },
 }
 
 pub(crate) struct ProbeBloomFilter {

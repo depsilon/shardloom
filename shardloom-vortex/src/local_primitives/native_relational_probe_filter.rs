@@ -111,7 +111,9 @@ impl ProbeRuntimeFilter {
                         field(name).is_some_and(|column| is_infallible_key_dtype(&column))
                     })
             }
-            ProbeMembership::Ordinals(_) | ProbeMembership::Runs(_) => {
+            ProbeMembership::Ordinals(_)
+            | ProbeMembership::Runs(_)
+            | ProbeMembership::Covered { .. } => {
                 matches!(self.probe_columns.as_slice(), [name] if matches!(field(name), Some(DType::Primitive(PType::I64, _))))
             }
         };
@@ -199,6 +201,102 @@ impl BuildKeys for Table {
     }
 }
 
+/// Borrow a second signed field from the sealed table. The endpoints are
+/// only an allocation proposal. Validate every non-null key against that
+/// proposal before publishing any bit, even across batch boundaries.
+pub(super) fn projected_membership(
+    table: &Table,
+    column: &str,
+    target: &str,
+    target_rows: Option<u64>,
+    context: &NativeExecutionContext<'_>,
+) -> Result<Option<ProbeRuntimeFilter>> {
+    use super::native_relational_index::integer::MIN_KEYS;
+    let rows = table.rows();
+    if rows < MIN_KEYS || target_rows.is_some_and(|n| rows as u64 > n / 4) {
+        return Ok(None);
+    }
+    context.check_cancelled()?;
+    // A temporary signed view can need a decoded page and validity.
+    // Check the largest page before even binding the two endpoints.
+    let page = table
+        .batches()
+        .map(|(_, batch)| batch.array.len())
+        .max()
+        .unwrap_or(0);
+    let scratch = (page as u64)
+        .saturating_mul(16)
+        .saturating_add(size_of::<super::native_relational_keys::KeyColumn>() as u64);
+    if !crate::owned_buffers::has_headroom(context.memory(), scratch) {
+        return Ok(None);
+    }
+    let names = [column.to_owned()];
+    let bind = |batch: &Batch| Batch::for_ordering(batch.array.clone(), &names, context);
+    let endpoint = |row| -> Result<Option<i64>> {
+        let (batch, offset) = table.locate_batch(row)?;
+        let view = bind(batch)?;
+        Ok(IntegerKey::bind(&view)?.and_then(|key| key.value(offset)))
+    };
+    let (Some(first), Some(last)) = (endpoint(0)?, endpoint(rows - 1)?) else {
+        return Ok(None);
+    };
+    let Some(span) = usize::try_from(first.abs_diff(last))
+        .ok()
+        .and_then(|n| n.checked_add(1))
+    else {
+        return Ok(None);
+    };
+    // Reject dense populations. Never spend more than four signed key
+    // widths per row or break into the normal working-set reservation.
+    let bytes = span.div_ceil(8);
+    if rows > span / 4
+        || bytes > rows.saturating_mul(4 * size_of::<i64>())
+        || !crate::owned_buffers::has_headroom(
+            context.memory(),
+            scratch.saturating_add(bytes as u64),
+        )
+    {
+        return Ok(None);
+    }
+    let Some(range) = Ordinals::spanning(first, last, span) else {
+        return Ok(None);
+    };
+    let Some(mut storage) = ReservedVec::try_with_capacity(context.memory(), bytes)? else {
+        return Ok(None);
+    };
+    storage.values.resize(bytes, 0u8);
+    let mut bits = BitBufferMutView::new(&mut storage.values, span);
+    for (_, batch) in table.batches() {
+        context.check_cancelled()?;
+        let view = bind(batch)?;
+        let Some(keys) = IntegerKey::bind(&view)? else {
+            return Ok(None);
+        };
+        for row in 0..batch.array.len() {
+            if row.is_multiple_of(1024) {
+                context.check_cancelled()?;
+            }
+            if let Some(value) = keys.value(row) {
+                let Some(bit) = range.entry(value) else {
+                    return Ok(None);
+                };
+                bits.set(bit);
+            }
+        }
+    }
+    let (bytes, lease) = storage.into_parts();
+    let owner = crate::owned_buffers::retain_credit(bytes.into(), lease);
+    Ok(Some(ProbeRuntimeFilter {
+        probe_columns: vec![target.to_owned()],
+        empty_build: false,
+        key_predicate: None,
+        membership: Some(Arc::new(ProbeMembership::Covered {
+            range,
+            bits: BitBuffer::new(owner, span),
+        })),
+    }))
+}
+
 pub(super) fn build_probe_filters<'a>(
     kind: Kind,
     has_asof: bool,
@@ -267,7 +365,9 @@ impl<'a> ProbeTest<'a> {
     fn bind(batch: &'a Batch, membership: &'a ProbeMembership) -> Result<Option<Self>> {
         Ok(match membership {
             ProbeMembership::Bloom(bloom) => Some(Self::Hash(batch, bloom)),
-            ProbeMembership::Ordinals(_) | ProbeMembership::Runs(_) => {
+            ProbeMembership::Ordinals(_)
+            | ProbeMembership::Runs(_)
+            | ProbeMembership::Covered { .. } => {
                 IntegerKey::bind(batch)?.map(|key| Self::Signed(key, membership))
             }
         })
@@ -282,6 +382,9 @@ impl<'a> ProbeTest<'a> {
                 Ok(key.value(row).is_some_and(|value| match membership {
                     ProbeMembership::Ordinals(order) => order.entry(value).is_some(),
                     ProbeMembership::Runs(runs) => runs.entry(value).is_some(),
+                    ProbeMembership::Covered { range, bits } => {
+                        range.entry(value).is_some_and(|i| bits.value(i))
+                    }
                     ProbeMembership::Bloom(_) => {
                         unreachable!("signed membership requires ordered keys")
                     }
@@ -1092,6 +1195,92 @@ mod tests {
             assert!(
                 apply_membership_mask(&array, &filters, Some(Mask::new_true(2)), context).is_err()
             );
+        });
+    }
+
+    fn projected_table(values: &[Option<i64>], context: &NativeExecutionContext<'_>) -> Table {
+        let mut table = Table::new(context.memory()).unwrap();
+        for page in values.chunks(65) {
+            let batch = Batch::new(i64_struct("p", page), &[], context).unwrap();
+            table.push(batch).unwrap();
+        }
+        table
+    }
+
+    #[test]
+    fn projected_membership_validates_the_entire_interval_before_publishing() {
+        with_context(|context| {
+            let mut keys: Vec<_> = (0..129).map(|i| Some(8 * i - 512)).collect();
+            keys[4] = None;
+            keys[64] = keys[63];
+            keys.swap(2, 101);
+            for _ in 0..2 {
+                let table = projected_table(&keys, context);
+                let before = context.memory().snapshot().reserved_bytes;
+                let filter = projected_membership(&table, "p", "fk", Some(16384), context)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(filter.probe_columns, ["fk"]);
+                assert!(filter.key_predicate.is_none());
+                assert_eq!(context.memory().snapshot().reserved_bytes, before + 129);
+                let probe: Vec<_> = (-513..=514).map(Some).chain([None]).collect();
+                let array = i64_struct("fk", &probe);
+                let mask =
+                    apply_membership_mask(&array, std::slice::from_ref(&filter), None, context)
+                        .unwrap()
+                        .into_mask();
+                for (row, v) in probe.iter().enumerate() {
+                    assert_eq!(mask.value(row), v.is_some() && keys.contains(v));
+                }
+                drop(mask);
+                drop(filter);
+                assert_eq!(context.memory().snapshot().reserved_bytes, before);
+                keys.reverse();
+            }
+            for (row, replacement) in [(127, Some(i64::MAX)), (0, None), (128, Some(i64::MIN))] {
+                let mut bad = keys.clone();
+                bad[row] = replacement;
+                let table = projected_table(&bad, context);
+                let before = context.memory().snapshot().reserved_bytes;
+                assert!(
+                    projected_membership(&table, "p", "fk", None, context)
+                        .unwrap()
+                        .is_none()
+                );
+                assert_eq!(context.memory().snapshot().reserved_bytes, before);
+            }
+        });
+    }
+
+    #[test]
+    fn projected_membership_declines_low_credit_and_dense_or_small_builds() {
+        with_context(|context| {
+            let memory = context.memory();
+            for stride in [1, 8] {
+                let keys: Vec<_> = (0..=128).map(|i| Some(i * stride)).collect();
+                let table = projected_table(&keys, context);
+                let before = memory.snapshot();
+                let decline = |extent| {
+                    assert!(
+                        projected_membership(&table, "p", "fk", extent, context)
+                            .unwrap()
+                            .is_none()
+                    );
+                };
+                if stride == 1 {
+                    decline(None);
+                } else {
+                    decline(Some(500));
+                    let held = memory
+                        .reserve(before.limit_bytes - before.reserved_bytes - 32)
+                        .unwrap();
+                    decline(None);
+                    drop(held);
+                }
+                let after = memory.snapshot();
+                assert_eq!(after.reserved_bytes, before.reserved_bytes);
+                assert_eq!(after.denied_reservations, before.denied_reservations);
+            }
         });
     }
 

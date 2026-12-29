@@ -443,6 +443,177 @@ fn scheduled(prepared: &PreparedVortexRelational) -> bool {
     group_domain::schedule(prepared, left, right, spec, &[]).is_some()
 }
 
+fn projected_plan(
+    detail: &ParquetFixture,
+    dimension: &ParquetFixture,
+    build: &ParquetFixture,
+) -> VortexRelationalPlan {
+    let VortexRelationalPlan::Join(mut outer) = adjacent_plan(
+        detail.scan(&["n", "other"], None),
+        dimension.scan(&["n", "other"], Some(equal("n", 3))),
+        build.scan(&["n", "other"], None),
+        Side::Left,
+    ) else {
+        unreachable!()
+    };
+    outer.keys = vec![VortexRelationalJoinKey {
+        left: ColumnRef::new("dimension").unwrap(),
+        right: ColumnRef::new("n").unwrap(),
+    }];
+    VortexRelationalPlan::Join(outer)
+}
+
+#[test]
+fn projected_domain_keeps_both_multiplicities_and_order_across_readers() {
+    use super::super::track_a_tests::with_parallelism;
+    let detail = key_fixture(&[Some(3), None, Some(9), Some(3)]);
+    let mut values: Vec<_> = (0..=128).map(|i| i * 8).collect();
+    values.insert(64, 8);
+    values.insert(8, 63);
+    let mut keys = vec![Some(3); values.len()];
+    keys[8] = Some(9);
+    let dimension = pairs(keys, values.clone());
+    let mut input = vec![Some(-1); 32_768];
+    for (i, key) in input[..=1024].iter_mut().enumerate() {
+        *key = Some(i64::try_from(i).unwrap());
+    }
+    input[8192] = None;
+    input[16384] = Some(8);
+    let build = grouped_key_fixture(&input, 4096);
+    let mut expected = Vec::new();
+    for _ in 0..2 {
+        for &value in values.iter().filter(|&&v| v != 63) {
+            expected.push(json!({"dim":value,"pos":value}));
+            if value == 8 {
+                expected.push(json!({"dim":value,"pos":16384}));
+            }
+        }
+    }
+    let plan = projected_plan(&detail, &dimension, &build);
+    for workers in [1, 4] {
+        let prepared = prepare_with_resources(
+            &[&detail, &dimension, &build],
+            &plan,
+            with_parallelism(workers, 256 << 20),
+        );
+        assert!(scheduled(&prepared));
+        let before = prepared.snapshot().memory.reserved_bytes;
+        let out = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        assert_eq!(json_rows(&out), expected);
+        assert!(out.execution.native_io_certificate.is_certified());
+        let metrics = out.execution.input.as_ref().unwrap();
+        assert!(metrics.end_of_input_observed);
+        // The filters index two populations of 130 rows. The duplicate
+        // on the producer must not cause a duplicate at the reader.
+        assert_eq!(metrics.join_build_rows_detached, 260);
+        assert_eq!(out.execution.operator_workers, workers as u64);
+        drop(out);
+        prepared
+            .session
+            .shared_memory_pool()
+            .reclaim_optional_memory();
+        assert_eq!(prepared.snapshot().memory.reserved_bytes, before);
+    }
+}
+
+#[test]
+fn projected_domain_checks_held_payloads_before_eliminating_missing_rows() {
+    use super::super::track_a_tests::with_parallelism;
+    let ints = |values: Vec<i64>| PrimitiveArray::from_iter(values).into_array();
+    let file = |fields: &[(&str, ArrayRef)]| {
+        Fixture::new(StructArray::from_fields(fields).unwrap().into_array(), 4096)
+    };
+    let detail = file(&[("n", ints(vec![3])), ("other", ints(vec![5]))]);
+    let dim = file(&[
+        ("n", ints(vec![3; 129])),
+        ("other", ints((0..=128).map(|k| 8 * k).collect())),
+    ]);
+    let VortexRelationalPlan::Scan(mut scan) = dim.scan() else {
+        unreachable!()
+    };
+    scan.predicate = Some(equal("n", 3));
+    for invalid in [false, true] {
+        let mut fields = vec![
+            ("n", ints((0..16384).collect())),
+            ("other", ints((0..16384).collect())),
+        ];
+        if invalid {
+            let mut data = vec![1.0_f64; 16384];
+            data[1024] = f64::NAN;
+            fields.push(("value", PrimitiveArray::from_iter(data).into_array()));
+        }
+        let later = file(&fields);
+        let VortexRelationalPlan::Join(mut outer) = adjacent_plan(
+            detail.scan(),
+            VortexRelationalPlan::Scan(scan.clone()),
+            later.scan(),
+            Side::Left,
+        ) else {
+            unreachable!()
+        };
+        outer.keys = vec![VortexRelationalJoinKey {
+            left: ColumnRef::new("dimension").unwrap(),
+            right: ColumnRef::new("n").unwrap(),
+        }];
+        if invalid {
+            outer.columns.push(col(Side::Right, "value", "float"));
+        }
+        let plan = VortexRelationalPlan::Join(outer);
+        let prepared = prepare_with_resources(&[], &plan, with_parallelism(4, 256 << 20));
+        assert_eq!(scheduled(&prepared), !invalid);
+        let before = prepared.snapshot().reserved_without_source_segment_cache();
+        let out = prepared.collect_jsonl(&CancellationToken::default());
+        if invalid {
+            let error = out.err().expect("non-finite last match");
+            assert!(error.to_string().contains("finite"), "{error}");
+        } else {
+            let out = out.unwrap();
+            assert_eq!(
+                json_rows(&out),
+                (0..=128)
+                    .map(|k| json!({"dim":8*k,"pos":8*k}))
+                    .collect::<Vec<_>>()
+            );
+            assert!(out.execution.native_io_certificate.is_certified());
+        }
+        assert_eq!(
+            before,
+            prepared.snapshot().reserved_without_source_segment_cache()
+        );
+    }
+}
+
+#[test]
+fn projected_domain_requires_a_filtered_right_origin_and_independent_build() {
+    let left = key_fixture(&[Some(3)]);
+    let first = key_fixture(&[Some(3), Some(8)]);
+    let later = grouped_key_fixture(&vec![Some(0); 16_384], 4096);
+    for change in 0..5 {
+        let VortexRelationalPlan::Join(mut outer) = projected_plan(&left, &first, &later) else {
+            unreachable!()
+        };
+        let VortexRelationalPlan::Join(inner) = &mut outer.left else {
+            unreachable!()
+        };
+        match change {
+            0 => outer.kind = JoinKind::Left,
+            1 => outer.keys[0].left = ColumnRef::new("position").unwrap(),
+            2 => inner.right = first.scan(&["n", "other"], None),
+            3 => inner.left = later.scan(&["n", "other"], None),
+            _ => outer.keys[0].left = ColumnRef::new("shared").unwrap(),
+        }
+        let plan = VortexRelationalPlan::Join(outer);
+        let prepared = if change == 3 {
+            prepare(&[&first, &later], &plan)
+        } else {
+            prepare(&[&left, &first, &later], &plan)
+        };
+        assert!(!scheduled(&prepared), "case {change}");
+    }
+}
+
 #[test]
 fn adjacent_equality_can_filter_one_build_component_without_changing_orders() {
     let detail = key_fixture(&[Some(3), Some(8), Some(3), None, Some(3)]);
