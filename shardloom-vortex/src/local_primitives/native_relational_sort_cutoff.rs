@@ -4,10 +4,11 @@
 use super::{Batch, DType, NativeExecutionContext, ReservedVec, Result, Spec, Table};
 use crate::local_primitives::{
     native_capacity::{bytes, has_headroom},
+    native_local_selection::LocalSelection,
     native_order,
-    native_relational_keys::KeyColumn,
+    native_relational_keys::{KeyColumn, ordinal},
 };
-use shardloom_exec::live_memory::MemoryLease;
+use shardloom_exec::{adaptive_work::WorkCost, live_memory::MemoryLease};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicU64, Ordering::Relaxed},
@@ -21,6 +22,7 @@ pub(super) struct Cutoff {
     // Larger ranks win. Zero excludes nothing, including the worst real key.
     bound: AtomicU64,
     best: Mutex<ReservedVec<u64>>,
+    pending_cost: Option<WorkCost>,
     _lease: MemoryLease,
 }
 
@@ -63,6 +65,8 @@ impl Cutoff {
             cap,
             bound: AtomicU64::new(0),
             best: Mutex::new(best),
+            // Optional short-page compaction must not deny ordinary detachment.
+            pending_cost: super::output::cost(&spec.fields, context).ok(),
             _lease: lease,
         })))
     }
@@ -125,6 +129,73 @@ impl Cutoff {
         Ok(true)
     }
 
+    fn publish(&self, offer: impl FnOnce(&mut Vec<u64>) -> Result<()>) -> Result<u64> {
+        if let Ok(mut best) = self.best.try_lock() {
+            offer(&mut best.values)?;
+            if best.values.len() == self.cap {
+                // The entire proof for a reader is this one scalar. No
+                // reader uses it to access the heap or another worker's data.
+                self.bound.store(best.values[0], Relaxed);
+            }
+        }
+        Ok(self.bound.load(Relaxed))
+    }
+
+    pub(super) fn admits_pending(&self, rows: usize, context: &NativeExecutionContext<'_>) -> bool {
+        rows > 0
+            && self.pending_cost.is_some_and(|cost| {
+                let bytes = cost
+                    .fixed_bytes
+                    .saturating_add(cost.bytes_per_unit.saturating_mul(rows as u64));
+                has_headroom(context.memory(), bytes)
+            })
+    }
+
+    /// Small filtered batches can fill a global prefix before any range
+    /// compacts. Offer these new positions once. The next compaction
+    /// excludes the entire pending table from its own offers.
+    pub(super) fn pending(
+        &self,
+        page: &Batch,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<LocalSelection> {
+        let rows = page.array.len();
+        let Some(KeyColumn::Numeric(key)) = page.key_column(0) else {
+            return Ok(LocalSelection::all(rows));
+        };
+        if key.ptype() != self.ptype || key.len() != rows {
+            return Ok(LocalSelection::all(rows));
+        }
+        if self.excludes(page, context)? {
+            return Ok(LocalSelection::run(rows, 0..0));
+        }
+        let bound = self.publish(|best| {
+            key.visit_integer(|row, value| {
+                if row.is_multiple_of(1024) {
+                    context.check_cancelled()?;
+                }
+                if let Some(rank) = value.and_then(|v| self.rank(v))
+                    && (best.len() < self.cap || rank > best[0])
+                {
+                    native_order::offer(best, self.cap, rank, |a, b| Ok(b.cmp(&a)))?;
+                }
+                Ok(())
+            })
+        })?;
+        if bound == 0 {
+            return Ok(LocalSelection::all(rows));
+        }
+
+        // NULL and equality still need the full comparator. Preserve the
+        // order of surviving positions even if a later range finished first.
+        let column = key.bind_column();
+        LocalSelection::from_predicate(rows, context, |row| {
+            Ok(ordinal(column, row)?
+                .and_then(|v| self.rank(v))
+                .is_none_or(|rank| rank >= bound))
+        })
+    }
+
     /// Only NEW positions can be offered. Counting a retained winner again
     /// after compaction would let fewer than K rows exclude a real winner.
     /// Missing an offer (including lock contention) only weakens the proof.
@@ -135,7 +206,7 @@ impl Cutoff {
         first_new: usize,
         context: &NativeExecutionContext<'_>,
     ) -> Result<()> {
-        if let Ok(mut best) = self.best.try_lock() {
+        let bound = self.publish(|best| {
             for (i, &row) in positions.iter().enumerate() {
                 if i.is_multiple_of(1024) {
                     context.check_cancelled()?;
@@ -144,20 +215,15 @@ impl Cutoff {
                     continue;
                 }
                 if let Some(rank) = self.at(table, row)? {
-                    if best.values.len() == self.cap && rank <= best.values[0] {
+                    if best.len() == self.cap && rank <= best[0] {
                         // Remaining non-null leading keys can only be worse.
                         break;
                     }
-                    native_order::offer(&mut best.values, self.cap, rank, |a, b| Ok(b.cmp(&a)))?;
+                    native_order::offer(best, self.cap, rank, |a, b| Ok(b.cmp(&a)))?;
                 }
             }
-            if best.values.len() == self.cap {
-                // The entire proof for a reader is this one scalar. No
-                // reader uses it to access the heap or another worker's data.
-                self.bound.store(best.values[0], Relaxed);
-            }
-        }
-        let bound = self.bound.load(Relaxed);
+            Ok(())
+        })?;
         while let Some(&row) = positions.last() {
             if positions.len().is_multiple_of(1024) {
                 context.check_cancelled()?;

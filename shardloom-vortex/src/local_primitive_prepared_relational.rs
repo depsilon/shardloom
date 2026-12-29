@@ -2731,14 +2731,24 @@ impl PreparedVortexRelational {
         {
             return JoinBuildInput::Consume;
         }
-        if join.count_bound().is_some() && !metrics.detaches_join_build() {
+        // A summary owns its signed key and payload. Other columns can
+        // travel through a filter without making that key unsplittable.
+        // Native owners need no detachment when the extra fields have
+        // no value checks. Counts already own their validation contract.
+        if !metrics.detaches_join_build()
+            && join.summarizes_signed_keys()
+            && (join.count_bound().is_some()
+                || right
+                    .fields
+                    .iter()
+                    .all(|(_, dtype)| join_probe::safe_storage(dtype)))
+        {
             return JoinBuildInput::Consume;
         }
         if join.consumes_signed_build(&right.fields)
-            && (!metrics.detaches_join_build()
-                || matches!(source_path::fact_probe_filter_target(right),
-                    source_path::FactProbeFilterTarget::ColumnarBatch(index)
-                        if self.batch_sources.get(index).is_some_and(|source| !source.external())))
+            && matches!(source_path::fact_probe_filter_target(right),
+                source_path::FactProbeFilterTarget::ColumnarBatch(index)
+                    if self.batch_sources.get(index).is_some_and(|source| !source.external()))
         {
             return JoinBuildInput::Consume;
         }

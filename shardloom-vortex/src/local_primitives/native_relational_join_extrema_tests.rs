@@ -452,6 +452,90 @@ fn ordered_witnesses_share_exact_source_membership_and_survive_late_inversion() 
 }
 
 #[test]
+fn signed_witness_pages_keep_exact_extrema_when_ranges_share_a_key() {
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            let compare =
+                |name: &str| Box::new(Expression::new(dtype(), Expr::Column(name.to_owned())));
+            let predicate = std::sync::Arc::new(Expression::new(
+                DType::Bool(Nullability::Nullable),
+                Expr::Compare(compare("value"), ComparisonOp::Gt, compare("key")),
+            ));
+            for paired in [false, true] {
+                let spec = binding(Kind::LeftSemi, ComparisonOp::NotEq, false);
+                let mut serial = Join::bound(&spec, &columns(), ctx.memory())?;
+                let mut target = Join::bound(&spec, &columns(), ctx.memory())?;
+                if paired {
+                    for join in [&mut serial, &mut target] {
+                        join.exclude_ordered(
+                            predicate.clone(),
+                            ComparisonOp::Lt,
+                            false,
+                            ctx.memory(),
+                        )?;
+                    }
+                }
+                let program = target.witness_build().unwrap();
+                let mut pages = WitnessPages::new(&mut target, 3, ctx)?;
+                for (part, offset) in [0_i64, 139, 278].into_iter().enumerate() {
+                    let mut rows = (offset..=offset + 139)
+                        .map(|i| (Some(i * 3), Some(if i == offset { i64::MAX } else { -i })))
+                        .collect::<Vec<_>>();
+                    rows.insert(31, (None, Some(7)));
+                    rows.insert(54, (Some((offset + 53) * 3), None));
+                    let array = records(&rows, part == 1);
+                    let mut range = program.begin(ctx.memory())?;
+                    serial.build(array.clone(), ctx, 8)?;
+                    program.consume(&mut range, array, ctx)?;
+                    pages.merge(range.complete(ctx)?, ctx)?;
+                }
+                #[cfg(debug_assertions)]
+                let obs = crate::local_primitives::native_relational_observation::Session::start();
+                pages.seal(ctx)?;
+                #[cfg(debug_assertions)]
+                assert_eq!(obs.finish().join_combined_witness_keys, 418);
+                let probes: Vec<_> = [0, 139, 278, 417, 418]
+                    .into_iter()
+                    .flat_map(|i| {
+                        [
+                            (Some(3 * i), Some(-i)),
+                            (Some(3 * i), Some(i64::MAX)),
+                            (Some(3 * i + 1), Some(0)),
+                            (Some(3 * i), None),
+                        ]
+                    })
+                    .collect();
+                // At each seam both -i and MAX are present. A paired
+                // exclusion rejects -i but preserves MAX itself.
+                let ids: &[u64] = if paired {
+                    &[5, 9, 13]
+                } else {
+                    &[0, 4, 5, 8, 9, 13]
+                };
+                let expected = ids
+                    .iter()
+                    .map(|&id| (Some(id), None))
+                    .collect::<Vec<Pair>>();
+                for join in [serial, target] {
+                    let shared = join.into_shared(&columns(), ctx)?;
+                    let mut output = Vec::new();
+                    shared.consume_shared(records(&probes, true), ctx, 3, &mut |batch| {
+                        output.extend(pairs(&batch));
+                        Ok(())
+                    })?;
+                    assert_eq!(output, expected);
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn signed_witness_partials_merge_boundary_ties_inversions_and_paired_masks() {
     use ComparisonOp::{Gt, Lt, NotEq};
     let session = ResidentVortexSession::new(8 << 20, 1).unwrap();

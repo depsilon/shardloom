@@ -151,6 +151,173 @@ fn parallel_count_witnesses_merge_across_build_ranges_before_a_tiny_probe() {
 }
 
 #[test]
+fn parallel_counts_publish_one_rank_directory_for_gapped_duplicate_keys() {
+    const ROWS: i64 = 65_536;
+    let keys = (0..ROWS).map(|row| Some(5 * (row / 3)));
+    let right = Fixture::new(
+        StructArray::from_fields(&[("key", PrimitiveArray::from_option_iter(keys).into_array())])
+            .unwrap()
+            .into_array(),
+        2048,
+    );
+    let last = 5 * ((ROWS - 1) / 3);
+    let left = basis(
+        &[
+            Some(0),
+            Some(5),
+            Some(5),
+            Some(10),
+            Some(11),
+            Some(last),
+            None,
+        ],
+        "group",
+        true,
+    );
+    let plan = grouped(&left, &right, Some("matched"));
+    for lanes in [1, 4] {
+        let prepared = prepare_relational(
+            &plan,
+            VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(lanes, 1).unwrap(),
+        )
+        .unwrap();
+        let before = prepared.snapshot().reserved_without_source_segment_cache();
+        #[cfg(debug_assertions)]
+        let observed = crate::local_primitives::native_relational_observation::Session::start();
+        let result = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        #[cfg(debug_assertions)]
+        assert_eq!(
+            observed.finish().join_combined_witness_keys,
+            if result.execution.operator_workers > 1 {
+                ROWS as u64 / 3 + 1
+            } else {
+                0
+            }
+        );
+        assert_eq!(
+            json_rows(&result),
+            [
+                json!({"bucket":0,"n":3}),
+                json!({"bucket":5,"n":6}),
+                json!({"bucket":10,"n":3}),
+                json!({"bucket":11,"n":0}),
+                json!({"bucket":last,"n":1}),
+                json!({"bucket":null,"n":0}),
+            ]
+        );
+        let certificate = &result.execution.native_io_certificate;
+        assert!(certificate.is_certified() && !certificate.fallback_attempted);
+        drop(result);
+        assert_eq!(
+            prepared.snapshot().reserved_without_source_segment_cache(),
+            before
+        );
+    }
+}
+
+#[test]
+fn filtered_witness_build_can_share_workers_with_a_tiny_probe() {
+    use crate::relational_query::VortexRelationalFilter;
+    use shardloom_core::temporal::TemporalDType;
+    use vortex::array::arrays::ExtensionArray;
+    const ROWS: i64 = 65_536;
+    let DType::Extension(date) = &crate::native_temporal::vortex_dtype(
+        &TemporalDType::parse("date32").unwrap(),
+        Nullability::Nullable,
+    )
+    .unwrap() else {
+        unreachable!()
+    };
+    let dates = |end: bool| {
+        let storage = PrimitiveArray::from_option_iter((0..ROWS).map(|i| {
+            if end {
+                ((i % 13) != 0).then_some(if i % 5 == 0 { 10_i32 } else { 12_i32 })
+            } else {
+                Some(10_i32)
+            }
+        }));
+        ExtensionArray::try_new(date.clone(), storage.into_array())
+            .unwrap()
+            .into_array()
+    };
+    let key = |i: i64| 3 * (i / 2);
+    let right = Fixture::new(
+        StructArray::from_fields(&[
+            (
+                "key",
+                PrimitiveArray::from_iter((0..ROWS).map(key)).into_array(),
+            ),
+            ("open", dates(false)),
+            ("close", dates(true)),
+        ])
+        .unwrap()
+        .into_array(),
+        2048,
+    );
+    let col = |name| {
+        Box::new(Expression::column(
+            ExprId::new(name).unwrap(),
+            ColumnRef::new(name).unwrap(),
+        ))
+    };
+    let filtered = VortexRelationalPlan::Filter(Box::new(VortexRelationalFilter {
+        input: right.scan(),
+        predicate: Expression::new(
+            ExprId::new("active").unwrap(),
+            ExpressionKind::Compare {
+                left: col("open"),
+                op: ComparisonOp::Lt,
+                right: col("close"),
+            },
+        ),
+    }));
+    let left = basis(&[Some(0), Some(0), Some(1), Some(3), None], "group", true);
+    let plan = aggregate(
+        VortexRelationalPlan::Join(Box::new(VortexRelationalJoin {
+            left: left.scan(),
+            right: filtered,
+            kind: JoinKind::LeftSemi,
+            condition: None,
+            keys: vec![VortexRelationalJoinKey {
+                left: ColumnRef::new("group").unwrap(),
+                right: ColumnRef::new("key").unwrap(),
+            }],
+            columns: vec![column(Side::Left, "group", "bucket")],
+        })),
+        &["bucket"],
+        vec![measure("count", None, "n")],
+    );
+    for lanes in [1, 4] {
+        let prepared = prepare_relational(
+            &plan,
+            VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(lanes, 1).unwrap(),
+        )
+        .unwrap();
+        let before = prepared.snapshot().reserved_without_source_segment_cache();
+        let result = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        assert_eq!(
+            json_rows(&result),
+            [json!({"bucket":0,"n":2}), json!({"bucket":3,"n":1})]
+        );
+        let certificate = &result.execution.native_io_certificate;
+        assert!(certificate.is_certified() && !certificate.fallback_attempted);
+        assert_eq!(
+            result.execution.operator_workers,
+            shardloom_exec::compute_pool::bounded_cpu_parallelism(lanes) as u64
+        );
+        drop(result);
+        assert_eq!(
+            prepared.snapshot().reserved_without_source_segment_cache(),
+            before
+        );
+    }
+}
+
+#[test]
 fn conditional_counts_reduce_checked_ranges_before_a_tiny_probe() {
     const N: usize = 32_773;
     let left = basis(&[Some(2), Some(3), Some(2), Some(4), None], "group", true);

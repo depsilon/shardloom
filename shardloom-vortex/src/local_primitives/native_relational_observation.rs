@@ -257,6 +257,7 @@ pub(crate) struct Counts {
     pub(crate) join_retained_right_rows: u64,
     pub(crate) join_ordered_replayed_rows: u64,
     pub(crate) join_ordered_combined_rows: u64,
+    pub(crate) join_combined_witness_keys: u64,
     pub(crate) join_count_weights: u64,
     pub(crate) join_build_hash_rows: u64,
     pub(crate) join_match_iterators: u64,

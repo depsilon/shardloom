@@ -7,7 +7,7 @@ use super::{
         Batch, IndexInput, SourceRow, Table, TakeIndices, failed, take_column, take_indices,
     },
     native_relational_expression::Expression,
-    native_relational_index::{JoinKeys, RowIndex, Sequence},
+    native_relational_index::{JoinKeys, RowIndex, Sequence, UniqueMarks},
     native_relational_matches::{IntegerKey, ProbeRows},
     native_relational_probe_filter::BuildKeys,
     native_relational_set::{RowSet, SharedRef},
@@ -68,7 +68,7 @@ pub(super) use counts::CountTarget;
 mod extrema;
 #[path = "native_relational_join_witness_ranges.rs"]
 mod witness_ranges;
-pub(super) use witness_ranges::{WitnessBuild, WitnessRange};
+pub(super) use witness_ranges::{WitnessBuild, WitnessPages, WitnessRange};
 #[path = "native_relational_join_integer.rs"]
 mod integer;
 #[path = "native_relational_join_output.rs"]
@@ -362,6 +362,15 @@ impl<'a> Join<'a> {
         left_fields: Option<&[(String, DType)]>,
         context: &NativeExecutionContext<'_>,
     ) -> Result<()> {
+        self.seal_build(left_fields, None, context)
+    }
+
+    fn seal_build(
+        &mut self,
+        left_fields: Option<&[(String, DType)]>,
+        pages: Option<ReservedVec<UniqueMarks>>,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<()> {
         context.check_cancelled()?;
         if self.build_finished {
             return Ok(());
@@ -369,15 +378,15 @@ impl<'a> Join<'a> {
         if let Some(summary) = &mut self.summary {
             match summary {
                 Summary::Ordered(bounds) => {
-                    let keys = bounds.finish(&mut self.index, context)?;
+                    let keys = bounds.finish(&mut self.index, pages, context)?;
                     self.index.seal_join(keys, context.cancellation())?;
                 }
                 Summary::Signed(keys) => {
-                    keys.seal(&mut self.index, context)?;
+                    keys.seal(&mut self.index, pages, context)?;
                     self.integer.reuse_membership(&self.index);
                 }
                 Summary::Counts(counts) => {
-                    let keys = counts.keys.finish(&mut self.index, context)?;
+                    let keys = counts.keys.finish(&mut self.index, pages, context)?;
                     self.index.seal_join(keys, context.cancellation())?;
                 }
                 Summary::Keys(membership) => {

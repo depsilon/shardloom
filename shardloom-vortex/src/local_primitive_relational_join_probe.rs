@@ -88,7 +88,7 @@ impl<'a> ProbeValidation<'a> {
     }
 }
 
-fn safe_storage(dtype: &DType) -> bool {
+pub(super) fn safe_storage(dtype: &DType) -> bool {
     is_infallible_payload_dtype(dtype) || crate::native_temporal::accepts_all_storage_values(dtype)
 }
 

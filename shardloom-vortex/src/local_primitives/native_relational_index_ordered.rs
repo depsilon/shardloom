@@ -149,7 +149,123 @@ impl Marks {
     }
 }
 
+/// A witness has already collapsed equal keys. It needs neither duplicate
+/// offsets nor payload copies to transfer its membership to the caller.
+pub(in crate::local_primitives) struct UniqueMarks {
+    order: Sequence,
+    words: ReservedVec<u64>,
+}
+
 impl Sequence {
+    pub(in crate::local_primitives) fn mark_unique(
+        &self,
+        keys: impl ExactSizeIterator<Item = i64>,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Option<UniqueMarks>> {
+        context.check_cancelled()?;
+        if keys.len() != self.keys || self.rows != 0 {
+            return Err(failed());
+        }
+        let Some(first) = self.first else {
+            return Ok(None);
+        };
+        if self.keys < MIN_KEYS {
+            return Ok(None);
+        }
+        let Some(plan) = RankPlan::new(first, self.last, self.keys) else {
+            return Ok(None);
+        };
+        let len = plan.words();
+        if !has_headroom(context.memory(), bytes::<u64>(len)?) {
+            return Ok(None);
+        }
+        let Some(mut words) = ReservedVec::try_with_capacity(context.memory(), len)? else {
+            return Ok(None);
+        };
+        // Initialize in bounded blocks. Whole missing words are still gaps.
+        while words.values.len() < len {
+            context.check_cancelled()?;
+            words.values.resize(len.min(words.values.len() + 4096), 0);
+        }
+        for (i, key) in keys.enumerate() {
+            if i.is_multiple_of(1024) {
+                context.check_cancelled()?;
+            }
+            let offset = usize::try_from(first.abs_diff(key)).map_err(|_| failed())?;
+            let at = offset / WORD;
+            if at >= len {
+                return Err(failed());
+            }
+            words.values[at] |= 1_u64 << (offset % WORD);
+        }
+        Ok(Some(UniqueMarks {
+            order: *self,
+            words,
+        }))
+    }
+
+    pub(in crate::local_primitives) fn combine_unique(
+        &self,
+        pages: &[UniqueMarks],
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Option<JoinKeys>> {
+        context.check_cancelled()?;
+        let Some(first) = self.first else {
+            return Ok(None);
+        };
+        // Consecutive keys already have a constant-size index.
+        if pages.is_empty()
+            || self.rows != 0
+            || super::Ordinals::spanning(first, self.last, self.keys).is_some()
+        {
+            return Ok(None);
+        }
+        let mut order = Sequence::default();
+        for (i, page) in pages.iter().enumerate() {
+            if i.is_multiple_of(1024) {
+                context.check_cancelled()?;
+            }
+            if order.append_unique(&page.order).is_none() {
+                return Ok(None);
+            }
+        }
+        if order.first != self.first || order.last != self.last || order.keys != self.keys {
+            return Ok(None);
+        }
+        let Some(plan) = RankPlan::new(first, self.last, self.keys) else {
+            return Ok(None);
+        };
+        let required = plan.bytes()?;
+        if !has_headroom(context.memory(), required) {
+            return Ok(None);
+        }
+        let Some(lease) = context.memory().try_reserve(required)? else {
+            return Ok(None);
+        };
+        let mut keys = plan.allocate(lease)?;
+        for page in pages {
+            keys.include(
+                page.order.first.ok_or_else(failed)?,
+                &page.words.values,
+                context,
+            )?;
+        }
+        keys.finish(self.keys, context)?;
+        context.check_cancelled()?;
+        #[cfg(all(test, debug_assertions))]
+        crate::local_primitives::native_relational_observation::record(|counts| {
+            counts.join_combined_witness_keys += self.keys as u64;
+        });
+        Ok(Some(JoinKeys::Runs(Arc::new(Runs {
+            layout: Layout::Ordered {
+                keys: OrderedKeys::Ranked(keys),
+                starts: Starts::Identity,
+            },
+            count: self.keys,
+            rows: self.keys,
+        }))))
+    }
+
     pub(in crate::local_primitives) fn combine_marks(
         &self,
         pages: &[Marks],

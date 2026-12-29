@@ -18,7 +18,7 @@ use std::{ops::Range, sync::Arc};
 
 #[path = "native_relational_index_ordered.rs"]
 mod ordered;
-pub(in crate::local_primitives) use ordered::Marks;
+pub(in crate::local_primitives) use ordered::{Marks, UniqueMarks};
 
 /// The only lookup table of a proved sequence. Distinct keys already
 /// address their payload by ordinal, including first-occurrence witnesses.

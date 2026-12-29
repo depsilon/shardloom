@@ -163,6 +163,133 @@ fn decimal_literal(value: i128, scale: i8) -> Expression {
 }
 
 #[test]
+fn separately_evaluated_boolean_words_preserve_nulls_and_unaligned_views() {
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    let domain = [Some(false), Some(true), None];
+    for len in [0, 1, 7, 63, 64, 65, 257, 2049] {
+        let sliced = |step: usize, offset: usize| {
+            BoolArray::from_iter((0..len + offset).map(|i| domain[i / step % 3]))
+                .into_array()
+                .slice(offset..len + offset)
+                .unwrap()
+        };
+        let a = sliced(3, 5);
+        let b = sliced(1, 2);
+        session
+            .with_native_execution_context(&CancellationToken::default(), |ctx| {
+                let left = keys(&a, ctx)?;
+                let right = keys(&b, ctx)?;
+                let dtype = DType::Bool(Nullability::Nullable);
+                assert!(combine(&left, BinaryOp::Add, &right, &dtype, ctx)?.is_none());
+                if len >= 9 {
+                    // The same missing values would be illegal for a required output.
+                    let error = combine(
+                        &left,
+                        BinaryOp::And,
+                        &right,
+                        &DType::Bool(Nullability::NonNullable),
+                        ctx,
+                    )
+                    .unwrap_err();
+                    assert!(
+                        error
+                            .to_string()
+                            .contains("null in a nonnullable output column")
+                    );
+                }
+                for op in [BinaryOp::And, BinaryOp::Or] {
+                    let result = combine(&left, op, &right, &dtype, ctx)?.unwrap();
+                    assert_eq!(result.dtype(), &dtype);
+                    let mut execution = ctx.native_session().create_execution_ctx();
+                    let values = result.execute::<BoolArray>(&mut execution).unwrap();
+                    let validity = values
+                        .validity()
+                        .unwrap()
+                        .execute_mask(len, &mut execution)
+                        .unwrap();
+                    for i in 0..len {
+                        let x = domain[(i + 5) / 3 % 3];
+                        let y = domain[(i + 2) % 3];
+                        let expect = if op == BinaryOp::And {
+                            and(x, y)
+                        } else {
+                            or(x, y)
+                        };
+                        assert_eq!(
+                            validity.value(i).then(|| values.bit_buffer_view().value(i)),
+                            expect
+                        );
+                    }
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn independent_decimal_filters_observe_both_children_in_order() {
+    use crate::native_provider_memory::decimal;
+    use vortex::buffer::Buffer;
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let dtype = DecimalDType::new(2, 0);
+    let cmp = |name: &str, op| {
+        comparison(
+            Expression::new(
+                DType::Decimal(dtype, Nullability::Nullable),
+                Kind::Column(name.into()),
+            ),
+            op,
+            lit(0),
+        )
+    };
+    let raw = |values: Vec<i128>| decimal::fixture(Buffer::from(values), dtype, Validity::AllValid);
+    for op in [BinaryOp::And, BinaryOp::Or] {
+        let expr = binary(
+            cmp("first", ComparisonOp::Gt),
+            op,
+            cmp("second", ComparisonOp::Lt),
+        );
+        // The root cannot inspect words of two different fallible columns
+        // together. A decisive left child must not hide a later error.
+        assert!(Recipe::compile(&expr).is_none());
+        let left = if op == BinaryOp::And { -1_i128 } else { 1 };
+        let mut invalid_tail = vec![left; 129];
+        invalid_tail[128] = 100;
+        let bad = batch(&[
+            ("first", raw(vec![left; 129])),
+            ("second", raw(invalid_tail)),
+        ]);
+        let error = session
+            .with_native_execution_context(&CancellationToken::default(), |ctx| {
+                expr.filter_mask(&bad, ctx)
+            })
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("decimal key exceeds its declared precision")
+        );
+        let good = batch(&[
+            ("first", raw(vec![left; 129])),
+            ("second", raw(vec![left; 129])),
+        ]);
+        let result = session
+            .with_native_execution_context(&CancellationToken::default(), |ctx| {
+                expr.filter_mask(&good, ctx)
+            })
+            .unwrap();
+        assert_eq!(
+            result.iter().collect::<Vec<_>>(),
+            vec![op == BinaryOp::Or; 129]
+        );
+    }
+}
+
+#[test]
 fn decimal_blocks_match_exact_order_on_sliced_nullable_words_and_reversed_bounds() {
     use vortex::array::arrays::DecimalArray;
     let session = ResidentVortexSession::new(8 << 20, 1).unwrap();

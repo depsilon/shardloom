@@ -29,7 +29,7 @@ mod rank;
 
 #[path = "native_relational_index_runs.rs"]
 mod runs;
-pub(super) use runs::{Marks, Sequence};
+pub(super) use runs::{Marks, Sequence, UniqueMarks};
 
 #[path = "native_relational_index_storage.rs"]
 mod storage;
