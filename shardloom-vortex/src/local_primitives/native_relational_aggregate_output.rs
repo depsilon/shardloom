@@ -206,28 +206,38 @@ impl Aggregate<'_> {
                 if row.is_multiple_of(1024) {
                     context.check_cancelled()?;
                 }
-                let group = groups.at(row);
-                if let Some((index, source)) = decimal {
-                    let totals = self
-                        .decimal_totals
-                        .as_ref()
-                        .ok_or_else(|| failed("decimal aggregate state absent"))?;
-                    let DType::Decimal(output, _) = measure.dtype else {
-                        return Err(failed("decimal aggregate output type changed"));
-                    };
-                    return totals.values[group * self.decimal_width + index]
-                        .finish_with(
-                            source,
-                            measure.function.is_average(),
-                            measure.decimal_output,
-                        )
-                        .map(|value| {
-                            value.map_or(Value::Null, |value| Value::Decimal(value, output))
-                        });
-                }
-                self.finish_numeric(slot, group, measure, context)
+                self.finish_scalar_value(slot, groups.at(row), measure, decimal, context)
             },
         )
+    }
+
+    /// Selection and publication must see the same final precision,
+    /// rounding, integer-to-float conversion and empty-group semantics.
+    pub(super) fn finish_scalar_value(
+        &self,
+        slot: usize,
+        group: usize,
+        measure: &Measure,
+        decimal: Option<(usize, DecimalDType)>,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Value<'_>> {
+        if let Some((index, source)) = decimal {
+            let totals = self
+                .decimal_totals
+                .as_ref()
+                .ok_or_else(|| failed("decimal aggregate state absent"))?;
+            let DType::Decimal(output, _) = measure.dtype else {
+                return Err(failed("decimal aggregate output type changed"));
+            };
+            return totals.values[group * self.decimal_width + index]
+                .finish_with(
+                    source,
+                    measure.function.is_average(),
+                    measure.decimal_output,
+                )
+                .map(|value| value.map_or(Value::Null, |value| Value::Decimal(value, output)));
+        }
+        self.finish_numeric(slot, group, measure, context)
     }
 
     fn finish_counts(

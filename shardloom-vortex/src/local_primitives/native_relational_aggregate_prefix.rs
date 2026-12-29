@@ -32,6 +32,19 @@ impl Aggregate<'_> {
             return Ok(None);
         };
         let width = self.spec.groups.len();
+        if let Some(slot) = prefix
+            .order
+            .values
+            .first()
+            .and_then(|key| key.slot.checked_sub(width))
+            && self
+                .spec
+                .measures
+                .get(slot)
+                .is_some_and(|measure| matches!(measure.function, Function::Sum | Function::Avg))
+        {
+            return self.select_by_total(prefix, groups.table(), slot, context);
+        }
         if self.key_bound.is_some() && prefix.bounded(groups.rows()) {
             for (_, batch) in groups.table().batches() {
                 context.check_cancelled()?;
