@@ -264,6 +264,182 @@ fn check_sequence_build(
 }
 
 #[test]
+fn consecutive_entries_reuse_the_original_probe_positions_and_duplicate_lists() {
+    use crate::local_primitives::native_relational_matches::{Frame, Input, Origin, Source};
+
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    let values = [Some(4), None, Some(5), Some(-1), Some(6), Some(7), Some(3)];
+    let positions = [4, 1, 2, 6, 2, 5, 0, 3, 4];
+    let left = positions.map(|row| values[row]);
+    let right = [Some(6), Some(6), None, Some(5), Some(4), Some(5), Some(4)];
+    let observation = cost::Session::start();
+    let node = cost::node("matched", 1, false, false);
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let binding = signed_spec(Kind::Left);
+            let mut join = Join::bound(&binding, &probe_schema(), context.memory())?;
+            for (i, keys) in right.chunks(3).enumerate() {
+                join.build(signed_input(keys, i * 3, 0), context, 2)?;
+            }
+            let parts = [
+                signed_input(&values[..1], 0, 0),
+                signed_input(&values[1..5], 1, 0),
+                signed_input(&values[5..], 5, 0),
+            ];
+            let source =
+                Source::try_new(&probe_schema()[..1], &parts.iter(), context, |_| false)?.unwrap();
+            let keys = [Origin {
+                source: 1,
+                column: 0,
+            }];
+            let frame = Frame::extend(None, &positions, Some(&positions), context)?;
+            let mut input = Input::new(
+                &source,
+                std::slice::from_ref(&source),
+                &frame,
+                &keys,
+                context,
+            )?;
+            input.validate(&keys, &[], None, context)?;
+            let probes = input.bind_keys()?;
+            assert!(IntegerKey::bind(&probes)?.is_none());
+            let _scope = node.scope(Phase::ProbeMatch);
+            let shared = join.into_shared(&probe_schema(), context)?;
+            assert!(shared.index.ordinals().is_some());
+            // The ordinal identifies a chain, never a physical build row.
+            assert!(shared.index.consecutive().is_none());
+            let mut actual = Vec::new();
+            shared.match_positions(&probes, context, 2, &mut |rows, build| {
+                let BuildRows::Nullable(build) = build else {
+                    panic!("expected optional matches")
+                };
+                for (&row, right) in rows.iter().zip(build.rows()) {
+                    actual.push((Some(row as u64), right.get().map(|v| v as u64)));
+                }
+                Ok(())
+            })?;
+            assert_eq!(actual, reference(&left, &right, Kind::Left));
+            Ok(())
+        })
+        .unwrap();
+    let observed = observation.finish().integer_lookup_work[0];
+    assert_eq!(observed.dense_pages, 0);
+    assert_eq!(
+        (
+            observed.admitted,
+            observed.directory_slots,
+            observed.retained_bytes
+        ),
+        (1, 0, 0)
+    );
+    assert_eq!(
+        (
+            observed.probe_rows,
+            observed.null_rows,
+            observed.matched_rows
+        ),
+        (9, 1, 5)
+    );
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn dense_integer_probe_uses_physical_rows_only_for_complete_consecutive_builds() {
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    let observation = cost::Session::start();
+    let node = cost::node("dense", 1, false, false);
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let binding = signed_spec(Kind::Left);
+            let left = [
+                Some(0),
+                Some(-1),
+                Some(1),
+                Some(2),
+                Some(4),
+                Some(1),
+                Some(i64::MAX),
+            ];
+            for right in [
+                vec![Some(2), Some(1), Some(0)],
+                vec![None, Some(2), Some(1), None, Some(0)],
+                vec![Some(2), Some(1), Some(1), Some(0), Some(2)],
+            ] {
+                let mut join = Join::bound(&binding, &probe_schema(), context.memory())?;
+                join.build(signed_input(&right, 0, 0), context, 2)?;
+                let _scope = node.scope(Phase::ProbeMatch);
+                let shared = join.into_shared(&probe_schema(), context)?;
+                assert_eq!(shared.index.consecutive().is_some(), right.len() == 3);
+                let mut probes = left;
+                for nullable in [false, true] {
+                    if nullable {
+                        probes[2] = None;
+                    }
+                    let batch =
+                        Batch::new(signed_input(&probes, 0, 0), &binding.left_keys, context)?;
+                    let mut actual = Vec::new();
+                    let mut pages = 0;
+                    assert!(shared.try_visit_exact(&batch, context, 3, |event| {
+                        match event {
+                            MatchEvent::Pair(row, build) => {
+                                actual.push((Some(row as u64), build.map(|r| r as u64)));
+                            }
+                            MatchEvent::End => pages += 1,
+                        }
+                        Ok(())
+                    })?);
+                    assert_eq!(pages, 3);
+                    assert_eq!(actual, reference(&probes, &right, Kind::Left));
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    let work = observation.finish().integer_lookup_work[0];
+    assert_eq!(
+        (work.probe_batches, work.dense_pages, work.null_rows),
+        (6, 9, 3)
+    );
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn dense_integer_probe_polls_within_a_page_and_releases_the_sealed_build() {
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    let cancellation = CancellationToken::default();
+    let mut pairs = 0;
+    let result = session.with_native_execution_context(&cancellation, |context| {
+        let binding = signed_spec(Kind::Inner);
+        let mut join = Join::bound(&binding, &probe_schema(), context.memory())?;
+        join.build(signed_input(&[Some(0), Some(1)], 0, 0), context, 2)?;
+        let shared = join.into_shared(&probe_schema(), context)?;
+        let keys = vec![Some(1); 2050];
+        let batch = Batch::new(signed_input(&keys, 0, 0), &binding.left_keys, context)?;
+        shared.try_visit_exact(&batch, context, 2050, |event| {
+            let MatchEvent::Pair(row, Some(1)) = event else {
+                panic!("unexpected probe event")
+            };
+            assert_eq!(row, pairs);
+            pairs += 1;
+            if row == 0 {
+                cancellation.cancel();
+            }
+            Ok(())
+        })?;
+        Ok(())
+    });
+    assert!(result.is_err());
+    assert_eq!(pairs, 1024);
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn unique_build_positions_preserve_null_gaps_and_unmatched_rows() {
     let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
     let memory = session.memory().clone();
@@ -342,6 +518,28 @@ fn consecutive_build_keeps_the_row_ordinal_in_both_directions() {
 }
 
 #[test]
+fn small_ordinal_builds_reuse_only_complete_intervals() {
+    for (first, step) in [(i64::MIN, 1), (i64::MAX, -1)] {
+        for len in [1, 2, 7, 99, 127, 128, 129] {
+            let mut keys = (0..len).map(|i| Some(first + i * step)).collect::<Vec<_>>();
+            let probes = [
+                Some(first + len * step),
+                keys[0],
+                None,
+                *keys.last().unwrap(),
+                keys[0],
+            ];
+            check_sequence_build(Kind::Full, &keys, &probes, 7, true);
+            if len > 2 && len < 128 {
+                let last = keys.len() - 1;
+                keys[last] = Some(first + len * step);
+                check_sequence_build(Kind::Full, &keys, &probes, 7, false);
+            }
+        }
+    }
+}
+
+#[test]
 fn consecutive_build_replays_each_earlier_row_once_after_a_late_exception() {
     let original = (-300..301).map(Some).collect::<Vec<_>>();
     for bad in [None, Some(-293), Some(9000), Some(i64::MIN), Some(i64::MAX)] {
@@ -358,7 +556,7 @@ fn consecutive_build_replays_each_earlier_row_once_after_a_late_exception() {
     let mut keys = original;
     keys.swap(513, 514);
     check_sequence_build(Kind::Inner, &keys, &[Some(214), Some(213)], 513, false);
-    check_sequence_build(Kind::Inner, &keys[..127], &[Some(-293), None], 9, false);
+    check_sequence_build(Kind::Inner, &keys[..127], &[Some(-293), None], 9, true);
 }
 
 #[test]

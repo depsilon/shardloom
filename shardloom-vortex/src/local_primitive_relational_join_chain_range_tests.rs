@@ -138,6 +138,68 @@ fn chained_ranges_preserve_duplicate_order_exact_products_and_emit_one_tail() {
 }
 
 #[test]
+fn chained_ranges_follow_small_signed_intervals_across_dimension_chunks() {
+    let source = sources(PrimitiveArray::from_option_iter((0..ROWS).map(amount)).into_array());
+    // Both keys come from complete, descending intervals. The later
+    // probe follows positions into a different chunk of the first build.
+    let first = StructArray::from_fields(&[
+        ("id", PrimitiveArray::from_iter([3_i64, 2, 1]).into_array()),
+        (
+            "lookup",
+            PrimitiveArray::from_iter([8_i64, 7, 9]).into_array(),
+        ),
+    ])
+    .unwrap()
+    .into_array();
+    let second = StructArray::from_fields(&[
+        ("key", PrimitiveArray::from_iter([9_i64, 8, 7]).into_array()),
+        (
+            "scale",
+            PrimitiveArray::from_iter([5_i64, 3, 2]).into_array(),
+        ),
+    ])
+    .unwrap()
+    .into_array();
+    let dims = [Fixture::new(first, 2), Fixture::new(second, 2)];
+    let request = plan(&source[0], &dims, JoinKind::Inner);
+    let expected = [
+        json!({"rate":3, "n":ROWS-3, "amount":3.0}),
+        json!({"rate":5, "n":1, "amount":35.0}),
+    ];
+    for lanes in [1, 4] {
+        let prepared = prepare_relational(&request, with_lanes(lanes)).unwrap();
+        let before = prepared.snapshot().reserved_without_source_segment_cache();
+        #[cfg(debug_assertions)]
+        let observed = crate::local_primitives::native_relational_observation::Session::start();
+        let result = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        assert_eq!(json_rows(&result), expected);
+        let receipt = &result.execution.native_io_certificate;
+        assert!(receipt.is_certified() && !receipt.fallback_attempted);
+        let work = &receipt.join_work;
+        assert_eq!(work.runtime_filter.consecutive_builds, 2);
+        assert_eq!(work.runtime_filter.retained_bytes, 0);
+        assert_eq!(work.direct_aggregate.chains_considered, 1);
+        assert_eq!(work.direct_aggregate.aggregate_rows, (ROWS - 2) as u64);
+        assert_eq!(work.direct_aggregate.match_rows, (2 * (ROWS - 2)) as u64);
+        #[cfg(debug_assertions)]
+        {
+            let counts = observed.finish();
+            if lanes == 1 {
+                assert_eq!(counts.join_build_hash_rows, 0);
+                assert_eq!(counts.join_ordered_replayed_rows, 0);
+            }
+        }
+        drop(result);
+        assert_eq!(
+            prepared.snapshot().reserved_without_source_segment_cache(),
+            before
+        );
+    }
+}
+
+#[test]
 fn range_admission_bounds_the_whole_chain_before_summing_signed_values() {
     // Only one build row matches. Unrelated duplicates make the upper bound
     // for five stages 2^14 * (2^10)^5. The answer is still safe in order.

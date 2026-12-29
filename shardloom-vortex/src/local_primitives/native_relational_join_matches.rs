@@ -261,7 +261,7 @@ impl Join<'_> {
     /// A decline has emitted nothing and leaves the prepared input intact.
     pub(in crate::local_primitives) fn try_visit_exact(
         &self,
-        left: &impl ProbeRows,
+        left: &super::Batch,
         context: &NativeExecutionContext<'_>,
         batch_rows: usize,
         visit: impl FnMut(MatchEvent) -> Result<()>,

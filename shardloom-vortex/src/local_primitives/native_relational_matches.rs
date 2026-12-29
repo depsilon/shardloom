@@ -120,6 +120,12 @@ impl<'a> IntegerKey<'a> {
         }))
     }
 
+    /// Physical row numbers address this slice only when no prior match or
+    /// selection has changed coordinates and no row needs a validity check.
+    pub(super) fn dense_values(&self) -> Option<&[i64]> {
+        (self.selection.is_none() && self.valid.all_true()).then_some(self.values)
+    }
+
     pub(super) fn value(&self, row: usize) -> Option<i64> {
         let row = self.selection.map_or(row, |rows| rows[row]);
         self.valid.value(row).then(|| self.values[row])

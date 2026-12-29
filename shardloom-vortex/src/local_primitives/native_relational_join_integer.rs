@@ -7,7 +7,7 @@ use super::super::{
         Ordinals,
         integer::{Admission, Directory, representative},
     },
-    native_relational_matches::{IntegerKey, ProbeRows},
+    native_relational_matches::{IntegerKey, Operand, ProbeRows},
 };
 use super::{DType, Kind, NativeExecutionContext, Result, RowIndex, Spec, Table};
 
@@ -151,7 +151,7 @@ impl State {
         };
         // A changed physical key domain retains ordinary native lookup for
         // that batch. It never reconstructs or mutates the completed directory.
-        let Some(key) = IntegerKey::bind(left)? else {
+        let Some(key) = Operand::probe(left)? else {
             return Ok(None);
         };
         Ok(Some(Probe {
@@ -165,25 +165,46 @@ impl State {
 
 pub(super) struct Probe<'a> {
     directory: &'a Directory,
-    key: IntegerKey<'a>,
+    key: Operand<'a>,
     #[cfg(test)]
     work: std::cell::Cell<(u64, u64, u64)>,
 }
 
 impl Probe<'_> {
-    pub(super) fn entry(&self, row: usize) -> Option<usize> {
-        let value = self.key.value(row);
-        let entry = value.and_then(|value| self.directory.entry(value));
-        #[cfg(test)]
-        {
-            let (rows, nulls, matches) = self.work.get();
-            self.work.set((
-                rows + 1,
-                nulls + u64::from(value.is_none()),
-                matches + u64::from(entry.is_some()),
-            ));
+    pub(super) fn visit(
+        &self,
+        rows: std::ops::Range<usize>,
+        context: &NativeExecutionContext<'_>,
+        mut apply: impl FnMut(usize, Option<usize>) -> Result<()>,
+    ) -> Result<()> {
+        use super::probe::visit_rows;
+
+        let mut next = |row, value: Option<i64>| {
+            let entry = value.and_then(|key| self.directory.entry(key));
+            #[cfg(test)]
+            {
+                let (rows, nulls, matches) = self.work.get();
+                self.work.set((
+                    rows + 1,
+                    nulls + u64::from(value.is_none()),
+                    matches + u64::from(entry.is_some()),
+                ));
+            }
+            apply(row, entry)
+        };
+        // Resolve the key representation before walking the page. Both
+        // selected and multi-owner keys retain their original coordinates.
+        if let Operand::Flat(key) = &self.key {
+            if let Some(values) = key.dense_values() {
+                #[cfg(test)]
+                super::super::native_relational_join_cost::integer_lookup_record(|work| {
+                    work.dense_pages += 1;
+                });
+                return visit_rows(rows, context, |row| next(row, Some(values[row])));
+            }
+            return visit_rows(rows, context, |row| next(row, key.value(row)));
         }
-        entry
+        visit_rows(rows, context, |row| next(row, self.key.value(row)?))
     }
 }
 

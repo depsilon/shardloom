@@ -23,6 +23,25 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 integer join probe binding on December 29
+
+- [x] [Bind join probes once per page](../benchmarks/overall-workload-2026-12-22/shared-bound-join-probes/README.md).
+  All 444 answers passed. The Parquet workflow saved 65.106 ms. The
+  four inputs saved 301.555 ms. The 60 larger join controls recovered
+  the prior regression and improved on the earlier reference too.
+  The [CPU check](../benchmarks/overall-workload-2026-12-22/worker-scaling-bound-join-probes/README.md)
+  verified all 1,332 answers. Four workers averaged 84.6% and automatic
+  ten averaged 68.4%. On standalone joins they averaged 92.8% and 78.8%.
+
+#### Item 20 exact intervals for small joins on December 29
+
+- [x] [Keep small intervals through source filtering and later probes](../benchmarks/overall-workload-2026-12-22/shared-small-join-intervals/README.md).
+  All 444 answers passed. The Parquet workflow saved 96.906 ms and
+  the four-input total saved 457.103 ms. The 60 larger join controls
+  regressed. The [CPU check](../benchmarks/overall-workload-2026-12-22/worker-scaling-small-join-intervals/README.md)
+  verified 1,332 answers at 84.7% for four workers and 68.5% for
+  automatic ten. On joins alone the averages were 92.9% and 79.2%.
+
 #### Item 20 sampled grouping bounds on December 29
 
 - [x] [Reuse sampled integer bounds across validated group keys](../benchmarks/overall-workload-2026-12-22/shared-sampled-group-keys/README.md).

@@ -89,6 +89,7 @@ pub(crate) struct IntegerLookupWork {
     pub(crate) retained_bytes: u64,
     pub(crate) probe_batches: u64,
     pub(crate) probe_rows: u64,
+    pub(crate) dense_pages: u64,
     pub(crate) null_rows: u64,
     pub(crate) matched_rows: u64,
 }
