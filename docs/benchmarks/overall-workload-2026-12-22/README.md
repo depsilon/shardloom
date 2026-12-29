@@ -1,7 +1,7 @@
 # Overall workload, December 22
 
-The [small interval build](shared-small-join-intervals/README.md) is the
-current four-input reference. The [timing table](shared-small-join-intervals/timings.md)
+The [bound probe build](shared-bound-join-probes/README.md) is the
+current four-input reference. The [timing table](shared-bound-join-probes/timings.md)
 covers all 111 statements per input, plus the 109 answers comparable
 across all four engines. Every row below keeps the original timing
 decision and links to its own parent and measurements.
@@ -98,11 +98,18 @@ decision and links to its own parent and measurements.
 | [Scalar match fold](shared-scalar-match-fold/README.md) | Integer totals | 4.996944 | 5.406176 | Retain |
 | [Sampled group keys](shared-sampled-group-keys/README.md) | Scalar match fold | 4.959838 | 5.368258 | Retain |
 | [Small join intervals](shared-small-join-intervals/README.md) | Sampled group keys | 4.866686 | 5.271353 | Retain |
+| [Bound join probes](shared-bound-join-probes/README.md) | Small join intervals | 4.800388 | 5.206247 | Retain |
 
 ### CPU and parallelism
 
-The [small interval build](shared-small-join-intervals/README.md) is the
-current reference. All 444 answers passed. The Parquet workflow saved
+The [bound probe build](shared-bound-join-probes/README.md) is the
+current reference. All 444 answers passed. Parquet saved 65.106 ms and
+the four inputs saved 301.555 ms. The [CPU check](worker-scaling-bound-join-probes/README.md)
+verified all 1,332 answers. Four workers averaged 84.6% and automatic
+ten averaged 68.4%. The 60 larger joins used less CPU on every setting.
+
+The [small interval build](shared-small-join-intervals/README.md)
+passed all 444 answers. The Parquet workflow saved
 96.906 ms and the four inputs saved 457.103 ms. The larger join controls
 regressed. The [CPU check](worker-scaling-small-join-intervals/README.md)
 verified 1,332 answers. Four workers averaged 84.7% and automatic ten

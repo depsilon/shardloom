@@ -73,6 +73,8 @@ pub(super) use witness_ranges::{WitnessBuild, WitnessRange};
 mod integer;
 #[path = "native_relational_join_output.rs"]
 mod output;
+#[path = "native_relational_join_probe.rs"]
+mod probe;
 use output::Coverage;
 #[path = "native_relational_join_matches.rs"]
 mod matches;
@@ -640,91 +642,6 @@ impl<'a> Join<'a> {
         )?;
         context.check_cancelled()?;
         Ok(written)
-    }
-
-    fn consume_equijoin(
-        &self,
-        left: &impl ProbeRows,
-        rows: std::ops::Range<usize>,
-        context: &NativeExecutionContext<'_>,
-        integer: Option<&integer::Probe<'_>>,
-        probe_only: bool,
-        emit: &mut impl FnMut(usize, Option<usize>) -> Result<()>,
-    ) -> Result<()> {
-        let signed = match (&self.summary, integer) {
-            (Some(Summary::Signed(keys)), None) => {
-                let view = left.first_key()?;
-                Some((
-                    keys,
-                    view,
-                    super::native_relational_matches::IntegerKey::from_view(view, left.len())?,
-                ))
-            }
-            _ => None,
-        };
-        // The build cannot change during a probe. Only duplicates need
-        // the ordered chain or a hot range, including in a match frame.
-        let unique = !self.index.has_duplicates();
-        for row in rows {
-            if row.is_multiple_of(1024) {
-                context.check_cancelled()?;
-            }
-            if let Some(Summary::Keys(membership)) = &self.summary {
-                let found = match integer {
-                    Some(probe) => probe.entry(row)?.is_some(),
-                    None => membership.contains(left, row, context)?,
-                };
-                if self.spec.keep_unpaired_left(found) {
-                    emit(row, None)?;
-                }
-                continue;
-            }
-            if self.spec.kind == Kind::Cross {
-                for right in 0..self.right.rows() {
-                    emit(row, Some(right))?;
-                }
-                continue;
-            }
-            let entry = if let Some(probe) = integer {
-                #[cfg(all(test, debug_assertions))]
-                if probe_only {
-                    super::native_relational_observation::record(|counts| {
-                        counts.join_exact_membership_rows += 1;
-                    });
-                }
-                probe.entry(row)?
-            } else if let Some((keys, view, direct)) = &signed {
-                let key = if let Some(direct) = direct {
-                    direct.value(row)
-                } else {
-                    let (key, local) = view.at(row)?;
-                    key.exact_i64(local)?
-                };
-                if let Some(key) = key {
-                    keys.lookup(&self.index, key, context)?
-                } else {
-                    None
-                }
-            } else {
-                self.lookup(left, row, context)?
-            };
-            if probe_only || self.spec.short_circuit() {
-                if entry.is_some() != (self.spec.kind == Kind::LeftAnti) {
-                    emit(row, None)?;
-                }
-            } else if let Some(entry) = entry {
-                if unique {
-                    emit(row, Some(self.index.unique_match(entry)?))?;
-                } else {
-                    for right in self.index.rows(entry)? {
-                        emit(row, Some(right))?;
-                    }
-                }
-            } else if self.spec.null_extends_build() {
-                emit(row, None)?;
-            }
-        }
-        Ok(())
     }
 
     pub(super) fn finish(

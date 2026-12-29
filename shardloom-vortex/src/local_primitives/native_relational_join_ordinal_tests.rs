@@ -324,6 +324,7 @@ fn consecutive_entries_reuse_the_original_probe_positions_and_duplicate_lists() 
         })
         .unwrap();
     let observed = observation.finish().integer_lookup_work[0];
+    assert_eq!(observed.dense_pages, 0);
     assert_eq!(
         (
             observed.admitted,
@@ -340,6 +341,100 @@ fn consecutive_entries_reuse_the_original_probe_positions_and_duplicate_lists() 
         ),
         (9, 1, 5)
     );
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn dense_integer_probe_uses_physical_rows_only_for_complete_consecutive_builds() {
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    let observation = cost::Session::start();
+    let node = cost::node("dense", 1, false, false);
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let binding = signed_spec(Kind::Left);
+            let left = [
+                Some(0),
+                Some(-1),
+                Some(1),
+                Some(2),
+                Some(4),
+                Some(1),
+                Some(i64::MAX),
+            ];
+            for right in [
+                vec![Some(2), Some(1), Some(0)],
+                vec![None, Some(2), Some(1), None, Some(0)],
+                vec![Some(2), Some(1), Some(1), Some(0), Some(2)],
+            ] {
+                let mut join = Join::bound(&binding, &probe_schema(), context.memory())?;
+                join.build(signed_input(&right, 0, 0), context, 2)?;
+                let _scope = node.scope(Phase::ProbeMatch);
+                let shared = join.into_shared(&probe_schema(), context)?;
+                assert_eq!(shared.index.consecutive().is_some(), right.len() == 3);
+                let mut probes = left;
+                for nullable in [false, true] {
+                    if nullable {
+                        probes[2] = None;
+                    }
+                    let batch =
+                        Batch::new(signed_input(&probes, 0, 0), &binding.left_keys, context)?;
+                    let mut actual = Vec::new();
+                    let mut pages = 0;
+                    assert!(shared.try_visit_exact(&batch, context, 3, |event| {
+                        match event {
+                            MatchEvent::Pair(row, build) => {
+                                actual.push((Some(row as u64), build.map(|r| r as u64)));
+                            }
+                            MatchEvent::End => pages += 1,
+                        }
+                        Ok(())
+                    })?);
+                    assert_eq!(pages, 3);
+                    assert_eq!(actual, reference(&probes, &right, Kind::Left));
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    let work = observation.finish().integer_lookup_work[0];
+    assert_eq!(
+        (work.probe_batches, work.dense_pages, work.null_rows),
+        (6, 9, 3)
+    );
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn dense_integer_probe_polls_within_a_page_and_releases_the_sealed_build() {
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    let cancellation = CancellationToken::default();
+    let mut pairs = 0;
+    let result = session.with_native_execution_context(&cancellation, |context| {
+        let binding = signed_spec(Kind::Inner);
+        let mut join = Join::bound(&binding, &probe_schema(), context.memory())?;
+        join.build(signed_input(&[Some(0), Some(1)], 0, 0), context, 2)?;
+        let shared = join.into_shared(&probe_schema(), context)?;
+        let keys = vec![Some(1); 2050];
+        let batch = Batch::new(signed_input(&keys, 0, 0), &binding.left_keys, context)?;
+        shared.try_visit_exact(&batch, context, 2050, |event| {
+            let MatchEvent::Pair(row, Some(1)) = event else {
+                panic!("unexpected probe event")
+            };
+            assert_eq!(row, pairs);
+            pairs += 1;
+            if row == 0 {
+                cancellation.cancel();
+            }
+            Ok(())
+        })?;
+        Ok(())
+    });
+    assert!(result.is_err());
+    assert_eq!(pairs, 1024);
     drop(session);
     assert_eq!(memory.snapshot().reserved_bytes, 0);
 }
