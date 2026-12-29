@@ -33,6 +33,7 @@ enum Access {
     Selected {
         array: ArrayRef,
         _metadata: Option<MemoryLease>,
+        packed: bool,
         dictionary: dictionary::Repeated,
     },
 }
@@ -56,16 +57,37 @@ impl Column {
         }
     }
 
+    // An encoded domain can prove hidden values without being a borrowed
+    // key. A visible operand must still cross the selection barrier.
+    pub(super) fn hidden_integer_rows(&self) -> Option<usize> {
+        match &self.access {
+            Access::Selected {
+                array,
+                packed: true,
+                ..
+            } => Some(array.len()),
+            _ => None,
+        }
+    }
+
     pub(super) fn reusable_key(
         &self,
         matches: usize,
         context: &NativeExecutionContext<'_>,
     ) -> Result<bool> {
         match &self.access {
-            Access::Borrowed(_) => Ok(false),
             Access::Selected {
-                array, dictionary, ..
-            } => dictionary.admit(array, matches, context),
+                array,
+                dictionary,
+                packed,
+                ..
+            } if !array.dtype().is_int()
+                || *packed
+                || array.is::<vortex::array::arrays::Dict>() =>
+            {
+                dictionary.admit(array, matches, context)
+            }
+            Access::Selected { .. } | Access::Borrowed(_) => Ok(false),
         }
     }
 
@@ -309,6 +331,7 @@ impl Source {
                     return Ok(None);
                 }
                 Access::Selected {
+                    packed: native_payload::covers_packed_integers(&array, context)?,
                     array,
                     _metadata: lease,
                     dictionary: dictionary::Repeated::default(),
@@ -461,6 +484,11 @@ impl Source {
         let owner = self.columns.values.get(column)?;
         match &owner.access {
             Access::Borrowed(parts) if owner.validated_rows == Some(rows) => Some(parts),
+            // A previously published integer domain can also feed the
+            // next scalar match fold without rebuilding a selected column.
+            Access::Selected {
+                array, dictionary, ..
+            } if array.dtype().is_int() && array.len() == rows => dictionary.bound(),
             _ => None,
         }
     }

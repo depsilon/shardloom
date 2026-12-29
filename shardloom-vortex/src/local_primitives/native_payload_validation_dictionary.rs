@@ -89,6 +89,48 @@ pub(in crate::local_primitives) fn expose_dictionary_codes(
         .map_err(vortex_error)
 }
 
+/// A repeated match can use one numeric owner when a small dictionary
+/// has no latent operand or code errors. A bad unused code only declines
+/// the proof. The ordinary selected path owns the first observable error.
+pub(in crate::local_primitives) fn covers_integer_dictionary(
+    array: &ArrayRef,
+    context: &NativeExecutionContext<'_>,
+) -> Result<bool> {
+    let Some(dict) = array.as_opt::<Dict>() else {
+        return Ok(false);
+    };
+    let values = dict.values();
+    let codes = dict.codes();
+    if !array.dtype().is_int()
+        || !codes.dtype().is_int()
+        || codes.len() != array.len()
+        || codes.len() > 8 * vortex::encodings::fastlanes::FL_CHUNK_SIZE
+        || values.is_empty()
+        || values.len() > array.len()
+        || values
+            .dtype()
+            .union_nullability(codes.dtype().nullability())
+            != *array.dtype()
+        || !values.is::<Primitive>()
+        || !super::complete_leaf(values, array.len())?
+        || !(codes.is::<Primitive>() || codes.is::<BitPacked>())
+    {
+        return Ok(false);
+    }
+    let validity = codes.validity().map_err(vortex_error)?;
+    match codes::collect(
+        codes,
+        &validity,
+        Rows::All(codes.len()),
+        values.len(),
+        context,
+    ) {
+        Ok(references) => Ok(references.is_some()),
+        Err(shardloom_core::ShardLoomError::InvalidOperation(_)) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 enum Selection {
     Referenced(codes::References),
     Gathered(NativeNumericOwner),

@@ -231,7 +231,11 @@ impl<'a> Input<'a> {
         for &origin in columns {
             context.check_cancelled()?;
             let column = self.column(origin)?;
-            if let Some(rows) = column.validated_rows {
+            let hidden = || !self.keys.contains(&origin) && !measures.contains(&origin);
+            let checked_rows = column
+                .validated_rows
+                .or_else(|| column.hidden_integer_rows().filter(|_| hidden()));
+            if let Some(rows) = checked_rows {
                 // The same frame lends the same ordinals to every column
                 // from this source. A complete native take also proves them.
                 if let Some(positions) = self.nullable(origin.source) {
@@ -263,7 +267,7 @@ impl<'a> Input<'a> {
                     context,
                 )?;
                 checked = Some((origin.source, array.len()));
-                if !self.keys.contains(&origin) && !measures.contains(&origin) {
+                if hidden() {
                     column.validate_hidden(batch, origin.source != 0, context)?;
                     continue;
                 }

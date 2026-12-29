@@ -92,6 +92,81 @@ fn complete_leaf(column: &ArrayRef, rows: usize) -> Result<bool> {
     Ok(storage && admitted(column, &column.validity().map_err(vortex_error)?))
 }
 
+/// Every unpatched integer block with a checked mask represents valid
+/// values at all its visible positions. A single frame-of-reference
+/// base is the provider's wrapping integer offset. No decoded array or
+/// per-row validity bitmap is needed to prove the value domain.
+fn packed_leaf(column: &ArrayRef) -> Result<bool> {
+    use vortex::encodings::fastlanes::{
+        BitPacked, FoR, FoRArrayExt as _, FoRArraySlotsExt as _, FoRReferences,
+    };
+    let frame = column.as_opt::<FoR>();
+    let storage = if let Some(frame) = &frame {
+        if !matches!(frame.references(), FoRReferences::Global(base)
+            if !base.is_null() && base.dtype() == &column.dtype().as_nonnullable())
+            || frame.encoded().len() != column.len()
+            || frame.encoded().dtype() != column.dtype()
+        {
+            return Ok(false);
+        }
+        frame.encoded()
+    } else {
+        column
+    };
+    let Some(bits) = storage.as_opt::<BitPacked>() else {
+        return Ok(false);
+    };
+    Ok(
+        crate::local_primitives::native_bitpacked::resident_blocks(&bits)
+            && admitted(storage, &storage.validity().map_err(vortex_error)?),
+    )
+}
+
+/// The consumer owns the immutable column and must still prove its
+/// selected coordinates. Bounded metadata work also covers a sealed
+/// build formed from multiple pages, including sliced page leaves.
+pub(in crate::local_primitives) fn covers_packed_integers(
+    array: &ArrayRef,
+    context: &NativeExecutionContext<'_>,
+) -> Result<bool> {
+    use vortex::array::arrays::chunked::ChunkedArrayExt as _;
+    if !array.dtype().is_int() || array.is_empty() {
+        return Ok(false);
+    }
+    let part = |child: &ArrayRef| {
+        if child.dtype() != array.dtype() || child.is_empty() {
+            return Ok(false);
+        }
+        let Some((leaf, range)) = resident_leaf(child) else {
+            return Ok(false);
+        };
+        if leaf.dtype() != array.dtype() || range.len() != child.len() {
+            return Ok(false);
+        }
+        packed_leaf(&leaf)
+    };
+    let Some(chunks) = array.as_opt::<Chunked>() else {
+        return part(array);
+    };
+    if !(1..=4096).contains(&chunks.nchunks()) {
+        return Ok(false);
+    }
+    let offsets = chunks.chunk_offset_values();
+    if offsets.len() != chunks.nchunks() + 1
+        || offsets.first() != Some(&0)
+        || offsets.last() != Some(&array.len())
+    {
+        return Ok(false);
+    }
+    for (child, pair) in chunks.iter_chunks().zip(offsets.windows(2)) {
+        context.check_cancelled()?;
+        if pair[0].checked_add(child.len()) != Some(pair[1]) || !part(child)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// A range or a mask can only remove positions from an immutable, fully
 /// checked domain. Follow native views without executing a provider, taking
 /// new values, or detaching ownership. A span crossing chunks, an opaque
@@ -140,7 +215,13 @@ pub(super) fn prove_visible(
     rows: usize,
     context: &NativeExecutionContext<'_>,
 ) -> Result<bool> {
-    if !covers_values(column, rows)? {
+    if !(covers_values(column, rows)?
+        || (column.dtype().is_int()
+            && rows
+                .checked_mul(column.dtype().as_ptype().byte_width())
+                .is_some()
+            && covers_packed_integers(column, context)?))
+    {
         return Ok(false);
     }
     check_blocks(rows, context)?;
