@@ -237,7 +237,9 @@ fn grouped_outer_probe_never_aliases_a_missing_build_row_and_zero() {
             {
                 let counts = observed.finish();
                 if lanes == 1 {
-                    assert!(counts.key_inline_cache_hits > 0);
+                    assert!(counts.key_cache_hits > 0);
+                    assert_eq!(counts.key_inline_cache_hits, 0);
+                    assert_eq!(counts.key_cache_slots, counts.key_cache_batches * 3);
                     assert_eq!(counts.join_selection_bindings, 0);
                 }
             }

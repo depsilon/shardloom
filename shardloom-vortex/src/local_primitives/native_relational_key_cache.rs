@@ -115,13 +115,12 @@ impl<'a> KeyLookupCache<'a> {
         if encoded(first) || second.is_some_and(encoded) {
             return Ok(None);
         }
-        Ok(inline::Cache::from_views(
+        inline::Cache::from_views(
             KeyView::Direct(first),
             second.map(KeyView::Direct),
             memory,
             cancellation,
-        )?
-        .map(Self::Inline))
+        )
     }
 
     /// The join has checked each referenced value in match order. Do not
@@ -140,7 +139,7 @@ impl<'a> KeyLookupCache<'a> {
         {
             return Ok(Some(Self::Directory(directory)));
         }
-        Ok(inline::Cache::from_views(first, second, memory, cancellation)?.map(Self::Inline))
+        inline::Cache::from_views(first, second, memory, cancellation)
     }
 
     pub(in crate::local_primitives) fn probe(&self, row: usize) -> Result<Option<Probe>> {
@@ -190,6 +189,10 @@ enum Domain<'a> {
     },
     Integer {
         values: BoundNumericColumn<'a>,
+        min: i128,
+    },
+    Sampled {
+        view: KeyView<'a>,
         min: i128,
     },
     Dictionary {
@@ -272,33 +275,50 @@ impl<'a> Field<'a> {
         }))
     }
 
-    fn slot(&self, row: usize) -> Result<usize> {
+    fn slot(&self, row: usize) -> Result<Option<usize>> {
         match self.domain {
             Domain::Null(len) => (row < len)
-                .then_some(0)
+                .then_some(Some(0))
                 .ok_or_else(|| failed("null key exceeds its native owner")),
             Domain::Boolean { values, valid } => {
                 if row >= values.len() {
                     return Err(failed("boolean key exceeds its native owner"));
                 }
-                Ok(if valid.value(row) {
+                Ok(Some(if valid.value(row) {
                     1 + usize::from(values.value(row))
                 } else {
                     0
-                })
+                }))
             }
             Domain::Dictionary { codes, valid } => {
                 let code = dictionary_position(ordinal(codes, row)?, self.slots - 1, valid)?;
-                Ok(code.map_or(0, |index| index + 1))
+                Ok(Some(code.map_or(0, |index| index + 1)))
             }
             Domain::Integer { values, min } => {
                 let Some(value) = ordinal(values, row)? else {
-                    return Ok(0);
+                    return Ok(Some(0));
                 };
                 usize::try_from(value - min + 1)
                     .ok()
                     .filter(|slot| *slot < self.slots)
+                    .map(Some)
                     .ok_or_else(|| failed("integer key directory offset exceeds its domain"))
+            }
+            Domain::Sampled { view, min } => {
+                let (column, position) = view.at(row)?;
+                let value = match column {
+                    KeyColumn::Null(len) if position < *len => None,
+                    KeyColumn::Numeric(values) => values.integer_ordinal(position)?,
+                    _ => return Err(failed("sampled integer key changed domain")),
+                };
+                let Some(value) = value else {
+                    return Ok(Some(0));
+                };
+                // An offset of -1 is a miss, never the NULL coordinate.
+                Ok(usize::try_from(value - min)
+                    .ok()
+                    .filter(|&offset| offset < self.slots - 1)
+                    .map(|offset| offset + 1))
             }
         }
     }
@@ -387,14 +407,19 @@ impl<'a> Directory<'a> {
     }
 
     fn slot(&self, row: usize, nulls_equal: bool) -> Result<Option<usize>> {
-        let first = self.first.slot(row)?;
+        let Some(first) = self.first.slot(row)? else {
+            return Ok(None);
+        };
         // Match the hash visitor's left-to-right NULL short circuit.
         // In a non-matching row a later code may be unobservable.
         if first == 0 && !nulls_equal {
             return Ok(None);
         }
         let slot = if let Some(right) = &self.second {
-            first * right.slots + right.slot(row)?
+            let Some(second) = right.slot(row)? else {
+                return Ok(None);
+            };
+            first * right.slots + second
         } else {
             first
         };
