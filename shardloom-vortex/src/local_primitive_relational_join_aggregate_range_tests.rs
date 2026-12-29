@@ -873,7 +873,7 @@ fn decimal_inner_chain_lends_positions_to_grouped_columns_and_expressions() {
             assert!(proof.is_certified());
             assert!(!proof.fallback_attempted);
             let work = &proof.join_work.direct_aggregate;
-            assert_eq!(work.chains_considered, 1, "{field}: {work:?}");
+            assert_eq!(work.chains_considered, 1);
             assert_eq!(work.source_batches_declined, 0);
             assert_eq!(work.aggregate_rows, (2 * (ROWS - 3) + 1) as u64);
             drop(actual);
