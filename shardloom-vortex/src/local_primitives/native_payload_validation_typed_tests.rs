@@ -108,7 +108,8 @@ fn compare(array: &ArrayRef, declared: &[(String, DType)], error: Option<&str>, 
                     assert_eq!(
                         counts.payload_numeric_validation_rows
                             + counts.payload_variable_validation_rows
-                            + counts.payload_boolean_validation_rows,
+                            + counts.payload_boolean_validation_rows
+                            + counts.payload_validation_resident_rows,
                         (array.len() * declared.len()) as u64
                     );
                 }
@@ -118,6 +119,146 @@ fn compare(array: &ArrayRef, declared: &[(String, DType)], error: Option<&str>, 
         })
         .unwrap();
     assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+}
+
+fn filtered_domains(context: &NativeExecutionContext<'_>) -> Result<[(ArrayRef, bool); 7]> {
+    use vortex::array::arrays::VarBinArray;
+    let checked = VarBinArray::from(vec![
+        Some("東京"),
+        None,
+        Some("long enough to use external bytes"),
+        Some(""),
+        Some("λ"),
+    ])
+    .into_array()
+    .execute::<VarBinViewArray>(&mut context.native_session().create_execution_ctx())
+    .map_err(vortex_error)?
+    .into_array();
+    let text = VarBinViewArray::from_iter_str(["0", "1", "2", "3", "4"]).into_array();
+    let bits =
+        BoolArray::from_iter([Some(false), None, Some(true), Some(false), Some(true)]).into_array();
+    let bytes = VarBinViewArray::from_iter_nullable_bin([
+        Some(&[255u8][..]),
+        None,
+        Some(b"binary"),
+        Some(b""),
+        None,
+    ])
+    .into_array();
+    let number = PrimitiveArray::from_option_iter([
+        Some(i64::MIN),
+        None,
+        Some(5),
+        Some(-19),
+        Some(i64::MAX),
+    ])
+    .into_array();
+    let float = PrimitiveArray::from_iter([0., 1., 2., f64::INFINITY, 4.]).into_array();
+    let dictionary = DictArray::try_new(
+        PrimitiveArray::from_iter([0u8, 1, 0, 2, 1]).into_array(),
+        number.clone(),
+    )
+    .map_err(vortex_error)?
+    .into_array();
+    Ok([
+        (number, true),
+        (bytes, true),
+        (bits, true),
+        (checked, true),
+        (text, false),
+        (float, false),
+        (dictionary, false),
+    ])
+}
+
+#[test]
+fn filtered_payload_proof_follows_checked_owners_and_declines_deferred_values() {
+    use std::sync::Arc;
+    use vortex::{
+        array::arrays::{ChunkedArray, FilterArray, SliceArray},
+        mask::Mask,
+    };
+
+    let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
+    let memory = session.shared_memory_pool();
+    let token = CancellationToken::default();
+    let error = session
+        .with_native_execution_context(&token, |context| {
+            let before = memory.snapshot().reserved_bytes;
+            for (array, proved) in filtered_domains(context)? {
+                let dtype = array.dtype().clone();
+                let owner = Arc::new(memory.reserve(4096)?);
+                let weak = Arc::downgrade(&owner);
+                let filtered =
+                    FilterArray::try_new(array, Mask::from_iter([true, true, false, true, true]))
+                        .map_err(vortex_error)?
+                        .into_array();
+                let part = SliceArray::try_new(filtered, 1..4)
+                    .map_err(vortex_error)?
+                    .into_array();
+                let page = ChunkedArray::try_new(vec![part], dtype)
+                    .map_err(vortex_error)?
+                    .into_array()
+                    .with_retained_owner(owner)
+                    .map_err(vortex_error)?;
+                let held = memory.snapshot().reserved_bytes;
+                assert_eq!(
+                    covers_values(&page, page.len())?,
+                    proved,
+                    "{:?}",
+                    page.dtype()
+                );
+                let record = record(vec![("value", page)]);
+                assert_eq!(
+                    prove_resident_record(&record, &fields(&record), context)?,
+                    proved
+                );
+                #[cfg(debug_assertions)]
+                let observation = super::super::native_relational_observation::Session::start();
+                let result = validate_record(&record, &fields(&record), context);
+                #[cfg(debug_assertions)]
+                assert_eq!(
+                    observation.finish().payload_validation_resident_rows,
+                    if proved { 3 } else { 0 }
+                );
+                if matches!(
+                    record.dtype().as_struct_fields().field_by_index(0),
+                    Some(DType::Primitive(PType::F64, _))
+                ) {
+                    assert!(result.unwrap_err().to_string().contains("finite"));
+                } else {
+                    result?;
+                }
+                assert!(weak.upgrade().is_some());
+                assert_eq!(memory.snapshot().reserved_bytes, held);
+                drop(record);
+                assert!(weak.upgrade().is_none());
+            }
+            assert_eq!(memory.snapshot().reserved_bytes, before);
+            let int = PrimitiveArray::from_iter(0_i64..2049).into_array();
+            let two = ChunkedArray::try_new(vec![int.clone(), int.clone()], int.dtype().clone())
+                .map_err(vortex_error)?
+                .into_array();
+            assert!(!covers_values(&two, two.len())?);
+            assert!(!covers_values(&int, usize::MAX)?);
+            let indices = PrimitiveArray::from_iter([2048u32, 1, 0, 2048]).into_array();
+            let invalid = PrimitiveArray::from_iter([2048u32, 1, 2049]).into_array();
+            #[cfg(debug_assertions)]
+            let observed = super::super::native_relational_observation::Session::start();
+            validate_selection(&int, Some(&indices), int.dtype(), context)?;
+            let error = validate_selection(&int, Some(&invalid), int.dtype(), context).unwrap_err();
+            assert!(error.to_string().contains("index exceeds"));
+            #[cfg(debug_assertions)]
+            assert_eq!(observed.finish().payload_validation_resident_rows, 4);
+            drop(indices);
+            drop(invalid);
+            let simple = record(vec![("value", int)]);
+            token.cancel();
+            validate_record(&simple, &fields(&simple), context)
+        })
+        .unwrap_err();
+    assert!(error.to_string().contains("cancel"));
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
 }
 
 #[test]

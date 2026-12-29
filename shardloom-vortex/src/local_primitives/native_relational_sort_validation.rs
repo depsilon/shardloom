@@ -8,8 +8,8 @@ use vortex::array::arrays::{
 };
 
 impl Sort<'_> {
-    /// `build` checked each key in input order. An exact integer leaf also
-    /// needs no conversion, finite-value check or deferred provider work.
+    /// `build` checked each key in input order. Other fields require a
+    /// complete storage proof before the sorter may skip losing rows.
     /// Never infer this from the expression, scan format or output alias.
     pub(super) fn covered_payloads(&self, context: &NativeExecutionContext<'_>) -> Result<bool> {
         context.check_cancelled()?;
@@ -26,17 +26,15 @@ impl Sort<'_> {
                 context.check_cancelled()?;
             }
             let key = self.spec.names.contains(name);
-            let integer = matches!(dtype, DType::Primitive(ptype, _) if ptype.is_int());
-            if !(integer || key && covered_key(dtype)) {
+            if key && !covered_key(dtype) {
                 return Ok(false);
             }
             for (batch_index, (_, batch)) in self.table.batches().enumerate() {
                 if batch_index.is_multiple_of(1024) {
                     context.check_cancelled()?;
                 }
-                // A deferred range cannot introduce an invalid value into
-                // a proven integer leaf. Inspect its owner without executing
-                // the range or relaxing the key and nullability checks.
+                // Keep the record alive while inspecting the owner behind
+                // its row range. Never unwrap a nullable parent.
                 let mut storage = &batch.array;
                 while let Some(slice) = storage.as_opt::<Slice>() {
                     context.check_cancelled()?;
@@ -53,7 +51,7 @@ impl Sort<'_> {
                 };
                 if column.dtype() != dtype
                     || column.len() != storage.len()
-                    || (!key && native_payload::primitive_leaf(column).is_none())
+                    || (!key && !native_payload::covers_values(column, batch.array.len())?)
                 {
                     return Ok(false);
                 }
@@ -66,6 +64,7 @@ impl Sort<'_> {
 
 fn covered_key(dtype: &DType) -> bool {
     match dtype {
+        DType::Primitive(ptype, _) => ptype.is_int(),
         DType::Bool(_) | DType::Utf8(_) | DType::Binary(_) => true,
         DType::Extension(_) => crate::native_temporal::accepts_all_storage_values(dtype),
         _ => false,

@@ -15,7 +15,7 @@ use vortex::array::{
 mod typed;
 pub(in crate::local_primitives) use typed::dictionary::expose_dictionary_codes;
 pub(super) use typed::dictionary::{checked_selection, expose_codes};
-pub(in crate::local_primitives) use typed::prove_integer_record;
+pub(in crate::local_primitives) use typed::{covers_values, prove_resident_record};
 pub(super) use typed::{prove_decimal, prove_nested, prove_selection};
 
 /// A complete source or slice has already resolved its row domain. Never
@@ -63,6 +63,12 @@ pub(in crate::local_primitives) fn validate_record(
     for (name, dtype) in fields {
         context.check_cancelled()?;
         let column = super::super::logical_field_from_native_array(array, name)?;
+        if column.dtype() == dtype
+            && column.len() == array.len()
+            && typed::prove_visible(&column, array.len(), context)?
+        {
+            continue;
+        }
         let column = expose_codes(&column, context)?.unwrap_or(column);
         let column = if column.is::<Dict>() {
             let rows = Rows::All(array.len());

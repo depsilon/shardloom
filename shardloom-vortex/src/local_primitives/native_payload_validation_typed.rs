@@ -1,7 +1,8 @@
 //! Native-view validation after the caller proves dtype and coordinates.
 
 use super::super::{
-    CHECK_INTERVAL, bounded_view_bytes as bounded_bytes, native_list, resident_validity,
+    CHECK_INTERVAL, bounded_view_bytes as bounded_bytes, native_list, resident_leaf,
+    resident_validity,
 };
 use super::{NativeExecutionContext, Result, Rows, check, result_batch, vortex_error};
 use crate::local_primitives::{
@@ -10,8 +11,9 @@ use crate::local_primitives::{
 use vortex::array::{
     ArrayRef, ExecutionCtx, VortexSessionExecute as _,
     arrays::{
-        Bool, Dict, Primitive, Struct, VarBin, VarBinView,
+        Bool, Chunked, Dict, Filter, Primitive, Slice, Struct, VarBin, VarBinView,
         bool::BoolArrayExt,
+        filter::FilterArraySlotsExt as _,
         struct_::StructArrayExt as _,
         varbin::{VarBinArrayExt as _, VarBinArraySlotsExt as _},
         varbinview::VarBinViewArrayExt as _,
@@ -90,11 +92,70 @@ fn complete_leaf(column: &ArrayRef, rows: usize) -> Result<bool> {
     Ok(storage && admitted(column, &column.validity().map_err(vortex_error)?))
 }
 
-/// A fully resident integer record has no fallible payload conversions.
+/// A range or a mask can only remove positions from an immutable, fully
+/// checked domain. Follow native views without executing a provider, taking
+/// new values, or detaching ownership. A span crossing chunks, an opaque
+/// expression or an unproved value still needs ordinary ordered evaluation.
+/// `rows` bounds the caller's output, including a repeated selection.
+pub(in crate::local_primitives) fn covers_values(column: &ArrayRef, rows: usize) -> Result<bool> {
+    if !matches!(column.dtype(), DType::Primitive(p, _) if p.is_int())
+        && !matches!(
+            column.dtype(),
+            DType::Bool(_) | DType::Utf8(_) | DType::Binary(_)
+        )
+    {
+        return Ok(false);
+    }
+    if !column.is::<Slice>() && !column.is::<Chunked>() && !column.is::<Filter>() {
+        return complete_leaf(column, rows);
+    }
+    let Some((source, span)) = resident_leaf(column) else {
+        return Ok(false);
+    };
+    if source.dtype() != column.dtype() || span.len() != column.len() {
+        return Ok(false);
+    }
+    let Some(filter) = source.as_opt::<Filter>() else {
+        return complete_leaf(&source, rows);
+    };
+    let child = filter.child();
+    if child.dtype() != column.dtype()
+        || filter.filter_mask().len() != child.len()
+        || filter.filter_mask().true_count() != source.len()
+    {
+        return Ok(false);
+    }
+    let Some((leaf, selected)) = resident_leaf(child) else {
+        return Ok(false);
+    };
+    Ok(leaf.dtype() == column.dtype()
+        && selected.len() == child.len()
+        && complete_leaf(&leaf, rows)?)
+}
+
+/// Check only metadata before the ordinary columnar execution boundary.
+/// The source retains its own payload and validity for the whole check.
+pub(super) fn prove_visible(
+    column: &ArrayRef,
+    rows: usize,
+    context: &NativeExecutionContext<'_>,
+) -> Result<bool> {
+    if !covers_values(column, rows)? {
+        return Ok(false);
+    }
+    check_blocks(rows, context)?;
+    #[cfg(all(test, debug_assertions))]
+    super::super::super::native_relational_observation::record(|counts| {
+        counts.payload_validation_resident_rows += rows as u64;
+    });
+    Ok(true)
+}
+
+/// A fully resident record has no fallible payload conversions.
 /// Reuse the same leaf and validity proof as nested selection. Requiring an
 /// exact physical projection keeps masks, aliases and lazy providers with
 /// the caller's ordered traversal whenever the record does not match.
-pub(in crate::local_primitives) fn prove_integer_record(
+pub(in crate::local_primitives) fn prove_resident_record(
     array: &ArrayRef,
     fields: &[(String, DType)],
     context: &NativeExecutionContext<'_>,
@@ -114,12 +175,11 @@ pub(in crate::local_primitives) fn prove_integer_record(
     }
     for (i, ((name, dtype), child)) in fields.iter().zip(children).enumerate() {
         check(i, context)?;
-        if !matches!(dtype, DType::Primitive(ptype, _) if ptype.is_int())
-            || schema.names()[i].as_ref() != name.as_str()
+        if schema.names()[i].as_ref() != name.as_str()
             || schema.field_by_index(i).as_ref() != Some(dtype)
             || child.dtype() != dtype
             || child.len() != array.len()
-            || !complete_leaf(child, array.len())?
+            || !covers_values(child, array.len())?
         {
             return Ok(false);
         }
@@ -300,10 +360,12 @@ pub(in super::super) fn prove_selection(
 ) -> Result<bool> {
     // A checked identity selection is represented by Rows::All, even
     // when the caller originally supplied a vector of match positions.
-    if matches!(column.dtype(), DType::Decimal(..))
-        && (matches!(rows, Rows::All(len) if len == column.len())
-            || matches!(rows, Rows::Native(_)) && rows.all_present())
-    {
+    let complete = matches!(rows, Rows::All(len) if len == column.len());
+    let present = matches!(rows, Rows::Native(_)) && rows.all_present();
+    if !(complete || present) {
+        return Ok(false);
+    }
+    if matches!(column.dtype(), DType::Decimal(..)) {
         if !super::super::decimal::selected_coefficients(column, rows, context)? {
             return Ok(false);
         }
@@ -314,8 +376,10 @@ pub(in super::super) fn prove_selection(
         });
         return Ok(true);
     }
-    if !matches!(rows, Rows::Native(_)) || !rows.all_present() {
-        return Ok(false);
+    // Positions::payload already checked the exact source extent and all
+    // indices. A missing parent still needs the ordinary placeholder rules.
+    if complete || column.dtype().is_int() {
+        return prove_visible(column, rows.len(), context);
     }
     if matches!(column.dtype(), DType::List(..) | DType::Struct(..)) {
         return prove_nested(column, rows, context);
@@ -334,6 +398,9 @@ pub(in super::super) fn prove_selection(
         if physical.is::<Dict>() {
             return dictionary::prove(physical, rows, context);
         }
+    }
+    if column.is::<Filter>() || column.is::<Slice>() || column.is::<Chunked>() {
+        return prove_visible(column, rows.len(), context);
     }
     prove_views(column, rows.len(), rows.len(), context, |i| Ok(rows.at(i)))
 }

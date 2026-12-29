@@ -1,7 +1,7 @@
 # Overall workload, December 22
 
-The [referenced labels build](shared-referenced-labels/README.md) is the
-current four-input reference. The [timing table](shared-referenced-labels/timings.md)
+The [filtered payload build](shared-filtered-payload-checks/README.md) is the
+current four-input reference. The [timing table](shared-filtered-payload-checks/timings.md)
 covers all 111 statements per input, plus the 109 answers comparable
 across all four engines. Every row below keeps the original timing
 decision and links to its own parent and measurements.
@@ -101,8 +101,16 @@ decision and links to its own parent and measurements.
 | [Bound join probes](shared-bound-join-probes/README.md) | Small join intervals | 4.800388 | 5.206247 | Retain |
 | [Text domain reuse](shared-text-domain-reuse/README.md) | Bound join probes | 4.749571 | 5.153296 | Retain |
 | [Referenced labels](shared-referenced-labels/README.md) | Text domain reuse | 4.744859 | 5.148153 | Retain |
+| [Filtered payload checks](shared-filtered-payload-checks/README.md) | Referenced labels | 4.739865 | 5.146554 | Retain |
 
 ### CPU and parallelism
+
+The [filtered payload build](shared-filtered-payload-checks/README.md)
+passed 444 answers. The Parquet workflow saved 1.599 ms. Across
+all four inputs the workflow saved 291.635 ms. Top-K used 12.8%
+less engine time. The [CPU check](worker-scaling-filtered-payload-checks/README.md)
+verified 1,332 answers. Four workers averaged 84.5% and automatic ten
+averaged 68.3%. All three settings spent less CPU on wide Top-K.
 
 The [referenced labels build](shared-referenced-labels/README.md)
 is the current reference. All 444 answers passed. The Parquet workflow

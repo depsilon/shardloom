@@ -174,6 +174,7 @@ pub(crate) struct Counts {
     pub(crate) payload_boolean_validation_rows: u64,
     pub(crate) list_coordinate_scalar_calls: u64,
     pub(crate) payload_validation_scalar_calls: u64,
+    pub(crate) payload_validation_resident_rows: u64,
     pub(crate) payload_validation_nested_gather_rows: u64,
     pub(crate) payload_validation_nested_proved_rows: u64,
     pub(crate) payload_validation_view_gather_rows: u64,

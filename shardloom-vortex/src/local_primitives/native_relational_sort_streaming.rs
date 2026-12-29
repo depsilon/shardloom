@@ -247,11 +247,11 @@ impl<'a> StreamingPrefix<'a> {
             // Only compaction establishes K winners in one sorted batch.
             // A set of tiny owned inputs can have K rows in arbitrary order.
             let settled = self.cap != 0 && self.positions.values.len() == self.cap;
-            // Only the exact, immutable integer record can cross validation
+            // Only an exact record with checked values can cross validation
             // pages as a unit. Keep ordinary key checks and the same lifetime
-            // for payloads. Rich or deferred pages still fail in source order.
+            // for payloads. All other pages still fail in source order.
             let covered = input_rows > self.validation_rows
-                && native_payload::prove_integer_record(&array, fields, context)?;
+                && native_payload::prove_resident_record(&array, fields, context)?;
             #[cfg(all(test, debug_assertions))]
             if covered {
                 crate::local_primitives::native_relational_observation::record(|counts| {

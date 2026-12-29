@@ -288,11 +288,12 @@ That ledger preserves earlier results, decisions and exceptions.
 
 #### CPU, shared execution and Vortex work queue
 
-**Current task — lookups and filters in the shared engine.** The
-[referenced labels trial](../benchmarks/overall-workload-2026-12-22/shared-referenced-labels/README.md)
-reduced the cost of mixed grouping. Check whether a filtered view
-can prove its values through selection and ranking without a second
-conversion. Measure clustered ranges and scattered positions.
+**Current task — ordering grouped and DISTINCT results.** The
+[validation trial](../benchmarks/overall-workload-2026-12-22/shared-filtered-payload-checks/README.md)
+cut wide Top-K work. Next, test whether full sorts and window workers
+can compare exact ranks for repeated text and bounded integers. Check
+remapped labels, ties, pressure and late errors. Then measure group
+state, merging and aggregate-ranked output.
 Sections 4 and 5 apply throughout.
 Keep reader-specific policy consolidation last. Continue to use shared
 capabilities for every operator change.
@@ -320,7 +321,7 @@ fixed so older evidence continues to point to the same investigation.
 | --- | --- | --- |
 | 2 | [Join handoff to grouping and ordered prefixes](#2-joins-and-repeated-reads) | Retained. A sealed build serves position and assembled pages with one unmatched tail. |
 | 3 | [Shared reads and membership](#2-joins-and-repeated-reads) | Retained for compatible probes and verified overlapping reads. Check residual reads with each consuming operator. |
-| 4 | [Remaining operator families](#3-remaining-operator-families) | Active. Test filtered reads and payload validation, then grouping and DISTINCT. Rank by cost and worker imbalance. |
+| 4 | [Remaining operator families](#3-remaining-operator-families) | Active. Check final group and DISTINCT ordering, then state and merging. Rank by cost and worker imbalance. |
 | 5 | [CPU scheduling and memory](#4-cpu-scheduling-and-ordered-output) | Overlap useful work under one grant. Preserve the first error and return all credits on early termination. |
 | 6 | [Universal I/O through multiple sinks](#5-worker-settings-and-whole-workload-acceptance) | Verify one execution, last-owner release and readback of every requested output. |
 | 7 | [Shared requests after CPU acceptance](#6-shared-requests-after-cpu-acceptance) | One bound plan serves equivalent declarations and public entry points. |
@@ -330,15 +331,15 @@ fixed so older evidence continues to point to the same investigation.
 | Separate | [Previously tested work](#previously-tested-work) | Keep decisions, evidence and exceptions separate from open tasks. |
 
 **First priority within item 20 — measured CPU use and worker scaling.**
-The [retained build](../benchmarks/overall-workload-2026-12-22/shared-referenced-labels/README.md)
-is `f35822e8f`. The [separate CPU check](../benchmarks/overall-workload-2026-12-22/worker-scaling-referenced-labels/README.md)
+The [retained build](../benchmarks/overall-workload-2026-12-22/shared-filtered-payload-checks/README.md)
+is `b5cd7c99c`. The [separate CPU check](../benchmarks/overall-workload-2026-12-22/worker-scaling-filtered-payload-checks/README.md)
 verified 1,332 answers. The target remains open for both settings.
 
 | Scope | Four workers | Automatic with ten available |
 | --- | ---: | ---: |
-| All requests | 84.6% | 68.5% |
-| Outside TPC-H | 84.7% | 68.9% |
-| Including session setup | 83.0% | 66.4% |
+| All requests | 84.5% | 68.3% |
+| Outside TPC-H | 84.5% | 68.4% |
+| Including session setup | 82.9% | 66.2% |
 
 Use all 111 requests on each of Parquet, direct Vortex, ORC and Arrow IPC.
 Divide total process CPU by total SQL-through-Arrow elapsed time and
@@ -346,7 +347,7 @@ then by the requested or available workers. Keep a one-worker control.
 Never lower the denominator, spin or repeat work to raise the percentage.
 A shorter run with lower CPU cost can still leave the target open.
 
-The largest [automatic shortfalls by family](../benchmarks/overall-workload-2026-12-22/worker-scaling-referenced-labels/README.md#cpu-use-by-family-and-input)
+The largest [automatic shortfalls by family](../benchmarks/overall-workload-2026-12-22/worker-scaling-filtered-payload-checks/README.md#cpu-use-by-family-and-input)
 are TPC-H, lookups, grouping, joins and Top-K. TPC-H mixes operators.
 Start with the shared work behind those families. Shortfalls hold CPU
 cost fixed and cannot predict savings. Check the [111-call decision](../skills/benchmarking.md#overall-parquet-workload-from-december-22)
@@ -484,8 +485,8 @@ here with the measurement or correctness failure that prompted it.
 ##### 3. Remaining operator families
 
 - [ ] **Rank remaining work by lost capacity and cost per answer (7, 8, 10–14).**
-  Use the [CPU family table](../benchmarks/overall-workload-2026-12-22/worker-scaling-referenced-labels/README.md#cpu-use-by-family-and-input)
-  together with the [matched workflow differences](../benchmarks/overall-workload-2026-12-22/shared-referenced-labels/timings.md#where-to-investigate-first).
+  Use the [CPU family table](../benchmarks/overall-workload-2026-12-22/worker-scaling-filtered-payload-checks/README.md#cpu-use-by-family-and-input)
+  together with the [matched workflow differences](../benchmarks/overall-workload-2026-12-22/shared-filtered-payload-checks/timings.md#where-to-investigate-first).
   Gaps refer to entire requests. A low percentage on a metadata answer
   can be correct. A high percentage accompanied by extra work can be a loss.
   - **Execution checklist**
@@ -519,10 +520,13 @@ here with the measurement or correctness failure that prompted it.
     - [x] [Map only referenced dictionary labels in mixed groups](../benchmarks/overall-workload-2026-12-22/shared-referenced-labels/README.md).
       Preserve exact equality across new dictionaries, NULLs and both
       key orders. The 16 mixed grouping calls saved 8.8% of engine time.
-    - [ ] **Lookups and filters.** Compare cold and reused columns,
-      clustered and scattered selections, ranges, text and membership.
-      Track useful reads and independently runnable probes. Keep early
-      rejection ahead of conversion without skipping hidden errors.
+    - [x] [Reuse checked payloads through selections and rankings](../benchmarks/overall-workload-2026-12-22/shared-filtered-payload-checks/README.md).
+      Top-K saved 12.8% of engine time, chiefly on wide ORC and IPC
+      calls. Automatic CPU use fell slightly as the work declined.
+    - [ ] **Residual lookups and filters.** Clustered and scattered
+      selection checks passed. Compare cold and reused reads and count
+      independent probes under the same worker and memory grant. Keep
+      early rejection ahead of conversion without skipping hidden errors.
     - [ ] **Grouping and DISTINCT.** Measure each worker's state bytes,
       group remapping, serial union and final ranking. Check sparse and
       high-cardinality pairs, NULL counts, overlapping keys, skew and
