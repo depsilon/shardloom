@@ -23,6 +23,46 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 nullable integer blocks on December 29
+
+- [x] [Nullable integer blocks](../benchmarks/overall-workload-2026-12-22/shared-nullable-integer-blocks/README.md).
+  Both builds passed 128 separate SQL checks with masks, runs,
+  segment exclusions, first use and repeat calls. All 444 workload
+  answers matched. The 111 Parquet workflows took 28.432 ms longer.
+  Keep the short-page build. CPU studies remain paused.
+
+#### Item 20 bounded winner order on December 29
+
+- [x] [Bounded winner order](../benchmarks/overall-workload-2026-12-22/shared-bounded-winner-order/README.md).
+  The retained and candidate builds passed 128 separate SQL checks
+  each. The native tests checked replay, bounds, order and memory.
+  The 111 Parquet workflows took 26.973 ms longer. Continue from
+  the short-page build. CPU studies remain paused.
+
+#### Item 20 covered filter keys on December 29
+
+- [x] [Covered filter keys](../benchmarks/overall-workload-2026-12-22/shared-covered-filter-keys/README.md).
+  The 160 separate public results per build agreed with the reference.
+  Only the explicitly preloaded control proved fewer key reads. The
+  full Parquet workflow lost 12.027 ms. Keep the short-page build
+  and continue with Top-K. CPU studies remain paused.
+
+#### Item 20 composite keys and masks on December 29
+
+- [x] [Composite keys and masks](../benchmarks/overall-workload-2026-12-22/shared-composite-keys-and-masks/README.md).
+  All 444 answers matched. Keeping single-key grouping unchanged
+  reduced the increase there to 9.017 ms. Drop the split because
+  complete Parquet time rose by 118.503 ms. Continue with lookups
+  and filters on the short-page build. CPU measurements stay paused.
+
+#### Item 20 grouped keys and masks on December 29
+
+- [x] [Grouped keys and masks](../benchmarks/overall-workload-2026-12-22/shared-grouped-keys-and-masks/README.md).
+  All 444 answers passed. Drop the combined trial. Conditional
+  measures and mixed keys improved on each input, while the
+  111 Parquet workflows took 33.294 ms longer. Continue with
+  shared lookups and filters. CPU measurements remain paused.
+
 #### Item 20 short page cutoffs on December 29
 
 - [x] [Short page cutoffs](../benchmarks/overall-workload-2026-12-22/shared-short-page-cutoffs/README.md).

@@ -114,6 +114,11 @@ decision and links to its own parent and measurements.
 | [Boolean result words](shared-boolean-result-words/README.md) | Ordered witness marks | 4.514699 | 4.914316 | Retain |
 | [Borrowed text segments](shared-borrowed-text-segments/README.md) | Boolean result words | 4.635204 | 5.053445 | Drop |
 | [Short page cutoffs](shared-short-page-cutoffs/README.md) | Boolean result words | 4.507986 | 4.902397 | Retain |
+| [Grouped keys and masks](shared-grouped-keys-and-masks/README.md) | Short page cutoffs | 4.526944 | 4.935691 | Drop |
+| [Composite keys and masks](shared-composite-keys-and-masks/README.md) | Short page cutoffs | 4.603417 | 5.020901 | Drop |
+| [Covered filter keys](shared-covered-filter-keys/README.md) | Short page cutoffs | 4.510159 | 4.914424 | Drop |
+| [Bounded winner order](shared-bounded-winner-order/README.md) | Short page cutoffs | 4.529308 | 4.929371 | Drop |
+| [Nullable integer blocks](shared-nullable-integer-blocks/README.md) | Short page cutoffs | 4.518753 | 4.930830 | Drop |
 
 ### CPU and parallelism
 

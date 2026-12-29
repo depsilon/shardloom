@@ -288,11 +288,11 @@ That ledger preserves earlier results, decisions and exceptions.
 
 #### CPU, shared execution and Vortex work queue
 
-**Current task — grouping and conditional reductions.** The
-[short-page change](../benchmarks/overall-workload-2026-12-22/shared-short-page-cutoffs/README.md)
-reduced copies on all four controls. Work through shared predicate
-masks for grouped measures. Preserve lazy branches, NULLs and first
-errors. Keep lookup reads and the remaining ranking work visible.
+**Current task — window execution.** The
+[nullable integer trial](../benchmarks/overall-workload-2026-12-22/shared-nullable-integer-blocks/README.md)
+reduced wide scan work across four inputs. The complete Parquet
+workflow rose. Keep the short-page build and check whether ordered
+windows can pass partition and peer boundaries to their consumers.
 Sections 4 and 5 apply throughout.
 Keep reader-specific policy consolidation last. Continue to use shared
 capabilities for every operator change.
@@ -327,7 +327,7 @@ statements in every complete run while working on the other families.
 | --- | --- | --- |
 | 2 | [Join handoff to grouping and ordered prefixes](#2-joins-and-repeated-reads) | Retained. A sealed build serves position and assembled pages with one unmatched tail. |
 | 3 | [Shared reads and membership](#2-joins-and-repeated-reads) | Retained for compatible probes and verified overlapping reads. Check residual reads with each consuming operator. |
-| 4 | [Remaining operator families](#3-remaining-operator-families) | Active. Check grouped measures, DISTINCT, rankings, lookups and scans. |
+| 4 | [Remaining operator families](#3-remaining-operator-families) | Active. Check window ordering, then sets and subqueries. |
 | 5 | [CPU scheduling and memory](#4-cpu-scheduling-and-ordered-output) | Overlap useful work under one grant. Preserve the first error and return all credits on early termination. |
 | 6 | [Universal I/O through multiple sinks](#5-worker-settings-and-whole-workload-acceptance) | Verify one execution, last-owner release and readback of every requested output. |
 | After Universal I/O | [TPC-H across shared operators](#tpc-h-across-shared-operators) | Revisit decimal expressions, compatible totals and join fanout using the same operators as ordinary requests. |
@@ -574,30 +574,46 @@ here with the measurement or correctness failure that prompted it.
       Retain the change. All 444 answers passed. Parquet workflows
       improved by 11.919 ms. The separate ORC control copied 781 rows
       down from 10,980. Lookups took 26.522 ms longer across inputs.
-    - [ ] **Residual lookups and filters.** Clustered and scattered
-      selection checks passed. Compare cold and reused reads and count
-      independent probes under the same worker and memory grant. Keep
-      early rejection ahead of conversion without skipping hidden errors.
-    - [ ] **Grouping and DISTINCT.** Measure each worker's state bytes,
-      group remapping, serial union and final ranking. Check sparse and
-      high-cardinality pairs, NULL counts, overlapping keys, skew and
-      aggregate-ranked groups without an admissible key cutoff.
-      For [integer DISTINCT](../benchmarks/overall-workload-2026-12-22/shared-integer-distinct/README.md)
-      count conversion and validation separately. Compare clustered
-      and filtered reads with shared and shifted dictionaries. Match
-      the original error order, validity, coordinates and signed bounds.
-    - [ ] **Top-K.** Keep a single validated bound and credit the winners
-      through final delivery. Check ranks with variable-width payloads,
-      multiple order keys and multiple consumers. Reuse positions in
-      joins, sets or windows only when they avoid a material read.
-      Test both [layouts](../benchmarks/parquet-arrow-2026-12-21/scale-review/vortex-demand.md),
-      late winners, malformed losers, aliases and SQL wildcards.
-    - [ ] **Wide and nullable scans.** Test segment exclusions, masks,
-      runs, validity and direct encoded reductions. Separate source work
-      from the cost of an initial public call.
-    - [ ] **Conditional reductions.** Share predicate results across
-      compatible measures. Preserve lazy branch evaluation, NULLs,
-      exact arithmetic and the order of the first error.
+    - [x] [Grouped keys and masks](../benchmarks/overall-workload-2026-12-22/shared-grouped-keys-and-masks/README.md).
+      Drop the combined change. All 444 answers passed. Grouping
+      improved by 5.2% across inputs. High-cardinality grouping took
+      75.023 ms longer and the Parquet workflow rose by 33.294 ms.
+    - [x] [Composite keys and masks](../benchmarks/overall-workload-2026-12-22/shared-composite-keys-and-masks/README.md).
+      Drop the split trial. All 444 answers matched. Grouping saved
+      190.195 ms of engine time. The 111 Parquet workflows took
+      118.503 ms longer with all single-key controls included.
+    - [x] [Covered filter keys](../benchmarks/overall-workload-2026-12-22/shared-covered-filter-keys/README.md).
+      All 444 answers matched. Lookup and filter engine time fell by
+      21.764 ms across inputs. Drop the change after the full Parquet
+      workflow rose by 12.027 ms.
+    - [x] **Residual lookups and filters.** Ten public selections
+      matched across both calls, worker settings and four inputs.
+      The resident-key control avoided decoding. The public controls
+      showed no change in source reads. Keep the prior execution path.
+    - [x] **Grouping and DISTINCT.** [Checked together](../benchmarks/overall-workload-2026-12-22/shared-grouped-keys-and-masks/README.md).
+      Verified exact key rankings, aggregate rankings with late winners,
+      nullable and shifted keys, duplicate counts, state size at handoff
+      and integer conversions through final merge. Drop the batch.
+    - [x] [Bounded winner order](../benchmarks/overall-workload-2026-12-22/shared-bounded-winner-order/README.md).
+      All 444 answers matched. Top-K saved 75.812 ms of engine time
+      across the four inputs. Drop the change after the full Parquet
+      workflow rose by 26.973 ms.
+    - [x] **Top-K.** Checked both read layouts, late winners, aliases,
+      wildcards, malformed losers and wide payloads with multiple keys.
+      Independent bounds on one replay kept their original row order.
+      Keep the existing shared prefix and late payload delivery.
+    - [x] [Nullable integer blocks](../benchmarks/overall-workload-2026-12-22/shared-nullable-integer-blocks/README.md).
+      All 444 answers matched. The 16 wide scans saved 68.553 ms
+      in the engine. Drop the trial after the full Parquet workflow
+      rose by 28.432 ms.
+    - [x] **Wide and nullable scans.** The two builds matched 128 SQL
+      controls each, including first use, repeat calls, segment exclusions,
+      dense and sparse masks, all-null slices and late ranges. Native tests
+      checked run weights and bounded dictionary counts separately.
+    - [x] **Conditional reductions.** [Tested with grouping](../benchmarks/overall-workload-2026-12-22/shared-grouped-keys-and-masks/README.md).
+      Checked matching and complementary predicates, lazy branches,
+      NULL guards, first errors and repeated execution on new batches.
+      Keep the prior evaluator after the combined loss.
     - [ ] **Windows.** Lend partition and peer order to compatible frames.
       Verify ranking, shifts, rolling updates, ties, skew, rewind and spill
       on broader fixtures than the single workload window.
