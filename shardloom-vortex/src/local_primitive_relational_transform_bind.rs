@@ -300,10 +300,14 @@ fn bind_completed_prefix(
         return Ok(());
     }
     let first = sort.keys[0].column.as_str();
-    let Some((producer, _)) = ordered_producer(input, first) else {
+    let Some((producer, source)) = ordered_producer(input, first) else {
         return Ok(());
     };
+    let by_total = matches!(&producer.kind, NodeKind::Aggregate { spec, .. }
+        if producer.fields.iter().position(|(name, _)| name == source)
+            .is_some_and(|slot| spec.admits_total_prefix(slot)));
     let key_bound = match &producer.kind {
+        NodeKind::Aggregate { .. } if by_total => false,
         NodeKind::Aggregate { spec, .. } if spec.admits_group_prefix() => false,
         NodeKind::Aggregate { input, spec, .. }
             if spec.admits_key_bound() && super::super::source_path::bounded_by_scan(input) =>
@@ -313,9 +317,10 @@ fn bind_completed_prefix(
         NodeKind::Window { spec, .. } if spec.admits_window_prefix() => false,
         _ => return Ok(()),
     };
-    // A missing null placement is observable even on a losing row. Only the
-    // key bound checks presence in each batch and again before publication.
+    // A missing null placement is observable even on a losing row. Key
+    // bounds and completed totals recheck actual presence before omission.
     if !key_bound
+        && !by_total
         && sort.keys.iter().any(|key| {
             key.nulls.is_none()
                 && sort

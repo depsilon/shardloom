@@ -66,6 +66,12 @@ pub(super) enum Value<'a> {
 }
 
 impl Value<'_> {
+    /// A skipped decimal must meet the same precision and scale contract
+    /// as a coefficient copied into the output buffer.
+    pub(super) fn decimal_fits(value: i128, actual: DecimalDType, output: DecimalDType) -> bool {
+        actual == output && value.unsigned_abs() < 10_u128.pow(u32::from(output.precision()))
+    }
+
     fn as_text(&self) -> Option<&str> {
         match self {
             Self::Text(value) => Some(value.as_ref()),
@@ -837,8 +843,7 @@ fn build_column_prefix_inner<'a, const PREFIX: bool>(
                     )?;
                 }
                 (DType::Decimal(dtype, _), Value::Decimal(value, actual))
-                    if *dtype == actual
-                        && value.unsigned_abs() < 10_u128.pow(u32::from(dtype.precision())) =>
+                    if Value::decimal_fits(value, actual, *dtype) =>
                 {
                     if keep {
                         data.as_mut_slice()[row * stride..(row + 1) * stride]

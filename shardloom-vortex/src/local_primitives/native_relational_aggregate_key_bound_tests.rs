@@ -92,6 +92,68 @@ fn ordered_group_bounds_validate_only_the_selected_primitive_leaf() {
 }
 
 #[test]
+fn completed_totals_never_prune_ranges_and_decline_without_losing_state() {
+    for input in [PType::U64, PType::F32, PType::F64] {
+        assert!(!Program::new(declaration(input)).admits_total_prefix(1));
+    }
+    let mut unknown = declaration(PType::I64);
+    unknown.measures[0].input_ptype = None;
+    assert!(!Program::new(unknown).admits_total_prefix(1));
+
+    let session = ResidentVortexSession::new(16 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    let token = CancellationToken::default();
+    let error = session
+        .with_native_execution_context(&token, |context| {
+            let mut order = ReservedVec::new(context.memory())?;
+            order.push(OrderColumn {
+                slot: 1,
+                descending: true,
+                nulls: None,
+            })?;
+            let mut program = Program::new(declaration(PType::I64));
+            assert!(!program.admits_total_prefix(0));
+            assert!(program.admits_total_prefix(1));
+            program.prefix = Some(CompletedPrefix {
+                limit: 7,
+                order: Arc::new(order),
+            });
+            let prefix = program.prefix.as_ref().unwrap();
+            let mut aggregate = program.start(context.memory())?;
+            assert!(aggregate.key_bound.is_none());
+            aggregate.consume_batch(&input(0, false), context, 64, false)?;
+            aggregate.consume_batch(&input(64, false), context, 64, false)?;
+            // The last contribution promotes groups absent from the earlier winners.
+            aggregate.consume_batch(&input(32, false), context, 64, false)?;
+            assert_eq!(aggregate.groups.as_ref().unwrap().rows(), 128);
+            let before = memory.snapshot();
+            let blocked = memory.reserve(before.limit_bytes - before.reserved_bytes - 1)?;
+            assert!(aggregate.select_groups(prefix, context)?.is_none());
+            drop(blocked);
+            assert_eq!(memory.snapshot().reserved_bytes, before.reserved_bytes);
+            let selected = aggregate.select_groups(prefix, context)?.unwrap();
+            let expected = {
+                let mut groups = (0..128usize).collect::<Vec<_>>();
+                groups.sort_by_key(|&id| {
+                    std::cmp::Reverse(id % 64 + if (32..96).contains(&id) { id - 32 } else { 0 })
+                });
+                groups.truncate(7);
+                groups.sort_unstable();
+                groups
+            };
+            assert!(selected.rows().iter().eq(expected));
+            drop(selected);
+            assert_eq!(memory.snapshot().reserved_bytes, before.reserved_bytes);
+            token.cancel();
+            aggregate.select_groups(prefix, context).map(drop)
+        })
+        .unwrap_err();
+    assert!(error.to_string().contains("cancel"), "{error}");
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn ordered_group_bounds_retry_without_mutation_and_release_all_credit_on_cancel() {
     let session = ResidentVortexSession::new(16 << 20, 1).unwrap();
     let memory = session.memory().clone();

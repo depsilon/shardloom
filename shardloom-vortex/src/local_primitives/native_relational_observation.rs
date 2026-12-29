@@ -118,6 +118,8 @@ pub(crate) struct Counts {
     pub(crate) aggregate_value_preparations: u64,
     pub(crate) aggregate_row_updates: u64,
     pub(crate) gather_checked_consecutive_rows: u64,
+    pub(crate) aggregate_ranked_totals: u64,
+    pub(crate) aggregate_ranked_winners: u64,
     pub(crate) aggregate_scalar_count_outputs: u64,
     pub(crate) aggregate_typed_count_outputs: u64,
     pub(crate) aggregate_count_updates: u64,

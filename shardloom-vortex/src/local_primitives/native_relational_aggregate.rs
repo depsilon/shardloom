@@ -28,6 +28,9 @@ pub(super) use span::ListSpan;
 #[path = "native_relational_aggregate_key_bound.rs"]
 mod key_bound;
 
+#[path = "native_relational_aggregate_rank.rs"]
+mod rank;
+
 #[path = "native_relational_aggregate_prefix.rs"]
 mod prefix;
 #[path = "native_relational_aggregate_range_prefix.rs"]

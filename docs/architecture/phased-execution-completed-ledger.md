@@ -23,6 +23,17 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 ranking by completed group totals on December 29
+
+- [x] [Completed totals](../benchmarks/overall-workload-2026-12-22/shared-completed-total-ranking/README.md).
+  All 444 answers passed. The 111 Parquet workflows saved 71.731 ms.
+  Across all four inputs engine time fell by 337.414 ms. The final
+  owner ranks groups after every worker has contributed. It uses the
+  same precision and NULL rules as full publication.
+  The [CPU check](../benchmarks/overall-workload-2026-12-22/worker-scaling-completed-total-ranking/README.md)
+  verified 1,332 answers. Four workers averaged 84.7% and automatic ten
+  averaged 68.6%. Both settings remain below 90%.
+
 #### Item 20 shared order ranks on December 29
 
 - [x] [Ranked order keys](../benchmarks/overall-workload-2026-12-22/shared-ranked-order-keys/README.md).

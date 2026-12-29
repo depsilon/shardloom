@@ -1,7 +1,7 @@
 # Overall workload, December 22
 
-The [shared ordering build](shared-ranked-order-keys/README.md) is the
-current four-input reference. The [timing table](shared-ranked-order-keys/timings.md)
+The [completed totals build](shared-completed-total-ranking/README.md) is the
+current four-input reference. The [timing table](shared-completed-total-ranking/timings.md)
 covers all 111 statements per input, plus the 109 answers comparable
 across all four engines. Every row below keeps the original timing
 decision and links to its own parent and measurements.
@@ -103,8 +103,18 @@ decision and links to its own parent and measurements.
 | [Referenced labels](shared-referenced-labels/README.md) | Text domain reuse | 4.744859 | 5.148153 | Retain |
 | [Filtered payload checks](shared-filtered-payload-checks/README.md) | Referenced labels | 4.739865 | 5.146554 | Retain |
 | [Ranked order keys](shared-ranked-order-keys/README.md) | Filtered payload checks | 4.734484 | 5.142991 | Retain |
+| [Completed totals](shared-completed-total-ranking/README.md) | Ranked order keys | 4.670771 | 5.071260 | Retain |
 
 ### CPU and parallelism
+
+The [completed totals build](shared-completed-total-ranking/README.md)
+passed all 444 answers. The 111 Parquet workflows saved 71.731 ms.
+Across all four inputs engine time fell by 337.414 ms. The final
+owner ranks groups after every worker has contributed. It uses the
+same precision and NULL rules as full publication.
+The [CPU check](worker-scaling-completed-total-ranking/README.md)
+verified 1,332 answers. Four workers averaged 84.7% and automatic ten
+averaged 68.6%. Both settings remain below 90%.
 
 The [shared ordering build](shared-ranked-order-keys/README.md)
 passed all 444 answers. Parquet saved 3.563 ms from SQL through
