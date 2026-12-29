@@ -1,7 +1,7 @@
 # Overall workload, December 22
 
-The [Short page cutoffs](shared-short-page-cutoffs/README.md) build is the
-current four-input reference. The [timing table](shared-short-page-cutoffs/timings.md)
+The [Checked decimal pages](shared-checked-decimal-pages/README.md) build is the
+current four-input reference. The [timing table](shared-checked-decimal-pages/timings.md)
 covers all 111 statements per input, plus the 109 answers comparable
 across all four engines. Every row below keeps the original timing
 decision and links to its own parent and measurements.
@@ -123,6 +123,8 @@ decision and links to its own parent and measurements.
 | [Membership coordinates](shared-membership-coordinates/README.md) | Short page cutoffs | 4.576318 | 4.983263 | Drop |
 | [Balanced worker claims](shared-balanced-claims/README.md) | Short page cutoffs | 4.563346 | 4.963438 | Drop |
 | [First claim publication](shared-first-claim-publication/README.md) | Short page cutoffs | 4.537010 | 4.936879 | Drop |
+| [Integrated workload control](shared-integrated-control/README.md) | Short page cutoffs | 4.574243 | 4.981257 | Integrated control, loss preserved |
+| [Checked decimal pages](shared-checked-decimal-pages/README.md) | Integrated workload control | 4.527859 | 4.927960 | Retain |
 
 ### CPU and parallelism
 

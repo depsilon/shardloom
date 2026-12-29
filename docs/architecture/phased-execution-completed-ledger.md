@@ -23,6 +23,23 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 checked decimal pages on December 29
+
+- [x] [Checked decimal pages](../benchmarks/overall-workload-2026-12-22/shared-checked-decimal-pages/README.md).
+  Retained against the integrated parent with 444 matching answers.
+  The Parquet workflow fell 53.297 ms and is still 25.563 ms above
+  the short-page observation. Independent wide sums already visited
+  each input once. For small coefficients declared at precision 38,
+  the controlled 4,096-row example now makes four partial merges.
+
+#### Item 20 integrated workload control on December 29
+
+- [x] [Integrated workload control](../benchmarks/overall-workload-2026-12-22/shared-integrated-control/README.md).
+  All 444 answers passed. The integrated build retained the existing
+  execution code. Preserve the recorded loss against the earlier
+  short-page build and use this measured integrated parent for the
+  new work. Worker profiling remains paused.
+
 #### Item 20 shared sink ownership on December 29
 
 - [x] The [fanout control](../../python/tests/native_columnar_fanout_cases.py)

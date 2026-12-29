@@ -1519,6 +1519,18 @@ if loaded:
                 "ORC": (6_452_744_459, 6_839_018_128),
                 "IPC": (3_962_718_248, 4_353_543_380),
             }),
+            ("shared-short-page-cutoffs", "shared-integrated-control", "drop", {
+                "ShardLoom": (4_574_243_168, 4_981_257_166),
+                "Vortex": (7_919_735_450, 8_447_280_833),
+                "ORC": (6_440_056_626, 6_832_061_413),
+                "IPC": (3_958_365_292, 4_353_087_791),
+            }),
+            ("shared-integrated-control", "shared-checked-decimal-pages", "retain", {
+                "ShardLoom": (4_527_859_001, 4_927_959_996),
+                "Vortex": (7_872_518_042, 8_391_148_916),
+                "ORC": (6_393_968_249, 6_781_786_323),
+                "IPC": (3_880_295_212, 4_268_083_457),
+            }),
         ]:
             with self.subTest(trial=name):
                 self.check_transition(root / parent, root / name, 110, 0)

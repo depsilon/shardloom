@@ -288,13 +288,14 @@ That ledger preserves earlier results, decisions and exceptions.
 
 #### CPU, shared execution and Vortex work queue
 
-**Current task — compatible measures in the shared engine.** Establish
-an integrated control and trace actual page visits, expression reuse,
-validity work and state updates. Start with wide sums and grouped
-conditions alongside the same arithmetic in multi-stage queries.
-Require distinct positive and negative controls before changing a
-kernel. Use the [operator review](shared-work-elimination-2026-12-25.md#shared-operator-controls)
-to decide what is still worth testing. Sections 4 and 5 apply throughout.
+**Current task — direct Vortex and ORC parity.** Use the
+[checked decimal build](../benchmarks/overall-workload-2026-12-22/shared-checked-decimal-pages/README.md) for the next comparison.
+Start with disjoint ranking keys and sparse payloads on ORC. Trace
+direct Vortex joins and multi-stage reductions with the same ownership
+and demand counters as the other inputs. Keep validation, memory grants
+and ranking in the shared engine. Continue the
+[operator review](shared-work-elimination-2026-12-25.md#shared-operator-controls)
+after the parity work. Sections 4 and 5 apply throughout.
 
 **Universal I/O applies across the queue.** Keep one decision for a
 given set of source capabilities. A reader proves group lengths, exclusions,
@@ -325,7 +326,8 @@ receipts remain attached to their own builds.
 
 | Item | Work in priority order | Status and acceptance |
 | --- | --- | --- |
-| 4 | [Compatible measures and expressions](#tpc-h-across-shared-operators) | Active. Compare one and many measures, distinct and repeated inputs, masks, exact totals and scalar operands. |
+| 2, 4 | [Direct Vortex and ORC parity](#shared-reader-decisions) | Active. Require equivalent source and memory proofs, compare wide and narrow requests and preserve all four answer sets. |
+| 4 | [Compatible measures and expressions](#tpc-h-across-shared-operators) | [Literal and wide partial controls](../benchmarks/overall-workload-2026-12-22/shared-checked-decimal-pages/README.md) complete. Check surviving repeated work on compatible grouped measures. |
 | 2, 3 | [Join handoff, repeated reads and membership](#2-joins-and-repeated-reads) | Trace residual group and measure work at sealed builds. Check duplicate, residual and outer cases before using multiplicity. |
 | 4 | [Selective and ordered operators](#3-remaining-operator-families) | Look for a second key decode or payload gather after selection. Preserve hidden validation and late winners. |
 | 5 | [Scheduling and memory](#4-cpu-scheduling-and-ordered-output) | Require a new ownership or admission mechanism after the two dropped trials. Exercise grants, cancellation and ordered errors. Profiling remains paused. |
@@ -493,7 +495,7 @@ here with the measurement or correctness failure that prompted it.
 
 - [x] **Rank remaining work by lost capacity and cost per answer (7, 8, 10–14).**
   Use the [CPU family table](../benchmarks/overall-workload-2026-12-22/worker-scaling-ordered-witness-marks/README.md#cpu-use-by-family-and-input)
-  together with the [matched workflow differences](../benchmarks/overall-workload-2026-12-22/shared-short-page-cutoffs/timings.md#where-to-investigate-first).
+  together with the [matched workflow differences](../benchmarks/overall-workload-2026-12-22/shared-checked-decimal-pages/timings.md#where-to-investigate-first).
   Gaps refer to entire requests. A low percentage on a metadata answer
   can be correct. A high percentage accompanied by extra work can be a loss.
   - **Execution checklist**
@@ -830,6 +832,16 @@ here with the measurement or correctness failure that prompted it.
     trust a type as a validity proof or suppress errors on discarded rows.
 
 ##### Shared reader decisions
+
+- [ ] Compare the same disjoint key and payload projections on each
+  capable reader. Test sparse and dense selections, offset, ties, missing
+  payload groups, nulls, changed generation and early stops. A stripe
+  total alone cannot prove that rereading a column pays.
+- [ ] Trace the source owner through grouped star joins, filtered join
+  chains, aggregation and lookups. Compare matched rows with decoded
+  rows, per-stage ownership and repeated key conversion. Keep carried
+  coordinates only when an exact proof covers the consumer. Record any
+  changes to input bytes, memory residency and errors.
 
 - [ ] Resolve source identity, independent access, known extent and
   field validation at the shared boundary. Test mixed local inputs,
