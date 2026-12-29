@@ -216,6 +216,30 @@ impl Batch {
         self.hash_prefix(row, self.keys.values.len(), nulls_equal)
     }
 
+    /// Hash a correlated predicate once. SQL nulls invalidate the affected
+    /// lookup, but cannot hide a later invalid value in the same row.
+    pub(super) fn membership_hashes(
+        &self,
+        row: usize,
+        correlation: usize,
+    ) -> Result<(Option<u64>, Option<u64>)> {
+        let (group, values) = self
+            .keys
+            .values
+            .split_at_checked(correlation)
+            .ok_or_else(|| failed("key prefix exceeds bound arity"))?;
+        let mut hash = rustc_hash::FxHasher::default();
+        let mut present = true;
+        for column in group {
+            present &= column.hash_into(row, &mut hash)?;
+        }
+        let prefix = present.then(|| hash.finish());
+        for column in values {
+            present &= column.hash_into(row, &mut hash)?;
+        }
+        Ok((prefix, present.then(|| hash.finish())))
+    }
+
     pub(super) fn hash_prefix(
         &self,
         row: usize,

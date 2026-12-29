@@ -493,6 +493,66 @@ fn held_join_respects_probe_headroom_and_releases_the_batch() {
 }
 
 #[test]
+fn joined_prefix_merges_duplicate_ties_before_a_single_unmatched_tail() {
+    use crate::relational_query::{
+        VortexRelationalLimit, VortexRelationalNullOrder, VortexRelationalOrderKey,
+        VortexRelationalSort,
+    };
+    let keys = (0..ROWS)
+        .map(|i| (i % HALF == 1).then_some(2_u64))
+        .collect::<Vec<_>>();
+    let ids = (0..u32::try_from(ROWS).unwrap()).collect::<Vec<_>>();
+    let left = Fixture::new(keyed(&keys, &ids), HALF / 2);
+    let right = Fixture::new(
+        keyed(&[Some(2), Some(2), Some(9), None], &[40, 40, 90, 50]),
+        2,
+    );
+    let plan = VortexRelationalPlan::Limit(Box::new(VortexRelationalLimit {
+        input: VortexRelationalPlan::Sort(Box::new(VortexRelationalSort {
+            input: join(&left, &right, JoinKind::Full),
+            keys: vec![VortexRelationalOrderKey {
+                column: ColumnRef::new("credit").unwrap(),
+                descending: true,
+                nulls: Some(VortexRelationalNullOrder::Last),
+            }],
+        })),
+        offset: 1,
+        count: 6,
+    }));
+    for lanes in [1, 4] {
+        let prepared = prepare_relational(&plan, with_lanes(lanes)).unwrap();
+        let before = prepared.snapshot().reserved_without_source_segment_cache();
+        #[cfg(debug_assertions)]
+        let session = crate::local_primitives::native_relational_observation::Session::start();
+        let out = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        assert_eq!(
+            json_rows(&out),
+            vec![
+                json!({"debit":null, "credit":50}),
+                json!({"debit":1, "credit":40}),
+                json!({"debit":1, "credit":40}),
+                json!({"debit":HALF+1, "credit":40}),
+                json!({"debit":HALF+1, "credit":40}),
+                json!({"debit":0, "credit":null}),
+            ]
+        );
+        #[cfg(debug_assertions)]
+        assert_eq!(
+            session.finish().sort_probe_range_merges,
+            if lanes == 1 { 0 } else { 2 }
+        );
+        assert!(out.execution.native_io_certificate.is_certified());
+        drop(out);
+        assert_eq!(
+            prepared.snapshot().reserved_without_source_segment_cache(),
+            before
+        );
+    }
+}
+
+#[test]
 fn grouped_probe_ranges_keep_first_seen_order_exact_sums_and_one_build_tail() {
     let source = sources(PrimitiveArray::from_option_iter((0..ROWS).map(amount)).into_array());
     for kind in [

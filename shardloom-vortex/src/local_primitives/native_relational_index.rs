@@ -365,8 +365,9 @@ impl RowIndex {
         })
     }
 
-    #[cfg(test)]
-    fn insert_unique(
+    /// Remember the first source coordinate for a boolean membership
+    /// lookup. Unlike set output, source ordinals may have gaps.
+    pub(super) fn insert_unique(
         &mut self,
         hash: u64,
         row: usize,

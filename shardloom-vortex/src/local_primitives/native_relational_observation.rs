@@ -218,6 +218,8 @@ pub(crate) struct Counts {
     pub(crate) sort_numeric_prefix_comparisons: u64,
     pub(crate) sort_output_rows_constructed: u64,
     pub(crate) sort_payload_rows_validated: u64,
+    pub(crate) sort_probe_range_merges: u64,
+    pub(crate) sort_probe_ordered_batches: u64,
     pub(crate) sort_streaming_prefix_batches: u64,
     pub(crate) sort_covered_batches: u64,
     pub(crate) sort_covered_pages: u64,

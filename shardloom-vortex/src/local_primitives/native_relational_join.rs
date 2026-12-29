@@ -186,6 +186,10 @@ impl<'a> Join<'a> {
         bounds.exclude(predicate, op, reversed, memory)
     }
 
+    pub(super) fn output_fields(&self) -> &[(String, DType)] {
+        &self.spec.fields
+    }
+
     /// These directories retain only signed keys and owned scalar values.
     /// Any other selected columns still need their normal intake proof.
     pub(super) fn summarizes_signed_keys(&self) -> bool {

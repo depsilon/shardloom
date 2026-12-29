@@ -166,28 +166,43 @@ impl<'a> Subquery<'a> {
         self.integer.take();
         let batch = Batch::new(array, &self.spec.right_keys, context)?;
         let rows = self.right.push(batch)?;
-        for row in rows {
-            if row.is_multiple_of(1024) {
+        if rows.is_empty() {
+            return context.check_cancelled();
+        }
+        // The pushed range belongs to one batch. Keep global coordinates
+        // in the index and avoid relocating each row to read the same keys.
+        let (batch, _) = self.right.locate_batch(rows.start)?;
+        for (local, row) in rows.enumerate() {
+            if local.is_multiple_of(1024) {
                 context.check_cancelled()?;
             }
-            self.right.hash(row, true)?; // Reject nonfinite keys independent of a short circuit.
+            let (prefix, exact) = batch.membership_hashes(local, self.spec.correlation)?;
             if self.spec.correlation > 0 {
-                let Some(hash) = self.right.hash_prefix(row, self.spec.correlation, false)? else {
+                let Some(hash) = prefix else {
                     continue;
                 };
-                self.correlation
-                    .insert(hash, row, context.cancellation(), |old| {
-                        self.right
-                            .equal_prefix(row, old, self.spec.correlation, false)
-                    })?;
+                let equal = |old| {
+                    self.right
+                        .equal_prefix(row, old, self.spec.correlation, false)
+                };
+                if matches!(self.spec.kind, Kind::Exists) {
+                    self.correlation
+                        .insert_unique(hash, row, context.cancellation(), equal)?;
+                } else {
+                    // Correlated row comparisons still need every candidate.
+                    self.correlation
+                        .insert(hash, row, context.cancellation(), equal)?;
+                }
             }
             if matches!(self.spec.kind, Kind::In) {
-                if let Some(hash) = self.right.hash(row, false)? {
+                if let Some(hash) = exact {
                     self.matches
-                        .insert(hash, row, context.cancellation(), |old| {
+                        .insert_unique(hash, row, context.cancellation(), |old| {
                             self.right.equal(row, old, false)
                         })?;
-                } else {
+                } else if self.spec.correlation == 0
+                    && (!self.spec.single_membership() || self.nullable.values.is_empty())
+                {
                     self.nullable.push(row)?;
                 }
             }
@@ -244,10 +259,7 @@ impl<'a> Subquery<'a> {
         left: &'b Batch,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Option<IntegerKey<'b>>> {
-        if !matches!(self.spec.kind, Kind::In)
-            || self.spec.correlation != 0
-            || self.spec.left_keys.len() != 1
-            || self.spec.right_keys.len() != 1
+        if !self.spec.single_membership()
             || matches!(self.integer.get(), Some(Ok(decision)) if !matches!(decision, Admission::Admitted(_)))
         {
             return Ok(None);
@@ -291,11 +303,9 @@ impl<'a> Subquery<'a> {
             super::native_relational_observation::record(|work| work.membership_direct_probes += 1);
             match key.value(row) {
                 Some(value) if directory.entry(value).is_some() => Some(true),
-                Some(_) if self.nullable.values.is_empty() => Some(false),
-                _ => None,
+                other => self.single_miss(other.is_some()),
             }
         } else {
-            left.hash(row, true)?;
             self.evaluate(left, row, context)?
         };
         Ok(if self.spec.negated {
@@ -305,14 +315,21 @@ impl<'a> Subquery<'a> {
         })
     }
 
+    // Empty is FALSE even for NULL IN (). Otherwise a single null
+    // witness on either side suffices, including for the integer directory.
+    fn single_miss(&self, present: bool) -> Option<bool> {
+        (self.right.rows() == 0 || (present && self.nullable.values.is_empty())).then_some(false)
+    }
+
     fn evaluate(
         &self,
         left: &Batch,
         row: usize,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Option<bool>> {
+        let (prefix, exact_hash) = left.membership_hashes(row, self.spec.correlation)?;
         let correlation = if self.spec.correlation > 0 {
-            let Some(hash) = left.hash_prefix(row, self.spec.correlation, false)? else {
+            let Some(hash) = prefix else {
                 return Ok(Some(self.empty()));
             };
             let entry = self
@@ -331,7 +348,6 @@ impl<'a> Subquery<'a> {
         if matches!(self.spec.kind, Kind::Exists) {
             return Ok(Some(correlation.is_some() || self.right.rows() > 0));
         }
-        let exact_hash = left.hash(row, false)?;
         if matches!(self.spec.kind, Kind::In)
             && let Some(hash) = exact_hash
             && self
@@ -342,6 +358,9 @@ impl<'a> Subquery<'a> {
                 .is_some()
         {
             return Ok(Some(true));
+        }
+        if self.spec.single_membership() {
+            return Ok(self.single_miss(exact_hash.is_some()));
         }
         // An unmatched complete IN key can only become UNKNOWN through a null
         // candidate; avoid scanning every nonnull row after the indexed miss.
@@ -410,6 +429,13 @@ impl<'a> Subquery<'a> {
 }
 
 impl Spec {
+    fn single_membership(&self) -> bool {
+        matches!(self.kind, Kind::In)
+            && self.correlation == 0
+            && self.left_keys.len() == 1
+            && self.right_keys.len() == 1
+    }
+
     fn decides_reduction(&self, value: Option<bool>) -> bool {
         match value {
             Some(value) => value != self.empty(),

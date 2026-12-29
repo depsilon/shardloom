@@ -26,6 +26,16 @@ struct ProbePlan<'n> {
     after: source_path::WorkerSteps,
 }
 
+/// Once a build has started it must never be rebound, including when
+/// a consumer cannot secure a parallel grant. The original probe may
+/// already have been captured while building the next stage.
+pub(super) struct SealedProbe<'n> {
+    pub(super) fact: &'n Node,
+    pub(super) filters: Vec<ProbeRuntimeFilter>,
+    pub(super) capture: Option<probe_domain::Captured>,
+    pub(super) execution: super::join_aggregate::Probe,
+}
+
 struct MembershipPlan<'n> {
     spec: &'n std::sync::Arc<super::native_relational_subquery::Spec>,
     relation: &'n Node,
@@ -281,26 +291,29 @@ impl Execution<'_, '_, '_> {
     /// Check the entire probe side before consuming a single-use build.
     /// Only the last join may append unmatched build rows after the workers.
     /// A paired witness is a single membership predicate with no fanout.
-    fn range_chain(mut left: &Node, spec: &Spec, paired: bool) -> bool {
+    /// A one-key semi/anti join can reuse its existing immutable summary.
+    /// Leave multi-key existence rewrites with their own admission proof.
+    fn range_chain<'n>(mut left: &'n Node, spec: &Spec, paired: bool) -> Option<&'n Node> {
         use crate::relational_query::VortexRelationalJoinKind as Kind;
-        if !paired
-            && (!matches!(
-                spec.kind,
-                Kind::Inner | Kind::Left | Kind::Right | Kind::Full
-            ) || !spec.admits_positions())
-        {
-            return false;
+        let eligible = |join: &Spec| {
+            (join.kind == Kind::Inner
+                || (matches!(join.kind, Kind::LeftSemi | Kind::LeftAnti)
+                    && join.left_keys.len() == 1))
+                && join.admits_positions()
+        };
+        if !(paired || eligible(spec) || spec.outer() && spec.admits_positions()) {
+            return None;
         }
         while let NodeKind::Join {
             left: input, spec, ..
         } = &left.kind
         {
-            if spec.kind != Kind::Inner || !spec.admits_positions() {
-                return false;
+            if !eligible(spec) {
+                return None;
             }
             left = input;
         }
-        source_path::bounded_by_scan(left)
+        source_path::bounded_by_scan(left).then_some(left)
     }
 
     /// Resolve all worker transforms before the first build. The resident
@@ -321,8 +334,10 @@ impl Execution<'_, '_, '_> {
                 parameterized: false,
                 initialize_on_demand: false,
             } if spec.guard.is_none()
-                && spec.correlation == 0
-                && matches!(spec.kind, native_relational_subquery::Kind::In) =>
+                && matches!(
+                    spec.kind,
+                    native_relational_subquery::Kind::In | native_relational_subquery::Kind::Exists
+                ) =>
             {
                 #[cfg(feature = "vortex-write")]
                 if self.metrics.spill.is_some() {
@@ -356,14 +371,13 @@ impl Execution<'_, '_, '_> {
         })
     }
 
-    /// Use the same sealed builds, domain decisions and final aggregate as
-    /// serial output. A chain may require assembled values at every stage.
-    pub(super) fn reduce_probe(
+    /// Establish one set of indexes and input obligations for either
+    /// range-local reduction or delivery of ordered result pages.
+    pub(super) fn seal_probe<'n>(
         &self,
-        node: &Node,
-        program: &Program,
+        node: &'n Node,
         count_partial: bool,
-    ) -> Result<Option<Aggregate<'static>>> {
+    ) -> Result<Option<SealedProbe<'n>>> {
         use super::join_aggregate::Probe;
         use crate::local_primitives::native_capacity::ReservedVec;
         #[cfg(test)]
@@ -391,7 +405,7 @@ impl Execution<'_, '_, '_> {
             }
             _ => None,
         };
-        let (mut fact, pending) = match (&pair, producer) {
+        let (fact, pending) = match (&pair, producer) {
             (Some(p), _) => (p.probe, Some((p.build, &p.combined))),
             (None, NodeKind::Join { left, right, spec }) => {
                 (left.as_ref(), Some((right.as_ref(), spec)))
@@ -399,11 +413,14 @@ impl Execution<'_, '_, '_> {
             (None, NodeKind::Subquery { input, .. }) => (input.as_ref(), None),
             _ => return Ok(None),
         };
-        if let Some((_, spec)) = pending
-            && !Self::range_chain(fact, spec, pair.is_some())
-        {
-            return Ok(None);
-        }
+        let source = if let Some((_, spec)) = pending {
+            let Some(source) = Self::range_chain(fact, spec, pair.is_some()) else {
+                return Ok(None);
+            };
+            source
+        } else {
+            fact
+        };
         if let Some(MembershipPlan {
             spec,
             relation,
@@ -417,6 +434,7 @@ impl Execution<'_, '_, '_> {
                 .into_shared(spec)?;
             after.prepend_membership(before, index);
         }
+        let mut fact = fact;
         let mut witnesses = pair.as_ref();
         let mut joins = ReservedVec::new(context.memory())?;
         let mut filters = Vec::new();
@@ -449,20 +467,35 @@ impl Execution<'_, '_, '_> {
         } else {
             None
         };
-        let execution = Probe::from_values(joins, fact, after, count_partial, context)?;
-        self.reduce_sealed(fact, &filters, capture, execution, program)
-            .map(Some)
+        if !std::ptr::eq(fact, source) {
+            return Err(super::failed("sealed join lost its admitted probe source"));
+        }
+        let execution = Probe::from_values(joins, source, after, count_partial, context)?;
+        Ok(Some(SealedProbe {
+            fact: source,
+            filters,
+            capture,
+            execution,
+        }))
     }
 
-    fn reduce_sealed(
+    pub(super) fn reduce_probe(
         &self,
-        fact: &Node,
-        filters: &[ProbeRuntimeFilter],
-        capture: Option<probe_domain::Captured>,
-        execution: super::join_aggregate::Probe,
+        node: &Node,
         program: &Program,
-    ) -> Result<Aggregate<'static>> {
+        count_partial: bool,
+    ) -> Result<Option<Aggregate<'static>>> {
         use shardloom_core::native_join_work::NativeJoinAggregateWork;
+
+        let Some(SealedProbe {
+            fact,
+            filters,
+            capture,
+            execution,
+        }) = self.seal_probe(node, count_partial)?
+        else {
+            return Ok(None);
+        };
         let Self {
             prepared,
             context,
@@ -470,15 +503,17 @@ impl Execution<'_, '_, '_> {
             batch_rows,
             ..
         } = *self;
-        let input = source_path::Input::resolve(prepared, fact, filters, capture.is_none());
+        let input = source_path::Input::resolve(prepared, fact, &filters, capture.is_none());
         if capture.is_none()
             && let Some(chain) = &input.scan
             && let Some(admitted) = chain.admit_reduction(prepared, context, metrics, program)?
             && execution.bounded_matches(admitted.source_rows())
         {
-            return execution.reduce(
-                chain, admitted, prepared, program, context, metrics, batch_rows,
-            );
+            return execution
+                .reduce(
+                    chain, admitted, prepared, program, context, metrics, batch_rows,
+                )
+                .map(Some);
         }
         // A decline cannot start any of the builds again.
         let mut state = program.start(context.memory())?;
@@ -497,7 +532,7 @@ impl Execution<'_, '_, '_> {
             prepared.run_input(&input, context, metrics, batch_rows, None, &mut consume)?;
         }
         execution.finish(&mut state, context, batch_rows)?;
-        Ok(state)
+        Ok(Some(state))
     }
 
     pub(super) fn probe(

@@ -102,6 +102,24 @@ impl Execution {
         })
     }
 
+    /// A downstream page can be live while every preceding join is
+    /// still in its callback. Count the fields before projection, including
+    /// the checked payload that the consumer will never retain.
+    pub(in super::super) fn page_cost(
+        &self,
+        batch_rows: usize,
+        context: &NativeExecutionContext<'_>,
+    ) -> Option<u64> {
+        self.stages.values.iter().try_fold(0_u64, |bytes, stage| {
+            let cost =
+                crate::native_work_sizing::fields_cost(stage.join.output_fields(), 2, context)
+                    .ok()?;
+            bytes
+                .checked_add(cost.fixed_bytes)?
+                .checked_add(cost.bytes_per_unit.checked_mul(batch_rows as u64)?)
+        })
+    }
+
     pub(in super::super) fn bounded_matches(&self, rows: u64) -> bool {
         self.stages
             .values
@@ -140,13 +158,28 @@ impl Execution {
                 ..Default::default()
             })?;
         }
+        self.consume_values(array, context, batch_rows, &mut |array| {
+            aggregate.consume_batch(&array, context, batch_rows, self.count_partial)
+        })
+    }
+
+    /// One sealed chain can supply a reduction or an ordered consumer.
+    /// Keep each post-join step inside the live probe page, including
+    /// predicates around an already completed membership index.
+    pub(in super::super) fn consume_values(
+        &self,
+        array: ArrayRef,
+        context: &NativeExecutionContext<'_>,
+        batch_rows: usize,
+        consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
+    ) -> Result<()> {
         ordinary_pages(array, &self.fields, batch_rows, context, &mut |array| {
             Self::ordinary(
                 &self.stages.values,
                 array,
                 context,
                 batch_rows,
-                &mut |array| self.output(aggregate, array, context, batch_rows),
+                &mut |array| self.after.apply(array, context, consume),
             )
         })
     }
@@ -173,29 +206,28 @@ impl Execution {
         })
     }
 
-    fn output(
-        &self,
-        aggregate: &mut Aggregate<'static>,
-        array: ArrayRef,
-        context: &NativeExecutionContext<'_>,
-        batch_rows: usize,
-    ) -> Result<()> {
-        self.after.apply(array, context, &mut |array| {
-            aggregate.consume_batch(&array, context, batch_rows, self.count_partial)
-        })
-    }
-
     pub(in super::super) fn finish(
         &self,
         aggregate: &mut Aggregate<'static>,
         context: &NativeExecutionContext<'_>,
         batch_rows: usize,
     ) -> Result<()> {
+        self.finish_values(context, batch_rows, &mut |array| {
+            aggregate.consume_batch(&array, context, batch_rows, self.count_partial)
+        })
+    }
+
+    pub(in super::super) fn finish_values(
+        &self,
+        context: &NativeExecutionContext<'_>,
+        batch_rows: usize,
+        consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
+    ) -> Result<()> {
         // Only the terminal stage may preserve unmatched build rows. All
         // ranges publish their matched bits before this single traversal.
         if let Some(last) = self.stages.values.last() {
             last.join.finish(context, batch_rows, &mut |array| {
-                self.output(aggregate, array, context, batch_rows)
+                self.after.apply(array, context, consume)
             })?;
         }
         for stage in &self.stages.values {

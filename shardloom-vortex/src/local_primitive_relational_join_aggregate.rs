@@ -326,7 +326,9 @@ impl<'a> Plan<'a> {
         context: &NativeExecutionContext<'_>,
         batch_rows: usize,
     ) -> (source_path::Input<'a, 'p>, bool) {
-        let try_workers = direct && context.cpu_lanes() > 1 && spec.merges_exact_ranges();
+        // A position decline still has a sealed join and ordinary page
+        // consumer. Match bounds and reduction admission apply to both.
+        let try_workers = context.cpu_lanes() > 1 && spec.merges_exact_ranges();
         let lend = direct && self.stages.values[0].probe.values.iter().all(|origin| {
             origin.source == 0
                 && matches!(&self.fact.fields[origin.column].1, DType::Primitive(ptype, _) if ptype.is_int())

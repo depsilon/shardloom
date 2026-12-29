@@ -36,6 +36,75 @@ fn rows(groups: &[u64], first: &[Option<u64>], second: &[Option<u64>]) -> ArrayR
 }
 
 #[test]
+fn resident_membership_keeps_first_coordinates_and_only_required_occurrences() {
+    use crate::local_primitives::native_relational_subquery::Subquery;
+
+    let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let make = |kind, keys: &[&str], correlation| Spec {
+                kind,
+                guard: None,
+                fields: vec![],
+                retained: None,
+                left_keys: keys.iter().map(|s| String::from(*s)).collect(),
+                right_keys: keys.iter().map(|s| String::from(*s)).collect(),
+                correlation,
+                negated: false,
+            };
+            let exact = make(Kind::In, &["a"], 0);
+            let exists = make(Kind::Exists, &["g"], 1);
+            let grouped = make(Kind::In, &["g", "a"], 1);
+            let mut set = Subquery::new(&exact, context.memory())?;
+            let mut presence = Subquery::new(&exists, context.memory())?;
+            let mut groups = Subquery::new(&grouped, context.memory())?;
+            let probes = rows(
+                &[3, 3, 7, 8],
+                &[Some(9), Some(2), Some(2), None],
+                &[None; 4],
+            );
+            let probe = |index: &Subquery<'_>| -> Result<Vec<Option<bool>>> {
+                let left = Batch::new(probes.clone(), &index.spec.left_keys, context)?;
+                (0..4)
+                    .map(|row| index.result(&left, row, None, context))
+                    .collect()
+            };
+            assert_eq!(probe(&set)?, [Some(false); 4]);
+            for array in [
+                rows(&[3, 3, 3], &[None, Some(1), Some(1)], &[None; 3]),
+                rows(&[3, 7, 3], &[None, Some(9), Some(9)], &[None; 3]),
+            ] {
+                set.build(array.clone(), context)?;
+                presence.build(array.clone(), context)?;
+                groups.build(array, context)?;
+            }
+            assert_eq!(
+                set.matches.representative_rows().collect::<Vec<_>>(),
+                [(0, 1), (1, 4)]
+            );
+            assert!(!set.matches.has_duplicates());
+            assert_eq!(set.nullable.values.as_slice(), &[0]);
+            assert!(!presence.correlation.has_duplicates());
+            assert_eq!(presence.correlation.unique_rows(), 2);
+            assert!(!groups.matches.has_duplicates());
+            assert!(groups.correlation.has_duplicates());
+            assert_eq!(groups.nullable.values, [] as [usize; 0]);
+            assert_eq!(probe(&set)?, [Some(true), None, None, None]);
+            assert_eq!(
+                probe(&presence)?,
+                [Some(true), Some(true), Some(true), Some(false)]
+            );
+            assert_eq!(
+                probe(&groups)?,
+                [Some(true), None, Some(false), Some(false)]
+            );
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn subquery_append_preserves_outer_order_with_no_identity_take() {
     use vortex::array::arrays::Primitive;
     let session = ResidentVortexSession::new(4 << 20, 1).unwrap();

@@ -1,7 +1,7 @@
 # Overall workload, December 22
 
-The [selected builds](shared-selected-build/README.md) build is the
-current four-input reference. The [timing table](shared-selected-build/timings.md)
+The [shared probe build](shared-probe-consumers/README.md) is the
+current four-input reference. The [timing table](shared-probe-consumers/timings.md)
 covers all 111 statements per input, plus the 109 answers comparable
 across all four engines. Every row below keeps the original timing
 decision and links to its own parent and measurements.
@@ -92,8 +92,17 @@ decision and links to its own parent and measurements.
 | [Selected builds](shared-selected-build/README.md) | Shared decimal selection | 5.386224 | 5.798531 | Retain |
 | [Group overlap](shared-group-overlap/README.md) | Selected builds | 5.402171 | 5.824427 | Drop |
 | [Probe batches](shared-probe-batches/README.md) | Selected builds | 5.431443 | 5.839112 | Drop |
+| [Probe consumers](shared-probe-consumers/README.md) | Selected builds | 5.294290 | 5.694406 | Retain |
+| [Matched groups](shared-matched-groups/README.md) | Probe consumers | 5.310779 | 5.721199 | Drop |
 
 ### CPU and parallelism
+
+The [shared probe build](shared-probe-consumers/README.md) is the current
+reference. Grouping and ordered prefixes use the sealed join. All 444
+answers passed. Parquet saved 104.126 ms and all inputs together saved
+542.432 ms. The [CPU check](worker-scaling-probe-consumers/README.md)
+verified 1,332 answers. Four workers averaged 85.3% and automatic ten
+averaged 69.1%. Both remain below the 90% goal.
 
 The [probe and gather trial](shared-probe-batches/README.md) passed
 all 444 answers. The four-input total improved by 279.621 ms, but
@@ -103,8 +112,8 @@ The [group overlap trial](shared-group-overlap/README.md) passed
 all 444 answers. The four-input total fell by 109.12 ms, driven by
 ORC alone. Drop the trial because Parquet took 25.896 ms longer.
 
-The [selected join build](shared-selected-build/README.md) is the
-current reference. All 444 answers passed. The Parquet workflow fell
+The [selected join build](shared-selected-build/README.md) passed
+all 444 answers. The Parquet workflow fell
 from 6.019 to 5.799 s. All four inputs improved overall, though Q03
 took longer on each. The [CPU check](worker-scaling-selected-build/README.md)
 verified 1,332 answers. Four workers averaged 85.0% and automatic ten
