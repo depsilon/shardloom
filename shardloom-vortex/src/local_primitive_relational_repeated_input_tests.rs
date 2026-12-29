@@ -111,6 +111,46 @@ fn repeated_input_executes_each_filter_and_offset_in_its_own_domain() {
 }
 
 #[test]
+fn overlapping_projections_lend_segments_in_each_consumers_order() {
+    let data = StructArray::from_fields(&[
+        ("first", PrimitiveArray::from_iter(0..16_i64).into_array()),
+        ("shared", PrimitiveArray::from_iter(20..36_i64).into_array()),
+        ("last", PrimitiveArray::from_iter(40..56_i64).into_array()),
+    ])
+    .unwrap()
+    .into_array();
+    let file = Fixture::new(data, 2);
+    let select = |a, b| {
+        let VortexRelationalPlan::Scan(mut scan) = file.scan() else {
+            unreachable!()
+        };
+        scan.projection = ProjectionRequest::Columns(vec![
+            ColumnRef::new(a).unwrap(),
+            ColumnRef::new(b).unwrap(),
+        ]);
+        VortexRelationalPlan::Scan(scan)
+    };
+    let plan = union(select("first", "shared"), select("shared", "last"));
+    let prepared = prepare_relational(&plan, policy()).unwrap();
+    assert_eq!(prepared.repeated_files, [0]);
+    let result = prepared
+        .collect_jsonl(&CancellationToken::default())
+        .unwrap();
+    let expected = (0..16)
+        .chain(20..36)
+        .map(|i| serde_json::json!({"first": i, "shared": i+20}))
+        .collect::<Vec<_>>();
+    assert_eq!(json_rows(&result), expected);
+    let cert = &result.execution.native_io_certificate;
+    assert!(cert.is_certified() && !cert.fallback_attempted);
+    let [source] = cert.file_scans.sources.as_slice() else {
+        panic!("one held source")
+    };
+    assert!(source.segment_reuse.hits > 0, "{source:?}");
+    assert_eq!(source.segment_reuse.cross_call_hits, 0);
+}
+
+#[test]
 fn repeated_input_does_not_combine_unrelated_columns_or_distinct_files() {
     let file = Fixture::new(keyed(&[None, Some(11)], &[81, 82]), 1);
     let select = |name| {

@@ -288,16 +288,17 @@ That ledger preserves earlier results, decisions and exceptions.
 
 #### CPU, shared execution and Vortex work queue
 
-**Current task — share the work from scan to consumer.** The
-[overlap trial](../benchmarks/overall-workload-2026-12-22/shared-group-overlap/README.md)
-and [probe trial](../benchmarks/overall-workload-2026-12-22/shared-probe-batches/README.md)
-reduced time on some inputs and missed the Parquet decision. Next,
-use the same source and worker decisions across readers. Check where
-a change of representation forces a join, group or ordered prefix
-back to the caller. Sections 2 and 3 own the changes. Keep sections
-4 and 5 active throughout.
+**Current task — reduce work by operator family.** The
+[shared probe changes](../benchmarks/overall-workload-2026-12-22/shared-probe-consumers/README.md)
+keep grouped and ordered consumers on the admitted workers and reuse
+exact membership evidence. The first grouping trial helped the two
+grouped star cases but lost on the full workload. Check the cost of
+scalar integer totals on wide scans and joined expressions next.
+Sections 4 and 5 apply throughout.
+Keep reader-specific policy consolidation last. Continue to use shared
+capabilities for every operator change.
 
-**Universal I/O applies across all six groups.** Keep one decision for a
+**Universal I/O applies across the queue.** Keep one decision for a
 given set of source capabilities. A reader proves group lengths, exclusions,
 positions and ownership. The shared engine chooses the work, applies the
 budget and preserves order. Test an ordinary request with each capable
@@ -312,26 +313,33 @@ assigns the work and the operator owns its result. Each numbered group
 belongs to item 20 under RFC 0044. Parentheses identify the original
 investigations. PR maintenance proceeds separately.
 
-| Order | Work | How to tell it is done |
+The row numbers below identify the original work list. The rows follow
+the December 28 priority order. The section numbers in the links stay
+fixed so older evidence continues to point to the same investigation.
+
+| Item | Work in priority order | Status and acceptance |
 | --- | --- | --- |
-| 1 | [Prepared Vortex techniques for shared execution](#1-prepared-vortex-techniques-for-shared-execution) | Closed December 28. No additional material transfer identified. |
-| 2 | [Joins and repeated reads](#2-joins-and-repeated-reads) | Active. The first read can supply independent consumers. Build, index and probe work stay parallel through completion. |
-| 3 | [Remaining operator families](#3-remaining-operator-families) | The largest remaining whole-workload gaps have an assigned cause, a measured trial or a documented constraint. |
-| 4 | [CPU scheduling and ordered output](#4-cpu-scheduling-and-ordered-output) | More useful work overlaps within one grant. Preserve the first error and return all credits on early termination. |
-| 5 | [Worker settings and whole-workload acceptance](#5-worker-settings-and-whole-workload-acceptance) | Verify all settings after each meaningful batch. Close only when four and automatic both average about 90%. |
-| 6 | [Shared requests after CPU acceptance](#6-shared-requests-after-cpu-acceptance) | One bound plan serves equivalent declarations and public entry points. |
+| 2 | [Join handoff to grouping and ordered prefixes](#2-joins-and-repeated-reads) | Retained. A sealed build serves position and assembled pages with one unmatched tail. |
+| 3 | [Shared reads and membership](#2-joins-and-repeated-reads) | Retained for compatible probes and verified overlapping reads. Check residual reads with each consuming operator. |
+| 4 | [Remaining operator families](#3-remaining-operator-families) | Active. Check wide scans and joins after the first grouped join trial. Rank by cost and worker imbalance. |
+| 5 | [CPU scheduling and memory](#4-cpu-scheduling-and-ordered-output) | Overlap useful work under one grant. Preserve the first error and return all credits on early termination. |
+| 6 | [Universal I/O through multiple sinks](#5-worker-settings-and-whole-workload-acceptance) | Verify one execution, last-owner release and readback of every requested output. |
+| 7 | [Shared requests after CPU acceptance](#6-shared-requests-after-cpu-acceptance) | One bound plan serves equivalent declarations and public entry points. |
+| 1 | [Shared reader decisions](#shared-reader-decisions) | Last. Adapters supply evidence and the engine decides how to use it. |
+| Throughout | [Whole-workload acceptance](#5-worker-settings-and-whole-workload-acceptance) | Recheck after each meaningful batch. Close only when four and automatic both average about 90%. |
+| Closed | [Prepared Vortex techniques](#1-prepared-vortex-techniques-for-shared-execution) | No additional material transfer identified on December 28. |
 | Separate | [Previously tested work](#previously-tested-work) | Keep decisions, evidence and exceptions separate from open tasks. |
 
 **First priority within item 20 — measured CPU use and worker scaling.**
-The [retained build](../benchmarks/overall-workload-2026-12-22/shared-selected-build/README.md)
-is `fe04570e6`. The [separate CPU check](../benchmarks/overall-workload-2026-12-22/worker-scaling-selected-build/README.md)
+The [retained build](../benchmarks/overall-workload-2026-12-22/shared-probe-consumers/README.md)
+is `626f1481d`. The [separate CPU check](../benchmarks/overall-workload-2026-12-22/worker-scaling-probe-consumers/README.md)
 verified 1,332 answers. The target remains open for both settings.
 
 | Scope | Four workers | Automatic with ten available |
 | --- | ---: | ---: |
-| All requests | 85.0% | 68.6% |
-| Outside TPC-H | 85.6% | 69.8% |
-| Including session setup | 83.5% | 66.7% |
+| All requests | 85.3% | 69.1% |
+| Outside TPC-H | 85.7% | 70.0% |
+| Including session setup | 83.8% | 67.1% |
 
 Use all 111 requests on each of Parquet, direct Vortex, ORC and Arrow IPC.
 Divide total process CPU by total SQL-through-Arrow elapsed time and
@@ -339,7 +347,7 @@ then by the requested or available workers. Keep a one-worker control.
 Never lower the denominator, spin or repeat work to raise the percentage.
 A shorter run with lower CPU cost can still leave the target open.
 
-The largest [automatic shortfalls by family](../benchmarks/overall-workload-2026-12-22/worker-scaling-selected-build/README.md#cpu-use-by-family-and-input)
+The largest [automatic shortfalls by family](../benchmarks/overall-workload-2026-12-22/worker-scaling-probe-consumers/README.md#cpu-use-by-family-and-input)
 are TPC-H, lookups, grouping, joins and Top-K. TPC-H mixes operators.
 Start with the shared work behind those families. Shortfalls hold CPU
 cost fixed and cannot predict savings. Check the [111-call decision](../skills/benchmarking.md#overall-parquet-workload-from-december-22)
@@ -431,17 +439,15 @@ here with the measurement or correctness failure that prompted it.
     - [x] [Batch index observations and gather sparse retained values](../benchmarks/overall-workload-2026-12-22/shared-probe-batches/README.md).
       The two changes preserved counts and results. Direct Vortex Q03
       and Q05 improved, but the Parquet total rose. Drop the combination.
-    - [ ] Resolve source identity, independent access, known extent and
-      field validation at the shared boundary. The same proofs must
-      work for mixed local inputs. A callback cannot supply a private
-      reader's guarantees. Test rejected fields and overlapping reads.
-    - [ ] Hand a sealed join to the same range workers for position
-      and assembled results. Keep a single completion barrier for
-      unmatched rows. Feed grouping and ordered prefixes without
-      re-opening the build. Bound consumer state before admission.
-    - [ ] Share membership probes among joins, `IN`, `EXISTS` and sets
-      when null, duplicate and short-circuit rules match. Keep operator
-      semantics separate and publish an index only after validation.
+    - [x] [Carry a sealed build through grouping and ordered prefixes](../benchmarks/overall-workload-2026-12-22/shared-probe-consumers/README.md).
+      The same workers can consume positions or assembled pages. Check
+      credit before admitting the pages, finalize unmatched rows once
+      and preserve comparison order for rich keys.
+    - [x] [Share exact membership and check overlapping reads](../benchmarks/overall-workload-2026-12-22/shared-probe-consumers/README.md).
+      Joins, sets, `IN` and `EXISTS` can use the same first-occurrence
+      operation when their rules allow it. Keep every candidate for
+      correlated comparisons. Verified overlapping Vortex projections
+      reused segments in one call with independent output order.
     - [ ] Reuse a proven domain across the boundary. Reuse RowIndex for membership,
       Positions for matches and SegmentPositions for locating retained
       rows when their ownership and order apply. Check unordered and duplicate
@@ -479,8 +485,8 @@ here with the measurement or correctness failure that prompted it.
 ##### 3. Remaining operator families
 
 - [ ] **Rank remaining work by lost capacity and cost per answer (7, 8, 10–14).**
-  Use the [CPU family table](../benchmarks/overall-workload-2026-12-22/worker-scaling-selected-build/README.md#cpu-use-by-family-and-input)
-  together with the [matched workflow differences](../benchmarks/overall-workload-2026-12-22/shared-selected-build/timings.md#where-to-investigate-first).
+  Use the [CPU family table](../benchmarks/overall-workload-2026-12-22/worker-scaling-probe-consumers/README.md#cpu-use-by-family-and-input)
+  together with the [matched workflow differences](../benchmarks/overall-workload-2026-12-22/shared-probe-consumers/timings.md#where-to-investigate-first).
   Gaps refer to entire requests. A low percentage on a metadata answer
   can be correct. A high percentage accompanied by extra work can be a loss.
   - **Execution checklist**
@@ -489,6 +495,13 @@ here with the measurement or correctness failure that prompted it.
       compact integer order, bounded prefixes and the original error order.
       Full sorting and window ranking passed 40 public checks. Automatic
       used more CPU on eight affected calls while finishing sooner.
+    - [x] [Check integer grouping on validated join positions](../benchmarks/overall-workload-2026-12-22/shared-matched-groups/README.md).
+      The two grouped star queries improved across all four inputs.
+      Drop this version on complete Parquet time. Reconsider if the
+      directory can avoid the additional walk over input keys.
+    - [ ] **Scalar integer reductions.** Share exact totals through
+      scans and calculated joins. Preserve checked arithmetic, NULLs,
+      count overflow, cancellation, hidden failures and floating order.
     - [ ] **Lookups and filters.** Compare cold and reused columns,
       clustered and scattered selections, ranges, text and membership.
       Track useful reads and independently runnable probes. Keep early
@@ -694,6 +707,15 @@ here with the measurement or correctness failure that prompted it.
     operators and sink. Require `fallback_attempted=false` and
     `external_engine_invoked=false`. Do not change benchmark declarations,
     trust a type as a validity proof or suppress errors on discarded rows.
+
+##### Shared reader decisions
+
+- [ ] Resolve source identity, independent access, known extent and
+  field validation at the shared boundary. Test mixed local inputs,
+  rejected fields, overlapping reads and a callback with no independent
+  reader. Keep physical layout checks and decoding in the adapters.
+  The engine selects ranges, admits state and preserves consumer order.
+  Revisit this after the operator, scheduling, sink and request work.
 
 ##### Previously tested work
 

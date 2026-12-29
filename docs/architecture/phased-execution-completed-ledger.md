@@ -23,6 +23,23 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 grouping after joins on December 28
+
+- [x] [Reuse exact group positions over joined integer keys](../benchmarks/overall-workload-2026-12-22/shared-matched-groups/README.md).
+  All 444 answers passed. The two star joins saved 163.196 ms over
+  four inputs. The full Parquet workflow increased by 26.793 ms.
+  Drop `082989377` and retain `626f1481d` as the reference.
+
+#### Item 20 shared join consumers on December 28
+
+- [x] [Keep probes on workers through grouping and ordered prefixes](../benchmarks/overall-workload-2026-12-22/shared-probe-consumers/README.md).
+  Retain `626f1481d` against `fe04570e6`. All 444 requests passed.
+  Parquet saved 104.126 ms. Reuse the first matching coordinate when
+  sufficient and preserve independently ordered reads and NULL rules.
+  The [worker check](../benchmarks/overall-workload-2026-12-22/worker-scaling-probe-consumers/README.md)
+  passed 1,332 answers. Four workers averaged 85.3% and automatic ten
+  averaged 69.1%. Continue by family, with reader consolidation last.
+
 #### Item 20 shared probes on December 28
 
 - [x] [Verify batched probe evidence and sparse payloads](../benchmarks/overall-workload-2026-12-22/shared-probe-batches/README.md).
