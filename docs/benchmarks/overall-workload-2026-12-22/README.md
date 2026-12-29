@@ -1,7 +1,7 @@
 # Overall workload, December 22
 
-The [filtered payload build](shared-filtered-payload-checks/README.md) is the
-current four-input reference. The [timing table](shared-filtered-payload-checks/timings.md)
+The [shared ordering build](shared-ranked-order-keys/README.md) is the
+current four-input reference. The [timing table](shared-ranked-order-keys/timings.md)
 covers all 111 statements per input, plus the 109 answers comparable
 across all four engines. Every row below keeps the original timing
 decision and links to its own parent and measurements.
@@ -102,8 +102,18 @@ decision and links to its own parent and measurements.
 | [Text domain reuse](shared-text-domain-reuse/README.md) | Bound join probes | 4.749571 | 5.153296 | Retain |
 | [Referenced labels](shared-referenced-labels/README.md) | Text domain reuse | 4.744859 | 5.148153 | Retain |
 | [Filtered payload checks](shared-filtered-payload-checks/README.md) | Referenced labels | 4.739865 | 5.146554 | Retain |
+| [Ranked order keys](shared-ranked-order-keys/README.md) | Filtered payload checks | 4.734484 | 5.142991 | Retain |
 
 ### CPU and parallelism
+
+The [shared ordering build](shared-ranked-order-keys/README.md)
+passed all 444 answers. Parquet saved 3.563 ms from SQL through
+Arrow. Across the four inputs, workflow time rose by 6.996 ms.
+Ordering DISTINCT groups used 16.9% less engine time. Workers
+and the final merge share one rank per row and break ties by input position.
+The [CPU check](worker-scaling-ranked-order-keys/README.md)
+verified 1,332 answers. Four workers averaged 84.6% and automatic ten
+averaged 68.0%. Both settings remain below 90%.
 
 The [filtered payload build](shared-filtered-payload-checks/README.md)
 passed 444 answers. The Parquet workflow saved 1.599 ms. Across
@@ -113,7 +123,7 @@ verified 1,332 answers. Four workers averaged 84.5% and automatic ten
 averaged 68.3%. All three settings spent less CPU on wide Top-K.
 
 The [referenced labels build](shared-referenced-labels/README.md)
-is the current reference. All 444 answers passed. The Parquet workflow
+passed all 444 answers. The Parquet workflow
 saved 5.144 ms and the four inputs saved 148.683 ms. The
 [CPU check](worker-scaling-referenced-labels/README.md) verified 1,332
 answers. Four workers averaged 84.6% and automatic ten averaged 68.5%.

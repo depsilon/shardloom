@@ -36,28 +36,42 @@ pub(in crate::local_primitives) fn order_ranges(
     {
         return Ok(true);
     }
-    let Some(grant) = grant else { return Ok(false) };
-    if keys.len() == 0
-        || (rows.len() as u64) < ranges::MIN_PARALLEL_ROWS
-        || context.compute_lanes() < 2
-        || rows.len() != table.rows()
-    {
+    if keys.len() == 0 || rows.len() != table.rows() {
         return Ok(false);
     }
-    // One ordinal per row across all runs. Account for the complete set
-    // before dispatch, since no run can be released until its last winner.
-    let shared = bytes::<usize>(rows.len())?.saturating_add(bytes::<OrderColumn>(keys.len())?);
-    let per_lane = bytes::<Run>(1)?.saturating_add(bytes::<usize>(1)?);
-    let budget = ranges::Budget::bounded(shared, per_lane, optional_headroom(context.memory()));
-    let Some(plan) = budget.admit(grant.session, rows.len() as u64, rows.len(), 1, context)? else {
-        return Ok(false);
+    // Size the runs before considering an optional comparison directory.
+    // Each can use at most a sixteenth of free memory. Holding the ranks
+    // must never reduce the number of workers already admitted for a run.
+    let plan = if let Some(grant) = grant.as_ref()
+        && rows.len() as u64 >= ranges::MIN_PARALLEL_ROWS
+        && context.compute_lanes() >= 2
+    {
+        let shared = bytes::<usize>(rows.len())?.saturating_add(bytes::<OrderColumn>(keys.len())?);
+        let per_lane = bytes::<Run>(1)?.saturating_add(bytes::<usize>(1)?);
+        ranges::Budget::bounded(shared, per_lane, optional_headroom(context.memory())).admit(
+            grant.session,
+            rows.len() as u64,
+            rows.len(),
+            1,
+            context,
+        )?
+    } else {
+        None
+    };
+    let ranks = super::ranks::prepare(table, keys.clone(), context)?;
+    let Some((plan, grant)) = plan.zip(grant) else {
+        return order_locally(rows, ranks, context);
     };
     let lanes = plan.workers;
-    let mut columns = ReservedVec::with_capacity(context.memory(), keys.len())?;
-    columns.values.extend(keys);
-    let order = Arc::new(Order {
-        table: Arc::clone(table),
-        columns,
+    let order = Arc::new(if let Some(ranks) = ranks {
+        Order::Ranks(ranks)
+    } else {
+        let mut columns = ReservedVec::with_capacity(context.memory(), keys.len())?;
+        columns.values.extend(keys);
+        Order::Columns {
+            table: Arc::clone(table),
+            columns,
+        }
     });
     let mut runs = ReservedVec::<Run>::with_capacity(context.memory(), lanes)?;
     let job = Arc::clone(&order);
@@ -90,15 +104,38 @@ pub(in crate::local_primitives) fn order_ranges(
     Ok(true)
 }
 
-struct Order {
-    table: Arc<Table>,
-    columns: ReservedVec<OrderColumn>,
+fn order_locally(
+    rows: &mut [usize],
+    ranks: Option<ReservedVec<u64>>,
+    context: &NativeExecutionContext<'_>,
+) -> Result<bool> {
+    let Some(ranks) = ranks else { return Ok(false) };
+    super::sort(rows, context.cancellation(), |a, b| {
+        Ok(compare_ranks(&ranks.values, a, b))
+    })?;
+    Ok(true)
+}
+
+fn compare_ranks(ranks: &[u64], a: usize, b: usize) -> Ordering {
+    ranks[a].cmp(&ranks[b]).then(a.cmp(&b))
+}
+
+enum Order {
+    Ranks(ReservedVec<u64>),
+    Columns {
+        table: Arc<Table>,
+        columns: ReservedVec<OrderColumn>,
+    },
 }
 
 impl Order {
     fn compare(&self, a: usize, b: usize) -> Result<Ordering> {
-        let pair = self.table.pair(a, b)?;
-        for key in &self.columns.values {
+        let (table, columns) = match self {
+            Self::Ranks(ranks) => return Ok(compare_ranks(&ranks.values, a, b)),
+            Self::Columns { table, columns } => (table, columns),
+        };
+        let pair = table.pair(a, b)?;
+        for key in &columns.values {
             let cmp = pair.ordered(key.slot, key.descending, key.nulls)?;
             if !cmp.is_eq() {
                 return Ok(cmp);

@@ -13,6 +13,9 @@ pub(super) use completed::{CompletedKey, CompletedPrefix, OrderColumn};
 mod histogram;
 pub(super) use histogram::counting_sort;
 
+#[path = "native_relational_order_ranks.rs"]
+mod ranks;
+
 #[path = "native_relational_order_ranges.rs"]
 mod ranges;
 pub(super) use ranges::{Grant, order_ranges};

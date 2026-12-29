@@ -4,6 +4,63 @@
 use super::*;
 
 #[test]
+fn ranked_order_window_keeps_equal_keys_in_source_order_and_publishes_original_positions() {
+    let session = ResidentVortexSession::new(12 << 20, 1).unwrap();
+    let mut spec = window_spec(true, true, true, Some(NullOrder::Last));
+    spec.groups[0].partition.clear();
+    spec.groups[0].order.push(OrderKey {
+        key: 0,
+        descending: false,
+        nulls: Some(NullOrder::First),
+    });
+    let source = (0_i64..8195).collect::<Vec<_>>();
+    let first = source
+        .iter()
+        .map(|i| (i % 17 != 0).then_some(i * 19 % 71 - 44))
+        .collect::<Vec<_>>();
+    let second = source
+        .iter()
+        .map(|i| (i % 13 != 0).then_some(i * 7 % 19))
+        .collect::<Vec<_>>();
+    let mut positions = (0..source.len()).collect::<Vec<_>>();
+    positions.sort_by_key(|&i| (std::cmp::Reverse(first[i]), second[i], i));
+    let mut expected = vec![0; source.len()];
+    for (i, &pos) in positions.iter().enumerate() {
+        expected[pos] = i as u64 + 1;
+    }
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            let mut window = Window::new(&spec, ctx.memory())?;
+            for r in [0..91, 91..4097, 4097..source.len()] {
+                window.build(
+                    nullable_input(&source[r.clone()], &second[r.clone()], &first[r]),
+                    ctx,
+                )?;
+            }
+            let observed = native_relational_observation::Session::start();
+            let mut next = 0;
+            window.finish(ctx, 513, &mut |batch| {
+                let numbers = output_key(&batch, "rn", ctx)?;
+                let ids = output_key(&batch, "source", ctx)?;
+                for row in 0..batch.len() {
+                    assert_eq!(ids.raw_cell(row)?, Cell::NonnegativeInteger(next as u64));
+                    assert_eq!(
+                        numbers.raw_cell(row)?,
+                        Cell::NonnegativeInteger(expected[next])
+                    );
+                    next += 1;
+                }
+                Ok(())
+            })?;
+            assert_eq!(next, source.len());
+            assert_eq!(observed.finish().ranked_order_rows, source.len() as u64);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn window_admission_uses_bound_integer_values_and_per_batch_null_masks() {
     let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
     let memory = session.shared_memory_pool();

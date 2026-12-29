@@ -1222,6 +1222,27 @@ impl DecimalColumn {
     }
 }
 
+/// Locate an empty or exactly matching slot in a bounded directory of
+/// one-based label positions. A collision never proves equality. The caller
+/// owns the label bytes, whether borrowed for sorting or retained by a set.
+pub(super) fn label_slot(
+    table: &[u32],
+    value: &[u8],
+    matches: impl Fn(u32) -> bool,
+) -> Option<usize> {
+    use super::compound_count_partial::{bucket, string_hash};
+    debug_assert!(table.len().is_power_of_two());
+    let mut slot = bucket(string_hash(value), table.len());
+    for _ in 0..32 {
+        let position = table[slot];
+        if position == 0 || matches(position) {
+            return Some(slot);
+        }
+        slot = (slot + 1) & (table.len() - 1);
+    }
+    None
+}
+
 impl VariableColumn {
     fn new(
         array: &ArrayRef,

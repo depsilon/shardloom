@@ -23,6 +23,17 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 shared order ranks on December 29
+
+- [x] [Ranked order keys](../benchmarks/overall-workload-2026-12-22/shared-ranked-order-keys/README.md).
+  All 444 answers passed. Parquet saved 3.563 ms from SQL through
+  Arrow. Across the four inputs, workflow time rose by 6.996 ms.
+  Ordering DISTINCT groups used 16.9% less engine time. Workers
+  and the final merge break rank ties by input position.
+  The [CPU check](../benchmarks/overall-workload-2026-12-22/worker-scaling-ranked-order-keys/README.md)
+  verified 1,332 answers. Four workers averaged 84.6% and automatic ten
+  averaged 68.0%. Both settings remain below 90%.
+
 #### Item 20 payload checks on December 29
 
 - [x] [Reuse resident values across selection and ranking](../benchmarks/overall-workload-2026-12-22/shared-filtered-payload-checks/README.md).
