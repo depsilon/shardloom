@@ -16,6 +16,81 @@ fn hash(key: &KeyColumn, row: usize) -> Result<(bool, u64)> {
 }
 
 #[test]
+fn borrowed_temporal_keys_keep_logical_identity_and_checked_offsets() {
+    use vortex::array::{
+        arrays::{ExtensionArray, SliceArray},
+        dtype::Nullability::Nullable,
+    };
+    use vortex::extension::datetime::{Date, Time, TimeUnit, Timestamp};
+    let session = ResidentVortexSession::new(1 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let memory = context.memory();
+            let before = memory.snapshot().reserved_bytes;
+            let days = PrimitiveArray::from_option_iter([
+                Some(27_i32),
+                Some(1),
+                None,
+                Some(i32::MIN),
+                Some(i32::MAX),
+                Some(16),
+            ])
+            .into_array();
+            let ticks = PrimitiveArray::from_option_iter([
+                Some(5_i64),
+                Some(-1),
+                None,
+                Some(i64::MIN),
+                Some(i64::MAX),
+                Some(9),
+            ])
+            .into_array();
+            for (tag, raw) in [
+                (Date::new(TimeUnit::Days, Nullable).erased(), &days),
+                (
+                    Timestamp::new(TimeUnit::Microseconds, Nullable).erased(),
+                    &ticks,
+                ),
+                (
+                    Timestamp::new(TimeUnit::Nanoseconds, Nullable).erased(),
+                    &ticks,
+                ),
+            ] {
+                let storage = SliceArray::try_new(raw.clone(), 1..6).unwrap().into_array();
+                let source = ExtensionArray::new(tag, storage).into_array();
+                let sliced = SliceArray::try_new(source, 1..4).unwrap().into_array();
+                let value = KeyColumn::try_borrow(&sliced, context)?.unwrap();
+                assert!(value.validated_storage());
+                let mut exec = context.native_session().create_execution_ctx();
+                let ordinary = KeyColumn::values_with_float_policy(
+                    &sliced,
+                    &mut exec,
+                    memory,
+                    context.cancellation(),
+                    context.float_policy(),
+                )?;
+                assert_eq!(value.len(), 3);
+                assert!(value.is_null(0)?);
+                for row in [2, 1, 0, 2] {
+                    assert_eq!(value.cell(row)?, ordinary.cell(row)?);
+                    assert_eq!(hash(&value, row)?, hash(&ordinary, row)?);
+                }
+            }
+            for (tag, raw) in [
+                (Date::new(TimeUnit::Milliseconds, Nullable).erased(), ticks),
+                (Time::new(TimeUnit::Seconds, Nullable).erased(), days),
+            ] {
+                let restricted = ExtensionArray::new(tag, raw).into_array();
+                assert!(KeyColumn::try_borrow(&restricted, context)?.is_none());
+            }
+            assert_eq!(memory.snapshot().reserved_bytes, before);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn direct_join_aggregate_borrowed_domain_preserves_ordinary_key_footprint() {
     // Every retained batch pays for its key owners, including unrelated numeric
     // window/grid inputs. Borrowed offsets must not enlarge that shared slot.

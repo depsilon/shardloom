@@ -213,6 +213,31 @@ fn decimal_binary_checks_both_operands_before_nulls_and_keeps_first_error() {
 }
 
 #[test]
+fn decimal_alignment_keeps_wide_cancellation_and_exact_overflow_errors() {
+    let column = |value: i128, precision, scale| {
+        decimal::fixture(
+            Buffer::from(vec![value]),
+            DecimalDType::new(precision, scale),
+            Validity::NonNullable,
+        )
+    };
+    let unit = 10_i128.pow(37);
+    for sign in [-1_i128, 1] {
+        let whole = column(18 * sign, 2, 0);
+        let fine = column(9 * unit * sign, 38, 37);
+        // Scaling 18 individually exceeds i128. The difference still fits.
+        agrees(whole.clone(), BinaryOp::Subtract, fine.clone(), true);
+        agrees(fine.clone(), BinaryOp::Subtract, whole.clone(), true);
+        agrees(whole, BinaryOp::Add, column(-9 * unit * sign, 38, 37), true);
+
+        let max = column((10 * unit - 1) * sign, 38, 0);
+        agrees(max.clone(), BinaryOp::Add, column(sign, 1, 0), true);
+        agrees(max.clone(), BinaryOp::Add, max.clone(), true);
+        agrees(max, BinaryOp::Multiply, column(-2, 1, 0), true);
+    }
+}
+
+#[test]
 fn decimal_binary_never_observes_null_storage_and_keeps_empty_domains() {
     let domain = DecimalDType::new(8, 2);
     let a = decimal::fixture(

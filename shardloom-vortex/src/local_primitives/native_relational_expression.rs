@@ -280,7 +280,7 @@ impl Expression {
         self.recipe.as_deref()
     }
 
-    fn has_descendant_reuse(&self) -> bool {
+    pub(super) fn has_descendant_reuse(&self) -> bool {
         if self.reuse_output.is_some() {
             return true;
         }

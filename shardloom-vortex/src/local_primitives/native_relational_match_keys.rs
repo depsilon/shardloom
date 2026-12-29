@@ -41,6 +41,13 @@ impl<'a> BoundKeys<'a> {
             .chain(tail.iter().map(|&origin| self.input.view(origin)))
     }
 
+    pub(in crate::local_primitives) fn matched_decimal(&self, origin: Origin) -> Result<ArrayRef> {
+        let KeyView::Direct(super::KeyColumn::Decimal(column)) = self.measure(origin)? else {
+            return Err(failed("matched decimal is missing its selected owner"));
+        };
+        Ok(column.storage().as_ref().clone())
+    }
+
     pub(in crate::local_primitives) fn measure(&self, origin: Origin) -> Result<KeyView<'a>> {
         self.input.view(origin)
     }

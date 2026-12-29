@@ -193,6 +193,40 @@ impl Aggregate<'_> {
                 })
     }
 
+    fn intern_matches(
+        &mut self,
+        input: &BoundKeys<'_>,
+        dtype: &DType,
+        context: &NativeExecutionContext<'_>,
+        batch_rows: usize,
+    ) -> Result<GroupOrdinals<'static>> {
+        self.prepare_compact_dtype(dtype, context)?;
+        let ordinals = match &mut self.groups {
+            Some(groups) => GroupOrdinals::Grouped(groups.intern_rows(input, context, batch_rows)?),
+            None => GroupOrdinals::Scalar(input.len()),
+        };
+        self.reserve_states_dtype(dtype, context)?;
+        Ok(ordinals)
+    }
+
+    /// Only the projected measures have a new row owner. Their ordinals
+    /// still address the exact same match frame as the borrowed group keys.
+    pub(in crate::local_primitives) fn consume_projected_matches(
+        &mut self,
+        input: &BoundKeys<'_>,
+        values: &vortex::array::ArrayRef,
+        dtype: &DType,
+        context: &NativeExecutionContext<'_>,
+        batch_rows: usize,
+    ) -> Result<()> {
+        context.check_cancelled()?;
+        if values.len() != input.len() {
+            return Err(failed("projected join measure changed match cardinality"));
+        }
+        let ordinals = self.intern_matches(input, dtype, context, batch_rows)?;
+        self.consume_measures(values, &ordinals, context, batch_rows, true)
+    }
+
     pub(in crate::local_primitives) fn consume_matches(
         &mut self,
         input: &BoundKeys<'_>,
@@ -207,12 +241,7 @@ impl Aggregate<'_> {
         }
         let totals_only = self.can_reduce_calculations(measures, input.len());
         let calculated = measures.evaluate(input, totals_only, context)?;
-        self.prepare_compact_dtype(dtype, context)?;
-        let ordinals = match &mut self.groups {
-            Some(groups) => GroupOrdinals::Grouped(groups.intern_rows(input, context, batch_rows)?),
-            None => GroupOrdinals::Scalar(input.len()),
-        };
-        self.reserve_states_dtype(dtype, context)?;
+        let ordinals = self.intern_matches(input, dtype, context, batch_rows)?;
         let width = self.spec.measures.len();
         for (measure_index, measure) in self.spec.measures.iter().enumerate() {
             context.check_cancelled()?;

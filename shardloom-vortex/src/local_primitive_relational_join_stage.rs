@@ -491,7 +491,7 @@ impl Execution<'_, '_, '_> {
             fact,
             filters,
             capture,
-            execution,
+            mut execution,
         }) = self.seal_probe(node, count_partial)?
         else {
             return Ok(None);
@@ -503,6 +503,7 @@ impl Execution<'_, '_, '_> {
             batch_rows,
             ..
         } = *self;
+        execution.bind_projected(node, fact, program, filters.len(), context)?;
         let input = source_path::Input::resolve(prepared, fact, &filters, capture.is_none());
         if capture.is_none()
             && let Some(chain) = &input.scan
@@ -517,21 +518,16 @@ impl Execution<'_, '_, '_> {
         }
         // A decline cannot start any of the builds again.
         let mut state = program.start(context.memory())?;
-        let mut consume = |array| {
-            execution.consume(
-                &mut state,
-                array,
-                context,
-                batch_rows,
-                &mut NativeJoinAggregateWork::default(),
-            )
-        };
+        let mut work = NativeJoinAggregateWork::default();
+        let mut consume =
+            |array| execution.consume(&mut state, array, context, batch_rows, &mut work);
         if let Some(held) = capture {
             held.run(metrics, context, &mut consume)?;
         } else {
             prepared.run_input(&input, context, metrics, batch_rows, None, &mut consume)?;
         }
         execution.finish(&mut state, context, batch_rows)?;
+        execution.record_matches(context, work)?;
         Ok(Some(state))
     }
 

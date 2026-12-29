@@ -769,17 +769,8 @@ fn joined_decimal_ranges_widen_before_cancellation_and_append_the_build_tail_onc
     }
 }
 
-#[test]
-fn decimal_join_chain_keeps_fanout_and_one_unmatched_tail_after_all_ranges() {
-    use vortex::array::{arrays::DecimalArray, dtype::DecimalDType};
-    let source = sources(
-        DecimalArray::from_option_iter(
-            (0..ROWS).map(|row| amount(row).map(i128::from)),
-            DecimalDType::new(24, 2),
-        )
-        .into_array(),
-    );
-    let VortexRelationalPlan::Aggregate(group) = request(&source, JoinKind::Inner) else {
+fn decimal_chain(source: &[Fixture; 2], kind: JoinKind) -> (Fixture, VortexRelationalPlan) {
+    let VortexRelationalPlan::Aggregate(group) = request(source, JoinKind::Inner) else {
         unreachable!()
     };
     let dim = Fixture::new(
@@ -807,7 +798,7 @@ fn decimal_join_chain_keeps_fanout_and_one_unmatched_tail_after_all_ranges() {
     let joined = VortexRelationalPlan::Join(Box::new(VortexRelationalJoin {
         left: group.input,
         right: dim.scan(),
-        kind: JoinKind::Full,
+        kind,
         condition: None,
         keys: vec![VortexRelationalJoinKey {
             left: ColumnRef::new("tag").unwrap(),
@@ -818,6 +809,93 @@ fn decimal_join_chain_keeps_fanout_and_one_unmatched_tail_after_all_ranges() {
             column(Side::Right, "key", "group"),
         ],
     }));
+    (dim, joined)
+}
+
+#[test]
+fn decimal_inner_chain_lends_positions_to_grouped_columns_and_expressions() {
+    use shardloom_core::BinaryOp;
+    use vortex::array::{arrays::DecimalArray, dtype::DecimalDType};
+    let source = sources(
+        DecimalArray::from_option_iter(
+            (0..ROWS).map(|row| amount(row).map(i128::from)),
+            DecimalDType::new(24, 2),
+        )
+        .into_array(),
+    );
+    let (_dim, joined) = decimal_chain(&source, JoinKind::Inner);
+    let project = VortexRelationalPlan::Project(Box::new(VortexRelationalProject {
+        input: joined.clone(),
+        expressions: vec![
+            (
+                "bucket".into(),
+                Expression::new(
+                    ExprId::new("bucket").unwrap(),
+                    ExpressionKind::Column(ColumnRef::new("group").unwrap()),
+                ),
+            ),
+            measure_tests::arithmetic("twice", "amount", BinaryOp::Add, "amount"),
+        ],
+    }));
+    for (input, group, field, sum) in [
+        (joined, "group", "amount", "decimal128(38,2):2"),
+        (project, "bucket", "twice", "decimal128(38,2):4"),
+    ] {
+        let plan = aggregate(
+            input,
+            &[group],
+            vec![
+                measure("count", None, "rows"),
+                measure("count", Some(field), "present"),
+                measure("sum", Some(field), "total"),
+            ],
+        );
+        let expected = prepare_relational(&plan, with_lanes(1))
+            .unwrap()
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        let rows = json_rows(&expected);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["rows"], 2 * (ROWS - 3));
+        assert_eq!(rows[0]["present"], 6);
+        assert_eq!(rows[0]["total"], sum);
+        assert_eq!(rows[1]["rows"], 1);
+        assert_eq!(rows[1]["present"], 1);
+        for request in [plan.clone(), plan.compact_streaming()] {
+            let prepared = prepare_relational(&request, with_lanes(4)).unwrap();
+            let before = prepared.snapshot().reserved_without_source_segment_cache();
+            let actual = prepared
+                .collect_jsonl(&CancellationToken::default())
+                .unwrap();
+            assert_eq!(json_rows(&actual), rows);
+            assert_eq!(actual.execution.operator_workers, 2);
+            let proof = &actual.execution.native_io_certificate;
+            assert!(proof.is_certified());
+            assert!(!proof.fallback_attempted);
+            let work = &proof.join_work.direct_aggregate;
+            assert_eq!(work.chains_considered, 1);
+            assert_eq!(work.source_batches_declined, 0);
+            assert_eq!(work.aggregate_rows, (2 * (ROWS - 3) + 1) as u64);
+            drop(actual);
+            assert_eq!(
+                prepared.snapshot().reserved_without_source_segment_cache(),
+                before
+            );
+        }
+    }
+}
+
+#[test]
+fn decimal_join_chain_keeps_fanout_and_one_unmatched_tail_after_all_ranges() {
+    use vortex::array::{arrays::DecimalArray, dtype::DecimalDType};
+    let source = sources(
+        DecimalArray::from_option_iter(
+            (0..ROWS).map(|row| amount(row).map(i128::from)),
+            DecimalDType::new(24, 2),
+        )
+        .into_array(),
+    );
+    let (_dim, joined) = decimal_chain(&source, JoinKind::Full);
     let plan = aggregate(
         joined,
         &["group"],

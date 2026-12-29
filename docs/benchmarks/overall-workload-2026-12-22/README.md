@@ -1,7 +1,7 @@
 # Overall workload, December 22
 
-The [completed totals build](shared-completed-total-ranking/README.md) is the
-current four-input reference. The [timing table](shared-completed-total-ranking/timings.md)
+The [Bound decimal arithmetic](shared-bound-decimal-arithmetic/README.md) build is the
+current four-input reference. The [timing table](shared-bound-decimal-arithmetic/timings.md)
 covers all 111 statements per input, plus the 109 answers comparable
 across all four engines. Every row below keeps the original timing
 decision and links to its own parent and measurements.
@@ -104,8 +104,48 @@ decision and links to its own parent and measurements.
 | [Filtered payload checks](shared-filtered-payload-checks/README.md) | Referenced labels | 4.739865 | 5.146554 | Retain |
 | [Ranked order keys](shared-ranked-order-keys/README.md) | Filtered payload checks | 4.734484 | 5.142991 | Retain |
 | [Completed totals](shared-completed-total-ranking/README.md) | Ranked order keys | 4.670771 | 5.071260 | Retain |
+| [Typed group merges](shared-typed-group-merges/README.md) | Completed totals | 4.703826 | 5.112223 | Drop |
+| [Ordering candidate masks](shared-ordering-candidate-masks/README.md) | Completed totals | 4.675467 | 5.086854 | Drop |
+| [Joined measure pages](shared-joined-measure-pages/README.md) | Completed totals | 4.656423 | 5.060688 | Retain |
+| [Shared selected value validation](shared-shared-selected-value-validation/README.md) | Joined measure pages | 4.702479 | 5.106134 | Drop |
+| [Grouped join payload admission](shared-joined-key-ownership/README.md) | Joined measure pages | 4.731713 | 5.140900 | Drop |
+| [Bound decimal arithmetic](shared-bound-decimal-arithmetic/README.md) | Joined measure pages | 4.615198 | 5.025452 | Retain |
 
 ### CPU and parallelism
+
+[Bound decimal arithmetic](shared-bound-decimal-arithmetic/README.md)
+passed all 444 checks. Parquet saved 35.237 ms over the prior workflow.
+Q01 improved on all four inputs. The integration hold is resolved.
+The [CPU check](worker-scaling-bound-decimal-arithmetic/README.md)
+verified 1,332 answers. Four workers averaged 84.5% and automatic ten
+averaged 68.3%. Both settings remain below 90%.
+
+[Grouped join payload admission](shared-joined-key-ownership/README.md)
+passed all 444 checks. Q03 and Q10 recovered 240.687 ms.
+Drop the trial after an 80.212 ms Parquet workflow loss.
+
+[Shared selected value validation](shared-shared-selected-value-validation/README.md)
+passed all 444 checks. Q03 and Q10 saved 160.596 ms across four
+inputs. Drop the trial after a 45.446 ms Parquet workflow loss.
+
+[Joined measure pages](shared-joined-measure-pages/README.md) passed
+all 444 answer checks. The Parquet workflow fell by 10.572 ms.
+Q03 and Q10 added 255.033 ms of engine work across the four inputs.
+Integration waited for the [carried-key checks](shared-bound-decimal-arithmetic/README.md).
+The [CPU check](worker-scaling-joined-measure-pages/README.md)
+verified 1,332 answers. Four workers averaged 84.5% and automatic ten
+averaged 68.2%. Both settings remain below 90%.
+
+[Ordering candidate masks](shared-ordering-candidate-masks/README.md)
+passed all 444 checks. The 36 ordering calls saved 46.120 ms in the
+engine, but the complete Parquet workflow rose 15.593 ms. Dropped.
+
+The [typed group merge trial](shared-typed-group-merges/README.md)
+passed all 444 checks. The 111 Parquet workflows took 40.963 ms
+longer. Ranked accounts gained 22.445 ms across four inputs, but
+single and paired keys took 12.746 ms more. Drop the trial and
+keep ranking by completed totals. The [TPC-H work list](shared-typed-group-merges/tpch.md)
+uses the retained parent for all 22 queries.
 
 The [completed totals build](shared-completed-total-ranking/README.md)
 passed all 444 answers. The 111 Parquet workflows saved 71.731 ms.
