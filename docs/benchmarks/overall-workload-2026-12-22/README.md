@@ -119,6 +119,9 @@ decision and links to its own parent and measurements.
 | [Covered filter keys](shared-covered-filter-keys/README.md) | Short page cutoffs | 4.510159 | 4.914424 | Drop |
 | [Bounded winner order](shared-bounded-winner-order/README.md) | Short page cutoffs | 4.529308 | 4.929371 | Drop |
 | [Nullable integer blocks](shared-nullable-integer-blocks/README.md) | Short page cutoffs | 4.518753 | 4.930830 | Drop |
+| [Window boundaries](shared-window-boundaries/README.md) | Short page cutoffs | 4.603146 | 5.009176 | Drop |
+| [Membership coordinates](shared-membership-coordinates/README.md) | Short page cutoffs | 4.576318 | 4.983263 | Drop |
+| [Balanced worker claims](shared-balanced-claims/README.md) | Short page cutoffs | 4.563346 | 4.963438 | Drop |
 
 ### CPU and parallelism
 

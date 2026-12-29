@@ -1495,6 +1495,24 @@ if loaded:
                 "ORC": (6_394_768_831, 6_789_540_254),
                 "IPC": (3_944_958_668, 4_339_539_085),
             }),
+            ("shared-short-page-cutoffs", "shared-window-boundaries", "drop", {
+                "ShardLoom": (4_603_146_331, 5_009_175_787),
+                "Vortex": (7_919_627_907, 8_451_615_710),
+                "ORC": (6_456_246_124, 6_848_741_622),
+                "IPC": (4_006_033_991, 4_405_952_335),
+            }),
+            ("shared-short-page-cutoffs", "shared-membership-coordinates", "drop", {
+                "ShardLoom": (4_576_317_624, 4_983_262_753),
+                "Vortex": (7_924_988_285, 8_449_289_838),
+                "ORC": (6_444_203_333, 6_839_201_329),
+                "IPC": (3_939_331_662, 4_336_814_503),
+            }),
+            ("shared-short-page-cutoffs", "shared-balanced-claims", "drop", {
+                "ShardLoom": (4_563_345_757, 4_963_438_452),
+                "Vortex": (7_884_477_665, 8_409_112_422),
+                "ORC": (6_471_783_708, 6_863_206_253),
+                "IPC": (3_934_786_536, 4_325_792_458),
+            }),
         ]:
             with self.subTest(trial=name):
                 self.check_transition(root / parent, root / name, 110, 0)

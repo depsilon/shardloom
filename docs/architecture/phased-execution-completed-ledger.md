@@ -23,6 +23,28 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 balanced worker claims on December 29
+
+- [x] [Balanced worker claims](../benchmarks/overall-workload-2026-12-22/shared-balanced-claims/README.md).
+  All 444 answers passed. The 111 Parquet workflows took
+  61.041 ms longer. Keep the short-page build. The two larger
+  Parquet worker grants read each physical group once.
+
+#### Item 20 membership coordinates on December 29
+
+- [x] [Membership coordinates](../benchmarks/overall-workload-2026-12-22/shared-membership-coordinates/README.md).
+  Each build matched 224 separate SQL controls. All 444 workload
+  answers passed. The 111 Parquet workflows took 80.865 ms longer.
+  Keep the short-page build. Proceed to worker scheduling and
+  memory. CPU studies remain paused.
+
+#### Item 20 window boundaries on December 29
+
+- [x] [Window boundaries](../benchmarks/overall-workload-2026-12-22/shared-window-boundaries/README.md).
+  Each build matched 80 separate window controls. All 444 workload
+  answers matched. The 111 Parquet workflows took 106.778 ms longer.
+  Keep the short-page build. CPU studies remain paused.
+
 #### Item 20 nullable integer blocks on December 29
 
 - [x] [Nullable integer blocks](../benchmarks/overall-workload-2026-12-22/shared-nullable-integer-blocks/README.md).

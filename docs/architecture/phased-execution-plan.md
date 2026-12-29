@@ -288,11 +288,12 @@ That ledger preserves earlier results, decisions and exceptions.
 
 #### CPU, shared execution and Vortex work queue
 
-**Current task — window execution.** The
-[nullable integer trial](../benchmarks/overall-workload-2026-12-22/shared-nullable-integer-blocks/README.md)
-reduced wide scan work across four inputs. The complete Parquet
-workflow rose. Keep the short-page build and check whether ordered
-windows can pass partition and peer boundaries to their consumers.
+**Current task — ordered publication and worker memory.** The
+[worker claim trial](../benchmarks/overall-workload-2026-12-22/shared-balanced-claims/README.md)
+reduced the largest assignment on a skewed fixture. The full
+Parquet workflow took longer. Keep the short-page build.
+Check whether the caller can publish the first partial before
+joining other workers in claiming unfinished ranges.
 Sections 4 and 5 apply throughout.
 Keep reader-specific policy consolidation last. Continue to use shared
 capabilities for every operator change.
@@ -327,8 +328,8 @@ statements in every complete run while working on the other families.
 | --- | --- | --- |
 | 2 | [Join handoff to grouping and ordered prefixes](#2-joins-and-repeated-reads) | Retained. A sealed build serves position and assembled pages with one unmatched tail. |
 | 3 | [Shared reads and membership](#2-joins-and-repeated-reads) | Retained for compatible probes and verified overlapping reads. Check residual reads with each consuming operator. |
-| 4 | [Remaining operator families](#3-remaining-operator-families) | Active. Check window ordering, then sets and subqueries. |
-| 5 | [CPU scheduling and memory](#4-cpu-scheduling-and-ordered-output) | Overlap useful work under one grant. Preserve the first error and return all credits on early termination. |
+| 4 | [Remaining operator families](#3-remaining-operator-families) | Checked through sets and subqueries. See each trial for its keep or drop decision. |
+| 5 | [CPU scheduling and memory](#4-cpu-scheduling-and-ordered-output) | Active. Check ordered publication and memory ownership under the same grant. |
 | 6 | [Universal I/O through multiple sinks](#5-worker-settings-and-whole-workload-acceptance) | Verify one execution, last-owner release and readback of every requested output. |
 | After Universal I/O | [TPC-H across shared operators](#tpc-h-across-shared-operators) | Revisit decimal expressions, compatible totals and join fanout using the same operators as ordinary requests. |
 | 7 | [Shared requests after CPU acceptance](#6-shared-requests-after-cpu-acceptance) | One bound plan serves equivalent declarations and public entry points. |
@@ -492,7 +493,7 @@ here with the measurement or correctness failure that prompted it.
 
 ##### 3. Remaining operator families
 
-- [ ] **Rank remaining work by lost capacity and cost per answer (7, 8, 10–14).**
+- [x] **Rank remaining work by lost capacity and cost per answer (7, 8, 10–14).**
   Use the [CPU family table](../benchmarks/overall-workload-2026-12-22/worker-scaling-ordered-witness-marks/README.md#cpu-use-by-family-and-input)
   together with the [matched workflow differences](../benchmarks/overall-workload-2026-12-22/shared-short-page-cutoffs/timings.md#where-to-investigate-first).
   Gaps refer to entire requests. A low percentage on a metadata answer
@@ -614,12 +615,22 @@ here with the measurement or correctness failure that prompted it.
       Checked matching and complementary predicates, lazy branches,
       NULL guards, first errors and repeated execution on new batches.
       Keep the prior evaluator after the combined loss.
-    - [ ] **Windows.** Lend partition and peer order to compatible frames.
-      Verify ranking, shifts, rolling updates, ties, skew, rewind and spill
-      on broader fixtures than the single workload window.
-    - [ ] **Sets and subqueries.** Share exact membership and repeated
-      sources. Preserve first occurrence, NULLs, later failures, one-shot
-      ownership and every occurrence owed by UNION ALL.
+    - [x] [Window boundaries](../benchmarks/overall-workload-2026-12-22/shared-window-boundaries/README.md).
+      All 444 answers matched. The window saved 3.805 ms across
+      four inputs. Drop the change after the full Parquet workflow
+      rose by 106.778 ms.
+    - [x] **Windows.** Verified ranking, shifts, rolling frames, ties,
+      skew, rewind and spill. Both builds passed 80 separate SQL checks.
+      Keep the existing shared ordering and frame evaluation.
+    - [x] [Membership coordinates](../benchmarks/overall-workload-2026-12-22/shared-membership-coordinates/README.md).
+      All 444 answers matched. The set counts saved 5.002 ms across
+      four inputs. Drop the trial after the full Parquet workflow rose
+      by 80.865 ms.
+    - [x] **Sets and subqueries.** Checked two filtered branches,
+      repeated inputs, SQL nulls, a late match, cancellation and replay.
+      UNION ALL kept the multiplicity of both inputs. Ordered sets kept
+      the first occurrence. One-shot and spill tests checked terminal
+      errors and released owners.
   - **ShardLoom technique review** — use shared encoded values and local masks.
     Compare pulses of worker activity with estimated and actual memory.
     Include the [earlier 1M and 5M cases](../benchmarks/parquet-arrow-2026-12-21/scale-review/exposure.md)
@@ -670,6 +681,10 @@ here with the measurement or correctness failure that prompted it.
     - [x] [Test one small partial while the prior table is busy](../benchmarks/overall-workload-2026-12-22/shared-group-overlap/README.md).
       Drop the extra partial. ORC saved 178.19 ms, but Parquet took
       25.896 ms longer and both other inputs also slowed.
+    - [x] [Balanced worker claims](../benchmarks/overall-workload-2026-12-22/shared-balanced-claims/README.md).
+      Drop the boundary change. A short final group and skew
+      were covered. The largest assignment shrank by a third
+      on the IPC fixture. The total Parquet workflow increased.
     - [ ] Let idle lanes take independent unfinished units while the
       earliest owner publishes. Transfer only unstarted work or a complete
       credited state. Check long tails, a short final unit and skew.
