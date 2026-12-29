@@ -85,6 +85,8 @@ fn calculated_measure_preserves_selected_nulls_and_skips_unmatched_overflow() {
         );
         let initial = prepared.snapshot().reserved_without_source_segment_cache();
         for page in [1, 2, 7] {
+            #[cfg(debug_assertions)]
+            let observed = crate::local_primitives::native_relational_observation::Session::start();
             let mut rows = Vec::new();
             let result = prepared
                 .for_each_json_batch(&CancellationToken::default(), page, 1 << 20, |batch| {
@@ -99,6 +101,12 @@ fn calculated_measure_preserves_selected_nulls_and_skips_unmatched_overflow() {
                 rows,
                 [json!({"n":n,"valid":n-1,"total":total,"mean":total/f64::from(n-1)})]
             );
+            #[cfg(debug_assertions)]
+            {
+                let counts = observed.finish();
+                assert_eq!(counts.aggregate_calculated_column_rows, 0);
+                assert_eq!(counts.aggregate_calculated_total_rows, u64::from(n));
+            }
             assert_eq!(
                 result
                     .native_io_certificate
@@ -113,6 +121,56 @@ fn calculated_measure_preserves_selected_nulls_and_skips_unmatched_overflow() {
                 initial
             );
         }
+    }
+}
+
+#[test]
+fn scalar_match_totals_share_positions_and_leave_observed_values_available_to_extrema() {
+    for (function, expected) in [("sum", 400.0), ("max", 90.0)] {
+        let plan = aggregate(
+            project(vec![
+                arithmetic("amount", "v", BinaryOp::Multiply, "factor"),
+                arithmetic("extra", "factor", BinaryOp::Subtract, "v"),
+            ]),
+            &[],
+            vec![
+                measure(function, Some("amount"), "amount_stat"),
+                measure("sum", Some("extra"), "difference"),
+            ],
+        );
+        let prepared = prepare(plan, true);
+        let initial = prepared.snapshot().reserved_without_source_segment_cache();
+        #[cfg(debug_assertions)]
+        let observed = crate::local_primitives::native_relational_observation::Session::start();
+        let mut rows = Vec::new();
+        let result = prepared
+            .for_each_json_batch(&CancellationToken::default(), 2, 1 << 20, |batch| {
+                rows.extend(
+                    serde_json::from_str::<Vec<serde_json::Value>>(batch.values_json.value())
+                        .unwrap(),
+                );
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["amount_stat"].as_f64(), Some(expected));
+        assert_eq!(rows[0]["difference"].as_f64(), Some(44.0));
+        #[cfg(debug_assertions)]
+        {
+            let counts = observed.finish();
+            assert_eq!(
+                (
+                    counts.aggregate_calculated_total_rows,
+                    counts.aggregate_calculated_column_rows
+                ),
+                if function == "sum" { (14, 0) } else { (0, 14) }
+            );
+        }
+        drop(result);
+        assert_eq!(
+            prepared.snapshot().reserved_without_source_segment_cache(),
+            initial
+        );
     }
 }
 

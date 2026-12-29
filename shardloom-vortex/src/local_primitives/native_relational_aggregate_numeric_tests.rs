@@ -186,6 +186,170 @@ fn compare(column: &ArrayRef, count: u64) {
 }
 
 #[test]
+fn scalar_integer_blocks_keep_sliced_validity_exact_prefixes_and_selection_order() {
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let source = PrimitiveArray::from_option_iter((0..3210).map(|row| match row % 257 {
+                0..=69 => None,
+                71 => Some(i64::MAX),
+                72 => Some(i64::MIN),
+                _ => Some(i64::from(row)),
+            }))
+            .into_array();
+            let mut actual = State::default();
+            let mut expected = State::default();
+            let mut inputs = 0_u64;
+            #[cfg(debug_assertions)]
+            let observation = super::super::native_relational_observation::Session::start();
+            for array in [
+                source.slice(3..3136).unwrap(),
+                source.slice(63..1087).unwrap(),
+                PrimitiveArray::from_iter([i64::MAX; 1025]).into_array(),
+                PrimitiveArray::from_iter([i64::MIN; 1025]).into_array(),
+                PrimitiveArray::from_option_iter([None::<i16>; 1065]).into_array(),
+                PrimitiveArray::from_iter([u32::MAX; 65]).into_array(),
+            ] {
+                let KeyColumn::Numeric(owner) = keys(&array, context)? else {
+                    panic!("numeric owner")
+                };
+                let selected = [owner.len() - 1, 0, 0, 6, 14, 2, 1, 9];
+                for rows in [None, Some(selected.as_slice())] {
+                    let len = rows.map_or(owner.len(), <[usize]>::len);
+                    let before = memory.snapshot();
+                    accumulate_numeric(
+                        std::slice::from_mut(&mut actual),
+                        &GroupOrdinals::Scalar(len),
+                        1,
+                        0,
+                        &owner,
+                        rows,
+                        context,
+                    )?;
+                    assert_eq!(before.reserved_bytes, memory.snapshot().reserved_bytes);
+                    assert_eq!(
+                        before.peak_reserved_bytes,
+                        memory.snapshot().peak_reserved_bytes
+                    );
+                    inputs += len as u64;
+                    for row in 0..len {
+                        if let Some(value) = owner.integer_ordinal(rows.map_or(row, |r| r[row]))? {
+                            update_integer_parts(&mut expected.count, &mut expected.sum, value)?;
+                        }
+                    }
+                    assert_same(&actual, &expected);
+                }
+            }
+            assert!(inputs > 7000);
+            #[cfg(debug_assertions)]
+            {
+                let counts = observation.finish();
+                assert_eq!(counts.aggregate_integer_total_rows, inputs);
+                assert_eq!(counts.aggregate_numeric_bound_rows, inputs);
+            }
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn scalar_integer_totals_preserve_rejected_prefixes_and_nonexact_states() {
+    let session = ResidentVortexSession::new(1 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let array =
+                PrimitiveArray::from_option_iter([Some(11i64), None, Some(-7)]).into_array();
+            let KeyColumn::Numeric(owner) = keys(&array, context)? else {
+                panic!("numeric owner")
+            };
+            let run = |state: &mut State, rows: Option<&[usize]>| {
+                accumulate_numeric(
+                    std::slice::from_mut(state),
+                    &GroupOrdinals::Scalar(rows.map_or(3, <[usize]>::len)),
+                    1,
+                    0,
+                    &owner,
+                    rows,
+                    context,
+                )
+            };
+            let mut actual = State::default();
+            let err = run(&mut actual, Some(&[2, 1, 2, 3, 0])).unwrap_err();
+            assert!(
+                err.to_string().contains("row index was out of bounds"),
+                "{err}"
+            );
+            assert_same(
+                &actual,
+                &State {
+                    count: 2,
+                    sum: NumericAggregateSum::exact_integer(-14),
+                    ..State::default()
+                },
+            );
+            actual.count = u64::MAX - 1;
+            let err = run(&mut actual, None).unwrap_err();
+            assert!(
+                err.to_string().contains("aggregate count overflow"),
+                "{err}"
+            );
+            assert_same(
+                &actual,
+                &State {
+                    count: u64::MAX,
+                    sum: NumericAggregateSum::exact_integer(-3),
+                    ..State::default()
+                },
+            );
+
+            for sum in [
+                NumericAggregateSum::Ordered(2.75),
+                NumericAggregateSum::exact_integer(i128::MAX),
+            ] {
+                let mut actual = State {
+                    count: 1,
+                    sum,
+                    ..State::default()
+                };
+                let mut expected = actual.clone();
+                for value in [11, -7] {
+                    update_integer_parts(&mut expected.count, &mut expected.sum, value)?;
+                }
+                run(&mut actual, None)?;
+                assert_same(&actual, &expected);
+            }
+            let unsigned = PrimitiveArray::from_iter([u64::MAX, u64::MAX, 1]).into_array();
+            let KeyColumn::Numeric(unsigned) = keys(&unsigned, context)? else {
+                panic!("numeric owner")
+            };
+            let mut state = State {
+                count: u64::MAX / 2,
+                sum: NumericAggregateSum::exact_integer(i128::MAX - 3),
+                ..State::default()
+            };
+            let mut expected = state.clone();
+            for value in [u64::MAX, u64::MAX, 1] {
+                update_integer_parts(&mut expected.count, &mut expected.sum, i128::from(value))?;
+            }
+            accumulate_numeric(
+                std::slice::from_mut(&mut state),
+                &GroupOrdinals::Scalar(3),
+                1,
+                0,
+                &unsigned,
+                None,
+                context,
+            )?;
+            assert_same(&state, &expected);
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
 fn numeric_match_positions_keep_repeats_order_and_partial_state_on_error() {
     let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
     let memory = session.memory().clone();

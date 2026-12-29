@@ -6,7 +6,7 @@ use super::{
 };
 use crate::local_primitives::{
     native_relational_batch::Batch,
-    native_relational_matches::{BoundKeys, MeasureInput, Measures},
+    native_relational_matches::{BoundKeys, Calculated, MeasureInput, Measures},
     native_relational_rows::Rows,
 };
 use vortex::array::dtype::{DType, PType};
@@ -90,6 +90,41 @@ impl super::Program {
     }
 }
 
+impl Calculated {
+    // A column is still needed for per-group updates and extrema. A scalar
+    // subtotal is applied only when its original measure would have run.
+    fn apply_or_bind(
+        &self,
+        index: usize,
+        function: Function,
+        states: &mut [super::State],
+        measure_index: usize,
+    ) -> Result<Option<(&KeyColumn, CountValidity<'_>)>> {
+        let missing = || failed("calculated match input is absent");
+        match self {
+            Self::Totals(totals) => {
+                let total = totals.values.get(index).ok_or_else(missing)?;
+                let state = &mut states[measure_index];
+                match function {
+                    Function::Count => {
+                        super::ordinals::CountRun::scalar(total.count).apply(&mut state.count)?;
+                    }
+                    Function::Sum | Function::Avg => state.add_integer_total(*total),
+                    _ => return Err(failed("calculated aggregate lost its values")),
+                }
+                Ok(None)
+            }
+            Self::Columns(columns) => {
+                let Some(key @ KeyColumn::Numeric(owner)) = columns.values.get(index) else {
+                    return Err(missing());
+                };
+                Ok(Some((key, CountValidity::Mask(owner.validity()))))
+            }
+            Self::Empty => Err(missing()),
+        }
+    }
+}
+
 impl Aggregate<'_> {
     pub(in crate::local_primitives) fn count_key_name(&self, dtype: &DType) -> Result<&str> {
         match (&self.spec.groups[..], &self.spec.measures[..]) {
@@ -130,6 +165,24 @@ impl Aggregate<'_> {
         Ok(())
     }
 
+    fn can_reduce_calculations(&self, measures: &Measures, rows: usize) -> bool {
+        !measures.calculations.values.is_empty()
+            && self.groups.is_none()
+            && self.compact.is_none()
+            && self.spec.fixed_range_totals()
+            && self
+                .spec
+                .measures
+                .iter()
+                .zip(&measures.slots.values)
+                .enumerate()
+                .all(|(index, (measure, origin))| {
+                    !matches!(origin, MeasureInput::Calculated(_))
+                        || measure.function == Function::Count
+                        || self.states.values[index].admits_integer_total(rows)
+                })
+    }
+
     pub(in crate::local_primitives) fn consume_matches(
         &mut self,
         input: &BoundKeys<'_>,
@@ -142,24 +195,16 @@ impl Aggregate<'_> {
         if !self.spec.admits_matches() || measures.slots.values.len() != self.spec.measures.len() {
             return Err(failed("direct join aggregate admission changed"));
         }
-        let calculated = measures.evaluate(input, context)?;
+        let totals_only = self.can_reduce_calculations(measures, input.len());
+        let calculated = measures.evaluate(input, totals_only, context)?;
         self.prepare_compact_dtype(dtype, context)?;
         let ordinals = match &mut self.groups {
             Some(groups) => GroupOrdinals::Grouped(groups.intern_rows(input, context, batch_rows)?),
             None => GroupOrdinals::Scalar(input.len()),
         };
         self.reserve_states_dtype(dtype, context)?;
-        if self.spec.measures.is_empty() {
-            return context.check_cancelled();
-        }
         let width = self.spec.measures.len();
-        for (measure_index, (measure, &origin)) in self
-            .spec
-            .measures
-            .iter()
-            .zip(&measures.slots.values)
-            .enumerate()
-        {
+        for (measure_index, measure) in self.spec.measures.iter().enumerate() {
             context.check_cancelled()?;
             if self.is_canonical_follower(measure_index) {
                 if matches!(measure.function, Function::Sum | Function::Avg) && input.len() > 0 {
@@ -167,7 +212,7 @@ impl Aggregate<'_> {
                 }
                 continue;
             }
-            let (values, rows, validity) = match origin {
+            let (values, rows, validity) = match measures.slots.values[measure_index] {
                 MeasureInput::Column(origin) => {
                     let view = input.measure(origin)?;
                     match view.flat() {
@@ -181,13 +226,16 @@ impl Aggregate<'_> {
                     }
                 }
                 MeasureInput::Calculated(index) => {
-                    let Some(key @ KeyColumn::Numeric(owner)) = calculated
-                        .as_ref()
-                        .and_then(|columns| columns.values.get(index))
+                    let Some((key, validity)) = calculated.apply_or_bind(
+                        index,
+                        measure.function,
+                        &mut self.states.values,
+                        measure_index,
+                    )?
                     else {
-                        return Err(failed("calculated match input is absent"));
+                        continue;
                     };
-                    (Some(key), None, Some(CountValidity::Mask(owner.validity())))
+                    (Some(key), None, Some(validity))
                 }
                 MeasureInput::All => (None, None, None),
             };

@@ -23,6 +23,16 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 scalar integer reductions on December 28
+
+- [x] [Fold exact totals in scans and calculated joins](../benchmarks/overall-workload-2026-12-22/shared-integer-totals/README.md).
+  All 444 answers passed. The Parquet workflow saved 201.950 ms
+  and the four-input total saved 741.769 ms. The
+  [CPU check](../benchmarks/overall-workload-2026-12-22/worker-scaling-integer-totals/README.md)
+  passed 1,332 answers. Four workers averaged 84.9% and automatic
+  ten averaged 68.7%. Both used less CPU in wide scans and joins.
+  Check the cost of handing individual matches to scalar consumers.
+
 #### Item 20 grouping after joins on December 28
 
 - [x] [Reuse exact group positions over joined integer keys](../benchmarks/overall-workload-2026-12-22/shared-matched-groups/README.md).

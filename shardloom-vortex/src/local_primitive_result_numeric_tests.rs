@@ -19,6 +19,53 @@ use vortex::{
     buffer::Buffer,
 };
 
+#[test]
+fn reduced_numeric_columns_check_the_same_domain_and_first_failure_as_materialization() {
+    let session = ResidentVortexSession::new(1 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let allocator = context.native_session().host_allocator();
+            for (dtype, visited, observed) in [
+                (
+                    DType::Primitive(PType::I32, Nullability::Nullable),
+                    0,
+                    vec![],
+                ),
+                (
+                    DType::Primitive(PType::I64, Nullability::NonNullable),
+                    2,
+                    vec![7],
+                ),
+                (
+                    DType::Primitive(PType::I64, Nullability::Nullable),
+                    4,
+                    vec![7, -11],
+                ),
+            ] {
+                let mut seen = 0;
+                let mut input = |row| {
+                    seen += 1;
+                    match row {
+                        0 => Ok(Some(7i64)),
+                        1 => Ok(None),
+                        2 => Ok(Some(-11)),
+                        _ => Err(failed("late arithmetic error")),
+                    }
+                };
+                let before = context.memory().snapshot().reserved_bytes;
+                let expected = super::build_column(&dtype, 4, &allocator, &mut input).unwrap_err();
+                let mut values = Vec::new();
+                let err = visit_numeric_column(&dtype, 4, input, |v| values.push(v)).unwrap_err();
+                assert_eq!(err.to_string(), expected.to_string());
+                assert_eq!(seen, visited * 2);
+                assert_eq!(values, observed);
+                assert_eq!(context.memory().snapshot().reserved_bytes, before);
+            }
+            Ok(())
+        })
+        .unwrap();
+}
+
 fn compare_copy(source: &ArrayRef, dtype: &DType) {
     let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
     let memory = session.memory().clone();

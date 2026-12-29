@@ -37,6 +37,13 @@ pub(super) struct CountRun {
 }
 
 impl CountRun {
+    pub(super) fn scalar(weight: u64) -> Self {
+        Self {
+            weight,
+            preserve_prefix: false,
+        }
+    }
+
     pub(super) fn apply(self, state: &mut u64) -> Result<()> {
         if let Err(error) = update_count(state, self.weight) {
             if self.preserve_prefix && *state != u64::MAX {
@@ -186,7 +193,11 @@ impl GroupOrdinals<'_> {
         (0..self.len()).map(|row| (row, self.at(row)))
     }
 
-    fn bind_numeric(&self, owner: &NativeNumericOwner, rows: Option<&[usize]>) -> Result<()> {
+    pub(super) fn bind_numeric(
+        &self,
+        owner: &NativeNumericOwner,
+        rows: Option<&[usize]>,
+    ) -> Result<()> {
         if rows.map_or(owner.len(), <[usize]>::len) != self.len() {
             return Err(failed("numeric group ordinals changed row count"));
         }
