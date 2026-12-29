@@ -1,6 +1,5 @@
 //! The optional cache cannot invent equality or retain uncredited state.
 
-use super::super::KeyLookupCache;
 use super::*;
 use vortex::{
     array::{
@@ -303,9 +302,12 @@ fn neighboring_probe_resolves_repeated_integer_text_domains_without_false_hits()
     let mut cache = Cache::from_views(KeyView::Direct(&left), Some(view), &memory, &token)
         .unwrap()
         .unwrap();
+    let KeyLookupCache::Inline(inline) = &cache else {
+        panic!("mixed text keys must retain inline identities")
+    };
     let mut occupancy = [0_usize; SLOTS];
     for row in 0..80 {
-        occupancy[bucket(cache.identity(row).unwrap().unwrap())] += 1;
+        occupancy[bucket(inline.identity(row).unwrap().unwrap())] += 1;
     }
     let mut misses = 0;
     for row in 0..visits.len() {
@@ -709,6 +711,106 @@ fn nullable_cache_missing_positions_equal_stored_nulls_and_only_nulls() {
         assert_eq!(memory.snapshot().reserved_bytes, before);
     }
     drop(constant);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn sampled_integer_range_too_wide_for_a_null_slot_keeps_exact_identities() {
+    use crate::local_primitives::native_relational_keys::SegmentedKeys;
+    let memory = LiveMemoryPool::new(4 << 20).unwrap();
+    let token = CancellationToken::default();
+    let positions: Vec<usize> = (0..1024).map(|i| i % 2).collect();
+    for values in [[1_u64, u64::MAX], [0_u64, u64::MAX]] {
+        let mut segments = SegmentedKeys::try_with_capacity(&memory, 1)
+            .unwrap()
+            .unwrap();
+        let owner = keys(&[PrimitiveArray::from_iter(values).into_array()], &memory)
+            .pop()
+            .unwrap();
+        segments.push(0, owner).unwrap();
+        let view = KeyView::Matched {
+            segments: &segments,
+            positions: &positions,
+        };
+        let mut cache = KeyLookupCache::for_validated_matches(view, None, &memory, &token)
+            .unwrap()
+            .unwrap();
+        assert!(matches!(&cache, KeyLookupCache::Inline(_)));
+        for (row, &group) in positions.iter().enumerate() {
+            let p = cache.probe(row).unwrap().unwrap();
+            if let Some(found) = p.group() {
+                assert_eq!(found, group);
+            } else {
+                cache.insert(p, group);
+            }
+        }
+    }
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn sampled_integer_offsets_are_guarded_on_both_edges_and_release_the_sample() {
+    use crate::local_primitives::native_relational_keys::SegmentedKeys;
+    let memory = LiveMemoryPool::new(4 << 20).unwrap();
+    let token = CancellationToken::default();
+    let mut segments = SegmentedKeys::try_with_capacity(&memory, 2)
+        .unwrap()
+        .unwrap();
+    let arrays = [
+        PrimitiveArray::from_option_iter([None, Some(-4_i64), Some(-2)]).into_array(),
+        PrimitiveArray::from_option_iter([Some(-5_i64), Some(-1), Some(-3)]).into_array(),
+    ];
+    for (i, column) in keys(&arrays, &memory).into_iter().enumerate() {
+        segments.push(i * 3, column).unwrap();
+    }
+    for all_missing in [false, true] {
+        let mut positions: Vec<_> = (0..1024)
+            .map(|i| if all_missing { 0 } else { i % 3 })
+            .collect();
+        positions[SAMPLE_ROWS..SAMPLE_ROWS + 6].copy_from_slice(&[3, 4, 5, 1, 0, 6]);
+        let view = KeyView::Matched {
+            segments: &segments,
+            positions: &positions,
+        };
+        let before = memory.snapshot().reserved_bytes;
+        let build = || KeyLookupCache::for_validated_matches(view, None, &memory, &token);
+        let pressure = memory
+            .reserve(memory.snapshot().limit_bytes - before - bytes::<Entry>(SLOTS).unwrap())
+            .unwrap();
+        assert!(build().unwrap().is_none());
+        drop(pressure);
+        let mut cache = build().unwrap().unwrap();
+        assert!(matches!(&cache, KeyLookupCache::Directory(_)));
+        assert_eq!(
+            memory.snapshot().reserved_bytes - before,
+            bytes::<usize>(8).unwrap()
+        );
+        assert!(cache.probe_with_nulls(0, false).unwrap().is_none());
+        let absent = cache.probe(0).unwrap().unwrap();
+        assert_eq!(absent.group(), None);
+        cache.insert(absent, 0);
+        // min - 1 cannot use the NULL slot. max + 1 cannot move to
+        // the next coordinate. A hole inside the span is an unused slot.
+        assert!(cache.probe(SAMPLE_ROWS).unwrap().is_none());
+        assert!(cache.probe(SAMPLE_ROWS + 1).unwrap().is_none());
+        for offset in [2, 3] {
+            let p = cache.probe(SAMPLE_ROWS + offset).unwrap();
+            assert_eq!(p.is_none(), all_missing);
+            assert!(p.is_none_or(|p| p.group().is_none()));
+        }
+        assert_eq!(
+            cache.probe(SAMPLE_ROWS + 4).unwrap().unwrap().group(),
+            Some(0)
+        );
+        assert!(cache.probe(SAMPLE_ROWS + 5).is_err());
+        drop(cache);
+        assert_eq!(memory.snapshot().reserved_bytes, before);
+        let cancelled = CancellationToken::default();
+        cancelled.cancel();
+        assert!(KeyLookupCache::for_validated_matches(view, None, &memory, &cancelled).is_err());
+        assert_eq!(memory.snapshot().reserved_bytes, before);
+    }
+    drop(segments);
     assert_eq!(memory.snapshot().reserved_bytes, 0);
 }
 

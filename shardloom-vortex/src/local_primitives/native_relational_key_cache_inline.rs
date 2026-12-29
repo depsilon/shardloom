@@ -1,7 +1,7 @@
 //! Exact identities for repeated native inline keys, confined to one batch.
 //! Sampling admits a cache; only the caller's exact row index admits a group.
 
-use super::{EMPTY, KeyColumn, KeyView, Probe, ReservedVec, Result, bytes, failed};
+use super::{EMPTY, KeyColumn, KeyLookupCache, KeyView, Probe, ReservedVec, Result, bytes, failed};
 use crate::local_primitives::AggregateDirectIntegerKeySlice;
 use shardloom_exec::{compute_pool::CancellationToken, live_memory::LiveMemoryPool};
 use std::hash::Hasher as _;
@@ -102,6 +102,36 @@ fn outside() -> shardloom_core::ShardLoomError {
     failed("inline key cache row exceeds its native owner")
 }
 
+/// Min and max of logical integers in the existing reuse sample. The
+/// sample estimates storage only. It can never assign an identity.
+#[derive(Default)]
+struct Bounds(Option<(i128, i128)>);
+
+impl Bounds {
+    fn observe(&mut self, bits: u128) {
+        if bits != NULL {
+            let value = bits.cast_signed();
+            let (low, high) = self.0.get_or_insert((value, value));
+            *low = (*low).min(value);
+            *high = (*high).max(value);
+        }
+    }
+
+    fn field(self, view: KeyView<'_>, limit: usize) -> Option<super::Field<'_>> {
+        let (min, span) = match self.0 {
+            Some((low, high)) => (low, usize::try_from(high - low + 1).ok()?),
+            None => (0, 0),
+        };
+        if span >= limit {
+            return None;
+        }
+        Some(super::Field {
+            domain: super::Domain::Sampled { view, min },
+            slots: span + 1,
+        })
+    }
+}
+
 pub(in crate::local_primitives) struct Cache<'a> {
     first: Input<'a>,
     second: Option<Input<'a>>,
@@ -114,7 +144,7 @@ impl<'a> Cache<'a> {
         second: Option<KeyView<'a>>,
         memory: &LiveMemoryPool,
         cancellation: &CancellationToken,
-    ) -> Result<Option<Self>> {
+    ) -> Result<Option<KeyLookupCache<'a>>> {
         cancellation.check()?;
         if !candidate(first.len(), 1 + usize::from(second.is_some())) {
             return Ok(None);
@@ -125,6 +155,8 @@ impl<'a> Cache<'a> {
         // A null extension at position zero says nothing about the
         // declared column. Every segment has that same bound type.
         // An empty build can only supply missing positions.
+        let mut integers = !matches!(first, KeyView::Direct(_))
+            || second.is_some_and(|view| !matches!(view, KeyView::Direct(_)));
         for key in std::iter::once(first).chain(second) {
             let column = match key {
                 KeyView::Direct(column) => Some(column),
@@ -135,6 +167,10 @@ impl<'a> Cache<'a> {
             if column.is_some_and(|values| !eligible(values)) {
                 return Ok(None);
             }
+            integers &= matches!(
+                column,
+                None | Some(KeyColumn::Numeric(_) | KeyColumn::Null(_))
+            );
         }
         let required = bytes::<Entry>(SLOTS)?;
         if !super::has_headroom(memory, required) {
@@ -149,12 +185,17 @@ impl<'a> Cache<'a> {
             second: second.map(Input::bind),
             entries,
         };
+        let mut bounds = [Bounds::default(), Bounds::default()];
         let mut hits = 0;
         for row in 0..SAMPLE_ROWS {
             if row.is_multiple_of(64) {
                 cancellation.check()?;
             }
             if let Some(exact) = cache.identity(row)? {
+                if integers {
+                    bounds[0].observe(exact[0]);
+                    bounds[1].observe(exact[1]);
+                }
                 let (slot, prior) = cache.locate(exact);
                 hits += usize::from(prior.is_some());
                 cache.entries.values[slot] = Entry { exact, group: 0 };
@@ -164,6 +205,26 @@ impl<'a> Cache<'a> {
         if hits < MIN_SAMPLE_HITS {
             return Ok(None);
         }
+        // A compact product needs one group number per slot, without a
+        // hash or collision evictions. Keep it within the original credit
+        // and leave outliers to the caller's authoritative exact index.
+        if integers {
+            let limit = (first.len() / 4).min(SLOTS * size_of::<Entry>() / size_of::<usize>());
+            let [a, b] = bounds;
+            if let Some((left, right)) = a.field(first, limit).and_then(|left| {
+                let right = match second {
+                    Some(view) => Some(b.field(view, limit / left.slots)?),
+                    None => None,
+                };
+                Some((left, right))
+            }) {
+                drop(cache);
+                return Ok(
+                    super::Directory::allocate(left, right, memory, cancellation)?
+                        .map(KeyLookupCache::Directory),
+                );
+            }
+        }
         // Sample entries have never reached RowIndex. None may serve a probe.
         cache.entries.values.fill(VACANT);
         #[cfg(all(test, debug_assertions))]
@@ -172,7 +233,7 @@ impl<'a> Cache<'a> {
             counts.key_cache_slots += SLOTS as u64;
             counts.key_inline_cache_batches += 1;
         });
-        Ok(Some(cache))
+        Ok(Some(KeyLookupCache::Inline(cache)))
     }
 
     fn identity(&self, row: usize) -> Result<Option<[u128; 2]>> {

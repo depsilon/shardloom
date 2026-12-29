@@ -322,6 +322,91 @@ fn pairs() -> Vec<Pair> {
         .collect()
 }
 
+// An outlier after the sample misses the cache but must survive a change
+// of frame. Neither the source nor an earlier frame owns the group ID.
+#[test]
+fn joined_integer_pairs_keep_first_seen_groups_when_late_keys_miss_the_sample() {
+    use crate::local_primitives::native_relational_matches::{Frame, Input, Origin, Source};
+    let session = ResidentVortexSession::new(16 << 20, 1).unwrap();
+    let fields = pair_fields();
+    let names = ["k0".to_owned(), "k1".to_owned()];
+    let origins = [
+        Origin {
+            source: 0,
+            column: 0,
+        },
+        Origin {
+            source: 1,
+            column: 1,
+        },
+    ];
+    let rows = [
+        (Some(i64::MIN), Some(u64::MAX)),
+        (Some(i64::MIN + 2), None),
+        (None, Some(u64::MAX - 1)),
+        (Some(i64::MIN + 1), Some(u64::MAX - 2)),
+        (Some(i64::MAX), Some(0)),
+    ];
+    for selected in [false, true] {
+        session
+            .with_native_execution_context(&CancellationToken::default(), |ctx| {
+                let parts = [pair_batch(&rows[..2]), pair_batch(&rows[2..])];
+                let make = |selected| {
+                    Source::try_new(&fields, &parts.iter(), ctx, |_| selected).map(Option::unwrap)
+                };
+                let fact = make(selected)?;
+                let dims = [make(false)?];
+                let mut set = RowSet::new(&fields, &names, ctx.memory())?;
+                let mut seen = Vec::new();
+                let mut ingest = |left: &[usize], right: &[usize]| -> Result<()> {
+                    let frame = Frame::extend(None, left, Some(right), ctx)?;
+                    let mut input = Input::new(&fact, &dims, &frame, &origins, ctx)?;
+                    input.validate(&origins, &[], None, ctx)?;
+                    let map = set.intern_rows(&input.bind_keys()?, ctx, 3)?;
+                    assert_eq!(map.values.len(), left.len());
+                    for ((&a, &b), group) in left.iter().zip(right).zip(map.values) {
+                        let key = (rows[a].0, rows[b].1);
+                        let expected =
+                            seen.iter().position(|old| old == &key).unwrap_or_else(|| {
+                                seen.push(key);
+                                seen.len() - 1
+                            });
+                        assert_eq!(group, expected);
+                    }
+                    assert_eq!(set.rows(), seen.len());
+                    Ok(())
+                };
+                let mut a = (0..2049).map(|i| (i * 3) % 4).collect::<Vec<_>>();
+                let mut b = (0..2049).map(|i| (i / 4 + 1) % 4).collect::<Vec<_>>();
+                // A late key in either coordinate, in both or repeated. For
+                // the second frame they trade places and are still misses.
+                a.extend([4, 1, 4, 4]);
+                b.extend([4, 4, 1, 4]);
+                #[cfg(debug_assertions)]
+                let work = crate::local_primitives::native_relational_observation::Session::start();
+                ingest(&a, &b)?;
+                ingest(&b, &a)?;
+                #[cfg(debug_assertions)]
+                {
+                    let counts = work.finish();
+                    assert_eq!(counts.integer_directory_builds, 0);
+                    assert_eq!(counts.key_cache_batches, 2);
+                    assert_eq!(counts.key_cache_slots, 2 * 4 * 4);
+                    assert_eq!(counts.key_inline_cache_batches, 0);
+                    assert_eq!(counts.key_exact_lookups, 2 * (16 + 4));
+                    assert_eq!(counts.key_cache_hits, 2 * (2049 - 16));
+                }
+                ingest(&[4, 1, 4], &[4, 4, 1])?;
+                ingest(&a, &b)?;
+                assert!(matches!(set.index, Index::Hash { .. }));
+                assert_eq!(set.rows(), 19);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+    }
+}
+
 #[test]
 fn exact_pair_membership_preserves_nulls_extremes_and_set_publication() {
     let session = ResidentVortexSession::new(64 << 20, 1).unwrap();

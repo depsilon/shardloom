@@ -23,6 +23,15 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 sampled grouping bounds on December 29
+
+- [x] [Reuse sampled integer bounds across validated group keys](../benchmarks/overall-workload-2026-12-22/shared-sampled-group-keys/README.md).
+  All 444 answers passed. The Parquet workflow saved 37.918 ms and
+  the four-input total saved 128.340 ms. No second key scan was needed.
+  The [CPU check](../benchmarks/overall-workload-2026-12-22/worker-scaling-sampled-group-keys/README.md)
+  verified 1,332 answers. The whole-workload averages held at 84.9%
+  for four workers and 68.8% for automatic ten.
+
 #### Item 20 scalar join reduction on December 29
 
 - [x] [Update exact totals as each worker visits join matches](../benchmarks/overall-workload-2026-12-22/shared-scalar-match-fold/README.md).
