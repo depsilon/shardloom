@@ -241,6 +241,33 @@ cannot cure an ordered consumer. If it tracks an oversized suffix, test
 the transfer with equal and skewed workers, stalled consumers, budget
 denials and cancellation. Never perturb scored requests.
 
+## Shared operator controls
+
+Use the [item 20 queue](phased-execution-plan.md#cpu-shared-execution-and-vortex-work-queue)
+for order and the original workload rules for decisions. The December 29
+Linux comparison used the test merge of PR 2016, warmups and repeated
+observations. Its largest disjoint four-core synthetic gaps were joins
+and wide scans. The reported 1.424 s and 0.770 s are whole-query gaps.
+No operator has a measured claim to either amount. Compare the new
+local observations only to a local build with the same inputs and clock.
+
+| Mechanism and original source | Proof to use in the existing operator | Control that should defeat the shortcut |
+| --- | --- | --- |
+| [Representations in vectors](https://duckdb.org/docs/current/internals/vector) | Keep an exact scalar or an already verified Vortex dictionary in its native representation through the typed block. Distinguish loading a value once from forming one expression for many consumers. | A changed dictionary, a nullable operand or a decimal outside the admitted width must still obey the current type and null rules. |
+| [Tidy Tuples and Flying Start](https://link.springer.com/article/10.1007/s00778-020-00643-4) | Check whether binding the representation once removes per-row work without adding compilation or transient columns. Compare one, four, sixteen and thirty-two independent measures with shared operands and masks. | Different selection owners or a failing expression in an unselected branch forbid eager evaluation. Preserve rounding and checked cancellation. |
+| [Adaptive factorization](https://vldb.org/cidrdb/papers/2025/p21-gro.pdf) | Measure actual fanout on a sealed build. Use bucket counts only if the entire equality domain is present, the expression distributes exactly and every required error is preserved. | A residual predicate, a NULL witness, overflow in a pair, an outer tail or a one-to-one build can defeat the transformation or its benefit. |
+| [Parallel grouping](https://duckdb.org/2022/03/07/aggregate-hashtable) and [bounded aggregation](https://duckdb.org/2024/03/29/external-aggregation) | Compare worker-local key ordinals and independent merge partitions with the current exact table. Charge state, remapping and retained input to one owner. | Sparse nearly unique values, one dominant key and a short memory grant can make partitioning more expensive. No new spill route. |
+| [Runtime bounds](https://datafusion.apache.org/blog/2025/09/10/dynamic-filters/) and [partial order](https://datafusion.apache.org/blog/2026/07/20/sort-pushdown/) | A full prefix can tighten a source bound only with compatible ordering, exact null placement and retained tie evidence. Use estimates to choose work order. | Overlapping ranges, an equal cutoff or hidden validation can require a later page even when its first row loses. |
+| [Filter and payload overlap](https://datafusion.apache.org/blog/2025/03/21/parquet-pushdown/) | Count repeated fields across the rank and payload demands. Reuse only identical source, generation, row mapping, validity and lifetime. | Wide selections may retain more than a second read. Mismatched chunks or a changed generation cannot share a view. |
+| [Morsel-driven parallelism](https://db.in.tum.de/~leis/papers/morsels.pdf) | Compare independently readable extents with unstarted capillary claims inside the current PulseWeave grant. Reserve the downstream credit through publication. | A blocked first owner, shared decoder, exhausted grant or cancelled sink cannot authorize stealing started work. |
+
+Use renamed controls with changed order and selectivity. Preserve the
+first selected error and compare exact results with the current path.
+Use the successful path and a refusal to prove the change reaches the
+intended owner. Work counters belong outside the decision run. Keep
+request analysis at the common bind boundary and verify schema, types,
+parameters and source identity again on any new generation.
+
 ## Other source mechanisms and controls
 
 | Source and function | Relation that matters | ShardLoom change to test | What would disprove it |

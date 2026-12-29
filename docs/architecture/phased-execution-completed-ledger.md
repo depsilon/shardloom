@@ -23,6 +23,29 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 shared sink ownership on December 29
+
+- [x] The [fanout control](../../python/tests/native_columnar_fanout_cases.py)
+  compared a single output with all four outputs for each of four
+  inputs and five public interfaces. Forty requests produced 100
+  files. Readback used a fresh session without the original source.
+  PyArrow independently checked the 60 compatibility files. Source
+  work stayed the same when the number of sinks increased.
+- [x] The [writer tests](../../shardloom-vortex/src/local_primitive_relational_bulk_writer_tests.rs)
+  verify the schema charge remains until the final owner releases it.
+  The failure checks cover target admission, cancellation, publication
+  and later output refusal. Keep the existing writer. No timing claim.
+  The Vortex rank and payload reads are separate. Check the overlap
+  in their projected keys under the selective operator work.
+
+#### Item 20 first claim publication on December 29
+
+- [x] [First claim publication](../benchmarks/overall-workload-2026-12-22/shared-first-claim-publication/README.md).
+  All 444 answers matched. The 111 Parquet workflows took
+  34.481 ms longer. The isolated release build passed after the
+  guard stopped an earlier build before any timing. Keep the
+  short-page build.
+
 #### Item 20 balanced worker claims on December 29
 
 - [x] [Balanced worker claims](../benchmarks/overall-workload-2026-12-22/shared-balanced-claims/README.md).

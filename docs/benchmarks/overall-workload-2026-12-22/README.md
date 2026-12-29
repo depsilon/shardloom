@@ -122,6 +122,7 @@ decision and links to its own parent and measurements.
 | [Window boundaries](shared-window-boundaries/README.md) | Short page cutoffs | 4.603146 | 5.009176 | Drop |
 | [Membership coordinates](shared-membership-coordinates/README.md) | Short page cutoffs | 4.576318 | 4.983263 | Drop |
 | [Balanced worker claims](shared-balanced-claims/README.md) | Short page cutoffs | 4.563346 | 4.963438 | Drop |
+| [First claim publication](shared-first-claim-publication/README.md) | Short page cutoffs | 4.537010 | 4.936879 | Drop |
 
 ### CPU and parallelism
 

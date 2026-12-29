@@ -288,15 +288,13 @@ That ledger preserves earlier results, decisions and exceptions.
 
 #### CPU, shared execution and Vortex work queue
 
-**Current task — ordered publication and worker memory.** The
-[worker claim trial](../benchmarks/overall-workload-2026-12-22/shared-balanced-claims/README.md)
-reduced the largest assignment on a skewed fixture. The full
-Parquet workflow took longer. Keep the short-page build.
-Check whether the caller can publish the first partial before
-joining other workers in claiming unfinished ranges.
-Sections 4 and 5 apply throughout.
-Keep reader-specific policy consolidation last. Continue to use shared
-capabilities for every operator change.
+**Current task — compatible measures in the shared engine.** Establish
+an integrated control and trace actual page visits, expression reuse,
+validity work and state updates. Start with wide sums and grouped
+conditions alongside the same arithmetic in multi-stage queries.
+Require distinct positive and negative controls before changing a
+kernel. Use the [operator review](shared-work-elimination-2026-12-25.md#shared-operator-controls)
+to decide what is still worth testing. Sections 4 and 5 apply throughout.
 
 **Universal I/O applies across the queue.** Keep one decision for a
 given set of source capabilities. A reader proves group lengths, exclusions,
@@ -319,20 +317,20 @@ assigns the work and the operator owns its result. Each numbered group
 belongs to item 20 under RFC 0044. Parentheses identify the original
 investigations. PR maintenance proceeds separately.
 
-The rows follow the December 29 priority order. The item and section
-numbers stay fixed so earlier records still refer to the same work.
-Dedicated TPC-H investigation follows Universal I/O. Keep the TPC-H
-statements in every complete run while working on the other families.
+The December 29 intake keeps the existing item numbers. The independent
+Linux measurements rank opportunities on a different build and host.
+Use local disjoint families and the 111-call gate below for decisions.
+The same statements must pass on all four inputs. The original CPU
+receipts remain attached to their own builds.
 
 | Item | Work in priority order | Status and acceptance |
 | --- | --- | --- |
-| 2 | [Join handoff to grouping and ordered prefixes](#2-joins-and-repeated-reads) | Retained. A sealed build serves position and assembled pages with one unmatched tail. |
-| 3 | [Shared reads and membership](#2-joins-and-repeated-reads) | Retained for compatible probes and verified overlapping reads. Check residual reads with each consuming operator. |
-| 4 | [Remaining operator families](#3-remaining-operator-families) | Checked through sets and subqueries. See each trial for its keep or drop decision. |
-| 5 | [CPU scheduling and memory](#4-cpu-scheduling-and-ordered-output) | Active. Check ordered publication and memory ownership under the same grant. |
-| 6 | [Universal I/O through multiple sinks](#5-worker-settings-and-whole-workload-acceptance) | Verify one execution, last-owner release and readback of every requested output. |
-| After Universal I/O | [TPC-H across shared operators](#tpc-h-across-shared-operators) | Revisit decimal expressions, compatible totals and join fanout using the same operators as ordinary requests. |
-| 7 | [Shared requests after CPU acceptance](#6-shared-requests-after-cpu-acceptance) | One bound plan serves equivalent declarations and public entry points. |
+| 4 | [Compatible measures and expressions](#tpc-h-across-shared-operators) | Active. Compare one and many measures, distinct and repeated inputs, masks, exact totals and scalar operands. |
+| 2, 3 | [Join handoff, repeated reads and membership](#2-joins-and-repeated-reads) | Trace residual group and measure work at sealed builds. Check duplicate, residual and outer cases before using multiplicity. |
+| 4 | [Selective and ordered operators](#3-remaining-operator-families) | Look for a second key decode or payload gather after selection. Preserve hidden validation and late winners. |
+| 5 | [Scheduling and memory](#4-cpu-scheduling-and-ordered-output) | Require a new ownership or admission mechanism after the two dropped trials. Exercise grants, cancellation and ordered errors. Profiling remains paused. |
+| 7 | [Shared requests](#6-shared-requests-after-cpu-acceptance) | Verify identity, generation and type checks before eliminating duplicate work. Keep static binding and result delivery parked. |
+| 6 | [Universal I/O through multiple sinks](#5-worker-settings-and-whole-workload-acceptance) | [Checked across five interfaces](phased-execution-completed-ledger.md#item-20-shared-sink-ownership-on-december-29). Preserve one admitted result. |
 | 1 | [Shared reader decisions](#shared-reader-decisions) | Last. Adapters supply evidence and the engine decides how to use it. |
 | Throughout | [Whole-workload acceptance](#5-worker-settings-and-whole-workload-acceptance) | Check answers and timing after each meaningful batch. Resume the separate CPU study only on request. |
 | Closed | [Prepared Vortex techniques](#1-prepared-vortex-techniques-for-shared-execution) | No additional material transfer identified on December 28. |
@@ -685,9 +683,13 @@ here with the measurement or correctness failure that prompted it.
       Drop the boundary change. A short final group and skew
       were covered. The largest assignment shrank by a third
       on the IPC fixture. The total Parquet workflow increased.
-    - [ ] Let idle lanes take independent unfinished units while the
-      earliest owner publishes. Transfer only unstarted work or a complete
-      credited state. Check long tails, a short final unit and skew.
+    - [x] [First claim publication](../benchmarks/overall-workload-2026-12-22/shared-first-claim-publication/README.md).
+      Drop the change. Forced stalls on the first and second lanes
+      preserved ordered completion and returned all credits. All
+      four engine totals increased.
+    - [x] Test early ordered publication alongside unstarted work.
+      Keep the existing claim schedule. The uneven group and
+      blocked-lane fixtures cover short final units and skew.
       The [worker trace](../benchmarks/overall-workload-2026-12-22/worker-handoffs/README.md)
       measured 1,229.7 ms of uneven completion at automatic ten, including
       566.3 ms in ordinary aggregation and join reductions with one task
@@ -726,7 +728,7 @@ here with the measurement or correctness failure that prompted it.
       diagnostic, report each input, family, CPU cost, utilization and elapsed time.
       Include all 111 answers per input, the cases outside TPC-H and a
       separate view with session setup. Reuse saved rival results.
-    - [ ] **Universal I/O from input to sinks.** Check that one declaration
+    - [x] **Universal I/O from input to sinks.** Check that one declaration
       and one admitted result serve an explicit multi-output call. Verify
       field demand, delayed payloads, ownership through the last consumer,
       independent readback, failures and cleanup. Record any repeated read
