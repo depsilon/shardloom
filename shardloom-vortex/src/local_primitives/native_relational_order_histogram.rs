@@ -13,7 +13,7 @@ use crate::{
 };
 use shardloom_core::Result;
 
-struct Domain {
+pub(super) struct Domain {
     low: i128,
     width: usize,
     descending: bool,
@@ -21,7 +21,11 @@ struct Domain {
 }
 
 impl Domain {
-    fn prove(
+    pub(super) fn slots(&self) -> Option<usize> {
+        self.width.checked_add(1)
+    }
+
+    pub(super) fn prove(
         table: &Table,
         key: usize,
         descending: bool,
@@ -69,7 +73,7 @@ impl Domain {
         }))
     }
 
-    fn visit(
+    pub(super) fn visit(
         &self,
         table: &Table,
         key: usize,
@@ -128,7 +132,7 @@ pub(in crate::local_primitives) fn counting_sort(
     let Some(domain) = Domain::prove(table, key, descending, nulls, context)? else {
         return Ok(false);
     };
-    let Some(slots) = domain.width.checked_add(1) else {
+    let Some(slots) = domain.slots() else {
         return Ok(false);
     };
     // Decline before a known refusal. The shared order may still need

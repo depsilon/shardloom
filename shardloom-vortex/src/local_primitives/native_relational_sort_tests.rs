@@ -7,6 +7,10 @@ use vortex::array::{IntoArray as _, arrays::PrimitiveArray};
 #[path = "native_relational_sort_numeric_tests.rs"]
 mod numeric_tests;
 
+#[cfg(debug_assertions)]
+#[path = "native_relational_sort_rank_tests.rs"]
+mod rank_tests;
+
 #[path = "native_relational_sort_range_tests.rs"]
 mod range_tests;
 

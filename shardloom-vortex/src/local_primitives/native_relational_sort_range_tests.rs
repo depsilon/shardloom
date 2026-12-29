@@ -55,6 +55,9 @@ fn order_range_workers_stable_across_uneven_runs_and_borrowed_batches() {
                 let workers = Cell::new(1);
                 let lanes = ctx.compute_lanes();
                 let before = ctx.memory().snapshot().reserved_bytes;
+                #[cfg(debug_assertions)]
+                let measurement =
+                    crate::local_primitives::native_relational_observation::Session::start();
                 let ordered = sort.order_with_grant(
                     ctx,
                     Some(native_relational_order::Grant {
@@ -62,6 +65,16 @@ fn order_range_workers_stable_across_uneven_runs_and_borrowed_batches() {
                         operator_workers: &workers,
                     }),
                 )?;
+                #[cfg(debug_assertions)]
+                {
+                    let work = measurement.finish();
+                    assert_eq!(work.ranked_order_rows, rows as u64);
+                    assert_eq!(work.ranked_order_labels, labels.len() as u64);
+                    // Only the adjacent proof can revisit a source key.
+                    assert!(
+                        work.variable_key_indices <= rows as u64 + 4 * work.order_check_comparisons
+                    );
+                }
                 assert!(ordered.rows().iter().eq(expected.iter().copied()));
                 assert_eq!(workers.get(), lanes as u64);
                 assert_eq!(ctx.compute_lanes(), lanes);
@@ -90,6 +103,8 @@ fn order_range_workers_decline_without_spending_required_ordinal_credit() {
             .memory()
             .reserve(snapshot.limit_bytes - snapshot.reserved_bytes - required)?;
         let workers = Cell::new(1);
+        #[cfg(debug_assertions)]
+        let observation = crate::local_primitives::native_relational_observation::Session::start();
         let result = sort.order_with_grant(
             ctx,
             Some(native_relational_order::Grant {
@@ -97,6 +112,8 @@ fn order_range_workers_decline_without_spending_required_ordinal_credit() {
                 operator_workers: &workers,
             }),
         )?;
+        #[cfg(debug_assertions)]
+        assert_eq!(observation.finish().ranked_order_rows, 0);
         assert_eq!(workers.get(), 1);
         assert_eq!(result.rows().len(), rows);
         let Ordinals::Permutation(positions) = result else {

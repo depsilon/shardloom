@@ -287,16 +287,11 @@ impl Directory {
     }
 
     fn label_slot(&self, value: &[u8]) -> Option<usize> {
-        let table = &self.buckets.values;
-        let mut slot = bucket(string_hash(value), table.len());
-        for _ in 0..32 {
-            let position = table[slot];
-            if position == 0 || self.labels.value(position) == value {
-                return Some(slot);
-            }
-            slot = (slot + 1) & (table.len() - 1);
-        }
-        None
+        crate::local_primitives::native_relational_keys::label_slot(
+            &self.buckets.values,
+            value,
+            |position| self.labels.value(position) == value,
+        )
     }
 
     /// Match bytes once per label. Aligned integer axes then identify pairs
