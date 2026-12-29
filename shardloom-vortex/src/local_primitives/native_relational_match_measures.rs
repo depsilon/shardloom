@@ -8,11 +8,12 @@ use super::{
 use crate::local_primitives::{
     native_relational_aggregate::IntegerTotal,
     native_relational_expression::{keys, signed_binary},
+    native_relational_keys::SegmentedKeys,
 };
 use shardloom_core::BinaryOp;
 use vortex::array::{dtype::DType, memory::HostMemorySessionExt as _};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::local_primitives) enum MeasureInput {
     All,
     Column(Origin),
@@ -24,6 +25,21 @@ pub(in crate::local_primitives) struct Calculation {
     pub(in crate::local_primitives) op: BinaryOp,
     pub(in crate::local_primitives) right: Origin,
     pub(in crate::local_primitives) dtype: DType,
+}
+
+impl Calculation {
+    #[inline]
+    pub(in crate::local_primitives) fn value(
+        &self,
+        left: Option<i64>,
+        right: Option<i64>,
+    ) -> Result<Option<i64>> {
+        match (left, right) {
+            (Some(a), Some(b)) => signed_binary(a, self.op, b).map(Some),
+            _ if self.dtype.is_nullable() => Ok(None),
+            _ => Err(failed("null in a nonnullable output column")),
+        }
+    }
 }
 
 pub(in crate::local_primitives) struct Measures {
@@ -67,10 +83,7 @@ impl Measures {
                 if row.is_multiple_of(1024) {
                     context.check_cancelled()?;
                 }
-                match (left.value(row)?, right.value(row)?) {
-                    (Some(a), Some(b)) => signed_binary(a, calc.op, b).map(Some),
-                    _ => Ok(None),
-                }
+                calc.value(left.value(row)?, right.value(row)?)
             };
             match &mut output {
                 Calculated::Totals(totals) => {
@@ -110,9 +123,11 @@ pub(in crate::local_primitives) enum Calculated {
     Totals(ReservedVec<IntegerTotal>),
 }
 
-enum Operand<'a> {
+pub(in crate::local_primitives) enum Operand<'a> {
     Flat(IntegerKey<'a>),
     Segmented(KeyView<'a>),
+    Source(&'a SegmentedKeys),
+    Selected(SegmentedKeys),
 }
 
 impl<'a> Operand<'a> {
@@ -126,23 +141,37 @@ impl<'a> Operand<'a> {
         })
     }
 
-    #[inline]
-    fn value(&self, row: usize) -> Result<Option<i64>> {
-        match self {
-            Self::Flat(key) => Ok(key.value(row)),
-            Self::Segmented(view) => {
-                let (key, index) = view.at(row)?;
-                let KeyColumn::Numeric(owner) = key else {
-                    return match key {
-                        KeyColumn::Null(_) => Ok(None),
-                        _ => Err(failed("matched expression operand is not numeric")),
-                    };
-                };
-                let (values, valid) = owner.i64_values_with_validity().ok_or_else(|| {
-                    failed("matched expression operand is not a signed 64-bit integer")
-                })?;
-                Ok(valid.value(index).then(|| values[index]))
-            }
+    /// Bind validated signed owners to their original coordinates.
+    /// Each matched pair can use these views without a new gather.
+    pub(in crate::local_primitives) fn source(
+        parts: &'a SegmentedKeys,
+        rows: usize,
+    ) -> Result<Option<Self>> {
+        if let Some(key) = parts.single() {
+            return Ok(IntegerKey::from_view(KeyView::Direct(key), rows)?.map(Self::Flat));
         }
+        Ok(parts.columns().all(|key| {
+            matches!(key, KeyColumn::Numeric(owner) if owner.i64_values_with_validity().is_some())
+        }).then_some(Self::Source(parts)))
+    }
+
+    #[inline]
+    pub(in crate::local_primitives) fn value(&self, row: usize) -> Result<Option<i64>> {
+        let (key, index) = match self {
+            Self::Flat(key) => return Ok(key.value(row)),
+            Self::Segmented(view) => view.at(row)?,
+            Self::Source(parts) => parts.locate(row)?,
+            Self::Selected(parts) => parts.locate(row)?,
+        };
+        let KeyColumn::Numeric(owner) = key else {
+            return match key {
+                KeyColumn::Null(_) => Ok(None),
+                _ => Err(failed("matched expression operand is not numeric")),
+            };
+        };
+        let (values, valid) = owner
+            .i64_values_with_validity()
+            .ok_or_else(|| failed("matched expression operand is not a signed 64-bit integer"))?;
+        Ok(valid.value(index).then(|| values[index]))
     }
 }

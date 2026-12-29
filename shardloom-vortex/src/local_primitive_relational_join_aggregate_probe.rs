@@ -253,6 +253,26 @@ fn ordinary_pages(
         .for_each_batch(&array, fields, batch_rows, context, consume)
 }
 
+fn record_matches(
+    work: &mut NativeJoinAggregateWork,
+    batches: u64,
+    rows: u64,
+    columns: usize,
+    terminal: bool,
+) -> Result<()> {
+    let columns =
+        u64::try_from(columns).map_err(|_| failed("direct join column count overflow"))?;
+    work.merge(NativeJoinAggregateWork {
+        match_batches: batches,
+        match_rows: rows,
+        validated_cells: rows
+            .checked_mul(columns)
+            .ok_or_else(|| failed("direct join validation count overflow"))?,
+        aggregate_rows: if terminal { rows } else { 0 },
+        ..Default::default()
+    })
+}
+
 impl Reduction {
     /// A representation decline returns the original probe to its completed
     /// join without starting another scan or preparing any key twice.
@@ -295,6 +315,20 @@ impl Reduction {
             .iter()
             .map(|origin| fields[origin.column].0.as_str());
         let keys = Batch::from_key_names(array, names, context)?;
+        if let ([stage], [build]) = (stages, self.dimensions.values.as_slice())
+            && let Some((batches, rows)) = aggregate.try_fold_matches(
+                &stage.join,
+                &keys,
+                (&fact, build),
+                &stage.validation.values,
+                &self.measures,
+                context,
+                batch_rows,
+            )?
+        {
+            record_matches(work, batches, rows, stage.validation.values.len(), true)?;
+            return Ok(None);
+        }
         self.matches(
             0, stages, &keys, None, &fact, aggregate, context, batch_rows, work,
         )?;
@@ -347,17 +381,7 @@ impl Reduction {
                 )?;
                 let rows = u64::try_from(frame.len())
                     .map_err(|_| failed("direct join row count overflow"))?;
-                let columns = u64::try_from(validation.len())
-                    .map_err(|_| failed("direct join column count overflow"))?;
-                work.merge(NativeJoinAggregateWork {
-                    match_batches: 1,
-                    match_rows: rows,
-                    validated_cells: rows
-                        .checked_mul(columns)
-                        .ok_or_else(|| failed("direct join validation count overflow"))?,
-                    aggregate_rows: if terminal { rows } else { 0 },
-                    ..Default::default()
-                })?;
+                record_matches(work, 1, rows, validation.len(), terminal)?;
                 let input = input.bind_keys()?;
                 if terminal {
                     aggregate.consume_matches(

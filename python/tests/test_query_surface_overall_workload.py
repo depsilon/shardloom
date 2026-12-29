@@ -1296,6 +1296,12 @@ if loaded:
                 "ORC": (7_273_955_917, 7_670_570_626),
                 "IPC": (4_654_153_418, 5_052_928_122),
             }),
+            ("shared-integer-totals", "shared-scalar-match-fold", "retain", {
+                "ShardLoom": (4_996_944_454, 5_406_176_333),
+                "Vortex": (8_333_756_791, 8_857_598_128),
+                "ORC": (7_161_393_256, 7_555_861_840),
+                "IPC": (4_611_631_044, 5_012_267_623),
+            }),
         ]:
             with self.subTest(trial=name):
                 self.check_transition(root / parent, root / name, 110, 0)

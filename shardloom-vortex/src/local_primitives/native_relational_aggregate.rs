@@ -71,6 +71,8 @@ mod distinct_merge_tests;
 mod runs;
 pub(super) use runs::{CompletedGroups, OrderedGroups};
 
+#[path = "native_relational_aggregate_match_fold.rs"]
+mod match_fold;
 #[path = "native_relational_aggregate_matches.rs"]
 mod matches;
 

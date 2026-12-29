@@ -90,6 +90,23 @@ impl super::Program {
     }
 }
 
+impl super::State {
+    pub(super) fn apply_match_total(
+        &mut self,
+        function: Function,
+        total: super::IntegerTotal,
+    ) -> Result<()> {
+        match function {
+            Function::Count => {
+                super::ordinals::CountRun::scalar(total.count).apply(&mut self.count)?;
+            }
+            Function::Sum | Function::Avg => self.add_integer_total(total),
+            _ => return Err(failed("calculated aggregate lost its values")),
+        }
+        Ok(())
+    }
+}
+
 impl Calculated {
     // A column is still needed for per-group updates and extrema. A scalar
     // subtotal is applied only when its original measure would have run.
@@ -104,14 +121,7 @@ impl Calculated {
         match self {
             Self::Totals(totals) => {
                 let total = totals.values.get(index).ok_or_else(missing)?;
-                let state = &mut states[measure_index];
-                match function {
-                    Function::Count => {
-                        super::ordinals::CountRun::scalar(total.count).apply(&mut state.count)?;
-                    }
-                    Function::Sum | Function::Avg => state.add_integer_total(*total),
-                    _ => return Err(failed("calculated aggregate lost its values")),
-                }
+                states[measure_index].apply_match_total(function, *total)?;
                 Ok(None)
             }
             Self::Columns(columns) => {

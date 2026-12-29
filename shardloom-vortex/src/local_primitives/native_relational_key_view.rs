@@ -4,6 +4,7 @@
 use super::{KeyColumn, Result, failed};
 use crate::local_primitives::{
     native_capacity::ReservedVec,
+    native_local_selection::LocalSelection,
     native_relational_batch::{SegmentPositions, SourceRow},
 };
 use shardloom_exec::live_memory::LiveMemoryPool;
@@ -11,6 +12,7 @@ use shardloom_exec::live_memory::LiveMemoryPool;
 struct KeySegment {
     start: usize,
     values: KeyColumn,
+    selection: Option<LocalSelection>,
 }
 
 /// Immutable once exposed to a match frame. Bind the coordinate proof
@@ -38,9 +40,24 @@ impl SegmentedKeys {
         start: usize,
         values: KeyColumn,
     ) -> Result<()> {
+        self.push_selected(start, values, None)
+    }
+
+    pub(in crate::local_primitives) fn push_selected(
+        &mut self,
+        start: usize,
+        values: KeyColumn,
+        selection: Option<LocalSelection>,
+    ) -> Result<()> {
         let index = self.segments.values.len();
-        let length = values.len();
-        self.segments.push(KeySegment { start, values })?;
+        let length = selection
+            .as_ref()
+            .map_or_else(|| values.len(), LocalSelection::len);
+        self.segments.push(KeySegment {
+            start,
+            values,
+            selection,
+        })?;
         self.positions.observe(index, start, length);
         Ok(())
     }
@@ -51,12 +68,12 @@ impl SegmentedKeys {
 
     pub(in crate::local_primitives) fn single(&self) -> Option<&KeyColumn> {
         match &self.segments.values[..] {
-            [segment] if segment.start == 0 => Some(&segment.values),
+            [segment] if segment.start == 0 && segment.selection.is_none() => Some(&segment.values),
             _ => None,
         }
     }
 
-    fn locate(&self, row: usize) -> Result<(&KeyColumn, usize)> {
+    pub(in crate::local_primitives) fn locate(&self, row: usize) -> Result<(&KeyColumn, usize)> {
         let segments = self.segments.values.as_slice();
         let outside = || failed("match source ordinal exceeds its native column");
         #[cfg(all(test, debug_assertions))]
@@ -80,6 +97,10 @@ impl SegmentedKeys {
         };
         // A regular final segment can be shorter. Never manufacture a
         // coordinate in its unused suffix, even for an untrusted position.
+        let offset = match &segment.selection {
+            Some(selection) => selection.get(offset).ok_or_else(outside)?,
+            None => offset,
+        };
         if offset >= segment.values.len() {
             return Err(outside());
         }

@@ -7,7 +7,7 @@ use super::{
     logical_field_from_native_array, vortex_error,
 };
 use crate::local_primitives::{
-    native_local_selection::Take,
+    native_local_selection::{LocalSelection, Take},
     native_payload,
     native_relational_batch::{IndexInput, SourceRow},
     native_relational_keys::{KeyView, SegmentedKeys},
@@ -373,6 +373,96 @@ impl Source {
         }
         column.validated_rows = Some(rows);
         Ok(true)
+    }
+
+    /// A filter can leave a native column as several visible runs over
+    /// longer children. Bind their local positions once for this consumer.
+    /// Do not publish them as a flat owner to another measure.
+    pub(in crate::local_primitives) fn selected_integers(
+        &self,
+        column: usize,
+        rows: usize,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Option<SegmentedKeys>> {
+        use vortex::array::{
+            arrays::{Chunked, chunked::ChunkedArrayExt, filter::FilterArraySlotsExt as _},
+            dtype::PType,
+        };
+        let Some(array) = self.column(column)?.selected() else {
+            return Ok(None);
+        };
+        if array.len() != rows || !matches!(array.dtype(), DType::Primitive(PType::I64, _)) {
+            return Ok(None);
+        }
+        let chunks = array.as_opt::<Chunked>();
+        let n = chunks.as_ref().map_or(1, ChunkedArrayExt::nchunks);
+        if !(1..=4096).contains(&n) {
+            return Ok(None);
+        }
+        let Some(mut segments) = SegmentedKeys::try_with_capacity(context.memory(), n)? else {
+            return Ok(None);
+        };
+        let mut start = 0_usize;
+        for i in 0..n {
+            context.check_cancelled()?;
+            let part = chunks.as_ref().map_or(array, |c| c.chunk(i));
+            if part.dtype() != array.dtype() {
+                return Ok(None);
+            }
+            let filter = part.as_opt::<Filter>();
+            let child = filter.as_ref().map_or(part, |f| f.child());
+            if child.dtype() != part.dtype() {
+                return Ok(None);
+            }
+            let Some(values @ KeyColumn::Numeric(_)) = KeyColumn::try_borrow(child, context)?
+            else {
+                return Ok(None);
+            };
+            if values.len() != child.len()
+                || !matches!(&values, KeyColumn::Numeric(owner) if owner.i64_values_with_validity().is_some())
+            {
+                return Ok(None);
+            }
+            let selection = if let Some(f) = filter {
+                if f.filter_mask().len() != child.len()
+                    || f.filter_mask().true_count() != part.len()
+                {
+                    return Ok(None);
+                }
+                let positions = match LocalSelection::from_mask(f.filter_mask(), context) {
+                    Ok(selection) => selection,
+                    Err(shardloom_core::ShardLoomError::MemoryReservationDenied(_)) => {
+                        return Ok(None);
+                    }
+                    Err(error) => return Err(error),
+                };
+                if positions.len() != part.len() {
+                    return Ok(None);
+                }
+                Some(positions)
+            } else {
+                None
+            };
+            segments.push_selected(start, values, selection)?;
+            start = start
+                .checked_add(part.len())
+                .ok_or_else(|| failed("match source cardinality overflow"))?;
+        }
+        Ok((start == rows).then_some(segments))
+    }
+
+    /// Return only owners whose entire immutable row domain can be read
+    /// without a selected-value check, including discarded join columns.
+    pub(in crate::local_primitives) fn validated(
+        &self,
+        column: usize,
+        rows: usize,
+    ) -> Option<&SegmentedKeys> {
+        let owner = self.columns.values.get(column)?;
+        match &owner.access {
+            Access::Borrowed(parts) if owner.validated_rows == Some(rows) => Some(parts),
+            _ => None,
+        }
     }
 
     pub(in crate::local_primitives) fn column(&self, column: usize) -> Result<&Column> {

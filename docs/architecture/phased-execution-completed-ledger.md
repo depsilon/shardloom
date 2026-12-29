@@ -23,6 +23,15 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 scalar join reduction on December 29
+
+- [x] [Update exact totals as each worker visits join matches](../benchmarks/overall-workload-2026-12-22/shared-scalar-match-fold/README.md).
+  All 444 answers passed. The Parquet workflow saved 86.280 ms and
+  the four-input total saved 230.075 ms. Direct Vortex added 11.574 ms.
+  The [CPU check](../benchmarks/overall-workload-2026-12-22/worker-scaling-scalar-match-fold/README.md)
+  verified 1,332 answers. Four workers averaged 84.9% and automatic
+  ten averaged 68.8%. Both used less CPU across the join family.
+
 #### Item 20 scalar integer reductions on December 28
 
 - [x] [Fold exact totals in scans and calculated joins](../benchmarks/overall-workload-2026-12-22/shared-integer-totals/README.md).
