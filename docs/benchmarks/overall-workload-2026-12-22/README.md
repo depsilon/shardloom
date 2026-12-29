@@ -1,7 +1,7 @@
 # Overall workload, December 22
 
-The [Bound decimal arithmetic](shared-bound-decimal-arithmetic/README.md) build is the
-current four-input reference. The [timing table](shared-bound-decimal-arithmetic/timings.md)
+The [Short page cutoffs](shared-short-page-cutoffs/README.md) build is the
+current four-input reference. The [timing table](shared-short-page-cutoffs/timings.md)
 covers all 111 statements per input, plus the 109 answers comparable
 across all four engines. Every row below keeps the original timing
 decision and links to its own parent and measurements.
@@ -110,8 +110,24 @@ decision and links to its own parent and measurements.
 | [Shared selected value validation](shared-shared-selected-value-validation/README.md) | Joined measure pages | 4.702479 | 5.106134 | Drop |
 | [Grouped join payload admission](shared-joined-key-ownership/README.md) | Joined measure pages | 4.731713 | 5.140900 | Drop |
 | [Bound decimal arithmetic](shared-bound-decimal-arithmetic/README.md) | Joined measure pages | 4.615198 | 5.025452 | Retain |
+| [Ordered witness marks](shared-ordered-witness-marks/README.md) | Bound decimal arithmetic | 4.581885 | 4.983006 | Retain |
+| [Boolean result words](shared-boolean-result-words/README.md) | Ordered witness marks | 4.514699 | 4.914316 | Retain |
+| [Borrowed text segments](shared-borrowed-text-segments/README.md) | Boolean result words | 4.635204 | 5.053445 | Drop |
+| [Short page cutoffs](shared-short-page-cutoffs/README.md) | Boolean result words | 4.507986 | 4.902397 | Retain |
 
 ### CPU and parallelism
+
+Worker measurements paused on December 29. The final CPU report
+below belongs to [Ordered witness marks](shared-ordered-witness-marks/README.md).
+Later workflow results appear only in the table above.
+
+[Ordered witness marks](shared-ordered-witness-marks/README.md)
+passed all 444 checks. The Parquet workflow saved 42.446 ms.
+Q04 improved on every input. The CPU study finished as the
+maintainer paused further worker measurements.
+The [CPU check](worker-scaling-ordered-witness-marks/README.md)
+verified 1,332 answers. Four workers averaged 84.9% and automatic ten
+averaged 69.0%. Both settings remain below 90%.
 
 [Bound decimal arithmetic](shared-bound-decimal-arithmetic/README.md)
 passed all 444 checks. Parquet saved 35.237 ms over the prior workflow.

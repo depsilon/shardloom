@@ -265,7 +265,7 @@ memory and result semantics. A workload name cannot select an execution path.
 
 | Order | What to do next | What would close it |
 | --- | --- | --- |
-| 1. Shared analytical work | **Finish [CPU and worker scaling](#cpu-shared-execution-and-vortex-work-queue) before other work.** The other investigations remain queued. | Measure about 90% CPU use with both automatic and explicit grants across the complete workflow. Preserve answers, cost, ownership and resource checks. |
+| 1. Shared analytical work | **Continue the [shared operator queue](#cpu-shared-execution-and-vortex-work-queue).** CPU studies are paused by maintainer request. | Preserve answers, cost, ownership and resource checks. The 90% CPU goal stays open. |
 | 2. Portable execution | [Run the existing worker on one approved host](#portable-execution-and-platform-integration). | Verify durable output after interrupted workers, selective remote reads and the host's usage record. Local leases and manifests cover only local behavior. |
 | 3. Foundry and rich data | Verify the installed package and transactions in the [target enrollment](native-foundry-integration-2026-10-25.md#three-working-deliverables). Revisit deeper payloads only after Foundry and a demonstrated user need. | Require independent readback, failed publication, recovery, resource and cancellation evidence. The public nesting limit stays at 24. Item 19 remains open. |
 | 4. AI data workflows | Complete [consumer and retrieval measurements](#ai-workflow-acceptance) after platform prerequisites. | Match the frozen population, quality, memory and ownership checks. Local loader and ranking tests establish correctness for their tested cases. |
@@ -288,12 +288,11 @@ That ledger preserves earlier results, decisions and exceptions.
 
 #### CPU, shared execution and Vortex work queue
 
-**Current task — sharing lookup work across join workers.** The
-[batch arithmetic and key checks](../benchmarks/overall-workload-2026-12-22/shared-bound-decimal-arithmetic/README.md)
-resolved the joined measure regression across the four inputs.
-Check signed membership, counted matches and extrema from scan to
-probe. Then revisit repeated summaries and filters using the
-[TPC-H ranking](../benchmarks/overall-workload-2026-12-22/shared-typed-group-merges/tpch.md).
+**Current task — grouping and conditional reductions.** The
+[short-page change](../benchmarks/overall-workload-2026-12-22/shared-short-page-cutoffs/README.md)
+reduced copies on all four controls. Work through shared predicate
+masks for grouped measures. Preserve lazy branches, NULLs and first
+errors. Keep lookup reads and the remaining ranking work visible.
 Sections 4 and 5 apply throughout.
 Keep reader-specific policy consolidation last. Continue to use shared
 capabilities for every operator change.
@@ -306,48 +305,57 @@ input and a control without the proof. A reader can decline an optimization.
 Keep the existing [input contract](universal-input-contract.md#one-native-workflow)
 and [output ownership](native-universal-io-implementation-2026-10-31.md#shared-ownership-and-writer-policy).
 
-Finish the CPU objective
-before returning to general speed work. Use one shared Rust execution plan
+**December 29 measurement pause.** Continue work on shared operators
+and check the ordinary 111-statement workflows. Pause CPU utilization
+runs and worker profiling until the maintainer requests a restart.
+Keep the last scaling report attached to its measured build. Do not
+attribute its percentages to later changes. Correctness tests still
+exercise worker settings, resource limits and cancellation.
+
+Use one shared Rust execution plan
 for every interface. A reader proves what it can supply. The scheduler
 assigns the work and the operator owns its result. Each numbered group
 belongs to item 20 under RFC 0044. Parentheses identify the original
 investigations. PR maintenance proceeds separately.
 
-The row numbers below identify the original work list. The rows follow
-the December 28 priority order. The section numbers in the links stay
-fixed so older evidence continues to point to the same investigation.
+The rows follow the December 29 priority order. The item and section
+numbers stay fixed so earlier records still refer to the same work.
+Dedicated TPC-H investigation follows Universal I/O. Keep the TPC-H
+statements in every complete run while working on the other families.
 
 | Item | Work in priority order | Status and acceptance |
 | --- | --- | --- |
 | 2 | [Join handoff to grouping and ordered prefixes](#2-joins-and-repeated-reads) | Retained. A sealed build serves position and assembled pages with one unmatched tail. |
 | 3 | [Shared reads and membership](#2-joins-and-repeated-reads) | Retained for compatible probes and verified overlapping reads. Check residual reads with each consuming operator. |
-| 4 | [Remaining operator families](#3-remaining-operator-families) | Active. Test signed join summaries, repeated lookups and filters. |
+| 4 | [Remaining operator families](#3-remaining-operator-families) | Active. Check grouped measures, DISTINCT, rankings, lookups and scans. |
 | 5 | [CPU scheduling and memory](#4-cpu-scheduling-and-ordered-output) | Overlap useful work under one grant. Preserve the first error and return all credits on early termination. |
 | 6 | [Universal I/O through multiple sinks](#5-worker-settings-and-whole-workload-acceptance) | Verify one execution, last-owner release and readback of every requested output. |
+| After Universal I/O | [TPC-H across shared operators](#tpc-h-across-shared-operators) | Revisit decimal expressions, compatible totals and join fanout using the same operators as ordinary requests. |
 | 7 | [Shared requests after CPU acceptance](#6-shared-requests-after-cpu-acceptance) | One bound plan serves equivalent declarations and public entry points. |
 | 1 | [Shared reader decisions](#shared-reader-decisions) | Last. Adapters supply evidence and the engine decides how to use it. |
-| Throughout | [Whole-workload acceptance](#5-worker-settings-and-whole-workload-acceptance) | Recheck after each meaningful batch. Close only when four and automatic both average about 90%. |
+| Throughout | [Whole-workload acceptance](#5-worker-settings-and-whole-workload-acceptance) | Check answers and timing after each meaningful batch. Resume the separate CPU study only on request. |
 | Closed | [Prepared Vortex techniques](#1-prepared-vortex-techniques-for-shared-execution) | No additional material transfer identified on December 28. |
 | Separate | [Previously tested work](#previously-tested-work) | Keep decisions, evidence and exceptions separate from open tasks. |
 
-**First priority within item 20 — measured CPU use and worker scaling.**
-The [retained build](../benchmarks/overall-workload-2026-12-22/shared-bound-decimal-arithmetic/README.md)
-is `dc9cd4d93`. The [separate CPU check](../benchmarks/overall-workload-2026-12-22/worker-scaling-bound-decimal-arithmetic/README.md)
+**Last CPU measurement before the pause.**
+The [measured build](../benchmarks/overall-workload-2026-12-22/shared-ordered-witness-marks/README.md)
+is `6e9bdd5b6`. The [separate CPU check](../benchmarks/overall-workload-2026-12-22/worker-scaling-ordered-witness-marks/README.md)
 verified 1,332 answers. The target remains open for both settings.
 
 | Scope | Four workers | Automatic with ten available |
 | --- | ---: | ---: |
-| All requests | 84.5% | 68.3% |
-| Outside TPC-H | 84.6% | 68.7% |
-| Including session setup | 82.8% | 66.2% |
+| All requests | 84.9% | 69.0% |
+| Outside TPC-H | 84.6% | 68.9% |
+| Including session setup | 83.2% | 66.8% |
 
-Use all 111 requests on each of Parquet, direct Vortex, ORC and Arrow IPC.
-Divide total process CPU by total SQL-through-Arrow elapsed time and
+When measurements resume, use all 111 requests on each of Parquet,
+direct Vortex, ORC and Arrow IPC. Divide total process CPU by total
+SQL-through-Arrow elapsed time and
 then by the requested or available workers. Keep a one-worker control.
 Never lower the denominator, spin or repeat work to raise the percentage.
 A shorter run with lower CPU cost can still leave the target open.
 
-The largest [automatic shortfalls by family](../benchmarks/overall-workload-2026-12-22/worker-scaling-bound-decimal-arithmetic/README.md#cpu-use-by-family-and-input)
+The largest [automatic shortfalls by family](../benchmarks/overall-workload-2026-12-22/worker-scaling-ordered-witness-marks/README.md#cpu-use-by-family-and-input)
 are TPC-H, lookups, grouping, joins and Top-K. TPC-H mixes operators.
 Start with the shared work behind those families. Shortfalls hold CPU
 cost fixed and cannot predict savings. Check the [111-call decision](../skills/benchmarking.md#overall-parquet-workload-from-december-22)
@@ -485,8 +493,8 @@ here with the measurement or correctness failure that prompted it.
 ##### 3. Remaining operator families
 
 - [ ] **Rank remaining work by lost capacity and cost per answer (7, 8, 10–14).**
-  Use the [CPU family table](../benchmarks/overall-workload-2026-12-22/worker-scaling-bound-decimal-arithmetic/README.md#cpu-use-by-family-and-input)
-  together with the [matched workflow differences](../benchmarks/overall-workload-2026-12-22/shared-bound-decimal-arithmetic/timings.md#where-to-investigate-first).
+  Use the [CPU family table](../benchmarks/overall-workload-2026-12-22/worker-scaling-ordered-witness-marks/README.md#cpu-use-by-family-and-input)
+  together with the [matched workflow differences](../benchmarks/overall-workload-2026-12-22/shared-short-page-cutoffs/timings.md#where-to-investigate-first).
   Gaps refer to entire requests. A low percentage on a metadata answer
   can be correct. A high percentage accompanied by extra work can be a loss.
   - **Execution checklist**
@@ -552,6 +560,20 @@ here with the measurement or correctness failure that prompted it.
       All 444 answers and 1,332 worker checks passed. The
       four-input engine total fell 377.396 ms. Q03 and Q10 together
       finished below the pre-integration reference. Release the hold.
+    - [x] [Ordered witness marks](../benchmarks/overall-workload-2026-12-22/shared-ordered-witness-marks/README.md).
+      All 444 answers passed. The four-input engine total fell
+      247.356 ms. Q04 improved on all four inputs. Q02, Q16 and Q22
+      together changed by less than 0.1 ms.
+    - [x] [Boolean result words](../benchmarks/overall-workload-2026-12-22/shared-boolean-result-words/README.md).
+      All 444 answers passed. Q06 improved 39.9% across four inputs.
+      The shared evaluator preserves the error order of both children.
+    - [x] [Borrowed text segments](../benchmarks/overall-workload-2026-12-22/shared-borrowed-text-segments/README.md).
+      Drop the trial. All 444 answers passed, but every input took
+      longer overall. Q19 improved by just 5.695 ms across all inputs.
+    - [x] [Short page cutoffs](../benchmarks/overall-workload-2026-12-22/shared-short-page-cutoffs/README.md).
+      Retain the change. All 444 answers passed. Parquet workflows
+      improved by 11.919 ms. The separate ORC control copied 781 rows
+      down from 10,980. Lookups took 26.522 ms longer across inputs.
     - [ ] **Residual lookups and filters.** Clustered and scattered
       selection checks passed. Compare cold and reused reads and count
       independent probes under the same worker and memory grant. Keep
@@ -573,10 +595,9 @@ here with the measurement or correctness failure that prompted it.
     - [ ] **Wide and nullable scans.** Test segment exclusions, masks,
       runs, validity and direct encoded reductions. Separate source work
       from the cost of an initial public call.
-    - [ ] **Decimal and conditional reductions.** Share predicate results.
-      Preserve exact arithmetic, precision bounds and first overflow.
-      Check the earlier [decimal fixture](../benchmarks/overall-workload-2026-12-22/selected-decimal-reductions/README.md)
-      and its 6,681 extra indexed keys. Its disturbed timing stays excluded.
+    - [ ] **Conditional reductions.** Share predicate results across
+      compatible measures. Preserve lazy branch evaluation, NULLs,
+      exact arithmetic and the order of the first error.
     - [ ] **Windows.** Lend partition and peer order to compatible frames.
       Verify ranking, shifts, rolling updates, ties, skew, rewind and spill
       on broader fixtures than the single workload window.
@@ -670,8 +691,8 @@ here with the measurement or correctness failure that prompted it.
       changes and no execution fallback. Run `cargo fmt --all -- --check`,
       `cargo clippy --workspace --all-targets -- -D warnings`,
       `cargo test --workspace --all-targets` and the feature-gated tests.
-    - [ ] Verify the affected workloads and the separate CPU diagnostic.
-      Report each input, family, CPU cost, utilization and elapsed time.
+    - [ ] Verify the affected workloads. On resumption of the separate CPU
+      diagnostic, report each input, family, CPU cost, utilization and elapsed time.
       Include all 111 answers per input, the cases outside TPC-H and a
       separate view with session setup. Reuse saved rival results.
     - [ ] **Universal I/O from input to sinks.** Check that one declaration
@@ -701,6 +722,23 @@ here with the measurement or correctness failure that prompted it.
     answers are comparable across all four engines. The earlier 89, 110,
     489 and scale cohorts keep their original decisions. CSV, TSV and Avro
     timing stays paused. Keep result delivery out of the optimization queue.
+
+##### TPC-H across shared operators
+
+- [ ] Recheck the [TPC-H analysis](../benchmarks/overall-workload-2026-12-22/shared-typed-group-merges/tpch.md)
+  against the retained build after Universal I/O. Use the statements
+  to identify work in shared operators. Never dispatch on SQL text,
+  benchmark names, table names or literal values from the workload.
+- [ ] Check whether integer and decimal constants can stay scalar through
+  arithmetic. In Q01, Q09 and Q14, inspect repeated products, scale
+  alignment and intermediate columns. Preserve the original error order,
+  wide cancellation and the lazy branch domain.
+- [ ] Recheck sharing exact totals across compatible sums and averages.
+  Keep the earlier [decimal control](../benchmarks/overall-workload-2026-12-22/selected-decimal-reductions/README.md)
+  and its 6,681 extra indexed keys. Its disturbed timing stays excluded.
+- [ ] Check the remaining join fanout and repeated input work against
+  standalone joins, grouped lookups and subqueries. Each trial needs
+  a distinct mechanism and the same complete-workload decision.
 
 ##### 6. Shared requests after CPU acceptance
 

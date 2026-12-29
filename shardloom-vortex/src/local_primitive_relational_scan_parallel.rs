@@ -4,7 +4,7 @@
 
 use super::super::{
     native_relational_aggregate::{Aggregate, OrderedGroups, Program as AggregateProgram},
-    native_relational_join::{Join, WitnessBuild, WitnessRange},
+    native_relational_join::{Join, WitnessBuild, WitnessPages, WitnessRange},
     native_relational_probe_filter::ProbeRuntimeFilter,
 };
 #[cfg(feature = "vortex-write")]
@@ -596,6 +596,15 @@ where
 impl Operator for WitnessBuild {
     type State = WitnessRange;
 
+    fn seal(
+        &self,
+        state: Self::State,
+        context: &NativeExecutionContext<'_>,
+        _: usize,
+    ) -> Result<Self::State> {
+        state.complete(context)
+    }
+
     fn begin(&self, context: &NativeExecutionContext<'_>) -> Result<Self::State> {
         self.begin(context.memory())
     }
@@ -1099,6 +1108,7 @@ pub(super) fn try_build_witnesses(
         return Ok(false);
     }
     admitted.share_tail(stage.prepared, context);
+    let mut pages = WitnessPages::new(join, admitted.ranges.summary_count(), context)?;
     super::native_pipeline::record_operator(stage.metrics)?;
     admitted.execute(
         chain,
@@ -1108,8 +1118,9 @@ pub(super) fn try_build_witnesses(
         stage.batch_rows,
         build,
         None,
-        |partial, _| join.merge_witnesses(partial, context),
+        |partial, _| pages.merge(partial, context),
     )?;
+    pages.seal(context)?;
     Ok(true)
 }
 

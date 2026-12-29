@@ -542,6 +542,11 @@ impl Expression {
             &right.evaluate_in_scope(input, context, completed)?,
             context,
         )?;
+        if let Some(output) =
+            predicate_block::combine(&left_values, op, &right_values, &self.dtype, context)?
+        {
+            return Ok(output);
+        }
         if matches!(self.dtype, DType::Decimal(..))
             && let Some(output) = decimal::binary(
                 (&left_values, &left.dtype),

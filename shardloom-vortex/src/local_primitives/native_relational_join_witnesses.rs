@@ -4,6 +4,7 @@
 //! None retains a producer's buffers.
 
 use super::super::{
+    native_relational_index::UniqueMarks,
     native_relational_keys::{Cell, KeyColumn, ordinal, signed_key_hash},
     native_relational_probe_filter::BuildKeys,
 };
@@ -119,11 +120,28 @@ impl<T: Copy> Witnesses<T> {
         Ok(())
     }
 
+    pub(super) fn mark(&self, context: &NativeExecutionContext<'_>) -> Result<Option<UniqueMarks>> {
+        match &self.build {
+            Build::Ordered(sequence) => {
+                sequence.mark_unique(self.entries.values.iter().map(|entry| entry.key), context)
+            }
+            _ => Ok(None),
+        }
+    }
+
     pub(super) fn finish(
         &mut self,
         index: &mut RowIndex,
+        pages: Option<ReservedVec<UniqueMarks>>,
         context: &NativeExecutionContext<'_>,
     ) -> Result<JoinKeys> {
+        // Only a still-ordered, complete directory can use local marks.
+        // Release all optional pages before the required index grant.
+        if let (Build::Ordered(sequence), Some(pages)) = (&self.build, pages)
+            && let Some(keys) = sequence.combine_unique(&pages.values, context)?
+        {
+            return Ok(keys);
+        }
         match &self.build {
             Build::Ordered(sequence) => {
                 if let Some(keys) = sequence
@@ -318,9 +336,10 @@ impl Witnesses<()> {
     pub(super) fn seal(
         &mut self,
         index: &mut RowIndex,
+        pages: Option<ReservedVec<UniqueMarks>>,
         context: &NativeExecutionContext<'_>,
     ) -> Result<()> {
-        let order = self.finish(index, context)?;
+        let order = self.finish(index, pages, context)?;
         let order = if let JoinKeys::Membership(Some(ordinals)) = order {
             // First occurrences proved a complete interval despite a late
             // duplicate. No later consumer can need the replay hash table.
@@ -352,7 +371,7 @@ pub(in crate::local_primitives) fn probe_domain(
         context.check_cancelled()?;
         keys.build(&spec.left_keys, &mut index, record.clone(), context)?;
     }
-    keys.seal(&mut index, context)?;
+    keys.seal(&mut index, None, context)?;
     let filters = super::super::native_relational_probe_filter::build_probe_filters(
         spec.kind,
         spec.asof.is_some(),

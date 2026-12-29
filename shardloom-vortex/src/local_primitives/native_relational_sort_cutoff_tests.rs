@@ -53,6 +53,118 @@ fn combined_bound_protects_early_ties_and_never_counts_a_winner_twice() {
 }
 
 #[test]
+fn short_filtered_pages_share_one_bound_before_any_range_compacts() {
+    let session = ResidentVortexSession::new(16 << 20, 4).unwrap();
+    let memory = session.shared_memory_pool();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            let page = |scores: &[i64], start| {
+                readings(scores.to_vec(), vec![Some(5); scores.len()], start)
+            };
+            let first = page(&[95, 100, 90], 100);
+            let mut binding = spec(&first, &["score", "secondary"]);
+            binding.keys[0].descending = true;
+            let mut merged = StreamingPrefix::try_new(&binding, Some(3), ctx)?.unwrap();
+            let program = merged.share(ctx)?;
+            let mut later = program.start(ctx)?;
+            let mut early = program.start(ctx)?;
+            assert_eq!(later.build(first, ctx)?.rows, 3);
+            let rejected = early.build(page(&[1, 2, 3, 4], 0), ctx)?;
+            assert_eq!(
+                (
+                    rejected.rows,
+                    rejected.buffer_bytes,
+                    rejected.retained_buffer_bytes
+                ),
+                (0, 0, 0)
+            );
+            // Preserve equal primary keys. The early 95 wins the stable tie
+            // even though the later range finished before this one.
+            let mixed = early.build(page(&[80, 95, 0, 101, 90], 4), ctx)?;
+            assert_eq!(mixed.rows, 2);
+            let skipped = early.build(page(&[0, 90], 10), ctx)?;
+            assert_eq!(
+                (skipped.rows, skipped.retained_buffer_bytes),
+                (0, mixed.retained_buffer_bytes)
+            );
+            merged.merge_range(early, None, ctx)?;
+            merged.merge_range(later, None, ctx)?;
+            assert_eq!(ids(merged, ctx)?, [7, 101, 5]);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn a_short_losing_page_checks_the_same_payload_as_detachment() {
+    use vortex::{array::dtype::DecimalDType, buffer::Buffer};
+
+    let session = ResidentVortexSession::new(16 << 20, 4).unwrap();
+    let memory = session.shared_memory_pool();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            let page = |score: i64, amount: i128| {
+                StructArray::new(
+                    FieldNames::from(["score", "amount"]),
+                    vec![
+                        PrimitiveArray::from_iter([score]).into_array(),
+                        crate::native_provider_memory::decimal::fixture(
+                            Buffer::from(vec![amount]),
+                            DecimalDType::new(2, 0),
+                            Validity::NonNullable,
+                        ),
+                    ],
+                    1,
+                    Validity::NonNullable,
+                )
+                .into_array()
+            };
+            let first = page(1, 42);
+            let binding = spec(&first, &["score"]);
+            let mut merged = StreamingPrefix::try_new(&binding, Some(1), ctx)?.unwrap();
+            let program = merged.share(ctx)?;
+            let mut later = program.start(ctx)?;
+            assert_eq!(later.build(first, ctx)?.rows, 1);
+            let mut early = program.start(ctx)?;
+            assert_eq!(early.build(page(2, 99), ctx)?.rows, 0);
+            let invalid = page(3, 100);
+            let expected = native_payload::detach(&invalid, ctx).unwrap_err();
+            let error = early.build(invalid, ctx).err().unwrap();
+            assert_eq!(error.to_string(), expected.to_string());
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn a_pending_winner_is_never_offered_again_during_compaction() {
+    let session = ResidentVortexSession::new(16 << 20, 4).unwrap();
+    let memory = session.shared_memory_pool();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            let first = readings(vec![100], vec![Some(5)], 20);
+            let mut binding = spec(&first, &["score"]);
+            binding.keys[0].descending = true;
+            let mut merged = StreamingPrefix::try_new(&binding, Some(3), ctx)?.unwrap();
+            let program = merged.share(ctx)?;
+            let mut a = program.start(ctx)?;
+            let mut b = program.start(ctx)?;
+            a.build(first, ctx)?;
+            a.build(scores(&[90, 2], 21), ctx)?;
+            // If the same 100 counted twice, the 80 would now lose.
+            assert_eq!(b.build(readings(vec![80], vec![Some(0)], 85), ctx)?.rows, 1);
+            merged.merge_range(a, None, ctx)?;
+            merged.merge_range(b, None, ctx)?;
+            assert_eq!(ids(merged, ctx)?, [20, 21, 85]);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn optional_cutoff_releases_its_credit_and_does_not_require_a_grant() {
     let session = ResidentVortexSession::new(16 << 20, 4).unwrap();
     let memory = session.shared_memory_pool();
@@ -100,6 +212,15 @@ fn cutoff_does_not_mask_late_key_errors_or_apply_to_another_sort() {
             let mut winner = program.start(ctx)?;
             winner.build(first, ctx)?;
             let mut earlier = program.start(ctx)?;
+            let short_error = earlier
+                .build(readings(vec![0, 1], vec![Some(5), None], 8), ctx)
+                .err()
+                .unwrap();
+            assert!(
+                short_error
+                    .to_string()
+                    .contains("ORDER BY requires explicit NULLS")
+            );
             let mut keys = vec![Some(5); 4097];
             keys[4096] = None;
             let error = earlier

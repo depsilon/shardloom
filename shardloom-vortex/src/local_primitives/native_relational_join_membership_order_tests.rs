@@ -262,6 +262,182 @@ fn signed_membership_uses_the_sealed_index_for_both_matches_and_misses() {
 }
 
 #[test]
+fn signed_witness_pages_preserve_reverse_ranks_seams_and_unordered_tails() {
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            for step in [1_i64, 3, -3, 97, -97] {
+                let start = if step < 0 { i64::MAX } else { i64::MIN };
+                let at = |i: i64| Some(start + step * i);
+                for kind in [Kind::LeftSemi, Kind::LeftAnti] {
+                    for reverse in [false, true] {
+                        let spec = signed_spec(kind);
+                        let mut join = Join::bound(&spec, &probe_schema(), ctx.memory())?;
+                        let build = join.witness_build().unwrap();
+                        let mut pages = WitnessPages::new(&mut join, 4, ctx)?;
+                        let mut right = Vec::new();
+                        for (i, from) in [0, 130, 260, 390].into_iter().enumerate() {
+                            // Each successive range starts with the preceding
+                            // endpoint, usually inside an existing word.
+                            let mut keys: Vec<_> = (from..=from + 130).map(at).collect();
+                            if reverse && i == 3 {
+                                keys.reverse();
+                            }
+                            keys.insert(63, None);
+                            right.extend_from_slice(&keys);
+                            let mut range = build.begin(ctx.memory())?;
+                            build.consume(&mut range, signed_input(&keys, 0, i % 3), ctx)?;
+                            pages.merge(range.complete(ctx)?, ctx)?;
+                        }
+                        #[cfg(debug_assertions)]
+                        let obs =
+                            crate::local_primitives::native_relational_observation::Session::start(
+                            );
+                        pages.seal(ctx)?;
+                        #[cfg(debug_assertions)]
+                        assert_eq!(
+                            obs.finish().join_combined_witness_keys,
+                            if !reverse && step.abs() == 3 { 521 } else { 0 }
+                        );
+                        assert!(join.build_finished);
+                        assert_eq!(join.index.unique_rows(), 521);
+                        let shared = join.into_shared(&probe_schema(), ctx)?;
+                        let probe = [
+                            None,
+                            at(0),
+                            at(130),
+                            at(260),
+                            at(514),
+                            at(520),
+                            at(521),
+                            Some(start + step.signum()),
+                            at(130),
+                        ];
+                        let mut actual = Vec::new();
+                        shared.consume_shared(
+                            signed_input(&probe, 0, 2),
+                            ctx,
+                            3,
+                            &mut |array| {
+                                actual.extend(pairs(&array));
+                                Ok(())
+                            },
+                        )?;
+                        assert_eq!(actual, reference(&probe, &right, kind));
+                    }
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn signed_witness_pages_keep_count_weights_and_release_optional_storage() {
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            for deny in [false, true] {
+                let spec = signed_spec(Kind::Left);
+                let mut join = Join::bound(&spec, &probe_schema(), ctx.memory())?;
+                assert!(join.bind_counts(CountTarget::Build, ctx)?.is_none());
+                let build = join.witness_build().unwrap();
+                let mut pages = WitnessPages::new(&mut join, 3, ctx)?;
+                let mut total = 0;
+                for i in 0..3 {
+                    let mut range = build.begin(ctx.memory())?;
+                    let input = if i == 1 {
+                        vec![None; 409]
+                    } else {
+                        let start = i * 69;
+                        (start..=start + 138)
+                            .flat_map(|j| [Some(3 * j), None, Some(3 * j)])
+                            .collect()
+                    };
+                    total += input.len() as u64;
+                    build.consume(&mut range, signed_input(&input, 0, 1), ctx)?;
+                    let snapshot = memory.snapshot();
+                    let pressure = if deny && i == 2 {
+                        Some(memory.reserve(snapshot.limit_bytes - snapshot.reserved_bytes)?)
+                    } else {
+                        None
+                    };
+                    let range = range.complete(ctx)?;
+                    drop(pressure);
+                    pages.merge(range, ctx)?;
+                }
+                #[cfg(debug_assertions)]
+                let obs = crate::local_primitives::native_relational_observation::Session::start();
+                pages.seal(ctx)?;
+                #[cfg(debug_assertions)]
+                assert_eq!(
+                    obs.finish().join_combined_witness_keys,
+                    if deny { 0 } else { 277 }
+                );
+                assert_eq!(join.count_bound(), Some(total));
+                let counts = join.counts().unwrap();
+                let index = &join.index;
+                for i in 0..277 {
+                    let entry = counts.keys.lookup(index, i * 3, ctx)?.unwrap();
+                    assert_eq!(*counts.keys.value(entry), if i == 138 { 4 } else { 2 });
+                    assert!(counts.keys.lookup(index, i * 3 + 1, ctx)?.is_none());
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+    assert_eq!(memory.snapshot().denied_reservations, 0);
+}
+
+#[test]
+fn signed_witness_pages_cancel_before_seal_without_publishing_partial_membership() {
+    let session = ResidentVortexSession::new(2 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    for cancel_at_seal in [false, true] {
+        let token = CancellationToken::default();
+        let result = session.with_native_execution_context(&token, |ctx| {
+            let spec = signed_spec(Kind::LeftSemi);
+            let mut join = Join::bound(&spec, &probe_schema(), ctx.memory())?;
+            let build = join.witness_build().unwrap();
+            let mut pages = WitnessPages::new(&mut join, 2, ctx)?;
+            for offset in [0, 256] {
+                let keys = (offset..offset + 256)
+                    .map(|i| Some(i * 3))
+                    .collect::<Vec<_>>();
+                let mut state = build.begin(ctx.memory())?;
+                build.consume(&mut state, signed_input(&keys, 0, 0), ctx)?;
+                if offset != 0 && !cancel_at_seal {
+                    token.cancel();
+                    assert!(state.complete(ctx).is_err());
+                    drop(pages);
+                    assert!(!join.build_finished);
+                    return Ok(());
+                }
+                pages.merge(state.complete(ctx)?, ctx)?;
+            }
+            token.cancel();
+            assert!(pages.seal(ctx).is_err());
+            assert!(!join.build_finished);
+            Ok(())
+        });
+        assert!(token.check().is_err());
+        if let Err(error) = result {
+            assert!(
+                error.to_string().to_lowercase().contains("cancel"),
+                "{error}"
+            );
+        }
+        assert_eq!(memory.snapshot().reserved_bytes, 0);
+    }
+}
+
+#[test]
 fn signed_witness_ranges_keep_membership_when_the_key_order_changes() {
     let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
     let memory = session.memory().clone();

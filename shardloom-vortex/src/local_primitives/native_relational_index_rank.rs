@@ -38,6 +38,10 @@ impl RankPlan {
         (len <= count / 4).then_some(Self { first, last, len })
     }
 
+    pub(super) fn words(&self) -> usize {
+        self.len
+    }
+
     pub(super) fn bytes(&self) -> Result<u64> {
         bytes::<Word>(self.len)
     }

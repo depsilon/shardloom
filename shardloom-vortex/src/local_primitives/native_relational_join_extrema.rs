@@ -4,7 +4,9 @@
 //! Equality can require an interior value and stays on the ordinary path.
 
 use super::super::native_relational_expression::{Kind as Expr, compare};
+use super::super::native_relational_index::UniqueMarks;
 use super::super::native_relational_probe_filter::BuildKeys;
+use super::ReservedVec;
 use super::witnesses::{Witnesses, signed, signed_values};
 use super::{
     ArrayRef, Batch, DType, LiveMemoryPool, NativeExecutionContext, Result, RowIndex, Side, Spec,
@@ -149,14 +151,22 @@ impl Extrema {
         }
     }
 
+    pub(super) fn mark(&self, context: &NativeExecutionContext<'_>) -> Result<Option<UniqueMarks>> {
+        match &self.directory {
+            Directory::Single(keys) => keys.mark(context),
+            Directory::Paired { witnesses, .. } => witnesses.mark(context),
+        }
+    }
+
     pub(super) fn finish(
         &mut self,
         index: &mut RowIndex,
+        pages: Option<ReservedVec<UniqueMarks>>,
         context: &NativeExecutionContext<'_>,
     ) -> Result<JoinKeys> {
         match &mut self.directory {
-            Directory::Single(witnesses) => witnesses.finish(index, context),
-            Directory::Paired { witnesses, .. } => witnesses.finish(index, context),
+            Directory::Single(witnesses) => witnesses.finish(index, pages, context),
+            Directory::Paired { witnesses, .. } => witnesses.finish(index, pages, context),
         }
     }
 

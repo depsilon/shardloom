@@ -23,6 +23,37 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 short page cutoffs on December 29
+
+- [x] [Short page cutoffs](../benchmarks/overall-workload-2026-12-22/shared-short-page-cutoffs/README.md).
+  All 444 answers passed. The Parquet workflow improved 11.919 ms.
+  The four-input engine total fell 20.762 ms. Move to shared predicate
+  masks for grouped measures. CPU measurements stay paused.
+
+#### Item 20 borrowed text segments on December 29
+
+- [x] [Borrowed text segments](../benchmarks/overall-workload-2026-12-22/shared-borrowed-text-segments/README.md).
+  All 444 answers passed. The Parquet workflow rose 139.129 ms.
+  The four-input engine total rose 631.253 ms. Keep the Boolean
+  result words build and move dedicated TPC-H work after Universal I/O.
+
+#### Item 20 boolean result words on December 29
+
+- [x] [Boolean result words](../benchmarks/overall-workload-2026-12-22/shared-boolean-result-words/README.md).
+  All 444 answers passed. The Parquet workflow saved 68.690 ms.
+  Q06 improved on all four inputs. The 96 standalone joins rose
+  8.266 ms together. The four-input engine total fell 230.518 ms.
+
+#### Item 20 ordered witness marks on December 29
+
+- [x] [Ordered witness marks](../benchmarks/overall-workload-2026-12-22/shared-ordered-witness-marks/README.md).
+  All 444 checks passed. The Parquet workflow saved 42.446 ms.
+  Q04 improved on every input. The CPU study finished as the
+  maintainer paused further worker measurements.
+  The [CPU check](../benchmarks/overall-workload-2026-12-22/worker-scaling-ordered-witness-marks/README.md)
+  verified 1,332 answers. Four workers averaged 84.9% and automatic ten
+  averaged 69.0%. Both settings remain below 90%.
+
 #### Item 20 bound decimal arithmetic on December 29
 
 - [x] [Bound decimal arithmetic](../benchmarks/overall-workload-2026-12-22/shared-bound-decimal-arithmetic/README.md).

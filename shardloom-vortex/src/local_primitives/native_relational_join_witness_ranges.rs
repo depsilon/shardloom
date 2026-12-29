@@ -2,9 +2,13 @@
 //! ordered existence bounds use the same first-occurrence directory. Never
 //! concatenate hash positions or publish an index before all ranges finish.
 
+use super::super::{
+    native_capacity::{bytes, has_headroom},
+    native_relational_index::UniqueMarks,
+};
 use super::{
-    ArrayRef, CountTarget, Join, LiveMemoryPool, NativeExecutionContext, Result, RowIndex, Spec,
-    Summary,
+    ArrayRef, CountTarget, Join, LiveMemoryPool, NativeExecutionContext, ReservedVec, Result,
+    RowIndex, Spec, Summary,
     counts::Counts,
     extrema::{Extrema, Layout},
     failed,
@@ -31,6 +35,88 @@ enum Partial {
 pub(in crate::local_primitives) struct WitnessRange {
     partial: Partial,
     index: RowIndex,
+    marks: Option<UniqueMarks>,
+}
+
+impl WitnessRange {
+    /// Local key order is final only after this worker has seen all pages.
+    /// No input rows or payload values escape through the marks.
+    pub(in crate::local_primitives) fn complete(
+        mut self,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Self> {
+        self.marks = match &self.partial {
+            Partial::Membership(keys) => keys.mark(context)?,
+            Partial::Ordered(bounds) => bounds.mark(context)?,
+            Partial::Counts(counts) => counts.keys.mark(context)?,
+        };
+        Ok(self)
+    }
+
+    fn is_empty(&self) -> bool {
+        match &self.partial {
+            Partial::Membership(keys) => keys.len() == 0,
+            Partial::Ordered(bounds) => bounds.len() == 0,
+            Partial::Counts(counts) => counts.keys.len() == 0,
+        }
+    }
+}
+
+/// One optional contribution per nonempty range, in the same order as
+/// the checked payload merge. Never publish a prefix or infer a hit from
+/// an incomplete set. Unordered ranges keep the original exact directory.
+pub(in crate::local_primitives) struct WitnessPages<'a, 'p> {
+    join: &'a mut Join<'p>,
+    marks: Option<ReservedVec<UniqueMarks>>,
+}
+
+impl<'a, 'p> WitnessPages<'a, 'p> {
+    pub(in crate::local_primitives) fn new(
+        join: &'a mut Join<'p>,
+        count: usize,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Self> {
+        if join.build_finished
+            || !matches!(
+                join.summary,
+                Some(Summary::Signed(_) | Summary::Ordered(_) | Summary::Counts(_))
+            )
+        {
+            return Err(failed("join no longer accepts signed witnesses"));
+        }
+        let marks = if count > 1 && has_headroom(context.memory(), bytes::<UniqueMarks>(count)?) {
+            ReservedVec::try_with_capacity(context.memory(), count)?
+        } else {
+            None
+        };
+        Ok(Self { join, marks })
+    }
+
+    pub(in crate::local_primitives) fn merge(
+        &mut self,
+        mut range: WitnessRange,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<()> {
+        if !range.is_empty()
+            && let Some(pages) = self.marks.as_mut()
+        {
+            if let Some(page) = range.marks.take()
+                && pages.values.len() < pages.values.capacity()
+            {
+                pages.values.push(page);
+            } else {
+                self.marks = None;
+            }
+        }
+        self.join.merge_witnesses(range, context)
+    }
+
+    pub(in crate::local_primitives) fn seal(
+        self,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<()> {
+        self.join.seal_build(None, self.marks, context)
+    }
 }
 
 impl Join<'_> {
@@ -59,7 +145,7 @@ impl Join<'_> {
         if self.build_finished {
             return Err(failed("join witness index already sealed"));
         }
-        let WitnessRange { partial, index } = range;
+        let WitnessRange { partial, index, .. } = range;
         // Move the first directory together with its own index. Later
         // directories contribute only distinct keys in encounter order.
         let retained = match (&mut self.summary, partial) {
@@ -130,6 +216,7 @@ impl WitnessBuild {
         };
         Ok(WitnessRange {
             partial,
+            marks: None,
             index: RowIndex::for_set(memory)?,
         })
     }
@@ -141,6 +228,7 @@ impl WitnessBuild {
         context: &NativeExecutionContext<'_>,
     ) -> Result<()> {
         context.check_cancelled()?;
+        state.marks = None;
         match &mut state.partial {
             Partial::Membership(keys) => {
                 keys.build(&self.spec.right_keys, &mut state.index, array, context)?;

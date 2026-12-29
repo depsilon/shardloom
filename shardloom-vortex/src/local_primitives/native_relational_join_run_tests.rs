@@ -398,7 +398,7 @@ fn ordered_ranges_use_only_the_key_bytes_for_a_complete_witness_set() {
                 let before = memory.snapshot();
                 let pressure =
                     memory.reserve(before.limit_bytes - before.reserved_bytes - required)?;
-                let keys = witnesses.finish(&mut index, context)?;
+                let keys = witnesses.finish(&mut index, None, context)?;
                 index.seal_join(keys, context.cancellation())?;
                 drop(pressure);
                 assert_eq!(

@@ -5,7 +5,8 @@ use super::{
     Table, cutoff::Cutoff, failed, output,
 };
 use crate::local_primitives::{
-    native_local_selection::LocalSelection, native_order, native_payload,
+    native_local_selection::{LocalSelection, Take},
+    native_order, native_payload,
 };
 use std::sync::Arc;
 
@@ -214,6 +215,44 @@ impl<'a> StreamingPrefix<'a> {
         })
     }
 
+    /// A short page may be the only one in its range. Keep the ordinary
+    /// payload-before-key error order even when another range has a bound.
+    /// No source view or temporary positions can outlive this call.
+    fn pending(
+        &mut self,
+        array: &ArrayRef,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<(usize, u64)> {
+        let rows = array.len();
+        let owned = if let Some(cutoff) = &self.cutoff
+            && cutoff.admits_pending(rows, context)
+        {
+            native_payload::validate_selection(array, None, array.dtype(), context)?;
+            let checked = self.sort.checked_batch(array.clone(), context)?;
+            let kept = cutoff.pending(&checked, context)?;
+            drop(checked);
+            if kept.is_empty() {
+                return Ok((0, 0));
+            }
+            let take = Take::bind(rows, kept.rows(), context)?;
+            drop(kept);
+            let (input, indices) = take.parts(array, context)?;
+            native_payload::take_record(&input, indices, array.dtype(), context)?
+        } else {
+            native_payload::detach(array, context)?
+        };
+        let copied = owned.len();
+        let bytes = owned.nbytes();
+        self.sort.build(owned, context)?;
+        if copied != 0 {
+            self.retained_buffer_bytes = self
+                .retained_buffer_bytes
+                .checked_add(bytes)
+                .ok_or_else(|| failed("ordering retained buffer byte count overflow"))?;
+        }
+        Ok((copied, bytes))
+    }
+
     /// Validate the complete incoming payload before observing ordering keys,
     /// matching streaming detachment. Previous ties precede current ties even
     /// after compaction, so the existing stable ordinal comparator is sufficient.
@@ -229,18 +268,8 @@ impl<'a> StreamingPrefix<'a> {
             .checked_add(input_rows)
             .ok_or_else(|| failed("streaming ordering row count overflow"))?;
         let (copied, buffer_bytes) = if next_rows <= self.cap * 4 {
-            // Amortize compaction when a producer delivers tiny batches. Each
-            // pending batch is independently owned; at most 4*K rows persist.
-            let owned = native_payload::detach(&array, context)?;
-            let bytes = owned.nbytes();
-            self.sort.build(owned, context)?;
-            if input_rows != 0 {
-                self.retained_buffer_bytes = self
-                    .retained_buffer_bytes
-                    .checked_add(bytes)
-                    .ok_or_else(|| failed("ordering retained buffer byte count overflow"))?;
-            }
-            (input_rows, bytes)
+            // Retain at most 4*K pending rows before the usual compaction.
+            self.pending(&array, context)?
         } else {
             let spec = self.sort.spec.clone();
             let fields = &spec.fields;

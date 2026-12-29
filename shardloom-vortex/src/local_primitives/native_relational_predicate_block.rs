@@ -85,6 +85,111 @@ struct Truth {
     no: u64,
 }
 
+impl Truth {
+    #[inline]
+    fn read(values: &BoolArray, valid: &Mask, start: usize, end: usize) -> Result<Self> {
+        if valid.len() < end || values.len() < end {
+            return Err(failed("pure predicate boolean is shorter than its column"));
+        }
+        let present = mask_bit_word(valid, start, end);
+        let view = values.bit_buffer_view();
+        let bits = read_bit_word(view.inner(), view.offset(), start, end);
+        Ok(Self {
+            yes: bits & present,
+            no: !bits & present,
+        })
+    }
+
+    #[inline]
+    fn and(self, other: Self) -> Self {
+        Self {
+            yes: self.yes & other.yes,
+            no: self.no | other.no,
+        }
+    }
+
+    #[inline]
+    fn or(self, other: Self) -> Self {
+        Self {
+            yes: self.yes | other.yes,
+            no: self.no & other.no,
+        }
+    }
+}
+
+/// Preserve evaluation order for separately checked children. A distinct
+/// decimal column or another fallible expression can require a complete
+/// earlier result before the next comparison may begin. Combine only their
+/// completed Boolean values, with the same three-valued words as a recipe.
+pub(super) fn combine(
+    left: &KeyColumn,
+    op: BinaryOp,
+    right: &KeyColumn,
+    dtype: &DType,
+    context: &NativeExecutionContext<'_>,
+) -> Result<Option<ArrayRef>> {
+    let (
+        KeyColumn::Boolean {
+            values: a,
+            valid: av,
+        },
+        KeyColumn::Boolean {
+            values: b,
+            valid: bv,
+        },
+        DType::Bool(_),
+    ) = (left, right, dtype)
+    else {
+        return Ok(None);
+    };
+    if a.len() != b.len() || !matches!(op, BinaryOp::And | BinaryOp::Or) {
+        return Ok(None);
+    }
+    context.check_cancelled()?;
+    build_truth(dtype.is_nullable(), a.len(), context, |start, end| {
+        let x = Truth::read(a, av, start, end)?;
+        let y = Truth::read(b, bv, start, end)?;
+        Ok(if op == BinaryOp::And {
+            x.and(y)
+        } else {
+            x.or(y)
+        })
+    })
+    .map(Some)
+}
+
+fn build_truth(
+    nullable: bool,
+    rows: usize,
+    context: &NativeExecutionContext<'_>,
+    word: impl Fn(usize, usize) -> Result<Truth>,
+) -> Result<ArrayRef> {
+    result_batch::build_bool_buffers(
+        nullable,
+        rows,
+        &context.native_session().host_allocator(),
+        |values_buf, valid_buf| {
+            let mut valid_chunks = valid_buf.map(|buf| buf.chunks_mut(8));
+            for (index, out_chunk) in values_buf.chunks_mut(8).enumerate() {
+                context.check_cancelled()?;
+                let start = index * 64;
+                let end = rows.min(start.saturating_add(64));
+                let count = end - start;
+                let truth = word(start, end)?;
+                let valid_word = truth.yes | truth.no;
+                if !nullable && valid_word != tail_mask(count) {
+                    return Err(failed("null in a nonnullable output column"));
+                }
+                out_chunk.copy_from_slice(&truth.yes.to_le_bytes()[..out_chunk.len()]);
+                if let Some(valid_chunk) = valid_chunks.as_mut().and_then(Iterator::next) {
+                    valid_chunk.copy_from_slice(&valid_word.to_le_bytes()[..valid_chunk.len()]);
+                }
+            }
+            Ok(())
+        },
+    )
+}
+
 struct Column {
     name: Box<str>,
     nullable: bool,
@@ -330,32 +435,12 @@ impl Recipe {
         super::super::native_relational_observation::record(|counts| {
             counts.predicate_boolean_rows += input.len() as u64;
         });
-        let rows = input.len();
-        let nullable = expression.dtype.is_nullable();
         let float_policy = context.float_policy();
-        result_batch::build_bool_buffers(
-            nullable,
-            rows,
-            &context.native_session().host_allocator(),
-            |values_buf, valid_buf| {
-                let mut valid_chunks = valid_buf.map(|buf| buf.chunks_mut(8));
-                for (index, out_chunk) in values_buf.chunks_mut(8).enumerate() {
-                    context.check_cancelled()?;
-                    let start = index * 64;
-                    let end = rows.min(start.saturating_add(64));
-                    let count = end - start;
-                    let truth = self.block(&owners, start, end, float_policy)?;
-                    let valid_word = truth.yes | truth.no;
-                    if !nullable && valid_word != tail_mask(count) {
-                        return Err(failed("null in a nonnullable output column"));
-                    }
-                    out_chunk.copy_from_slice(&truth.yes.to_le_bytes()[..out_chunk.len()]);
-                    if let Some(valid_chunk) = valid_chunks.as_mut().and_then(Iterator::next) {
-                        valid_chunk.copy_from_slice(&valid_word.to_le_bytes()[..valid_chunk.len()]);
-                    }
-                }
-                Ok(())
-            },
+        build_truth(
+            expression.dtype.is_nullable(),
+            input.len(),
+            context,
+            |start, end| self.block(&owners, start, end, float_policy),
         )
     }
 
@@ -539,20 +624,7 @@ impl Recipe {
                     else {
                         return Err(failed("pure predicate lost its Bool native owner"));
                     };
-                    if valid.len() < end || values.len() < end {
-                        return Err(failed("pure predicate boolean is shorter than its column"));
-                    }
-                    let valid_word = mask_bit_word(valid, start, end);
-                    let value_word = read_bit_word(
-                        values.bit_buffer_view().inner(),
-                        values.bit_buffer_view().offset(),
-                        start,
-                        end,
-                    );
-                    Truth {
-                        yes: value_word & valid_word,
-                        no: (!value_word) & valid_word,
-                    }
+                    Truth::read(values, valid, start, end)?
                 }
                 Instruction::IsNull(column) | Instruction::IsNotNull(column) => {
                     let owner = owners[usize::from(column)]
@@ -573,14 +645,12 @@ impl Recipe {
                         no: !yes & row_mask,
                     }
                 }
-                Instruction::And(left, right) => Truth {
-                    yes: words[usize::from(left)].yes & words[usize::from(right)].yes,
-                    no: words[usize::from(left)].no | words[usize::from(right)].no,
-                },
-                Instruction::Or(left, right) => Truth {
-                    yes: words[usize::from(left)].yes | words[usize::from(right)].yes,
-                    no: words[usize::from(left)].no & words[usize::from(right)].no,
-                },
+                Instruction::And(left, right) => {
+                    words[usize::from(left)].and(words[usize::from(right)])
+                }
+                Instruction::Or(left, right) => {
+                    words[usize::from(left)].or(words[usize::from(right)])
+                }
                 Instruction::Not(child) => Truth {
                     yes: words[usize::from(child)].no,
                     no: words[usize::from(child)].yes,
