@@ -23,6 +23,26 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 referenced dictionary labels on December 29
+
+- [x] [Bind only referenced labels in each mixed group](../benchmarks/overall-workload-2026-12-22/shared-referenced-labels/README.md).
+  All 444 answers passed. The Parquet workflow saved 5.144 ms. The
+  four inputs saved 148.683 ms. Mixed grouping used 8.8% less engine
+  time and less CPU at all three settings. Sets took 2.232 ms longer.
+  The [CPU check](../benchmarks/overall-workload-2026-12-22/worker-scaling-referenced-labels/README.md)
+  verified all 1,332 answers. Four workers averaged 84.6% and automatic
+  ten averaged 68.5%. The overall CPU goal remains open.
+
+#### Item 20 text domains on December 29
+
+- [x] [Reuse checked text bytes across grouping and membership](../benchmarks/overall-workload-2026-12-22/shared-text-domain-reuse/README.md).
+  All 444 answers passed. The Parquet workflow saved 52.951 ms. The
+  four inputs saved 151.911 ms. Mixed grouping used 11.5% less engine
+  time and less CPU on all three settings. The
+  [CPU check](../benchmarks/overall-workload-2026-12-22/worker-scaling-text-domain-reuse/README.md)
+  verified all 1,332 answers. Four workers averaged 84.6% and automatic
+  ten averaged 67.6%. Lookups and Top-K remain open.
+
 #### Item 20 integer join probe binding on December 29
 
 - [x] [Bind join probes once per page](../benchmarks/overall-workload-2026-12-22/shared-bound-join-probes/README.md).

@@ -153,7 +153,8 @@ fn reordered_labels_keep_prior_ordinals_in_both_key_orders() {
                             assert_eq!(work.mixed_directory_rows, rows as u64);
                             if epoch == 1 {
                                 assert_eq!(work.mixed_directory_builds, 0);
-                                assert_eq!(work.mixed_label_remaps, 257);
+                                // A code naming a NULL label never needs a byte lookup.
+                                assert_eq!(work.mixed_label_remaps, 256);
                                 assert_eq!(work.key_cache_hits, rows as u64);
                                 assert_eq!(work.key_exact_lookups, 0);
                                 assert_eq!(work.variable_hash_values, 0);
@@ -257,6 +258,79 @@ fn mixed_plain_and_encoded_inputs_share_ordinals_with_moving_limits() {
                     }
                     set.release_transient_caches();
                     assert!(set.epoch_domain.is_none());
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn sparse_codebooks_bind_only_referenced_labels_and_reset_positions_per_batch() {
+    let session = ResidentVortexSession::new(16 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            for reverse in [false, true] {
+                for binary in [false, true] {
+                    let (fields, names) = names(reverse, binary);
+                    let mut set = RowSet::new(&fields, &names, ctx.memory())?;
+                    let mut groups = std::collections::BTreeMap::new();
+                    // A selected page can carry the whole original codebook.
+                    // Reuse positions after both shorter and reordered domains.
+                    for (epoch, len) in [512, 31, 512, 512].into_iter().enumerate() {
+                        let mut labels = (0..len)
+                            .map(|i| Some(format!("unused {epoch}/{i}")))
+                            .collect::<Vec<_>>();
+                        let last = len - 1;
+                        labels[1] = None;
+                        labels[3] = Some("λ\0same".to_owned());
+                        labels[4] = labels[3].clone();
+                        labels[last] = Some(format!("other {}", epoch % 2));
+                        if epoch % 2 != 0 {
+                            labels.swap(3, last);
+                        }
+                        let codes = [
+                            Some(u16::try_from(last).unwrap()),
+                            Some(1),
+                            None,
+                            Some(3),
+                            Some(4),
+                            Some(4),
+                        ];
+                        let rows = if epoch == 0 { 2048 } else { 72 };
+                        let code = |i: usize| codes[i % codes.len()];
+                        let number = |i: usize| {
+                            (!i.is_multiple_of(7)).then_some(i64::try_from(i % 3).unwrap())
+                        };
+                        let expected = (0..rows)
+                            .map(|row| {
+                                let text = code(row).and_then(|c| labels[usize::from(c)].clone());
+                                let next = groups.len();
+                                *groups.entry((text, number(row))).or_insert(next)
+                            })
+                            .collect::<Vec<_>>();
+                        let batch = input(
+                            label_domain(&labels, binary),
+                            PrimitiveArray::from_option_iter((0..rows).map(code)).into_array(),
+                            PrimitiveArray::from_option_iter((0..rows).map(number)).into_array(),
+                            reverse,
+                        );
+                        #[cfg(debug_assertions)]
+                        let observation =
+                            super::super::native_relational_observation::Session::start();
+                        let actual = set.intern_batch(batch, ctx, 127)?;
+                        assert_eq!(actual.values, expected);
+                        assert_eq!(set.rows(), groups.len());
+                        #[cfg(debug_assertions)]
+                        {
+                            let work = observation.finish();
+                            assert_eq!(work.mixed_directory_builds, u64::from(epoch == 0));
+                            assert_eq!(work.mixed_directory_rows, rows as u64);
+                            assert_eq!(work.mixed_label_remaps, 3);
+                            assert_eq!(work.mixed_stored_labels, [2, 1, 0, 0][epoch]);
+                        }
+                    }
                 }
             }
             Ok(())

@@ -58,6 +58,104 @@ fn binding(
     Ok(program)
 }
 
+fn check_text_order(
+    array: &ArrayRef,
+    expected: &[Option<&str>],
+    context: &NativeExecutionContext<'_>,
+) -> Result<()> {
+    use vortex::array::VortexSessionExecute as _;
+    let memory = context.memory();
+    let mut execution = context.native_session().create_execution_ctx();
+    let KeyColumn::Variable(values) =
+        KeyColumn::for_membership(array, &mut execution, memory, context.cancellation())?
+    else {
+        panic!("expected text")
+    };
+    for pressure in [false, true] {
+        let before = memory.snapshot();
+        let grant = if pressure {
+            Some(memory.reserve(before.limit_bytes - before.reserved_bytes)?)
+        } else {
+            None
+        };
+        for descending in [false, true] {
+            for nulls in [Nulls::First, Nulls::Last] {
+                let order = OrderColumn {
+                    slot: 0,
+                    descending,
+                    nulls: Some(nulls),
+                };
+                let mut visited = 0;
+                #[cfg(debug_assertions)]
+                let observation =
+                    crate::local_primitives::native_relational_observation::Session::start();
+                text::visit(
+                    &values,
+                    Some("a"),
+                    &order,
+                    array.len(),
+                    context,
+                    |row, cmp| {
+                        assert_eq!(row, visited);
+                        assert_eq!(cmp, order.compare(expected[row], Some("a"), Ord::cmp)?);
+                        visited += 1;
+                        Ok(())
+                    },
+                )?;
+                assert_eq!(visited, expected.len());
+                #[cfg(debug_assertions)]
+                {
+                    let cached = array.is::<vortex::array::arrays::Dict>() && !pressure;
+                    let lookups = observation.finish().variable_key_indices;
+                    assert_eq!(lookups, if cached { 0 } else { visited as u64 });
+                }
+            }
+        }
+        drop(grant);
+        assert_eq!(memory.snapshot().reserved_bytes, before.reserved_bytes);
+    }
+    Ok(())
+}
+
+#[test]
+fn text_bound_uses_checked_positions_once_and_preserves_lexicographic_order_under_pressure() {
+    let session = ResidentVortexSession::new(2 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    let labels = [
+        Some("β"),
+        Some("a\0"),
+        None,
+        Some("a"),
+        Some("東京 long label λ"),
+    ];
+    let codes = [
+        Some(4_u8),
+        None,
+        Some(0),
+        Some(1),
+        Some(3),
+        Some(2),
+        Some(3),
+        Some(1),
+    ];
+    let dictionary = DictArray::try_new(
+        PrimitiveArray::from_option_iter(codes).into_array(),
+        VarBinViewArray::from_iter_nullable_str(labels).into_array(),
+    )
+    .unwrap()
+    .into_array();
+    let expected = codes.map(|i| i.and_then(|at| labels[usize::from(at)]));
+    let plain = VarBinViewArray::from_iter_nullable_str(expected).into_array();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            check_text_order(&dictionary, &expected, context)?;
+            check_text_order(&plain, &expected, context)
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
 #[test]
 fn mixed_bound_preserves_bad_codes_even_behind_a_losing_leading_key() {
     for leading in [0, 1] {

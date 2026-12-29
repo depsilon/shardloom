@@ -12,7 +12,7 @@ use crate::local_primitives::{
     compound_count_partial::{bucket, string_hash},
     native_capacity::{bytes, has_headroom},
     native_numeric_owner::NativeNumericOwner,
-    native_relational_keys::{KeyColumn, VariableDomain, dictionary_position, ordinal},
+    native_relational_keys::{KeyColumn, VariableDomain, ordinal, visit_dictionary_positions},
 };
 use shardloom_exec::live_memory::MemoryLease;
 use vortex::mask::Mask;
@@ -69,11 +69,11 @@ impl<'a> Pair<'a> {
         previous: Option<Domain>,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Option<Box<Directory>>> {
-        if let Some(Domain::Mixed(mut old)) = previous
+        if let Some(Domain::Mixed(old)) = previous
             && self.binary == old.binary
             && (self.codes.is_none() || self.labels.len() <= old.translate.values.len())
         {
-            old.translate_codes(self, context)?;
+            context.check_cancelled()?;
             return Ok(Some(old));
         }
         let rows = self.number.len();
@@ -136,7 +136,7 @@ impl<'a> Pair<'a> {
         buckets.values.resize(capacity, 0);
         translate.values.resize(n, 0);
         groups.values.resize(slots, 0);
-        let mut directory = Box::new(Directory {
+        let directory = Box::new(Directory {
             labels,
             binary: self.binary,
             axis,
@@ -145,7 +145,6 @@ impl<'a> Pair<'a> {
             groups,
             _credit: credit,
         });
-        directory.translate_codes(self, context)?;
         #[cfg(all(test, debug_assertions))]
         super::super::native_relational_observation::record(|counts| {
             counts.mixed_directory_builds += 1;
@@ -227,22 +226,35 @@ impl<'a> Pair<'a> {
             Ok(())
         };
         if let Some(codes) = self.codes {
+            // Positions belong to this batch alone. In particular a selection
+            // can leave a large dictionary intact while retaining few codes.
+            // Reuse the storage, never the preceding code assignments.
+            directory.translate.values[..self.labels.len()].fill(0);
             let numbers = self.number.bind_column();
-            codes.visit_integer(|row, value| {
-                if row.is_multiple_of(1024) {
-                    context.check_cancelled()?;
-                }
-                // Both a NULL code and a code pointing at NULL use zero.
-                let code = dictionary_position(value, self.labels.len(), self.valid)?;
-                let label = code.map_or(0, |i| directory.translate.values[i]);
-                visit(row, directory, label, ordinal(numbers, row)?)
-            })
+            visit_dictionary_positions(
+                codes,
+                self.labels.len(),
+                self.valid,
+                context.cancellation(),
+                |row, position| {
+                    // Both a NULL code and a code pointing at NULL use zero.
+                    let label = match position {
+                        Some(code) => directory.translated_label(self, code)?,
+                        None => 0,
+                    };
+                    visit(row, directory, label, ordinal(numbers, row)?)
+                },
+            )
         } else {
             self.number.visit_integer(|row, value| {
                 if row.is_multiple_of(1024) {
                     context.check_cancelled()?;
                 }
-                let label = directory.label(self, row)?;
+                let label = if self.valid.value(row) {
+                    directory.label(self, row)?
+                } else {
+                    0
+                };
                 visit(row, directory, label, value)
             })
         }
@@ -254,9 +266,7 @@ impl Directory {
     /// codes or views. Long probe chains and excess labels use the
     /// ordinary full key. No hash or sample establishes identity.
     fn label(&mut self, pair: &Pair<'_>, index: usize) -> Result<u32> {
-        if !pair.valid.value(index) {
-            return Ok(0);
-        }
+        debug_assert!(pair.valid.value(index));
         let value = pair.labels.borrowed_bytes(index)?;
         let Some(slot) = self.label_slot(value) else {
             return Ok(u32::MAX);
@@ -345,25 +355,23 @@ impl Directory {
         Ok((hits > 0).then_some(mapping))
     }
 
-    fn translate_codes(
-        &mut self,
-        pair: &Pair<'_>,
-        context: &NativeExecutionContext<'_>,
-    ) -> Result<()> {
-        if pair.codes.is_none() {
-            return Ok(());
+    /// The caller has checked both the code and its value's validity.
+    /// Stored labels start at one. A full dictionary returns MAX, which
+    /// still sends each row to the exact index, even on a cache hit.
+    #[inline]
+    fn translated_label(&mut self, pair: &Pair<'_>, code: usize) -> Result<u32> {
+        let known = self.translate.values[code];
+        if known != 0 {
+            return Ok(known);
         }
-        for code in 0..pair.labels.len() {
-            if code.is_multiple_of(1024) {
-                context.check_cancelled()?;
-            }
-            self.translate.values[code] = self.label(pair, code)?;
-        }
+        let label = self.label(pair, code)?;
+        debug_assert_ne!(label, 0);
+        self.translate.values[code] = label;
         #[cfg(all(test, debug_assertions))]
         super::super::native_relational_observation::record(|counts| {
-            counts.mixed_label_remaps += pair.labels.len() as u64;
+            counts.mixed_label_remaps += 1;
         });
-        Ok(())
+        Ok(label)
     }
 
     #[inline]

@@ -5,7 +5,7 @@ use super::{NativeExecutionContext, ReservedVec, Result, failed};
 use crate::local_primitives::{
     native_capacity::{bytes, has_headroom},
     native_numeric_owner::NativeNumericOwner,
-    native_relational_keys::{VariableDomain, dictionary_position},
+    native_relational_keys::{VariableDomain, visit_dictionary_positions},
 };
 use vortex::mask::Mask;
 
@@ -266,44 +266,46 @@ impl EpochDomainMap {
         super::super::native_relational_observation::record(|counts| {
             counts.key_cache_batches += 1;
         });
-        codes.visit_integer(|row, value| {
-            if row.is_multiple_of(1024) {
-                context.check_cancelled()?;
-            }
-            let code = dictionary_position(value, self.slots.values.len(), valid)?;
-            let known = match code {
-                Some(code) => {
-                    let slot = self.slots.values[code];
-                    (slot != u32::MAX).then_some(slot as usize)
-                }
-                None if nulls_equal => self.null_group,
-                None => return Ok(()),
-            };
-            let group = if let Some(group) = known {
-                #[cfg(all(test, debug_assertions))]
-                super::super::native_relational_observation::record(|counts| {
-                    counts.key_cache_hits += 1;
-                });
-                group
-            } else {
-                let Some(group) = resolve(row)? else {
-                    return Ok(());
-                };
-                if let Some(code) = code {
-                    if let Ok(slot) = u32::try_from(group)
-                        && slot != u32::MAX
-                    {
-                        self.slots.values[code] = slot;
+        visit_dictionary_positions(
+            codes,
+            self.slots.values.len(),
+            valid,
+            context.cancellation(),
+            |row, code| {
+                let known = match code {
+                    Some(code) => {
+                        let slot = self.slots.values[code];
+                        (slot != u32::MAX).then_some(slot as usize)
                     }
+                    None if nulls_equal => self.null_group,
+                    None => return Ok(()),
+                };
+                let group = if let Some(group) = known {
+                    #[cfg(all(test, debug_assertions))]
+                    super::super::native_relational_observation::record(|counts| {
+                        counts.key_cache_hits += 1;
+                    });
+                    group
                 } else {
-                    self.null_group = Some(group);
+                    let Some(group) = resolve(row)? else {
+                        return Ok(());
+                    };
+                    if let Some(code) = code {
+                        if let Ok(slot) = u32::try_from(group)
+                            && slot != u32::MAX
+                        {
+                            self.slots.values[code] = slot;
+                        }
+                    } else {
+                        self.null_group = Some(group);
+                    }
+                    group
+                };
+                if let Some(mapping) = &mut mapping {
+                    mapping.values.push(group);
                 }
-                group
-            };
-            if let Some(mapping) = &mut mapping {
-                mapping.values.push(group);
-            }
-            Ok(())
-        })
+                Ok(())
+            },
+        )
     }
 }

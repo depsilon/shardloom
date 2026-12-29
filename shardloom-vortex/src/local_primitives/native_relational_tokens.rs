@@ -51,7 +51,7 @@ fn text<'a>(
     }
     match input {
         KeyColumn::Null(rows) if row < *rows => Ok(None),
-        KeyColumn::Variable(values) => Ok(values.utf8_at(row)?.map(str::as_bytes)),
+        KeyColumn::Variable(values) => values.utf8_bytes_at(row),
         _ => Err(failed("alnum_tokens requires a prepared UTF8 column")),
     }
 }

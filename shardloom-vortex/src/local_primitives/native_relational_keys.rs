@@ -133,14 +133,43 @@ pub(super) fn dictionary_position(
     domain: usize,
     valid: &Mask,
 ) -> Result<Option<usize>> {
+    checked_position(value, domain.min(valid.len()), Some(valid))
+}
+
+/// Bind the extent and validity once for an entire code stream. Validate
+/// positions on arrival so the first bad code cannot overtake a consumer
+/// error, and a NULL code never reads the corresponding physical value.
+pub(super) fn visit_dictionary_positions(
+    codes: &NativeNumericOwner,
+    domain: usize,
+    valid: &Mask,
+    cancellation: &CancellationToken,
+    mut visit: impl FnMut(usize, Option<usize>) -> Result<()>,
+) -> Result<()> {
+    let limit = domain.min(valid.len());
+    let validity = (!valid.all_true()).then_some(valid);
+    codes.visit_integer(|row, value| {
+        if row.is_multiple_of(1024) {
+            cancellation.check()?;
+        }
+        visit(row, checked_position(value, limit, validity)?)
+    })
+}
+
+#[inline]
+fn checked_position(
+    value: Option<i128>,
+    limit: usize,
+    valid: Option<&Mask>,
+) -> Result<Option<usize>> {
     let Some(value) = value else {
         return Ok(None);
     };
     let code = usize::try_from(value).map_err(vortex_error)?;
-    if code >= domain || code >= valid.len() {
+    if code >= limit {
         return Err(failed("dictionary code exceeds its value domain"));
     }
-    Ok(valid.value(code).then_some(code))
+    Ok(valid.is_none_or(|mask| mask.value(code)).then_some(code))
 }
 
 pub(super) struct VariableColumn {
@@ -458,9 +487,7 @@ impl KeyColumn {
             Self::Variable(column) if column.codes.is_none() => {
                 column.values.views().is_some_and(|values| {
                     values.len() == column.rows
-                        && column.valid.len() == column.rows
-                        && values.as_ref().is_host()
-                        && (column.binary || values.has_validated_utf8())
+                        && VariableColumn::resident_domain(values, &column.valid, column.binary)
                 })
             }
             _ => false,
@@ -1254,6 +1281,41 @@ impl VariableColumn {
         let codes = dictionary
             .map(|dict| Self::prepare_codes(dict.codes(), array.len(), slice_owner, context))
             .transpose()?;
+        Self::validate_and_hash(&values, &valid, binary, cancellation, hashes.as_mut())?;
+        Ok(Self {
+            values: VariableDomain::Views(values),
+            valid,
+            codes,
+            hashes: match hashes {
+                Some(hashes) => VariableHashing::Prepared(hashes),
+                None if purpose == Preparation::HashOnDemand => VariableHashing::OnDemand,
+                None => VariableHashing::Unavailable {
+                    _selected_source: selected_source,
+                },
+            },
+            rows: array.len(),
+            binary,
+        })
+    }
+
+    /// A view proof covers every physical value, including unused labels.
+    /// It does not prove validity, a dictionary code or a selected position.
+    fn resident_domain(values: &VarBinViewArray, valid: &Mask, binary: bool) -> bool {
+        values.len() == valid.len()
+            && (binary || values.has_validated_utf8())
+            && values.as_ref().is_host()
+    }
+
+    fn validate_and_hash(
+        values: &VarBinViewArray,
+        valid: &Mask,
+        binary: bool,
+        cancellation: &CancellationToken,
+        mut hashes: Option<&mut VariableHashes>,
+    ) -> Result<()> {
+        if values.len() != valid.len() {
+            return Err(failed("text validity changed value-domain length"));
+        }
         if let Some(hashes) = &mut hashes {
             hashes
                 .values
@@ -1263,6 +1325,17 @@ impl VariableColumn {
                 return Err(failed("text hash allocation exceeded its reservation"));
             }
         }
+        // Only the provider's immutable UTF-8 receipt covers every physical
+        // label. Binary values keep their existing structural traversal.
+        let verified = !binary && Self::resident_domain(values, valid, binary);
+        if verified && hashes.is_none() {
+            cancellation.check()?;
+            #[cfg(all(test, debug_assertions))]
+            super::native_relational_observation::record(|counts| {
+                counts.variable_domain_reused += values.len() as u64;
+            });
+            return Ok(());
+        }
         for index in 0..values.len() {
             if index.is_multiple_of(4096) {
                 cancellation.check()?;
@@ -1270,9 +1343,13 @@ impl VariableColumn {
             // The admitted view is also the hash input. It never leaves
             // this iteration, so keep the validation and borrow together.
             let bytes = if valid.value(index) {
-                Some(if binary {
-                    super::native_utf8::borrowed_bytes(&values, index)
+                Some(if binary || verified {
+                    super::native_utf8::borrowed_bytes(values, index)
                 } else {
+                    #[cfg(all(test, debug_assertions))]
+                    super::native_relational_observation::record(|counts| {
+                        counts.variable_utf8_validations += 1;
+                    });
                     values
                         .utf8_slice_at(index)
                         .map_err(vortex_error)?
@@ -1293,20 +1370,7 @@ impl VariableColumn {
                 hashes.values.push(hash);
             }
         }
-        Ok(Self {
-            values: VariableDomain::Views(values),
-            valid,
-            codes,
-            hashes: match hashes {
-                Some(hashes) => VariableHashing::Prepared(hashes),
-                None if purpose == Preparation::HashOnDemand => VariableHashing::OnDemand,
-                None => VariableHashing::Unavailable {
-                    _selected_source: selected_source,
-                },
-            },
-            rows: array.len(),
-            binary,
-        })
+        Ok(())
     }
 
     fn prepare_codes(
@@ -1366,6 +1430,17 @@ impl VariableColumn {
         }
         self.index(row)?
             .map(|index| self.values.utf8_at(index))
+            .transpose()
+    }
+
+    /// Text equality and byte ordering use the same validated bytes as
+    /// hashing. Offset-backed owners still check UTF-8 on each observed slot.
+    pub(super) fn utf8_bytes_at(&self, row: usize) -> Result<Option<&[u8]>> {
+        if self.binary || row >= self.rows {
+            return Err(failed("UTF8 value access exceeds its prepared text domain"));
+        }
+        self.index(row)?
+            .map(|index| self.values.text_bytes(index))
             .transpose()
     }
 

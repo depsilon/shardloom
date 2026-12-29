@@ -1,7 +1,7 @@
 # Overall workload, December 22
 
-The [bound probe build](shared-bound-join-probes/README.md) is the
-current four-input reference. The [timing table](shared-bound-join-probes/timings.md)
+The [referenced labels build](shared-referenced-labels/README.md) is the
+current four-input reference. The [timing table](shared-referenced-labels/timings.md)
 covers all 111 statements per input, plus the 109 answers comparable
 across all four engines. Every row below keeps the original timing
 decision and links to its own parent and measurements.
@@ -99,11 +99,27 @@ decision and links to its own parent and measurements.
 | [Sampled group keys](shared-sampled-group-keys/README.md) | Scalar match fold | 4.959838 | 5.368258 | Retain |
 | [Small join intervals](shared-small-join-intervals/README.md) | Sampled group keys | 4.866686 | 5.271353 | Retain |
 | [Bound join probes](shared-bound-join-probes/README.md) | Small join intervals | 4.800388 | 5.206247 | Retain |
+| [Text domain reuse](shared-text-domain-reuse/README.md) | Bound join probes | 4.749571 | 5.153296 | Retain |
+| [Referenced labels](shared-referenced-labels/README.md) | Text domain reuse | 4.744859 | 5.148153 | Retain |
 
 ### CPU and parallelism
 
-The [bound probe build](shared-bound-join-probes/README.md) is the
-current reference. All 444 answers passed. Parquet saved 65.106 ms and
+The [referenced labels build](shared-referenced-labels/README.md)
+is the current reference. All 444 answers passed. The Parquet workflow
+saved 5.144 ms and the four inputs saved 148.683 ms. The
+[CPU check](worker-scaling-referenced-labels/README.md) verified 1,332
+answers. Four workers averaged 84.6% and automatic ten averaged 68.5%.
+The 16 mixed grouping calls used less CPU on every setting.
+
+The [text domain build](shared-text-domain-reuse/README.md)
+passed all 444 answers. The Parquet workflow saved
+52.951 ms and the four inputs saved 151.911 ms. The
+[CPU check](worker-scaling-text-domain-reuse/README.md) verified 1,332
+answers. Four workers averaged 84.6% and automatic ten averaged 67.6%.
+The 16 mixed grouping calls used less CPU on every setting.
+
+The [bound probe build](shared-bound-join-probes/README.md)
+passed all 444 answers. Parquet saved 65.106 ms and
 the four inputs saved 301.555 ms. The [CPU check](worker-scaling-bound-join-probes/README.md)
 verified all 1,332 answers. Four workers averaged 84.6% and automatic
 ten averaged 68.4%. The 60 larger joins used less CPU on every setting.
