@@ -93,6 +93,69 @@ impl<'a> Operand<'a> {
     }
 }
 
+/// Types and powers of ten are constant across a batch. Both readers validate
+/// the coefficient before arithmetic. Keep the scalar operation for a wide
+/// intermediate (which can still cancel exactly) or its original diagnostic.
+struct Arithmetic {
+    op: BinaryOp,
+    left_factor: i128,
+    right_factor: i128,
+    limit: u128,
+}
+
+impl Arithmetic {
+    fn bind(op: BinaryOp, lhs: &DType, rhs: &DType, dtype: &DType) -> Result<Option<Self>> {
+        let DType::Decimal(declared, _) = dtype else {
+            return Ok(None);
+        };
+        let left = scalar::decimal_operand(0, lhs)?;
+        let right = scalar::decimal_operand(0, rhs)?;
+        let (precision, scale) = left.arithmetic_type(op, right)?;
+        if declared.precision() != precision || u8::try_from(declared.scale()) != Ok(scale) {
+            return Ok(None);
+        }
+        // Multiplication produces the sum of the input scales directly.
+        let factor = |source: u8| {
+            if op == BinaryOp::Multiply {
+                1
+            } else {
+                10_i128.pow(u32::from(scale - source))
+            }
+        };
+        Ok(Some(Self {
+            op,
+            left_factor: factor(left.precision_scale().1),
+            right_factor: factor(right.precision_scale().1),
+            limit: 10_u128.pow(u32::from(precision)),
+        }))
+    }
+
+    #[inline]
+    fn apply(&self, x: i128, y: i128) -> Option<i128> {
+        let align = |value: i128, factor| {
+            if factor == 1 {
+                Some(value)
+            } else {
+                value.checked_mul(factor)
+            }
+        };
+        let value = match self.op {
+            BinaryOp::Multiply => x.checked_mul(y)?,
+            BinaryOp::Add | BinaryOp::Subtract => {
+                let a = align(x, self.left_factor)?;
+                let b = align(y, self.right_factor)?;
+                if self.op == BinaryOp::Add {
+                    a.checked_add(b)?
+                } else {
+                    a.checked_sub(b)?
+                }
+            }
+            _ => return None,
+        };
+        (value.unsigned_abs() < self.limit).then_some(value)
+    }
+}
+
 pub(super) fn binary(
     (left, lhs): (&KeyColumn, &DType),
     op: BinaryOp,
@@ -109,14 +172,9 @@ pub(super) fn binary(
     let (Some(a), Some(b)) = (Operand::bind(left, lhs), Operand::bind(right, rhs)) else {
         return Ok(None);
     };
-    let DType::Decimal(declared, _) = dtype else {
+    let Some(arithmetic) = Arithmetic::bind(op, lhs, rhs, dtype)? else {
         return Ok(None);
     };
-    let expected =
-        scalar::decimal_operand(0, lhs)?.arithmetic_type(op, scalar::decimal_operand(0, rhs)?)?;
-    if declared.precision() != expected.0 || u8::try_from(declared.scale()) != Ok(expected.1) {
-        return Ok(None);
-    }
     #[cfg(all(test, debug_assertions))]
     crate::local_primitives::native_relational_observation::record(|counts| {
         counts.expression_decimal_rows += rows as u64;
@@ -132,6 +190,9 @@ pub(super) fn binary(
             let (Some(x), Some(y)) = (a.read(row)?, b.read(row)?) else {
                 return Ok(None);
             };
+            if let Some(value) = arithmetic.apply(x, y) {
+                return Ok(Some(value));
+            }
             let value = scalar::decimal_operand(x, lhs)?
                 .checked_binary(op, scalar::decimal_operand(y, rhs)?)?;
             Ok(Some(value.value()))

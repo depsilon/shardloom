@@ -1,0 +1,381 @@
+//! Lend positions only after the ordinary join scheduler has sealed every
+//! restriction and build. The aggregate gets its keys from the match frame
+//! and evaluates its original measures on a narrow native projection.
+
+use super::super::super::BoundExpressions;
+use super::super::{
+    AggregateSpec, DType, ExpressionKind, Function, Measures, NativeExecutionContext,
+    NativeJoinAggregateWork, Node, NodeKind, Nullability, Origin, PipelineKind, Program,
+    ReservedVec, Result, Source, bind, failed, measure_bind::Inputs, position, position_dtype,
+    record_work,
+};
+use super::{Execution, Reduction};
+use crate::local_primitives::{
+    native_relational_matches::BoundKeys, native_relational_rows::Rows, vortex_error,
+};
+use crate::relational_query::VortexRelationalJoinKind as Kind;
+use vortex::array::{
+    ArrayRef, IntoArray, arrays::StructArray, dtype::FieldNames, validity::Validity,
+};
+
+pub(in super::super) struct Page {
+    columns: ReservedVec<(Origin, String)>,
+    outputs: ReservedVec<(usize, String)>,
+    expressions: Option<BoundExpressions>,
+}
+
+fn decimal(dtype: &DType) -> bool {
+    matches!(dtype, DType::Decimal(d, _) if crate::native_payload_schema::admitted_decimal(*d))
+}
+
+fn projection(node: &Node) -> (&Node, Option<&BoundExpressions>) {
+    match &node.kind {
+        NodeKind::Project { input, expressions } => (input, Some(expressions)),
+        NodeKind::Pipeline { input, stages } if stages.len() == 1 => match &stages[0].kind {
+            PipelineKind::Project(expressions) => (input, Some(expressions)),
+            _ => (node, None),
+        },
+        _ => (node, None),
+    }
+}
+
+fn supports_measures(spec: &AggregateSpec) -> bool {
+    !spec.group_names.is_empty()
+        && spec.measures.iter().any(|m| m.decimal_source.is_some())
+        && spec.measures.iter().all(|m| {
+            (matches!(m.function, Function::Sum | Function::Avg) && m.decimal_source.is_some()
+                || m.function == Function::Count)
+                && m.filter_column.is_none()
+                && m.secondary_column.is_none()
+                && m.selection.is_none()
+                && m.distinct_fields.is_empty()
+        })
+}
+
+impl Execution {
+    pub(in super::super::super) fn bind_projected(
+        &mut self,
+        node: &Node,
+        expected: &Node,
+        program: &Program,
+        filters: usize,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<()> {
+        if self.count_partial || self.stages.values.len() < 2 {
+            return Ok(());
+        }
+        let Some(spec) = program.plain_measures() else {
+            return Ok(());
+        };
+        if !supports_measures(spec) {
+            return Ok(());
+        }
+        let (source, expressions) = projection(node);
+        if !matches!(source.kind, NodeKind::Join { .. }) {
+            return Ok(());
+        }
+        let mut stages = ReservedVec::new(context.memory())?;
+        let Some((fact, origins)) = bind(source, &mut stages, true, context)? else {
+            return Ok(());
+        };
+        // Combined witnesses and post-join predicates keep their original
+        // owner. A frame must correspond to exactly one scheduled join.
+        if !std::ptr::eq(fact, expected)
+            || stages.values.len() != self.stages.values.len()
+            || stages
+                .values
+                .iter()
+                .zip(&self.stages.values)
+                .any(|(stage, active)| {
+                    stage.spec.kind != Kind::Inner
+                        || stage.spec.condition.is_some()
+                        || !active.join.lends_unrestricted_positions()
+                })
+        {
+            return Ok(());
+        }
+
+        let Some((page, Inputs { groups, measures })) =
+            Page::bind(node, source, expressions, &origins.values, spec, context)?
+        else {
+            return Ok(());
+        };
+        let Some(mut dimensions) =
+            ReservedVec::try_with_capacity(context.memory(), stages.values.len())?
+        else {
+            return Ok(());
+        };
+        for (index, (stage, active)) in stages.values.iter().zip(&self.stages.values).enumerate() {
+            let fields = if stage.spec.needs_build_columns() {
+                stage.right.fields.as_slice()
+            } else {
+                &[]
+            };
+            let batches = active
+                .join
+                .right_table()
+                .batches()
+                .map(|(_, batch)| &batch.array);
+            let Some(owner) = Source::try_new(fields, &batches, context, |column| {
+                measures.required.values.contains(&Origin {
+                    source: index + 1,
+                    column,
+                })
+            })?
+            else {
+                return Ok(());
+            };
+            // A carried build key is observed at every intervening join.
+            // Keep ordinary pages if even one such key would have to be
+            // selected and validated again at the terminal aggregate.
+            if index + 1 < stages.values.len()
+                && !lendable_groups(
+                    &groups.values,
+                    index + 1,
+                    &owner,
+                    active.join.right_table().rows(),
+                )
+            {
+                return Ok(());
+            }
+            dimensions.values.push(owner);
+        }
+        for (stage, active) in stages.values.into_iter().zip(&mut self.stages.values) {
+            active.keys = stage.probe;
+            active.validation = stage.validation;
+        }
+        self.position_plan = true;
+        self.reduction = Some(Reduction {
+            dimensions,
+            groups,
+            measures,
+            page: Some(page),
+            dtype: DType::struct_(node.fields.clone(), Nullability::NonNullable),
+        });
+        record_work(
+            context,
+            NativeJoinAggregateWork {
+                chains_considered: 1,
+                probe_filters_pushed: u64::try_from(filters).unwrap_or(u64::MAX),
+                ..Default::default()
+            },
+        )
+    }
+}
+
+/// Borrowed keys can be reindexed through a chain with only an extent check.
+/// A selected owner is useful for its final frame, never for its parent.
+pub(super) fn lendable_groups(
+    groups: &[Origin],
+    source: usize,
+    owner: &Source,
+    rows: usize,
+) -> bool {
+    groups
+        .iter()
+        .filter(|group| group.source == source)
+        .all(|group| owner.validated(group.column, rows).is_some())
+}
+
+impl Page {
+    fn bind(
+        node: &Node,
+        source: &Node,
+        expressions: Option<&BoundExpressions>,
+        origins: &[Origin],
+        spec: &AggregateSpec,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Option<(Self, Inputs)>> {
+        if expressions.is_some_and(|exprs| exprs.len() != node.fields.len())
+            || spec
+                .measures
+                .iter()
+                .filter_map(|m| m.column.as_deref())
+                .any(|name| position(node, name).is_none())
+        {
+            return Ok(None);
+        }
+        let mut groups = ReservedVec::with_capacity(context.memory(), spec.group_names.len())?;
+        for name in spec.group_names.iter() {
+            let Some(index) = position(node, name) else {
+                return Ok(None);
+            };
+            let dtype = &node.fields[index].1;
+            let column = if let Some(exprs) = expressions {
+                let ExpressionKind::Column(column) = &exprs[index].kind else {
+                    return Ok(None);
+                };
+                column
+            } else {
+                name
+            };
+            let Some(pos) = position(source, column) else {
+                return Ok(None);
+            };
+            if *dtype != source.fields[pos].1
+                || !(position_dtype(dtype)
+                    || decimal(dtype)
+                    || crate::native_temporal::accepts_all_storage_values(dtype))
+            {
+                return Ok(None);
+            }
+            groups.values.push(origins[pos]);
+        }
+        let mut measures = Measures::new(context)?;
+        let mut page = Page {
+            columns: ReservedVec::new(context.memory())?,
+            outputs: ReservedVec::new(context.memory())?,
+            expressions: expressions.cloned(),
+        };
+        for (i, (name, dtype)) in node.fields.iter().enumerate() {
+            let used = spec
+                .measures
+                .iter()
+                .any(|m| m.column.as_ref() == Some(name));
+            if let Some(exprs) = expressions {
+                let expr = &exprs[i];
+                if !used && matches!(expr.kind, ExpressionKind::Column(_)) {
+                    continue;
+                }
+                // Never drop an unused computation or renumber a reference
+                // to an earlier projection output.
+                if !decimal(dtype) || expr.has_descendant_reuse() {
+                    return Ok(None);
+                }
+                let mut supported = true;
+                expr.visit_columns(&mut |field| {
+                    supported &= page.add(source, origins, field)?;
+                    Ok(())
+                })?;
+                if !supported {
+                    return Ok(None);
+                }
+                page.outputs.push((i, name.clone()))?;
+            } else if used && !page.add(source, origins, name)? {
+                return Ok(None);
+            }
+        }
+        if page.columns.values.is_empty() {
+            return Ok(None);
+        }
+        for (origin, _) in &page.columns.values {
+            measures.required.push(*origin)?;
+        }
+        Ok(Some((page, Inputs { groups, measures })))
+    }
+
+    fn add(&mut self, source: &Node, origins: &[Origin], name: &str) -> Result<bool> {
+        let Some(index) = position(source, name) else {
+            return Ok(false);
+        };
+        if !decimal(&source.fields[index].1) {
+            return Ok(false);
+        }
+        if !self.columns.values.iter().any(|(_, field)| field == name) {
+            self.columns.push((origins[index], name.to_owned()))?;
+        }
+        Ok(true)
+    }
+
+    pub(super) fn evaluate(
+        &self,
+        keys: &BoundKeys<'_>,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<ArrayRef> {
+        let mut columns = ReservedVec::with_capacity(context.memory(), self.columns.values.len())?;
+        for (origin, _) in &self.columns.values {
+            columns.values.push(keys.matched_decimal(*origin)?);
+        }
+        let input = assemble(&self.columns.values, columns, keys.len())?;
+        let Some(expressions) = &self.expressions else {
+            return Ok(input);
+        };
+        let mut outputs = ReservedVec::with_capacity(context.memory(), self.outputs.values.len())?;
+        for (i, _) in &self.outputs.values {
+            outputs
+                .values
+                .push(expressions[*i].evaluate(&input, context)?);
+        }
+        assemble(&self.outputs.values, outputs, keys.len())
+    }
+}
+
+fn assemble<T>(
+    fields: &[(T, String)],
+    columns: ReservedVec<ArrayRef>,
+    rows: usize,
+) -> Result<ArrayRef> {
+    if fields.len() != columns.values.len() {
+        return Err(failed("matched measure column count changed"));
+    }
+    let (columns, _ownership) = columns.into_parts();
+    StructArray::try_new(
+        fields
+            .iter()
+            .map(|(_, name)| name.as_str())
+            .collect::<FieldNames>(),
+        columns,
+        rows,
+        Validity::NonNullable,
+    )
+    .map(IntoArray::into_array)
+    .map_err(vortex_error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::resident_session::ResidentVortexSession;
+    use shardloom_exec::compute_pool::CancellationToken;
+    use vortex::array::{
+        arrays::{DecimalArray, ExtensionArray, PrimitiveArray},
+        dtype::DecimalDType,
+    };
+    use vortex::extension::datetime::{Date, TimeUnit};
+
+    #[test]
+    fn only_repeated_group_keys_need_borrowable_storage_on_this_source() {
+        let instant = ExtensionArray::new(
+            Date::new(TimeUnit::Days, Nullability::Nullable).erased(),
+            PrimitiveArray::from_option_iter([Some(-1_i32), None, Some(2)]).into_array(),
+        )
+        .into_array();
+        let amount = DecimalArray::from_option_iter(
+            [Some(17_i128), Some(-33), None],
+            DecimalDType::new(20, 2),
+        )
+        .into_array();
+        let fields = [
+            ("day".to_owned(), instant.dtype().clone()),
+            ("price".to_owned(), amount.dtype().clone()),
+        ];
+        let batch = StructArray::from_fields(&[("day", instant), ("price", amount)])
+            .unwrap()
+            .into_array();
+        let session = ResidentVortexSession::new(1 << 20, 1).unwrap();
+        session
+            .with_native_execution_context(&CancellationToken::default(), |context| {
+                let batches = [&batch, &batch].into_iter();
+                let source = Source::try_new(&fields, &batches, context, |_| false)?.unwrap();
+                let day = Origin {
+                    source: 1,
+                    column: 0,
+                };
+                let amount = Origin {
+                    source: 1,
+                    column: 1,
+                };
+                let other = Origin {
+                    source: 0,
+                    column: 1,
+                };
+                assert!(lendable_groups(&[day, other], 1, &source, 6));
+                assert!(!lendable_groups(&[day], 1, &source, 5));
+                assert!(!lendable_groups(&[day, amount], 1, &source, 6));
+                assert!(!lendable_groups(&[other], 0, &source, 6));
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+    }
+}

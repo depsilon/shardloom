@@ -361,6 +361,7 @@ impl<'a> Plan<'a> {
         let (input, try_workers) =
             self.probe_input(prepared, (direct, &filters), spec, context, batch_rows);
         let reduction = Reduction {
+            page: None,
             dimensions,
             groups: self.groups,
             measures: self.measures,
@@ -464,6 +465,17 @@ impl<'a> Plan<'a> {
 }
 
 impl Execution {
+    pub(super) fn record_matches(
+        &self,
+        context: &NativeExecutionContext<'_>,
+        work: NativeJoinAggregateWork,
+    ) -> Result<()> {
+        if self.position_plan {
+            record_work(context, work)?;
+        }
+        Ok(())
+    }
+
     /// All probes use the same worker and completion barriers. Only a
     /// position plan owes a direct-aggregation work report.
     #[allow(clippy::too_many_arguments)]
@@ -490,10 +502,7 @@ impl Execution {
             move |state, array, ctx, rows| {
                 let mut work = NativeJoinAggregateWork::default();
                 worker.consume(state, array, ctx, rows, &mut work)?;
-                if worker.position_plan {
-                    record_work(ctx, work)?;
-                }
-                Ok(())
+                worker.record_matches(ctx, work)
             },
         )?;
         let super::group_completion::Reduction::Single(mut aggregate) = reduced else {

@@ -59,6 +59,61 @@ class OverallWorkloadTests(unittest.TestCase):
                 table = capacity_table(requests)
                 self.assertIn(table, (folder / "README.md").read_text())
 
+    def test_tpch_priorities_use_the_retained_build_and_weighted_cpu(self):
+        root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
+        with (root / "shared-completed-total-ranking" / "cases.csv").open(newline="") as file:
+            cases = [row for row in csv.DictReader(file) if row["family"] == "TPC-H"]
+        with (root / "worker-scaling-completed-total-ranking" / "requests.csv").open(newline="") as file:
+            calls = [row for row in csv.DictReader(file) if row["family"] == "TPC-H"]
+        queries = {f"q{number:02d}" for number in range(1, 23)}
+        self.assertCountEqual([row["case"] for row in cases], queries)
+        widths = {"one": "1", "four": "4", "auto": "10"}
+        formats = ["Parquet", "Direct Vortex", "ORC", "Arrow IPC"]
+        self.assertCountEqual(
+            [(r["case"], r["format"], r["policy"], r["lanes"], r["status"]) for r in calls],
+            [(q, f, p, w, "pass") for q in queries for f in formats for p, w in widths.items()],
+        )
+        engines = ["ShardLoom", "Vortex", "ORC", "IPC"]
+        self.assertTrue(all(r[f"{e}_status"] == "pass" for r in cases for e in engines))
+
+        def utilization(keys, policy, clock="sql_to_arrow"):
+            selected = [r for r in calls if r["case"] in keys and r["policy"] == policy]
+            cpu = sum(int(r[f"{clock}_process_ns"]) for r in selected)
+            wall = sum(int(r[f"{clock}_wall_ns"]) * int(r["lanes"]) for r in selected)
+            return f"{100 * cpu / wall:.1f}%"
+
+        def times(keys):
+            return [sum(int(r[f"{e}_engine_ns"]) for r in cases if r["case"] in keys)
+                    for e in engines]
+
+        text = (root / "shared-typed-group-merges" / "tpch.md").read_text()
+        ranking = []
+        for query in sorted(queries, key=lambda q: -sum(times({q}))) + ["All 22"]:
+            keys = queries if query == "All 22" else {query}
+            values = times(keys)
+            fields = [query if keys == queries else query.upper()]
+            fields.extend(f"{n / 1e6:,.3f}" for n in [sum(values), *values])
+            fields.extend([utilization(keys, "four"), utilization(keys, "auto"),
+                           utilization(keys, "auto", "collect")])
+            ranking.append("| " + " | ".join(fields) + " |")
+        self.assertEqual(text.splitlines()[-len(ranking):], ranking)
+
+        seen = []
+        for row in text.splitlines():
+            if not row.startswith("| "):
+                continue
+            fields = row.strip("| ").split(" | ")
+            if len(fields) != 6 or not fields[1][0].isdigit():
+                continue
+            keys = ["q" + index for index in fields[1].split(", ")]
+            seen.extend(keys)
+            ns = sum(times(keys))
+            self.assertEqual(fields[2:], [
+                f"{ns / 1e9:.3f}", f"{100 * ns / sum(times(queries)):.1f}%",
+                utilization(keys, "four"), utilization(keys, "auto"),
+            ])
+        self.assertCountEqual(seen, queries)
+
     def test_cpu_scaling_pairs_by_input_and_budget_and_uses_weighted_clocks(self):
         from query_surface.overall_workload.cpu.scaling import breakdown, paired
 
@@ -1349,6 +1404,42 @@ if loaded:
                 "Vortex": (7_984_158_503, 8_510_163_872),
                 "ORC": (6_550_408_416, 6_943_394_463),
                 "IPC": (4_088_725_876, 4_477_232_585),
+            }),
+            ("shared-completed-total-ranking", "shared-typed-group-merges", "drop", {
+                "ShardLoom": (4_703_826_170, 5_112_223_163),
+                "Vortex": (8_006_738_498, 8_538_773_756),
+                "ORC": (6_597_201_959, 6_998_161_541),
+                "IPC": (4_095_932_956, 4_494_204_589),
+            }),
+            ("shared-completed-total-ranking", "shared-ordering-candidate-masks", "drop", {
+                "ShardLoom": (4_675_467_332, 5_086_853_542),
+                "Vortex": (8_031_924_206, 8_562_701_625),
+                "ORC": (6_574_026_500, 6_964_913_996),
+                "IPC": (4_134_083_327, 4_524_319_994),
+            }),
+            ("shared-completed-total-ranking", "shared-joined-measure-pages", "retain", {
+                "ShardLoom": (4_656_422_754, 5_060_688_371),
+                "Vortex": (8_202_648_081, 8_727_224_790),
+                "ORC": (6_551_252_212, 6_942_995_411),
+                "IPC": (4_158_841_792, 4_548_418_290),
+            }),
+            ("shared-joined-measure-pages", "shared-shared-selected-value-validation", "drop", {
+                "ShardLoom": (4_702_479_383, 5_106_134_087),
+                "Vortex": (8_198_190_831, 8_723_200_748),
+                "ORC": (6_582_601_286, 6_971_148_907),
+                "IPC": (4_108_391_749, 4_497_422_417),
+            }),
+            ("shared-joined-measure-pages", "shared-joined-key-ownership", "drop", {
+                "ShardLoom": (4_731_713_460, 5_140_900_214),
+                "Vortex": (8_195_237_706, 8_720_020_706),
+                "ORC": (6_623_310_875, 7_021_198_455),
+                "IPC": (4_122_509_202, 4_522_431_207),
+            }),
+            ("shared-joined-measure-pages", "shared-bound-decimal-arithmetic", "retain", {
+                "ShardLoom": (4_615_197_876, 5_025_451_663),
+                "Vortex": (8_058_928_665, 8_584_939_630),
+                "ORC": (6_509_004_994, 6_900_143_749),
+                "IPC": (4_008_637_293, 4_401_704_916),
             }),
         ]:
             with self.subTest(trial=name):

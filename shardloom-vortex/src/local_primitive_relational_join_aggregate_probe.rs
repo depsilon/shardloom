@@ -12,7 +12,11 @@ use crate::local_primitives::{
     native_relational_matches::{Frame, Input, ProbeRows},
 };
 
+#[path = "local_primitive_relational_join_measure_page.rs"]
+mod page;
+
 pub(super) struct Reduction {
+    pub(super) page: Option<page::Page>,
     pub(super) dimensions: ReservedVec<Source>,
     pub(super) groups: ReservedVec<Origin>,
     pub(super) measures: Measures,
@@ -299,10 +303,21 @@ impl Reduction {
             )?;
             return Ok(None);
         }
-        let Some(fact) = Source::try_new(fields, &std::iter::once(&array), context, |_| false)?
+        let Some(fact) = Source::try_new(fields, &std::iter::once(&array), context, |column| {
+            self.page.is_some()
+                && self
+                    .measures
+                    .required
+                    .values
+                    .contains(&Origin { source: 0, column })
+        })?
         else {
             return Ok(Some(array));
         };
+        if self.page.is_some() && !page::lendable_groups(&self.groups.values, 0, &fact, array.len())
+        {
+            return Ok(Some(array));
+        }
         work.merge(NativeJoinAggregateWork {
             source_batches_direct: 1,
             ..Default::default()
@@ -383,7 +398,16 @@ impl Reduction {
                     .map_err(|_| failed("direct join row count overflow"))?;
                 record_matches(work, 1, rows, validation.len(), terminal)?;
                 let input = input.bind_keys()?;
-                if terminal {
+                if let Some(page) = self.page.as_ref().filter(|_| terminal) {
+                    let values = page.evaluate(&input, context)?;
+                    aggregate.consume_projected_matches(
+                        &input,
+                        &values,
+                        &self.dtype,
+                        context,
+                        batch_rows,
+                    )
+                } else if terminal {
                     aggregate.consume_matches(
                         &input,
                         &self.measures,

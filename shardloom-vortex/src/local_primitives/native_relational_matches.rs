@@ -304,6 +304,10 @@ impl<'a> Input<'a> {
                             context,
                         )?;
                         selected_values(&selected, None, context)?
+                    } else if matches!(array.dtype(), DType::Decimal(..) | DType::Extension(_)) {
+                        let selected =
+                            super::native_payload::take(&array, indices, array.dtype(), context)?;
+                        selected_values(&selected, None, context)?
                     } else {
                         selected_values(&array, positions, context)?
                     };

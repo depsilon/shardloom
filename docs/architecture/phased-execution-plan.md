@@ -288,13 +288,12 @@ That ledger preserves earlier results, decisions and exceptions.
 
 #### CPU, shared execution and Vortex work queue
 
-**Current task — merging partial groups.** The
-[ranking trial](../benchmarks/overall-workload-2026-12-22/shared-completed-total-ranking/README.md)
-reduced the number of completed groups passed to the final sorter.
-Test whether the shared merge can resolve integer keys directly and
-combine typed states without rebuilding each partial. Check partial
-overlap, NULLs, skew, later overflows and pressure. Then check how
-many rows enter the full comparator on bounded sorts.
+**Current task — sharing lookup work across join workers.** The
+[batch arithmetic and key checks](../benchmarks/overall-workload-2026-12-22/shared-bound-decimal-arithmetic/README.md)
+resolved the joined measure regression across the four inputs.
+Check signed membership, counted matches and extrema from scan to
+probe. Then revisit repeated summaries and filters using the
+[TPC-H ranking](../benchmarks/overall-workload-2026-12-22/shared-typed-group-merges/tpch.md).
 Sections 4 and 5 apply throughout.
 Keep reader-specific policy consolidation last. Continue to use shared
 capabilities for every operator change.
@@ -322,7 +321,7 @@ fixed so older evidence continues to point to the same investigation.
 | --- | --- | --- |
 | 2 | [Join handoff to grouping and ordered prefixes](#2-joins-and-repeated-reads) | Retained. A sealed build serves position and assembled pages with one unmatched tail. |
 | 3 | [Shared reads and membership](#2-joins-and-repeated-reads) | Retained for compatible probes and verified overlapping reads. Check residual reads with each consuming operator. |
-| 4 | [Remaining operator families](#3-remaining-operator-families) | Active. Check typed partials and remapping, then bounded sorting. Rank by cost and worker imbalance. |
+| 4 | [Remaining operator families](#3-remaining-operator-families) | Active. Test signed join summaries, repeated lookups and filters. |
 | 5 | [CPU scheduling and memory](#4-cpu-scheduling-and-ordered-output) | Overlap useful work under one grant. Preserve the first error and return all credits on early termination. |
 | 6 | [Universal I/O through multiple sinks](#5-worker-settings-and-whole-workload-acceptance) | Verify one execution, last-owner release and readback of every requested output. |
 | 7 | [Shared requests after CPU acceptance](#6-shared-requests-after-cpu-acceptance) | One bound plan serves equivalent declarations and public entry points. |
@@ -332,15 +331,15 @@ fixed so older evidence continues to point to the same investigation.
 | Separate | [Previously tested work](#previously-tested-work) | Keep decisions, evidence and exceptions separate from open tasks. |
 
 **First priority within item 20 — measured CPU use and worker scaling.**
-The [retained build](../benchmarks/overall-workload-2026-12-22/shared-completed-total-ranking/README.md)
-is `47450444d`. The [separate CPU check](../benchmarks/overall-workload-2026-12-22/worker-scaling-completed-total-ranking/README.md)
+The [retained build](../benchmarks/overall-workload-2026-12-22/shared-bound-decimal-arithmetic/README.md)
+is `dc9cd4d93`. The [separate CPU check](../benchmarks/overall-workload-2026-12-22/worker-scaling-bound-decimal-arithmetic/README.md)
 verified 1,332 answers. The target remains open for both settings.
 
 | Scope | Four workers | Automatic with ten available |
 | --- | ---: | ---: |
-| All requests | 84.7% | 68.6% |
-| Outside TPC-H | 84.7% | 68.7% |
-| Including session setup | 83.1% | 66.5% |
+| All requests | 84.5% | 68.3% |
+| Outside TPC-H | 84.6% | 68.7% |
+| Including session setup | 82.8% | 66.2% |
 
 Use all 111 requests on each of Parquet, direct Vortex, ORC and Arrow IPC.
 Divide total process CPU by total SQL-through-Arrow elapsed time and
@@ -348,7 +347,7 @@ then by the requested or available workers. Keep a one-worker control.
 Never lower the denominator, spin or repeat work to raise the percentage.
 A shorter run with lower CPU cost can still leave the target open.
 
-The largest [automatic shortfalls by family](../benchmarks/overall-workload-2026-12-22/worker-scaling-completed-total-ranking/README.md#cpu-use-by-family-and-input)
+The largest [automatic shortfalls by family](../benchmarks/overall-workload-2026-12-22/worker-scaling-bound-decimal-arithmetic/README.md#cpu-use-by-family-and-input)
 are TPC-H, lookups, grouping, joins and Top-K. TPC-H mixes operators.
 Start with the shared work behind those families. Shortfalls hold CPU
 cost fixed and cannot predict savings. Check the [111-call decision](../skills/benchmarking.md#overall-parquet-workload-from-december-22)
@@ -486,8 +485,8 @@ here with the measurement or correctness failure that prompted it.
 ##### 3. Remaining operator families
 
 - [ ] **Rank remaining work by lost capacity and cost per answer (7, 8, 10–14).**
-  Use the [CPU family table](../benchmarks/overall-workload-2026-12-22/worker-scaling-completed-total-ranking/README.md#cpu-use-by-family-and-input)
-  together with the [matched workflow differences](../benchmarks/overall-workload-2026-12-22/shared-completed-total-ranking/timings.md#where-to-investigate-first).
+  Use the [CPU family table](../benchmarks/overall-workload-2026-12-22/worker-scaling-bound-decimal-arithmetic/README.md#cpu-use-by-family-and-input)
+  together with the [matched workflow differences](../benchmarks/overall-workload-2026-12-22/shared-bound-decimal-arithmetic/timings.md#where-to-investigate-first).
   Gaps refer to entire requests. A low percentage on a metadata answer
   can be correct. A high percentage accompanied by extra work can be a loss.
   - **Execution checklist**
@@ -530,6 +529,29 @@ here with the measurement or correctness failure that prompted it.
     - [x] [Rank completed groups before copying their payloads](../benchmarks/overall-workload-2026-12-22/shared-completed-total-ranking/README.md).
       The final sorter took 20 rows instead of 31,019 for Q10 on inputs
       with counters. Keep full validation, late updates and stable ties.
+    - [x] [Typed group merges across shifted keys](../benchmarks/overall-workload-2026-12-22/shared-typed-group-merges/README.md).
+      The direct integer remap and typed merge passed the independent
+      controls. Drop the trial after a slower overall result.
+    - [x] [Bounded ordering masks on exact keys](../benchmarks/overall-workload-2026-12-22/shared-ordering-candidate-masks/README.md).
+      Tested exact leading-key masks across four inputs. The 36 ordering
+      calls saved 46.120 ms of engine work, but the full Parquet workflow
+      rose 15.593 ms. Dropped.
+    - [x] [Joined measure pages](../benchmarks/overall-workload-2026-12-22/shared-joined-measure-pages/README.md).
+      Parquet saved 10.572 ms on the full decision. Q03 and Q10 added
+      255.033 ms of engine work across four inputs. Retain the measured
+      parent and check the regression before integration.
+    - [x] [Selected value validation](../benchmarks/overall-workload-2026-12-22/shared-shared-selected-value-validation/README.md).
+      All 444 answers passed. Q03 and Q10 recovered 160.596 ms
+      across four inputs. Parquet lost 45.446 ms on the decision.
+      Drop the trial and check eligibility for carried keys.
+    - [x] [Grouped join payload admission](../benchmarks/overall-workload-2026-12-22/shared-joined-key-ownership/README.md).
+      All 444 answers passed. Q03 and Q10 saved 240.687 ms
+      across four inputs. Parquet lost 80.212 ms on the decision.
+      Drop the trial and isolate the carried key checks.
+    - [x] [Bound decimal arithmetic](../benchmarks/overall-workload-2026-12-22/shared-bound-decimal-arithmetic/README.md).
+      All 444 answers and 1,332 worker checks passed. The
+      four-input engine total fell 377.396 ms. Q03 and Q10 together
+      finished below the pre-integration reference. Release the hold.
     - [ ] **Residual lookups and filters.** Clustered and scattered
       selection checks passed. Compare cold and reused reads and count
       independent probes under the same worker and memory grant. Keep

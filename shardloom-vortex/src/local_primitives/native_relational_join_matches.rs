@@ -173,6 +173,10 @@ impl Join<'_> {
             && (self.spec.short_circuit() == self.summary.is_some())
     }
 
+    pub(in crate::local_primitives) fn lends_unrestricted_positions(&self) -> bool {
+        self.supplies_positions() && self.coverage.is_none()
+    }
+
     /// Only a unique index allows eliding the duplicate iterator or
     /// assuming a one-to-one upper bound on a probe range.
     pub(in crate::local_primitives) fn at_most_one_position(&self) -> bool {

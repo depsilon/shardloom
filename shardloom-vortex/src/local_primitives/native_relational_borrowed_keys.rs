@@ -23,8 +23,9 @@ use std::ops::Range;
 use vortex::array::{
     ArrayRef, VortexSessionExecute as _,
     arrays::{
-        Bool, Dict, Primitive, VarBin, VarBinView,
+        Bool, Dict, Extension, Primitive, VarBin, VarBinView,
         dict::DictArraySlotsExt as _,
+        extension::ExtensionArrayExt as _,
         varbin::{VarBinArrayExt as _, VarBinArraySlotsExt as _},
         varbinview::VarBinViewArrayExt as _,
     },
@@ -164,6 +165,73 @@ impl KeyColumn {
         })))
     }
 
+    fn borrow_numbers(
+        leaf: &ArrayRef,
+        range: Range<usize>,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Option<NativeNumericOwner>> {
+        let mut execution = context.native_session().create_execution_ctx();
+        let Some(values) = leaf.as_opt::<Primitive>() else {
+            return Ok(None);
+        };
+        if values.ptype() == PType::F16
+            || !resident_validity(&values.validity().map_err(vortex_error)?)
+        {
+            return Ok(None);
+        }
+        let selected = resident_slice(values, range)?
+            .ok_or_else(|| failed("resident primitive slice declined"))?;
+        let values = NativeNumericOwner::new_with_float_policy(
+            selected
+                .as_opt::<Primitive>()
+                .ok_or_else(|| failed("resident primitive slice changed encoding"))?
+                .into_owned(),
+            &mut execution,
+            context.float_policy(),
+        )?;
+        Ok(Some(values))
+    }
+
+    /// Preserve the key's logical unit and validity. Only an exact resident
+    /// storage view with an unrestricted tick domain can validate by bounds.
+    fn borrow_temporal(
+        leaf: &ArrayRef,
+        range: Range<usize>,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Option<Self>> {
+        let DType::Extension(ext) = leaf.dtype() else {
+            return Ok(None);
+        };
+        let Some(dtype) = crate::native_temporal::temporal_dtype(leaf.dtype()) else {
+            return Ok(None);
+        };
+        let Some(width) = crate::native_temporal::unrestricted_storage(&dtype) else {
+            return Ok(None);
+        };
+        let Some(extension) = leaf.as_opt::<Extension>() else {
+            return Ok(None);
+        };
+        let storage = extension.storage_array();
+        if storage.len() != leaf.len()
+            || storage.dtype() != ext.storage_dtype()
+            || !matches!(storage.dtype(), DType::Primitive(p, _) if *p == width)
+        {
+            return Ok(None);
+        }
+        let Some((physical, span)) = resident_leaf(storage) else {
+            return Ok(None);
+        };
+        if physical.dtype() != storage.dtype()
+            || span.len() != storage.len()
+            || range.end > span.len()
+        {
+            return Ok(None);
+        }
+        let range = span.start + range.start..span.start + range.end;
+        Ok(Self::borrow_numbers(&physical, range, context)?
+            .map(|values| Self::temporal(values, dtype)))
+    }
+
     /// This admission performs no value scan, dictionary-code scan, decode or
     /// deferred provider evaluation. A NULL parent cannot be silently ignored:
     /// callers pass the logical field, including its mask, to this method.
@@ -178,30 +246,16 @@ impl KeyColumn {
         if !leaf.is_host() {
             return Ok(None);
         }
-        let mut execution = context.native_session().create_execution_ctx();
         let column = match array.dtype() {
             DType::Null => Self::Null(array.len()),
             DType::Primitive(..) => {
-                let Some(values) = leaf.as_opt::<Primitive>() else {
-                    return Ok(None);
-                };
-                if values.ptype() == PType::F16
-                    || !resident_validity(&values.validity().map_err(vortex_error)?)
-                {
-                    return Ok(None);
-                }
-                let selected = resident_slice(values, range)?
-                    .ok_or_else(|| failed("resident primitive slice declined"))?;
-                Self::Numeric(NativeNumericOwner::new_with_float_policy(
-                    selected
-                        .as_opt::<Primitive>()
-                        .ok_or_else(|| failed("resident primitive slice changed encoding"))?
-                        .into_owned(),
-                    &mut execution,
-                    context.float_policy(),
-                )?)
+                return Ok(Self::borrow_numbers(&leaf, range, context)?.map(Self::Numeric));
+            }
+            DType::Extension(_) if leaf.dtype() == array.dtype() && range.len() == array.len() => {
+                return Self::borrow_temporal(&leaf, range, context);
             }
             DType::Bool(_) => {
+                let mut execution = context.native_session().create_execution_ctx();
                 let Some(values) = leaf.as_opt::<Bool>() else {
                     return Ok(None);
                 };
@@ -294,10 +348,14 @@ impl KeyColumn {
         }
         Ok(match self.raw_cell(row)? {
             super::Cell::Null => Value::Null,
-            super::Cell::NegativeInteger(value) => Value::Int(value),
+            super::Cell::NegativeInteger(value)
+            | super::Cell::Timestamp(value)
+            | super::Cell::Temporal(value) => Value::Int(value),
             super::Cell::NonnegativeInteger(value) => Value::UInt(value),
             super::Cell::Float(bits) => Value::Float(f64::from_bits(bits)),
             super::Cell::Boolean(value) => Value::Bool(value),
+            super::Cell::Decimal(value, dtype) => Value::Decimal(value, dtype),
+            super::Cell::Date(value) => Value::Int(i64::from(value)),
             _ => return Err(failed("borrowed group value has an unadmitted domain")),
         })
     }

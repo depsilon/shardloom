@@ -437,14 +437,7 @@ impl KeyColumn {
                     return Err(failed("temporal execution changed row count"));
                 }
                 let values = numeric_owner(&storage, context, float_policy)?;
-                match dtype.kind() {
-                    shardloom_core::temporal::TemporalKind::Date32 => Self::Date(values),
-                    shardloom_core::temporal::TemporalKind::Timestamp {
-                        unit: shardloom_core::temporal::TemporalUnit::Microseconds,
-                        timezone: None,
-                    } => Self::Timestamp(values),
-                    _ => Self::Temporal { values, dtype },
-                }
+                Self::temporal(values, dtype)
             }
             _ => {
                 return Err(failed(
@@ -454,6 +447,20 @@ impl KeyColumn {
         };
         cancellation.check()?;
         Ok(column)
+    }
+
+    fn temporal(
+        values: NativeNumericOwner,
+        dtype: shardloom_core::temporal::TemporalDType,
+    ) -> Self {
+        match dtype.kind() {
+            shardloom_core::temporal::TemporalKind::Date32 => Self::Date(values),
+            shardloom_core::temporal::TemporalKind::Timestamp {
+                unit: shardloom_core::temporal::TemporalUnit::Microseconds,
+                timezone: None,
+            } => Self::Timestamp(values),
+            _ => Self::Temporal { values, dtype },
+        }
     }
 
     pub(super) fn len(&self) -> usize {

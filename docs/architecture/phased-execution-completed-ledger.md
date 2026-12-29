@@ -23,6 +23,51 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 bound decimal arithmetic on December 29
+
+- [x] [Bound decimal arithmetic](../benchmarks/overall-workload-2026-12-22/shared-bound-decimal-arithmetic/README.md).
+  All 444 answers passed. The Parquet workflow saved 35.237 ms.
+  Q01 improved on all four inputs. Release the integration hold.
+  The [CPU check](../benchmarks/overall-workload-2026-12-22/worker-scaling-bound-decimal-arithmetic/README.md)
+  verified 1,332 answers. Four workers averaged 84.5% and automatic ten
+  averaged 68.3%. Both settings remain below 90%.
+
+#### Item 20 grouped join payload admission on December 29
+
+- [x] [Grouped join payload admission](../benchmarks/overall-workload-2026-12-22/shared-joined-key-ownership/README.md).
+  All 444 answers passed. Q03 and Q10 recovered 240.687 ms.
+  Drop the trial after an 80.212 ms Parquet workflow loss.
+
+#### Item 20 selected value validation on December 29
+
+- [x] [Shared selected value validation](../benchmarks/overall-workload-2026-12-22/shared-shared-selected-value-validation/README.md).
+  All 444 answers passed. Q03 and Q10 saved 160.596 ms across four
+  inputs. Drop the trial after a 45.446 ms Parquet workflow loss.
+
+#### Item 20 joined measure pages on December 29
+
+- [x] [Joined measure pages](../benchmarks/overall-workload-2026-12-22/shared-joined-measure-pages/README.md).
+  All 444 answers passed. The Parquet workflow fell by 10.572 ms.
+  Q03 and Q10 added 255.033 ms of engine work across the four inputs.
+  Hold integration for the selected-field checks.
+  The [CPU check](../benchmarks/overall-workload-2026-12-22/worker-scaling-joined-measure-pages/README.md)
+  verified 1,332 answers. Four workers averaged 84.5% and automatic ten
+  averaged 68.2%. Both settings remain below 90%.
+
+#### Item 20 bounded ordering masks on exact keys on December 29
+
+- [x] [Ordering candidate masks](../benchmarks/overall-workload-2026-12-22/shared-ordering-candidate-masks/README.md).
+  All 444 answers passed. The 36 ordering calls saved 46.120 ms in the
+  engine, but the complete Parquet workflow rose 15.593 ms. Dropped.
+
+#### Item 20 typed group merges across shifted keys on December 29
+
+- [x] [Typed group merges](../benchmarks/overall-workload-2026-12-22/shared-typed-group-merges/README.md).
+  All 444 answers passed. The 111 Parquet workflows took 40.963 ms
+  longer. Ranked accounts gained 22.445 ms across four inputs, but
+  single and paired keys took 12.746 ms more. Drop the trial and
+  keep ranking by completed totals.
+
 #### Item 20 ranking by completed group totals on December 29
 
 - [x] [Completed totals](../benchmarks/overall-workload-2026-12-22/shared-completed-total-ranking/README.md).
