@@ -78,7 +78,7 @@ use output::Coverage;
 mod matches;
 #[path = "native_relational_join_witnesses.rs"]
 mod witnesses;
-pub(super) use matches::{BuildRows, NullableBuild};
+pub(super) use matches::{BuildRows, MatchEvent, NullableBuild};
 pub(super) use witnesses::probe_domain;
 #[cfg(feature = "vortex-write")]
 #[path = "native_relational_join_spill.rs"]

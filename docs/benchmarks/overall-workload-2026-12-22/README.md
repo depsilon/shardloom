@@ -1,7 +1,7 @@
 # Overall workload, December 22
 
-The [shared probe build](shared-probe-consumers/README.md) is the
-current four-input reference. The [timing table](shared-probe-consumers/timings.md)
+The [scalar join build](shared-scalar-match-fold/README.md) is the
+current four-input reference. The [timing table](shared-scalar-match-fold/timings.md)
 covers all 111 statements per input, plus the 109 answers comparable
 across all four engines. Every row below keeps the original timing
 decision and links to its own parent and measurements.
@@ -94,15 +94,28 @@ decision and links to its own parent and measurements.
 | [Probe batches](shared-probe-batches/README.md) | Selected builds | 5.431443 | 5.839112 | Drop |
 | [Probe consumers](shared-probe-consumers/README.md) | Selected builds | 5.294290 | 5.694406 | Retain |
 | [Matched groups](shared-matched-groups/README.md) | Probe consumers | 5.310779 | 5.721199 | Drop |
+| [Integer totals](shared-integer-totals/README.md) | Probe consumers | 5.086711 | 5.492456 | Retain |
+| [Scalar match fold](shared-scalar-match-fold/README.md) | Integer totals | 4.996944 | 5.406176 | Retain |
 
 ### CPU and parallelism
 
-The [shared probe build](shared-probe-consumers/README.md) is the current
-reference. Grouping and ordered prefixes use the sealed join. All 444
-answers passed. Parquet saved 104.126 ms and all inputs together saved
-542.432 ms. The [CPU check](worker-scaling-probe-consumers/README.md)
-verified 1,332 answers. Four workers averaged 85.3% and automatic ten
-averaged 69.1%. Both remain below the 90% goal.
+The [scalar join build](shared-scalar-match-fold/README.md) is the current
+reference. All 444 answers passed. Parquet saved 86.280 ms and the
+four inputs saved 230.075 ms. The [CPU check](worker-scaling-scalar-match-fold/README.md)
+verified 1,332 answers. Four workers averaged 84.9% and automatic ten
+averaged 68.8%. Both remain below the 90% goal.
+
+The [integer totals build](shared-integer-totals/README.md) passed
+all 444 answers. Parquet saved 201.950 ms and the
+four inputs saved 741.769 ms. The [CPU check](worker-scaling-integer-totals/README.md)
+verified 1,332 answers. Four workers averaged 84.9% and automatic ten
+averaged 68.7%. Both remain below the 90% goal.
+
+The [shared probe build](shared-probe-consumers/README.md) moved grouping
+and ordered prefixes onto the sealed join. All 444 answers passed.
+Parquet saved 104.126 ms and all inputs together saved 542.432 ms.
+The [CPU check](worker-scaling-probe-consumers/README.md) verified 1,332
+answers at 85.3% with four workers and 69.1% with automatic ten.
 
 The [probe and gather trial](shared-probe-batches/README.md) passed
 all 444 answers. The four-input total improved by 279.621 ms, but

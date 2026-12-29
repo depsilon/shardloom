@@ -43,7 +43,7 @@ pub(super) struct Origin {
 
 #[path = "native_relational_match_measures.rs"]
 mod measures;
-pub(super) use measures::{Calculation, MeasureInput, Measures};
+pub(super) use measures::{Calculated, Calculation, MeasureInput, Measures, Operand};
 
 #[path = "native_relational_match_frame.rs"]
 mod frame;

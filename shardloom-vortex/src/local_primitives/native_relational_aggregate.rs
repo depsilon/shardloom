@@ -17,6 +17,10 @@ mod numeric_reuse_tests;
 #[path = "native_relational_aggregate_numeric_reuse.rs"]
 mod numeric_reuse;
 
+#[path = "native_relational_aggregate_integer_totals.rs"]
+mod integer_totals;
+pub(super) use integer_totals::IntegerTotal;
+
 #[path = "native_relational_aggregate_span.rs"]
 mod span;
 pub(super) use span::ListSpan;
@@ -67,6 +71,8 @@ mod distinct_merge_tests;
 mod runs;
 pub(super) use runs::{CompletedGroups, OrderedGroups};
 
+#[path = "native_relational_aggregate_match_fold.rs"]
+mod match_fold;
 #[path = "native_relational_aggregate_matches.rs"]
 mod matches;
 
@@ -1833,6 +1839,13 @@ fn accumulate_numeric(
     context: &NativeExecutionContext<'_>,
 ) -> Result<()> {
     if owner.is_integer() {
+        if let GroupOrdinals::Scalar(len) = ordinals
+            && owner.ptype() != PType::U64
+            && states[measure_index].admits_integer_total(*len)
+        {
+            ordinals.bind_numeric(owner, rows)?;
+            return states[measure_index].add_integer_batch(owner, rows, context);
+        }
         return ordinals.visit_integer(owner, rows, context, |group, value| {
             let state = &mut states[group * width + measure_index];
             update_integer_parts(&mut state.count, &mut state.sum, value)

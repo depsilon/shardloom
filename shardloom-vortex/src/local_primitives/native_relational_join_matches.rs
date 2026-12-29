@@ -48,6 +48,13 @@ impl<'a> NullableBuild<'a> {
 
 type MatchConsumer<'a> = dyn FnMut(&[usize], BuildRows<'_>) -> Result<()> + 'a;
 
+/// An input page ends even when no probe found a match. A duplicate
+/// chain can fill several output pages before that boundary.
+pub(in crate::local_primitives) enum MatchEvent {
+    Pair(usize, Option<usize>),
+    End,
+}
+
 enum BuildBuffer {
     Omitted,
     Exact(ReservedVec<usize>),
@@ -232,14 +239,59 @@ impl Join<'_> {
             right.flush(&mut parents.values, self.right.rows(), context, consume)?;
             return context.check_cancelled();
         }
+        let integer = self.integer.probe(left)?;
+        self.visit_pages(
+            left,
+            context,
+            batch_rows,
+            integer.as_ref(),
+            |event| match event {
+                MatchEvent::Pair(position, ordinal) => {
+                    emit(&mut parents.values, &mut right, position, ordinal, consume)
+                }
+                MatchEvent::End => {
+                    right.flush(&mut parents.values, self.right.rows(), context, consume)
+                }
+            },
+        )
+    }
+
+    /// Only the sealed integer directory proves that a later key in the same
+    /// page cannot fail lookup after a consumer has evaluated an earlier row.
+    /// A decline has emitted nothing and leaves the prepared input intact.
+    pub(in crate::local_primitives) fn try_visit_exact(
+        &self,
+        left: &impl ProbeRows,
+        context: &NativeExecutionContext<'_>,
+        batch_rows: usize,
+        visit: impl FnMut(MatchEvent) -> Result<()>,
+    ) -> Result<bool> {
+        if !self.supplies_positions()
+            || !matches!(self.spec.kind, Kind::Inner | Kind::Left)
+            || self.spec.condition.is_some()
+            || batch_rows == 0
+        {
+            return Ok(false);
+        }
+        let Some(integer) = self.integer.probe(left)? else {
+            return Ok(false);
+        };
+        self.visit_pages(left, context, batch_rows, Some(&integer), visit)?;
+        Ok(true)
+    }
+
+    fn visit_pages(
+        &self,
+        left: &impl ProbeRows,
+        context: &NativeExecutionContext<'_>,
+        batch_rows: usize,
+        integer: Option<&super::integer::Probe<'_>>,
+        mut visit: impl FnMut(MatchEvent) -> Result<()>,
+    ) -> Result<()> {
         // Even if no payload is requested, an outer join must preserve
         // absent probes or mark matched rows before finishing the build.
         let probe_only =
             !self.spec.outer() && !self.spec.needs_build_columns() && self.at_most_one_position();
-        let integer = self.integer.probe(left)?;
-        // Respect both the output capacity and the original input page.
-        // A hot key can fill many pages for a single probe. Keep visiting
-        // its original ordered chain after each synchronous flush.
         for start in (0..left.len()).step_by(batch_rows) {
             context.check_cancelled()?;
             let end = start.saturating_add(batch_rows).min(left.len());
@@ -247,13 +299,11 @@ impl Join<'_> {
                 left,
                 start..end,
                 context,
-                integer.as_ref(),
+                integer,
                 probe_only,
-                &mut |position, ordinal| {
-                    emit(&mut parents.values, &mut right, position, ordinal, consume)
-                },
+                &mut |row, build| visit(MatchEvent::Pair(row, build)),
             )?;
-            right.flush(&mut parents.values, self.right.rows(), context, consume)?;
+            visit(MatchEvent::End)?;
         }
         context.check_cancelled()
     }

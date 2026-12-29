@@ -22,12 +22,46 @@ pub(super) fn build_column<T: NativePType + HostBufferElement>(
     allocator: &HostAllocatorRef,
     value: impl FnMut(usize) -> Result<Option<T>>,
 ) -> Result<ArrayRef> {
+    check_primitive::<T>(dtype)?;
+    build_typed(dtype, rows, allocator, value)
+}
+
+fn check_primitive<T: NativePType>(dtype: &DType) -> Result<()> {
     if !matches!(dtype, DType::Primitive(ptype, _) if *ptype == T::PTYPE) {
         return Err(failed(
             "typed numeric construction changed its declared dtype",
         ));
     }
-    build_typed(dtype, rows, allocator, value)
+    Ok(())
+}
+
+/// Apply the same output contract when the consumer only needs a
+/// reduction. Visit projected rows in order, even for an unused column.
+pub(in crate::local_primitives) fn visit_numeric_column<T: NativePType>(
+    dtype: &DType,
+    rows: usize,
+    value: impl FnMut(usize) -> Result<Option<T>>,
+    mut present: impl FnMut(T),
+) -> Result<()> {
+    check_primitive::<T>(dtype)?;
+    visit_typed(dtype, 0..rows, value, |_, v| present(v))
+}
+
+fn visit_typed<T, S>(
+    dtype: &DType,
+    slots: impl Iterator<Item = S>,
+    mut value: impl FnMut(usize) -> Result<Option<T>>,
+    mut present: impl FnMut((usize, S), T),
+) -> Result<()> {
+    let nullable = dtype.is_nullable();
+    for (row, slot) in slots.enumerate() {
+        if let Some(v) = value(row)? {
+            present((row, slot), v);
+        } else if !nullable {
+            return Err(failed("null in a nonnullable output column"));
+        }
+    }
+    Ok(())
 }
 
 /// Keep signed decimal coefficients on the same credited output owner as
@@ -60,28 +94,22 @@ fn build_typed<T: HostBufferElement>(
     dtype: &DType,
     rows: usize,
     allocator: &HostAllocatorRef,
-    mut value: impl FnMut(usize) -> Result<Option<T>>,
+    value: impl FnMut(usize) -> Result<Option<T>>,
 ) -> Result<ArrayRef> {
     let mut validity = dtype
         .is_nullable()
         .then(|| allocate(allocator, rows.div_ceil(8), 1))
         .transpose()?;
     let mut data = allocate(allocator, multiply(rows, size_of::<T>())?, align_of::<T>())?;
-    for (row, slot) in data
+    let slots = data
         .as_mut_slice_typed::<T>()
-        .map_err(super::vortex_error)?
-        .iter_mut()
-        .enumerate()
-    {
-        if let Some(value) = value(row)? {
-            *slot = value;
-            if let Some(validity) = &mut validity {
-                set_bit(validity, row);
-            }
-        } else if !dtype.is_nullable() {
-            return Err(failed("null in a nonnullable output column"));
+        .map_err(super::vortex_error)?;
+    visit_typed(dtype, slots.iter_mut(), value, |(row, slot), v| {
+        *slot = v;
+        if let Some(validity) = &mut validity {
+            set_bit(validity, row);
         }
-    }
+    })?;
     let validity = validity
         .map(|buffer| finish_validity(buffer.freeze(), rows, allocator))
         .transpose()?
