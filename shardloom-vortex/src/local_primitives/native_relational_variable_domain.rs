@@ -109,6 +109,16 @@ impl VariableDomain {
         }
     }
 
+    /// The caller has resolved a present text position. View owners were
+    /// checked on admission, while offsets carry no complete text proof.
+    #[inline]
+    pub(in crate::local_primitives) fn text_bytes(&self, row: usize) -> Result<&[u8]> {
+        match self {
+            Self::Views(_) => self.borrowed_bytes(row),
+            Self::Offsets(_) => self.utf8_at(row).map(str::as_bytes),
+        }
+    }
+
     pub(super) fn utf8_at(&self, row: usize) -> Result<&str> {
         match self {
             Self::Views(values) => values.utf8_slice_at(row).map_err(vortex_error),

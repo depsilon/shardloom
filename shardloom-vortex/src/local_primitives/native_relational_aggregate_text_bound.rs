@@ -4,7 +4,7 @@
 use super::{NativeExecutionContext, OrderColumn, Ordering, ReservedVec, Result};
 use crate::local_primitives::{
     native_capacity::{bytes, has_headroom},
-    native_relational_keys::{VariableColumn, dictionary_position},
+    native_relational_keys::{VariableColumn, visit_dictionary_positions},
 };
 
 pub(super) fn visit(
@@ -15,8 +15,12 @@ pub(super) fn visit(
     context: &NativeExecutionContext<'_>,
     mut accept: impl FnMut(usize, Ordering) -> Result<()>,
 ) -> Result<()> {
-    let compare = |value: Option<&str>| order.compare(value, limit, Ord::cmp);
+    // UTF-8 ordering is lexicographic in its encoded bytes. A checked code
+    // already names its label, even if the dictionary is not sorted.
+    let limit = limit.map(str::as_bytes);
+    let compare = |value: Option<&[u8]>| order.compare(value, limit, Ord::cmp);
     if let Some((domain, valid, codes, false)) = values.dict_epoch()
+        && codes.len() == rows
         && domain.len() <= rows
         && has_headroom(context.memory(), bytes::<Option<Ordering>>(domain.len())?)
         && let Some(mut seen) = ReservedVec::try_with_capacity(context.memory(), domain.len())?
@@ -24,29 +28,32 @@ pub(super) fn visit(
         seen.values.resize(domain.len(), None);
         // Check only referenced positions, including NULL codes and codes
         // pointing at a NULL value. Domain validation happened at binding.
-        return codes.visit_integer(|row, code| {
-            if row.is_multiple_of(1024) {
-                context.check_cancelled()?;
-            }
-            let result = if let Some(index) = dictionary_position(code, domain.len(), valid)? {
-                if let Some(result) = seen.values[index] {
-                    result
+        return visit_dictionary_positions(
+            codes,
+            domain.len(),
+            valid,
+            context.cancellation(),
+            |row, code| {
+                let result = if let Some(index) = code {
+                    if let Some(result) = seen.values[index] {
+                        result
+                    } else {
+                        let result = compare(Some(domain.text_bytes(index)?))?;
+                        seen.values[index] = Some(result);
+                        result
+                    }
                 } else {
-                    let result = compare(values.utf8_at(row)?)?;
-                    seen.values[index] = Some(result);
-                    result
-                }
-            } else {
-                compare(None)?
-            };
-            accept(row, result)
-        });
+                    compare(None)?
+                };
+                accept(row, result)
+            },
+        );
     }
     for row in 0..rows {
         if row.is_multiple_of(1024) {
             context.check_cancelled()?;
         }
-        accept(row, compare(values.utf8_at(row)?)?)?;
+        accept(row, compare(values.utf8_bytes_at(row)?)?)?;
     }
     Ok(())
 }

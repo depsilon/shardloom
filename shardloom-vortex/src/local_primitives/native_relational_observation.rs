@@ -98,6 +98,8 @@ pub(crate) struct Counts {
     pub(crate) membership_key_preparations: Vec<MembershipKeyPreparation>,
     pub(crate) variable_domains: u64,
     pub(crate) variable_domain_values: u64,
+    pub(crate) variable_domain_reused: u64,
+    pub(crate) variable_utf8_validations: u64,
     pub(crate) variable_fsst_domains: u64,
     pub(crate) variable_fsst_domain_values: u64,
     pub(crate) legacy_fsst_like_calls: u64,

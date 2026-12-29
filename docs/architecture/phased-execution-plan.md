@@ -288,11 +288,11 @@ That ledger preserves earlier results, decisions and exceptions.
 
 #### CPU, shared execution and Vortex work queue
 
-**Current task — reduce work by operator family.** The
-[shared probe change](../benchmarks/overall-workload-2026-12-22/shared-bound-join-probes/README.md)
-recovered the cost of larger joins. Check the repeated validation of
-text for ordered groups, membership and other byte consumers. Then
-review selective reads and payload delivery for lookups and filters.
+**Current task — lookups and filters in the shared engine.** The
+[referenced labels trial](../benchmarks/overall-workload-2026-12-22/shared-referenced-labels/README.md)
+reduced the cost of mixed grouping. Check whether a filtered view
+can prove its values through selection and ranking without a second
+conversion. Measure clustered ranges and scattered positions.
 Sections 4 and 5 apply throughout.
 Keep reader-specific policy consolidation last. Continue to use shared
 capabilities for every operator change.
@@ -320,7 +320,7 @@ fixed so older evidence continues to point to the same investigation.
 | --- | --- | --- |
 | 2 | [Join handoff to grouping and ordered prefixes](#2-joins-and-repeated-reads) | Retained. A sealed build serves position and assembled pages with one unmatched tail. |
 | 3 | [Shared reads and membership](#2-joins-and-repeated-reads) | Retained for compatible probes and verified overlapping reads. Check residual reads with each consuming operator. |
-| 4 | [Remaining operator families](#3-remaining-operator-families) | Active. Check repeated text work in mixed ordered groups, then lookups and filters. Rank by cost and worker imbalance. |
+| 4 | [Remaining operator families](#3-remaining-operator-families) | Active. Test filtered reads and payload validation, then grouping and DISTINCT. Rank by cost and worker imbalance. |
 | 5 | [CPU scheduling and memory](#4-cpu-scheduling-and-ordered-output) | Overlap useful work under one grant. Preserve the first error and return all credits on early termination. |
 | 6 | [Universal I/O through multiple sinks](#5-worker-settings-and-whole-workload-acceptance) | Verify one execution, last-owner release and readback of every requested output. |
 | 7 | [Shared requests after CPU acceptance](#6-shared-requests-after-cpu-acceptance) | One bound plan serves equivalent declarations and public entry points. |
@@ -330,14 +330,14 @@ fixed so older evidence continues to point to the same investigation.
 | Separate | [Previously tested work](#previously-tested-work) | Keep decisions, evidence and exceptions separate from open tasks. |
 
 **First priority within item 20 — measured CPU use and worker scaling.**
-The [retained build](../benchmarks/overall-workload-2026-12-22/shared-bound-join-probes/README.md)
-is `1e8831fc7`. The [separate CPU check](../benchmarks/overall-workload-2026-12-22/worker-scaling-bound-join-probes/README.md)
+The [retained build](../benchmarks/overall-workload-2026-12-22/shared-referenced-labels/README.md)
+is `f35822e8f`. The [separate CPU check](../benchmarks/overall-workload-2026-12-22/worker-scaling-referenced-labels/README.md)
 verified 1,332 answers. The target remains open for both settings.
 
 | Scope | Four workers | Automatic with ten available |
 | --- | ---: | ---: |
-| All requests | 84.6% | 68.4% |
-| Outside TPC-H | 84.7% | 68.8% |
+| All requests | 84.6% | 68.5% |
+| Outside TPC-H | 84.7% | 68.9% |
 | Including session setup | 83.0% | 66.4% |
 
 Use all 111 requests on each of Parquet, direct Vortex, ORC and Arrow IPC.
@@ -346,7 +346,7 @@ then by the requested or available workers. Keep a one-worker control.
 Never lower the denominator, spin or repeat work to raise the percentage.
 A shorter run with lower CPU cost can still leave the target open.
 
-The largest [automatic shortfalls by family](../benchmarks/overall-workload-2026-12-22/worker-scaling-bound-join-probes/README.md#cpu-use-by-family-and-input)
+The largest [automatic shortfalls by family](../benchmarks/overall-workload-2026-12-22/worker-scaling-referenced-labels/README.md#cpu-use-by-family-and-input)
 are TPC-H, lookups, grouping, joins and Top-K. TPC-H mixes operators.
 Start with the shared work behind those families. Shortfalls hold CPU
 cost fixed and cannot predict savings. Check the [111-call decision](../skills/benchmarking.md#overall-parquet-workload-from-december-22)
@@ -484,8 +484,8 @@ here with the measurement or correctness failure that prompted it.
 ##### 3. Remaining operator families
 
 - [ ] **Rank remaining work by lost capacity and cost per answer (7, 8, 10–14).**
-  Use the [CPU family table](../benchmarks/overall-workload-2026-12-22/worker-scaling-bound-join-probes/README.md#cpu-use-by-family-and-input)
-  together with the [matched workflow differences](../benchmarks/overall-workload-2026-12-22/shared-bound-join-probes/timings.md#where-to-investigate-first).
+  Use the [CPU family table](../benchmarks/overall-workload-2026-12-22/worker-scaling-referenced-labels/README.md#cpu-use-by-family-and-input)
+  together with the [matched workflow differences](../benchmarks/overall-workload-2026-12-22/shared-referenced-labels/timings.md#where-to-investigate-first).
   Gaps refer to entire requests. A low percentage on a metadata answer
   can be correct. A high percentage accompanied by extra work can be a loss.
   - **Execution checklist**
@@ -513,10 +513,12 @@ here with the measurement or correctness failure that prompted it.
     - [x] [Bind join probes once per page](../benchmarks/overall-workload-2026-12-22/shared-bound-join-probes/README.md).
       The 60 larger controls took 6.9% less engine time. They also used
       less CPU at one, four and automatic. Global worker use was flat.
-    - [ ] **Mixed ordered groups.** Reuse complete text checks where
-      possible. Keep dictionary references, validity, residency and
-      unproved bytes independently checked. Compare both key orders,
-      standalone grouping and use after a selection.
+    - [x] [Reuse a complete domain check for text keys](../benchmarks/overall-workload-2026-12-22/shared-text-domain-reuse/README.md).
+      Mixed grouping saved 11.5% of engine time. Unproved bytes, late
+      invalid codes, masks and borrowed offsets still require checks.
+    - [x] [Map only referenced dictionary labels in mixed groups](../benchmarks/overall-workload-2026-12-22/shared-referenced-labels/README.md).
+      Preserve exact equality across new dictionaries, NULLs and both
+      key orders. The 16 mixed grouping calls saved 8.8% of engine time.
     - [ ] **Lookups and filters.** Compare cold and reused columns,
       clustered and scattered selections, ranges, text and membership.
       Track useful reads and independently runnable probes. Keep early

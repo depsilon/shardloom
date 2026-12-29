@@ -17,7 +17,7 @@ const LIMIT: usize = 32;
 #[derive(Default)]
 struct Alternatives<'a> {
     common: Option<&'a Expression>,
-    texts: [&'a str; LIMIT],
+    texts: [&'a [u8]; LIMIT],
     count: usize,
     contains_null: bool,
 }
@@ -64,7 +64,7 @@ impl<'a> Alternatives<'a> {
         }
         match literal.value() {
             Some(ScalarValue::Utf8(value)) => {
-                *self.texts.get_mut(self.count)? = value.as_str();
+                *self.texts.get_mut(self.count)? = value.as_str().as_bytes();
                 self.count += 1;
             }
             None if matches!(literal.dtype(), DType::Utf8(_) | DType::Null) => {
@@ -109,7 +109,7 @@ pub(super) fn evaluate(
     let candidates = &alternatives.texts[..alternatives.count];
     expression
         .build(input.len(), context, |row| {
-            Ok(match values.utf8_at(row)? {
+            Ok(match values.utf8_bytes_at(row)? {
                 None => Value::Null,
                 Some(text) if candidates.contains(&text) => Value::Bool(true),
                 Some(_) if alternatives.contains_null => Value::Null,
