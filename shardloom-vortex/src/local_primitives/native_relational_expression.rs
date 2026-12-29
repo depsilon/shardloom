@@ -902,6 +902,12 @@ impl Expression {
 }
 
 pub(super) fn keys(array: &ArrayRef, context: &NativeExecutionContext<'_>) -> Result<KeyColumn> {
+    #[cfg(all(test, debug_assertions))]
+    if array.as_opt::<vortex::array::arrays::Constant>().is_some() {
+        super::native_relational_observation::record(|counts| {
+            counts.expression_literal_key_rows += array.len() as u64;
+        });
+    }
     KeyColumn::values_with_float_policy(
         array,
         &mut context.native_session().create_execution_ctx(),

@@ -79,6 +79,66 @@ fn assert_sum_bits(actual: NumericAggregateSum, expected: NumericAggregateSum) {
 }
 
 #[test]
+fn independent_integer_measures_visit_each_input_once_with_its_own_validity() {
+    let session = ResidentVortexSession::new(16 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let len = 2051;
+            for width in [1, 4, 16, 32] {
+                let names: Vec<_> = (0..width).map(|c| format!("sensor_{c}")).collect();
+                let binding = spec(
+                    names
+                        .iter()
+                        .map(|name| numeric_measure(Function::Sum, name))
+                        .collect(),
+                    false,
+                );
+                let mut aggregate = Aggregate::new(&binding, context.memory())?;
+                let reading = |c: usize, r: usize| {
+                    (!(c + r).is_multiple_of(41))
+                        .then_some(i64::try_from(3 * r + 97 * c).unwrap() - 3001)
+                };
+                let input = batch(
+                    names
+                        .iter()
+                        .enumerate()
+                        .map(|(c, name)| {
+                            let data = PrimitiveArray::from_option_iter(
+                                (0..len + 5).map(|r| reading(c, r)),
+                            )
+                            .into_array();
+                            (name.as_str(), data.slice(5..len + 5).unwrap())
+                        })
+                        .collect(),
+                );
+                #[cfg(debug_assertions)]
+                let observation = super::super::native_relational_observation::Session::start();
+                aggregate.consume(&input, context, 1)?;
+                #[cfg(debug_assertions)]
+                {
+                    let counts = observation.finish();
+                    assert_eq!(counts.aggregate_value_preparations, width as u64);
+                    assert_eq!(counts.aggregate_integer_total_rows, (len * width) as u64);
+                    assert_eq!(counts.aggregate_numeric_state_reuses, 0);
+                }
+                for (c, state) in aggregate.states.values.iter().enumerate() {
+                    let values = (5..len + 5).filter_map(|r| reading(c, r));
+                    assert_eq!(state.count, values.clone().count() as u64);
+                    assert_eq!(
+                        state.sum.total(),
+                        f64::from(i32::try_from(values.sum::<i64>()).unwrap())
+                    );
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn adjacent_numeric_aliases_reuse_only_same_array_identity() {
     let session = ResidentVortexSession::new(2 << 20, 1).unwrap();
     let memory = session.memory().clone();

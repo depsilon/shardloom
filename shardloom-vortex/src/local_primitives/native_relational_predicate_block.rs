@@ -691,20 +691,7 @@ fn value_column_kind(dtype: &DType) -> Option<ColumnKind> {
 /// Compare in the column's existing scale. Non-exact literals stay with
 /// numeric cell ordering, which compares scales without rounding or overflow.
 fn decimal_coefficient(dtype: DecimalDType, literal: &Expression, scalar: &Scalar) -> Option<i128> {
-    if scalar.dtype() != &literal.dtype {
-        return None;
-    }
-    let value = match (scalar.dtype(), scalar.value()?) {
-        (DType::Decimal(_, _), ScalarValue::Decimal(value)) => value.cast::<i128>()?,
-        (DType::Primitive(p, _), ScalarValue::Primitive(_)) if p.is_signed_int() => {
-            i128::from(scalar.as_primitive().as_::<i64>()?)
-        }
-        (DType::Primitive(p, _), ScalarValue::Primitive(_)) if p.is_unsigned_int() => {
-            i128::from(scalar.as_primitive().as_::<u64>()?)
-        }
-        _ => return None,
-    };
-    let operand = super::scalar::decimal_operand(value, scalar.dtype()).ok()?;
+    let operand = super::scalar::decimal_literal(scalar, &literal.dtype)?;
     Some(
         operand
             .rescale(38, u8::try_from(dtype.scale()).ok()?)
