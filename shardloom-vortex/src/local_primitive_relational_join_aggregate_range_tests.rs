@@ -94,11 +94,26 @@ fn with_lanes(lanes: usize) -> VortexLocalPrimitiveExecutionPolicy {
     VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(lanes, 1).unwrap()
 }
 
+fn repeated_build_keys(build_keys: &[i64]) -> ArrayRef {
+    StructArray::from_fields(&[
+        (
+            "k",
+            PrimitiveArray::from_iter(build_keys.iter().copied()).into_array(),
+        ),
+        (
+            "name",
+            PrimitiveArray::from_iter(std::iter::repeat_n(5_i64, build_keys.len())).into_array(),
+        ),
+    ])
+    .unwrap()
+    .into_array()
+}
+
 #[test]
 fn aligned_file_probe_keeps_exact_join_checks_for_holes_and_duplicate_hits() {
     const N: usize = 98_304;
     let keys = (0..N)
-        .map(|i| (i % 19 != 0).then_some((i % 1024) as i64))
+        .map(|i| (i % 19 != 0).then_some(i64::try_from(i % 1024).unwrap()))
         .collect::<Vec<_>>();
     let fact = StructArray::from_fields(&[
         (
@@ -120,30 +135,16 @@ fn aligned_file_probe_keeps_exact_join_checks_for_holes_and_duplicate_hits() {
             .filter(|&key| !gap || key != 64)
             .chain([37])
             .collect();
-        let build = StructArray::from_fields(&[
-            (
-                "k",
-                PrimitiveArray::from_iter(build_keys.iter().copied()).into_array(),
-            ),
-            (
-                "name",
-                PrimitiveArray::from_iter(std::iter::repeat_n(5_i64, build_keys.len()))
-                    .into_array(),
-            ),
-        ])
-        .unwrap()
-        .into_array();
         let fixtures = [
             Fixture::new(fact.clone(), 7900),
-            Fixture::new(build, build_keys.len()),
+            Fixture::new(repeated_build_keys(&build_keys), build_keys.len()),
         ];
         let plan = request(&fixtures, JoinKind::Inner);
-        let expected: usize = keys
+        let expected: u32 = keys
             .iter()
             .flatten()
             .map(|&key| {
-                usize::from((10..138).contains(&key) && !(gap && key == 64))
-                    + usize::from(key == 37)
+                u32::from((10..138).contains(&key) && !(gap && key == 64)) + u32::from(key == 37)
             })
             .sum();
         for lanes in [1, 4] {
@@ -156,7 +157,7 @@ fn aligned_file_probe_keeps_exact_join_checks_for_holes_and_duplicate_hits() {
                 .unwrap();
             assert_eq!(
                 json_rows(&result),
-                [json!({"tag":5,"rows":expected,"total":expected as f64,"present":expected})]
+                [json!({"tag":5,"rows":expected,"total":f64::from(expected),"present":expected})]
             );
             let certificate = &result.execution.native_io_certificate;
             assert!(certificate.is_certified());
