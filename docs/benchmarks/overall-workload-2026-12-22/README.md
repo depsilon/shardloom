@@ -1,12 +1,12 @@
 # Overall workload, December 22
 
-The [Inherited match checks](shared-inherited-match-checks/README.md) build is the
-current four-input reference. The [timing table](shared-inherited-match-checks/timings.md)
+The [Grouped dimension contributions](shared-grouped-dimension-contributions/README.md) build is the
+current four-input reference. The [timing table](shared-grouped-dimension-contributions/timings.md)
 covers all 111 statements per input, plus the 109 answers comparable
 across all four engines. Every row below keeps the original timing
 decision and links to its own parent and measurements.
 
-The [latest paired comparison](shared-inherited-match-checks/comparison.md)
+The [latest paired comparison](shared-grouped-dimension-contributions/comparison.md)
 reports every change and the remaining positive gaps by family.
 The [packed rank comparison](shared-shared-packed-rank/comparison.md) pairs
 the retained index change with its direct parent across all four inputs.
@@ -156,6 +156,7 @@ ranks remaining gaps without subtracting faster queries.
 | [Bound filter terms](shared-bound-filter-terms/README.md) | Packed join ranks | 4.026145 | 4.428131 | Retain |
 | [Inherited match checks](shared-inherited-match-checks/README.md) | Bound filter terms | 4.008104 | 4.406987 | Retain |
 | [Grouped match products](shared-shared-grouped-match-products/README.md) | Inherited match checks | 4.086706 | 4.503731 | Drop |
+| [Grouped dimension contributions](shared-grouped-dimension-contributions/README.md) | Inherited match checks | 3.991193 | 4.394474 | Retain |
 
 ### CPU and parallelism
 

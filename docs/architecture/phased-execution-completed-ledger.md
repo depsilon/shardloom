@@ -23,6 +23,18 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 grouped dimension contributions on December 30
+
+- [x] [Step 2, G219](../benchmarks/overall-workload-2026-12-22/shared-grouped-dimension-contributions/README.md).
+  Retain the shared reducer for qualifying sealed inner joins. Eight
+  dimension rows resolved 16,382 matches in the focused example. The
+  original checked product still applies outside the safe operand bounds.
+  All 444 results and 48 additional weighted controls agreed. Parquet
+  SQL through Arrow fell from 4.406987 to 4.394474 s against G216.
+  The two grouped star joins saved 151.278 ms of engine time across
+  inputs. IPC workflow rose by 15.540 ms. The [paired observations](../benchmarks/overall-workload-2026-12-22/shared-grouped-dimension-contributions/comparison.md)
+  retain each regression and the limits of the single pass.
+
 #### Item 20 architectural review controls on December 30
 
 - [x] The [new execution order](phased-execution-plan.md#cpu-shared-execution-and-vortex-work-queue)

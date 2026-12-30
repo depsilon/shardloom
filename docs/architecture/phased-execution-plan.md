@@ -288,15 +288,15 @@ That ledger preserves earlier results, decisions and exceptions.
 
 #### CPU, shared execution and Vortex work queue
 
-**Current task — reduce grouped contributions in the shared match consumer.**
+**Current task — reuse static Vortex filter setup across bounded pages.**
 The [architectural performance review](architectural-performance-review-2026-12-30.md)
 supersedes the previous eight-item order. Follow the checklist below before
 any earlier optimization or later Planned item. Its steps belong to item 20
 under [RFC 0044](../rfcs/0044-resident-runtime-resource-ownership.md).
 The older numbered sections supply controls and history only. An unchecked
 row there cannot start work independently. G218 is **dropped**, with no
-timing decision or carryover. The reference remains
-[G216, inherited match checks](../benchmarks/overall-workload-2026-12-22/shared-inherited-match-checks/README.md).
+timing decision or carryover. The four-input reference is
+[G219, grouped dimension contributions](../benchmarks/overall-workload-2026-12-22/shared-grouped-dimension-contributions/README.md).
 
 - [ ] **Eliminate intermediate work across one admitted analytical plan.**
   - **Source and intake.** The [evidence and dispositions](architectural-performance-review-2026-12-30.md#review-coverage)
@@ -313,11 +313,11 @@ timing decision or carryover. The reference remains
       and a full replay after selective completion. Measure actual avoided
       units and live credits with each implementation. Stop if the proof
       fails or there is no residual work.
-    - [ ] **2. Reduce grouped contributions (P0).** Compare today's projection
-      with [checked grouped arithmetic and repeated-key contributions](architectural-performance-review-2026-12-30.md#grouped-contributions).
-      Use bounds already paid for. Verify per-group totals, local dimension
-      ordinals, NULL counts and first failure before factoring exact products.
-      Count partial updates and merge cost as well as products removed.
+    - [x] **2. Reduce grouped contributions (P0).** [G219](../benchmarks/overall-workload-2026-12-22/shared-grouped-dimension-contributions/README.md)
+      retains [checked arithmetic and repeated-key contributions](architectural-performance-review-2026-12-30.md#grouped-contributions)
+      for qualifying signed products. First-encounter ordinals and exact
+      partials stay local to the range. Other calculations, near-unique
+      domains and ineligible joins keep the ordinary checked reducer.
     - [ ] **3. Reuse Vortex scan state (P0).** Test [immutable filter setup](architectural-performance-review-2026-12-30.md#vortex-scan-lifetime)
       across admitted pages with unchanged predicate order. Isolate static
       pruning, lane scratch, dynamic versions and safe selectivity learning.
@@ -350,9 +350,10 @@ timing decision or carryover. The reference remains
       transfer across inputs, regressions and decision. Apply the
       [verification and timing gate](#5-worker-settings-and-whole-workload-acceptance)
       and move each completed disposition to the [ledger](phased-execution-completed-ledger.md#recent-completed-session-ledger).
-  - **Next outcome.** Resolve groups once per qualifying dimension row
-    within an admitted range. Check individual products in input order
-    without the extra bound scan in the [dropped grouped-product trial](../benchmarks/overall-workload-2026-12-22/shared-shared-grouped-match-products/README.md).
+  - **Next outcome.** Share the static predicate groups of a prepared
+    scan across single-split executions. Keep masks, failures and file
+    events local to each page. Verify dynamic updates, multiple splits,
+    reordered completion and budgets before measuring direct Vortex.
   - **ShardLoom technique review:** FileKernel and Chrysalis retain source
     and normalization evidence. Prefer metadata, then validated encodings,
     positions or exact state. Keep PulseWeave and capillary work within
