@@ -23,6 +23,15 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 matched calendar groups on December 30
+
+- [x] [Matched calendar groups](../benchmarks/overall-workload-2026-12-22/shared-matched-calendar-groups/README.md).
+  All 444 answers and 96 independent calendar cases passed. Q09
+  sent 261,393 final matches directly to grouping on every input.
+  It used 584.714 ms more engine time combined. The full Parquet
+  workflow took 102.866 ms more. Drop the candidate and retain
+  the prior bounded ordered index.
+
 #### Item 20 bounded ordered index on December 30
 
 - [x] [Bounded ordered index](../benchmarks/overall-workload-2026-12-22/shared-bounded-ordered-index/README.md).

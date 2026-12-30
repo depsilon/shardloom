@@ -147,6 +147,7 @@ ranks remaining gaps without subtracting faster queries.
 | [Compact ordered keys](shared-compact-ordered-keys/README.md) | Complete dimension matches | 4.070853 | 4.469475 | Drop |
 | [Ordered probe masks](shared-ordered-probe-masks/README.md) | Complete dimension matches | 4.060591 | 4.463006 | Drop |
 | [Bounded ordered index](shared-bounded-ordered-index/README.md) | Complete dimension matches | 4.082475 | 4.483146 | Keep memory fix · Timing drop |
+| [Matched calendar groups](shared-matched-calendar-groups/README.md) | Bounded ordered index | 4.186059 | 4.586012 | Drop |
 
 ### CPU and parallelism
 

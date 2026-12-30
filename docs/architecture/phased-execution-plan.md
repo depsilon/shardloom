@@ -288,11 +288,13 @@ That ledger preserves earlier results, decisions and exceptions.
 
 #### CPU, shared execution and Vortex work queue
 
-**Current task — joins and repeated reads.** Check where a completed
-key domain can reduce work in a later build or probe. Count the work
-on each side before changing either representation. Preserve NULLs,
-multiplicity, order, validation and credit ownership. Sections 4 and 5
-apply throughout.
+**Current task — joins and repeated reads.** Check whether one compact
+directory for exact membership and ordered row positions reduces
+the cost of selective joins. Compare sparse keys and duplicate runs,
+partial words, single-worker construction and combined ranges.
+Keep the same bounds for worker storage and verify exact grants.
+The [calendar grouping trial](../benchmarks/overall-workload-2026-12-22/shared-matched-calendar-groups/README.md) reached all four inputs
+and lost time on each. Keep the existing projected reductions.
 
 **Universal I/O applies across the queue.** Keep one decision for a
 given set of source capabilities. A reader proves group lengths, exclusions,
@@ -472,6 +474,10 @@ here with the measurement or correctness failure that prompted it.
       Admit the index and duplicate offsets in one grant. Keep the
       original lookup when it fits. Check a one-byte shortfall,
       cancellation and the last optional owner. Record the timing loss.
+    - [x] [Compute calendar group keys on matched positions](../benchmarks/overall-workload-2026-12-22/shared-matched-calendar-groups/README.md).
+      Drop. All inputs processed the groups directly but spent more
+      time on the target joins. Check repeated position and value
+      validation before broadening group eligibility again.
     - [ ] Reuse a proven domain across the boundary. Reuse RowIndex for membership,
       Positions for matches and SegmentPositions for locating retained
       rows when their ownership and order apply. Check unordered and duplicate
