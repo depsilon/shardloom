@@ -63,8 +63,8 @@ fn native_owned_ipc_count_proves_only_headers_across_grants_and_reuse() {
         for _ in 0..2 {
             let (rows, report) = session
                 .with_native_execution_context(&token, |context| {
-                    assert!(prefix.exact_metadata_count(context)?.is_none());
-                    full.exact_metadata_count(context)
+                    assert!(prefix.exact_metadata(&mut [], context)?.is_none());
+                    full.exact_metadata(&mut [], context)
                 })
                 .unwrap()
                 .unwrap();
@@ -115,7 +115,7 @@ fn native_owned_ipc_count_rejects_malformed_later_headers_and_rechecks_generatio
         .prepare(&SourceDemand::default(), &session, &token)
         .unwrap();
     let result = session
-        .with_native_execution_context(&token, |context| prepared.exact_metadata_count(context));
+        .with_native_execution_context(&token, |context| prepared.exact_metadata(&mut [], context));
     assert!(
         result
             .unwrap_err()
@@ -129,7 +129,7 @@ fn native_owned_ipc_count_rejects_malformed_later_headers_and_rechecks_generatio
         .prepare(&SourceDemand::default(), &session, &token)
         .unwrap();
     let result = session.with_native_execution_context(&token, |context| {
-        assert_eq!(prepared.exact_metadata_count(context)?.unwrap().0, 96);
+        assert_eq!(prepared.exact_metadata(&mut [], context)?.unwrap().0, 96);
         fs::write(&valid.0, b"replaced after counting").unwrap();
         Ok(())
     });
@@ -137,7 +137,7 @@ fn native_owned_ipc_count_rejects_malformed_later_headers_and_rechecks_generatio
     assert!(
         session
             .with_native_execution_context(&token, |context| {
-                prepared.exact_metadata_count(context)
+                prepared.exact_metadata(&mut [], context)
             })
             .is_err()
     );
@@ -165,7 +165,7 @@ fn native_owned_ipc_count_declines_dictionary_and_stream_before_reader_admission
             .with_native_execution_context(&token, |context| {
                 let _pressure =
                     pool.reserve(pool.snapshot().limit_bytes - pool.snapshot().reserved_bytes)?;
-                assert!(prepared.exact_metadata_count(context)?.is_none());
+                assert!(prepared.exact_metadata(&mut [], context)?.is_none());
                 Ok(())
             })
             .unwrap();

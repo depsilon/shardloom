@@ -169,6 +169,63 @@ pub(super) fn excluded_by_stats(predicate: &PredicateExpr, stats: &SegmentStats)
     )
 }
 
+/// Parquet supplies no sum. Equal, exact extrema and a present null count
+/// determine a group's sum without decoding a constant plain or dictionary page.
+pub(super) fn integer_facts(
+    metadata: &ArrowReaderMetadata,
+    field: &arrow_schema::Field,
+    needs_sum: bool,
+    cancellation: &shardloom_exec::compute_pool::CancellationToken,
+) -> shardloom_core::Result<Option<super::IntegerFacts>> {
+    let Ok(root) = metadata.schema().index_of(field.name()) else {
+        return Ok(None);
+    };
+    let descriptor = metadata.parquet_schema();
+    let mut leaves =
+        (0..descriptor.num_columns()).filter(|&leaf| descriptor.get_column_root_idx(leaf) == root);
+    let Some(leaf) = leaves.next() else {
+        return Ok(None);
+    };
+    if leaves.next().is_some() || descriptor.column(leaf).max_rep_level() != 0 {
+        return Ok(None);
+    }
+    let mut total = super::IntegerFacts::default();
+    for group in metadata.metadata().row_groups() {
+        cancellation.check()?;
+        let chunk = group.column(leaf);
+        let Some(stats) = chunk.statistics() else {
+            return Ok(None);
+        };
+        let Ok(rows) = u64::try_from(group.num_rows()) else {
+            return Ok(None);
+        };
+        let Some(count) = stats.null_count_opt().and_then(|n| rows.checked_sub(n)) else {
+            return Ok(None);
+        };
+        if chunk.num_values() != group.num_rows() {
+            return Ok(None);
+        }
+        let range = match bounds(stats, field.data_type()) {
+            (Some(StatValue::Int64(lo)), Some(StatValue::Int64(hi)))
+                if !stats.is_min_max_deprecated()
+                    && stats.min_is_exact()
+                    && stats.max_is_exact() =>
+            {
+                Some((lo, hi))
+            }
+            (None, None) if count == 0 => None,
+            _ => return Ok(None),
+        };
+        let Some(part) = super::IntegerFacts::checked(field, rows, count, range, None) else {
+            return Ok(None);
+        };
+        if (needs_sum && part.sum.is_none()) || total.merge(part).is_none() {
+            return Ok(None);
+        }
+    }
+    Ok(Some(total))
+}
+
 fn bounds(statistics: &Statistics, dtype: &DataType) -> (Option<StatValue>, Option<StatValue>) {
     match (statistics, dtype) {
         (Statistics::Boolean(s), DataType::Boolean) => (

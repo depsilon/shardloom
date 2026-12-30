@@ -9,7 +9,7 @@ use crate::{
 };
 use serde_json::json;
 
-fn measure(function: &str, column: Option<&str>, alias: &str) -> Measure {
+pub(super) fn measure(function: &str, column: Option<&str>, alias: &str) -> Measure {
     Measure::new(
         function,
         column.map(|name| ColumnRef::new(name).unwrap()),
@@ -17,7 +17,10 @@ fn measure(function: &str, column: Option<&str>, alias: &str) -> Measure {
     )
 }
 
-fn aggregate(input: VortexRelationalPlan, measures: Vec<Measure>) -> VortexRelationalPlan {
+pub(super) fn aggregate(
+    input: VortexRelationalPlan,
+    measures: Vec<Measure>,
+) -> VortexRelationalPlan {
     VortexRelationalPlan::Aggregate(Box::new(VortexRelationalAggregate {
         input,
         group_by: vec![],

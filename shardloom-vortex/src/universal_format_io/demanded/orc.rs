@@ -191,6 +191,51 @@ fn excluded(
     statistics::excluded_by_stats(predicate, &stats)
 }
 
+/// A file total alone cannot prove agreement across physical stripes.
+/// Missing, truncated or contradictory records leave the decoder in charge.
+pub(super) fn integer_facts(
+    metadata: &FileMetadata,
+    field: &arrow_schema::Field,
+    cancellation: &CancellationToken,
+) -> Result<Option<super::IntegerFacts>> {
+    let Some(column) = metadata
+        .root_data_type()
+        .children()
+        .iter()
+        .find(|column| column.name() == field.name())
+    else {
+        return Ok(None);
+    };
+    let index = column.data_type().column_index();
+    let read = |stats: &[ColumnStatistics], rows: u64| {
+        let record = stats.get(index)?;
+        let count = record.number_of_values_opt()?;
+        if record.has_null_opt()? != (count < rows) {
+            return None;
+        }
+        let (range, sum) = match record.type_statistics() {
+            Some(TypeStatistics::Integer { min, max, sum }) => (Some((*min, *max)), *sum),
+            None if count == 0 => (None, None),
+            _ => return None,
+        };
+        super::IntegerFacts::checked(field, rows, count, range, sum)
+    };
+    let Some(footer) = read(metadata.column_file_statistics(), metadata.number_of_rows()) else {
+        return Ok(None);
+    };
+    let mut stripes = super::IntegerFacts::default();
+    for stripe in metadata.stripe_metadatas() {
+        cancellation.check()?;
+        let Some(part) = read(stripe.column_statistics(), stripe.number_of_rows()) else {
+            return Ok(None);
+        };
+        if stripes.merge(part).is_none() {
+            return Ok(None);
+        }
+    }
+    Ok((footer == stripes).then_some(footer))
+}
+
 fn primitive_stats(value: &ColumnStatistics, rows: u64, dtype: &DataType) -> Option<SegmentStats> {
     if !matches!(
         dtype,

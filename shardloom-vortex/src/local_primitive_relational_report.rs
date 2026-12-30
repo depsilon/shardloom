@@ -422,6 +422,20 @@ pub(super) fn certificate(
             .accepted_operations
             .push("native_source_metadata_count_all".into());
     }
+    let integer_columns = metrics.metadata_integer_columns.get();
+    if integer_columns > 0 {
+        use std::fmt::Write as _;
+        write!(proof, " metadata_integer_columns={integer_columns} metadata_integer_rows={};complete_held_integer_domains;checked_non_null_counts_and_bounds;exact_sums_or_constant_regions_when_required;no_payload_or_page_validation",metrics.metadata_integer_rows.get())
+            .expect("String writes cannot fail");
+        certificate
+            .source_capability_report
+            .pushdown_capabilities
+            .push_str(";exact_source_integer_statistics");
+        certificate
+            .source_pushdown_report
+            .accepted_operations
+            .push("native_source_integer_statistics".into());
+    }
     proof.push_str(" temporal_calendar_provider=jiff-0.2.35 temporal_timezone_database=");
     proof.push_str(shardloom_core::temporal::timezone::database_version());
     proof.push_str(" temporal_timezone_policy=pinned_embedded");

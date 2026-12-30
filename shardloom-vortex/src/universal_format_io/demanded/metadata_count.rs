@@ -1,22 +1,26 @@
-//! Exact cardinality is an optional held-source capability, not a row hint.
+//! Shared lifecycle for exact row counts and validated column statistics.
 
 use super::{ColumnarReadReport, NativeExecutionContext, PreparedColumnarSource, Result, failed};
 use parquet::file::metadata::ParquetMetaData;
 use shardloom_exec::compute_pool::CancellationToken;
 
 impl PreparedColumnarSource {
-    pub(crate) fn exact_metadata_count(
+    pub(crate) fn exact_metadata(
         &self,
+        columns: &mut [super::IntegerColumn<'_>],
         context: &NativeExecutionContext<'_>,
     ) -> Result<Option<(u64, ColumnarReadReport)>> {
         context.check_cancelled()?;
-        if self.max_rows.is_some() || self.row_groups.len() != self.source.row_groups_total {
+        if self.max_rows.is_some()
+            || self.row_groups.len() != self.source.row_groups_total
+            || (!columns.is_empty() && !self.supports_integer_metadata())
+        {
             return Ok(None);
         }
         if !context.memory().owns(&self.metadata)
             || !context.memory().owns(&self.source.metadata_credit)
         {
-            return Err(failed("metadata count belongs to a different memory owner"));
+            return Err(failed("held metadata belongs to a different memory owner"));
         }
         self.source
             .validate_generation_controlled(context.cancellation())?;
@@ -57,6 +61,9 @@ impl PreparedColumnarSource {
         } else {
             return Ok(None);
         };
+        if !columns.is_empty() && !self.complete_integer_metadata(columns, rows, context)? {
+            return Ok(None);
+        }
         self.source
             .validate_generation_controlled(context.cancellation())?;
         let report = ColumnarReadReport {

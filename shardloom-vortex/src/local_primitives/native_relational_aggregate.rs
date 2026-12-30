@@ -466,6 +466,67 @@ impl<'a> Aggregate<'a> {
         context.check_cancelled()
     }
 
+    /// Install exact partials only into fresh scalar states, after the
+    /// source has proved every input. Finalization stays identical to scans.
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+    pub(super) fn from_integer_metadata(
+        spec: &'a Spec,
+        rows: u64,
+        columns: &[crate::universal_format_io::demanded::IntegerColumn<'_>],
+        slots: &[Option<usize>],
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Self> {
+        let mut aggregate = Self::new(spec, context.memory())?;
+        if aggregate.groups.is_some() || slots.len() != spec.measures.len() {
+            return Err(failed(
+                "metadata requires one scalar aggregate state per measure",
+            ));
+        }
+        for ((state, measure), slot) in aggregate
+            .states
+            .values
+            .iter_mut()
+            .zip(&spec.measures)
+            .zip(slots)
+        {
+            context.check_cancelled()?;
+            let Some(slot) = slot else {
+                if measure.function != Function::Count || measure.column.is_some() {
+                    return Err(failed("metadata measure is missing its column"));
+                }
+                add_count(state, rows)?;
+                continue;
+            };
+            let facts = columns[*slot].facts;
+            match measure.function {
+                Function::Count => add_count(state, facts.count)?,
+                Function::Sum | Function::Avg => {
+                    state.count = facts.count;
+                    state.sum = NumericAggregateSum::exact_integer(
+                        facts
+                            .sum
+                            .ok_or_else(|| failed("absent exact integer sum"))?,
+                    );
+                }
+                Function::Min | Function::Max => {
+                    state.extreme = facts.bounds.map(|(lo, hi)| {
+                        let value = if measure.function == Function::Min {
+                            lo
+                        } else {
+                            hi
+                        };
+                        match u64::try_from(value) {
+                            Ok(n) => Cell::NonnegativeInteger(n),
+                            Err(_) => Cell::NegativeInteger(value),
+                        }
+                    });
+                }
+                _ => return Err(failed("unsupported integer metadata measure")),
+            }
+        }
+        Ok(aggregate)
+    }
+
     /// The ordered executor supplies exact distinct counts and one scalar group.
     #[cfg(feature = "vortex-write")]
     pub(super) fn new_ordered(spec: &'a Spec, memory: &LiveMemoryPool) -> Result<Self> {

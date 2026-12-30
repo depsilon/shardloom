@@ -56,6 +56,15 @@ impl Fixture {
     }
 
     pub(super) fn tail(&self, total: Option<u64>, statistics: bool) {
+        self.tail_with_columns(total, statistics, statistics.then_some(&self.batch));
+    }
+
+    pub(super) fn tail_with_columns(
+        &self,
+        total: Option<u64>,
+        statistics: bool,
+        columns: Option<&RecordBatch>,
+    ) {
         let mut footer = Vec::new();
         number(&mut footer, 1, 3);
         number(&mut footer, 2, self.body.len() as u64);
@@ -78,7 +87,7 @@ impl Fixture {
                 message(
                     &mut metadata,
                     1,
-                    &stripe_statistics(&self.batch.slice(start, rows)),
+                    &column_statistics(&self.batch.slice(start, rows), 1),
                 );
                 start += rows;
             }
@@ -106,6 +115,9 @@ impl Fixture {
         }
         if let Some(total) = total {
             number(&mut footer, 6, total);
+        }
+        if let Some(batch) = columns {
+            footer.extend_from_slice(&column_statistics(batch, 7));
         }
         let mut postscript = Vec::new();
         number(&mut postscript, 1, footer.len() as u64);
@@ -135,24 +147,30 @@ impl Fixture {
     }
 }
 
-fn stripe_statistics(batch: &RecordBatch) -> Vec<u8> {
+fn column_statistics(batch: &RecordBatch, tag: u64) -> Vec<u8> {
     let mut result = Vec::new();
     let mut root = Vec::new();
     number(&mut root, 1, batch.num_rows() as u64);
     number(&mut root, 10, 0);
-    message(&mut result, 1, &root);
+    message(&mut result, tag, &root);
     for column in batch.columns() {
         let mut stats = Vec::new();
         number(&mut stats, 1, (column.len() - column.null_count()) as u64);
         number(&mut stats, 10, u64::from(column.null_count() > 0));
         if let Some(values) = column.as_any().downcast_ref::<Int64Array>() {
-            let mut bounds = Vec::new();
-            let min = values.iter().flatten().min().unwrap();
-            let max = values.iter().flatten().max().unwrap();
-            // Fixture integers are nonnegative; sint64 uses zig-zag encoding.
-            number(&mut bounds, 1, u64::try_from(min).unwrap() * 2);
-            number(&mut bounds, 2, u64::try_from(max).unwrap() * 2);
-            message(&mut stats, 2, &bounds);
+            if let (Some(min), Some(max)) =
+                (values.iter().flatten().min(), values.iter().flatten().max())
+            {
+                let mut bounds = Vec::new();
+                let total = values.iter().flatten().try_fold(0_i64, i64::checked_add);
+                for (tag, value) in [(1, Some(min)), (2, Some(max)), (3, total)] {
+                    if let Some(value) = value {
+                        let encoded = ((value << 1) ^ (value >> 63)).cast_unsigned();
+                        number(&mut bounds, tag, encoded);
+                    }
+                }
+                message(&mut stats, 2, &bounds);
+            }
         } else if let Some(days) = column.as_any().downcast_ref::<arrow_array::Date32Array>() {
             if let (Some(min), Some(max)) =
                 (days.iter().flatten().min(), days.iter().flatten().max())
@@ -178,7 +196,7 @@ fn stripe_statistics(batch: &RecordBatch) -> Vec<u8> {
             );
             message(&mut stats, 4, &bounds);
         }
-        message(&mut result, 1, &stats);
+        message(&mut result, tag, &stats);
     }
     result
 }

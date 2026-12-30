@@ -12,6 +12,8 @@ use std::path::Path;
 mod fixture;
 use fixture::Fixture;
 
+#[path = "local_primitive_relational_source_demand_integer_facts_tests.rs"]
+mod integer_facts_tests;
 #[path = "local_primitive_relational_source_demand_orc_range_tests.rs"]
 mod ranges;
 

@@ -15,7 +15,7 @@ use vortex::array::{
 };
 use vortex::file::{FileStatistics, VortexFile};
 
-const MAX_MEASURES: usize = 64;
+pub(super) const MAX_MEASURES: usize = 64;
 const MAX_EXACT_F64_INT: u64 = 1_u64 << 53;
 
 enum Value {
