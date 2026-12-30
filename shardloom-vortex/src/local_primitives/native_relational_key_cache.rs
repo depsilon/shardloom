@@ -1,4 +1,5 @@
-//! Bounded per-batch reuse of identities proved by the ordinary exact index.
+//! Reuse only identities proved by the ordinary exact index. Matched
+//! integer pairs can lend the same value-to-group mapping to a later frame.
 
 use super::{KeyColumn, KeyView, dictionary_position, failed, ordinal};
 use crate::local_primitives::native_capacity::{ReservedVec, bytes, has_headroom};
@@ -12,6 +13,10 @@ const MAX_SLOTS: usize = 16_384;
 
 #[path = "native_relational_key_cache_inline.rs"]
 mod inline;
+
+#[path = "native_relational_key_cache_groups.rs"]
+mod groups;
+pub(in crate::local_primitives) use groups::IntegerGroups;
 
 /// Borrow resident identities or unpack one-byte positions for this batch.
 /// Do not read dictionary values or validate later rows to enable reuse.
@@ -195,6 +200,11 @@ enum Domain<'a> {
         view: KeyView<'a>,
         min: i128,
     },
+    Selected {
+        values: BoundNumericColumn<'a>,
+        positions: Option<&'a [usize]>,
+        min: i128,
+    },
     Dictionary {
         codes: BoundNumericColumn<'a>,
         valid: &'a Mask,
@@ -275,6 +285,14 @@ impl<'a> Field<'a> {
         }))
     }
 
+    // An offset of -1 is a miss, never the NULL coordinate.
+    fn offset(&self, value: i128, min: i128) -> Option<usize> {
+        usize::try_from(value - min)
+            .ok()
+            .filter(|&offset| offset < self.slots - 1)
+            .map(|offset| offset + 1)
+    }
+
     fn slot(&self, row: usize) -> Result<Option<usize>> {
         match self.domain {
             Domain::Null(len) => (row < len)
@@ -314,11 +332,23 @@ impl<'a> Field<'a> {
                 let Some(value) = value else {
                     return Ok(Some(0));
                 };
-                // An offset of -1 is a miss, never the NULL coordinate.
-                Ok(usize::try_from(value - min)
-                    .ok()
-                    .filter(|&offset| offset < self.slots - 1)
-                    .map(|offset| offset + 1))
+                Ok(self.offset(value, min))
+            }
+            Domain::Selected {
+                values,
+                positions,
+                min,
+            } => {
+                let row = match positions {
+                    Some(rows) => *rows
+                        .get(row)
+                        .ok_or_else(|| failed("match row exceeds its selection"))?,
+                    None => row,
+                };
+                let Some(value) = ordinal(values, row)? else {
+                    return Ok(Some(0));
+                };
+                Ok(self.offset(value, min))
             }
         }
     }
@@ -327,6 +357,7 @@ impl<'a> Field<'a> {
 /// The exact index publishes a group only after resolving the first visit.
 /// Slots for aliased dictionary values can point to the same group. No
 /// positions survive a change of batch, codebook or key projection.
+/// An integer pair can retain logical offsets without retaining its inputs.
 pub(in crate::local_primitives) struct Directory<'a> {
     first: Field<'a>,
     second: Option<Field<'a>>,

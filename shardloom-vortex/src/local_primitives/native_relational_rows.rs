@@ -5,7 +5,7 @@ use super::{
     native_local_selection::view_rows,
     native_payload::CopyPolicy,
     native_relational_batch::{Batch, copy_batch, failed, index_array, take_column},
-    native_relational_keys::{Cell, KeyColumn, KeyLookupCache},
+    native_relational_keys::{Cell, IntegerGroups, KeyColumn, KeyLookupCache},
     native_relational_order::Rows as Positions,
     native_relational_set::{Contributions, IndexedBatch},
     vortex_error,
@@ -47,8 +47,12 @@ pub(super) trait Rows {
         nulls_equal: bool,
     ) -> Result<bool>;
     fn equal(&self, row: usize, other: usize, nulls_equal: bool) -> Result<bool>;
-    fn key_cache(&self, context: &NativeExecutionContext<'_>)
-    -> Result<Option<KeyLookupCache<'_>>>;
+    // Only a validated match frame can reuse logical integer axes.
+    fn key_cache(
+        &self,
+        context: &NativeExecutionContext<'_>,
+        previous: Option<IntegerGroups>,
+    ) -> Result<Option<KeyLookupCache<'_>>>;
     fn gather(
         &self,
         fields: &[(String, DType)],
@@ -88,7 +92,9 @@ impl Rows for Batch {
     fn key_cache(
         &self,
         context: &NativeExecutionContext<'_>,
+        previous: Option<IntegerGroups>,
     ) -> Result<Option<KeyLookupCache<'_>>> {
+        drop(previous);
         self.key_cache(context)
     }
     fn gather(
@@ -143,6 +149,7 @@ impl Rows for IndexedBatch<'_> {
     fn key_cache(
         &self,
         _context: &NativeExecutionContext<'_>,
+        _previous: Option<IntegerGroups>,
     ) -> Result<Option<KeyLookupCache<'_>>> {
         // Each input position is already unique in this partial.
         Ok(None)
@@ -244,6 +251,7 @@ where
     fn key_cache(
         &self,
         _context: &NativeExecutionContext<'_>,
+        _previous: Option<IntegerGroups>,
     ) -> Result<Option<KeyLookupCache<'_>>> {
         Ok(None)
     }
