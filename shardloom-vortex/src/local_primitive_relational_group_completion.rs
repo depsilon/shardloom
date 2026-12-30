@@ -3,8 +3,8 @@
 use super::{
     ArrayRef, BoundPredicate, Metrics, NativeExecutionContext, Node, NodeKind,
     PreparedVortexRelational, Result, native_pipeline,
-    native_relational_aggregate::{Aggregate, CompletedGroups, Program},
-    ranges, transform,
+    native_relational_aggregate::{Aggregate, CompletedGroups, GroupFilter, Program},
+    ranges,
 };
 use crate::native_work_sizing::fields_cost;
 use std::sync::Arc;
@@ -45,10 +45,12 @@ impl PreparedVortexRelational {
         if metrics.spill.is_some() {
             return Ok(false);
         }
-        if parameter.is_some() || context.compute_lanes() <= 1 || !spec.admits_ordered_completion()
-        {
+        if parameter.is_some() {
             return Ok(false);
         }
+        let Some(filter) = GroupFilter::bind(spec, predicate, context.compute_lanes() > 1) else {
+            return Ok(false);
+        };
         context.check_cancelled()?;
         native_pipeline::record_operator(metrics)?;
         self.run_aggregate_node(
@@ -57,13 +59,15 @@ impl PreparedVortexRelational {
             None,
             *count_partial,
             None,
-            Some(predicate),
+            Some(&filter),
             context,
             metrics,
             batch_rows,
             None,
             consume,
         )?;
+        #[cfg(all(test, debug_assertions))]
+        filter.publish();
         Ok(true)
     }
 }
@@ -71,15 +75,13 @@ impl PreparedVortexRelational {
 pub(super) fn finish_single(
     aggregate: &Aggregate<'_>,
     spec: &Program,
-    predicate: Option<&BoundPredicate>,
+    predicate: Option<&GroupFilter>,
     context: &NativeExecutionContext<'_>,
     batch_rows: usize,
     consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
 ) -> Result<()> {
-    if let Some(predicate) = predicate {
-        return aggregate.finish(context, batch_rows, &mut |array| {
-            transform::apply_filter(predicate, &spec.fields, &array, context, consume)
-        });
+    if let Some(filter) = predicate {
+        return aggregate.finish_filtered(filter, context, batch_rows, consume);
     }
     aggregate.finish_with_prefix(spec.prefix.as_ref(), context, batch_rows, consume)
 }
@@ -89,7 +91,7 @@ pub(super) fn finish_ordered(
     prepared: &PreparedVortexRelational,
     groups: CompletedGroups,
     spec: &Program,
-    predicate: Option<&BoundPredicate>,
+    predicate: Option<&GroupFilter>,
     context: &NativeExecutionContext<'_>,
     metrics: &Metrics<'_>,
     batch_rows: usize,
@@ -98,13 +100,9 @@ pub(super) fn finish_ordered(
     let count = groups.len();
     // Without a local consumer the caller already owes every batch.
     let Some(predicate) = predicate else {
-        return groups.finish(0..count, context, batch_rows, consume);
+        return groups.finish(0..count, None, context, batch_rows, consume);
     };
-    let mut ordered = || {
-        groups.finish(0..count, context, batch_rows, &mut |array| {
-            transform::apply_filter(predicate, &spec.fields, &array, context, consume)
-        })
-    };
+    let mut ordered = || groups.finish(0..count, Some(predicate), context, batch_rows, consume);
     let pages = count.div_ceil(batch_rows);
     if pages < 2 || (count as u64) < ranges::MIN_PARALLEL_ROWS {
         return ordered();
@@ -134,9 +132,8 @@ pub(super) fn finish_ordered(
     );
     let lanes = grant.workers as u64;
     let groups = Arc::new(groups);
-    let predicate = Arc::clone(predicate);
-    // Count the actual ordered handoff on the caller. Worker-local observations
-    // cannot account for output produced by another lane.
+    let predicate = predicate.clone();
+    // Count handoff on the caller after all worker selections.
     #[cfg(all(test, debug_assertions))]
     let consume = &mut |array: ArrayRef| {
         crate::local_primitives::native_relational_observation::record(|counts| {
@@ -144,16 +141,13 @@ pub(super) fn finish_ordered(
         });
         consume(array)
     };
-    let spec = spec.clone();
     grant.run(
         &prepared.session,
         context,
         move |range, worker, emit| {
             let start = range.start * batch_rows;
             let end = count.min(range.end.saturating_mul(batch_rows));
-            groups.finish(start..end, worker, batch_rows, &mut |array| {
-                transform::apply_filter(&predicate, &spec.fields, &array, worker, emit)
-            })
+            groups.finish(start..end, Some(&predicate), worker, batch_rows, emit)
         },
         Some(consume),
         |()| Ok(()),

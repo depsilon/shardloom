@@ -10,6 +10,30 @@ use crate::local_primitives::native_relational_order::Rows;
 use std::ops::Range;
 use vortex::array::{IntoArray as _, memory::HostMemorySessionExt as _};
 
+#[derive(Clone, Copy)]
+pub(super) enum Total {
+    Number(Option<f64>),
+    Decimal(Option<i128>),
+}
+
+impl Total {
+    pub(super) fn checked(dtype: &DType, value: Value<'_>, required: bool) -> Option<Self> {
+        match (dtype, value) {
+            (DType::Primitive(PType::F64, _), Value::Float(v)) if v.is_finite() => {
+                Some(Self::Number(Some(v)))
+            }
+            (DType::Decimal(dtype, _), Value::Decimal(v, actual))
+                if Value::decimal_fits(v, actual, *dtype) =>
+            {
+                Some(Self::Decimal(Some(v)))
+            }
+            (DType::Decimal(..), Value::Null) if !required => Some(Self::Decimal(None)),
+            (DType::Primitive(PType::F64, _), Value::Null) if !required => Some(Self::Number(None)),
+            _ => None,
+        }
+    }
+}
+
 /// A count slot has the same owner during ordering and publication.
 /// Keep the contiguous page copy when the consumer requests a range.
 pub(super) enum CompletedCounts<'a> {

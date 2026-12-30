@@ -11,6 +11,17 @@ use crate::local_primitives::{
 };
 
 impl Expression {
+    pub(in crate::local_primitives) fn apply_filter(
+        &self,
+        fields: &[(String, super::DType)],
+        array: &ArrayRef,
+        context: &NativeExecutionContext<'_>,
+        consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
+    ) -> Result<()> {
+        let rows = self.filter_rows(array, context)?;
+        rows.for_each_batch(array, fields, array.len().max(1), context, consume)
+    }
+
     pub(in crate::local_primitives) fn filter_rows(
         &self,
         input: &ArrayRef,

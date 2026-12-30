@@ -56,6 +56,260 @@ fn filtered(fixture: &ParquetFixture, minimum: i128) -> VortexRelationalPlan {
     }))
 }
 
+fn group_threshold(
+    groups: VortexRelationalPlan,
+    name: &str,
+    limit: ScalarValue,
+    op: ComparisonOp,
+    reversed: bool,
+) -> VortexRelationalPlan {
+    let field = column(name);
+    let literal = Expression::literal(ExprId::new("boundary").unwrap(), limit);
+    let (left, right) = if reversed {
+        (literal, field)
+    } else {
+        (field, literal)
+    };
+    VortexRelationalPlan::Filter(Box::new(VortexRelationalFilter {
+        input: groups,
+        predicate: Expression::new(
+            ExprId::new("keep_groups").unwrap(),
+            ExpressionKind::Compare {
+                left: Box::new(left),
+                op,
+                right: Box::new(right),
+            },
+        ),
+    }))
+}
+
+fn threshold_fixture() -> ParquetFixture {
+    let batch = RecordBatch::try_from_iter([
+        (
+            "k",
+            Arc::new(Int64Array::from(vec![
+                Some(5),
+                Some(7),
+                None,
+                Some(2),
+                Some(5),
+                Some(2),
+                Some(7),
+                Some(1),
+            ])) as arrow_array::ArrayRef,
+        ),
+        (
+            "v",
+            Arc::new(Int64Array::from(vec![
+                Some(200),
+                None,
+                Some(5),
+                Some(1),
+                Some(-200),
+                Some(8),
+                None,
+                Some(-7),
+            ])) as arrow_array::ArrayRef,
+        ),
+    ])
+    .unwrap();
+    ParquetFixture::with_batch_rows(batch, EnabledStatistics::Chunk, 3)
+}
+
+fn threshold_cases(
+    fixture: &ParquetFixture,
+) -> [(VortexRelationalPlan, Vec<serde_json::Value>, bool); 6] {
+    use serde_json::json;
+    let group = |measures| aggregate(fixture.scan(&[], None), &["k"], measures);
+    let total = group(vec![
+        measure("sum", Some("v"), "amount"),
+        measure("count", Some("v"), "n"),
+    ]);
+    let counts = group(vec![measure("count", Some("v"), "n")]);
+    [
+        (
+            group_threshold(
+                total.clone(),
+                "amount",
+                ScalarValue::Float64(0.0),
+                ComparisonOp::Lt,
+                true,
+            ),
+            vec![
+                json!({"k":null,"amount":5.0,"n":1}),
+                json!({"k":2,"amount":9.0,"n":2}),
+            ],
+            true,
+        ),
+        (
+            group_threshold(
+                total.clone(),
+                "amount",
+                ScalarValue::Float64(-0.0),
+                ComparisonOp::Eq,
+                false,
+            ),
+            vec![json!({"k":5,"amount":0.0,"n":2})],
+            true,
+        ),
+        (
+            group_threshold(
+                counts.clone(),
+                "n",
+                ScalarValue::UInt64(0),
+                ComparisonOp::Eq,
+                false,
+            ),
+            vec![json!({"k":7,"n":0})],
+            true,
+        ),
+        (
+            group_threshold(
+                counts.clone(),
+                "n",
+                ScalarValue::UInt64(0),
+                ComparisonOp::LtEq,
+                true,
+            ),
+            vec![
+                json!({"k":5,"n":2}),
+                json!({"k":7,"n":0}),
+                json!({"k":null,"n":1}),
+                json!({"k":2,"n":2}),
+                json!({"k":1,"n":1}),
+            ],
+            true,
+        ),
+        (
+            group_threshold(counts, "n", ScalarValue::UInt64(2), ComparisonOp::Gt, false),
+            vec![],
+            true,
+        ),
+        // Filtering on count cannot hide a second, independently fallible measure.
+        (
+            group_threshold(total, "n", ScalarValue::UInt64(1), ComparisonOp::Gt, false),
+            vec![
+                json!({"k":5,"amount":0.0,"n":2}),
+                json!({"k":2,"amount":9.0,"n":2}),
+            ],
+            false,
+        ),
+    ]
+}
+
+#[test]
+fn completed_threshold_observes_order_nulls_counts_and_finalized_totals() {
+    let fixture = threshold_fixture();
+    let cases = threshold_cases(&fixture);
+    for (case, (plan, expected, direct)) in cases.iter().enumerate() {
+        for lanes in [1, 4] {
+            let prepared = prepare_with_policy(&fixture, with_parallelism(lanes, 8 << 20), plan);
+            let before = prepared.snapshot().reserved_without_source_segment_cache();
+            #[cfg(debug_assertions)]
+            let observed = crate::local_primitives::native_relational_observation::Session::start();
+            let result = prepared
+                .collect_jsonl(&CancellationToken::default())
+                .unwrap();
+            assert_eq!(&json_rows(&result), expected, "case {case}, lanes {lanes}");
+            let certificate = &result.execution.native_io_certificate;
+            assert!(certificate.is_certified() && !certificate.fallback_attempted);
+            #[cfg(debug_assertions)]
+            {
+                let counts = observed.finish();
+                assert_eq!(
+                    counts.completed_filter_groups,
+                    if *direct { 5 } else { 0 },
+                    "case {case}, lanes {lanes}"
+                );
+                assert_eq!(
+                    counts.completed_filter_gathered,
+                    if *direct { expected.len() as u64 } else { 0 }
+                );
+            }
+            #[cfg(not(debug_assertions))]
+            let _ = direct;
+            drop(result);
+            assert_eq!(
+                before,
+                prepared.snapshot().reserved_without_source_segment_cache()
+            );
+        }
+    }
+}
+
+#[test]
+fn completed_threshold_keeps_exact_scales_and_rejects_lossy_rescaling() {
+    let source = amounts(1500);
+    let grouped = aggregate(
+        source.scan(&[], None),
+        &["k"],
+        vec![measure("sum", Some("v"), "amount")],
+    );
+    for (value, direct) in [(3000, true), (3001, false)] {
+        let filtered = group_threshold(
+            grouped.clone(),
+            "amount",
+            ScalarValue::Decimal128 {
+                value,
+                precision: 38,
+                scale: 3,
+            },
+            ComparisonOp::Gt,
+            false,
+        );
+        let plan = project(filtered, &[("k", "key")]);
+        let prepared = prepare_with_policy(&source, with_parallelism(1, 16 << 20), &plan);
+        #[cfg(debug_assertions)]
+        let observed = crate::local_primitives::native_relational_observation::Session::start();
+        let result = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        assert_eq!(
+            json_rows(&result),
+            vec![
+                serde_json::json!({"key":719}),
+                serde_json::json!({"key":1438})
+            ]
+        );
+        #[cfg(debug_assertions)]
+        assert_eq!(
+            observed.finish().completed_filter_groups,
+            if direct { 1500 } else { 0 }
+        );
+        #[cfg(not(debug_assertions))]
+        let _ = direct;
+    }
+}
+
+#[test]
+fn completed_threshold_rejects_a_count_shortcut_over_a_late_failing_sum() {
+    let source = fixture(600, true);
+    let grouped = aggregate(
+        source.scan(&[], None),
+        &["k"],
+        vec![
+            measure("count", None, "n"),
+            measure("sum", Some("v"), "total"),
+        ],
+    );
+    let plan = group_threshold(
+        grouped,
+        "n",
+        ScalarValue::UInt64(0),
+        ComparisonOp::Lt,
+        false,
+    );
+    let prepared = prepare_with_policy(&source, with_parallelism(1, 16 << 20), &plan);
+    let before = prepared.snapshot().reserved_without_source_segment_cache();
+    let result = prepared.collect_jsonl(&CancellationToken::default());
+    let message = result.err().unwrap().to_string();
+    assert!(message.contains("precision overflow"), "{message}");
+    assert_eq!(
+        before,
+        prepared.snapshot().reserved_without_source_segment_cache()
+    );
+}
+
 #[test]
 fn one_owner_spans_whole_ranges_and_late_reversals_preserve_every_contribution() {
     const ROWS: i64 = 16_384;
@@ -142,10 +396,15 @@ fn final_groups_share_filter_work_and_preserve_order_across_the_last_page() {
             .unwrap();
         assert_eq!(json_rows(&result), expected);
         #[cfg(debug_assertions)]
-        assert_eq!(
-            observations.finish().ordered_range_output_groups,
-            if lanes == 1 { 0 } else { GROUPS as u64 }
-        );
+        {
+            let counts = observations.finish();
+            assert_eq!(
+                counts.ordered_range_output_groups,
+                if lanes == 1 { 0 } else { GROUPS as u64 }
+            );
+            assert_eq!(counts.completed_filter_groups, GROUPS as u64);
+            assert_eq!(counts.completed_filter_gathered, expected.len() as u64);
+        }
         assert_eq!(
             result
                 .execution
@@ -226,6 +485,11 @@ fn a_semi_join_build_receives_only_completed_qualifying_groups() {
             };
             assert_eq!(counts.ordered_range_output_groups, processed);
             assert_eq!(counts.ordered_range_selected_groups, selected);
+            assert_eq!(counts.completed_filter_groups, GROUPS as u64);
+            assert_eq!(
+                counts.completed_filter_gathered,
+                (expected.len() / 3) as u64
+            );
             let input = result.execution.input.as_ref().unwrap();
             // One physical decode still feeds two consumers. A narrow
             // qualifying set alone does not remove the replay traversal.

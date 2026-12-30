@@ -70,6 +70,10 @@ mod distinct_merge;
 #[path = "native_relational_aggregate_distinct_merge_tests.rs"]
 mod distinct_merge_tests;
 
+#[path = "native_relational_aggregate_having.rs"]
+mod having;
+pub(super) use having::GroupFilter;
+
 #[path = "native_relational_aggregate_runs.rs"]
 mod runs;
 pub(super) use runs::{CompletedGroups, OrderedGroups};

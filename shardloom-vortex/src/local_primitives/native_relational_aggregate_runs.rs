@@ -6,7 +6,7 @@ use super::{
     Aggregate, ArrayRef, Function, NativeExecutionContext, Program, ReservedVec, Result, SharedRef,
     failed,
 };
-use crate::local_primitives::{native_relational_index::Sequence, native_relational_order::Rows};
+use crate::local_primitives::native_relational_index::Sequence;
 use std::{ops::Range, sync::Arc};
 
 struct Part {
@@ -157,6 +157,7 @@ impl CompletedGroups {
     pub(in crate::local_primitives) fn finish(
         &self,
         range: Range<usize>,
+        filter: Option<&super::GroupFilter>,
         ctx: &NativeExecutionContext<'_>,
         batch_rows: usize,
         consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
@@ -182,15 +183,8 @@ impl CompletedGroups {
                 .ok_or_else(|| failed("missing completed groups"))?
                 .rows();
             let end = (range.end - part.start + skip).min(rows);
-            part.state.finish_rows(
-                Rows::Range {
-                    first: start,
-                    len: end - start,
-                },
-                ctx,
-                batch_rows,
-                consume,
-            )?;
+            part.state
+                .finish_group_range(start..end, filter, ctx, batch_rows, consume)?;
         }
         Ok(())
     }

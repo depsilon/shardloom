@@ -154,10 +154,7 @@ impl PreparedVortexRelational {
                     batch_rows,
                     parameter,
                     &child_filters,
-                    &mut |array| {
-                        let rows = predicate.filter_rows(&array, context)?;
-                        rows.for_each_batch(&array, fields, array.len().max(1), context, consume)
-                    },
+                    &mut |array| predicate.apply_filter(fields, &array, context, consume),
                 )
             }
             NodeKind::Sort { .. } => {
@@ -632,8 +629,7 @@ pub(super) fn apply_filter(
     context: &NativeExecutionContext<'_>,
     consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
 ) -> Result<()> {
-    let rows = predicate.filter_rows(array, context)?;
-    rows.for_each_batch(array, fields, array.len().max(1), context, consume)
+    predicate.apply_filter(fields, array, context, consume)
 }
 
 pub(super) fn filter_array(

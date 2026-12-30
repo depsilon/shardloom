@@ -53,7 +53,7 @@ mod selection_tests;
 #[path = "native_relational_expression_chunk.rs"]
 mod chunk;
 
-pub(super) use predicate_block::Recipe as FilterRecipe;
+pub(super) use predicate_block::{Recipe as FilterRecipe, Threshold};
 
 pub(super) const PREPARATION_BYTES: usize = 4096;
 

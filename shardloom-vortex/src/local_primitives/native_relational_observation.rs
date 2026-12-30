@@ -29,6 +29,29 @@ impl FilePages {
     }
 }
 
+/// Completed-group selection runs on the caller or on admitted workers.
+/// Count before gathering rather than inferring work from delivered rows.
+#[derive(Default)]
+pub(super) struct GroupPages {
+    candidates: AtomicU64,
+    gathered: AtomicU64,
+}
+
+impl GroupPages {
+    pub(super) fn page(&self, candidates: usize, gathered: usize) {
+        self.candidates
+            .fetch_add(candidates as u64, Ordering::Relaxed);
+        self.gathered.fetch_add(gathered as u64, Ordering::Relaxed);
+    }
+
+    pub(super) fn publish(&self) {
+        record(|counts| {
+            counts.completed_filter_groups += self.candidates.load(Ordering::Relaxed);
+            counts.completed_filter_gathered += self.gathered.load(Ordering::Relaxed);
+        });
+    }
+}
+
 #[derive(Default, Debug, serde::Serialize)]
 pub(crate) struct Counts {
     pub(crate) file_path_bindings: u64,
@@ -113,6 +136,8 @@ pub(crate) struct Counts {
     pub(crate) ordered_groups_appended: u64,
     pub(crate) ordered_range_output_groups: u64,
     pub(crate) ordered_range_selected_groups: u64,
+    pub(crate) completed_filter_groups: u64,
+    pub(crate) completed_filter_gathered: u64,
     pub(crate) ordered_range_shared_groups: u64,
     pub(crate) ordered_group_boundaries: u64,
     pub(crate) key_exact_lookups: u64,

@@ -4,7 +4,8 @@
 
 use super::{
     Aggregate, CompletedPrefix, DType, Function, NativeExecutionContext, Nullability, PType,
-    Program, ReservedVec, Result, Value, failed, native_payload, output::CompletedCounts,
+    Program, ReservedVec, Result, failed, native_payload,
+    output::{CompletedCounts, Total},
 };
 use crate::local_primitives::{
     native_capacity::{bytes, has_headroom},
@@ -51,29 +52,7 @@ impl Program {
     }
 }
 
-#[derive(Clone, Copy)]
-enum Total {
-    Number(Option<f64>),
-    Decimal(Option<i128>),
-}
-
 impl Total {
-    fn checked(dtype: &DType, value: Result<Value<'_>>, required: bool) -> Option<Self> {
-        match (dtype, value.ok()?) {
-            (DType::Primitive(PType::F64, _), Value::Float(v)) if v.is_finite() => {
-                Some(Self::Number(Some(v)))
-            }
-            (DType::Decimal(dtype, _), Value::Decimal(v, actual))
-                if Value::decimal_fits(v, actual, *dtype) =>
-            {
-                Some(Self::Decimal(Some(v)))
-            }
-            (DType::Decimal(..), Value::Null) if !required => Some(Self::Decimal(None)),
-            (DType::Primitive(PType::F64, _), Value::Null) if !required => Some(Self::Number(None)),
-            _ => None,
-        }
-    }
-
     fn ordered(self, other: Self, column: &OrderColumn) -> Result<Ordering> {
         match (self, other) {
             (Self::Number(a), Self::Number(b)) => column.compare(a, b, compare_float_keys),
@@ -193,7 +172,10 @@ impl Aggregate<'_> {
                 }
                 let ordinal = start + local;
                 let value = self.finish_scalar_value(slot, ordinal, measure, decimal, context);
-                let Some(total) = Total::checked(&measure.dtype, value, requires_total) else {
+                let Some(total) = value
+                    .ok()
+                    .and_then(|v| Total::checked(&measure.dtype, v, requires_total))
+                else {
                     context.check_cancelled()?;
                     return Ok(None);
                 };
