@@ -132,6 +132,7 @@ decision and links to its own parent and measurements.
 | [Carried group keys](shared-carried-group-keys/README.md) | Exact source integer aggregates | 4.199605 | 4.589339 | Retain |
 | [Sliced group keys](shared-carried-key-slices/README.md) | Carried group keys | 4.210307 | 4.608908 | Drop |
 | [Ranked source ordinals](shared-ranked-source-ordinals/README.md) | Carried group keys | 4.359209 | 4.787430 | Drop |
+| [Filtered region reads](shared-shared-filtered-region-reads/README.md) | Carried group keys | 4.217054 | 4.616823 | Drop |
 
 ### CPU and parallelism
 

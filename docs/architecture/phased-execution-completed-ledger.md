@@ -23,6 +23,14 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 filtered region reads on December 30
+
+- [x] [Filtered region reads](../benchmarks/overall-workload-2026-12-22/shared-shared-filtered-region-reads/README.md).
+  Drop. All 444 answers matched. ORC lookups saved 23.022 ms, but
+  the Parquet workflow rose by 27.484 ms. The reader excluded exactly
+  222 nonmatching rows across 128 grouping controls. Keep carried
+  group keys as the reference.
+
 #### Item 20 ranked source ordinals on December 30
 
 - [x] [Ranked source ordinals](../benchmarks/overall-workload-2026-12-22/shared-ranked-source-ordinals/README.md).

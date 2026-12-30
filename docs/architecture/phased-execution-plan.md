@@ -288,11 +288,12 @@ That ledger preserves earlier results, decisions and exceptions.
 
 #### CPU, shared execution and Vortex work queue
 
-**Current task — direct Vortex and ORC parity.** The [ranked order trial](../benchmarks/overall-workload-2026-12-22/shared-ranked-source-ordinals/README.md) reduced copies on one control and missed the
-complete workflow gate. Leave ranking on the retained implementation.
-Compare selective lookups and grouping across readers. Follow the
-predicate, surviving positions and payload ownership into shared
-native execution. Sections 4 and 5 apply throughout.
+**Current task — compatible measures and expressions.** The [filtered region trial](../benchmarks/overall-workload-2026-12-22/shared-shared-filtered-region-reads/README.md) reduced
+payload decoding on clustered inputs. It missed the complete workflow
+gate. Keep the prior reader and test whether a checked decimal child
+can feed its parent directly. Preserve scale, NULL behavior, selected
+errors and the first failure across expressions. Sections 4 and 5
+apply throughout.
 
 **Universal I/O applies across the queue.** Keep one decision for a
 given set of source capabilities. A reader proves group lengths, exclusions,
@@ -323,8 +324,8 @@ receipts remain attached to their own builds.
 
 | Item | Work in priority order | Status and acceptance |
 | --- | --- | --- |
-| 2, 4 | [Direct Vortex and ORC parity](#shared-reader-decisions) | Active. Require equivalent source and memory proofs, compare wide and narrow requests and preserve all four answer sets. |
-| 4 | [Compatible measures and expressions](#tpc-h-across-shared-operators) | [Literal and wide partial controls](../benchmarks/overall-workload-2026-12-22/shared-checked-decimal-pages/README.md) complete. Check surviving repeated work on compatible grouped measures. |
+| 2, 4 | [Direct Vortex and ORC parity](#shared-reader-decisions) | [Selective reads](../benchmarks/overall-workload-2026-12-22/shared-shared-filtered-region-reads/README.md) complete. Resume with evidence of a distinct cost shared across readers. |
+| 4 | [Compatible measures and expressions](#tpc-h-across-shared-operators) | Active. Test nested arithmetic against the [literal and wide partial controls](../benchmarks/overall-workload-2026-12-22/shared-checked-decimal-pages/README.md). |
 | 2, 3 | [Join handoff, repeated reads and membership](#2-joins-and-repeated-reads) | Trace residual group and measure work at sealed builds. Check duplicate, residual and outer cases before using multiplicity. |
 | 4 | [Selective and ordered operators](#3-remaining-operator-families) | Look for a second key decode or payload gather after selection. Preserve hidden validation and late winners. |
 | 5 | [Scheduling and memory](#4-cpu-scheduling-and-ordered-output) | Require a new ownership or admission mechanism after the two dropped trials. Exercise grants, cancellation and ordered errors. Profiling remains paused. |
@@ -584,6 +585,10 @@ here with the measurement or correctness failure that prompted it.
       All 444 answers matched. Lookup and filter engine time fell by
       21.764 ms across inputs. Drop the change after the full Parquet
       workflow rose by 12.027 ms.
+    - [x] [Filtered region reads](../benchmarks/overall-workload-2026-12-22/shared-shared-filtered-region-reads/README.md).
+      Both builds passed 192 additional lookup checks. Clustered ORC
+      payload decoding fell from 133,201 to 191 rows, while bytes
+      read rose slightly. Drop after the complete workflow loss.
     - [x] **Residual lookups and filters.** Ten public selections
       matched across both calls, worker settings and four inputs.
       The resident-key control avoided decoding. The public controls
