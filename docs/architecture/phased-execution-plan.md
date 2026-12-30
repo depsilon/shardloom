@@ -288,11 +288,11 @@ That ledger preserves earlier results, decisions and exceptions.
 
 #### CPU, shared execution and Vortex work queue
 
-**Current task — joins and repeated reads.** Check whether a scan or join with a mix of
-simple bounds and column comparisons can reduce the scanned domain
-before evaluating the remaining pairs together. Keep error order across
-independent filters and verify the selected rows against the ordinary path.
-[Packed join ranks](../benchmarks/overall-workload-2026-12-22/shared-shared-packed-rank/README.md) are the retained reference.
+**Current task — joins and repeated reads.** Check whether later stages can reuse validation
+from their exact parent matches. Preserve errors on discarded rows, gather
+only coordinates still needed by a consumer, and check nullable tails,
+duplicates and the final memory release. Compare the next scheduled IPC
+pass with both [bound filter terms](../benchmarks/overall-workload-2026-12-22/shared-bound-filter-terms/README.md) and the preceding build.
 
 **Universal I/O applies across the queue.** Keep one decision for a
 given set of source capabilities. A reader proves group lengths, exclusions,
@@ -489,6 +489,10 @@ here with the measurement or correctness failure that prompted it.
     - [x] [Bounds across row comparisons](../benchmarks/overall-workload-2026-12-22/shared-crossed-source-filters/README.md). Drop.
       All 96 late-bound controls delivered fewer rows. Q12 improved
       on each input. The complete Parquet workflow still rose.
+    - [x] [Bind bounds inside one mixed filter](../benchmarks/overall-workload-2026-12-22/shared-bound-filter-terms/README.md). Both scan
+      and join controls delivered fewer rows in every late-bound case.
+      No filter crossed an earlier operator. Keep the single-pass IPC
+      loss visible in the paired report.
     - [ ] Carry field demand and safe key restrictions ahead of a costly
       build. Compare the number of keys indexed with the number needed.
       Check independent wildcard, explicit projection and hidden fields.
@@ -528,7 +532,7 @@ here with the measurement or correctness failure that prompted it.
 
 - [x] **Rank remaining work by lost capacity and cost per answer (7, 8, 10–14).**
   Use the [CPU family table](../benchmarks/overall-workload-2026-12-22/worker-scaling-ordered-witness-marks/README.md#cpu-use-by-family-and-input)
-  together with the [matched workflow differences](../benchmarks/overall-workload-2026-12-22/shared-shared-packed-rank/timings.md#where-to-investigate-first).
+  together with the [matched workflow differences](../benchmarks/overall-workload-2026-12-22/shared-bound-filter-terms/timings.md#where-to-investigate-first).
   Gaps refer to entire requests. A low percentage on a metadata answer
   can be correct. A high percentage accompanied by extra work can be a loss.
   - **Execution checklist**

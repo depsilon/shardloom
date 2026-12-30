@@ -23,6 +23,17 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 bound filter terms on December 30
+
+- [x] [Bound filter terms](../benchmarks/overall-workload-2026-12-22/shared-bound-filter-terms/README.md).
+  The binder now exposes eligible bounds before applying a shared
+  comparison mask within one filter. All 384 range controls and 444
+  workload answers matched. The 111 Parquet workflows fell from
+  4.461359 to 4.428131 s. The date-range join improved on all four
+  inputs. IPC engine time rose 307.393 ms overall, including wider
+  scans and point reads without mixed predicates. Keep the readings
+  and use the next scheduled pass to check persistence.
+
 #### Item 20 packed join ranks on December 30
 
 - [x] [Packed join ranks](../benchmarks/overall-workload-2026-12-22/shared-shared-packed-rank/README.md).
