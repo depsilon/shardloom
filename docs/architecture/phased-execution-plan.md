@@ -288,7 +288,7 @@ That ledger preserves earlier results, decisions and exceptions.
 
 #### CPU, shared execution and Vortex work queue
 
-**Current task — trace position expansion and ranked group payloads.**
+**Current task — stage mixed-schema reads without skipping required validation.**
 The [architectural performance review](architectural-performance-review-2026-12-30.md)
 supersedes the previous eight-item order. Follow the checklist below before
 any earlier optimization or later Planned item. Its steps belong to item 20
@@ -335,12 +335,13 @@ timing decision or carryover. The four-input reference is
       reduced key gathers. [G225](../benchmarks/overall-workload-2026-12-22/shared-completed-sum-reuse/README.md)
       removed the second detail pass and preserved duplicate contributions.
       Drop both on the complete Parquet decision. Keep the [transfer controls](architectural-performance-review-2026-12-30.md#completed-aggregates).
-    - [ ] **6. Extend grouping and decimal reduction (P1).** [G226](../benchmarks/overall-workload-2026-12-22/shared-touched-decimal-groups/README.md)
+    - [x] **6. Extend grouping and decimal reduction (P1).** [G226](../benchmarks/overall-workload-2026-12-22/shared-touched-decimal-groups/README.md)
       dropped decimal partials above eight groups. [G227](../benchmarks/overall-workload-2026-12-22/shared-small-integer-groups/README.md)
       dropped bounded signed subtotals. [G228](../benchmarks/overall-workload-2026-12-22/shared-conditional-group-measures/README.md)
       dropped [conditional contributions](architectural-performance-review-2026-12-30.md#groups-and-decimals) with shared comparison words.
-      Check [compact positions and ranked payloads](architectural-performance-review-2026-12-30.md#positions-and-winners)
-      only at a demonstrated conversion or gather.
+      [G229](../benchmarks/overall-workload-2026-12-22/shared-join-output-handoff/README.md)
+      dropped [whole-page transfers](architectural-performance-review-2026-12-30.md#positions-and-winners) between adjacent joins.
+      Final ranking still needs proof that the keys determine the payload.
     - [ ] **7. Use proved reader capabilities.** Apply [shared field demand](architectural-performance-review-2026-12-30.md#reader-evidence)
       to mixed Parquet validation, integer dictionaries, partial residence,
       ORC ranked streams and sparse IPC. Require indexed files for page-range
@@ -355,10 +356,10 @@ timing decision or carryover. The four-input reference is
       transfer across inputs, regressions and decision. Apply the
       [verification and timing gate](#5-worker-settings-and-whole-workload-acceptance)
       and move each completed disposition to the [ledger](phased-execution-completed-ledger.md#recent-completed-session-ledger).
-  - **Next outcome.** Count expanded dimension positions and gathers
-    before completed ranking. Preserve exact membership, duplicate order,
-    first errors and selected ownership. Delay payloads only after proving
-    what determines a complete group.
+  - **Next outcome.** Separate selection keys, required value checks and
+    safe late payloads. Preserve first errors, generation, original
+    positions and cancellation. Measure both skipped payload work and
+    physical reads, including all-selected and tight-grant controls.
   - **ShardLoom technique review:** FileKernel and Chrysalis retain source
     and normalization evidence. Prefer metadata, then validated encodings,
     positions or exact state. Keep PulseWeave and capillary work within
@@ -392,13 +393,13 @@ only once. Retain and drop apply to the named mechanism.
 | P1 | Decimal block generalization | 6 | **Dropped within scope.** G226 reduced updates on runs and sparse returns. Shuffled unique keys required an update for each live row. Preserve wide cancellation and first error. |
 | P1 | Small-domain fused grouping | 6 | **Dropped within scope.** G227 dropped bounded integer subtotals. G228 dropped compatible conditional measures. Keep the original projection for other expressions. |
 | P1 | Vortex sparse projection | 3, 7 | **Needs evidence.** Measure leaf reads on sparse and empty masks. Prove first-error order, filter-column sharing and dense overlap before delaying work. |
-| P1 | Mixed-schema late materialization | 7 | **Open.** Separate filter fields, mandatory validation and safe late payloads. Check rejected rows containing invalid values. |
+| P1 | Mixed-schema late materialization | 7 | **Active.** Separate filter fields, mandatory validation and safe late payloads. Check rejected rows containing invalid values and earlier failures in a completed batch. |
 | P2 | Integer dictionary-aware Parquet reduction | 7 | **Open.** Prove the encoding of referenced pages and handle plain pages, NULLs, invalid codes and checked prefixes. |
 | P2 | Physical page-aware Parquet selection | 7 | **Requires indexed inputs.** The 17 frozen files lack the indexes. Verify dictionary ranges, fragmented masks and corrupt metadata on separate fixtures. |
 | P2 | Partial resident column reuse | 7 | **Open.** Measure per-field coverage, eviction and retained bytes under the existing grant. Reject a changed generation. |
 | P2 | ORC ranked payload capability | 7 | **Needs evidence.** Establish stream-level extents and skipped payload work. Compare sparse IPC and dense winners. The stripe-only approach remains dropped. |
-| P2 | Cross-stage resource admission | All | **Ongoing.** Identify duplicate grants or copies across a real handoff. Check retained backing, peak overlap, spill, backpressure and refunds. CPU studies remain paused. |
-| P2 | Intermediate position representation | 6 | **Active.** G227 dropped narrower first-encounter reservations. Count actual expansion of compact dimension entries and gather work before ranking. |
+| P2 | Cross-stage resource admission | All | **Ongoing.** G229 passed credit and handoff controls but lost on the full workflow. Check decoder and staged payload overlap, dense selections, denial and refunds. CPU studies remain paused. |
+| P2 | Intermediate position representation | 6 | **Dropped within scope.** G227 dropped narrower reservations. G229 dropped whole-page transfer. The mapped consumer still requires ordinals. Ranked customer payloads lack a dependency proof. |
 | P3 | Concurrent fixed-budget execution | 8 | **Needs a service workload.** Compare repeated requests and prepared contexts at equal total memory and worker budgets. Keep remote operations separate. |
 | P3 | Bounded multi-sink fanout | 8 | **Needs an ETL workload.** Test shared batches against completed replay with a slow sink, spill, cancellation, failed publication and readback. |
 

@@ -30,6 +30,10 @@ records the loss against G223. The runtime change was removed.
 predicate across compatible contributions. The [four-input comparison](shared-conditional-group-measures/comparison.md)
 records the loss against G223. The runtime change was removed.
 
+[G229, checked join handoff](shared-join-output-handoff/README.md) reused whole probe
+fields on exact identity selections. The [four-input comparison](shared-join-output-handoff/comparison.md)
+records the Parquet loss against G223. The runtime change was removed.
+
 The [packed rank comparison](shared-shared-packed-rank/comparison.md) pairs
 the retained index change with its direct parent across all four inputs.
 The [integrated control comparison](shared-complete-dimension-matches/comparison.md)
@@ -185,6 +189,7 @@ ranks remaining gaps without subtracting faster queries.
 | [Touched decimal groups](shared-touched-decimal-groups/README.md) | Sealed join preparation | 3.994989 | 4.397163 | Drop |
 | [Small integer groups](shared-small-integer-groups/README.md) | Sealed join preparation | 3.939186 | 4.344100 | Drop |
 | [Conditional group measures](shared-conditional-group-measures/README.md) | Sealed join preparation | 3.974862 | 4.373634 | Drop |
+| [Checked join handoff](shared-join-output-handoff/README.md) | Sealed join preparation | 3.964848 | 4.367397 | Drop |
 
 ### CPU and parallelism
 

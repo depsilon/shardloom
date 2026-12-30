@@ -23,6 +23,16 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 checked join handoff on December 30
+
+- [x] [Step 6, G229](../benchmarks/overall-workload-2026-12-22/shared-join-output-handoff/README.md).
+  Drop checked whole-page transfers between sealed joins. On seven
+  independent fixtures, five chains reused 6,208,560 cells including
+  4,327,846 decimals. Both builds passed 256 generated controls.
+  All 444 scored answers matched. The complete Parquet workflow
+  rose by 25.735 ms. Across four inputs the engine total fell by 133.040 ms.
+  Removed the change and kept G223. CPU studies remain paused.
+
 #### Item 20 conditional group measures on December 30
 
 - [x] [Step 6, G228](../benchmarks/overall-workload-2026-12-22/shared-conditional-group-measures/README.md).

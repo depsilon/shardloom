@@ -307,6 +307,16 @@ checks, first encounter, NULL ordering, ties, late winners and exact
 dictionary ordering through Top-K, windows and gather. Compare against
 the [dropped ordinal trial](../benchmarks/overall-workload-2026-12-22/shared-ranked-source-ordinals/README.md).
 
+[G229, checked join handoff](../benchmarks/overall-workload-2026-12-22/shared-join-output-handoff/README.md)
+required the identical page, grant, field type and every ordinal in
+order. Five of seven independent join controls reused 6,208,560 values.
+The flat dimension fixture expanded 146,616 entries. The seven join
+controls showed no such expansion. The customer ranking still needed
+fields from a deferred input before the 20 winners were known. Across
+the four inputs the five chains fell by 124.858 ms. All 444 scored
+answers matched. The complete Parquet workflow rose by 25.735 ms. Drop
+the implementation and retain the negative controls in the trial commit.
+
 ## Reader evidence
 
 - [Early filtering](../../shardloom-vortex/src/universal_format_io/demanded/early_filter.rs)

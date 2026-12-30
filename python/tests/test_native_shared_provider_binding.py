@@ -2983,13 +2983,6 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
             from native_join_selection_cases import check_outer_groups
         check_outer_groups(self)
 
-    def test_adjacent_join_payloads_on_all_five_surfaces(self):
-        if __package__:
-            from .native_join_selection_cases import check_adjacent_payloads
-        else:
-            from native_join_selection_cases import check_adjacent_payloads
-        check_adjacent_payloads(self)
-
     def test_selected_join_work_and_hidden_demand_on_all_five_surfaces(self):
         if __package__:
             from .native_join_selection_cases import check_surfaces
