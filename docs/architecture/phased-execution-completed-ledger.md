@@ -23,6 +23,13 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 ranked source ordinals on December 30
+
+- [x] [Ranked source ordinals](../benchmarks/overall-workload-2026-12-22/shared-ranked-source-ordinals/README.md).
+  Verified all 444 answers. A sparse Parquet control copied 2,278
+  fewer bytes. The complete Parquet workflow rose by 198.091 ms.
+  Drop the trial and keep the carried group keys reference.
+
 #### Item 20 sliced group keys on December 30
 
 - [x] [Sliced group keys](../benchmarks/overall-workload-2026-12-22/shared-carried-key-slices/README.md).

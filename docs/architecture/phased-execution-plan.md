@@ -288,12 +288,11 @@ That ledger preserves earlier results, decisions and exceptions.
 
 #### CPU, shared execution and Vortex work queue
 
-**Current task — direct Vortex and ORC parity.** The [sliced key trial](../benchmarks/overall-workload-2026-12-22/shared-carried-key-slices/README.md) reached
-direct grouping on all four release controls and missed the workflow
-gate. Keep the carried group keys reference. Carry the exact winning
-order and source positions through payload delivery. Compare physical
-reads and copied rows for wide Top-K, then examine selective lookups
-and grouping across readers. Sections 4 and 5 apply throughout.
+**Current task — direct Vortex and ORC parity.** The [ranked order trial](../benchmarks/overall-workload-2026-12-22/shared-ranked-source-ordinals/README.md) reduced copies on one control and missed the
+complete workflow gate. Leave ranking on the retained implementation.
+Compare selective lookups and grouping across readers. Follow the
+predicate, surviving positions and payload ownership into shared
+native execution. Sections 4 and 5 apply throughout.
 
 **Universal I/O applies across the queue.** Keep one decision for a
 given set of source capabilities. A reader proves group lengths, exclusions,
@@ -856,6 +855,10 @@ here with the measurement or correctness failure that prompted it.
   split date control. Vortex Q03 fell by 67.749 ms. Drop after the
   complete Parquet workflow rose by 19.569 ms. A future change needs
   a different mechanism and the crossing-slice control.
+- [x] [Ranked source ordinals](../benchmarks/overall-workload-2026-12-22/shared-ranked-source-ordinals/README.md) reused winning order and key
+  aliases through delivery. All 444 answers matched. Top-K engine time
+  rose by 65.610 ms across inputs and the Parquet workflow took
+  198.091 ms longer. Drop the change and park further ranking work.
 - [ ] Trace source ownership through filtered join chains,
   aggregation and lookups. Compare matched rows with decoded
   rows, per-stage ownership and repeated key conversion. Keep carried
