@@ -313,7 +313,7 @@ impl Parts {
                 }
             }
             if positions.values.len() != start {
-                keys.record(key, starts.values.len())?;
+                keys.record(key)?;
                 starts
                     .values
                     .push(u32::try_from(start).map_err(|_| failed())?);
@@ -327,6 +327,7 @@ impl Parts {
         {
             return Ok(None);
         }
+        keys.finish(starts.values.len(), context)?;
         Ok(Some(Runs::positioned(keys, starts, positions)))
     }
 }

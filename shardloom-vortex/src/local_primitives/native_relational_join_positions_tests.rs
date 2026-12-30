@@ -277,8 +277,8 @@ fn position_pages_use_one_optional_grant_while_worker_pages_are_live() {
             let first = *right.iter().flatten().min().unwrap();
             let last = *right.iter().flatten().max().unwrap();
             let width = first.abs_diff(last) + 1;
-            let expected =
-                width.div_ceil(64) * (8 + size_of::<usize>() as u64) + (width + live as u64) * 4;
+            let bits = width.div_ceil(64);
+            let expected = (bits + 2 * bits.div_ceil(8) - 1) * 8 + (width + live as u64) * 4;
             for admit in [false, true] {
                 assert_eq!(memory.snapshot().reserved_bytes, base);
                 let mut join = Join::bound(&binding, &probe_schema(), context.memory())?;

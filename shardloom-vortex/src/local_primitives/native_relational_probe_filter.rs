@@ -381,7 +381,7 @@ impl<'a> ProbeTest<'a> {
             Self::Signed(key, membership) => {
                 Ok(key.value(row).is_some_and(|value| match membership {
                     ProbeMembership::Ordinals(order) => order.entry(value).is_some(),
-                    ProbeMembership::Runs(runs) => runs.entry(value).is_some(),
+                    ProbeMembership::Runs(runs) => runs.contains(value),
                     ProbeMembership::Covered { range, bits } => {
                         range.entry(value).is_some_and(|i| bits.value(i))
                     }
