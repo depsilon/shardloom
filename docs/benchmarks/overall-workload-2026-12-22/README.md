@@ -1,11 +1,13 @@
 # Overall workload, December 22
 
-The [Bounded ordered index](shared-bounded-ordered-index/README.md) build is the
-current four-input reference. The [timing table](shared-bounded-ordered-index/timings.md)
+The [Packed join ranks](shared-shared-packed-rank/README.md) build is the
+current four-input reference. The [timing table](shared-shared-packed-rank/timings.md)
 covers all 111 statements per input, plus the 109 answers comparable
 across all four engines. Every row below keeps the original timing
 decision and links to its own parent and measurements.
 
+The [packed rank comparison](shared-shared-packed-rank/comparison.md) pairs
+the retained index change with its direct parent across all four inputs.
 The [integrated control comparison](shared-complete-dimension-matches/comparison.md)
 pairs all 444 observations through the complete dimension change and
 ranks remaining gaps without subtracting faster queries.
@@ -148,6 +150,7 @@ ranks remaining gaps without subtracting faster queries.
 | [Ordered probe masks](shared-ordered-probe-masks/README.md) | Complete dimension matches | 4.060591 | 4.463006 | Drop |
 | [Bounded ordered index](shared-bounded-ordered-index/README.md) | Complete dimension matches | 4.082475 | 4.483146 | Keep memory fix · Timing drop |
 | [Matched calendar groups](shared-matched-calendar-groups/README.md) | Bounded ordered index | 4.186059 | 4.586012 | Drop |
+| [Packed join ranks](shared-shared-packed-rank/README.md) | Bounded ordered index | 4.062068 | 4.461359 | Retain |
 
 ### CPU and parallelism
 

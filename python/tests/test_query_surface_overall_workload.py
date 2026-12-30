@@ -505,7 +505,14 @@ if loaded:
 
         root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
         tool = runpy.run_path(str(root / "compare_trials.py"))
-        before, after = root / "shared-integrated-control", root / "shared-complete-dimension-matches"
+        for parent, trial in (
+            ("shared-integrated-control", "shared-complete-dimension-matches"),
+            ("shared-bounded-ordered-index", "shared-shared-packed-rank"),
+        ):
+            with self.subTest(trial=trial):
+                self.check_paired_observations(tool, root / parent, root / trial)
+
+    def check_paired_observations(self, tool, before, after):
         rows = tool["pair"](before, after)
         self.assertEqual(tool["serialize"](rows), (after / "pairs.csv").read_text())
         self.assertEqual(tool["describe"](rows, before, after), (after / "comparison.md").read_text())
@@ -1685,6 +1692,12 @@ if loaded:
                 "Vortex": (7_104_244_662, 7_627_205_415),
                 "ORC": (5_670_344_629, 6_059_182_125),
                 "IPC": (3_639_047_703, 4_030_342_256),
+            }),
+            ("shared-bounded-ordered-index", "shared-shared-packed-rank", "retain", {
+                "ShardLoom": (4_062_067_709, 4_461_358_998),
+                "Vortex": (6_948_437_037, 7_469_288_042),
+                "ORC": (5_510_958_667, 5_902_878_374),
+                "IPC": (3_500_695_329, 3_891_740_507),
             }),
         ]:
             with self.subTest(trial=name):

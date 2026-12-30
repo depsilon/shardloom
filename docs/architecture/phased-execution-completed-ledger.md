@@ -23,6 +23,16 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 packed join ranks on December 30
+
+- [x] [Packed join ranks](../benchmarks/overall-workload-2026-12-22/shared-shared-packed-rank/README.md).
+  Kept the compact bitmap and exact group ordinals. At stride 19
+  the 257-key directory needs 768 bytes. All 288 held-out join
+  answers matched, including the sparse controls. The 111 Parquet
+  workflows fell from 4.483146 to 4.461359 s. All 444 answers
+  matched and engine time fell on each input. The paired report
+  keeps each regression, input identity and native reservation peak.
+
 #### Item 20 matched calendar groups on December 30
 
 - [x] [Matched calendar groups](../benchmarks/overall-workload-2026-12-22/shared-matched-calendar-groups/README.md).

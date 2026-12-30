@@ -288,13 +288,11 @@ That ledger preserves earlier results, decisions and exceptions.
 
 #### CPU, shared execution and Vortex work queue
 
-**Current task — joins and repeated reads.** Check whether one compact
-directory for exact membership and ordered row positions reduces
-the cost of selective joins. Compare sparse keys and duplicate runs,
-partial words, single-worker construction and combined ranges.
-Keep the same bounds for worker storage and verify exact grants.
-The [calendar grouping trial](../benchmarks/overall-workload-2026-12-22/shared-matched-calendar-groups/README.md) reached all four inputs
-and lost time on each. Keep the existing projected reductions.
+**Current task — joins and repeated reads.** Check whether a scan or join with a mix of
+simple bounds and column comparisons can reduce the scanned domain
+before evaluating the remaining pairs together. Keep error order across
+independent filters and verify the selected rows against the ordinary path.
+[Packed join ranks](../benchmarks/overall-workload-2026-12-22/shared-shared-packed-rank/README.md) are the retained reference.
 
 **Universal I/O applies across the queue.** Keep one decision for a
 given set of source capabilities. A reader proves group lengths, exclusions,
@@ -478,6 +476,9 @@ here with the measurement or correctness failure that prompted it.
       Drop. All inputs processed the groups directly but spent more
       time on the target joins. Check repeated position and value
       validation before broadening group eligibility again.
+    - [x] [Pack exact membership and ordinal counts](../benchmarks/overall-workload-2026-12-22/shared-shared-packed-rank/README.md).
+      All 444 results agreed. At stride 19 the 257-key directory
+      shrank from 1,232 to 768 bytes. Keep the density guard.
     - [ ] Reuse a proven domain across the boundary. Reuse RowIndex for membership,
       Positions for matches and SegmentPositions for locating retained
       rows when their ownership and order apply. Check unordered and duplicate
@@ -527,7 +528,7 @@ here with the measurement or correctness failure that prompted it.
 
 - [x] **Rank remaining work by lost capacity and cost per answer (7, 8, 10–14).**
   Use the [CPU family table](../benchmarks/overall-workload-2026-12-22/worker-scaling-ordered-witness-marks/README.md#cpu-use-by-family-and-input)
-  together with the [matched workflow differences](../benchmarks/overall-workload-2026-12-22/shared-bounded-ordered-index/timings.md#where-to-investigate-first).
+  together with the [matched workflow differences](../benchmarks/overall-workload-2026-12-22/shared-shared-packed-rank/timings.md#where-to-investigate-first).
   Gaps refer to entire requests. A low percentage on a metadata answer
   can be correct. A high percentage accompanied by extra work can be a loss.
   - **Execution checklist**
