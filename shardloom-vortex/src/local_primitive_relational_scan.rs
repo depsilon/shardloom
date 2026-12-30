@@ -418,11 +418,8 @@ impl FileProbe {
         &self,
         probes: &'p [ProbeRuntimeFilter],
     ) -> &'p [ProbeRuntimeFilter] {
-        match (self, probes) {
-            // A direct join may supply only a range. There is no row mask
-            // to apply here. The sealed join still checks keys inside it.
-            (Self::Narrow(_), [probe]) if !probe.empty_build && probe.membership.is_none() => &[],
-            (Self::Narrow(applied), _) => applied.remaining(probes),
+        match self {
+            Self::Narrow(applied) => applied.remaining(probes),
             _ => probes,
         }
     }
@@ -504,7 +501,7 @@ pub(super) fn run(
         fields: path.fields,
         columns: path.columns,
         residual: path.residual,
-        probes: path.pending_file_probes(),
+        probes: path.file_probe.remaining(&path.probes),
         batch_rows,
     };
     let fields = path.fields;
@@ -711,7 +708,12 @@ impl FileScan {
     ) -> Result<()> {
         // A visible filter can already have a full page. Hidden inputs
         // require a separate grant before page_rows can return SCAN_ROWS.
-        if self.page_rows(requested) != SCAN_ROWS || !path.admits_file_groups() {
+        if self.page_rows(requested) != SCAN_ROWS
+            || path.residual.is_some()
+            || path.plan.residual_predicate.is_some()
+            || !path.probes.is_empty()
+            || !path.only_column_projections()
+        {
             return Ok(());
         }
         let file = source.file();
@@ -784,7 +786,14 @@ pub(super) fn filtered_cost(
     let fixed = |dtype: &DType| {
         matches!(dtype, DType::Primitive(p, _) if p.is_int()) || matches!(dtype, DType::Bool(_))
     };
-    if !path.admits_file_groups() || !path.fields.iter().all(|(_, dtype)| fixed(dtype)) {
+    if path.residual.is_some()
+        || path.plan.residual_predicate.is_some()
+        || path.plan.source_order_offset != 0
+        || path.plan.source_order_limit.is_some()
+        || !path.probes.is_empty()
+        || !path.only_column_projections()
+        || !path.fields.iter().all(|(_, dtype)| fixed(dtype))
+    {
         return None;
     }
     let mut cost = crate::native_work_sizing::fields_cost(path.fields, 2, context).ok()?;

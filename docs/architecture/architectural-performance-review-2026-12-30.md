@@ -193,6 +193,26 @@ Keep residuals, hidden fields, chunk lengths and price checks. Direct
 Vortex used 226.5 ms on the four wide lookups versus 15.7 on Parquet,
 yet only 0.691 ms on the wide sums versus 296.659. Preserve both controls.
 
+### Scan decisions
+
+[G220](../benchmarks/overall-workload-2026-12-22/shared-static-page-filters/README.md)
+shares immutable predicate groups within one admitted static scan.
+A single split has no later split to benefit from its final ordering.
+The ordinary multi-split and dynamic paths keep their version and
+selectivity checks. Do not lend a mask, mutable scratch or a finished
+array to the next page. The observed empty pages establish selectivity.
+They cannot establish a read of a projected leaf. Delaying the whole
+projection would also move synchronous construction errors and could
+lose sharing between live requests for the same segment.
+
+[G221](../benchmarks/overall-workload-2026-12-22/shared-bounded-vortex-leaves/README.md)
+reduced per-leaf ownership and queueing, and
+[G222](../benchmarks/overall-workload-2026-12-22/shared-aligned-file-probes/README.md)
+removed eleven chunk crossings on a controlled filtered join. Both
+lost on the complete reader cohort and were dropped. Revisit projection
+only with evidence of avoidable leaf reads on sparse masks and a proof
+that the same first error and dense overlap survive.
+
 ## Sealed builds
 
 The [ordinary stage](../../shardloom-vortex/src/local_primitive_relational_join_stage.rs)

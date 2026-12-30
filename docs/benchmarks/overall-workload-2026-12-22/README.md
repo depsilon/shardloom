@@ -9,7 +9,8 @@ decision and links to its own parent and measurements.
 The [static page filter comparison](shared-static-page-filters/README.md)
 covers direct Vortex only. It retains G220 for this reader. Its 111 calls
 use the G219 input generation. [G221, Vortex leaf ownership](shared-bounded-vortex-leaves/README.md)
-was dropped against G220. The four-input table above is unchanged.
+and [G222, physical read alignment](shared-aligned-file-probes/README.md)
+were dropped against G220. The four-input table above is unchanged.
 
 The [latest paired comparison](shared-grouped-dimension-contributions/comparison.md)
 reports every change and the remaining positive gaps by family.

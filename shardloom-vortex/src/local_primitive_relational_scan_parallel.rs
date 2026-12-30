@@ -873,10 +873,10 @@ impl Admitted<'_> {
                     slots,
                     |mut scan, range, ctx| {
                         let mut ranges = ranges;
-                        let probes = chain.pending_file_probes();
                         if exact && matches!(sink, RangeSink::ExactReduction(_)) {
                             scan.align_groups(source, chain, requested, &mut ranges, ctx)?;
                         }
+                        let probes = chain.file_probe.remaining(&chain.probes);
                         Ok(run(
                             ranges,
                             Reader::File(Box::new(scan), range.end),

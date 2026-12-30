@@ -288,7 +288,7 @@ That ledger preserves earlier results, decisions and exceptions.
 
 #### CPU, shared execution and Vortex work queue
 
-**Current task — align Vortex pages after resolving runtime filters.**
+**Current task — share sealed join preparation across consumers.**
 The [architectural performance review](architectural-performance-review-2026-12-30.md)
 supersedes the previous eight-item order. Follow the checklist below before
 any earlier optimization or later Planned item. Its steps belong to item 20
@@ -318,14 +318,15 @@ timing decision or carryover. The four-input reference is
       for qualifying signed products. First-encounter ordinals and exact
       partials stay local to the range. Other calculations, near-unique
       domains and ineligible joins keep the ordinary checked reducer.
-    - [ ] **3. Reuse Vortex scan state (P0).** [G220](../benchmarks/overall-workload-2026-12-22/shared-static-page-filters/README.md)
+    - [x] **3. Reuse Vortex scan state (P0).** [G220](../benchmarks/overall-workload-2026-12-22/shared-static-page-filters/README.md)
       retains [immutable filter setup](architectural-performance-review-2026-12-30.md#vortex-scan-lifetime)
       for static single splits. Dynamic predicates retain their own state.
       [G221](../benchmarks/overall-workload-2026-12-22/shared-bounded-vortex-leaves/README.md)
       dropped single-child forwarding and shared request ownership.
-      Check physical alignment after exact probe discharge. Preserve
-      ordered failures and dense overlap. Require distinct evidence before
-      changing scratch, split count or selectivity learning.
+      [G222](../benchmarks/overall-workload-2026-12-22/shared-aligned-file-probes/README.md)
+      dropped broader physical alignment after resolving file predicates.
+      Keep existing projection overlap and page-local adaptive state.
+      Require distinct evidence before changing either.
     - [ ] **4. Share sealed build preparation (P1).** Compare [ordinary and direct consumers](architectural-performance-review-2026-12-30.md#sealed-builds)
       under the same demand, required checks, exact restrictions and grant.
       Extend complete maps only with distinct unresolved, matched and
@@ -353,10 +354,10 @@ timing decision or carryover. The four-input reference is
       transfer across inputs, regressions and decision. Apply the
       [verification and timing gate](#5-worker-settings-and-whole-workload-acceptance)
       and move each completed disposition to the [ledger](phased-execution-completed-ledger.md#recent-completed-session-ledger).
-  - **Next outcome.** Make page pricing and physical alignment observe the
-    same remaining membership checks as delivery. Verify exact predicates,
-    missing keys, duplicate hits, hidden columns and small grants. A range
-    hint alone never proves a join match.
+  - **Next outcome.** Give direct grouped and scalar join consumers the
+    same selected retention as ordinary output. Verify both multiplicities,
+    the full build on a failed restriction, and the order of required checks.
+    Compare selective dimension mappings with the existing complete map.
   - **ShardLoom technique review:** FileKernel and Chrysalis retain source
     and normalization evidence. Prefer metadata, then validated encodings,
     positions or exact state. Keep PulseWeave and capillary work within

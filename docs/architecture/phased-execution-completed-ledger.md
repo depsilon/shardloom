@@ -23,6 +23,15 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 Vortex read alignment on December 30
+
+- [x] [Step 3, G222](../benchmarks/overall-workload-2026-12-22/shared-aligned-file-probes/README.md).
+  Drop the change to page pricing and physical grouping after probe
+  resolution. All 111 direct Vortex results were correct. Joins saved
+  86.879 ms in engine time, but the overall engine total rose from
+  6.805280 to 6.875991 s and SQL through Arrow from 7.326624 to
+  7.417635 s. G220 remains the retained reader.
+
 #### Item 20 Vortex leaf ownership on December 30
 
 - [x] [Step 3, G221](../benchmarks/overall-workload-2026-12-22/shared-bounded-vortex-leaves/README.md).

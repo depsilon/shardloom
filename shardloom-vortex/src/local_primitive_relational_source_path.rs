@@ -532,21 +532,6 @@ impl<'n, 'p> ScanPath<'n, 'p> {
         })
     }
 
-    /// Keep the original demand for population estimates and other providers.
-    /// A file can discharge membership only after binding its exact predicate.
-    pub(super) fn pending_file_probes(&self) -> &[ProbeRuntimeFilter] {
-        self.file_probe.remaining(&self.probes)
-    }
-
-    pub(super) fn admits_file_groups(&self) -> bool {
-        self.residual.is_none()
-            && self.plan.residual_predicate.is_none()
-            && self.plan.source_order_offset == 0
-            && self.plan.source_order_limit.is_none()
-            && self.pending_file_probes().is_empty()
-            && self.only_column_projections()
-    }
-
     pub(super) fn only_column_projections(&self) -> bool {
         self.steps.iter().all(|step| match step {
             Step::ProjectionKernel(_) => true,

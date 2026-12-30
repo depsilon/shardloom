@@ -873,6 +873,11 @@ if loaded:
                     self.assertEqual({k: values[k] for k in (*score.CLOCKS, "engine_ns")},
                                      metadata[label]["verified_cast"])
 
+    def test_vortex_alignment_starts_again_from_the_retained_reader(self):
+        self.check_reader_pair("shared-aligned-file-probes", "vortex", (
+            (6_805_280_456, 7_326_624_126), (6_875_990_502, 7_417_634_533)),
+            reference="shared-static-page-filters")
+
     def test_vortex_leaf_ownership_preserves_the_declined_reader_comparison(self):
         self.check_reader_pair("shared-bounded-vortex-leaves", "vortex", (
             (6_805_280_456, 7_326_624_126), (6_914_926_542, 7_451_743_914)),
