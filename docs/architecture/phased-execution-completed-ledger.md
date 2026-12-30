@@ -23,6 +23,16 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 ordered probe masks on December 30
+
+- [x] [Ordered probe masks](../benchmarks/overall-workload-2026-12-22/shared-ordered-probe-masks/README.md).
+  Keep the current probe and scan implementation. All 444 answers
+  matched. Word-level intersections kept the original key and mask
+  coordinates in 300 combinations. The complete Parquet decision
+  rose by 11.847 ms. The four-input engine total fell by 108.325 ms.
+  The [retained comparison](../benchmarks/overall-workload-2026-12-22/shared-complete-dimension-matches/comparison.md)
+  ranks the positive gaps without offsetting them against wins.
+
 #### Item 20 compact ordered keys on December 30
 
 - [x] [Compact ordered keys](../benchmarks/overall-workload-2026-12-22/shared-compact-ordered-keys/README.md).

@@ -288,11 +288,11 @@ That ledger preserves earlier results, decisions and exceptions.
 
 #### CPU, shared execution and Vortex work queue
 
-**Current task — joins and repeated reads.** Check how the scan
-combines a completed key domain with earlier predicates. Preserve
-validation and original coordinates. The [ordered key comparison](../benchmarks/overall-workload-2026-12-22/shared-compact-ordered-keys/README.md)
-also exposed a grant that fits only the smaller index. Isolate
-that boundary. Sections 4 and 5 apply throughout.
+**Current task — joins and repeated reads.** Fit a complete ordered
+index to the current grant without changing the preferred layout when
+it fits. Preserve duplicate offsets, exact row order and mandatory
+reclamation. Check later consumers of the same keys. Sections 4 and 5
+apply throughout.
 
 **Universal I/O applies across the queue.** Keep one decision for a
 given set of source capabilities. A reader proves group lengths, exclusions,
@@ -465,6 +465,9 @@ here with the measurement or correctness failure that prompted it.
     - [x] [Compact ordered keys](../benchmarks/overall-workload-2026-12-22/shared-compact-ordered-keys/README.md). Drop the general preference.
       Both ordered layouts were correct. Smaller indexes improved
       a six-table join but the Parquet workflow rose.
+    - [x] [Ordered probe masks](../benchmarks/overall-workload-2026-12-22/shared-ordered-probe-masks/README.md). Drop.
+      A word at a time preserved earlier selections. The Parquet
+      workflow rose despite the lower four-input engine total.
     - [ ] Reuse a proven domain across the boundary. Reuse RowIndex for membership,
       Positions for matches and SegmentPositions for locating retained
       rows when their ownership and order apply. Check unordered and duplicate

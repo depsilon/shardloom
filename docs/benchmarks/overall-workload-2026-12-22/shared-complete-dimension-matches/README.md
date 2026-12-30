@@ -2,6 +2,7 @@
 
 [Timing breakdown](timings.md) · [All 111 requests](cases.csv) ·
 [Build and input identities](environment.json) ·
+[All paired changes and positive gaps](comparison.md) ·
 [Replay instructions](../../../../benchmarks/traditional_analytics/query_surface/overall_workload/README.md)
 
 **Retain.** All 444 answers matched. The 111 Parquet workflows saved

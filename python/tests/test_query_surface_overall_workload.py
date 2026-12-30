@@ -500,6 +500,47 @@ if loaded:
         with self.assertRaisesRegex(ValueError, "common correct answers"):
             impact.ranked(common, runs)
 
+    def test_rebuild_paired_observations_and_positive_gaps(self):
+        import runpy
+
+        root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
+        tool = runpy.run_path(str(root / "compare_trials.py"))
+        before, after = root / "shared-integrated-control", root / "shared-complete-dimension-matches"
+        rows = tool["pair"](before, after)
+        self.assertEqual(tool["serialize"](rows), (after / "pairs.csv").read_text())
+        self.assertEqual(tool["describe"](rows, before, after), (after / "comparison.md").read_text())
+        self.assertEqual(len(rows), 444)
+        self.assertEqual(sum(r["call"] == "First" for r in rows), 24)
+        self.assertEqual(sum(bool(r["reference_ns"]) for r in rows), 109)
+        self.assertFalse(any(r["rival"] == "Polars" for r in rows if r["budget_mib"] == 256))
+        self.assertEqual({r["case"] for r in rows if r["input"] == "Parquet" and not r["rival"]},
+                         {"monthly_like", "q01"})
+        # A gain must never cancel a regression in the positive sum.
+        mixed = tool["line"]("Mixed", [(4_000_000, 1_000_000), (2_000_000, 3_000_000)])
+        self.assertIn("| Mixed | 2 | 1 | 1 | 6.000 | 4.000 | 1.000 |", mixed)
+        ratios = tool["ratios"]([(1, x) for x in range(20, 0, -1)])
+        self.assertEqual(ratios[1:], (10.5, 19, 20))
+        with self.assertRaisesRegex(ValueError, "distinct"):
+            tool["indexed"](rows[:111])
+
+        proof = json.loads((after / "paired_resources.json").read_text())
+        self.assertCountEqual(proof, tool["INPUTS"].values())
+        for name, label in tool["INPUTS"].items():
+            entry = proof[label]
+            self.assertEqual(entry["checked"], 111)
+            self.assertIs(entry["fallback_attempted"], False)
+            self.assertIs(entry["external_engine_invoked"], False)
+            self.assertEqual(len(entry["inputs"]), 17)
+            self.assertRegex(entry["ordered_output_sha256"], r"^[a-f0-9]{64}$")
+            for side, folder in (("before", before), ("after", after)):
+                env = json.loads((folder / "environment.json").read_text())
+                self.assertEqual(entry[side]["receipt"], tool["evidence"](env, name)["receipt_sha256"])
+                peaks = entry[side]["max_native_reserved_bytes_by_mib"]
+                self.assertCountEqual(peaks, ["256", "2048"])
+                for limit, used in peaks.items():
+                    self.assertGreater(used, 0)
+                    self.assertLessEqual(used, int(limit) << 20)
+
     def test_investigation_groups_reconcile_the_retained_comparison(self):
         path = ROOT / "docs/benchmarks/overall-workload-2026-12-22/resident-join-input/cases.csv"
         with path.open(newline="") as stream:
@@ -1626,6 +1667,12 @@ if loaded:
                 "Vortex": (6_894_243_455, 7_410_455_586),
                 "ORC": (5_530_143_966, 5_913_869_538),
                 "IPC": (3_523_468_292, 3_908_782_458),
+            }),
+            ("shared-complete-dimension-matches", "shared-ordered-probe-masks", "drop", {
+                "ShardLoom": (4_060_591_414, 4_463_005_955),
+                "Vortex": (6_877_601_790, 7_400_160_583),
+                "ORC": (5_490_575_868, 5_883_590_916),
+                "IPC": (3_478_055_665, 3_870_889_040),
             }),
         ]:
             with self.subTest(trial=name):

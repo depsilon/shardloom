@@ -6,6 +6,10 @@ covers all 111 statements per input, plus the 109 answers comparable
 across all four engines. Every row below keeps the original timing
 decision and links to its own parent and measurements.
 
+The [integrated control comparison](shared-complete-dimension-matches/comparison.md)
+pairs all 444 observations through the complete dimension change and
+ranks remaining gaps without subtracting faster queries.
+
 | Change | Parent | Parquet engine, s | Parquet SQL through Arrow, s | Outcome |
 | --- | --- | ---: | ---: | --- |
 | [Shared ownership checks](shared-ownership/README.md) | Ordered witnesses | 10.737499 | 11.157397 | Correctness control, generated loss preserved |
@@ -141,6 +145,7 @@ decision and links to its own parent and measurements.
 | [Bounds across row comparisons](shared-crossed-source-filters/README.md) | Branch domains before joins | 4.089096 | 4.489335 | Drop |
 | [Complete dimension matches](shared-complete-dimension-matches/README.md) | Branch domains before joins | 4.053979 | 4.451159 | Retain |
 | [Compact ordered keys](shared-compact-ordered-keys/README.md) | Complete dimension matches | 4.070853 | 4.469475 | Drop |
+| [Ordered probe masks](shared-ordered-probe-masks/README.md) | Complete dimension matches | 4.060591 | 4.463006 | Drop |
 
 ### CPU and parallelism
 
