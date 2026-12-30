@@ -9,7 +9,7 @@ use super::{Node, NodeKind, source_path::WorkerSteps};
 use crate::local_primitives::{
     native_relational_batch::Batch,
     native_relational_join::{BuildRows, NullableBuild},
-    native_relational_matches::{Frame, Input, ProbeRows, RepeatVisits},
+    native_relational_matches::{Checked, Frame, Input, ProbeRows, RepeatVisits},
 };
 
 #[path = "local_primitive_relational_join_measure_page.rs"]
@@ -362,7 +362,7 @@ impl Reduction {
         index: usize,
         stages: &[BoundStage],
         keys: &impl ProbeRows,
-        parent: Option<&Frame<'_>>,
+        parent: Option<Checked<'_>>,
         fact: &Source,
         aggregate: &mut Aggregate<'_>,
         context: &NativeExecutionContext<'_>,
@@ -374,6 +374,11 @@ impl Reduction {
             .ok_or_else(|| failed("direct join stage is absent"))?;
         let terminal = rest.is_empty();
         let validation = &stage.validation.values;
+        // A recursive step follows a successful check of the entire parent
+        // match, with the same immutable fact and sealed build owners. Both
+        // append and select prove that earlier source rows are a subset of
+        // that exact frame, including repetitions. Nothing crosses batches.
+        let parent_frame = parent.map(Checked::frame);
         let mut accept = |frame: Frame<'_>, nullable: Option<(usize, NullableBuild<'_>)>| {
             let mut input = Input::new(
                 fact,
@@ -383,7 +388,8 @@ impl Reduction {
                     .map_or(&self.groups.values[..], |next| &next.keys.values),
                 context,
             )?;
-            input.validate(
+            let checked = input.validate_after(
+                parent,
                 validation,
                 if terminal {
                     &self.measures.required.values
@@ -413,7 +419,7 @@ impl Reduction {
                     index + 1,
                     rest,
                     &input,
-                    Some(&frame),
+                    Some(checked),
                     fact,
                     aggregate,
                     context,
@@ -422,7 +428,7 @@ impl Reduction {
                 )
             }
         };
-        if let Some(parent) = parent
+        if let Some(parent) = parent_frame
             && parent.len() <= batch_rows
             && let Some(right) =
                 stage.mapped_rows(keys, parent, &self.dimensions.values, context)?
@@ -438,7 +444,21 @@ impl Reduction {
                     BuildRows::Borrowed(rows) => (rows, None),
                     BuildRows::Nullable(rows) => (None, Some((index + 1, rows))),
                 };
-                accept(Frame::extend(parent, parents, right, context)?, nullable)
+                let frame = Frame::select(parent_frame, parents, right, context, |source| {
+                    // A field from an earlier source remains addressable only
+                    // for a later key or the terminal reduction. Newly bound
+                    // and unproved fields always keep their original checks.
+                    let from_source = |origin: &Origin| origin.source == source;
+                    self.groups.values.iter().any(from_source)
+                        || self.measures.required.values.iter().any(from_source)
+                        || rest
+                            .iter()
+                            .any(|next| next.keys.values.iter().any(from_source))
+                        || validation.iter().any(|field| {
+                            from_source(field) && !parent.is_some_and(|proof| proof.covers(field))
+                        })
+                })?;
+                accept(frame, nullable)
             })
     }
 }

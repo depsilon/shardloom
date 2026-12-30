@@ -111,6 +111,41 @@ fn direct_join_aggregate_match_frame_refunds_on_denial_and_cancel() {
 }
 
 #[test]
+fn match_gather_drops_dead_coordinates_but_checks_every_parent_row() {
+    let session = ResidentVortexSession::new(1 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            let parent = Frame::extend(None, &[3, 1, 5, 7], Some(&[10, 11, 12, 13]), ctx)?;
+            let ids = [3, 1, 1, 2];
+            let initial = ctx.memory().snapshot().reserved_bytes;
+            let full = Frame::extend(Some(&parent), &ids, Some(&ids), ctx)?;
+            let bytes = ctx.memory().snapshot().reserved_bytes - initial;
+            drop(full);
+            let child = Frame::select(Some(&parent), &ids, Some(&ids), ctx, |source| source == 1)?;
+            assert!(child.source_rows(0).is_err());
+            assert_eq!(child.source_rows(1)?, &[13, 11, 11, 12]);
+            assert_eq!(child.source_rows(2)?, &ids);
+            assert!(ctx.memory().snapshot().reserved_bytes - initial < bytes);
+            let grandchild = Frame::select(Some(&child), &[3, 0], None, ctx, |source| source == 1)?;
+            assert_eq!(grandchild.source_rows(1)?, &[12, 13]);
+            assert!(grandchild.source_rows(0).is_err());
+            drop(grandchild);
+            drop(child);
+            for bad in [&[2, 4, 0][..], &[4], &[0, usize::MAX, 2]] {
+                assert!(Frame::select(Some(&parent), bad, None, ctx, |_| false).is_err());
+            }
+            let empty = Frame::select(Some(&parent), &ids, None, ctx, |_| false)?;
+            assert_eq!(empty.len(), 4);
+            assert!(empty.source_rows(0).is_err() && empty.source_rows(1).is_err());
+            drop(empty);
+            assert_eq!(ctx.memory().snapshot().reserved_bytes, initial);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn direct_join_aggregate_absent_build_stays_inaccessible_across_later_selections() {
     let session = ResidentVortexSession::new(1 << 20, 1).unwrap();
     session
