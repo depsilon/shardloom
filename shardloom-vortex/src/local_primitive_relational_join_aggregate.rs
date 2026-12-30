@@ -239,8 +239,8 @@ impl<'a> Plan<'a> {
                 } else {
                     &[]
                 };
-                let batches = join.right_table().batches().map(|(_, batch)| &batch.array);
-                if let Some(source) = Source::try_new(fields, &batches, context, |column| {
+                let multiple = join.right_table().batches().len() > 1;
+                if let Some(source) = Source::try_build(fields, join, context, |column| {
                     let origin = Origin {
                         source: index + 1,
                         column,
@@ -258,7 +258,7 @@ impl<'a> Plan<'a> {
                             || (!self.groups.values.contains(&origin)
                                 && !self.measures.required.values.contains(&origin))
                     } else {
-                        batches.len() > 1 && needs_flat
+                        multiple && needs_flat
                     }
                 })? {
                     dimensions.values.push(source);

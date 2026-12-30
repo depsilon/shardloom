@@ -9,7 +9,8 @@ use super::{
 use crate::local_primitives::{
     native_local_selection::{LocalSelection, Take},
     native_payload,
-    native_relational_batch::{IndexInput, SourceRow},
+    native_relational_batch::{Batch, IndexInput, SourceRow},
+    native_relational_join::Join,
     native_relational_keys::{KeyView, SegmentedKeys},
     native_row_coverage::RowCoverage,
 };
@@ -23,6 +24,8 @@ use vortex::array::{
 };
 use vortex::encodings::decimal_byte_parts::DecimalByteParts;
 
+#[path = "native_relational_match_carry.rs"]
+mod carry;
 #[path = "native_relational_match_dictionary.rs"]
 mod dictionary;
 #[path = "native_relational_match_onpair.rs"]
@@ -272,6 +275,38 @@ impl Source {
         context: &NativeExecutionContext<'_>,
         requires_selection: impl Fn(usize) -> bool,
     ) -> Result<Option<Self>> {
+        let records = (*batches).clone().map(|array| (array, None));
+        Self::bind(fields, &records, |_| None, context, requires_selection)
+    }
+
+    pub(in crate::local_primitives) fn try_build(
+        fields: &[(String, DType)],
+        join: &Join<'_>,
+        context: &NativeExecutionContext<'_>,
+        requires_selection: impl Fn(usize) -> bool,
+    ) -> Result<Option<Self>> {
+        // Get the field and the prepared key from the same retained batch.
+        // Equal cardinality or equal output aliases cannot establish identity.
+        let batches = join
+            .right_table()
+            .batches()
+            .map(|(_, batch)| (&batch.array, Some(batch)));
+        Self::bind(
+            fields,
+            &batches,
+            |name| join.retained_key(name),
+            context,
+            requires_selection,
+        )
+    }
+
+    fn bind<'a>(
+        fields: &[(String, DType)],
+        batches: &(impl ExactSizeIterator<Item = (&'a ArrayRef, Option<&'a Batch>)> + Clone),
+        retained_key: impl Fn(&str) -> Option<usize>,
+        context: &NativeExecutionContext<'_>,
+        requires_selection: impl Fn(usize) -> bool,
+    ) -> Result<Option<Self>> {
         let Some(mut columns) = ReservedVec::try_with_capacity(context.memory(), fields.len())?
         else {
             return Ok(None);
@@ -291,16 +326,28 @@ impl Source {
                 };
                 Some(segments)
             };
+            let indexed = if segments.is_some() && dtype.is_int() {
+                retained_key(name)
+            } else {
+                None
+            };
             let mut rows = 0usize;
             let mut selected = None;
-            for array in (*batches).clone() {
+            for (array, batch) in (*batches).clone() {
                 context.check_cancelled()?;
                 let column = logical_field_from_native_array(array, name)?;
                 if column.dtype() != dtype || column.len() != array.len() {
                     return Ok(None);
                 }
                 if let Some(borrowed) = &mut segments {
-                    if let Some(values) = KeyColumn::try_borrow(&column, context)? {
+                    let key = indexed.and_then(|key| {
+                        let KeyColumn::Numeric(owner) = batch?.key_column(key)? else {
+                            return None;
+                        };
+                        (owner.len() == array.len() && owner.primitive().dtype() == dtype)
+                            .then_some(owner.primitive().as_array())
+                    });
+                    if let Some(values) = KeyColumn::try_borrow(key.unwrap_or(&column), context)? {
                         borrowed.push(rows, values)?;
                     } else {
                         segments = None;
@@ -322,7 +369,8 @@ impl Source {
                 let (array, lease) = if let Some(column) = selected {
                     (column, None)
                 } else {
-                    let Some((parts, lease)) = chunks(name, dtype, batches, context)? else {
+                    let records = (*batches).clone().map(|(array, _)| array);
+                    let Some((parts, lease)) = chunks(name, dtype, &records, context)? else {
                         return Ok(None);
                     };
                     (parts, Some(lease))

@@ -886,6 +886,107 @@ fn decimal_inner_chain_lends_positions_to_grouped_columns_and_expressions() {
 }
 
 #[test]
+fn decimal_chain_carries_nullable_days_and_constant_buckets_across_matches() {
+    use vortex::array::{
+        arrays::{ConstantArray, DecimalArray, ExtensionArray},
+        dtype::{DecimalDType, Nullability},
+    };
+    use vortex::encodings::fastlanes::{BitPackedData, FoR};
+    use vortex::extension::datetime::{Date, TimeUnit};
+
+    let [fact, _] = sources(
+        DecimalArray::from_option_iter(
+            (0..ROWS).map(|i| amount(i).map(i128::from)),
+            DecimalDType::new(24, 2),
+        )
+        .into_array(),
+    );
+    let mut execution = VortexSession::default().create_execution_ctx();
+    let raw = PrimitiveArray::from_option_iter([None, Some(3_i32), Some(6), Some(7)]).into_array();
+    let packed = BitPackedData::encode(&raw, 3, &mut execution)
+        .unwrap()
+        .into_array();
+    let day = ExtensionArray::new(
+        Date::new(TimeUnit::Days, Nullability::Nullable).erased(),
+        FoR::try_new(packed, (-5_i32).into()).unwrap().into_array(),
+    )
+    .into_array();
+    let stores = Fixture::new(
+        StructArray::from_fields(&[
+            (
+                "k",
+                PrimitiveArray::from_option_iter([Some(1_i64), Some(3), Some(8), None])
+                    .into_array(),
+            ),
+            (
+                "name",
+                PrimitiveArray::from_iter([101_i64, 303, 808, 999]).into_array(),
+            ),
+            ("opened", day),
+            ("region", ConstantArray::new(9_i32, 4).into_array()),
+        ])
+        .unwrap()
+        .into_array(),
+        4,
+    );
+    let fixtures = [fact, stores];
+    // Keep both file owners live for the complete joined plan.
+    let (_rates, mut chain) = decimal_chain(&fixtures, JoinKind::Inner);
+    let VortexRelationalPlan::Join(last) = &mut chain else {
+        unreachable!()
+    };
+    let VortexRelationalPlan::Join(first) = &mut last.left else {
+        unreachable!()
+    };
+    for field in ["opened", "region"] {
+        first.columns.push(column(Side::Right, field, field));
+        last.columns.push(column(Side::Left, field, field));
+    }
+    let plan = aggregate(
+        chain,
+        &["group", "opened", "region"],
+        vec![
+            measure("count", None, "rows"),
+            measure("sum", Some("amount"), "total"),
+        ],
+    );
+    for lanes in [1, 4] {
+        let prepared = prepare_relational(&plan, with_lanes(lanes)).unwrap();
+        let before = prepared.snapshot().reserved_without_source_segment_cache();
+        let result = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        let rows = json_rows(&result);
+        assert_eq!(
+            rows,
+            vec![
+                json!({"group":50,"opened":-2,"region":9,"rows":2*(ROWS-3),"total":"decimal128(38,2):2"}),
+                json!({"group":60,"opened":null,"region":9,"rows":1,"total":"decimal128(38,2):7"}),
+            ]
+        );
+        let receipt = &result.execution.native_io_certificate;
+        assert!(receipt.is_certified() && !receipt.fallback_attempted);
+        // The serial input supplies the ordinary-row reference. At four
+        // lanes the sealed chain can lend positions for every matched pair.
+        if lanes > 1 {
+            assert_eq!(
+                receipt.join_work.direct_aggregate.source_batches_declined,
+                0
+            );
+            assert_eq!(
+                receipt.join_work.direct_aggregate.aggregate_rows,
+                (2 * (ROWS - 3) + 1) as u64
+            );
+        }
+        drop(result);
+        assert_eq!(
+            prepared.snapshot().reserved_without_source_segment_cache(),
+            before
+        );
+    }
+}
+
+#[test]
 fn decimal_join_chain_keeps_fanout_and_one_unmatched_tail_after_all_ranges() {
     use vortex::array::{arrays::DecimalArray, dtype::DecimalDType};
     let source = sources(

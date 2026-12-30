@@ -12,7 +12,13 @@ use shardloom_exec::live_memory::LiveMemoryPool;
 struct KeySegment {
     start: usize,
     values: KeyColumn,
-    selection: Option<LocalSelection>,
+    mapping: Mapping,
+}
+
+enum Mapping {
+    Direct,
+    Selected(LocalSelection),
+    Repeated(usize),
 }
 
 /// Immutable once exposed to a match frame. Bind the coordinate proof
@@ -51,15 +57,41 @@ impl SegmentedKeys {
         values: KeyColumn,
         selection: Option<LocalSelection>,
     ) -> Result<()> {
+        self.insert(
+            start,
+            values,
+            selection.map_or(Mapping::Direct, Mapping::Selected),
+        )
+    }
+
+    /// One scalar owner can supply every value in its original constant run.
+    /// The logical extent remains distinct from the one physical row.
+    pub(in crate::local_primitives) fn push_constant(
+        &mut self,
+        start: usize,
+        rows: usize,
+        value: KeyColumn,
+    ) -> Result<()> {
+        if value.len() != 1 || rows == 0 {
+            return Err(failed(
+                "constant key requires one value and a nonempty extent",
+            ));
+        }
+        self.insert(start, value, Mapping::Repeated(rows))
+    }
+
+    fn insert(&mut self, start: usize, values: KeyColumn, mapping: Mapping) -> Result<()> {
         let index = self.segments.values.len();
-        let length = selection
-            .as_ref()
-            .map_or_else(|| values.len(), LocalSelection::len);
+        let length = match &mapping {
+            Mapping::Direct => values.len(),
+            Mapping::Selected(selection) => selection.len(),
+            Mapping::Repeated(rows) => *rows,
+        };
         let signed = matches!(&values, KeyColumn::Numeric(owner) if owner.i64_values_with_validity().is_some());
         self.segments.push(KeySegment {
             start,
             values,
-            selection,
+            mapping,
         })?;
         self.signed_i64 &= signed;
         self.positions.observe(index, start, length);
@@ -78,7 +110,9 @@ impl SegmentedKeys {
 
     pub(in crate::local_primitives) fn single(&self) -> Option<&KeyColumn> {
         match &self.segments.values[..] {
-            [segment] if segment.start == 0 && segment.selection.is_none() => Some(&segment.values),
+            [segment] if segment.start == 0 && matches!(segment.mapping, Mapping::Direct) => {
+                Some(&segment.values)
+            }
             _ => None,
         }
     }
@@ -107,9 +141,11 @@ impl SegmentedKeys {
         };
         // A regular final segment can be shorter. Never manufacture a
         // coordinate in its unused suffix, even for an untrusted position.
-        let offset = match &segment.selection {
-            Some(selection) => selection.get(offset).ok_or_else(outside)?,
-            None => offset,
+        let offset = match &segment.mapping {
+            Mapping::Direct => offset,
+            Mapping::Selected(selection) => selection.get(offset).ok_or_else(outside)?,
+            Mapping::Repeated(rows) if offset < *rows => 0,
+            Mapping::Repeated(_) => return Err(outside()),
         };
         if offset >= segment.values.len() {
             return Err(outside());

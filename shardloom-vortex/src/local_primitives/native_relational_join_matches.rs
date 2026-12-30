@@ -201,6 +201,15 @@ impl Join<'_> {
         }
     }
 
+    /// A full build retains batches prepared from this exact, ordered key list.
+    /// Summary indexes can represent another domain and have no such owner.
+    pub(in crate::local_primitives) fn retained_key(&self, name: &str) -> Option<usize> {
+        if !self.build_finished || self.summary.is_some() {
+            return None;
+        }
+        self.spec.right_keys.iter().position(|key| key == name)
+    }
+
     pub(in crate::local_primitives) fn right_table(&self) -> &Table {
         &self.right
     }

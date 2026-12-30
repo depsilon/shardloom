@@ -111,32 +111,25 @@ impl Execution {
             } else {
                 &[]
             };
-            let batches = active
-                .join
-                .right_table()
-                .batches()
-                .map(|(_, batch)| &batch.array);
-            let Some(owner) = Source::try_new(fields, &batches, context, |column| {
-                measures.required.values.contains(&Origin {
-                    source: index + 1,
-                    column,
-                })
+            let source = index + 1;
+            let Some(mut owner) = Source::try_build(fields, &active.join, context, |column| {
+                measures
+                    .required
+                    .values
+                    .contains(&Origin { source, column })
             })?
             else {
                 return Ok(());
             };
-            // A carried build key is observed at every intervening join.
-            // Keep ordinary pages if even one such key would have to be
-            // selected and validated again at the terminal aggregate.
-            if index + 1 < stages.values.len()
-                && !lendable_groups(
-                    &groups.values,
-                    index + 1,
-                    &owner,
-                    active.join.right_table().rows(),
-                )
-            {
-                return Ok(());
+            // Only carried keys need another observation after this join.
+            // A deferred final key can still be taken once in match order.
+            if source < stages.values.len() {
+                let rows = active.join.right_table().rows();
+                for group in groups.values.iter().filter(|group| group.source == source) {
+                    if !owner.carry_key(group.column, rows, context)? {
+                        return Ok(());
+                    }
+                }
             }
             dimensions.values.push(owner);
         }

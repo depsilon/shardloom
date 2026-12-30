@@ -18,7 +18,7 @@ pub(in crate::local_primitives) use typed::dictionary::{
     covers_integer_dictionary, expose_dictionary_codes,
 };
 pub(in crate::local_primitives) use typed::{
-    covers_packed_integers, covers_values, prove_resident_record,
+    carried_key_extent, covers_packed_integers, covers_values, prove_resident_record,
 };
 pub(super) use typed::{prove_decimal, prove_nested, prove_selection};
 
