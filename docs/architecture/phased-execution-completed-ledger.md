@@ -23,6 +23,13 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 carried group keys on December 30
+
+- [x] [Carried group keys](../benchmarks/overall-workload-2026-12-22/shared-carried-group-keys/README.md).
+  All 444 answers matched. Parquet SQL through Arrow fell by 19.669 ms.
+  The native controls verify the carried keys. Python Vortex still
+  declined the sliced date key. Preserve that gap as a separate control.
+
 #### Item 20 exact source integer aggregates on December 30
 
 - [x] [Exact source integer aggregates](../benchmarks/overall-workload-2026-12-22/shared-exact-source-integer-aggregates/README.md).

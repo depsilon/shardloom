@@ -288,14 +288,11 @@ That ledger preserves earlier results, decisions and exceptions.
 
 #### CPU, shared execution and Vortex work queue
 
-**Current task — direct Vortex and ORC parity.** The
-[exact source integer aggregates](../benchmarks/overall-workload-2026-12-22/shared-exact-source-integer-aggregates/README.md) build is the reference.
-Trace grouped joins through each projected key. Check which shared
-consumers can use the already held position or typed owner, including
-a filtered chain and a control where a second selection is unsafe.
-Then reconcile Top-K, point lookups and grouped state against Parquet
-and IPC. Resume the [operator review](shared-work-elimination-2026-12-25.md#shared-operator-controls)
-after parity work. Sections 4 and 5 apply throughout.
+**Current task — direct Vortex and ORC parity.** The [carried group keys](../benchmarks/overall-workload-2026-12-22/shared-carried-group-keys/README.md) passed the complete
+decision. Check outer slices around filtered date values through
+the public release build. Then carry the ranked positions through
+payload delivery and compare selective lookups and grouping across
+all readers. Sections 4 and 5 apply throughout.
 
 **Universal I/O applies across the queue.** Keep one decision for a
 given set of source capabilities. A reader proves group lengths, exclusions,
@@ -495,7 +492,7 @@ here with the measurement or correctness failure that prompted it.
 
 - [x] **Rank remaining work by lost capacity and cost per answer (7, 8, 10–14).**
   Use the [CPU family table](../benchmarks/overall-workload-2026-12-22/worker-scaling-ordered-witness-marks/README.md#cpu-use-by-family-and-input)
-  together with the [matched workflow differences](../benchmarks/overall-workload-2026-12-22/shared-exact-source-integer-aggregates/timings.md#where-to-investigate-first).
+  together with the [matched workflow differences](../benchmarks/overall-workload-2026-12-22/shared-carried-group-keys/timings.md#where-to-investigate-first).
   Gaps refer to entire requests. A low percentage on a metadata answer
   can be correct. A high percentage accompanied by extra work can be a loss.
   - **Execution checklist**
@@ -850,6 +847,10 @@ here with the measurement or correctness failure that prompted it.
   completion for proved ORC totals and constant Parquet groups.
   All 444 answers matched. Four ORC wide sums used 0.417 ms combined.
   Retain the ordinary scan for any unsupported measure or filter.
+- [x] [Carried group keys](../benchmarks/overall-workload-2026-12-22/shared-carried-group-keys/README.md) retained checked build keys
+  across intervening joins. The four-worker test used 32,763 direct
+  rows. The release Vortex control with sliced dates still declined.
+  All 444 answers matched. Keep the outer-slice test open.
 - [ ] Trace source ownership through filtered join chains,
   aggregation and lookups. Compare matched rows with decoded
   rows, per-stage ownership and repeated key conversion. Keep carried
