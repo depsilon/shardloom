@@ -23,6 +23,15 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 bounded Vortex pages on December 30
+
+- [x] [Step 3, G220](../benchmarks/overall-workload-2026-12-22/shared-static-page-filters/README.md).
+  Retain the immutable single-split predicate groups on direct Vortex.
+  Page-local masks and observations remain independent. All 111 answers
+  passed. Engine time fell from 6.842574 to 6.805280 s and SQL through
+  Arrow from 7.368918 to 7.326624 s. Grouping rose by 4.374 ms in engine
+  time. G219 remains the four-input reference.
+
 #### Item 20 grouped dimension contributions on December 30
 
 - [x] [Step 2, G219](../benchmarks/overall-workload-2026-12-22/shared-grouped-dimension-contributions/README.md).

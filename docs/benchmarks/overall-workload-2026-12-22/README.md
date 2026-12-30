@@ -6,6 +6,10 @@ covers all 111 statements per input, plus the 109 answers comparable
 across all four engines. Every row below keeps the original timing
 decision and links to its own parent and measurements.
 
+The [static page filter comparison](shared-static-page-filters/README.md)
+covers direct Vortex only. It retains G220 for this reader. Its 111 calls
+use the G219 input generation. The four-input table above is unchanged.
+
 The [latest paired comparison](shared-grouped-dimension-contributions/comparison.md)
 reports every change and the remaining positive gaps by family.
 The [packed rank comparison](shared-shared-packed-rank/comparison.md) pairs

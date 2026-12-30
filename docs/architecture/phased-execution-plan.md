@@ -288,7 +288,7 @@ That ledger preserves earlier results, decisions and exceptions.
 
 #### CPU, shared execution and Vortex work queue
 
-**Current task — reuse static Vortex filter setup across bounded pages.**
+**Current task — reduce per-column work on bounded Vortex pages.**
 The [architectural performance review](architectural-performance-review-2026-12-30.md)
 supersedes the previous eight-item order. Follow the checklist below before
 any earlier optimization or later Planned item. Its steps belong to item 20
@@ -318,11 +318,13 @@ timing decision or carryover. The four-input reference is
       for qualifying signed products. First-encounter ordinals and exact
       partials stay local to the range. Other calculations, near-unique
       domains and ineligible joins keep the ordinary checked reducer.
-    - [ ] **3. Reuse Vortex scan state (P0).** Test [immutable filter setup](architectural-performance-review-2026-12-30.md#vortex-scan-lifetime)
-      across admitted pages with unchanged predicate order. Isolate static
-      pruning, lane scratch, dynamic versions and safe selectivity learning.
-      Then check ready masks, encoded leaf reuse and physical alignment after
-      exact probe discharge against dense scans and residual controls.
+    - [ ] **3. Reuse Vortex scan state (P0).** [G220](../benchmarks/overall-workload-2026-12-22/shared-static-page-filters/README.md)
+      retains [immutable filter setup](architectural-performance-review-2026-12-30.md#vortex-scan-lifetime)
+      for static single splits. Dynamic predicates retain their own state.
+      Check single-child masks, ownership and encoded leaf reuse, then
+      physical alignment after exact probe discharge. Preserve ordered
+      failures and dense overlap. Require distinct evidence before changing
+      scratch, split count or selectivity learning.
     - [ ] **4. Share sealed build preparation (P1).** Compare [ordinary and direct consumers](architectural-performance-review-2026-12-30.md#sealed-builds)
       under the same demand, required checks, exact restrictions and grant.
       Extend complete maps only with distinct unresolved, matched and

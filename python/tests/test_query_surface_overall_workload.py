@@ -835,19 +835,22 @@ if loaded:
         with self.assertRaisesRegex(ValueError, "case population"):
             reader_report.compare(data, "orc", parent, candidate)
 
-    def check_reader_pair(self, folder, name, expected):
+    def check_reader_pair(self, folder, name, expected, *, reference="oriented-witnesses"):
         root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
         base = root / folder
         metadata = json.loads((base / "environment.json").read_text())
-        parent = json.loads((root / "oriented-witnesses" / "environment.json").read_text())[name]
+        prior = json.loads((root / reference / "environment.json").read_text())
+        parent = prior["Candidate"] if "Candidate" in prior else prior[name]
+        prefix = "Candidate" if "Candidate" in prior else {"orc": "ORC", "vortex": "Vortex", "ipc": "IPC"}[name]
         self.assertEqual(metadata["input"], name)
         self.assertEqual(metadata["Parent"]["receipt_sha256"], parent["receipt_sha256"])
+        self.assertEqual(metadata["Parent"]["verified_cast"], parent["verified_cast"])
         self.assertEqual(metadata["Parent"]["manifest_sha256"], metadata["Candidate"]["manifest_sha256"])
         self.assertTrue(boundary.same_measurement(metadata["Parent"]["comparison"],
                                                   metadata["Candidate"]["comparison"]))
         with (base / "cases.csv").open(newline="") as source:
             rows = list(csv.DictReader(source))
-        with (root / "oriented-witnesses" / "cases.csv").open(newline="") as source:
+        with (root / reference / "cases.csv").open(newline="") as source:
             original = list(csv.DictReader(source))
         for label, (engine, total) in zip(("Parent", "Candidate"), expected, strict=True):
             self.assertEqual(len(rows), 111)
@@ -862,11 +865,18 @@ if loaded:
                 status = "verified truncating cast" if row["case"] == "monthly_like" else "pass"
                 self.assertEqual(row[label + "_status"], status)
                 values = {k: int(row[label + "_" + k]) for k in report.ALL}
+                if label == "Parent" and (status == "pass" or prefix == "Candidate"):
+                    self.assertEqual(values, {k: int(ref[prefix + "_" + k]) for k in report.ALL})
                 self.assertEqual(values["engine_ns"] + values["other_ns"], values["collect_ns"])
                 self.assertEqual(sum(values[k] for k in score.CLOCKS[:3]), values["sql_to_arrow_ns"])
                 if status != "pass":
                     self.assertEqual({k: values[k] for k in (*score.CLOCKS, "engine_ns")},
                                      metadata[label]["verified_cast"])
+
+    def test_static_vortex_pages_preserve_the_retained_parent_and_all_111_results(self):
+        self.check_reader_pair("shared-static-page-filters", "vortex", (
+            (6_842_573_789, 7_368_917_589), (6_805_280_456, 7_326_624_126)),
+            reference="shared-grouped-dimension-contributions")
 
     def test_packed_orc_preserves_all_rows_against_the_same_reader_parent(self):
         self.check_reader_pair("packed-orc", "orc", (
