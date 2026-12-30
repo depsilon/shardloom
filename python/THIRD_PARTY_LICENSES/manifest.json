@@ -17799,6 +17799,9 @@
           "src/reader.rs": "bfbc0af74333045137bee9c9fea40380299f0785410f42ad340e31694330bf1c",
           "src/reader_context.rs": "574cabfcdb4b47ec45ef72ce203be6e58f0fbd9cfb63b41908954b24496e089e",
           "src/scan/multi.rs": "3bd69ca96ff7c960d33a2059b4009c8a7d09eea9d7ea455d17b32f88225479c6",
+          "src/scan/repeated_scan.rs": "87be5a4b3e84bbb514dd9df08f1c60142f9b48e9ce8b6d3da0f2b5a1a5dcda47",
+          "src/scan/tasks/mod.rs": "311755ce8216db45ca0034dea3521b6e803136df33d81c637532ca6aea780cf9",
+          "src/scan/tasks/tests.rs": "384bbc74dca54695a8068f5231c01e72887c64d891fa5fcee2908c3a84d9f484",
           "src/segments/cache.rs": "0d0b4c54e09ebce1cd090460dddaf1583f0f5b14793cc686d679a9f654523563",
           "src/segments/sink.rs": "8e48a0baeb58bb76b1ca524a1f07105972624e602f096f3540a5bd833e88a251",
           "src/segments/source.rs": "7b19e10d2f2f8b72944607431275fae57bf0a2ecbb1cc90a458190d320f1ae3d",
@@ -17808,7 +17811,7 @@
         "added_files_sha256": {
           ".gitignore": "9e7e5b8470baad143c828fe1f9e34ad2d856cf515e63ab8654a9eff82c591ce1",
           "LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
-          "README.shardloom.md": "e702d4a18609fcdc445324513077b4f2758e6ad14bc97d0215c85f32082d88ab",
+          "README.shardloom.md": "169fbb3a1f8b72fda807a6387db541168b2bd2945d4b22ff35134a3709c0b405",
           "goldenfiles/bloom_filter_sbbf_xxhash3_64.metadata": "2e22fd435060cd5d3cf5e3ef39f79e198b35bd2c4af31974db36601b3a2f4c91",
           "goldenfiles/indexed.metadata": "790bb23fb33aa6cbd6f45a4c0e926fd47ee72bc628d834999e9ff45e1ae47dda",
           "src/layouts/file_stats_tests.rs": "82152d381f1432c64400c16fedf5e1397ef7e1f8fa77c4c55cb5c7bfdbb6db93",
@@ -17816,7 +17819,7 @@
         },
         "local_changes_documentation": {
           "path": "README.shardloom.md",
-          "sha256": "e702d4a18609fcdc445324513077b4f2758e6ad14bc97d0215c85f32082d88ab"
+          "sha256": "169fbb3a1f8b72fda807a6387db541168b2bd2945d4b22ff35134a3709c0b405"
         },
         "omitted_files": {
           "Cargo.lock": "Workspace and standalone checked lockfiles own resolution"
