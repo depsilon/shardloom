@@ -50,9 +50,39 @@ type MatchConsumer<'a> = dyn FnMut(&[usize], BuildRows<'_>) -> Result<()> + 'a;
 
 /// An input page ends even when no probe found a match. A duplicate
 /// chain can fill several output pages before that boundary.
-pub(in crate::local_primitives) enum MatchEvent {
+pub(in crate::local_primitives) enum MatchEvent<'a> {
     Pair(usize, Option<usize>),
+    /// One exact lookup. Keep the sealed entry intact until its consumer
+    /// has decided whether it needs physical rows in duplicate order.
+    Bucket {
+        probe: usize,
+        index: &'a RowIndex,
+        entry: usize,
+    },
     End,
+}
+
+impl MatchEvent<'_> {
+    #[inline]
+    pub(in crate::local_primitives) fn pairs(
+        self,
+        mut emit: impl FnMut(usize, Option<usize>) -> Result<()>,
+    ) -> Result<()> {
+        match self {
+            Self::Pair(probe, build) => emit(probe, build),
+            Self::Bucket {
+                probe,
+                index,
+                entry,
+            } => {
+                for build in index.rows(entry)? {
+                    emit(probe, Some(build))?;
+                }
+                Ok(())
+            }
+            Self::End => Err(failed("join page boundary supplied as a match")),
+        }
+    }
 }
 
 enum BuildBuffer {
@@ -259,14 +289,19 @@ impl Join<'_> {
             batch_rows,
             integer.as_ref(),
             |event| match event {
-                MatchEvent::Pair(position, ordinal) => {
-                    emit(&mut parents.values, &mut right, position, ordinal, consume)
-                }
                 MatchEvent::End => {
                     right.flush(&mut parents.values, self.right.rows(), context, consume)
                 }
+                matches => matches.pairs(|position, ordinal| {
+                    emit(&mut parents.values, &mut right, position, ordinal, consume)
+                }),
             },
         )
+    }
+
+    pub(in crate::local_primitives) fn duplicate_entries(&self) -> Option<usize> {
+        (self.build_finished && self.summary.is_none() && self.index.has_duplicates())
+            .then(|| self.index.unique_rows())
     }
 
     /// Only the sealed integer directory proves that a later key in the same
@@ -277,7 +312,7 @@ impl Join<'_> {
         left: &super::Batch,
         context: &NativeExecutionContext<'_>,
         batch_rows: usize,
-        visit: impl FnMut(MatchEvent) -> Result<()>,
+        visit: impl FnMut(MatchEvent<'_>) -> Result<()>,
     ) -> Result<bool> {
         if !self.supplies_positions()
             || !matches!(self.spec.kind, Kind::Inner | Kind::Left)
@@ -299,7 +334,7 @@ impl Join<'_> {
         context: &NativeExecutionContext<'_>,
         batch_rows: usize,
         integer: Option<&super::integer::Probe<'_>>,
-        mut visit: impl FnMut(MatchEvent) -> Result<()>,
+        mut visit: impl FnMut(MatchEvent<'_>) -> Result<()>,
     ) -> Result<()> {
         // Even if no payload is requested, an outer join must preserve
         // absent probes or mark matched rows before finishing the build.
@@ -308,14 +343,7 @@ impl Join<'_> {
         for start in (0..left.len()).step_by(batch_rows) {
             context.check_cancelled()?;
             let end = start.saturating_add(batch_rows).min(left.len());
-            self.consume_equijoin(
-                left,
-                start..end,
-                context,
-                integer,
-                probe_only,
-                &mut |row, build| visit(MatchEvent::Pair(row, build)),
-            )?;
+            self.consume_equijoin(left, start..end, context, integer, probe_only, &mut visit)?;
             visit(MatchEvent::End)?;
         }
         context.check_cancelled()

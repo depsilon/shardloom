@@ -16,6 +16,18 @@ impl IntegerTotal {
         self.count += 1;
         self.sum += i128::from(value);
     }
+
+    // The caller proves each scaled input fits i64 and the total count
+    // fits u64. The same prefix bound as push applies to both operations.
+    pub(super) fn add_scaled(&mut self, values: Self, scale: i64) {
+        self.sum += values.sum * i128::from(scale);
+        self.count += values.count;
+    }
+
+    pub(super) fn repeat(&mut self, value: i64, rows: u64) {
+        self.sum += i128::from(value) * i128::from(rows);
+        self.count += rows;
+    }
 }
 
 impl State {

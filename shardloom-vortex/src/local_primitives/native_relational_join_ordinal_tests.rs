@@ -384,10 +384,11 @@ fn dense_integer_probe_uses_physical_rows_only_for_complete_consecutive_builds()
                     let mut pages = 0;
                     assert!(shared.try_visit_exact(&batch, context, 3, |event| {
                         match event {
-                            MatchEvent::Pair(row, build) => {
-                                actual.push((Some(row as u64), build.map(|r| r as u64)));
-                            }
                             MatchEvent::End => pages += 1,
+                            matches => matches.pairs(|row, build| {
+                                actual.push((Some(row as u64), build.map(|r| r as u64)));
+                                Ok(())
+                            })?,
                         }
                         Ok(())
                     })?);

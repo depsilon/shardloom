@@ -11,6 +11,9 @@ use crate::local_primitives::{
 };
 use vortex::array::dtype::DType;
 
+#[path = "native_relational_aggregate_match_factors.rs"]
+mod factors;
+
 struct Field<'a> {
     origin: Origin,
     values: Operand<'a>,
@@ -42,6 +45,83 @@ impl Expression<'_> {
             None => Ok(left),
             Some((calc, right)) => calc.value(left, right.value(probe, build)?),
         }
+    }
+}
+
+struct Fold {
+    total: IntegerTotal,
+    rows: u64,
+    matched: u64,
+    batches: u64,
+}
+
+impl Expression<'_> {
+    fn fold(
+        &self,
+        join: &Join<'_>,
+        keys: &Batch,
+        batch_rows: usize,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Option<Fold>> {
+        let build_rows = join.right_table().rows();
+        let mut total = IntegerTotal::default();
+        let mut factors = factors::Factors::bind(join, keys.len(), self, context)?;
+        let (mut rows, mut matched) = (0_u64, 0_u64);
+        let (mut start, mut batches) = (0, 0);
+        let consumed = join.try_visit_exact(keys, context, batch_rows, |event| {
+            if let MatchEvent::Bucket {
+                probe,
+                index,
+                entry,
+            } = &event
+                && let Some(factors) = &mut factors
+            {
+                let n = factors.apply(*probe, index, *entry, context, &mut total)?;
+                rows += n;
+                matched += n;
+                return Ok(());
+            }
+            match event {
+                MatchEvent::End => {
+                    // A direct consumer closes a nonempty input page once,
+                    // even if a duplicate chain exceeds its row capacity.
+                    batches += u64::from(rows > start);
+                    start = rows;
+                }
+                matches => matches.pairs(|probe, right| {
+                    if rows.is_multiple_of(1024) {
+                        context.check_cancelled()?;
+                    }
+                    if right.is_some_and(|r| r >= build_rows) {
+                        return Err(failed("match source ordinal exceeds its native column"));
+                    }
+                    if let Some(value) = self.value(probe, right)? {
+                        total.push(value);
+                    }
+                    rows += 1;
+                    matched += u64::from(right.is_some());
+                    Ok(())
+                })?,
+            }
+            Ok(())
+        })?;
+        if !consumed {
+            return Ok(None);
+        }
+        #[cfg(all(test, debug_assertions))]
+        crate::local_primitives::native_relational_observation::record(|counts| {
+            counts.aggregate_streamed_match_rows += rows;
+            counts.aggregate_factored_match_rows += factors.as_ref().map_or(0, |f| f.reused);
+            if self.binary.is_some() {
+                counts.aggregate_calculated_total_rows += rows;
+            }
+        });
+        Ok(Some(Fold {
+            total,
+            rows,
+            matched,
+            batches,
+        }))
     }
 }
 
@@ -195,36 +275,15 @@ impl Aggregate<'_> {
             return Ok(None);
         };
         let slots = &measures.slots.values;
-        let mut total = IntegerTotal::default();
-        let (mut rows, mut matched) = (0_u64, 0_u64);
-        let (mut start, mut batches) = (0, 0);
-        let consumed = join.try_visit_exact(keys, context, batch_rows, |event| {
-            match event {
-                MatchEvent::Pair(probe, right) => {
-                    if rows.is_multiple_of(1024) {
-                        context.check_cancelled()?;
-                    }
-                    if right.is_some_and(|r| r >= build_rows) {
-                        return Err(failed("match source ordinal exceeds its native column"));
-                    }
-                    if let Some(value) = expression.value(probe, right)? {
-                        total.push(value);
-                    }
-                    rows += 1;
-                    matched += u64::from(right.is_some());
-                }
-                MatchEvent::End => {
-                    // A direct consumer closes a nonempty input page once,
-                    // even if a duplicate chain exceeds its row capacity.
-                    batches += u64::from(rows > start);
-                    start = rows;
-                }
-            }
-            Ok(())
-        })?;
-        if !consumed {
+        let Some(Fold {
+            total,
+            rows,
+            matched,
+            batches,
+        }) = expression.fold(join, keys, batch_rows, context)?
+        else {
             return Ok(None);
-        }
+        };
         if rows != 0 {
             for (index, (m, &slot)) in self.spec.measures.iter().zip(slots).enumerate() {
                 context.check_cancelled()?;
@@ -250,13 +309,6 @@ impl Aggregate<'_> {
                 }
             }
         }
-        #[cfg(all(test, debug_assertions))]
-        crate::local_primitives::native_relational_observation::record(|counts| {
-            counts.aggregate_streamed_match_rows += rows;
-            if expression.binary.is_some() {
-                counts.aggregate_calculated_total_rows += rows;
-            }
-        });
         Ok(Some((batches, rows)))
     }
 }

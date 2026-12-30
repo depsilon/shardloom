@@ -1,6 +1,8 @@
 //! Bind the key representation and the sealed build's output contract once per page.
 
-use super::{IntegerKey, Join, Kind, NativeExecutionContext, ProbeRows, Result, Summary, integer};
+use super::{
+    IntegerKey, Join, Kind, MatchEvent, NativeExecutionContext, ProbeRows, Result, Summary, integer,
+};
 use std::ops::Range;
 
 pub(super) fn visit_rows(
@@ -49,12 +51,12 @@ impl Join<'_> {
         context: &NativeExecutionContext<'_>,
         integer: Option<&integer::Probe<'_>>,
         probe_only: bool,
-        emit: &mut impl FnMut(usize, Option<usize>) -> Result<()>,
+        visit: &mut impl FnMut(MatchEvent<'_>) -> Result<()>,
     ) -> Result<()> {
         if self.spec.kind == Kind::Cross {
             return visit_rows(rows, context, |row| {
                 for right in 0..self.right.rows() {
-                    emit(row, Some(right))?;
+                    visit(MatchEvent::Pair(row, Some(right)))?;
                 }
                 Ok(())
             });
@@ -65,7 +67,7 @@ impl Join<'_> {
                     .spec
                     .keep_unpaired_left(keys.contains(left, row, context)?)
                 {
-                    emit(row, None)?;
+                    visit(MatchEvent::Pair(row, None))?;
                 }
                 Ok(())
             });
@@ -77,17 +79,19 @@ impl Join<'_> {
             match (output, entry) {
                 (Output::Membership { anti }, found) => {
                     if found.is_some() != anti {
-                        emit(row, None)?;
+                        visit(MatchEvent::Pair(row, None))?;
                     }
                 }
-                (Output::Physical, Some(right)) => emit(row, Some(right))?,
-                (Output::Unique, Some(entry)) => emit(row, Some(self.index.unique_match(entry)?))?,
-                (Output::Multiple, Some(entry)) => {
-                    for right in self.index.rows(entry)? {
-                        emit(row, Some(right))?;
-                    }
+                (Output::Physical, Some(right)) => visit(MatchEvent::Pair(row, Some(right)))?,
+                (Output::Unique, Some(entry)) => {
+                    visit(MatchEvent::Pair(row, Some(self.index.unique_match(entry)?)))?;
                 }
-                (_, None) if preserve => emit(row, None)?,
+                (Output::Multiple, Some(entry)) => visit(MatchEvent::Bucket {
+                    probe: row,
+                    index: &self.index,
+                    entry,
+                })?,
+                (_, None) if preserve => visit(MatchEvent::Pair(row, None))?,
                 (_, None) => {}
             }
             Ok(())
