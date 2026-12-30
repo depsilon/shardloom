@@ -85,6 +85,19 @@ impl PipelineStage {
 }
 
 impl Node {
+    /// Look through exactly one terminal projection. Limits, observations
+    /// and other pipeline stages must stay under their original producer.
+    pub(super) fn terminal_projection(&self) -> Option<(&Self, &super::BoundExpressions)> {
+        match &self.kind {
+            NodeKind::Project { input, expressions } => Some((input, expressions)),
+            NodeKind::Pipeline { input, stages } if stages.len() == 1 => match &stages[0].kind {
+                PipelineKind::Project(expressions) => Some((input, expressions)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     /// Direct field selections preserve the producer's value-validation scope.
     pub(super) fn before_column_projections(&self) -> &Self {
         let mut node = self;
@@ -652,6 +665,56 @@ pub(super) fn filter_array(
         Ok(())
     })?;
     Ok(selected)
+}
+
+/// A terminal projection may lend one conditional expression to the
+/// grouped consumer. Keep its complete declaration for pages that decline.
+pub(super) struct AggregateProjection {
+    projection: super::BoundProjection,
+    rule: super::native_relational_aggregate::Conditional,
+}
+
+impl AggregateProjection {
+    pub(super) fn bind<'a>(
+        input: &'a Node,
+        program: &super::native_relational_aggregate::Program,
+    ) -> (&'a Node, Option<std::sync::Arc<Self>>) {
+        if let Some((source, expressions)) = input.terminal_projection()
+            && matches!(
+                &source.kind,
+                NodeKind::Scan { .. } | NodeKind::FileKernel(_)
+            )
+            && matches!(source.semantic_kind(), NodeKind::Scan { .. })
+            && let Some(rule) = super::native_relational_aggregate::Conditional::bind(
+                program,
+                &input.fields,
+                expressions,
+            )
+        {
+            return (
+                source,
+                Some(std::sync::Arc::new(Self {
+                    projection: (input.fields.clone(), expressions.clone()),
+                    rule,
+                })),
+            );
+        }
+        (input, None)
+    }
+
+    pub(super) fn consume(
+        &self,
+        aggregate: &mut super::native_relational_aggregate::Aggregate<'_>,
+        array: &ArrayRef,
+        context: &NativeExecutionContext<'_>,
+        batch_rows: usize,
+    ) -> Result<()> {
+        let (fields, expressions) = &self.projection;
+        self.rule
+            .consume(aggregate, expressions, array, context, batch_rows, || {
+                project_array(fields, expressions, array, context)
+            })
+    }
 }
 
 pub(super) fn project_array(

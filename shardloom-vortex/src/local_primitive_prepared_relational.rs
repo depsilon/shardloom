@@ -2567,7 +2567,7 @@ impl PreparedVortexRelational {
                     plan.run(self, spec, context, metrics, batch_rows, count_partial)?;
                 return finish(aggregate);
             }
-            if let Some(aggregate) = scan_parallel::run_parallel_aggregate(
+            if let Some(aggregate) = scan_parallel::run_scan_aggregate(
                 self,
                 input,
                 spec,

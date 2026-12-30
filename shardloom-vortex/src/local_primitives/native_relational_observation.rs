@@ -280,6 +280,8 @@ pub(crate) struct Counts {
     pub(crate) sort_streaming_prefix_peak_buffer_bytes: u64,
     pub(crate) predicate_compile_attempts: u64,
     pub(crate) predicate_boolean_rows: u64,
+    pub(crate) grouped_predicate_rows: u64,
+    pub(crate) grouped_conditional_values: u64,
     pub(crate) expression_output_reuses: u64,
     pub(crate) expression_variable_values: u64,
     pub(crate) expression_decimal_rows: u64,
