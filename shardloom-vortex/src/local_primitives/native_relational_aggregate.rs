@@ -52,6 +52,9 @@ mod count_weights;
 #[path = "native_relational_aggregate_count_partial.rs"]
 mod count_partial;
 
+#[path = "native_relational_aggregate_small_groups.rs"]
+mod small_groups;
+
 #[path = "native_relational_aggregate_grouped_integer_distinct.rs"]
 mod grouped_integer_distinct;
 #[path = "native_relational_aggregate_integer_distinct.rs"]
@@ -1355,6 +1358,9 @@ impl<'a> Aggregate<'a> {
             return context.check_cancelled();
         }
         self.prepare_compact(array, context)?;
+        if self.groups.is_some() && small_groups::try_consume(self, array, context, batch_rows)? {
+            return Ok(());
+        }
         let all_ordinals = if let Some(groups) = &mut self.groups {
             GroupOrdinals::Grouped(groups.intern_batch(array.clone(), context, batch_rows)?)
         } else {

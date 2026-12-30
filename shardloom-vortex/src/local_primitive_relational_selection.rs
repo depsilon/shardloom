@@ -41,6 +41,7 @@ pub(super) struct LocalSelection {
 /// comparison. Keep a single run until a later accepted row proves a gap.
 pub(super) struct OrderedSelection {
     source_rows: usize,
+    limit: usize,
     run: Range<usize>,
     next: usize,
     positions: Option<LocalSelection>,
@@ -51,6 +52,7 @@ impl OrderedSelection {
     fn new(source_rows: usize) -> Self {
         Self {
             source_rows,
+            limit: source_rows,
             run: 0..0,
             next: 0,
             positions: None,
@@ -64,9 +66,23 @@ impl OrderedSelection {
         source_rows: usize,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Self> {
+        Self::admitted_for(source_rows, source_rows, context)
+    }
+
+    /// Only the candidates can become representatives. Coordinate width
+    /// still comes from the complete input, including gaps between candidates.
+    pub(super) fn admitted_for(
+        source_rows: usize,
+        limit: usize,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Self> {
         context.check_cancelled()?;
-        let admission = Some(LocalSelection::hold(source_rows, source_rows, context)?);
+        if limit > source_rows {
+            return Err(failed("selection exceeds its source extent"));
+        }
+        let admission = Some(LocalSelection::hold(source_rows, limit, context)?);
         Ok(Self {
+            limit,
             admission,
             ..Self::new(source_rows)
         })
@@ -95,6 +111,9 @@ impl OrderedSelection {
                 "selection positions must increase within the source batch",
             ));
         }
+        if self.limit < self.source_rows && self.rows().len() >= self.limit {
+            return Err(failed("selection exceeds its admitted candidates"));
+        }
         if let Some(positions) = &mut self.positions {
             positions.push(row)?;
         } else if self.next == 0 {
@@ -110,7 +129,7 @@ impl OrderedSelection {
                 .ok_or_else(|| failed("selection exceeds its source extent"))?;
             let mut positions = LocalSelection::with_capacity(
                 self.source_rows,
-                capacity,
+                capacity.min(self.limit),
                 self.admission.take(),
                 context,
             )?;

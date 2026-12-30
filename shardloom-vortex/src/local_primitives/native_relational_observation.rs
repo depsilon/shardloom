@@ -119,6 +119,8 @@ pub(crate) struct Counts {
     pub(crate) key_merged_hash_reuses: u64,
     pub(crate) key_transient_domain_slots: u64,
     pub(crate) group_ordinal_rows: u64,
+    pub(crate) small_group_input_rows: u64,
+    pub(crate) small_group_representatives: u64,
     pub(crate) quantile_dense_slots: u64,
     pub(crate) quantile_dense_updates: u64,
     pub(crate) quantile_dense_visits: u64,

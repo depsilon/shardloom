@@ -789,6 +789,51 @@ fn ordered_group_bounds_reduce_real_parquet_partials_before_range_merge() {
 }
 
 #[test]
+fn compact_integer_groups_resolve_only_touched_keys_through_the_scan() {
+    const ROWS: usize = 65_536;
+    let fixture =
+        ParquetFixture::with_batch_rows(rich_batch(ROWS), EnabledStatistics::Chunk, 16_384);
+    let plan = aggregate(
+        fixture.scan(&[], None),
+        &["g_int"],
+        vec![
+            measure("count", None, "records"),
+            measure("count", Some("n"), "valid"),
+            measure("sum", Some("n"), "total"),
+            measure("avg", Some("n"), "mean"),
+            measure("min", Some("n"), "lo"),
+            measure("max", Some("n"), "hi"),
+        ],
+    );
+    let collect = |lanes| {
+        let prepared = prepare_with_policy(&fixture, with_parallelism(lanes, 64 << 20), &plan);
+        json_rows(
+            &prepared
+                .collect_jsonl(&CancellationToken::default())
+                .unwrap(),
+        )
+    };
+    #[cfg(debug_assertions)]
+    let session = crate::local_primitives::native_relational_observation::Session::start();
+    let actual = collect(1);
+    #[cfg(debug_assertions)]
+    {
+        let work = session.finish();
+        assert_eq!(work.small_group_input_rows, ROWS as u64);
+        assert_eq!(work.group_ordinal_rows, 0);
+        assert!(work.small_group_representatives > 0);
+        assert!(work.small_group_representatives <= (ROWS / 512 * 17) as u64);
+    }
+    assert_eq!(actual.len(), 17);
+    let total: u64 = actual
+        .iter()
+        .map(|row| row["records"].as_u64().unwrap())
+        .sum();
+    assert_eq!(total, ROWS as u64);
+    assert_eq!(actual, collect(4));
+}
+
+#[test]
 #[allow(clippy::too_many_lines)]
 fn a2_parquet_grouped_scalar_pipeline_and_distinct_match_serial_and_populate_counters() {
     let fixture =
