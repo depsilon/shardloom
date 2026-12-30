@@ -135,6 +135,15 @@ pub(super) fn finish_ordered(
     let lanes = grant.workers as u64;
     let groups = Arc::new(groups);
     let predicate = Arc::clone(predicate);
+    // Count the actual ordered handoff on the caller. Worker-local observations
+    // cannot account for output produced by another lane.
+    #[cfg(all(test, debug_assertions))]
+    let consume = &mut |array: ArrayRef| {
+        crate::local_primitives::native_relational_observation::record(|counts| {
+            counts.ordered_range_selected_groups += array.len() as u64;
+        });
+        consume(array)
+    };
     let spec = spec.clone();
     grant.run(
         &prepared.session,

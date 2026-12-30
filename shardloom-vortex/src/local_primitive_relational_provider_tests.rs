@@ -1233,6 +1233,57 @@ fn filtered_pages_charge_hidden_columns_and_pending_batches_after_admission() {
         .unwrap();
 }
 
+#[cfg(debug_assertions)]
+#[test]
+fn bounded_scan_accounts_for_empty_pages_separately_from_delivered_batches() {
+    // Put hits at both ends so at least one intervening page is empty even
+    // when physical chunk boundaries and granted read extents differ.
+    let rows = 98_304;
+    let mut keys = vec![Some(7_u64); rows];
+    keys[0] = Some(1);
+    keys[rows - 1] = Some(2);
+    let fixture = Fixture::new(keyed(&keys, &vec![1_u32; rows]), 8192);
+    for (threshold, expected) in [(3, 2), (8, rows)] {
+        let plan = aggregate(
+            filter(
+                fixture.scan(),
+                "entity",
+                ComparisonOp::Lt,
+                ScalarValue::UInt64(threshold),
+            ),
+            &["amount"],
+            vec![measure("count_distinct", Some("entity"), "v")],
+        );
+        let policy = VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(4, 1).unwrap();
+        let prepared = prepare_relational(&plan, policy).unwrap();
+        let initial = prepared.snapshot().reserved_without_source_segment_cache();
+        let observed = crate::local_primitives::native_relational_observation::Session::start();
+        let result = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        let counts = observed.finish();
+        assert_eq!(
+            json_rows(&result),
+            [serde_json::json!({"amount":1,"v":if expected == rows { 3 } else { 2 }})]
+        );
+        assert!(result.execution.native_io_certificate.is_certified());
+        assert_eq!(
+            counts.file_scan_preparations, 1,
+            "threshold {threshold}, batches {}, workers {}",
+            result.execution.scan_batches, result.execution.operator_workers
+        );
+        assert_eq!(counts.file_scan_requested_rows, rows as u64);
+        assert_eq!(counts.file_scan_empty_pages > 0, expected < rows);
+        assert!(counts.file_scan_executions >= 12);
+        assert_eq!(result.execution.scan_rows_delivered, expected as u64);
+        drop(result);
+        assert_eq!(
+            prepared.snapshot().reserved_without_source_segment_cache(),
+            initial
+        );
+    }
+}
+
 #[test]
 fn filtered_pages_include_the_hidden_key_and_preserve_the_public_batch_limit() {
     let rows = 65_537_u32;

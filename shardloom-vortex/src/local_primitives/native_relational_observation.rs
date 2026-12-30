@@ -1,6 +1,33 @@
 //! Debug-test observations; absent from release measurements and production.
 
 use std::cell::RefCell;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// A scan may lend pages to other threads. Sum them on the session's
+/// caller only after all their borrowers have drained.
+#[derive(Default)]
+pub(super) struct FilePages {
+    calls: AtomicU64,
+    rows: AtomicU64,
+    empty: AtomicU64,
+}
+
+impl FilePages {
+    pub(super) fn page(&self, requested: u64, empty: bool) {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        self.rows.fetch_add(requested, Ordering::Relaxed);
+        self.empty.fetch_add(u64::from(empty), Ordering::Relaxed);
+    }
+
+    pub(super) fn publish(&self) {
+        record(|counts| {
+            counts.file_scan_preparations += 1;
+            counts.file_scan_executions += self.calls.load(Ordering::Relaxed);
+            counts.file_scan_requested_rows += self.rows.load(Ordering::Relaxed);
+            counts.file_scan_empty_pages += self.empty.load(Ordering::Relaxed);
+        });
+    }
+}
 
 #[derive(Default, Debug, serde::Serialize)]
 pub(crate) struct Counts {
@@ -68,6 +95,9 @@ pub(crate) struct Counts {
     pub(crate) local_file_opens: u64,
     pub(crate) file_view_checkouts: u64,
     pub(crate) file_scan_preparations: u64,
+    pub(crate) file_scan_executions: u64,
+    pub(crate) file_scan_empty_pages: u64,
+    pub(crate) file_scan_requested_rows: u64,
     pub(crate) physical_groups: Option<(usize, usize)>,
     pub(crate) scan_field_name_lists: u64,
     pub(crate) file_projection_expressions: u64,
@@ -82,6 +112,7 @@ pub(crate) struct Counts {
     pub(crate) key_inline_cache_hits: u64,
     pub(crate) ordered_groups_appended: u64,
     pub(crate) ordered_range_output_groups: u64,
+    pub(crate) ordered_range_selected_groups: u64,
     pub(crate) ordered_range_shared_groups: u64,
     pub(crate) ordered_group_boundaries: u64,
     pub(crate) key_exact_lookups: u64,
@@ -143,6 +174,7 @@ pub(crate) struct Counts {
     pub(crate) aggregate_streamed_match_rows: u64,
     pub(crate) aggregate_factored_match_rows: u64,
     pub(crate) aggregate_calculated_column_rows: u64,
+    pub(crate) matched_group_ordinal_rows: u64,
     pub(crate) aggregate_extrema_bound_batches: u64,
     pub(crate) aggregate_extrema_bound_rows: u64,
     pub(crate) aggregate_typed_contiguous_state_binds: u64,

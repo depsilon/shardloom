@@ -265,13 +265,13 @@ memory and result semantics. A workload name cannot select an execution path.
 
 | Order | What to do next | What would close it |
 | --- | --- | --- |
-| 1. Shared analytical work | **Continue the [shared operator queue](#cpu-shared-execution-and-vortex-work-queue).** CPU studies are paused by maintainer request. | Preserve answers, cost, ownership and resource checks. The 90% CPU goal stays open. |
+| 1. Shared analytical work | **Start with the [December 30 architectural review](#cpu-shared-execution-and-vortex-work-queue).** Verify where the grouped, scan and completion paths do redundant work. | Require correctness, ownership, resource and complete-workflow evidence. CPU studies stay paused and the 90% goal stays open. |
 | 2. Portable execution | [Run the existing worker on one approved host](#portable-execution-and-platform-integration). | Verify durable output after interrupted workers, selective remote reads and the host's usage record. Local leases and manifests cover only local behavior. |
 | 3. Foundry and rich data | Verify the installed package and transactions in the [target enrollment](native-foundry-integration-2026-10-25.md#three-working-deliverables). Revisit deeper payloads only after Foundry and a demonstrated user need. | Require independent readback, failed publication, recovery, resource and cancellation evidence. The public nesting limit stays at 24. Item 19 remains open. |
 | 4. AI data workflows | Complete [consumer and retrieval measurements](#ai-workflow-acceptance) after platform prerequisites. | Match the frozen population, quality, memory and ownership checks. Local loader and ranking tests establish correctness for their tested cases. |
 
-While an isolated measurement is unavailable, continue independent
-worker and resource checks in the shared engine. Keep the
+During a measurement pause, work only on the active review's independent
+evidence and correctness checks. Keep the
 [external 100M screens](#reconciled-e2e-queue-before-version-130) separate.
 The [required investigations](#required-contracts-and-scheduled-investigation-owners)
 and [CG-1 through CG-23](#competitive-engine-track) remain open. A real
@@ -288,11 +288,83 @@ That ledger preserves earlier results, decisions and exceptions.
 
 #### CPU, shared execution and Vortex work queue
 
-**Current task — joins and repeated reads.** Use the existing range workers to
-prepare a composite join build when a sealed dimension supplies a
-necessary key restriction. Preserve validation and order. Keep one
-index over all key components. Then check overlapping input ownership.
-[Inherited match checks](../benchmarks/overall-workload-2026-12-22/shared-inherited-match-checks/README.md) remain the reference.
+**Current task — reduce grouped contributions in the shared match consumer.**
+The [architectural performance review](architectural-performance-review-2026-12-30.md)
+supersedes the previous eight-item order. Follow the checklist below before
+any earlier optimization or later Planned item. Its steps belong to item 20
+under [RFC 0044](../rfcs/0044-resident-runtime-resource-ownership.md).
+The older numbered sections supply controls and history only. An unchecked
+row there cannot start work independently. G218 is **dropped**, with no
+timing decision or carryover. The reference remains
+[G216, inherited match checks](../benchmarks/overall-workload-2026-12-22/shared-inherited-match-checks/README.md).
+
+- [ ] **Eliminate intermediate work across one admitted analytical plan.**
+  - **Source and intake.** The [evidence and dispositions](architectural-performance-review-2026-12-30.md#review-coverage)
+    account for all 30 sections and 19 initiatives. P0 through P3 describe
+    opportunity, while the steps below determine dependency order.
+    Establish evidence for grouped execution and Vortex scans in parallel.
+    Evaluate changes independently and serialize measurements.
+  - **Execution checklist:**
+    - [x] Reconcile the source, 444 saved observations, excluded comparisons,
+      [TPC-H priorities](architectural-performance-review-2026-12-30.md#tpc-h-by-shared-work)
+      and input capabilities. Separate whole-query exposure from operator work.
+    - [x] **1. Establish reach and cost.** [Execution controls](architectural-performance-review-2026-12-30.md#execution-controls)
+      show repeated product and group work, bounded Vortex executions
+      and a full replay after selective completion. Measure actual avoided
+      units and live credits with each implementation. Stop if the proof
+      fails or there is no residual work.
+    - [ ] **2. Reduce grouped contributions (P0).** Compare today's projection
+      with [checked grouped arithmetic and repeated-key contributions](architectural-performance-review-2026-12-30.md#grouped-contributions).
+      Use bounds already paid for. Verify per-group totals, local dimension
+      ordinals, NULL counts and first failure before factoring exact products.
+      Count partial updates and merge cost as well as products removed.
+    - [ ] **3. Reuse Vortex scan state (P0).** Test [immutable filter setup](architectural-performance-review-2026-12-30.md#vortex-scan-lifetime)
+      across admitted pages with unchanged predicate order. Isolate static
+      pruning, lane scratch, dynamic versions and safe selectivity learning.
+      Then check ready masks, encoded leaf reuse and physical alignment after
+      exact probe discharge against dense scans and residual controls.
+    - [ ] **4. Share sealed build preparation (P1).** Compare [ordinary and direct consumers](architectural-performance-review-2026-12-30.md#sealed-builds)
+      under the same demand, required checks, exact restrictions and grant.
+      Extend complete maps only with distinct unresolved, matched and
+      proven-absent states. Verify duplicate, NULL, residual and outer cases.
+    - [ ] **5. Consume completed aggregates (P0).** [Apply HAVING after the last merge](architectural-performance-review-2026-12-30.md#completed-aggregates)
+      before key gathering. Share exact state with membership or a later
+      measure only for equivalent populations. Recompute source demand and
+      prove whether a replay, recording or second aggregate disappeared.
+    - [ ] **6. Extend grouping and decimal reduction (P1).** Test [bounded groups and exact partials](architectural-performance-review-2026-12-30.md#groups-and-decimals)
+      against existing composite and dense paths. Cover conditional branches,
+      ordered runs, sparse touched groups, precision changes and late failures.
+      Check [compact positions and ranked payloads](architectural-performance-review-2026-12-30.md#positions-and-winners)
+      only at a demonstrated conversion or gather.
+    - [ ] **7. Use proved reader capabilities.** Apply [shared field demand](architectural-performance-review-2026-12-30.md#reader-evidence)
+      to mixed Parquet validation, integer dictionaries, partial residence,
+      ORC ranked streams and sparse IPC. Require indexed files for page-range
+      work. Distinguish fewer selected rows from fewer physical bytes.
+    - [ ] **8. Separate deployment throughput (P3).** Qualify [fixed-budget reads and bounded fanout](architectural-performance-review-2026-12-30.md#deployment-evidence)
+      only with a representative service or ETL workload. Document any
+      unmet prerequisite and defer it. Keep prepared reuse, spill and remote
+      evidence separate from sequential analytical acceptance.
+    - [ ] **Across steps.** Check [ownership and scheduling](architectural-performance-review-2026-12-30.md#resource-ownership)
+      wherever a representation changes. For each candidate record the
+      controlling proof, negative controls, work added, resource bounds,
+      transfer across inputs, regressions and decision. Apply the
+      [verification and timing gate](#5-worker-settings-and-whole-workload-acceptance)
+      and move each completed disposition to the [ledger](phased-execution-completed-ledger.md#recent-completed-session-ledger).
+  - **Next outcome.** Resolve groups once per qualifying dimension row
+    within an admitted range. Check individual products in input order
+    without the extra bound scan in the [dropped grouped-product trial](../benchmarks/overall-workload-2026-12-22/shared-shared-grouped-match-products/README.md).
+  - **ShardLoom technique review:** FileKernel and Chrysalis retain source
+    and normalization evidence. Prefer metadata, then validated encodings,
+    positions or exact state. Keep PulseWeave and capillary work within
+    the same grant. Price the whole lifetime, including concurrent readers,
+    partial tables and publication. Never add a scheduler or cache answers.
+  - **Scope and acceptance.** Correctness and ownership are `required_for_v1`.
+    Optimizations are `v1_candidate_pending_feasibility`. Deployment studies
+    are conditional. Keep SQL, DataFrame, typed, embedded and CLI requests
+    on the same Rust semantics with `fallback_attempted=false` and
+    `external_engine_invoked=false`. Require the [controls and evidence](architectural-performance-review-2026-12-30.md#decision-record)
+    on every applicable step. No new support or public performance claim.
+    `claim_gate_status=not_claim_grade`.
 
 **Universal I/O applies across the queue.** Keep one decision for a
 given set of source capabilities. A reader proves group lengths, exclusions,
@@ -309,31 +381,26 @@ Keep the last scaling report attached to its measured build. Do not
 attribute its percentages to later changes. Correctness tests still
 exercise worker settings, resource limits and cancellation.
 
-Use one shared Rust execution plan
-for every interface. A reader proves what it can supply. The scheduler
-assigns the work and the operator owns its result. Each numbered group
-belongs to item 20 under RFC 0044. Parentheses identify the original
-investigations. PR maintenance proceeds separately.
+##### Disposition of the previous eight items
 
-The December 29 intake keeps the existing item numbers. The independent
-Linux measurements rank opportunities on a different build and host.
-Use local disjoint families and the 111-call gate below for decisions.
-The same statements must pass on all four inputs. The original CPU
-receipts remain attached to their own builds.
+These numbers refer to the December 30 handoff. They are distinct from
+the historical section numbers below. The review replaces that order.
 
-| Item | Work in priority order | Status and acceptance |
-| --- | --- | --- |
-| 2, 4 | [Direct Vortex and ORC parity](#shared-reader-decisions) | [Selective reads](../benchmarks/overall-workload-2026-12-22/shared-shared-filtered-region-reads/README.md) complete. Resume with evidence of a distinct cost shared across readers. |
-| 4 | [Compatible measures and expressions](#tpc-h-across-shared-operators) | [Nested decimal trial](../benchmarks/overall-workload-2026-12-22/shared-composed-decimal-arithmetic/README.md) complete. Keep the retained literal and wide partial implementations. |
-| 2, 3 | [Join handoff, repeated reads and membership](#2-joins-and-repeated-reads) | Active. Trace repeated groups and measures across validated frames. Check duplicates, residual predicates and outer joins before using multiplicity. |
-| 4 | [Selective and ordered operators](#3-remaining-operator-families) | Look for a second key decode or payload gather after selection. Preserve hidden validation and late winners. |
-| 5 | [Scheduling and memory](#4-cpu-scheduling-and-ordered-output) | Require a new ownership or admission mechanism after the two dropped trials. Exercise grants, cancellation and ordered errors. Profiling remains paused. |
-| 7 | [Shared requests](#6-shared-requests-after-cpu-acceptance) | Verify identity, generation and type checks before eliminating duplicate work. Keep static binding and result delivery parked. |
-| 6 | [Universal I/O through multiple sinks](#5-worker-settings-and-whole-workload-acceptance) | [Checked across five interfaces](phased-execution-completed-ledger.md#item-20-shared-sink-ownership-on-december-29). Preserve one admitted result. |
-| 1 | [Shared reader decisions](#shared-reader-decisions) | Last. Adapters supply evidence and the engine decides how to use it. |
-| Throughout | [Whole-workload acceptance](#5-worker-settings-and-whole-workload-acceptance) | Check answers and timing after each meaningful batch. Resume the separate CPU study only on request. |
-| Closed | [Prepared Vortex techniques](#1-prepared-vortex-techniques-for-shared-execution) | No additional material transfer identified on December 28. |
-| Separate | [Previously tested work](#previously-tested-work) | Keep decisions, evidence and exceptions separate from open tasks. |
+| Previous item | Decision under the new review |
+| --- | --- |
+| 1. G218 filtered two-key build workers | **Drop.** No follow-up trial. Step 4 starts with evidence that different consumers repeat or omit the same preparation. |
+| 2. Overlapping source reads | **Replace** the standalone read-sharing task. Remove equivalent consumers in step 5 before deciding what physical coverage to retain in step 7. |
+| 3. Join and group summaries, probe direction | **Split** between steps 2, 4 and 5. Defer probe reversal unless a redundant traversal remains after completion sharing. |
+| 4. Group, DISTINCT, Top-K and window copies | **Narrow** to a measured key expansion, ordinal buffer or gather in steps 2 and 6. Keep existing rankings and windows as controls. |
+| 5. Scalar constants, SUM and AVG | **Fold** into steps 2, 5 and 6. Require the same selection, scale, validity and failure order. No standalone TPC-H route. |
+| 6. Workers, admission and ordered output | **Replace** scheduler tuning with ownership checks across the affected steps. Revisit admission only for demonstrated re-acquisition or overlapping state. CPU studies remain paused. |
+| 7. Request overhead | **Defer** broad setup and declaration tuning. Check all five interfaces for parity throughout. Repeated application requests belong to step 8. |
+| 8. Reader work last | **Replace.** Native Vortex state begins with step 1 evidence and step 3 implementation. Other physical capabilities follow in step 7. |
+
+The [earlier research](shared-work-elimination-2026-12-25.md)
+and independent Linux observations remain historical controls on different
+builds. The [prior decisions](#previously-tested-work) still stand.
+Prepared Vortex transfer stays closed.
 
 **Last CPU measurement before the pause.**
 The [measured build](../benchmarks/overall-workload-2026-12-22/shared-ordered-witness-marks/README.md)
@@ -355,7 +422,7 @@ A shorter run with lower CPU cost can still leave the target open.
 
 The largest [automatic shortfalls by family](../benchmarks/overall-workload-2026-12-22/worker-scaling-ordered-witness-marks/README.md#cpu-use-by-family-and-input)
 are TPC-H, lookups, grouping, joins and Top-K. TPC-H mixes operators.
-Start with the shared work behind those families. Shortfalls hold CPU
+These observations predate this review. Shortfalls hold CPU
 cost fixed and cannot predict savings. Check the [111-call decision](../skills/benchmarking.md#overall-parquet-workload-from-december-22)
 separately. Section 5 applies throughout. Record any change of priority
 here with the measurement or correctness failure that prompted it.
@@ -405,7 +472,10 @@ here with the measurement or correctness failure that prompted it.
 
 ##### 2. Joins and repeated reads
 
-- [ ] **Keep the build, index, probe and consumers working together (5, 9, 12, 14).**
+Use these as controls for steps 2, 4 and 5. Earlier experiments keep
+their original dispositions.
+
+- **Build, index, probe and consumer controls (5, 9, 12, 14).**
   The largest matched differences are selective and direct joins.
   Use TPC-H alongside standalone, star, fanout and outer joins. No query
   name, workload or SQL text selects a strategy.
@@ -538,7 +608,7 @@ here with the measurement or correctness failure that prompted it.
 
 ##### 3. Remaining operator families
 
-- [x] **Rank remaining work by lost capacity and cost per answer (7, 8, 10–14).**
+- [x] **Historical operator comparison by lost capacity and cost per answer (7, 8, 10–14).**
   Use the [CPU family table](../benchmarks/overall-workload-2026-12-22/worker-scaling-ordered-witness-marks/README.md#cpu-use-by-family-and-input)
   together with the [matched workflow differences](../benchmarks/overall-workload-2026-12-22/shared-inherited-match-checks/timings.md#where-to-investigate-first).
   Gaps refer to entire requests. A low percentage on a metadata answer
@@ -693,7 +763,8 @@ here with the measurement or correctness failure that prompted it.
 
 ##### 4. CPU scheduling and ordered output
 
-- [ ] **Keep workers productive while results wait for an earlier range (4, 7, 14).**
+- **Resource controls for the active review (4, 7, 14).**
+  Use existing measurements until worker profiling resumes.
   The [earlier trace](../benchmarks/overall-workload-2026-12-22/worker-entire-study/README.md)
   separates time outside stages, waiting, limited grants and CPU inside tasks.
   For example, filtering completed groups can block every later worker on
@@ -717,11 +788,11 @@ here with the measurement or correctness failure that prompted it.
     - [x] [Check physical reads and output pages separately](../benchmarks/overall-workload-2026-12-22/shared-filtered-pages/README.md).
       Hidden predicate fields, explicit page sizes and memory pressure
       passed. The filter cost remains open in the provider review.
-    - [ ] **Source-aware planning, order 6.** Compare observed selectivity,
+    - [ ] **Source-aware planning.** Compare observed selectivity,
       proved file bounds and mask coverage with completed reads. Separate
       reader setup and per-page bytes across uneven physical groups.
       A larger worker grant must never force a serial read.
-    - [ ] **PulseWeave and Capillary, source-aware order 7.** Compare
+    - [ ] **PulseWeave and capillary work.** Compare
       [applied capacity](../../shardloom-vortex/src/local_primitive_relational_range_budget.rs)
       and [row targets](../../shardloom-vortex/src/local_primitive_relational_scan_parallel.rs)
       against observed pressure and skew on selective joins and multi-stage
@@ -752,7 +823,7 @@ here with the measurement or correctness failure that prompted it.
     - [ ] Carry the same admission through multiple stages. Trace runnable,
       executing, waiting, publishing, finished and cancelled work. Prove
       the caller can help without an extra pool or nested oversubscription.
-    - [ ] Compare CPU work and elapsed time at fixed key locality. Separate
+    - [ ] After the pause, compare CPU work and elapsed time at fixed key locality. Separate
       extra instructions, copying, synchronization and work on different
       core types. Check both long scans and short, highly selective calls.
   - **ShardLoom technique review** — use PulseWeave capacity after pruning,
@@ -762,12 +833,13 @@ here with the measurement or correctness failure that prompted it.
 
 ##### 5. Worker settings and whole-workload acceptance
 
-- [ ] **Check after each meaningful worker change. Close this gate before section 6.**
+- **Apply correctness and timing checks to each eligible review candidate.**
+  The pause affects CPU studies and profiling only.
   - **Execution checklist**
     - [x] [Include blocking I/O and compare peak jobs with active grants](../benchmarks/overall-workload-2026-12-22/worker-stage-costs/README.md).
       The one-worker native source used at most one blocking job at
       a time. The process clock includes auxiliary work.
-    - [ ] Account for the remaining difference between process and
+    - [ ] After resumption, account for the remaining difference between process and
       caller CPU. Bound useful overlap without hiding provider work.
     - [ ] Compare requested, admitted, submitted and active lanes from
       context creation through source, operator and ordered completion.
@@ -813,10 +885,11 @@ here with the measurement or correctness failure that prompted it.
 
 ##### TPC-H across shared operators
 
-- [ ] Recheck the [TPC-H analysis](../benchmarks/overall-workload-2026-12-22/shared-typed-group-merges/tpch.md)
-  against the retained build after Universal I/O. Use the statements
-  to identify work in shared operators. Never dispatch on SQL text,
-  benchmark names, table names or literal values from the workload.
+- [x] Reconcile the [original TPC-H categories](../benchmarks/overall-workload-2026-12-22/shared-typed-group-merges/tpch.md)
+  with [G216](architectural-performance-review-2026-12-30.md#tpc-h-by-shared-work).
+  Join keys through grouping now lead. Use these as controls for the
+  checklist above. Never dispatch on SQL text, benchmark names, table
+  names or literal values from the workload.
 - [ ] Check whether integer and decimal constants can stay scalar through
   arithmetic. In Q01, Q09 and Q14, inspect repeated products, scale
   alignment and intermediate columns. Preserve the original error order,
@@ -830,7 +903,9 @@ here with the measurement or correctness failure that prompted it.
 
 ##### 6. Shared requests after CPU acceptance
 
-- [ ] **Remove repeated work between declaration and consumption (item 20, RFC 0044).**
+- **Deferred request work and required interface checks (item 20, RFC 0044).**
+  Broad request tuning stays deferred. Only the parity controls below and
+  step 8's separately scoped application study carry into this review.
   - **Execution checklist**
     - [ ] Compare fresh source, installed wheel and repeated requests.
       Separate imports, first context, catalog registration, SQL and
@@ -914,7 +989,8 @@ here with the measurement or correctness failure that prompted it.
 - [x] [Ranked source ordinals](../benchmarks/overall-workload-2026-12-22/shared-ranked-source-ordinals/README.md) reused winning order and key
   aliases through delivery. All 444 answers matched. Top-K engine time
   rose by 65.610 ms across inputs and the Parquet workflow took
-  198.091 ms longer. Drop the change and park further ranking work.
+  198.091 ms longer. Drop the change. Step 6 requires a different
+  mechanism that avoids creating payloads upstream.
 - [ ] Trace source ownership through filtered join chains,
   aggregation and lookups. Compare matched rows with decoded
   rows, per-stage ownership and repeated key conversion. Keep carried
@@ -926,7 +1002,7 @@ here with the measurement or correctness failure that prompted it.
   rejected fields, overlapping reads and a callback with no independent
   reader. Keep physical layout checks and decoding in the adapters.
   The engine selects ranges, admits state and preserves consumer order.
-  Revisit this after the operator, scheduling, sink and request work.
+  Apply these checks to steps 1, 3, 4 and 7 as each capability arises.
 - [ ] Check tiny physical chunks with shared variable-width buffers.
   The grouped decimal test with 4,102 one-row Vortex slices exhausted
   both 32 MiB and 64 MiB on a 4,168,600-byte read before ranking.

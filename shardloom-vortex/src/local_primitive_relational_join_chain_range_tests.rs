@@ -292,6 +292,8 @@ fn repeated_dimension_coordinates_require_a_complete_unique_mapping() {
                         assert_eq!(observed.join_mapped_dimension_rows, 0);
                         assert_eq!(observed.join_mapped_probe_rows, 0);
                     } else if lanes == 1 {
+                        assert_eq!(observed.aggregate_calculated_column_rows, matched as u64);
+                        assert_eq!(observed.matched_group_ordinal_rows, matched as u64);
                         assert_eq!(observed.join_mapped_dimension_rows, 4);
                         assert!(observed.join_mapped_probe_rows > rows as u64 * 3 / 4);
                         assert!(observed.join_mapped_probe_rows < rows as u64);

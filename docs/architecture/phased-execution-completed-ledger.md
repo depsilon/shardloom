@@ -23,6 +23,17 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 architectural review controls on December 30
+
+- [x] The [new execution order](phased-execution-plan.md#cpu-shared-execution-and-vortex-work-queue)
+  replaces the former eight priorities. G218 is dropped without a timing
+  pass. G216 remains the reference.
+- [x] [Step 1 execution controls](architectural-performance-review-2026-12-30.md#execution-controls)
+  isolate grouped products, bounded file pages and completion versus
+  replay. All 13 focused tests and release-user-surfaces crate Clippy
+  passed. The counters are test-only. These checks establish reach on
+  independent fixtures and make no performance claim.
+
 #### Item 20 grouped match products on December 30
 
 - [x] [Grouped match products](../benchmarks/overall-workload-2026-12-22/shared-shared-grouped-match-products/README.md).
