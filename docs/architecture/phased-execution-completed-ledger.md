@@ -23,6 +23,14 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 exact source integer aggregates on December 30
+
+- [x] [Exact source integer aggregates](../benchmarks/overall-workload-2026-12-22/shared-exact-source-integer-aggregates/README.md).
+  Require a held source and exact signed facts across all requested
+  measures. The consumer uses ordinary aggregate finalization. All 444
+  answers matched. Parquet SQL through Arrow fell by 21.547 ms. The
+  independent 32-column ORC control read zero payload bytes.
+
 #### Item 20 typed temporal scans on December 30
 
 - [x] [Typed temporal scans](../benchmarks/overall-workload-2026-12-22/shared-typed-temporal-scans/README.md).

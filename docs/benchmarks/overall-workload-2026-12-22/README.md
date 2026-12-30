@@ -1,7 +1,7 @@
 # Overall workload, December 22
 
-The [Typed temporal scans](shared-typed-temporal-scans/README.md) build is the
-current four-input reference. The [timing table](shared-typed-temporal-scans/timings.md)
+The [Exact source integer aggregates](shared-exact-source-integer-aggregates/README.md) build is the
+current four-input reference. The [timing table](shared-exact-source-integer-aggregates/timings.md)
 covers all 111 statements per input, plus the 109 answers comparable
 across all four engines. Every row below keeps the original timing
 decision and links to its own parent and measurements.
@@ -128,6 +128,7 @@ decision and links to its own parent and measurements.
 | [Shared ranked stripe selection](shared-ranked-stripe-selection/README.md) | Checked decimal pages | 4.548268 | 4.946698 | Drop |
 | [Shared integer match domains](shared-integer-match-domains/README.md) | Checked decimal pages | 4.506898 | 4.905698 | Retain |
 | [Typed temporal scans](shared-typed-temporal-scans/README.md) | Shared integer match domains | 4.230018 | 4.630555 | Retain |
+| [Exact source integer aggregates](shared-exact-source-integer-aggregates/README.md) | Typed temporal scans | 4.215122 | 4.609008 | Retain |
 
 ### CPU and parallelism
 
