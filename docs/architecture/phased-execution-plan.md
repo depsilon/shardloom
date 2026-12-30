@@ -288,11 +288,11 @@ That ledger preserves earlier results, decisions and exceptions.
 
 #### CPU, shared execution and Vortex work queue
 
-**Current task — joins and repeated reads.** The [branch domain check](../benchmarks/overall-workload-2026-12-22/shared-branch-join-domains/README.md) reduced
-indexed keys on three inputs. Verify which source representations reach
-the sealed join reduction and push additional proven restrictions
-through safe filters. Keep the full predicate and first error.
-Sections 4 and 5 apply throughout.
+**Current task — joins and repeated reads.** The [probe selection trial](../benchmarks/overall-workload-2026-12-22/shared-repeated-probe-measures/README.md) cut fanout
+work on three inputs but missed the Parquet gate. Next, test whether
+a bound can pass earlier row comparisons without hiding errors, then
+check repeated lookups between sealed dimensions. Keep the original
+validation and input order. Sections 4 and 5 apply throughout.
 
 **Universal I/O applies across the queue.** Keep one decision for a
 given set of source capabilities. A reader proves group lengths, exclusions,
@@ -483,6 +483,9 @@ here with the measurement or correctness failure that prompted it.
       to distinguish actual repeated reads from repeated predicates.
       Require generation, field and offset identity. Include aliases,
       partial coverage, replacement, eviction and last-owner release.
+    - [x] [Repeated probe measures](../benchmarks/overall-workload-2026-12-22/shared-repeated-probe-measures/README.md). Drop.
+      All four inputs reached the factored reducer in the separate
+      fixture. The Parquet reference already reached it there.
     - [ ] Keep range-local group and join summaries through the next
       consumer. Measure the size of the filtered group output and the
       receiver's work. Do not gather every key before applying a proven

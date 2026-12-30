@@ -137,6 +137,7 @@ decision and links to its own parent and measurements.
 | [Integer groups across match frames](shared-matched-integer-pairs/README.md) | Carried group keys | 4.191155 | 4.586783 | Retain |
 | [Exact duplicate join contributions](shared-duplicate-join-contributions/README.md) | Integer groups across match frames | 4.180687 | 4.581720 | Retain |
 | [Branch domains before joins](shared-branch-join-domains/README.md) | Exact duplicate join contributions | 4.082498 | 4.485699 | Retain |
+| [Repeated probe measures](shared-repeated-probe-measures/README.md) | Branch domains before joins | 4.116278 | 4.517125 | Drop |
 
 ### CPU and parallelism
 

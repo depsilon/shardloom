@@ -23,6 +23,15 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 repeated probe measures on December 30
+
+- [x] [Repeated probe measures](../benchmarks/overall-workload-2026-12-22/shared-repeated-probe-measures/README.md).
+  Drop. All 444 answers passed. The 240 independent joins preserved
+  answers, match counts and validation counts. The skewed fanout
+  improved on three inputs. Parquet's 111 workflows rose by 31.427 ms.
+  Keep the previous reference and require a different mechanism before
+  trying this again.
+
 #### Item 20 branch domains before joins on December 30
 
 - [x] [Branch domains before joins](../benchmarks/overall-workload-2026-12-22/shared-branch-join-domains/README.md).
