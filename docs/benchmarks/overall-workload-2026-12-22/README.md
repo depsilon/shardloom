@@ -14,6 +14,10 @@ Its direct Vortex engine time rose by 115.358 ms against that reader.
 [G224, completed group thresholds](shared-completed-group-thresholds/README.md)
 reduced key gathers but left the full source replay. The [paired comparison](shared-completed-group-thresholds/comparison.md)
 shows the regressions that kept G223 as the reference.
+[G225, completed sum reuse](shared-completed-sum-reuse/README.md)
+removed that replay. It improved the repeated-input query on all four
+readers but lost on the [overall comparison](shared-completed-sum-reuse/comparison.md).
+
 The [packed rank comparison](shared-shared-packed-rank/comparison.md) pairs
 the retained index change with its direct parent across all four inputs.
 The [integrated control comparison](shared-complete-dimension-matches/comparison.md)
@@ -165,6 +169,7 @@ ranks remaining gaps without subtracting faster queries.
 | [Grouped dimension contributions](shared-grouped-dimension-contributions/README.md) | Inherited match checks | 3.991193 | 4.394474 | Retain |
 | [Sealed join preparation](shared-sealed-dimension-matches/README.md) | Grouped dimension contributions | 3.943040 | 4.341663 | Retain |
 | [Completed group thresholds](shared-completed-group-thresholds/README.md) | Sealed join preparation | 3.990242 | 4.389067 | Drop |
+| [Completed sum reuse](shared-completed-sum-reuse/README.md) | Sealed join preparation | 4.051059 | 4.466345 | Drop |
 
 ### CPU and parallelism
 

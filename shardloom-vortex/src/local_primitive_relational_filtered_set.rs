@@ -7,7 +7,7 @@
 //! keeps all keys. COUNT over UNION ALL needs both multiplicities, so
 //! count every eligible row once and filtered occurrences a second time.
 
-use super::super::{PipelineKind, ScanSource};
+use super::super::{PipelineKind, ScanSource, batch_input::Usage};
 use super::{Binder, DType, Node, NodeKind, Result, SetKind, SourceIndex, failed, names_bytes};
 use crate::{
     local_primitives::{
@@ -37,6 +37,32 @@ const EXTRA: &str = "__shardloom_set_extra";
 mod count;
 
 impl Binder<'_> {
+    fn shared_extent(&mut self, source: SourceIndex) -> Result<Option<HeldRows>> {
+        self.cancellation.check()?;
+        let held = match source {
+            SourceIndex::File(index) => (self.sources.values[index].file().row_count(), None),
+            #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+            SourceIndex::Batch(index) => {
+                let input = &mut self.batch_sources.values[index];
+                let (Some(local), Some(usage)) = (&mut input.local, input.usage.shared_read())
+                else {
+                    return Ok(None);
+                };
+                let Some(rows) = local.hold_complete_extent(self.session, &self.cancellation)?
+                else {
+                    return Ok(None);
+                };
+                (rows, Some((index, usage)))
+            }
+            #[cfg(not(all(feature = "vortex-write", feature = "universal-format-io")))]
+            SourceIndex::Batch(_) => return Ok(None),
+            SourceIndex::Memory(_) => return Ok(None),
+            #[cfg(feature = "vortex-write")]
+            SourceIndex::OwnedArray(_) => return Ok(None),
+        };
+        Ok(Some(held))
+    }
+
     pub(super) fn share_filtered_set(&mut self, consumer: &mut Node) -> Result<()> {
         let NodeKind::Aggregate {
             input: set, spec, ..
@@ -110,6 +136,8 @@ impl Binder<'_> {
         Ok(())
     }
 }
+
+type HeldRows = (u64, Option<(usize, Usage)>);
 
 // UNION ALL has observable multiplicities. Only a complete COUNT can
 // fold the second branch into a filtered count. Require every original

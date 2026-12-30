@@ -288,7 +288,7 @@ That ledger preserves earlier results, decisions and exceptions.
 
 #### CPU, shared execution and Vortex work queue
 
-**Current task — reuse completed measures across equal input populations.**
+**Current task — reduce decimal work for ordered and sparse groups.**
 The [architectural performance review](architectural-performance-review-2026-12-30.md)
 supersedes the previous eight-item order. Follow the checklist below before
 any earlier optimization or later Planned item. Its steps belong to item 20
@@ -331,11 +331,10 @@ timing decision or carryover. The four-input reference is
       retains one [build owner for row and position consumers](architectural-performance-review-2026-12-30.md#sealed-builds).
       A selective map can exclude NULL and proved misses after validation.
       Duplicate, residual, incomplete and outer cases retain ordinary matching.
-    - [ ] **5. Consume completed aggregates (P0).** [G224](../benchmarks/overall-workload-2026-12-22/shared-completed-group-thresholds/README.md)
-      dropped [early HAVING on completed groups](architectural-performance-review-2026-12-30.md#completed-aggregates).
-      Share exact state with membership or a later measure only for
-      equivalent populations. Recompute source demand and prove whether
-      a replay, recording or second aggregate disappeared.
+    - [x] **5. Consume completed aggregates (P0).** [G224](../benchmarks/overall-workload-2026-12-22/shared-completed-group-thresholds/README.md)
+      reduced key gathers. [G225](../benchmarks/overall-workload-2026-12-22/shared-completed-sum-reuse/README.md)
+      removed the second detail pass and preserved duplicate contributions.
+      Drop both on the complete Parquet decision. Keep the [transfer controls](architectural-performance-review-2026-12-30.md#completed-aggregates).
     - [ ] **6. Extend grouping and decimal reduction (P1).** Test [bounded groups and exact partials](architectural-performance-review-2026-12-30.md#groups-and-decimals)
       against existing composite and dense paths. Cover conditional branches,
       ordered runs, sparse touched groups, precision changes and late failures.
@@ -355,10 +354,10 @@ timing decision or carryover. The four-input reference is
       transfer across inputs, regressions and decision. Apply the
       [verification and timing gate](#5-worker-settings-and-whole-workload-acceptance)
       and move each completed disposition to the [ledger](phased-execution-completed-ledger.md#recent-completed-session-ledger).
-  - **Next outcome.** Try carrying a completed exact sum through a
-    membership join to the next compatible reducer. Keep the final
-    aggregation for repeated matches. Compare recording and delivered
-    rows across readers, including when the two populations differ.
+  - **Next outcome.** Check the decimal update counts above eight
+    accumulated groups. Test long runs, sparse returns, disjoint blocks
+    and shuffled unique keys with unchanged checked totals and exact
+    first errors. Keep the existing dense path.
   - **ShardLoom technique review:** FileKernel and Chrysalis retain source
     and normalization evidence. Prefer metadata, then validated encodings,
     positions or exact state. Keep PulseWeave and capillary work within
@@ -384,12 +383,12 @@ only once. Retain and drop apply to the named mechanism.
 | --- | --- | --- | --- |
 | P0 | Direct grouped calculated reduction | 2 | **Partial.** G219 handles eligible signed products. Check other checked expressions only where a temporary column still reaches the grouped consumer. |
 | P0 | Vortex scan-state reuse | 3 | **Partial.** G220 shares static predicate decomposition. Keep dynamic versions and per-page masks private. Establish repeated context or pruning costs before extending the lifetime. G221 and G222 dropped. |
-| P0 | Shared aggregate completion and HAVING | 5 | **Active.** G224 dropped early filtering. Remove a redundant scan where the same exact total can supply membership and the next measure. Count actual replays and reads. |
+| P0 | Shared aggregate completion and HAVING | 5 | **Dropped within scope.** G224 gathered fewer keys. G225 removed a detail pass and reduced peak grants. Both lost on the complete workflow. |
 | P0 | Foreign-key preaggregation | 2, 5 | **Partial.** G219 accumulates by matched dimension row. Moving work before the probe still needs evidence of repeated keys, complete uniqueness, checked arithmetic and bounded per-worker state. |
 | P1 | Shared join-build restrictions | 4 | **Retained within scope.** G223 shares sealed preparation and proved restrictions across ordinary rows and position consumers. Preserve deferred checks, residuals and outer tails. |
 | P1 | Dimension-to-group mappings | 2, 4 | **Partial.** G219 reuses local ordinals when a row determines the whole group. Check broader key combinations only if repeated resolution survives. |
 | P1 | Selective dimension mappings | 4 | **Retained within scope.** G223 distinguishes an exact miss from an unproved lookup for sealed, unique, unrestricted inner keys. |
-| P1 | Decimal block generalization | 6 | **Open.** Compare ordered runs and sparse touched groups against the eight-group reducer. Preserve wide cancellation, precision and first error. |
+| P1 | Decimal block generalization | 6 | **Active.** Compare ordered runs and sparse touched groups against the eight-group reducer. Preserve wide cancellation, precision and first error. |
 | P1 | Small-domain fused grouping | 6 | **Open.** Compare direct updates with materialized ordinals for dense, sparse and conditional contributions. Include NULL groups and high-cardinality controls. |
 | P1 | Vortex sparse projection | 3, 7 | **Needs evidence.** Measure leaf reads on sparse and empty masks. Prove first-error order, filter-column sharing and dense overlap before delaying work. |
 | P1 | Mixed-schema late materialization | 7 | **Open.** Separate filter fields, mandatory validation and safe late payloads. Check rejected rows containing invalid values. |

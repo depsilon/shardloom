@@ -23,6 +23,15 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 shared completed sums on December 30
+
+- [x] [Step 5, G225](../benchmarks/overall-workload-2026-12-22/shared-completed-sum-reuse/README.md).
+  Drop the shared subtotal rewrite. The independent control removed
+  4,881,060 delivered rows on each input and preserved all 48 results.
+  All 444 scored answers passed. The repeated-input query saved 39.303 ms
+  across readers. Parquet engine time rose from 3.943040 to 4.051059 s
+  and SQL through Arrow from 4.341663 to 4.466345 s. Restore G223.
+
 #### Item 20 completed group thresholds on December 30
 
 - [x] [Step 5, G224](../benchmarks/overall-workload-2026-12-22/shared-completed-group-thresholds/README.md).

@@ -240,20 +240,24 @@ applied HAVING after the final merge. The test gathered 124 of 98,319
 groups. The membership consumer still replayed all 294,957 rows.
 Drop the early threshold and keep the original [completion path](../../shardloom-vortex/src/local_primitive_relational_group_completion.rs).
 
-Share one credited set of totals with membership or downstream measures
-only for equal bound origins, generation, row population, key semantics,
-precision, selection, distinctness, ordering and join multiplicity.
-An extra matching dimension row invalidates scalar reuse. Recompute
-[physical demand](../../shardloom-vortex/src/local_primitive_relational_source_demand.rs)
+[G225](../benchmarks/overall-workload-2026-12-22/shared-completed-sum-reuse/README.md)
+retained the qualified key and exact sum together. The binder proved
+an identical held input, full population, projected fields, signed key
+and decimal measure. It recomputed the remaining read count while
+preserving the same fields and checks. The outer aggregate consumed
+one contribution per matching probe, preserving duplicate dimensions.
+Different populations, insufficient headroom and wide arithmetic kept
+ordinary matching.
+
+This removed the 4,881,060-row replay on Parquet, ORC and IPC and a
+second full delivery on direct Vortex. All 24 smaller checks also
+delivered fewer rows and used less peak native credit. The repeated-input
+query improved on all four readers. Drop the change on the full Parquet
+decision. Reconsider only with a different mechanism and a control that
+distinguishes it from this [earlier reduction in copies](../benchmarks/overall-workload-2026-12-22/grouped-join-filters/README.md)
+and G225. Preserve [physical demand](../../shardloom-vortex/src/local_primitive_relational_source_demand.rs)
 and [input uses](../../shardloom-vortex/src/local_primitive_relational_batch_input.rs)
-before recording replay. Preserve remaining readers, hidden obligations,
-correlated semantics and NULL-sensitive membership. A [past control](../benchmarks/overall-workload-2026-12-22/grouped-join-filters/README.md)
-copied 21,054 instead of 4,881,156 rows but still replayed 4,881,060.
-The G223 and G224 controls still replayed all 4,881,060 rows on
-Parquet, ORC and IPC. Direct Vortex delivered two full populations.
-To eliminate a scan, prove that the completed total can supply the
-same linear contribution at every match. Keep a final reduction for
-duplicate matches and require unchanged validation and order.
+for every remaining consumer.
 
 ## Groups and decimals
 

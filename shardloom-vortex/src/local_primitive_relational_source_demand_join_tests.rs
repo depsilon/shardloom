@@ -37,9 +37,6 @@ mod join_predicate_tests;
 #[path = "local_primitive_relational_grouped_join_demand_tests.rs"]
 mod grouped_join_demand_tests;
 
-#[path = "local_primitive_relational_completed_sum_tests.rs"]
-mod completed_sum_tests;
-
 #[path = "local_primitive_relational_group_domain_tests.rs"]
 mod group_domain_tests;
 

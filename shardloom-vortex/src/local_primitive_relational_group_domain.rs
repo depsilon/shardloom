@@ -35,9 +35,7 @@ enum Source {
     Batch(usize),
 }
 
-/// A plain scan in original source coordinates. Local descriptor ownership
-/// is checked by the binding or execution caller before sharing its rows.
-pub(super) fn whole_scan(node: &Node, filtered: bool) -> Option<&ScanSource> {
+fn source(prepared: &PreparedVortexRelational, node: &Node, filtered: bool) -> Option<Source> {
     let NodeKind::Scan {
         source,
         plan,
@@ -57,11 +55,7 @@ pub(super) fn whole_scan(node: &Node, filtered: bool) -> Option<&ScanSource> {
     {
         return None;
     }
-    Some(source)
-}
-
-fn source(prepared: &PreparedVortexRelational, node: &Node, filtered: bool) -> Option<Source> {
-    match whole_scan(node, filtered)? {
+    match source {
         ScanSource::File(index) => Some(Source::File(*index)),
         ScanSource::Batch { index, .. } if !prepared.batch_sources.get(*index)?.external() => {
             Some(Source::Batch(*index))
