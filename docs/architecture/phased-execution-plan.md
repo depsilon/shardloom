@@ -288,12 +288,12 @@ That ledger preserves earlier results, decisions and exceptions.
 
 #### CPU, shared execution and Vortex work queue
 
-**Current task — compatible measures and expressions.** The [filtered region trial](../benchmarks/overall-workload-2026-12-22/shared-shared-filtered-region-reads/README.md) reduced
-payload decoding on clustered inputs. It missed the complete workflow
-gate. Keep the prior reader and test whether a checked decimal child
-can feed its parent directly. Preserve scale, NULL behavior, selected
-errors and the first failure across expressions. Sections 4 and 5
-apply throughout.
+**Current task — joins, grouped keys and repeated reads.** The [composed decimal trial](../benchmarks/overall-workload-2026-12-22/shared-composed-decimal-arithmetic/README.md)
+saved temporary storage but missed the complete workflow gate.
+Check whether exact integer groups learned by one validated match
+frame can serve the next frame without a second key walk. Preserve
+first occurrence, new owners, late outliers, hidden validation and
+bounded memory. Sections 4 and 5 apply throughout.
 
 **Universal I/O applies across the queue.** Keep one decision for a
 given set of source capabilities. A reader proves group lengths, exclusions,
@@ -325,8 +325,8 @@ receipts remain attached to their own builds.
 | Item | Work in priority order | Status and acceptance |
 | --- | --- | --- |
 | 2, 4 | [Direct Vortex and ORC parity](#shared-reader-decisions) | [Selective reads](../benchmarks/overall-workload-2026-12-22/shared-shared-filtered-region-reads/README.md) complete. Resume with evidence of a distinct cost shared across readers. |
-| 4 | [Compatible measures and expressions](#tpc-h-across-shared-operators) | Active. Test nested arithmetic against the [literal and wide partial controls](../benchmarks/overall-workload-2026-12-22/shared-checked-decimal-pages/README.md). |
-| 2, 3 | [Join handoff, repeated reads and membership](#2-joins-and-repeated-reads) | Trace residual group and measure work at sealed builds. Check duplicate, residual and outer cases before using multiplicity. |
+| 4 | [Compatible measures and expressions](#tpc-h-across-shared-operators) | [Nested decimal trial](../benchmarks/overall-workload-2026-12-22/shared-composed-decimal-arithmetic/README.md) complete. Keep the retained literal and wide partial implementations. |
+| 2, 3 | [Join handoff, repeated reads and membership](#2-joins-and-repeated-reads) | Active. Trace repeated groups and measures across validated frames. Check duplicates, residual predicates and outer joins before using multiplicity. |
 | 4 | [Selective and ordered operators](#3-remaining-operator-families) | Look for a second key decode or payload gather after selection. Preserve hidden validation and late winners. |
 | 5 | [Scheduling and memory](#4-cpu-scheduling-and-ordered-output) | Require a new ownership or admission mechanism after the two dropped trials. Exercise grants, cancellation and ordered errors. Profiling remains paused. |
 | 7 | [Shared requests](#6-shared-requests-after-cpu-acceptance) | Verify identity, generation and type checks before eliminating duplicate work. Keep static binding and result delivery parked. |
@@ -555,6 +555,10 @@ here with the measurement or correctness failure that prompted it.
       All 444 answers passed. Q03 and Q10 saved 240.687 ms
       across four inputs. Parquet lost 80.212 ms on the decision.
       Drop the trial and isolate the carried key checks.
+    - [x] [Composed decimal arithmetic](../benchmarks/overall-workload-2026-12-22/shared-composed-decimal-arithmetic/README.md).
+      A direct coefficient saved a temporary column. All 80 separate
+      pricing checks agreed, but the corresponding workload subset
+      and the full workflow slowed. Drop the change.
     - [x] [Bound decimal arithmetic](../benchmarks/overall-workload-2026-12-22/shared-bound-decimal-arithmetic/README.md).
       All 444 answers and 1,332 worker checks passed. The
       four-input engine total fell 377.396 ms. Q03 and Q10 together

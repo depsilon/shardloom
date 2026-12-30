@@ -23,6 +23,13 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 composed decimal arithmetic on December 30
+
+- [x] [Composed decimal arithmetic](../benchmarks/overall-workload-2026-12-22/shared-composed-decimal-arithmetic/README.md).
+  Drop. The combined expression removed one temporary column and
+  preserved the first checked error. All 444 answers matched, but
+  the Parquet workflow rose by 79.791 ms. Retain carried group keys.
+
 #### Item 20 filtered region reads on December 30
 
 - [x] [Filtered region reads](../benchmarks/overall-workload-2026-12-22/shared-shared-filtered-region-reads/README.md).

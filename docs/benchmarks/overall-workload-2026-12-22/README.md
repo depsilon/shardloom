@@ -133,6 +133,7 @@ decision and links to its own parent and measurements.
 | [Sliced group keys](shared-carried-key-slices/README.md) | Carried group keys | 4.210307 | 4.608908 | Drop |
 | [Ranked source ordinals](shared-ranked-source-ordinals/README.md) | Carried group keys | 4.359209 | 4.787430 | Drop |
 | [Filtered region reads](shared-shared-filtered-region-reads/README.md) | Carried group keys | 4.217054 | 4.616823 | Drop |
+| [Composed decimal arithmetic](shared-composed-decimal-arithmetic/README.md) | Carried group keys | 4.267236 | 4.669129 | Drop |
 
 ### CPU and parallelism
 
