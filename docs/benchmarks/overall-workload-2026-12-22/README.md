@@ -1,7 +1,7 @@
 # Overall workload, December 22
 
-The [Carried group keys](shared-carried-group-keys/README.md) build is the
-current four-input reference. The [timing table](shared-carried-group-keys/timings.md)
+The [Integer groups across match frames](shared-matched-integer-pairs/README.md) build is the
+current four-input reference. The [timing table](shared-matched-integer-pairs/timings.md)
 covers all 111 statements per input, plus the 109 answers comparable
 across all four engines. Every row below keeps the original timing
 decision and links to its own parent and measurements.
@@ -134,6 +134,7 @@ decision and links to its own parent and measurements.
 | [Ranked source ordinals](shared-ranked-source-ordinals/README.md) | Carried group keys | 4.359209 | 4.787430 | Drop |
 | [Filtered region reads](shared-shared-filtered-region-reads/README.md) | Carried group keys | 4.217054 | 4.616823 | Drop |
 | [Composed decimal arithmetic](shared-composed-decimal-arithmetic/README.md) | Carried group keys | 4.267236 | 4.669129 | Drop |
+| [Integer groups across match frames](shared-matched-integer-pairs/README.md) | Carried group keys | 4.191155 | 4.586783 | Retain |
 
 ### CPU and parallelism
 

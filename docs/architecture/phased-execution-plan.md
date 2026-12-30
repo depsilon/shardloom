@@ -288,12 +288,13 @@ That ledger preserves earlier results, decisions and exceptions.
 
 #### CPU, shared execution and Vortex work queue
 
-**Current task — joins, grouped keys and repeated reads.** The [composed decimal trial](../benchmarks/overall-workload-2026-12-22/shared-composed-decimal-arithmetic/README.md)
-saved temporary storage but missed the complete workflow gate.
-Check whether exact integer groups learned by one validated match
-frame can serve the next frame without a second key walk. Preserve
-first occurrence, new owners, late outliers, hidden validation and
-bounded memory. Sections 4 and 5 apply throughout.
+**Current task — joins, grouped measures and repeated reads.** [Carrying integer groups](../benchmarks/overall-workload-2026-12-22/shared-matched-integer-pairs/README.md)
+improved both star joins together on every input. Next, measure
+duplicate visits in exact scalar match reductions. Only use a
+complete equality bucket when its contribution preserves every
+selected arithmetic error, NULL, unmatched row and logical count.
+Check the ordinary ordered iterator on the same input when a proof
+or memory is unavailable. Sections 4 and 5 apply throughout.
 
 **Universal I/O applies across the queue.** Keep one decision for a
 given set of source capabilities. A reader proves group lengths, exclusions,
@@ -455,6 +456,10 @@ here with the measurement or correctness failure that prompted it.
       operation when their rules allow it. Keep every candidate for
       correlated comparisons. Verified overlapping Vortex projections
       reused segments in one call with independent output order.
+    - [x] [Integer groups across match frames](../benchmarks/overall-workload-2026-12-22/shared-matched-integer-pairs/README.md).
+      Rebind both operands and keep only the exact group ordinals.
+      Verify changed owners, shifted ranges, SQL NULL, outliers,
+      pressure, cancellation and release. Retain the Parquet gain.
     - [ ] Reuse a proven domain across the boundary. Reuse RowIndex for membership,
       Positions for matches and SegmentPositions for locating retained
       rows when their ownership and order apply. Check unordered and duplicate
@@ -493,7 +498,7 @@ here with the measurement or correctness failure that prompted it.
 
 - [x] **Rank remaining work by lost capacity and cost per answer (7, 8, 10–14).**
   Use the [CPU family table](../benchmarks/overall-workload-2026-12-22/worker-scaling-ordered-witness-marks/README.md#cpu-use-by-family-and-input)
-  together with the [matched workflow differences](../benchmarks/overall-workload-2026-12-22/shared-carried-group-keys/timings.md#where-to-investigate-first).
+  together with the [matched workflow differences](../benchmarks/overall-workload-2026-12-22/shared-matched-integer-pairs/timings.md#where-to-investigate-first).
   Gaps refer to entire requests. A low percentage on a metadata answer
   can be correct. A high percentage accompanied by extra work can be a loss.
   - **Execution checklist**

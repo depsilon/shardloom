@@ -23,6 +23,16 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 integer groups across match frames on December 30
+
+- [x] [Integer groups across match frames](../benchmarks/overall-workload-2026-12-22/shared-matched-integer-pairs/README.md).
+  Retain after 444 correct answers and a 2.555 ms Parquet workflow
+  gain. Two grouped star joins saved 227.323 ms in the engine over
+  four inputs. Direct Vortex rose by 29.435 ms overall. On independent
+  data all 48 controls agreed across builds, including match counts
+  and validation. Reuse the existing group owner's learned ordinals
+  with fresh bindings. Drop optional state on memory pressure.
+
 #### Item 20 composed decimal arithmetic on December 30
 
 - [x] [Composed decimal arithmetic](../benchmarks/overall-workload-2026-12-22/shared-composed-decimal-arithmetic/README.md).

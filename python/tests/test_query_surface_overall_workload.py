@@ -1585,6 +1585,12 @@ if loaded:
                 "ORC": (5_681_357_165, 6_065_120_964),
                 "IPC": (3_661_108_504, 4_049_350_880),
             }),
+            ("shared-carried-group-keys", "shared-matched-integer-pairs", "retain", {
+                "ShardLoom": (4_191_154_958, 4_586_783_206),
+                "Vortex": (6_956_755_125, 7_477_114_452),
+                "ORC": (5_576_430_787, 5_969_865_001),
+                "IPC": (3_578_470_589, 3_971_723_884),
+            }),
         ]:
             with self.subTest(trial=name):
                 self.check_transition(root / parent, root / name, 110, 0)
