@@ -288,11 +288,11 @@ That ledger preserves earlier results, decisions and exceptions.
 
 #### CPU, shared execution and Vortex work queue
 
-**Current task — joins and repeated reads.** Test the cost of exact
-membership in the shared scan and join index. Check both directions,
-gaps, masks, repeated keys and the smallest admitted memory grant.
-Keep [complete dimension matches](../benchmarks/overall-workload-2026-12-22/shared-complete-dimension-matches/README.md) as the parent.
-Sections 4 and 5 apply throughout.
+**Current task — joins and repeated reads.** Check how the scan
+combines a completed key domain with earlier predicates. Preserve
+validation and original coordinates. The [ordered key comparison](../benchmarks/overall-workload-2026-12-22/shared-compact-ordered-keys/README.md)
+also exposed a grant that fits only the smaller index. Isolate
+that boundary. Sections 4 and 5 apply throughout.
 
 **Universal I/O applies across the queue.** Keep one decision for a
 given set of source capabilities. A reader proves group lengths, exclusions,
@@ -462,6 +462,9 @@ here with the measurement or correctness failure that prompted it.
       Reuse one credited map for a repeated, fully covered inner
       lookup. Both star joins improved on every input. A missing
       or ambiguous match keeps the ordinary probe.
+    - [x] [Compact ordered keys](../benchmarks/overall-workload-2026-12-22/shared-compact-ordered-keys/README.md). Drop the general preference.
+      Both ordered layouts were correct. Smaller indexes improved
+      a six-table join but the Parquet workflow rose.
     - [ ] Reuse a proven domain across the boundary. Reuse RowIndex for membership,
       Positions for matches and SegmentPositions for locating retained
       rows when their ownership and order apply. Check unordered and duplicate

@@ -140,6 +140,7 @@ decision and links to its own parent and measurements.
 | [Repeated probe measures](shared-repeated-probe-measures/README.md) | Branch domains before joins | 4.116278 | 4.517125 | Drop |
 | [Bounds across row comparisons](shared-crossed-source-filters/README.md) | Branch domains before joins | 4.089096 | 4.489335 | Drop |
 | [Complete dimension matches](shared-complete-dimension-matches/README.md) | Branch domains before joins | 4.053979 | 4.451159 | Retain |
+| [Compact ordered keys](shared-compact-ordered-keys/README.md) | Complete dimension matches | 4.070853 | 4.469475 | Drop |
 
 ### CPU and parallelism
 

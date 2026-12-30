@@ -23,6 +23,14 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 compact ordered keys on December 30
+
+- [x] [Compact ordered keys](../benchmarks/overall-workload-2026-12-22/shared-compact-ordered-keys/README.md).
+  Drop the general index preference after the 111 Parquet calls
+  rose by 18.316 ms. The four inputs passed 444 answers and the
+  288 independent controls preserved build counts. Separate the
+  denied grant from the general preference.
+
 #### Item 20 complete dimension matches on December 30
 
 - [x] [Complete dimension matches](../benchmarks/overall-workload-2026-12-22/shared-complete-dimension-matches/README.md).
