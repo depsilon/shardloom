@@ -36,6 +36,56 @@ fn range(
 }
 
 #[test]
+fn sealed_mapping_declines_pressure_late_misses_and_wrong_extents() {
+    use crate::local_primitives::native_relational_matches::Source;
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    let token = CancellationToken::default();
+    let result = session.with_native_execution_context(&token, |context| {
+        let binding = signed_spec(Kind::Inner);
+        let mut join = Join::bound(&binding, &probe_schema(), context.memory())?;
+        let mut keys = (-77..81).rev().map(Some).collect::<Vec<_>>();
+        keys.insert(3, None);
+        join.build(signed_input(&keys, 0, 0), context, keys.len())?;
+        let shared = join.into_shared(&probe_schema(), context)?;
+        for last in [None, Some(99_i64), Some(-77)] {
+            let first = signed_input(&[Some(-77), Some(80), Some(77)], 0, 0);
+            let second = signed_input(&[Some(80), last], 3, 0);
+            let arrays = [first, second];
+            let source =
+                Source::try_new(&probe_schema(), &arrays.iter(), context, |_| false)?.unwrap();
+            let (values, count) = source.validated_domain(0).unwrap();
+            assert_eq!(count, 5);
+            assert!(source.validated(0, count - 1).is_none());
+            let before = memory.snapshot();
+            let read = || shared.map_complete_keys(values, count, context);
+            let pressure = memory.reserve(before.limit_bytes - before.reserved_bytes - 30)?;
+            assert!(read()?.is_none());
+            drop(pressure);
+            let mapped = read()?;
+            if last == Some(-77) {
+                assert_eq!(mapped.as_ref().unwrap().values, [158, 0, 4, 0, 158]);
+            } else {
+                assert!(mapped.is_none());
+            }
+            drop(mapped);
+            assert_eq!(memory.snapshot().reserved_bytes, before.reserved_bytes);
+            if last == Some(-77) {
+                token.cancel();
+                return read().map(|_| ());
+            }
+        }
+        unreachable!()
+    });
+    assert!(matches!(
+        result,
+        Err(shardloom_core::ShardLoomError::Cancelled(_))
+    ));
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn mixed_position_pages_preserve_order_nulls_membership_and_tail() {
     for base in [i64::MIN, -256, i64::MAX - 512] {
         let mut right = mixed(base);

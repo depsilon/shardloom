@@ -299,6 +299,58 @@ impl Join<'_> {
         )
     }
 
+    /// A later inner stage can resolve each prior row to one physical
+    /// build position. Even one NULL, miss or ambiguous key prevents
+    /// preserving the parent frame. Entry numbers can differ from row
+    /// numbers when the build contains NULL gaps or was reordered.
+    pub(in crate::local_primitives) fn map_complete_keys(
+        &self,
+        parts: &super::super::native_relational_keys::SegmentedKeys,
+        rows: usize,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Option<ReservedVec<u32>>> {
+        use super::super::{
+            native_capacity::{bytes, has_headroom},
+            native_relational_matches::Operand,
+        };
+
+        if !self.lends_unrestricted_positions()
+            || !self.spec.unique_inner(&self.index)
+            || !self.spec.needs_build_columns()
+            || rows == 0
+            || !has_headroom(context.memory(), bytes::<u32>(rows)?)
+        {
+            return Ok(None);
+        }
+        let Some(directory) = self.integer.directory() else {
+            return Ok(None);
+        };
+        let Some(values) = Operand::source(parts, rows)? else {
+            return Ok(None);
+        };
+        let Some(mut map) = ReservedVec::try_with_capacity(context.memory(), rows)? else {
+            return Ok(None);
+        };
+        for row in 0..rows {
+            if row.is_multiple_of(1024) {
+                context.check_cancelled()?;
+            }
+            let Some(entry) = values.value(row)?.and_then(|key| directory.entry(key)) else {
+                return Ok(None);
+            };
+            let physical = self.index.unique_match(entry)?;
+            if physical >= self.right.rows() {
+                return Err(failed("match source ordinal exceeds its native column"));
+            }
+            let Ok(physical) = u32::try_from(physical) else {
+                return Ok(None);
+            };
+            map.values.push(physical);
+        }
+        context.check_cancelled()?;
+        Ok(Some(map))
+    }
+
     pub(in crate::local_primitives) fn duplicate_entries(&self) -> Option<usize> {
         (self.build_finished && self.summary.is_none() && self.index.has_duplicates())
             .then(|| self.index.unique_rows())

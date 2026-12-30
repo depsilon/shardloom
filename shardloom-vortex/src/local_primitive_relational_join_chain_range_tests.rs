@@ -199,6 +199,114 @@ fn chained_ranges_follow_small_signed_intervals_across_dimension_chunks() {
     }
 }
 
+fn mapped_dimensions(lookup: Option<i64>, extra: Option<i64>) -> [Fixture; 2] {
+    let first = StructArray::from_fields(&[
+        (
+            "id",
+            PrimitiveArray::from_iter([3_i64, 3, 1, 8]).into_array(),
+        ),
+        (
+            "lookup",
+            PrimitiveArray::from_option_iter([Some(9_i64), Some(7), Some(7), lookup]).into_array(),
+        ),
+    ])
+    .unwrap()
+    .into_array();
+    // Retain enough distinct entries to enable direct addressing
+    // even when a NULL gap breaks the ordered interval.
+    let keys = [Some(7_i64), None, Some(9), extra]
+        .into_iter()
+        .chain((20..164).map(Some));
+    let weights = [2_i64, 44, 3, 5].into_iter().chain(20..164);
+    let second = StructArray::from_fields(&[
+        ("key", PrimitiveArray::from_option_iter(keys).into_array()),
+        ("scale", PrimitiveArray::from_iter(weights).into_array()),
+    ])
+    .unwrap()
+    .into_array();
+    [Fixture::new(first, 2), Fixture::new(second, 47)]
+}
+
+/// Multiple prior rows can map to the same build row. The row between
+/// keys in the second build is a NULL gap, not a valid physical target.
+#[test]
+fn repeated_dimension_coordinates_require_a_complete_unique_mapping() {
+    let fact = sources(PrimitiveArray::from_option_iter((0..ROWS).map(amount)).into_array());
+    for (lookup, extra, kind, admits) in [
+        (Some(7_i64), Some(5_i64), JoinKind::Inner, true),
+        (None, Some(5), JoinKind::Inner, false),
+        (Some(17), Some(5), JoinKind::Inner, false),
+        (Some(7), Some(7), JoinKind::Inner, false),
+        (Some(7), Some(5), JoinKind::Left, false),
+    ] {
+        // id 8 is never reached. Even its missing next key prevents
+        // treating the *whole* mapping as a total function.
+        #[cfg(not(debug_assertions))]
+        let _ = admits;
+        let dims = mapped_dimensions(lookup, extra);
+        let request = plan(&fact[0], &dims, kind);
+        let mut expected = vec![
+            json!({"rate":3,"n":ROWS-3,"amount":3.0}),
+            json!({"rate":2,"n":ROWS-2,"amount":16.0}),
+        ];
+        if extra == Some(7) {
+            expected.push(json!({"rate":5,"n":ROWS-2,"amount":40.0}));
+        }
+        for lanes in [1, 4] {
+            let prepared = prepare_relational(&request, with_lanes(lanes)).unwrap();
+            let before = prepared.snapshot().reserved_without_source_segment_cache();
+            let token = CancellationToken::default();
+            for _ in 0..2 {
+                let mut actual = Vec::new();
+                #[cfg(debug_assertions)]
+                let observe =
+                    crate::local_primitives::native_relational_observation::Session::start();
+                let result = prepared
+                    .for_each_json_batch(&token, 512, 1 << 20, |batch| {
+                        actual.extend(
+                            serde_json::from_str::<Vec<serde_json::Value>>(
+                                batch.values_json.value(),
+                            )
+                            .unwrap(),
+                        );
+                        Ok(())
+                    })
+                    .unwrap();
+                assert_eq!(actual, expected);
+                let cert = &result.native_io_certificate;
+                assert!(cert.is_certified() && !cert.fallback_attempted);
+                let rows = 2 * ROWS - 5;
+                let matched = rows + if extra == Some(7) { ROWS - 2 } else { 0 };
+                assert_eq!(
+                    cert.join_work.direct_aggregate.match_rows,
+                    (rows + matched) as u64
+                );
+                assert_eq!(
+                    cert.join_work.direct_aggregate.aggregate_rows,
+                    matched as u64
+                );
+                #[cfg(debug_assertions)]
+                {
+                    let observed = observe.finish();
+                    if !admits {
+                        assert_eq!(observed.join_mapped_dimension_rows, 0);
+                        assert_eq!(observed.join_mapped_probe_rows, 0);
+                    } else if lanes == 1 {
+                        assert_eq!(observed.join_mapped_dimension_rows, 4);
+                        assert!(observed.join_mapped_probe_rows > rows as u64 * 3 / 4);
+                        assert!(observed.join_mapped_probe_rows < rows as u64);
+                    }
+                }
+                drop(result);
+                assert_eq!(
+                    prepared.snapshot().reserved_without_source_segment_cache(),
+                    before
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn range_admission_bounds_the_whole_chain_before_summing_signed_values() {
     // Only one build row matches. Unrelated duplicates make the upper bound
@@ -259,30 +367,31 @@ fn chained_range_failure_in_last_page_never_publishes_a_partial_group() {
         PrimitiveArray::from_iter((0..ROWS).map(|i| if i == ROWS - 1 { i64::MAX } else { 1 }))
             .into_array(),
     );
-    let dims = dimensions(true);
-    let request = plan(&source[0], &dims, JoinKind::Inner);
-    for lanes in [1, 4] {
-        let prepared = prepare_relational(&request, with_lanes(lanes)).unwrap();
-        let before = prepared.snapshot().reserved_without_source_segment_cache();
-        let mut published = 0;
-        let error = prepared
-            .for_each_batch(&CancellationToken::default(), |_, _| {
-                published += 1;
-                Ok(())
-            })
-            .err()
-            .unwrap();
-        assert!(
-            error
-                .to_string()
-                .contains("signed integer arithmetic overflow"),
-            "{error}"
-        );
-        assert_eq!(published, 0);
-        assert_eq!(prepared.snapshot().completed_executions, 0);
-        assert_eq!(
-            prepared.snapshot().reserved_without_source_segment_cache(),
-            before
-        );
+    for dims in [dimensions(true), mapped_dimensions(Some(7), Some(5))] {
+        let request = plan(&source[0], &dims, JoinKind::Inner);
+        for lanes in [1, 4] {
+            let prepared = prepare_relational(&request, with_lanes(lanes)).unwrap();
+            let before = prepared.snapshot().reserved_without_source_segment_cache();
+            let mut published = 0;
+            let error = prepared
+                .for_each_batch(&CancellationToken::default(), |_, _| {
+                    published += 1;
+                    Ok(())
+                })
+                .err()
+                .unwrap();
+            assert!(
+                error
+                    .to_string()
+                    .contains("signed integer arithmetic overflow"),
+                "{error}"
+            );
+            assert_eq!(published, 0);
+            assert_eq!(prepared.snapshot().completed_executions, 0);
+            assert_eq!(
+                prepared.snapshot().reserved_without_source_segment_cache(),
+                before
+            );
+        }
     }
 }

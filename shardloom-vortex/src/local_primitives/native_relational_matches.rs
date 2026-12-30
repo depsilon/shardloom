@@ -83,6 +83,25 @@ impl Selections {
     }
 }
 
+/// One lane may prepare an owner after earlier pages reach its reuse
+/// threshold. This counts visits, never coverage. Other lanes keep
+/// their ordinary path until the owner itself is published.
+#[derive(Default)]
+pub(super) struct RepeatVisits(std::sync::atomic::AtomicUsize);
+
+impl RepeatVisits {
+    pub(super) fn claim(&self, visits: usize, threshold: usize) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.0
+            .try_update(Relaxed, Relaxed, |count| match count.cmp(&threshold) {
+                std::cmp::Ordering::Less => Some(count.saturating_add(visits).min(threshold)),
+                std::cmp::Ordering::Equal => threshold.checked_add(1),
+                std::cmp::Ordering::Greater => None,
+            })
+            == Ok(threshold)
+    }
+}
+
 /// The first probe runs on its prepared batch. Later probes run on
 /// validated matches. Integer addressing and exact hash/equality lookup
 /// share this row contract, including the original source coordinates.

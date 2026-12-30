@@ -524,21 +524,29 @@ impl Source {
 
     /// Return only owners whose entire immutable row domain can be read
     /// without a selected-value check, including discarded join columns.
+    pub(in crate::local_primitives) fn validated_domain(
+        &self,
+        column: usize,
+    ) -> Option<(&SegmentedKeys, usize)> {
+        let owner = self.columns.values.get(column)?;
+        match &owner.access {
+            Access::Borrowed(parts) => Some((parts, owner.validated_rows?)),
+            // A previously published integer domain can also feed the
+            // next match without rebuilding a selected column.
+            Access::Selected {
+                array, dictionary, ..
+            } if array.dtype().is_int() => Some((dictionary.bound()?, array.len())),
+            Access::Selected { .. } => None,
+        }
+    }
+
     pub(in crate::local_primitives) fn validated(
         &self,
         column: usize,
         rows: usize,
     ) -> Option<&SegmentedKeys> {
-        let owner = self.columns.values.get(column)?;
-        match &owner.access {
-            Access::Borrowed(parts) if owner.validated_rows == Some(rows) => Some(parts),
-            // A previously published integer domain can also feed the
-            // next scalar match fold without rebuilding a selected column.
-            Access::Selected {
-                array, dictionary, ..
-            } if array.dtype().is_int() && array.len() == rows => dictionary.bound(),
-            _ => None,
-        }
+        let (parts, extent) = self.validated_domain(column)?;
+        (rows == extent).then_some(parts)
     }
 
     pub(in crate::local_primitives) fn column(&self, column: usize) -> Result<&Column> {

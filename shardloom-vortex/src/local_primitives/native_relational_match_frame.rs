@@ -85,6 +85,23 @@ impl<'a> Frame<'a> {
         })
     }
 
+    /// Every parent contributes exactly one match in the original order.
+    /// Borrow its complete interval without constructing identity positions.
+    pub(in crate::local_primitives) fn append(
+        parent: &'a Frame<'a>,
+        right: &'a [usize],
+    ) -> Result<Self> {
+        if right.len() != parent.len() {
+            return Err(failed("match coordinate lengths differ"));
+        }
+        Ok(Self {
+            right: Some(right),
+            rows: right.len(),
+            right_index: parent.right_index.checked_add(1).ok_or_else(absent)?,
+            prior: Prior::Slice { parent, start: 0 },
+        })
+    }
+
     pub(in crate::local_primitives) fn len(&self) -> usize {
         self.rows
     }

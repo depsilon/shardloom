@@ -3,10 +3,8 @@
 
 use super::{KeyColumn, NativeExecutionContext, Result, SegmentedKeys, failed};
 use crate::local_primitives::native_capacity::{bytes, has_headroom};
-use std::sync::{
-    OnceLock,
-    atomic::{AtomicUsize, Ordering::Relaxed},
-};
+use crate::local_primitives::native_relational_matches::RepeatVisits;
+use std::sync::OnceLock;
 use vortex::array::{
     ArrayRef,
     arrays::{Chunked, chunked::ChunkedArrayExt},
@@ -15,7 +13,7 @@ use vortex::array::{
 
 #[derive(Default)]
 pub(super) struct Repeated {
-    observed: AtomicUsize,
+    observed: RepeatVisits,
     published: OnceLock<SegmentedKeys>,
 }
 
@@ -52,14 +50,7 @@ impl Repeated {
         } else {
             array.len()
         };
-        let prior = self
-            .observed
-            .try_update(Relaxed, Relaxed, |n| match n.cmp(&len) {
-                std::cmp::Ordering::Less => Some(n.saturating_add(matches).min(len)),
-                std::cmp::Ordering::Equal => len.checked_add(1),
-                std::cmp::Ordering::Greater => None,
-            });
-        if prior != Ok(len) {
+        if !self.observed.claim(matches, len) {
             return Ok(false);
         }
         let Some(segments) = (if integer {

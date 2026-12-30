@@ -30,6 +30,16 @@ fn direct_join_aggregate_borrows_match_positions_through_sliced_stages() {
             assert!(std::ptr::eq(leaf.source_rows(2)?, added.get(2..4).unwrap()));
             assert_eq!(leaf.source_rows(3)?, &[8, 7]);
             assert!(leaf.source_rows(4).is_err());
+            let tail = [0, 1];
+            assert!(Frame::append(&leaf, &[0]).is_err());
+            let shared = Frame::append(&leaf, &tail)?;
+            assert!(std::ptr::eq(shared.source_rows(4)?, tail.as_slice()));
+            for source in 0..4 {
+                assert!(std::ptr::eq(
+                    shared.source_rows(source)?,
+                    leaf.source_rows(source)?
+                ));
+            }
             assert_eq!(
                 memory.snapshot().reserved_bytes,
                 baseline + pressure.bytes()
