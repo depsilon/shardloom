@@ -460,6 +460,56 @@ fn columnar_coverage_fresh_bindings_align_nullable_native_fragments() {
 }
 
 #[test]
+fn integer_pages_yield_to_partial_coverage_and_tight_grants() {
+    use vortex::array::dtype::PType;
+    let fixture = Fixture::new(32_773, 8193);
+    let session = ResidentVortexSession::new(64 << 20, 1).unwrap();
+    let pool = session.shared_memory_pool();
+    let check = |prefix, tight| {
+        session
+            .with_native_execution_context(&CancellationToken::default(), |ctx| {
+                let source = LocalColumnarSource::admit(
+                    &fixture.path(),
+                    "parquet",
+                    ctx.memory(),
+                    ctx.cancellation(),
+                )?;
+                let prepared =
+                    source.prepare(&demand(&["a", "b"], prefix), &session, ctx.cancellation())?;
+                let columns = ["b", "a"].map(|name| IntegerColumn {
+                    name,
+                    ptype: PType::I64,
+                    needs_sum: true,
+                    facts: IntegerFacts::default(),
+                });
+                let before = pool.snapshot().reserved_bytes;
+                let grant = if tight {
+                    Some(pool.reserve(pool.snapshot().limit_bytes - before - 32 * 1024)?)
+                } else {
+                    None
+                };
+                let admitted = prepared.integer_page_plan(&columns, ctx)?.is_some();
+                drop(grant);
+                assert_eq!(pool.snapshot().reserved_bytes, before);
+                Ok(admitted)
+            })
+            .unwrap()
+    };
+    assert!(check(None, false));
+    assert!(!check(Some(111), false));
+    assert!(!check(None, true));
+    assert_eq!(read(&session, &fixture, &["b"], None).rows_decoded, 32_773);
+    assert!(!check(None, false));
+    let combined = read(&session, &fixture, &["a", "b"], None);
+    assert_eq!(combined.native_coverage_field_rows, 32_773);
+    assert!(!check(None, false));
+    pool.reclaim_optional_memory();
+    assert!(check(None, false));
+    drop(session);
+    assert_eq!(pool.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn columnar_coverage_prefix_does_not_publish_incomplete_regions() {
     let fixture = Fixture::new(37, 17);
     let session = ResidentVortexSession::new(64 << 20, 1).unwrap();

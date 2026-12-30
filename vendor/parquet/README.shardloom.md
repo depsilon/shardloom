@@ -1,5 +1,12 @@
 # ShardLoom Parquet dependency pin
 
+The December 30 integer reduction experiment exposes the existing generic
+column reader, value consumer trait and bounded dictionary index decoder
+through a hidden Arrow module. It also documents the trait's destination
+type. The provider still parses pages and levels and validates the number
+of values read. ShardLoom owns type eligibility, sums and finalization.
+This adds no dependency and changes no ordinary Arrow reader behavior.
+
 The November 17 Arrow ownership checkpoint retains static Int64 schema owners
 for the row-number and row-group-index readers. This accommodates the reviewed
 same-version `DataType` destructor without changing their returned data types,

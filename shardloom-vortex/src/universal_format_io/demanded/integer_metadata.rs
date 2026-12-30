@@ -70,7 +70,7 @@ impl IntegerFacts {
         Some(Self { count, bounds, sum })
     }
 
-    pub(super) fn merge(&mut self, part: Self) -> Option<()> {
+    pub(crate) fn merge(&mut self, part: Self) -> Option<()> {
         self.count = self.count.checked_add(part.count)?;
         if let Some((lo, hi)) = part.bounds {
             self.bounds = Some(

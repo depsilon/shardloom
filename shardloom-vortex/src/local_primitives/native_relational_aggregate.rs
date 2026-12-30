@@ -19,7 +19,7 @@ mod numeric_reuse;
 
 #[path = "native_relational_aggregate_integer_totals.rs"]
 mod integer_totals;
-pub(super) use integer_totals::IntegerTotal;
+pub(crate) use integer_totals::IntegerTotal;
 
 #[path = "native_relational_aggregate_span.rs"]
 mod span;
@@ -473,7 +473,7 @@ impl<'a> Aggregate<'a> {
     /// Install exact partials only into fresh scalar states, after the
     /// source has proved every input. Finalization stays identical to scans.
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-    pub(super) fn from_integer_metadata(
+    pub(super) fn from_integer_facts(
         spec: &'a Spec,
         rows: u64,
         columns: &[crate::universal_format_io::demanded::IntegerColumn<'_>],

@@ -185,6 +185,20 @@ pub mod file_type;
 pub(crate) use buffer::offset_buffer::OffsetBuffer;
 mod decoder;
 
+/// Physical value callbacks for ShardLoom's bounded column reductions.
+/// Page parsing, definition levels and dictionary index decoding stay in Parquet.
+#[doc(hidden)]
+pub mod physical_values {
+    pub use super::decoder::DictIndexDecoder;
+    use crate::column::reader::GenericColumnReader;
+    pub use crate::column::reader::decoder::ColumnValueDecoder;
+    use crate::column::reader::decoder::{DefinitionLevelDecoderImpl, RepetitionLevelDecoderImpl};
+
+    /// Read records with the ordinary level decoders and a caller-owned value consumer.
+    pub type Reader<V> =
+        GenericColumnReader<RepetitionLevelDecoderImpl, DefinitionLevelDecoderImpl, V>;
+}
+
 #[cfg(feature = "async")]
 pub mod async_reader;
 #[cfg(feature = "async")]

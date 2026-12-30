@@ -6,13 +6,13 @@ use super::{Mask, NativeExecutionContext, NativeNumericOwner, NumericAggregateSu
 use vortex::array::match_each_integer_ptype;
 
 #[derive(Clone, Copy, Default)]
-pub(in crate::local_primitives) struct IntegerTotal {
-    pub(in crate::local_primitives) count: u64,
-    sum: i128,
+pub(crate) struct IntegerTotal {
+    pub(crate) count: u64,
+    pub(crate) sum: i128,
 }
 
 impl IntegerTotal {
-    pub(in crate::local_primitives) fn push(&mut self, value: i64) {
+    pub(crate) fn push(&mut self, value: i64) {
         self.count += 1;
         self.sum += i128::from(value);
     }

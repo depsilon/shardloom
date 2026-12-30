@@ -42,6 +42,7 @@ mod early_filter;
 mod generic;
 mod independent;
 mod integer_metadata;
+pub(crate) mod integer_pages;
 mod ipc;
 mod metadata_count;
 pub(crate) use integer_metadata::{IntegerColumn, IntegerFacts};

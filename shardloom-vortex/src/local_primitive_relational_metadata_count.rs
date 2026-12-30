@@ -3,7 +3,7 @@
 
 use super::{
     Metrics, NativeExecutionContext, Node, NodeKind, ReservedVec, Result,
-    native_relational_aggregate::{Aggregate, Function, Program},
+    native_relational_aggregate::{Aggregate, Function, Program, Spec},
     source_path,
 };
 use crate::universal_format_io::demanded::IntegerColumn;
@@ -66,6 +66,22 @@ fn source_count(
     input.metadata_aggregate(index, &mut [], context)
 }
 
+fn accepts_integer_facts(spec: &Spec) -> bool {
+    spec.groups.is_empty()
+        && spec.group_names.is_empty()
+        && !spec.measures.is_empty()
+        && spec.fields.len() == spec.measures.len()
+        && spec.measures.len() <= super::super::footer_aggregate::MAX_MEASURES
+        && spec.admits_parallel_range_merge()
+        && spec.measures.iter().all(|m| {
+            m.filter_column.is_none()
+                && matches!(
+                    m.function,
+                    Function::Sum | Function::Avg | Function::Count | Function::Min | Function::Max
+                )
+        })
+}
+
 /// Resolve each physical column once, even for SUM, AVG and COUNT of
 /// different aliases. Slots refer to this one complete source generation.
 fn source_totals<'a>(
@@ -80,20 +96,7 @@ fn source_totals<'a>(
     let Some(spec) = program.plain_measures() else {
         return Ok(None);
     };
-    if !spec.groups.is_empty()
-        || !spec.group_names.is_empty()
-        || spec.measures.is_empty()
-        || spec.fields.len() != spec.measures.len()
-        || spec.measures.len() > super::super::footer_aggregate::MAX_MEASURES
-        || !spec.admits_parallel_range_merge()
-        || spec.measures.iter().any(|m| {
-            m.filter_column.is_some()
-                || !matches!(
-                    m.function,
-                    Function::Sum | Function::Avg | Function::Count | Function::Min | Function::Max
-                )
-        })
-    {
+    if !accepts_integer_facts(spec) {
         return Ok(None);
     }
     let Some(index) = source_path::projected_batch(node) else {
@@ -143,20 +146,40 @@ fn source_totals<'a>(
     if columns.values.is_empty() {
         return Ok(None);
     }
-    let Some(rows) = input.metadata_aggregate(index, &mut columns.values, context)? else {
-        return Ok(None);
+    let rows = if let Some(rows) = input.metadata_aggregate(index, &mut columns.values, context)? {
+        super::add(
+            &metrics.metadata_integer_columns,
+            columns.values.len() as u64,
+        )?;
+        super::add(&metrics.metadata_integer_rows, rows)?;
+        rows
+    } else {
+        // No reader can supply just a subset of the proof. A declined
+        // metadata attempt may already have filled a constant column.
+        if columns.values.iter().any(|column| !column.needs_sum)
+            || spec
+                .measures
+                .iter()
+                .any(|m| matches!(m.function, Function::Min | Function::Max))
+        {
+            return Ok(None);
+        }
+        let mut completed = None;
+        input.with_execution(&mut |execution| {
+            completed = execution.consume_integer_pages(index, &mut columns.values, context)?;
+            Ok(())
+        })?;
+        let Some(rows) = completed else {
+            return Ok(None);
+        };
+        rows
     };
-    let aggregate = Aggregate::from_integer_metadata(
+    Aggregate::from_integer_facts(
         spec,
         rows,
         &columns.values,
         &slots[..spec.measures.len()],
         context,
-    )?;
-    super::add(
-        &metrics.metadata_integer_columns,
-        columns.values.len() as u64,
-    )?;
-    super::add(&metrics.metadata_integer_rows, rows)?;
-    Ok(Some(aggregate))
+    )
+    .map(Some)
 }
