@@ -3,7 +3,6 @@
 // Modified by ShardLoom on 2026-10-21: admit reader, metadata-vector and
 // classification storage; avoid a classification array for uniform children.
 // Modified by ShardLoom on 2026-12-24 to skip filter reads of fully excluded chunks.
-// Modified by ShardLoom on 2026-12-30 to forward one covered child without fan-in.
 
 use std::alloc::Layout as AllocationLayout;
 use std::future;
@@ -17,7 +16,6 @@ use futures::TryStreamExt;
 use futures::future::BoxFuture;
 use futures::stream::FuturesOrdered;
 use once_cell::sync::OnceCell;
-use smallvec::SmallVec;
 use tracing::trace;
 use vortex_array::ArrayRef;
 use vortex_array::Canonical;
@@ -329,7 +327,7 @@ impl LayoutReader for ChunkedReader {
             return Ok(MaskFuture::ready(mask));
         }
 
-        let mut chunk_evals = SmallVec::<[_; 1]>::new();
+        let mut chunk_evals = vec![];
 
         for (chunk_idx, _, chunk_range, mask_range) in self.ranges(row_range) {
             let chunk_reader = self.chunk_reader(chunk_idx)?;
@@ -344,11 +342,6 @@ impl LayoutReader for ChunkedReader {
             chunk_evals.push(chunk_eval);
         }
 
-        if let [only] = chunk_evals.as_slice()
-            && only.len() == mask.len()
-        {
-            return Ok(chunk_evals.pop().vortex_expect("one mask"));
-        }
         let name = Arc::clone(&self.name);
         Ok(MaskFuture::new(mask.len(), async move {
             trace!(
@@ -380,7 +373,7 @@ impl LayoutReader for ChunkedReader {
             return Ok(mask);
         }
 
-        let mut chunk_evals = SmallVec::<[_; 1]>::new();
+        let mut chunk_evals = vec![];
 
         for (chunk_idx, _, chunk_range, mask_range) in self.ranges(row_range) {
             let chunk_mask = mask.slice(mask_range);
@@ -399,11 +392,6 @@ impl LayoutReader for ChunkedReader {
             chunk_evals.push(chunk_eval);
         }
 
-        if let [only] = chunk_evals.as_slice()
-            && only.len() == mask.len()
-        {
-            return Ok(chunk_evals.pop().vortex_expect("one mask"));
-        }
         let name = Arc::clone(&self.name);
         Ok(MaskFuture::new(mask.len(), async move {
             trace!("Chunked mask evaluation {}", name);
@@ -434,7 +422,7 @@ impl LayoutReader for ChunkedReader {
             .boxed());
         }
 
-        let mut chunk_evals = SmallVec::<[_; 1]>::new();
+        let mut chunk_evals = vec![];
 
         for (chunk_idx, _, chunk_range, mask_range) in self.ranges(row_range) {
             let chunk_mask = mask.slice(mask_range);
@@ -461,14 +449,16 @@ impl LayoutReader for ChunkedReader {
             .boxed());
         }
 
-        if chunk_evals.len() == 1 {
-            return Ok(chunk_evals.pop().vortex_expect("one chunk"));
-        }
         Ok(async move {
             // Split the mask over each chunk.
             let chunks: Vec<_> = FuturesOrdered::from_iter(chunk_evals).try_collect().await?;
 
             vortex_ensure!(!chunks.is_empty(), "Empty chunks were checked earlier");
+
+            // If there is only one chunk, we can return it directly.
+            if chunks.len() == 1 {
+                return Ok(chunks.into_iter().next().vortex_expect("one chunk"));
+            }
 
             let return_dtype = chunks[0].dtype().clone();
             // Combine the arrays.
@@ -688,71 +678,6 @@ mod test {
 
         let result = evaluate(layout, pending);
         assert_arrays_eq!(result, buffer![1i32, 8].into_array(), &mut ctx);
-    }
-
-    #[rstest]
-    fn single_child_forwards_mask_and_registers_before_selection(
-        #[from(chunked_layout)] (segments, layout): (Arc<dyn SegmentSource>, LayoutRef),
-    ) -> VortexResult<()> {
-        use crate::segments::CountingSegmentSource;
-
-        block_on(|_h| async {
-            let source = Arc::new(CountingSegmentSource::new(segments));
-            let reader = layout.new_reader(
-                "".into(),
-                Arc::<CountingSegmentSource>::clone(&source),
-                &SESSION,
-                &Default::default(),
-            )?;
-            let expr = root().bind(reader.dtype())?;
-            let filter = vortex_expr::gt(root(), vortex_expr::lit(4i32)).bind(reader.dtype())?;
-            let pruned = reader.pruning_evaluation(&(4..6), &filter, Mask::new_true(2))?;
-            // The ready child mask remains ready through the chunk boundary.
-            assert!(pruned.peek().is_some_and(Mask::all_true));
-            let pending = MaskFuture::new(2, async { Ok(Mask::new_false(2)) });
-            let empty = reader.projection_evaluation(&(4..6), &expr, pending)?;
-            let abandoned = reader.projection_evaluation(&(4..6), &expr, pruned)?;
-            assert_eq!(source.requested_segments(), vec![SegmentId::from(1); 2]);
-            drop(abandoned);
-            assert!(empty.await?.is_empty());
-            assert!(source.polled_segments().is_empty());
-
-            // Select only the middle child across three chunks, preserving offsets.
-            let rows = MaskFuture::ready(Mask::from_indices(7, vec![2, 4]));
-            let result = reader.projection_evaluation(&(1..8), &expr, rows)?.await?;
-            let mut ctx = SESSION.create_execution_ctx();
-            assert_arrays_eq!(result, buffer![4i32, 6].into_array(), &mut ctx);
-            assert_eq!(source.polled_segments(), vec![SegmentId::from(1)]);
-            Ok(())
-        })
-    }
-
-    #[test]
-    fn pending_mask_failure_precedes_unavailable_single_child_payload() -> VortexResult<()> {
-        block_on(|_h| async {
-            let reader = fixed_size_binary_chunked().new_reader(
-                "".into(),
-                Arc::new(TestSegments::default()),
-                &SESSION,
-                &Default::default(),
-            )?;
-            let expr = root().bind(reader.dtype())?;
-            let failed =
-                MaskFuture::new(2, async { Err(vortex_error::vortex_err!("mask failed")) });
-            let result = reader.projection_evaluation(&(6..8), &expr, failed)?.await;
-            assert!(result.unwrap_err().to_string().contains("mask failed"));
-            let supplied = MaskFuture::new_true(2);
-            let result = reader
-                .projection_evaluation(&(6..8), &expr, supplied)?
-                .await;
-            assert!(
-                result
-                    .unwrap_err()
-                    .to_string()
-                    .contains("Segment not found")
-            );
-            Ok(())
-        })
     }
 
     #[rstest]

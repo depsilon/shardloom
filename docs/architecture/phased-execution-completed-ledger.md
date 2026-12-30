@@ -23,6 +23,14 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 Vortex leaf ownership on December 30
+
+- [x] [Step 3, G221](../benchmarks/overall-workload-2026-12-22/shared-bounded-vortex-leaves/README.md).
+  Drop single-child forwarding, single-use leaf futures and shared
+  request ownership. All 111 direct Vortex answers passed. Engine
+  execution rose from 6.805280 to 6.914927 s and SQL through Arrow
+  from 7.326624 to 7.451744 s. Restore G220 for the next reader change.
+
 #### Item 20 bounded Vortex pages on December 30
 
 - [x] [Step 3, G220](../benchmarks/overall-workload-2026-12-22/shared-static-page-filters/README.md).

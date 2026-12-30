@@ -1165,12 +1165,12 @@ impl NativeExecutionContext<'_> {
             #[cfg(all(feature = "vortex-local-primitives", unix))]
             evidence: None,
         };
-        let source = OperationSegments {
+        let source = DeferredFileSegments {
             segments: file.footer().segment_map().clone(),
             reader,
             scope: Arc::clone(scope),
             memory: self.owner.memory.clone(),
-            source: OnceLock::new(),
+            source: Arc::new(OnceLock::new()),
             operation: self.operation,
             cancellation: self.cancellation.clone(),
             #[cfg(unix)]
@@ -1181,7 +1181,7 @@ impl NativeExecutionContext<'_> {
             observation: super::read_observer::operation_observation(),
         };
         let source: Arc<dyn SegmentSource> = Arc::new(LazySharedFileSegments {
-            operation: Arc::new(source),
+            inner: source,
             shared: OnceLock::new(),
         });
         #[cfg(all(test, unix, feature = "vortex-write"))]
@@ -1598,12 +1598,13 @@ impl FileViewLease<'_> {
 /// Keep footer inspection and pruning ahead of reader admission. The first
 /// actual segment request admits the existing native provider exactly once;
 /// failures remain attached to this operation and never reopen/replay a source.
-struct OperationSegments {
+#[derive(Clone)]
+struct DeferredFileSegments {
     segments: SegmentMap,
     reader: super::ResidentFileReadAt,
     scope: Arc<IoScope>,
     memory: shardloom_exec::live_memory::LiveMemoryPool,
-    source: OnceLock<SharedVortexResult<AdmittedFileSegments>>,
+    source: Arc<OnceLock<SharedVortexResult<AdmittedFileSegments>>>,
     operation: u64,
     cancellation: CancellationToken,
     #[cfg(unix)]
@@ -1622,7 +1623,7 @@ struct AdmittedFileSegments {
 /// Deferring registration until polling loses a still-live first request when
 /// a second future is constructed before that first future is consumed.
 struct LazySharedFileSegments {
-    operation: Arc<OperationSegments>,
+    inner: DeferredFileSegments,
     shared: OnceLock<SharedSegmentSource<DeferredFileSegments>>,
 }
 
@@ -1630,11 +1631,9 @@ impl SegmentSource for LazySharedFileSegments {
     fn request(&self, id: SegmentId) -> SegmentFuture {
         let request = self
             .shared
-            .get_or_init(|| {
-                SharedSegmentSource::new(DeferredFileSegments(Arc::clone(&self.operation)))
-            })
+            .get_or_init(|| SharedSegmentSource::new(self.inner.clone()))
             .request(id);
-        let source = Arc::clone(&self.operation);
+        let source = self.inner.clone();
         async move {
             source
                 .cancellation
@@ -1656,19 +1655,14 @@ impl SegmentSource for LazySharedFileSegments {
     }
 }
 
-// A registered read retains one operation owner. Cloning the full reader,
-// segment directory, cancellation, cache and credit handles per leaf would
-// multiply reference-count updates even for projections that are never polled.
-struct DeferredFileSegments(Arc<OperationSegments>);
-
 impl SegmentSource for DeferredFileSegments {
     fn request(&self, id: SegmentId) -> SegmentFuture {
-        let source = Arc::clone(&self.0);
+        let source = self.clone();
         async move { source.read(id).await }.boxed()
     }
 }
 
-impl OperationSegments {
+impl DeferredFileSegments {
     async fn read(
         &self,
         id: SegmentId,

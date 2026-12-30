@@ -873,6 +873,11 @@ if loaded:
                     self.assertEqual({k: values[k] for k in (*score.CLOCKS, "engine_ns")},
                                      metadata[label]["verified_cast"])
 
+    def test_vortex_leaf_ownership_preserves_the_declined_reader_comparison(self):
+        self.check_reader_pair("shared-bounded-vortex-leaves", "vortex", (
+            (6_805_280_456, 7_326_624_126), (6_914_926_542, 7_451_743_914)),
+            reference="shared-static-page-filters")
+
     def test_static_vortex_pages_preserve_the_retained_parent_and_all_111_results(self):
         self.check_reader_pair("shared-static-page-filters", "vortex", (
             (6_842_573_789, 7_368_917_589), (6_805_280_456, 7_326_624_126)),
