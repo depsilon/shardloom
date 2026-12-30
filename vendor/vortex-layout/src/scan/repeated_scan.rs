@@ -6,6 +6,7 @@ use std::iter;
 use std::num::NonZeroUsize;
 use std::ops::Range;
 use std::sync::Arc;
+use std::sync::OnceLock;
 use std::task::Poll;
 
 use futures::Future;
@@ -60,6 +61,8 @@ pub struct RepeatedScan<A> {
     layout_reader: LayoutReaderRef,
     projection: BoundExpression,
     filter: Option<BoundExpression>,
+    /// Static decomposition for independent single-split executions. No samples or masks.
+    page_filter: OnceLock<Arc<FilterExpr>>,
     ordered: bool,
     /// Optionally read a subset of the rows in the file.
     row_range: Option<Range<u64>>,
@@ -123,8 +126,12 @@ impl<A: 'static + Send> RepeatedScan<A> {
         }
         self.check_row_range(row_range.as_ref())?;
 
-        let ctx = self.task_context();
-        let mut masks = self.split_masks(row_range).peekable();
+        let ranges = self.split_ranges(row_range);
+        let ctx = self.task_context(ranges.len() == 1);
+        let mut masks = ranges
+            .into_iter()
+            .filter_map(|range| selected_mask(&self.selection, &range))
+            .peekable();
         if masks.peek().is_some() && can_prune_file(&ctx)? {
             return Ok(Vec::new());
         }
@@ -173,6 +180,7 @@ impl<A: 'static + Send> RepeatedScan<A> {
             layout_reader,
             projection,
             filter,
+            page_filter: OnceLock::new(),
             ordered,
             row_range,
             selection,
@@ -186,13 +194,30 @@ impl<A: 'static + Send> RepeatedScan<A> {
         }
     }
 
-    /// Each execution gets its own recorder, so file events count once for each execution.
-    fn task_context(&self) -> Arc<TaskContext> {
+    /// A single split cannot use its own samples to reorder a later split. Reuse its
+    /// initial order only when every conjunct is static. Construct dynamic trackers
+    /// outside the lock, since their initial observation can invoke user code.
+    fn task_context(&self, single_split: bool) -> Arc<TaskContext> {
+        let mut fixed_order = false;
+        let filter = self.filter.as_ref().map(|bound| {
+            if single_split && let Some(shared) = self.page_filter.get() {
+                fixed_order = true;
+                return Arc::clone(shared);
+            }
+            let filter = Arc::new(FilterExpr::new(bound.clone()));
+            if single_split
+                && (0..filter.conjuncts().len()).all(|idx| filter.dynamic_updates(idx).is_none())
+            {
+                fixed_order = true;
+                return Arc::clone(self.page_filter.get_or_init(|| filter));
+            }
+            filter
+        });
+
+        // File events and dynamic versions always belong to this execution.
         Arc::new(TaskContext {
-            filter: self
-                .filter
-                .clone()
-                .map(|filter| Arc::new(FilterExpr::new(filter))),
+            filter,
+            fixed_order,
             reader: Arc::clone(&self.layout_reader),
             projection: self.projection.clone(),
             session: self.session.clone(),
@@ -256,13 +281,6 @@ impl<A: 'static + Send> RepeatedScan<A> {
         }
     }
 
-    /// The non-empty row masks of the splits within `row_range`, in split order.
-    fn split_masks(&self, row_range: Option<Range<u64>>) -> impl Iterator<Item = RowMask> + '_ {
-        self.split_ranges(row_range)
-            .into_iter()
-            .filter_map(|range| selected_mask(&self.selection, &range))
-    }
-
     /// Execute the scan over `row_range` as a stream of the mapped split arrays.
     ///
     /// The stream ends after yielding its first error.
@@ -278,7 +296,7 @@ impl<A: 'static + Send> RepeatedScan<A> {
         if limit.as_ref().is_some_and(RowLimit::is_exhausted) {
             return Ok(stream::empty().boxed());
         }
-        let ctx = self.task_context();
+        let ctx = self.task_context(false);
         let mut ranges = self.split_ranges(row_range).into_iter();
         let first_mask = ranges
             .by_ref()
@@ -508,17 +526,87 @@ mod tests {
 
     use futures::FutureExt;
     use futures::StreamExt;
+    use futures::executor::block_on;
     use futures::stream;
     use rstest::rstest;
     use vortex_array::IntoArray;
     use vortex_array::arrays::PrimitiveArray;
     use vortex_error::VortexResult;
     use vortex_error::vortex_err;
+    use vortex_expr::root;
 
     use super::SplitConcurrency;
     use super::limit_rows;
     use super::stop_on_error;
+    use crate::LayoutReader;
     use crate::scan::limit::RowLimit;
+    use crate::scan::metrics::ScanUsage;
+    use crate::scan::scan_builder::ScanBuilder;
+    use crate::scan::test::SCAN_SESSION;
+    use crate::scan::test::TestLayoutReader;
+    use crate::scan::test::collect_scan_values;
+    use crate::scan::test::keep_odd;
+
+    #[test]
+    fn single_splits_share_only_static_filter_setup() -> VortexResult<()> {
+        let usage = Arc::new(ScanUsage::default());
+        let reader = Arc::new(TestLayoutReader::new(8).with_keep_row(keep_odd));
+        let filter = root().bind(reader.dtype())?;
+        let scan = ScanBuilder::new(SCAN_SESSION.clone(), reader)
+            .with_natural_splits([0, 4, 8].into())
+            .with_filter(filter)
+            .with_usage(Arc::clone(&usage))
+            .prepare()?;
+
+        let first = scan.execute(Some(0..4))?;
+        let shared = scan.page_filter.get().expect("one static split");
+        let last = scan.execute(Some(4..8))?;
+        let empty = scan.execute(Some(2..3))?;
+        let abandoned = scan.execute(Some(1..2))?;
+        assert_eq!(Arc::strong_count(shared), 5);
+        drop(abandoned);
+        let mut arrays = Vec::new();
+        for task in last.into_iter().chain(empty).chain(first) {
+            if let Some(array) = block_on(task)? {
+                arrays.push(Ok(array));
+            }
+        }
+        assert_eq!(collect_scan_values(arrays)?, [5, 7, 1, 3]);
+        assert_eq!(Arc::strong_count(shared), 1);
+        let counts = usage.snapshot();
+        assert_eq!(counts.file_scans_attempted, 4);
+        assert_eq!(counts.splits_attempted, 3);
+        assert_eq!(counts.splits_empty_after_predicate, 1);
+
+        // Whole-file execution can learn across splits, independently of the pages above.
+        let multi = scan.execute(None)?;
+        assert_eq!(multi.len(), 2);
+        assert_eq!(Arc::strong_count(shared), 1);
+        let mut arrays = Vec::new();
+        for task in multi {
+            arrays.push(Ok(block_on(task)?.expect("two selected rows")));
+        }
+        assert_eq!(collect_scan_values(arrays)?, [1, 3, 5, 7]);
+        assert_eq!(usage.snapshot().file_scans_attempted, 5);
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_filter_does_not_poison_the_next_page() -> VortexResult<()> {
+        let reader = Arc::new(TestLayoutReader::new(4).with_fail_first_filter());
+        let filter = root().bind(reader.dtype())?;
+        let scan = ScanBuilder::new(SCAN_SESSION.clone(), reader)
+            .with_natural_splits([0, 4].into())
+            .with_filter(filter)
+            .prepare()?;
+        let first = scan.execute(Some(0..2))?.pop().expect("first page");
+        let error = block_on(first).expect_err("injected failure");
+        assert!(error.to_string().contains("first split filter failed"));
+        let next = scan.execute(Some(2..4))?.pop().expect("second page");
+        let array = block_on(next)?.expect("selected");
+        assert_eq!(collect_scan_values([Ok(array)])?, [2, 3]);
+        Ok(())
+    }
 
     #[test]
     fn split_cap_handles_oversized_per_worker_concurrency() {

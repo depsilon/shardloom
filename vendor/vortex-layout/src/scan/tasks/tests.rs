@@ -32,6 +32,7 @@ use crate::SplitRange;
 use crate::scan::filter::FilterExpr;
 use crate::scan::metrics::ScanRecorder;
 use crate::scan::metrics::ScanUsage;
+use crate::scan::scan_builder::ScanBuilder;
 use crate::scan::test::SCAN_SESSION;
 
 struct DeferredReader {
@@ -148,6 +149,26 @@ fn dynamic_fixture(
     Ok((predicate, reader))
 }
 
+#[test]
+fn independent_pages_recheck_dynamic_updates() -> VortexResult<()> {
+    let (filter, reader) = dynamic_fixture(false, None)?;
+    let reader = Arc::new(reader);
+    let scan = ScanBuilder::new(SCAN_SESSION.clone(), Arc::<DeferredReader>::clone(&reader))
+        .with_filter(filter)
+        .with_natural_splits([0, 1].into())
+        .prepare()?;
+
+    for page in 1..=2 {
+        reader.bound.store(50, Ordering::Relaxed);
+        let task = scan.execute(Some(0..1))?.pop().expect("one split");
+        assert!(block_on(task)?.is_none());
+        assert_eq!(reader.pruning_calls.load(Ordering::Relaxed), 2 * page);
+        // Once at construction, once before pruning, once after the dynamic update.
+        assert_eq!(reader.file_pruning_calls.load(Ordering::Relaxed), 3 * page);
+    }
+    Ok(())
+}
+
 #[rstest::rstest]
 #[case::dynamic_update(false, 1, 2)]
 #[case::cancellation(true, 0, 1)]
@@ -161,6 +182,7 @@ fn scan_counters_after_deferred_pruning(
     let usage = Arc::new(ScanUsage::default());
     let ctx = Arc::new(TaskContext {
         filter: Some(Arc::new(FilterExpr::new(predicate))),
+        fixed_order: false,
         reader: Arc::<DeferredReader>::clone(&reader),
         projection: BoundExpression::new_root(reader.dtype.clone()),
         session: SCAN_SESSION.clone(),

@@ -1,5 +1,13 @@
 # ShardLoom native layout patches
 
+The December 30 change in `src/scan/repeated_scan.rs` and `src/scan/tasks`
+reuses the static predicate groups of one prepared scan when an executor
+requests a single split. Each such split uses the original order and never
+publishes selectivity samples. Dynamic predicates, streams and multiple
+splits keep independent adaptive state. Every execution still checks file
+statistics and owns its masks and usage events. Tests exercise reverse
+completion, dropped tasks, changing predicates and errors between pages.
+
 The December 24 port checks dictionary code types before a filter or
 projection can attach the complete-domain flag. Lazy zone-map evaluation
 uses the explicit storage allocator of its admitted child readers. Tests

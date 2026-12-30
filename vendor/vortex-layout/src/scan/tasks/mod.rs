@@ -153,10 +153,12 @@ fn build_filter_mask<const TRACK_COUNTERS: bool>(
             let conjunct_mask = reader
                 .filter_evaluation(&row_range, conjunct, MaskFuture::ready(mask))?
                 .await?;
-            filter.report_selectivity(
-                idx,
-                conditional_selectivity(input_true_count, conjunct_mask.true_count()),
-            );
+            if !ctx.fixed_order {
+                filter.report_selectivity(
+                    idx,
+                    conditional_selectivity(input_true_count, conjunct_mask.true_count()),
+                );
+            }
 
             // Filter evaluations return a mask already intersected with the input mask.
             mask = conjunct_mask;
@@ -215,6 +217,8 @@ fn conditional_selectivity(input_true_count: usize, output_true_count: usize) ->
 pub(crate) struct TaskContext {
     /// The shared filter expression.
     pub filter: Option<Arc<FilterExpr>>,
+    /// A single split with an immutable filter must never publish selectivity samples.
+    pub(super) fixed_order: bool,
     /// The layout reader.
     pub reader: LayoutReaderRef,
     /// The projection expression to apply to gather the scanned rows.
