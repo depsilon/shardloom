@@ -512,6 +512,7 @@ if loaded:
             ("shared-bound-filter-terms", "shared-inherited-match-checks"),
             ("shared-inherited-match-checks", "shared-shared-grouped-match-products"),
             ("shared-inherited-match-checks", "shared-grouped-dimension-contributions"),
+            ("shared-grouped-dimension-contributions", "shared-sealed-dimension-matches"),
         ):
             with self.subTest(trial=trial):
                 self.check_paired_observations(tool, root / parent, root / trial)
@@ -1746,6 +1747,12 @@ if loaded:
                 "Vortex": (6_842_573_789, 7_368_917_589),
                 "ORC": (5_390_480_008, 5_782_568_707),
                 "IPC": (3_473_831_495, 3_882_534_630),
+            }),
+            ("shared-grouped-dimension-contributions", "shared-sealed-dimension-matches", "retain", {
+                "ShardLoom": (3_943_039_625, 4_341_662_674),
+                "Vortex": (6_920_638_458, 7_437_811_825),
+                "ORC": (5_356_318_000, 5_742_513_501),
+                "IPC": (3_400_636_252, 3_787_801_417),
             }),
         ]:
             with self.subTest(trial=name):

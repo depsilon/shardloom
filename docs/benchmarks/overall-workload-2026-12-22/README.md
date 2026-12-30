@@ -1,18 +1,17 @@
 # Overall workload, December 22
 
-The [Grouped dimension contributions](shared-grouped-dimension-contributions/README.md) build is the
-current four-input reference. The [timing table](shared-grouped-dimension-contributions/timings.md)
+The [sealed join preparation](shared-sealed-dimension-matches/README.md) build is the
+current four-input reference. The [timing table](shared-sealed-dimension-matches/timings.md)
 covers all 111 statements per input, plus the 109 answers comparable
-across all four engines. Every row below keeps the original timing
-decision and links to its own parent and measurements.
+across all four engines. Each row preserves its own decision and parent.
 
-The [static page filter comparison](shared-static-page-filters/README.md)
-covers direct Vortex only. It retains G220 for this reader. Its 111 calls
-use the G219 input generation. [G221, Vortex leaf ownership](shared-bounded-vortex-leaves/README.md)
+[G220, static page filters](shared-static-page-filters/README.md)
+changed direct Vortex only. [G221, Vortex leaf ownership](shared-bounded-vortex-leaves/README.md)
 and [G222, physical read alignment](shared-aligned-file-probes/README.md)
-were dropped against G220. The four-input table above is unchanged.
+were dropped against G220. G223 includes the retained G220 reader.
+Its direct Vortex engine time rose by 115.358 ms against that reader.
 
-The [latest paired comparison](shared-grouped-dimension-contributions/comparison.md)
+The [latest paired comparison](shared-sealed-dimension-matches/comparison.md)
 reports every change and the remaining positive gaps by family.
 The [packed rank comparison](shared-shared-packed-rank/comparison.md) pairs
 the retained index change with its direct parent across all four inputs.
@@ -163,6 +162,7 @@ ranks remaining gaps without subtracting faster queries.
 | [Inherited match checks](shared-inherited-match-checks/README.md) | Bound filter terms | 4.008104 | 4.406987 | Retain |
 | [Grouped match products](shared-shared-grouped-match-products/README.md) | Inherited match checks | 4.086706 | 4.503731 | Drop |
 | [Grouped dimension contributions](shared-grouped-dimension-contributions/README.md) | Inherited match checks | 3.991193 | 4.394474 | Retain |
+| [Sealed join preparation](shared-sealed-dimension-matches/README.md) | Grouped dimension contributions | 3.943040 | 4.341663 | Retain |
 
 ### CPU and parallelism
 

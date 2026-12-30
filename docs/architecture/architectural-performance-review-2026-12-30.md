@@ -215,21 +215,23 @@ that the same first error and dense overlap survive.
 
 ## Sealed builds
 
-The [ordinary stage](../../shardloom-vortex/src/local_primitive_relational_join_stage.rs)
-can schedule an earlier dimension and restrict a build. The [direct aggregate](../../shardloom-vortex/src/local_primitive_relational_join_aggregate.rs)
-can build in reverse with empty restrictions. Decimal measures can follow
-a different projected path. Share proven demand, validation-only fields,
-capture, credit and selected retention where legal. Compare ordinary,
-direct, membership, chained and ranked consumers. The [selected-build control](../benchmarks/overall-workload-2026-12-22/shared-selected-build/README.md)
-cut indexed keys from 2,610,581 to 462,051 on three Parquet controls
-but Q03 slowed. Include restriction cost, full and sparse domains, ordered
-duplicate chains, correlation, unmatched tails and earlier invalid rows.
+[G223](../benchmarks/overall-workload-2026-12-22/shared-sealed-dimension-matches/README.md) gives
+[ordinary rows](../../shardloom-vortex/src/local_primitive_relational_join_stage.rs)
+and [direct aggregates](../../shardloom-vortex/src/local_primitive_relational_join_aggregate.rs)
+one owner for scheduling, retention, input validation and sealing.
+A projected-key control retained 130 of 32,768 rows. The control with
+an outlier kept them all. Both checked duplicates and late matches.
+A probe filter remains bound to its own input. Projection, conditional
+counts, correlated probes and paired witnesses keep their obligations.
 
-Keep the complete map cheapest. A selective entry can prove absence
-only against the same complete unique inner index, generation, equality,
-filters and validation domain. Distinguish unknown, matched, NULL and
-absent semantics. Never publish a miss for an incomplete build. Elide
-coordinates only after checking every required parent position.
+For a validated signed dimension, the sealed unrestricted unique inner
+index can now distinguish an unknown lookup from a matched ordinal
+or a proved miss. NULL cannot match under that equality. Ordered
+selections preserve every required parent coordinate. The all-hit
+case still borrows its parent. Duplicates and residuals use the
+ordinary matcher. The [earlier selected-build trial](../benchmarks/overall-workload-2026-12-22/shared-selected-build/README.md)
+and G223's Vortex result both caution against equating fewer retained
+rows with faster execution. Measure any expansion separately.
 
 ## Completed aggregates
 

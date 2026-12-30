@@ -23,6 +23,16 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 shared join preparation on December 30
+
+- [x] [Step 4, G223](../benchmarks/overall-workload-2026-12-22/shared-sealed-dimension-matches/README.md).
+  Retain selected build preparation for row and position consumers,
+  and selective maps for unrestricted unique inner joins. All 444
+  answers passed. Parquet engine time fell from 3.991193 to 3.943040 s
+  and SQL through Arrow from 4.394474 to 4.341663 s against G219.
+  Direct Vortex engine time rose by 115.358 ms against G220. The
+  four-input engine total fell by 77.446 ms against G219.
+
 #### Item 20 Vortex read alignment on December 30
 
 - [x] [Step 3, G222](../benchmarks/overall-workload-2026-12-22/shared-aligned-file-probes/README.md).

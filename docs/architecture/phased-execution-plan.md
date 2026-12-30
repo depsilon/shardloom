@@ -288,7 +288,7 @@ That ledger preserves earlier results, decisions and exceptions.
 
 #### CPU, shared execution and Vortex work queue
 
-**Current task — share sealed join preparation across consumers.**
+**Current task — filter completed aggregates before gathering keys.**
 The [architectural performance review](architectural-performance-review-2026-12-30.md)
 supersedes the previous eight-item order. Follow the checklist below before
 any earlier optimization or later Planned item. Its steps belong to item 20
@@ -296,7 +296,7 @@ under [RFC 0044](../rfcs/0044-resident-runtime-resource-ownership.md).
 The older numbered sections supply controls and history only. An unchecked
 row there cannot start work independently. G218 is **dropped**, with no
 timing decision or carryover. The four-input reference is
-[G219, grouped dimension contributions](../benchmarks/overall-workload-2026-12-22/shared-grouped-dimension-contributions/README.md).
+[G223, sealed join preparation](../benchmarks/overall-workload-2026-12-22/shared-sealed-dimension-matches/README.md).
 
 - [ ] **Eliminate intermediate work across one admitted analytical plan.**
   - **Source and intake.** The [evidence and dispositions](architectural-performance-review-2026-12-30.md#review-coverage)
@@ -327,10 +327,10 @@ timing decision or carryover. The four-input reference is
       dropped broader physical alignment after resolving file predicates.
       Keep existing projection overlap and page-local adaptive state.
       Require distinct evidence before changing either.
-    - [ ] **4. Share sealed build preparation (P1).** Compare [ordinary and direct consumers](architectural-performance-review-2026-12-30.md#sealed-builds)
-      under the same demand, required checks, exact restrictions and grant.
-      Extend complete maps only with distinct unresolved, matched and
-      proven-absent states. Verify duplicate, NULL, residual and outer cases.
+    - [x] **4. Share sealed build preparation (P1).** [G223](../benchmarks/overall-workload-2026-12-22/shared-sealed-dimension-matches/README.md)
+      retains one [build owner for row and position consumers](architectural-performance-review-2026-12-30.md#sealed-builds).
+      A selective map can exclude NULL and proved misses after validation.
+      Duplicate, residual, incomplete and outer cases retain ordinary matching.
     - [ ] **5. Consume completed aggregates (P0).** [Apply HAVING after the last merge](architectural-performance-review-2026-12-30.md#completed-aggregates)
       before key gathering. Share exact state with membership or a later
       measure only for equivalent populations. Recompute source demand and
@@ -354,10 +354,10 @@ timing decision or carryover. The four-input reference is
       transfer across inputs, regressions and decision. Apply the
       [verification and timing gate](#5-worker-settings-and-whole-workload-acceptance)
       and move each completed disposition to the [ledger](phased-execution-completed-ledger.md#recent-completed-session-ledger).
-  - **Next outcome.** Give direct grouped and scalar join consumers the
-    same selected retention as ordinary output. Verify both multiplicities,
-    the full build on a failed restriction, and the order of required checks.
-    Compare selective dimension mappings with the existing complete map.
+  - **Next outcome.** Evaluate an already bound threshold on completed
+    groups before output construction. Compare key gathers, checked
+    final values and ordered handoff for no, sparse and full selections.
+    Count replay separately before attempting aggregate reuse.
   - **ShardLoom technique review:** FileKernel and Chrysalis retain source
     and normalization evidence. Prefer metadata, then validated encodings,
     positions or exact state. Keep PulseWeave and capillary work within
