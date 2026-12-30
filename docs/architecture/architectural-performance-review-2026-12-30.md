@@ -235,12 +235,10 @@ rows with faster execution. Measure any expansion separately.
 
 ## Completed aggregates
 
-[Completion](../../shardloom-vortex/src/local_primitive_relational_group_completion.rs)
-can finish groups into batches before applying a predicate. Evaluate a
-threshold only after merging all boundary groups, validating rejected
-groups and finalizing exact scale, NULL, error and overflow semantics.
-Expose qualifying ordinals before gathering keys. Compare no, some and
-all qualifying groups, including late changes at range edges.
+[G224](../benchmarks/overall-workload-2026-12-22/shared-completed-group-thresholds/README.md)
+applied HAVING after the final merge. The test gathered 124 of 98,319
+groups. The membership consumer still replayed all 294,957 rows.
+Drop the early threshold and keep the original [completion path](../../shardloom-vortex/src/local_primitive_relational_group_completion.rs).
 
 Share one credited set of totals with membership or downstream measures
 only for equal bound origins, generation, row population, key semantics,
@@ -251,7 +249,11 @@ and [input uses](../../shardloom-vortex/src/local_primitive_relational_batch_inp
 before recording replay. Preserve remaining readers, hidden obligations,
 correlated semantics and NULL-sensitive membership. A [past control](../benchmarks/overall-workload-2026-12-22/grouped-join-filters/README.md)
 copied 21,054 instead of 4,881,156 rows but still replayed 4,881,060.
-Re-establish those counts on the current owner.
+The G223 and G224 controls still replayed all 4,881,060 rows on
+Parquet, ORC and IPC. Direct Vortex delivered two full populations.
+To eliminate a scan, prove that the completed total can supply the
+same linear contribution at every match. Keep a final reduction for
+duplicate matches and require unchanged validation and order.
 
 ## Groups and decimals
 

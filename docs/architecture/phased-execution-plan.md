@@ -288,7 +288,7 @@ That ledger preserves earlier results, decisions and exceptions.
 
 #### CPU, shared execution and Vortex work queue
 
-**Current task — filter completed aggregates before gathering keys.**
+**Current task — reuse completed measures across equal input populations.**
 The [architectural performance review](architectural-performance-review-2026-12-30.md)
 supersedes the previous eight-item order. Follow the checklist below before
 any earlier optimization or later Planned item. Its steps belong to item 20
@@ -331,10 +331,11 @@ timing decision or carryover. The four-input reference is
       retains one [build owner for row and position consumers](architectural-performance-review-2026-12-30.md#sealed-builds).
       A selective map can exclude NULL and proved misses after validation.
       Duplicate, residual, incomplete and outer cases retain ordinary matching.
-    - [ ] **5. Consume completed aggregates (P0).** [Apply HAVING after the last merge](architectural-performance-review-2026-12-30.md#completed-aggregates)
-      before key gathering. Share exact state with membership or a later
-      measure only for equivalent populations. Recompute source demand and
-      prove whether a replay, recording or second aggregate disappeared.
+    - [ ] **5. Consume completed aggregates (P0).** [G224](../benchmarks/overall-workload-2026-12-22/shared-completed-group-thresholds/README.md)
+      dropped [early HAVING on completed groups](architectural-performance-review-2026-12-30.md#completed-aggregates).
+      Share exact state with membership or a later measure only for
+      equivalent populations. Recompute source demand and prove whether
+      a replay, recording or second aggregate disappeared.
     - [ ] **6. Extend grouping and decimal reduction (P1).** Test [bounded groups and exact partials](architectural-performance-review-2026-12-30.md#groups-and-decimals)
       against existing composite and dense paths. Cover conditional branches,
       ordered runs, sparse touched groups, precision changes and late failures.
@@ -354,10 +355,10 @@ timing decision or carryover. The four-input reference is
       transfer across inputs, regressions and decision. Apply the
       [verification and timing gate](#5-worker-settings-and-whole-workload-acceptance)
       and move each completed disposition to the [ledger](phased-execution-completed-ledger.md#recent-completed-session-ledger).
-  - **Next outcome.** Evaluate an already bound threshold on completed
-    groups before output construction. Compare key gathers, checked
-    final values and ordered handoff for no, sparse and full selections.
-    Count replay separately before attempting aggregate reuse.
+  - **Next outcome.** Try carrying a completed exact sum through a
+    membership join to the next compatible reducer. Keep the final
+    aggregation for repeated matches. Compare recording and delivered
+    rows across readers, including when the two populations differ.
   - **ShardLoom technique review:** FileKernel and Chrysalis retain source
     and normalization evidence. Prefer metadata, then validated encodings,
     positions or exact state. Keep PulseWeave and capillary work within

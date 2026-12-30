@@ -23,6 +23,15 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 completed group thresholds on December 30
+
+- [x] [Step 5, G224](../benchmarks/overall-workload-2026-12-22/shared-completed-group-thresholds/README.md).
+  Drop the early threshold on completed aggregates. The sparse control
+  gathered keys for 124 of 98,319 groups but still replayed 294,957
+  detail rows. All 444 answers passed. Parquet engine time rose from
+  3.943040 to 3.990242 s and SQL through Arrow from 4.341663 to
+  4.389067 s. Restore G223 before testing reuse of grouped measures.
+
 #### Item 20 shared join preparation on December 30
 
 - [x] [Step 4, G223](../benchmarks/overall-workload-2026-12-22/shared-sealed-dimension-matches/README.md).

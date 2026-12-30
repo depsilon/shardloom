@@ -11,8 +11,9 @@ and [G222, physical read alignment](shared-aligned-file-probes/README.md)
 were dropped against G220. G223 includes the retained G220 reader.
 Its direct Vortex engine time rose by 115.358 ms against that reader.
 
-The [latest paired comparison](shared-sealed-dimension-matches/comparison.md)
-reports every change and the remaining positive gaps by family.
+[G224, completed group thresholds](shared-completed-group-thresholds/README.md)
+reduced key gathers but left the full source replay. The [paired comparison](shared-completed-group-thresholds/comparison.md)
+shows the regressions that kept G223 as the reference.
 The [packed rank comparison](shared-shared-packed-rank/comparison.md) pairs
 the retained index change with its direct parent across all four inputs.
 The [integrated control comparison](shared-complete-dimension-matches/comparison.md)
@@ -163,6 +164,7 @@ ranks remaining gaps without subtracting faster queries.
 | [Grouped match products](shared-shared-grouped-match-products/README.md) | Inherited match checks | 4.086706 | 4.503731 | Drop |
 | [Grouped dimension contributions](shared-grouped-dimension-contributions/README.md) | Inherited match checks | 3.991193 | 4.394474 | Retain |
 | [Sealed join preparation](shared-sealed-dimension-matches/README.md) | Grouped dimension contributions | 3.943040 | 4.341663 | Retain |
+| [Completed group thresholds](shared-completed-group-thresholds/README.md) | Sealed join preparation | 3.990242 | 4.389067 | Drop |
 
 ### CPU and parallelism
 

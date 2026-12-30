@@ -2492,7 +2492,7 @@ impl PreparedVortexRelational {
         expansion: Option<&grouping::Spec>,
         count_partial: bool,
         domain: Option<&group_domain::Filter>,
-        predicate: Option<&native_relational_aggregate::GroupFilter>,
+        predicate: Option<&BoundPredicate>,
         context: &NativeExecutionContext<'_>,
         metrics: &Metrics<'_>,
         batch_rows: usize,

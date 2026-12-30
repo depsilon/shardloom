@@ -53,16 +53,6 @@ enum LiteralValue {
     Float(u64),
 }
 
-/// The literal is already checked against the column domain. Consumers
-/// of completed values can borrow the same comparison without binding a
-/// temporary array, rescaling again or interpreting the expression tree.
-#[derive(Clone, Copy)]
-pub(in crate::local_primitives) enum Threshold {
-    Unsigned(ComparisonOp, u64),
-    Decimal(ComparisonOp, i128),
-    Float(ComparisonOp, f64),
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Instruction {
     Empty,
@@ -234,40 +224,6 @@ pub(in crate::local_primitives) struct Recipe {
 }
 
 impl Recipe {
-    pub(in crate::local_primitives) fn threshold(
-        &self,
-        name: &str,
-        dtype: &DType,
-    ) -> Option<Threshold> {
-        let column = self.columns[0].as_ref()?;
-        if self.instruction_count != 1
-            || self.column_count != 1
-            || column.name.as_ref() != name
-            || column.nullable != dtype.is_nullable()
-            || column.kind != value_column_kind(dtype)?
-        {
-            return None;
-        }
-        match self.instructions[self.root] {
-            Instruction::CompareDecimal {
-                column: 0,
-                op,
-                coefficient,
-            } => Some(Threshold::Decimal(op, coefficient)),
-            Instruction::CompareLiteral {
-                column: 0,
-                op,
-                literal: LiteralValue::Unsigned(n),
-            } => Some(Threshold::Unsigned(op, n)),
-            Instruction::CompareLiteral {
-                column: 0,
-                op,
-                literal: LiteralValue::Float(bits),
-            } => Some(Threshold::Float(op, f64::from_bits(bits))),
-            _ => None,
-        }
-    }
-
     pub(in crate::local_primitives) fn compile(expression: &Expression) -> Option<Self> {
         #[cfg(all(test, debug_assertions))]
         super::super::native_relational_observation::record(|counts| {

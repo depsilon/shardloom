@@ -228,24 +228,9 @@ impl LocalSelection {
     pub(super) fn from_predicate(
         source_rows: usize,
         context: &NativeExecutionContext<'_>,
-        keep: impl FnMut(usize) -> Result<bool>,
-    ) -> Result<Self> {
-        Self::from_range(source_rows, 0..source_rows, context, keep)
-    }
-
-    /// A completed page can start partway through a larger group owner.
-    /// Keep owner-relative ordinals while bounding storage by this page.
-    pub(super) fn from_range(
-        source_rows: usize,
-        range: Range<usize>,
-        context: &NativeExecutionContext<'_>,
         mut keep: impl FnMut(usize) -> Result<bool>,
     ) -> Result<Self> {
-        if range.start > range.end || range.end > source_rows {
-            return Err(failed("selection range exceeds its source extent"));
-        }
-        Self::from_ordered(source_rows, range.len(), context, |index| {
-            let row = range.start + index;
+        Self::from_ordered(source_rows, source_rows, context, |row| {
             Ok(keep(row)?.then_some(row))
         })
     }
