@@ -1,7 +1,7 @@
 # Overall workload, December 22
 
-The [Complete dimension matches](shared-complete-dimension-matches/README.md) build is the
-current four-input reference. The [timing table](shared-complete-dimension-matches/timings.md)
+The [Bounded ordered index](shared-bounded-ordered-index/README.md) build is the
+current four-input reference. The [timing table](shared-bounded-ordered-index/timings.md)
 covers all 111 statements per input, plus the 109 answers comparable
 across all four engines. Every row below keeps the original timing
 decision and links to its own parent and measurements.
@@ -146,6 +146,7 @@ ranks remaining gaps without subtracting faster queries.
 | [Complete dimension matches](shared-complete-dimension-matches/README.md) | Branch domains before joins | 4.053979 | 4.451159 | Retain |
 | [Compact ordered keys](shared-compact-ordered-keys/README.md) | Complete dimension matches | 4.070853 | 4.469475 | Drop |
 | [Ordered probe masks](shared-ordered-probe-masks/README.md) | Complete dimension matches | 4.060591 | 4.463006 | Drop |
+| [Bounded ordered index](shared-bounded-ordered-index/README.md) | Complete dimension matches | 4.082475 | 4.483146 | Keep memory fix · Timing drop |
 
 ### CPU and parallelism
 

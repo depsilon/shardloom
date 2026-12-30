@@ -288,10 +288,10 @@ That ledger preserves earlier results, decisions and exceptions.
 
 #### CPU, shared execution and Vortex work queue
 
-**Current task — joins and repeated reads.** Fit a complete ordered
-index to the current grant without changing the preferred layout when
-it fits. Preserve duplicate offsets, exact row order and mandatory
-reclamation. Check later consumers of the same keys. Sections 4 and 5
+**Current task — joins and repeated reads.** Check where a completed
+key domain can reduce work in a later build or probe. Count the work
+on each side before changing either representation. Preserve NULLs,
+multiplicity, order, validation and credit ownership. Sections 4 and 5
 apply throughout.
 
 **Universal I/O applies across the queue.** Keep one decision for a
@@ -468,6 +468,10 @@ here with the measurement or correctness failure that prompted it.
     - [x] [Ordered probe masks](../benchmarks/overall-workload-2026-12-22/shared-ordered-probe-masks/README.md). Drop.
       A word at a time preserved earlier selections. The Parquet
       workflow rose despite the lower four-input engine total.
+    - [x] [Bounded ordered index](../benchmarks/overall-workload-2026-12-22/shared-bounded-ordered-index/README.md). Retain the low-memory fix.
+      Admit the index and duplicate offsets in one grant. Keep the
+      original lookup when it fits. Check a one-byte shortfall,
+      cancellation and the last optional owner. Record the timing loss.
     - [ ] Reuse a proven domain across the boundary. Reuse RowIndex for membership,
       Positions for matches and SegmentPositions for locating retained
       rows when their ownership and order apply. Check unordered and duplicate
@@ -517,7 +521,7 @@ here with the measurement or correctness failure that prompted it.
 
 - [x] **Rank remaining work by lost capacity and cost per answer (7, 8, 10–14).**
   Use the [CPU family table](../benchmarks/overall-workload-2026-12-22/worker-scaling-ordered-witness-marks/README.md#cpu-use-by-family-and-input)
-  together with the [matched workflow differences](../benchmarks/overall-workload-2026-12-22/shared-complete-dimension-matches/timings.md#where-to-investigate-first).
+  together with the [matched workflow differences](../benchmarks/overall-workload-2026-12-22/shared-bounded-ordered-index/timings.md#where-to-investigate-first).
   Gaps refer to entire requests. A low percentage on a metadata answer
   can be correct. A high percentage accompanied by extra work can be a loss.
   - **Execution checklist**

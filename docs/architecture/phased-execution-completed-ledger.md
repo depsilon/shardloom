@@ -23,6 +23,15 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 bounded ordered index on December 30
+
+- [x] [Bounded ordered index](../benchmarks/overall-workload-2026-12-22/shared-bounded-ordered-index/README.md).
+  Fit ordered keys and duplicate offsets in one grant. A complete
+  bitmap can satisfy a request that cannot store sorted keys.
+  The parent failed both low-budget cases. Larger controls preserved
+  all 288 ordered directories. All 444 answers matched. Keep the fix
+  despite the 31.987 ms Parquet workflow increase.
+
 #### Item 20 ordered probe masks on December 30
 
 - [x] [Ordered probe masks](../benchmarks/overall-workload-2026-12-22/shared-ordered-probe-masks/README.md).
