@@ -446,6 +446,69 @@ fn decimal_blocks_use_one_merge_per_nonempty_group_instead_of_a_total_update_per
     assert_eq!(session.memory().snapshot().reserved_bytes, 0);
 }
 
+#[cfg(debug_assertions)]
+#[test]
+fn decimal_groups_measure_only_live_ordinals_in_each_input() {
+    use crate::local_primitives::native_relational_observation::Session;
+    let session = ResidentVortexSession::new(32 << 20, 1).unwrap();
+    let program = decimal_program(true, &[Function::Sum]);
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            let n = 4096_usize;
+            let domain: Vec<_> = (0..4096_i64).collect();
+            let base = decimal_batch(&domain, &vec![Some(-10); n]);
+            for pattern in ["runs", "shuffled", "sparse", "disjoint", "missing"] {
+                let mut expected = vec![Some(-10_i128); n];
+                let keys = (0..n)
+                    .map(|i| match pattern {
+                        "runs" => i / 4,
+                        "shuffled" => (i * 3997) % n,
+                        "sparse" => [13, 245, 1921, 3673][(i * 23 + i / 9) % 4],
+                        "disjoint" => (i / 1024) * 700 + i % 9,
+                        _ => i % 17,
+                    })
+                    .map(|i| i64::try_from(i).unwrap())
+                    .collect::<Vec<_>>();
+                let data = keys
+                    .iter()
+                    .enumerate()
+                    .map(|(i, k)| {
+                        let val = if i % 17 == 0 || pattern == "missing" {
+                            None
+                        } else {
+                            Some(i128::try_from(i).unwrap() - 400)
+                        };
+                        if let Some(v) = val {
+                            *expected[usize::try_from(*k).unwrap()].as_mut().unwrap() += v;
+                        }
+                        val
+                    })
+                    .collect::<Vec<_>>();
+                let batch = decimal_batch(&keys, &data);
+                let mut aggregate = program.start(ctx.memory())?;
+                aggregate.consume(&base, ctx, 1024)?;
+                let observation = Session::start();
+                aggregate.consume(&batch, ctx, 1024)?;
+                let counts = observation.finish();
+                assert_eq!(decimal_results(&aggregate, ctx, 1), expected);
+                assert_eq!(counts.decimal_sequential_adds, 0);
+                assert_eq!(counts.decimal_block_rows, n as u64);
+                // A shuffled permutation cannot collapse any live updates.
+                let merges = match pattern {
+                    "runs" => 1024,
+                    "shuffled" => 3855,
+                    "sparse" => 16,
+                    "disjoint" => 36,
+                    _ => 0,
+                };
+                assert_eq!(counts.decimal_block_merges, merges, "{pattern}");
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+}
+
 #[test]
 fn decimal_only_group_growth_reserves_exact_totals_and_releases_credits() {
     use crate::local_primitives::native_capacity::bytes;
