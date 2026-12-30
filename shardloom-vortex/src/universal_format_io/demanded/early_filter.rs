@@ -26,9 +26,8 @@ use crate::{
         native_relational_probe_filter::{
             ProbeRuntimeFilter, ProbeSelection, apply_membership_mask, exact_probe_interval,
         },
-        predicate_to_vortex_expr,
+        typed_scan_filter,
     },
-    query_primitive::VortexQueryPrimitiveKind,
     vortex_ingest::arrow_ownership::ArrowOwnershipPolicy,
 };
 use arrow_schema::DataType;
@@ -70,6 +69,7 @@ fn is_infallible_arrow_key(field: &arrow_schema::Field) -> bool {
         && matches!(
             field.data_type(),
             DataType::Boolean
+                | DataType::Date32
                 | DataType::Int8
                 | DataType::Int16
                 | DataType::Int32
@@ -326,7 +326,7 @@ fn bind_filter(
 ) -> Result<Option<vortex::expr::BoundExpression>> {
     predicate
         .map(|p| {
-            predicate_to_vortex_expr(p, dtype, VortexQueryPrimitiveKind::FilterAndProject)?
+            typed_scan_filter(p, dtype)?
                 .bind(dtype)
                 .and_then(|bound| bound.optimize_recursive())
                 .map_err(failed)

@@ -25,6 +25,118 @@ pub(super) struct LocalVortexScanPlan {
     pub(super) embedded_derived_column_rewrites: Vec<String>,
 }
 
+/// A relational comparison has already required matching logical types.
+/// Restore the exact extension after physical column demand is rebound.
+/// Raw primitive predicates do not carry this proof.
+#[cfg(unix)]
+pub(super) fn temporal_literal(
+    dtype: &DType,
+    value: &shardloom_core::StatValue,
+) -> Option<vortex::array::scalar::Scalar> {
+    use vortex::array::{
+        dtype::PType,
+        scalar::{PValue, Scalar, ScalarValue},
+    };
+    let shardloom_core::StatValue::Int64(ticks) = value else {
+        return None;
+    };
+    let DType::Extension(_) = dtype else {
+        return None;
+    };
+    let bound = crate::native_temporal::temporal_dtype(dtype)?;
+    let storage = match crate::native_temporal::unrestricted_storage(&bound)? {
+        PType::I32 => PValue::I32(i32::try_from(*ticks).ok()?),
+        PType::I64 => PValue::I64(*ticks),
+        _ => return None,
+    };
+    Scalar::try_new(
+        dtype.as_nonnullable(),
+        Some(ScalarValue::Primitive(storage)),
+    )
+    .ok()
+}
+
+#[cfg(unix)]
+pub(crate) fn typed_scan_filter(predicate: &PredicateExpr, dtype: &DType) -> Result<Expression> {
+    lower_predicate(
+        predicate,
+        dtype,
+        VortexQueryPrimitiveKind::FilterAndProject,
+        temporal_literal,
+    )
+}
+
+pub(super) fn lower_predicate(
+    predicate: &PredicateExpr,
+    dtype: &DType,
+    primitive_kind: VortexQueryPrimitiveKind,
+    typed: fn(&DType, &shardloom_core::StatValue) -> Option<vortex::array::scalar::Scalar>,
+) -> Result<Expression> {
+    use super::{
+        ComparisonOp, in_list_to_vortex_expr, order_conjunction_predicates, predicate_field_expr,
+        stat_value_to_vortex_literal, string_contains_to_vortex_expr,
+    };
+    use vortex::expr::{and_collect, eq, gt, gt_eq, is_not_null, is_null, lit, lt, lt_eq, not_eq};
+
+    match predicate {
+        PredicateExpr::AlwaysTrue => Ok(lit(true)),
+        PredicateExpr::AlwaysFalse => Ok(lit(false)),
+        PredicateExpr::And(predicates) => {
+            if predicates.is_empty() {
+                return Ok(lit(true));
+            }
+            let expressions = order_conjunction_predicates(predicates)
+                .into_iter()
+                .map(|predicate| lower_predicate(predicate, dtype, primitive_kind, typed))
+                .collect::<Result<Vec<_>>>()?;
+            and_collect(expressions).ok_or_else(|| {
+                ShardLoomError::InvalidOperation(
+                    "local primitive conjunction produced no predicate expressions; no fallback execution was attempted"
+                        .to_string(),
+                )
+            })
+        }
+        PredicateExpr::IsNull { column } => {
+            let (lhs, _) = predicate_field_expr(dtype, column.as_str(), primitive_kind)?;
+            Ok(is_null(lhs))
+        }
+        PredicateExpr::IsNotNull { column } => {
+            let (lhs, _) = predicate_field_expr(dtype, column.as_str(), primitive_kind)?;
+            Ok(is_not_null(lhs))
+        }
+        PredicateExpr::Compare { column, op, value } => {
+            let (lhs, field_dtype) = predicate_field_expr(dtype, column.as_str(), primitive_kind)?;
+            let rhs = match typed(&field_dtype, value) {
+                Some(scalar) => lit(scalar),
+                None => stat_value_to_vortex_literal(
+                    value,
+                    &field_dtype,
+                    Some(column.as_str()),
+                    primitive_kind,
+                )?,
+            };
+            Ok(match op {
+                ComparisonOp::Eq => eq(lhs, rhs),
+                ComparisonOp::NotEq => not_eq(lhs, rhs),
+                ComparisonOp::Lt => lt(lhs, rhs),
+                ComparisonOp::LtEq => lt_eq(lhs, rhs),
+                ComparisonOp::Gt => gt(lhs, rhs),
+                ComparisonOp::GtEq => gt_eq(lhs, rhs),
+            })
+        }
+        PredicateExpr::InList {
+            column,
+            values,
+            negated,
+        } => in_list_to_vortex_expr(column, values, *negated, dtype, primitive_kind),
+        PredicateExpr::StringContains {
+            column,
+            needle,
+            negated,
+        } => string_contains_to_vortex_expr(column, needle, *negated, dtype, primitive_kind),
+    }
+}
+
 /// Bind once for a resolved physical schema. Pruning still needs each
 /// file's footer. A binding contains no file, ranges, statistics or results.
 fn bind_original(

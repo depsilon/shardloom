@@ -198,6 +198,7 @@ fn primitive_stats(value: &ColumnStatistics, rows: u64, dtype: &DataType) -> Opt
             | DataType::Int8
             | DataType::Int16
             | DataType::Int32
+            | DataType::Date32
             | DataType::Int64
             | DataType::Utf8
             | DataType::LargeUtf8
@@ -239,6 +240,10 @@ fn bounds(value: &ColumnStatistics, dtype: &DataType) -> Option<(StatValue, Stat
             };
             (valid && min <= max).then_some((StatValue::Int64(*min), StatValue::Int64(*max)))
         }
+        (TypeStatistics::Date { min, max }, DataType::Date32) if min <= max => Some((
+            StatValue::Int64(i64::from(*min)),
+            StatValue::Int64(i64::from(*max)),
+        )),
         (TypeStatistics::Bucket { true_count }, DataType::Boolean) => {
             let total = value.number_of_values_opt()?;
             (total > 0 && *true_count <= total).then_some((

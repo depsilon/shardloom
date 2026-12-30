@@ -98,6 +98,7 @@ impl Fixture {
                 match field.data_type() {
                     DataType::Int64 => 4,
                     DataType::Utf8 => 7,
+                    DataType::Date32 => 15,
                     _ => unreachable!(),
                 },
             );
@@ -152,6 +153,17 @@ fn stripe_statistics(batch: &RecordBatch) -> Vec<u8> {
             number(&mut bounds, 1, u64::try_from(min).unwrap() * 2);
             number(&mut bounds, 2, u64::try_from(max).unwrap() * 2);
             message(&mut stats, 2, &bounds);
+        } else if let Some(days) = column.as_any().downcast_ref::<arrow_array::Date32Array>() {
+            if let (Some(min), Some(max)) =
+                (days.iter().flatten().min(), days.iter().flatten().max())
+            {
+                let mut bounds = Vec::new();
+                for (tag, day) in [(1, min), (2, max)] {
+                    let encoded = u32::from_ne_bytes(((day << 1) ^ (day >> 31)).to_ne_bytes());
+                    number(&mut bounds, tag, u64::from(encoded));
+                }
+                message(&mut stats, 7, &bounds);
+            }
         } else if let Some(values) = column.as_any().downcast_ref::<StringArray>() {
             let mut bounds = Vec::new();
             message(

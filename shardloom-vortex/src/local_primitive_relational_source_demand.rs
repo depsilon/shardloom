@@ -301,10 +301,9 @@ impl Binder<'_> {
                     plan.filter = predicate
                         .as_ref()
                         .map(|predicate| {
-                            crate::local_primitives::predicate_to_vortex_expr(
+                            crate::local_primitives::typed_scan_filter(
                                 predicate,
                                 self.batch_sources.values[*index].schema.dtype(),
-                                crate::local_primitives::VortexQueryPrimitiveKind::FilterAndProject,
                             )
                         })
                         .transpose()?;

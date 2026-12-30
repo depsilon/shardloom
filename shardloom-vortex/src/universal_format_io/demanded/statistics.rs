@@ -72,6 +72,7 @@ pub(super) fn excluded(
                     | DataType::Int8
                     | DataType::Int16
                     | DataType::Int32
+                    | DataType::Date32
                     | DataType::Int64
                     | DataType::UInt8
                     | DataType::UInt16
@@ -174,6 +175,15 @@ fn bounds(statistics: &Statistics, dtype: &DataType) -> (Option<StatValue>, Opti
             s.min_opt().copied().map(StatValue::Boolean),
             s.max_opt().copied().map(StatValue::Boolean),
         ),
+        // Arrow Date32 and Parquet DATE both count signed epoch days.
+        // Require a complete ordered interval before using either bound.
+        (Statistics::Int32(s), DataType::Date32) => match (s.min_opt(), s.max_opt()) {
+            (Some(&lo), Some(&hi)) if lo <= hi => (
+                Some(StatValue::Int64(i64::from(lo))),
+                Some(StatValue::Int64(i64::from(hi))),
+            ),
+            _ => (None, None),
+        },
         (Statistics::Int32(s), DataType::Int8 | DataType::Int16 | DataType::Int32) => (
             s.min_opt().map(|&n| StatValue::Int64(i64::from(n))),
             s.max_opt().map(|&n| StatValue::Int64(i64::from(n))),

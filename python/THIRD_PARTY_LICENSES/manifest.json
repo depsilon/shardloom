@@ -10326,7 +10326,7 @@
       "provenance": {
         "added_files_sha256": {
           "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
-          "README.shardloom.md": "9cde6c6637af68af2ea6ef43d831172d37123b643a5c7fbfcc43db04db5e0b73",
+          "README.shardloom.md": "c306ab1fa8c778e764bf1e689bc3b1404e647e0989fd861209b4d1b02307e6da",
           "src/array_decoder/decoder_memory.rs": "95602d817b0f36217b58a2027e74d5a614dc566658b6bb1420275842fa0ac416",
           "src/array_decoder/list_ownership_tests.rs": "3030bd5dc940ca13540bff0c2cc62e7675172d18ff7a29bf38bb77ce4404a8c5",
           "src/array_decoder/map_ownership_tests.rs": "174345840a65d5df50620a92e736b6cea55f93f9462946bf8dac9bae11ff8b40",
@@ -10353,7 +10353,7 @@
         "license_url": "https://raw.githubusercontent.com/datafusion-contrib/orc-rust/d21a6e4d2f8b5f4465fa5c0cad046c7ec2284307/LICENSE",
         "local_changes_documentation": {
           "path": "README.shardloom.md",
-          "sha256": "9cde6c6637af68af2ea6ef43d831172d37123b643a5c7fbfcc43db04db5e0b73"
+          "sha256": "c306ab1fa8c778e764bf1e689bc3b1404e647e0989fd861209b4d1b02307e6da"
         },
         "migration_status": "reviewed_ownership_checkpoint; public_depth_guards_unchanged; full_deep_workflow_deferred",
         "modified_files_sha256": {
@@ -10381,7 +10381,7 @@
           "src/reader/mod.rs": "85b06e52054c2cb565bc66960080d418d6d353c5203ef7405487aeb755290774",
           "src/row_group_filter.rs": "27dab969de38b78f5e6a056c10242c4c74e6b6a555a69d03b23c3801feccbef4",
           "src/schema.rs": "ea9bfd9b121c12ae3c1fec31e7d78ca5ffef3302932354097833b3877538fba7",
-          "src/statistics.rs": "981c0143a47897836e929ae3d6fe3250f023c1c60732b2bfbac82e658c1cbaaa",
+          "src/statistics.rs": "8a81a29cf2ed11c5b821a9427b9372bd6e2b5f00350cc3d419c149ee47a825c4",
           "src/stripe.rs": "a3c4c1f24450268ae8080c7c9856ee3a21c0a9647c2a298095d89acf41fa53f0",
           "src/writer/column.rs": "d3814ab75eed980e43a2217501a7e50944955315434f5b1ab0a6a2d353436fb8",
           "src/writer/mod.rs": "563cf977e1768258f0f7e6db74f8c744ed59aca6f859df5eaaa8a320b73dd31d",

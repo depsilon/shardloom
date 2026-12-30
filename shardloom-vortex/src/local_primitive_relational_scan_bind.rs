@@ -569,11 +569,7 @@ impl Binder<'_> {
                     else {
                         return Ok(false);
                     };
-                    let filter = native::predicate_to_vortex_expr(
-                        &predicate,
-                        dtype,
-                        native::VortexQueryPrimitiveKind::FilterAndProject,
-                    )?;
+                    let filter = native::typed_scan_filter(&predicate, dtype)?;
                     // Keep existing physical rewrites, while using Vortex's
                     // conjunct extraction and balanced builder. Flat programs
                     // must not create an unbounded recursive AND chain. The
