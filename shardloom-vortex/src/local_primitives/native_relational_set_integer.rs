@@ -148,15 +148,15 @@ impl Bounds {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(in crate::local_primitives) struct Axis {
+pub(super) struct Axis {
     minimum: i128,
-    pub(in crate::local_primitives) slots: usize,
+    pub(super) slots: usize,
 }
 
 impl Axis {
     /// Exactly one position per integer and one for NULL. The caller
     /// bounds the entire product before reserving any slot storage.
-    pub(in crate::local_primitives) fn bounded(
+    pub(super) fn bounded(
         values: &NativeNumericOwner,
         limit: usize,
         context: &NativeExecutionContext<'_>,
@@ -220,7 +220,7 @@ impl Axis {
     }
 
     #[inline]
-    pub(in crate::local_primitives) fn position(&self, value: Option<i128>) -> Option<usize> {
+    pub(super) fn position(&self, value: Option<i128>) -> Option<usize> {
         // NULL has a separate slot, including at the signed and unsigned limits.
         let Some(value) = value else { return Some(0) };
         let offset = usize::try_from(value - self.minimum).ok()?;

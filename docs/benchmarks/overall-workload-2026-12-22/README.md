@@ -22,6 +22,10 @@ readers but lost on the [overall comparison](shared-completed-sum-reuse/comparis
 partial table above eight groups. The [four-input comparison](shared-touched-decimal-groups/comparison.md)
 records the loss against G223. The runtime change was removed.
 
+[G227, small integer groups](shared-small-integer-groups/README.md) resolved only touched
+keys for compatible signed measures. The [four-input comparison](shared-small-integer-groups/comparison.md)
+records the loss against G223. The runtime change was removed.
+
 The [packed rank comparison](shared-shared-packed-rank/comparison.md) pairs
 the retained index change with its direct parent across all four inputs.
 The [integrated control comparison](shared-complete-dimension-matches/comparison.md)
@@ -175,6 +179,7 @@ ranks remaining gaps without subtracting faster queries.
 | [Completed group thresholds](shared-completed-group-thresholds/README.md) | Sealed join preparation | 3.990242 | 4.389067 | Drop |
 | [Completed sum reuse](shared-completed-sum-reuse/README.md) | Sealed join preparation | 4.051059 | 4.466345 | Drop |
 | [Touched decimal groups](shared-touched-decimal-groups/README.md) | Sealed join preparation | 3.994989 | 4.397163 | Drop |
+| [Small integer groups](shared-small-integer-groups/README.md) | Sealed join preparation | 3.939186 | 4.344100 | Drop |
 
 ### CPU and parallelism
 

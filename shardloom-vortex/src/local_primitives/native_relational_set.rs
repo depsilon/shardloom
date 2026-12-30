@@ -39,7 +39,6 @@ enum Domain {
 
 #[path = "native_relational_set_integer.rs"]
 mod integer;
-pub(super) use integer::Axis;
 use integer::{Columns, Index};
 
 #[cfg(test)]
@@ -484,23 +483,17 @@ impl<'a> RowSet<'a> {
         let Some(first) = mapping.iter().position(|&group| group == usize::MAX) else {
             return Ok(());
         };
-        self.resolve_first_rows(
-            &source,
-            mapping.len() - first,
-            context,
-            batch_rows,
-            |resolve| {
-                for (row, group) in mapping.iter_mut().enumerate().skip(first) {
-                    if row.is_multiple_of(1024) {
-                        context.check_cancelled()?;
-                    }
-                    if *group == usize::MAX {
-                        *group = resolve(row)?;
-                    }
+        self.resolve_first_rows(&source, context, batch_rows, |resolve| {
+            for (row, group) in mapping.iter_mut().enumerate().skip(first) {
+                if row.is_multiple_of(1024) {
+                    context.check_cancelled()?;
                 }
-                Ok(())
-            },
-        )
+                if *group == usize::MAX {
+                    *group = resolve(row)?;
+                }
+            }
+            Ok(())
+        })
     }
 
     /// Resolve only previously unseen coordinates, in first-encounter
@@ -508,7 +501,6 @@ impl<'a> RowSet<'a> {
     pub(super) fn resolve_first_rows(
         &mut self,
         source: &impl Rows,
-        candidates: usize,
         context: &NativeExecutionContext<'_>,
         batch_rows: usize,
         visit: impl FnOnce(&mut dyn FnMut(usize) -> Result<usize>) -> Result<()>,
@@ -519,7 +511,7 @@ impl<'a> RowSet<'a> {
                 "group resolution requires a positive page and null-equal keys",
             ));
         }
-        let mut selected = OrderedSelection::admitted_for(source.len(), candidates, context)?;
+        let mut selected = OrderedSelection::admitted(source.len(), context)?;
         if !matches!(self.index, Index::Hash { .. }) {
             self.index.prepare(&self.table, None, context)?;
         }

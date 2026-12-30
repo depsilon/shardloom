@@ -15,50 +15,6 @@ fn select_batch(
 }
 
 #[test]
-fn representative_credit_bounds_count_and_preserves_original_coordinate_width() {
-    use crate::local_primitives::native_local_selection::OrderedSelection;
-
-    let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
-    session
-        .with_native_execution_context(&CancellationToken::default(), |ctx| {
-            let memory = ctx.memory();
-            let before = memory.snapshot();
-            assert!(OrderedSelection::admitted_for(1, 2, ctx).is_err());
-            for (extent, width) in [(65_536_usize, 2), (65_537, 4)] {
-                let limit = 11;
-                let mut selection = OrderedSelection::admitted_for(extent, limit, ctx)?;
-                assert_eq!(
-                    memory.snapshot().reserved_bytes - before.reserved_bytes,
-                    11 * width
-                );
-                for row in 0..10 {
-                    selection.append(row, extent - row, ctx)?;
-                }
-                selection.append(extent - 2, 2, ctx)?;
-                assert!(selection.append(extent - 1, 1, ctx).is_err());
-                let held = selection.finish();
-                assert_eq!(held.rows().get(10), Some(extent - 2));
-                assert_eq!(held.len(), limit);
-                assert_eq!(
-                    memory.snapshot().reserved_bytes - before.reserved_bytes,
-                    11 * width
-                );
-                drop(held);
-                assert_eq!(memory.snapshot().reserved_bytes, before.reserved_bytes);
-            }
-            let mut run = OrderedSelection::admitted_for(1_000_000, 2, ctx)?;
-            run.append(777_000, 223_000, ctx)?;
-            run.append(777_001, 222_999, ctx)?;
-            assert!(run.append(777_002, 222_998, ctx).is_err());
-            let run = run.finish();
-            assert_eq!(run.rows().get(1), Some(777_001));
-            assert_eq!(memory.snapshot().reserved_bytes, before.reserved_bytes);
-            Ok(())
-        })
-        .unwrap();
-}
-
-#[test]
 #[cfg(debug_assertions)]
 fn compact_local_selection_typed_filter_uses_no_ordinal_storage_for_uniform_masks() {
     use crate::local_primitives::{

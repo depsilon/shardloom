@@ -28,54 +28,6 @@ def write_columnar_inputs(test, root, table, *, parquet_group_rows=16384):
         yield suffix, path
 
 
-def check_small_groups(test):
-    """The NULL key and an all-NULL group survive signed subtotal publication."""
-    import shardloom as sl
-    from shardloom import functions as f
-
-    pa, native = test.pa, test.native
-    groups, units, amounts = {}, [], []
-    for i in range(65_573):
-        group = None if i % 37 == 5 else (i * 11 + i // 8192) % 43 - 17
-        value = None if group == 7 or i % 13 == 0 else (i * 19) % 347 - 89
-        groups.setdefault(group, []).append(value)
-        units.append(group)
-        amounts.append(value)
-    table = pa.table({"district": units, "amount": amounts})
-    wanted = []
-    for key in sorted(groups, key=lambda v: (v is not None, v)):
-        live = [n for n in groups[key] if n is not None]
-        wanted.append(dict(
-            district=key, hits=len(groups[key]), present=len(live),
-            total=float(sum(live)) if live else None,
-            average=sum(live) / len(live) if live else None,
-            lo=min(live, default=None), hi=max(live, default=None),
-        ))
-    with tempfile.TemporaryDirectory() as root, sl.context(
-        transport="native", memory_bytes=128 << 20, max_parallelism=2,
-    ) as ctx:
-        for suffix, path in write_columnar_inputs(test, root, table, parquet_group_rows=16_391):
-            with test.subTest(layout=suffix):
-                frame = ctx.read(path).group_by("district").agg(
-                    f.count().alias("hits"), f.count("amount").alias("present"),
-                    f.sum("amount").alias("total"), f.avg("amount").alias("average"),
-                    f.min("amount").alias("lo"), f.max("amount").alias("hi"),
-                ).sort("district", nulls="first")
-                typed = native.Relation.scan(str(path)).aggregate(["district"], [
-                    ("count", None, "hits"), ("count", "amount", "present"),
-                    ("sum", "amount", "total"), ("avg", "amount", "average"),
-                    ("min", "amount", "lo"), ("max", "amount", "hi"),
-                ]).sort([("district", False, "first")])
-                sql = ("SELECT district,COUNT(*) AS hits,COUNT(amount) AS present,"
-                       "SUM(amount) AS total,AVG(amount) AS average,MIN(amount) AS lo,"
-                       f"MAX(amount) AS hi FROM '{path}' GROUP BY district "
-                       "ORDER BY district NULLS FIRST")
-                tables = test.all_surfaces(frame, typed, sql)
-                test.assertEqual(len(tables), 5)
-                for result in tables:
-                    test.assertEqual(result.to_pylist(), wanted)
-
-
 def check_ordered_ranges(test):
     """A split key, a late local reversal and a returning key keep every contribution."""
     import shardloom as sl

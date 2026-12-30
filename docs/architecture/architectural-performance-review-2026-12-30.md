@@ -261,12 +261,18 @@ for every remaining consumer.
 
 ## Groups and decimals
 
-Compare the seven small bucket cases with all eight `text_int` and
-`pair_group` controls. Address a proved bounded domain, first-seen
-directory, separate NULL and touched set with existing typed totals.
-Fuse compatible updates only when no later consumer needs the ordinal
-vector. Test lazy CASE contributions separately with NULL predicates,
-unselected invalid values and ordered errors.
+[G227, bounded integer measures](../benchmarks/overall-workload-2026-12-22/shared-small-integer-groups/README.md)
+folded a bounded signed key and one resident value into exact subtotals.
+A 65,536-row control needed no input ordinal vector and at most 2,176
+representatives. An initial regression on constant ranges required
+the existing ordered index for monotone prefixes. All 192 generated
+controls and 444 scored answers matched. Across four inputs, the seven
+bucket queries fell by 229.569 ms and the eight two-key controls rose by 14.159 ms.
+The complete Parquet workflow rose by 2.437 ms. Drop this change.
+
+Test direct conditional contributions separately. Verify where CASE
+materializes and compare with the original projection under NULL predicates,
+unselected invalid values, deferred providers and ordered errors.
 
 [G226, touched decimal groups](../benchmarks/overall-workload-2026-12-22/shared-touched-decimal-groups/README.md)
 kept the existing [dense reducer](../../shardloom-vortex/src/local_primitives/native_relational_aggregate_decimal_blocks.rs)

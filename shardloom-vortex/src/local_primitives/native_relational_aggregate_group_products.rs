@@ -254,7 +254,7 @@ impl Aggregate<'_> {
                 .groups
                 .as_mut()
                 .ok_or_else(|| failed("missing product group state"))?;
-            groups.resolve_first_rows(input, added.len(), context, batch_rows, |resolve| {
+            groups.resolve_first_rows(input, context, batch_rows, |resolve| {
                 for (i, &index) in added.iter().enumerate() {
                     if i.is_multiple_of(1024) {
                         context.check_cancelled()?;

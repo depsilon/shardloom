@@ -23,6 +23,17 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 bounded integer measures on December 30
+
+- [x] [Step 6, G227](../benchmarks/overall-workload-2026-12-22/shared-small-integer-groups/README.md).
+  Drop the bounded integer accumulator and narrowed position credit.
+  A 65,536-row scan with 17 groups resolved at most 2,176 page
+  representatives without an input ordinal buffer. Kept the existing
+  ordered index for monotone prefixes after a failed focused check.
+  All 192 independent controls and 444 scored answers matched. The
+  complete Parquet workflow rose by 2.437 ms. The four-input engine
+  total fell by 137.695 ms. Removed the trial and kept G223. No CPU study ran.
+
 #### Item 20 decimal partials by group on December 30
 
 - [x] [Step 6, G226](../benchmarks/overall-workload-2026-12-22/shared-touched-decimal-groups/README.md).
