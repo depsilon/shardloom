@@ -288,11 +288,11 @@ That ledger preserves earlier results, decisions and exceptions.
 
 #### CPU, shared execution and Vortex work queue
 
-**Current task — joins and repeated reads.** The [late bound trial](../benchmarks/overall-workload-2026-12-22/shared-crossed-source-filters/README.md) reduced
-rows on all four inputs but missed the Parquet gate. Test whether
-later joins can reuse exact matches from an earlier dimension.
-Check missing and duplicate keys, hidden fields, late errors and
-concurrent publication. Sections 4 and 5 apply throughout.
+**Current task — joins and repeated reads.** Test the cost of exact
+membership in the shared scan and join index. Check both directions,
+gaps, masks, repeated keys and the smallest admitted memory grant.
+Keep [complete dimension matches](../benchmarks/overall-workload-2026-12-22/shared-complete-dimension-matches/README.md) as the parent.
+Sections 4 and 5 apply throughout.
 
 **Universal I/O applies across the queue.** Keep one decision for a
 given set of source capabilities. A reader proves group lengths, exclusions,
@@ -458,6 +458,10 @@ here with the measurement or correctness failure that prompted it.
       Rebind both operands and keep only the exact group ordinals.
       Verify changed owners, shifted ranges, SQL NULL, outliers,
       pressure, cancellation and release. Retain the Parquet gain.
+    - [x] [Complete dimension matches](../benchmarks/overall-workload-2026-12-22/shared-complete-dimension-matches/README.md).
+      Reuse one credited map for a repeated, fully covered inner
+      lookup. Both star joins improved on every input. A missing
+      or ambiguous match keeps the ordinary probe.
     - [ ] Reuse a proven domain across the boundary. Reuse RowIndex for membership,
       Positions for matches and SegmentPositions for locating retained
       rows when their ownership and order apply. Check unordered and duplicate
@@ -507,7 +511,7 @@ here with the measurement or correctness failure that prompted it.
 
 - [x] **Rank remaining work by lost capacity and cost per answer (7, 8, 10–14).**
   Use the [CPU family table](../benchmarks/overall-workload-2026-12-22/worker-scaling-ordered-witness-marks/README.md#cpu-use-by-family-and-input)
-  together with the [matched workflow differences](../benchmarks/overall-workload-2026-12-22/shared-branch-join-domains/timings.md#where-to-investigate-first).
+  together with the [matched workflow differences](../benchmarks/overall-workload-2026-12-22/shared-complete-dimension-matches/timings.md#where-to-investigate-first).
   Gaps refer to entire requests. A low percentage on a metadata answer
   can be correct. A high percentage accompanied by extra work can be a loss.
   - **Execution checklist**

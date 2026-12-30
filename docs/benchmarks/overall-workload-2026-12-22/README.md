@@ -1,7 +1,7 @@
 # Overall workload, December 22
 
-The [Branch domains before joins](shared-branch-join-domains/README.md) build is the
-current four-input reference. The [timing table](shared-branch-join-domains/timings.md)
+The [Complete dimension matches](shared-complete-dimension-matches/README.md) build is the
+current four-input reference. The [timing table](shared-complete-dimension-matches/timings.md)
 covers all 111 statements per input, plus the 109 answers comparable
 across all four engines. Every row below keeps the original timing
 decision and links to its own parent and measurements.
@@ -139,6 +139,7 @@ decision and links to its own parent and measurements.
 | [Branch domains before joins](shared-branch-join-domains/README.md) | Exact duplicate join contributions | 4.082498 | 4.485699 | Retain |
 | [Repeated probe measures](shared-repeated-probe-measures/README.md) | Branch domains before joins | 4.116278 | 4.517125 | Drop |
 | [Bounds across row comparisons](shared-crossed-source-filters/README.md) | Branch domains before joins | 4.089096 | 4.489335 | Drop |
+| [Complete dimension matches](shared-complete-dimension-matches/README.md) | Branch domains before joins | 4.053979 | 4.451159 | Retain |
 
 ### CPU and parallelism
 

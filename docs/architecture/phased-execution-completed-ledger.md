@@ -23,6 +23,14 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 complete dimension matches on December 30
+
+- [x] [Complete dimension matches](../benchmarks/overall-workload-2026-12-22/shared-complete-dimension-matches/README.md).
+  Retain the complete inner lookup across a repeated dimension.
+  All 444 answers and 192 independent joins passed. Parquet SQL
+  through Arrow fell by 34.540 ms. Across four inputs the engine
+  saved 178.276 ms. CPU measurements remained paused.
+
 #### Item 20 bounds across row comparisons on December 30
 
 - [x] [Bounds across row comparisons](../benchmarks/overall-workload-2026-12-22/shared-crossed-source-filters/README.md).
