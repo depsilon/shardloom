@@ -66,6 +66,9 @@ mod counts;
 pub(super) use counts::CountTarget;
 #[path = "native_relational_join_extrema.rs"]
 mod extrema;
+#[path = "native_relational_join_handoff.rs"]
+mod handoff;
+pub(super) use handoff::CheckedOutput;
 #[path = "native_relational_join_witness_ranges.rs"]
 mod witness_ranges;
 pub(super) use witness_ranges::{WitnessBuild, WitnessPages, WitnessRange};
@@ -515,23 +518,7 @@ impl<'a> Join<'a> {
             self.integer
                 .prepare_once(&self.spec, &self.right, &self.index, &left, context)?;
         }
-        self.probe(&left, context, batch_rows, consume)
-    }
-
-    pub(super) fn consume_shared(
-        &self,
-        array: ArrayRef,
-        context: &NativeExecutionContext<'_>,
-        batch_rows: usize,
-        consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
-    ) -> Result<u64> {
-        if !self.build_finished || batch_rows == 0 {
-            return Err(failed(
-                "shared join requires a sealed build and positive batch rows",
-            ));
-        }
-        let left = Batch::new(array, &self.spec.left_keys, context)?;
-        self.probe(&left, context, batch_rows, consume)
+        self.probe(&left, false, context, batch_rows, consume)
     }
 
     fn lookup(
@@ -584,6 +571,7 @@ impl<'a> Join<'a> {
     fn probe(
         &self,
         left: &Batch,
+        checked_probe: bool,
         context: &NativeExecutionContext<'_>,
         batch_rows: usize,
         consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
@@ -598,6 +586,7 @@ impl<'a> Join<'a> {
             && self.spec.unique_inner(&self.index)
             && !self.spec.needs_build_columns();
         let mut pairs = Pairs::for_output(batch_rows, context.memory(), probe_only)?;
+        pairs.checked_probe = checked_probe;
         let mut written = 0;
         let mut selection = self.paired_probe(&left.array, context)?;
         let mut emit = |row, right| {
@@ -805,23 +794,21 @@ impl Spec {
         };
         let mut columns = ReservedVec::new(context.memory())?;
         columns.reserve(self.fields.len())?;
+        let inherited = pairs.inherits_probe(left, left_indices.as_ref())?;
         for (index, ((side, name), (_, dtype))) in self.columns.iter().zip(&self.fields).enumerate()
         {
             let retained = self.retains(index);
             let array = match side {
                 Side::Left => match left {
-                    Some(left) => {
-                        let source = logical_field_from_native_array(left, name)?;
-                        let indices = IndexInput::optional(left_indices.as_ref());
-                        if retained {
-                            Some(probe_column(&source, indices, dtype, context)?)
-                        } else {
-                            super::native_payload::validate_selection(
-                                &source, indices, dtype, context,
-                            )?;
-                            None
-                        }
-                    }
+                    Some(left) => handoff::payload(
+                        logical_field_from_native_array(left, name)?,
+                        left_indices.as_ref(),
+                        dtype,
+                        rows,
+                        inherited,
+                        retained,
+                        context,
+                    )?,
                     // A synthetic null on the missing side has no source
                     // value to validate and no owner if it is discarded.
                     None if !retained => None,
@@ -920,6 +907,8 @@ pub(super) struct Pairs {
     // Some(n) is the implicit prefix 0..n of an exact membership selection.
     // A gap materializes it into left. Right ordinals are never needed there.
     probe_prefix: Option<usize>,
+    // Only true for the output of a sealed join on the same grant.
+    checked_probe: bool,
 }
 impl Pairs {
     fn new(limit: usize, memory: &LiveMemoryPool) -> Result<Self> {
@@ -941,6 +930,7 @@ impl Pairs {
             right,
             limit,
             probe_prefix: probe_only.then_some(0),
+            checked_probe: false,
         })
     }
 

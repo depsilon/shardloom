@@ -9,7 +9,7 @@ use super::{Node, NodeKind, source_path::WorkerSteps};
 use crate::local_primitives::{
     native_relational_aggregate::ProductDomain,
     native_relational_batch::Batch,
-    native_relational_join::{BuildRows, NullableBuild},
+    native_relational_join::{BuildRows, CheckedOutput, NullableBuild},
     native_relational_matches::{Checked, Frame, Input, ProbeRows, RepeatVisits},
 };
 
@@ -193,6 +193,7 @@ impl Execution {
             Self::ordinary(
                 &self.stages.values,
                 array,
+                None,
                 context,
                 batch_rows,
                 &mut |array| self.after.apply(array, context, consume),
@@ -205,6 +206,7 @@ impl Execution {
     fn ordinary(
         stages: &[BoundStage],
         array: ArrayRef,
+        previous: Option<&CheckedOutput<'_>>,
         context: &NativeExecutionContext<'_>,
         batch_rows: usize,
         consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
@@ -215,8 +217,15 @@ impl Execution {
         stage.before.apply(array, context, &mut |array| {
             stage
                 .join
-                .consume_shared(array, context, batch_rows, &mut |array| {
-                    Self::ordinary(rest, array, context, batch_rows, consume)
+                .consume_chain(array, previous, context, batch_rows, &mut |output| {
+                    Self::ordinary(
+                        rest,
+                        output.page().clone(),
+                        Some(&output),
+                        context,
+                        batch_rows,
+                        consume,
+                    )
                 })
                 .map(|_| ())
         })

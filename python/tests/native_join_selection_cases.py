@@ -11,6 +11,9 @@ def _write(test, path, table):
     if path.suffix == ".parquet":
         import pyarrow.parquet as pq
         pq.write_table(table, path, row_group_size=1024)
+    elif path.suffix == ".orc":
+        import pyarrow.orc as orc
+        orc.write_table(table, path)
     elif path.suffix == ".arrow":
         pa = test.pa
         with pa.OSFile(str(path), "wb") as output, pa.ipc.new_file(output, table.schema) as writer:
@@ -791,6 +794,50 @@ def check_outer_groups(test):
                     test.assertEqual(len(tables), 5)
                     for table in tables:
                         test.assertEqual(table.to_pylist(), expected)
+
+
+def check_adjacent_payloads(test):
+    from decimal import Decimal
+
+    import shardloom as sl
+
+    pa = test.pa
+    relation = test.native.Relation
+    for suffix in ("parquet", "vortex", "arrow", "orc"):
+        with test.subTest(suffix=suffix), tempfile.TemporaryDirectory() as root, \
+                sl.context(transport="native", memory_bytes=128 << 20, max_parallelism=2) as ctx:
+            events, shops, regions = [Path(root) / f"{name}.{suffix}" for name in ("e", "s", "r")]
+            price = [Decimal("4.20"), None, Decimal("-3.01"), Decimal("0.02"), Decimal("2.80")]
+            _write(test, events, pa.table({"shop": [0, 1, 2, 1, 3], "segment": ["a", "b", "a", "b", None],
+                                           "price": pa.array(price, type=pa.decimal128(12, 2))}))
+            _write(test, shops, pa.table({"id": [2, 0, 1, 3], "zone": [22, 20, 21, 23]}))
+            for codes, expected in [
+                ([23, 21, 20, 22], [("a", 2, "1.19"), ("b", 2, "0.02"), (None, 1, "2.80")]),
+                ([23, 21, 20, 20], [("a", 2, "8.40"), ("b", 2, "0.02"), (None, 1, "2.80")]),
+            ]:
+                # Keep both source generations separate even if a session retains a handle.
+                region = regions.with_stem(f"r{codes[-1]}")
+                _write(test, region, pa.table({"code": codes}))
+                frame = (ctx.read(events).join(ctx.read(shops), condition="f.shop=d.id", how="inner")
+                         .select("f.segment AS segment", "f.price AS price", "d.zone AS zone")
+                         .join(ctx.read(region), condition="f.zone=d.code", how="inner")
+                         .select("f.segment AS segment", "f.price AS price")
+                         .group_by("segment").agg("COUNT(*) AS hits", "SUM(price) AS total")
+                         .sort("segment", nulls="last"))
+                values = [("left", name, name) for name in ("segment", "price")]
+                typed = (relation.scan(str(events)).join(
+                    relation.scan(str(shops)), [("shop", "id")],
+                    values + [("right", "zone", "zone")], kind="inner",
+                ).join(relation.scan(str(region)), [("zone", "code")], values, kind="inner")
+                    .aggregate(["segment"], [("count", None, "hits"), ("sum", "price", "total")])
+                    .sort([("segment", False, "last")]))
+                sql = (f"SELECT e.segment AS segment, COUNT(*) AS hits, SUM(e.price) AS total "
+                       f"FROM '{events}' AS e JOIN '{shops}' AS s ON e.shop=s.id "
+                       f"JOIN '{region}' AS r ON s.zone=r.code "
+                       "GROUP BY e.segment ORDER BY segment NULLS LAST")
+                wanted = [dict(segment=key, hits=n, total=Decimal(total)) for key, n, total in expected]
+                for table in test.all_surfaces(frame, typed, sql):
+                    test.assertEqual(table.to_pylist(), wanted)
 
 
 def check_surfaces(test):

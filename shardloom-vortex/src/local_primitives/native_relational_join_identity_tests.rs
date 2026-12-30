@@ -4,6 +4,9 @@ use crate::local_primitives::native_relational_observation;
 use vortex::array::arrays::{Primitive, primitive::PrimitiveArrayExt as _};
 use vortex::array::optimizer::ArrayOptimizer as _;
 
+#[path = "native_relational_join_handoff_tests.rs"]
+mod handoff_tests;
+
 fn left_only() -> Spec {
     let mut binding = signed_spec(Kind::Inner);
     binding.fields.truncate(1);
