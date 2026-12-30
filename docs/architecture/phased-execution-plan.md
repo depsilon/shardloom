@@ -300,8 +300,8 @@ timing decision or carryover. The four-input reference is
 
 - [ ] **Eliminate intermediate work across one admitted analytical plan.**
   - **Source and intake.** The [evidence and dispositions](architectural-performance-review-2026-12-30.md#review-coverage)
-    account for all 30 sections and 19 initiatives. P0 through P3 describe
-    opportunity, while the steps below determine dependency order.
+    account for all 30 sections. See [all 19 initiatives and their status](#initiative-status-within-item-20).
+    P0 through P3 describe opportunity. Follow the steps in dependency order.
     Establish evidence for grouped execution and Vortex scans in parallel.
     Evaluate changes independently and serialize measurements.
   - **Execution checklist:**
@@ -371,6 +371,36 @@ timing decision or carryover. The four-input reference is
     `external_engine_invoked=false`. Require the [controls and evidence](architectural-performance-review-2026-12-30.md#decision-record)
     on every applicable step. No new support or public performance claim.
     `claim_gate_status=not_claim_grade`.
+
+##### Initiative status within item 20
+
+The eight steps give the dependency order from section 25 of the review.
+The 19 rows below track the individual proposals in section 28. A checked
+step records a decision on its stated scope. Other mechanisms in that
+step can remain open. A trial can cover several rows, so count its gain
+only once. Retain and drop apply to the named mechanism.
+
+| Priority | Initiative | Step | Current decision and remaining work |
+| --- | --- | --- | --- |
+| P0 | Direct grouped calculated reduction | 2 | **Partial.** G219 handles eligible signed products. Check other checked expressions only where a temporary column still reaches the grouped consumer. |
+| P0 | Vortex scan-state reuse | 3 | **Partial.** G220 shares static predicate decomposition. Keep dynamic versions and per-page masks private. Establish repeated context or pruning costs before extending the lifetime. G221 and G222 dropped. |
+| P0 | Shared aggregate completion and HAVING | 5 | **Active.** G224 dropped early filtering. Remove a redundant scan where the same exact total can supply membership and the next measure. Count actual replays and reads. |
+| P0 | Foreign-key preaggregation | 2, 5 | **Partial.** G219 accumulates by matched dimension row. Moving work before the probe still needs evidence of repeated keys, complete uniqueness, checked arithmetic and bounded per-worker state. |
+| P1 | Shared join-build restrictions | 4 | **Retained within scope.** G223 shares sealed preparation and proved restrictions across ordinary rows and position consumers. Preserve deferred checks, residuals and outer tails. |
+| P1 | Dimension-to-group mappings | 2, 4 | **Partial.** G219 reuses local ordinals when a row determines the whole group. Check broader key combinations only if repeated resolution survives. |
+| P1 | Selective dimension mappings | 4 | **Retained within scope.** G223 distinguishes an exact miss from an unproved lookup for sealed, unique, unrestricted inner keys. |
+| P1 | Decimal block generalization | 6 | **Open.** Compare ordered runs and sparse touched groups against the eight-group reducer. Preserve wide cancellation, precision and first error. |
+| P1 | Small-domain fused grouping | 6 | **Open.** Compare direct updates with materialized ordinals for dense, sparse and conditional contributions. Include NULL groups and high-cardinality controls. |
+| P1 | Vortex sparse projection | 3, 7 | **Needs evidence.** Measure leaf reads on sparse and empty masks. Prove first-error order, filter-column sharing and dense overlap before delaying work. |
+| P1 | Mixed-schema late materialization | 7 | **Open.** Separate filter fields, mandatory validation and safe late payloads. Check rejected rows containing invalid values. |
+| P2 | Integer dictionary-aware Parquet reduction | 7 | **Open.** Prove the encoding of referenced pages and handle plain pages, NULLs, invalid codes and checked prefixes. |
+| P2 | Physical page-aware Parquet selection | 7 | **Requires indexed inputs.** The 17 frozen files lack the indexes. Verify dictionary ranges, fragmented masks and corrupt metadata on separate fixtures. |
+| P2 | Partial resident column reuse | 7 | **Open.** Measure per-field coverage, eviction and retained bytes under the existing grant. Reject a changed generation. |
+| P2 | ORC ranked payload capability | 7 | **Needs evidence.** Establish stream-level extents and skipped payload work. Compare sparse IPC and dense winners. The stripe-only approach remains dropped. |
+| P2 | Cross-stage resource admission | All | **Ongoing.** Identify duplicate grants or copies across a real handoff. Check retained backing, peak overlap, spill, backpressure and refunds. CPU studies remain paused. |
+| P2 | Intermediate position representation | 6 | **Open.** Identify a redundant expansion or gather. Test compact positions and deferred ranked payloads against duplicates, ties, offsets and validation obligations. |
+| P3 | Concurrent fixed-budget execution | 8 | **Needs a service workload.** Compare repeated requests and prepared contexts at equal total memory and worker budgets. Keep remote operations separate. |
+| P3 | Bounded multi-sink fanout | 8 | **Needs an ETL workload.** Test shared batches against completed replay with a slow sink, spill, cancellation, failed publication and readback. |
 
 **Universal I/O applies across the queue.** Keep one decision for a
 given set of source capabilities. A reader proves group lengths, exclusions,
