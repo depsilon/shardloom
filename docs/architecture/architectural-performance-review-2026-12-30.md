@@ -333,9 +333,11 @@ the implementation and retain the negative controls in the trial commit.
   controls. Reading the flat integer data-page headers separated 1,238
   dictionary-only, 161 mixed and 88 plain chunks. All 8,320 data pages
   for the 32 wide measures used RLE dictionary codes. An [Arrow type hint](../../vendor/parquet/src/arrow/array_reader/primitive_array.rs)
-  repacks decoded integers. Consume original codes ahead of expansion
-  only after exact metadata declines. Check definition levels, mixed
-  pages, invalid IDs, all-NULL inputs and checked prefixes.
+  repacks decoded integers. [G231](../benchmarks/overall-workload-2026-12-22/shared-integer-code-totals/README.md) used original codes after
+  exact metadata declined. Both builds passed 376 independent checks
+  including mixed pages and constrained memory. All 444 scored results
+  matched. Engine time on the 16 wide-scan requests rose by 62.501 ms.
+  The complete Parquet workflow rose by 193.044 ms. Drop G231.
 - [Chrysalis coverage](../../shardloom-vortex/src/universal_format_io/demanded/coverage.rs)
   already reuses eligible complete regions. Price fields separately for
   one local generation. A dense 250,000 × 32 × 8-byte projection is 64 MB

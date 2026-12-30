@@ -288,7 +288,7 @@ That ledger preserves earlier results, decisions and exceptions.
 
 #### CPU, shared execution and Vortex work queue
 
-**Current task — reduce proved integer dictionary pages before expansion.**
+**Current task — establish which sparse page reads are safe.**
 The [architectural performance review](architectural-performance-review-2026-12-30.md)
 supersedes the previous eight-item order. Follow the checklist below before
 any earlier optimization or later Planned item. Its steps belong to item 20
@@ -343,10 +343,10 @@ timing decision or carryover. The four-input reference is
       dropped [whole-page transfers](architectural-performance-review-2026-12-30.md#positions-and-winners) between adjacent joins.
       Final ranking still needs proof that the keys determine the payload.
     - [ ] **7. Use proved reader capabilities.** [G230](../benchmarks/overall-workload-2026-12-22/shared-mixed-field-validation/README.md)
-      dropped mixed Parquet staging. Proceed to [physical integer dictionaries](architectural-performance-review-2026-12-30.md#reader-evidence),
-      indexed pages on indexed fixtures, partial residence, ORC ranked
-      streams and sparse IPC. Skip further Vortex-only work at the
-      maintainer's request. Keep direct Vortex in shared verification.
+      dropped mixed Parquet staging. [G231](../benchmarks/overall-workload-2026-12-22/shared-integer-code-totals/README.md)
+      dropped [integer dictionary totals](architectural-performance-review-2026-12-30.md#reader-evidence). Test indexed pages on separate
+      fixtures, partial residence, ORC ranked streams and sparse IPC.
+      Skip further Vortex-only work. Check direct Vortex in the shared cohort.
     - [ ] **8. Separate deployment throughput (P3).** Qualify [fixed-budget reads and bounded fanout](architectural-performance-review-2026-12-30.md#deployment-evidence)
       only with a representative service or ETL workload. Document any
       unmet prerequisite and defer it. Keep prepared reuse, spill and remote
@@ -357,10 +357,10 @@ timing decision or carryover. The four-input reference is
       transfer across inputs, regressions and decision. Apply the
       [verification and timing gate](#5-worker-settings-and-whole-workload-acceptance)
       and move each completed disposition to the [ledger](phased-execution-completed-ledger.md#recent-completed-session-ledger).
-  - **Next outcome.** After exact metadata declines, carry integer codes
-    and null counts into the shared reducer. Verify plain-page transitions,
-    invalid codes, late errors, cancellation and tight grants. Distinguish
-    avoided value expansion from skipped compressed reads.
+  - **Next outcome.** Compare actual indexed and whole-chunk reads on the
+    same inputs. Include metadata and dictionary costs. Check physical
+    coordinates against original values under fragmentation, missing or
+    erroneous indexes and nested data. Preserve complete validation.
   - **ShardLoom technique review:** FileKernel and Chrysalis retain source
     and normalization evidence. Prefer metadata, then validated encodings,
     positions or exact state. Keep PulseWeave and capillary work within
@@ -395,11 +395,11 @@ only once. Retain and drop apply to the named mechanism.
 | P1 | Small-domain fused grouping | 6 | **Dropped within scope.** G227 dropped bounded integer subtotals. G228 dropped compatible conditional measures. Keep the original projection for other expressions. |
 | P1 | Vortex sparse projection | 3, 7 | **Skipped by maintainer direction.** No further Vortex-only trials. Keep direct Vortex in the shared correctness cohort. |
 | P1 | Mixed-schema late materialization | 7 | **Dropped.** G230 decoded 1,976,227 late rows from 11,106,620 candidates on four separate scans with unchanged compressed bytes. The Parquet workflow rose by 56.535 ms. |
-| P2 | Integer dictionary-aware Parquet reduction | 7 | **Active.** All 8,320 wide measure pages used dictionary indices. Of 1,487 integer chunks, 161 mixed plain and dictionary data. Check mixed pages, invalid codes, nulls and checked prefixes. |
-| P2 | Physical page-aware Parquet selection | 7 | **Requires indexed inputs.** The 17 frozen files lack the indexes. Verify dictionary ranges, fragmented masks and corrupt metadata on separate fixtures. |
+| P2 | Integer dictionary-aware Parquet reduction | 7 | **Dropped.** G231 folded signed dictionary entries and plain pages into exact totals. The complete Parquet workflow rose by 193.044 ms. |
+| P2 | Physical page-aware Parquet selection | 7 | **Active on separate inputs.** None of the 17 frozen files has an index. Verify page extents, dictionary ranges, fragmented masks and corrupt coordinates. |
 | P2 | Partial resident column reuse | 7 | **Open.** Measure per-field coverage, eviction and retained bytes under the existing grant. Reject a changed generation. |
 | P2 | ORC ranked payload capability | 7 | **Needs evidence.** Establish stream-level extents and skipped payload work. Compare sparse IPC and dense winners. The stripe-only approach remains dropped. |
-| P2 | Cross-stage resource admission | All | **Ongoing.** G230 tested decoder, validation and late payload overlap under tight grants. Check encoded buffers, abandoned scans and grants returned on errors. CPU studies remain paused. |
+| P2 | Cross-stage resource admission | All | **Ongoing.** G231 checked concurrent page scratch, held chunks, prior coverage and low grants. Require complete accounting for retained fields and reader directories. CPU studies remain paused. |
 | P2 | Intermediate position representation | 6 | **Dropped within scope.** G227 dropped narrower reservations. G229 dropped whole-page transfer. The mapped consumer still requires ordinals. Ranked customer payloads lack a dependency proof. |
 | P3 | Concurrent fixed-budget execution | 8 | **Needs a service workload.** Compare repeated requests and prepared contexts at equal total memory and worker budgets. Keep remote operations separate. |
 | P3 | Bounded multi-sink fanout | 8 | **Needs an ETL workload.** Test shared batches against completed replay with a slow sink, spill, cancellation, failed publication and readback. |

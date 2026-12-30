@@ -39,6 +39,10 @@ before selecting late payloads. The [comparison](shared-mixed-field-validation/c
 records the complete Parquet decision against G223 and the work on
 independent sources. The runtime change was removed.
 
+[G231, integer dictionary totals](shared-integer-code-totals/README.md) consumed signed integer codes
+before expansion. Its [comparison](shared-integer-code-totals/comparison.md) records all 444 results
+and the complete Parquet decision against G223. The change was removed.
+
 The [packed rank comparison](shared-shared-packed-rank/comparison.md) pairs
 the retained index change with its direct parent across all four inputs.
 The [integrated control comparison](shared-complete-dimension-matches/comparison.md)
@@ -196,6 +200,7 @@ ranks remaining gaps without subtracting faster queries.
 | [Conditional group measures](shared-conditional-group-measures/README.md) | Sealed join preparation | 3.974862 | 4.373634 | Drop |
 | [Checked join handoff](shared-join-output-handoff/README.md) | Sealed join preparation | 3.964848 | 4.367397 | Drop |
 | [Mixed field validation](shared-mixed-field-validation/README.md) | Sealed join preparation | 3.994222 | 4.398198 | Drop |
+| [Integer dictionary totals](shared-integer-code-totals/README.md) | Sealed join preparation | 4.007541 | 4.534707 | Drop |
 
 ### CPU and parallelism
 

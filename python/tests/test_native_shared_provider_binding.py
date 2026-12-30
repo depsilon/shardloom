@@ -3415,35 +3415,6 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
                         self.assertEqual(table.column_names, ["n", "total"])
                         self.assertEqual(table.schema, tables[0].schema)
 
-    def test_dictionary_integer_pages_feed_scalar_totals_on_all_five_surfaces(self):
-        import pyarrow.parquet as parquet
-        import shardloom as sl
-
-        client = sl.ShardLoomClient(transport="native", memory_bytes=128 << 20, max_parallelism=2)
-        self.addCleanup(client.close)
-        wide = [None, (1 << 63) - 1, -(1 << 63), 2, None, 5, None, -3] * 2051
-        narrow = self.pa.array([3, -2, None, 0] * 4102, type=self.pa.int32())
-        data = self.pa.table({"amount": wide, "units": narrow})
-        measures = ("SUM(units) AS n", "AVG(amount) AS mean", "COUNT(*) AS rows",
-                    "SUM(amount) AS net", "COUNT(amount) AS hits")
-        expected = [{"n": 4102.0, "mean": 0.6, "rows": len(wide), "net": 6153.0, "hits": 10255}]
-        with tempfile.TemporaryDirectory(prefix="shardloom-scalar-integers-") as directory:
-            for version in ("1.0", "2.0"):
-                path = Path(directory) / f"sales-{version}.parquet"
-                parquet.write_table(data, path, row_group_size=4099, data_page_size=1024,
-                                    data_page_version=version, use_dictionary=True, write_statistics=False)
-                frame = sl.read_parquet(path, client=client).agg(*measures)
-                typed = self.native.Relation.scan(str(path)).aggregate([], [
-                    ("sum", "units", "n"), ("avg", "amount", "mean"), ("count", None, "rows"),
-                    ("sum", "amount", "net"), ("count", "amount", "hits")])
-                sql = f"SELECT {', '.join(measures)} FROM '{path}'"
-                checks = {"native_source_demand_rows_decoded": str(len(wide)),
-                          "native_source_demand_row_groups_read": "5", "native_input_batches": "0",
-                          "native_source_metadata_count_sources": "0"}
-                with self.subTest(version=version):
-                    for result in self.all_surfaces(frame, typed, sql, checks, file_binding=(path, "parquet")):
-                        self.assertEqual(result.to_pylist(), expected)
-
     def test_direct_parquet_metadata_count_all_five_surfaces_and_owned_outputs(self):
         if __package__:
             from .native_metadata_count_cases import check_counts_and_outputs

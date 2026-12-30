@@ -211,13 +211,6 @@ mod native_order;
 #[cfg(all(feature = "vortex-local-primitives", unix))]
 #[path = "local_primitives/native_relational_aggregate.rs"]
 mod native_relational_aggregate;
-#[cfg(all(
-    feature = "vortex-local-primitives",
-    feature = "vortex-write",
-    feature = "universal-format-io",
-    unix
-))]
-pub(crate) use native_relational_aggregate::IntegerTotal;
 #[cfg(all(feature = "vortex-local-primitives", unix))]
 #[path = "local_primitives/native_relational_aggregate_kind.rs"]
 mod native_relational_aggregate_kind;

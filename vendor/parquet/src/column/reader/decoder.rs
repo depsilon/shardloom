@@ -69,7 +69,6 @@ pub trait DefinitionLevelDecoder: ColumnLevelDecoder {
 
 /// Decodes value data
 pub trait ColumnValueDecoder {
-    /// Destination of the current column value consumer.
     type Buffer;
 
     /// Create a new [`ColumnValueDecoder`]
