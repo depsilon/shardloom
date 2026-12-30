@@ -288,11 +288,11 @@ That ledger preserves earlier results, decisions and exceptions.
 
 #### CPU, shared execution and Vortex work queue
 
-**Current task — joins and repeated reads.** Test whether a grouped join can feed one
-checked integer expression to its existing aggregate without constructing
-a result column for every match. Preserve the order of arithmetic errors
-and group insertion. Then check smaller build domains and repeated input
-ownership. [Inherited match checks](../benchmarks/overall-workload-2026-12-22/shared-inherited-match-checks/README.md) are the retained reference.
+**Current task — joins and repeated reads.** Use the existing range workers to
+prepare a composite join build when a sealed dimension supplies a
+necessary key restriction. Preserve validation and order. Keep one
+index over all key components. Then check overlapping input ownership.
+[Inherited match checks](../benchmarks/overall-workload-2026-12-22/shared-inherited-match-checks/README.md) remain the reference.
 
 **Universal I/O applies across the queue.** Keep one decision for a
 given set of source capabilities. A reader proves group lengths, exclusions,
@@ -518,6 +518,10 @@ here with the measurement or correctness failure that prompted it.
     - [x] [Repeated probe measures](../benchmarks/overall-workload-2026-12-22/shared-repeated-probe-measures/README.md). Drop.
       All four inputs reached the factored reducer in the separate
       fixture. The Parquet reference already reached it there.
+    - [x] [Grouped match products](../benchmarks/overall-workload-2026-12-22/shared-shared-grouped-match-products/README.md). Drop. Both grouped
+      star queries improved on all inputs. The complete Parquet
+      workflow rose. Require a bound already available to the
+      consumer before revisiting per-group products.
     - [ ] Keep range-local group and join summaries through the next
       consumer. Measure the size of the filtered group output and the
       receiver's work. Do not gather every key before applying a proven

@@ -155,6 +155,7 @@ ranks remaining gaps without subtracting faster queries.
 | [Packed join ranks](shared-shared-packed-rank/README.md) | Bounded ordered index | 4.062068 | 4.461359 | Retain |
 | [Bound filter terms](shared-bound-filter-terms/README.md) | Packed join ranks | 4.026145 | 4.428131 | Retain |
 | [Inherited match checks](shared-inherited-match-checks/README.md) | Bound filter terms | 4.008104 | 4.406987 | Retain |
+| [Grouped match products](shared-shared-grouped-match-products/README.md) | Inherited match checks | 4.086706 | 4.503731 | Drop |
 
 ### CPU and parallelism
 

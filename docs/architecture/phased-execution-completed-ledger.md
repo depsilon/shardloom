@@ -23,6 +23,14 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 grouped match products on December 30
+
+- [x] [Grouped match products](../benchmarks/overall-workload-2026-12-22/shared-shared-grouped-match-products/README.md).
+  Drop the runtime change. All 444 results agreed, including the
+  two grouped joins that saved 55.521 ms of engine time across inputs.
+  The Parquet workflow rose by 96.744 ms. Keep the controls with the
+  trial and preserve the inherited match checks reference.
+
 #### Item 20 inherited match checks on December 30
 
 - [x] [Inherited match checks](../benchmarks/overall-workload-2026-12-22/shared-inherited-match-checks/README.md).
