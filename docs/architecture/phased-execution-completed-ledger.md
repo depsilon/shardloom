@@ -23,6 +23,23 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 shared integer match domains on December 30
+
+- [x] [Shared integer match domains](../benchmarks/overall-workload-2026-12-22/shared-integer-match-domains/README.md).
+  Shared integer validation and repeated build keys now consume the
+  same complete owner proof. All 444 answers matched. Parquet SQL
+  through Arrow fell by 22.262 ms and direct Vortex engine time fell by
+  291.789 ms. Vortex TPC-H rose by 226.518 ms. Keep this build and
+  test earlier typed filtering separately.
+
+#### Item 20 shared ranked stripe selection on December 29
+
+- [x] [Shared ranked stripe selection](../benchmarks/overall-workload-2026-12-22/shared-ranked-stripe-selection/README.md).
+  The ORC reader used shared winning positions, skipped empty stripes
+  and consumed complete unselected integer runs without unpacking them.
+  The ORC engine total fell by 248.342 ms. All 444 answers matched.
+  The Parquet workflow rose by 18.738 ms. Drop under the existing rule.
+
 #### Item 20 checked decimal pages on December 29
 
 - [x] [Checked decimal pages](../benchmarks/overall-workload-2026-12-22/shared-checked-decimal-pages/README.md).

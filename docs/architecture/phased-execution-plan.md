@@ -288,14 +288,15 @@ That ledger preserves earlier results, decisions and exceptions.
 
 #### CPU, shared execution and Vortex work queue
 
-**Current task — direct Vortex and ORC parity.** Use the
-[checked decimal build](../benchmarks/overall-workload-2026-12-22/shared-checked-decimal-pages/README.md) for the next comparison.
-Start with disjoint ranking keys and sparse payloads on ORC. Trace
-direct Vortex joins and multi-stage reductions with the same ownership
-and demand counters as the other inputs. Keep validation, memory grants
-and ranking in the shared engine. Continue the
+**Current task — direct Vortex and ORC parity.** The
+[shared integer match domains](../benchmarks/overall-workload-2026-12-22/shared-integer-match-domains/README.md) build is the reference.
+Next, check early filtering on typed date ranges using the same bound
+predicates and source contracts for every input. Verify exact dates,
+NULLs, changed field order and restricted temporal domains. Then
+reconcile remaining join, Top-K, wide scan and lookup gaps against
+the mean of Parquet and IPC. Continue the
 [operator review](shared-work-elimination-2026-12-25.md#shared-operator-controls)
-after the parity work. Sections 4 and 5 apply throughout.
+after parity work. Sections 4 and 5 apply throughout.
 
 **Universal I/O applies across the queue.** Keep one decision for a
 given set of source capabilities. A reader proves group lengths, exclusions,
@@ -495,7 +496,7 @@ here with the measurement or correctness failure that prompted it.
 
 - [x] **Rank remaining work by lost capacity and cost per answer (7, 8, 10–14).**
   Use the [CPU family table](../benchmarks/overall-workload-2026-12-22/worker-scaling-ordered-witness-marks/README.md#cpu-use-by-family-and-input)
-  together with the [matched workflow differences](../benchmarks/overall-workload-2026-12-22/shared-checked-decimal-pages/timings.md#where-to-investigate-first).
+  together with the [matched workflow differences](../benchmarks/overall-workload-2026-12-22/shared-integer-match-domains/timings.md#where-to-investigate-first).
   Gaps refer to entire requests. A low percentage on a metadata answer
   can be correct. A high percentage accompanied by extra work can be a loss.
   - **Execution checklist**
@@ -833,12 +834,17 @@ here with the measurement or correctness failure that prompted it.
 
 ##### Shared reader decisions
 
-- [ ] Compare the same disjoint key and payload projections on each
-  capable reader. Test sparse and dense selections, offset, ties, missing
-  payload groups, nulls, changed generation and early stops. A stripe
-  total alone cannot prove that rereading a column pays.
-- [ ] Trace the source owner through grouped star joins, filtered join
-  chains, aggregation and lookups. Compare matched rows with decoded
+- [x] [Disjoint ranked payloads on ORC](../benchmarks/overall-workload-2026-12-22/shared-ranked-stripe-selection/README.md) used the same reserved
+  positions as Parquet. Three wide ranking queries saved 230.206 ms on
+  ORC. All 444 answers matched. Drop under the Parquet workflow rule.
+  Keep the required-field and partial-run controls for future trials.
+- [x] [Shared integer match domains](../benchmarks/overall-workload-2026-12-22/shared-integer-match-domains/README.md) removed repeated
+  work for proved packed and dictionary values. All 32 independent
+  checks retained answers, positions, cell counts and contributions.
+  Vortex grouped star joins fell by 482.403 ms. The other TPC-H
+  statements still need separate scrutiny.
+- [ ] Trace source ownership through filtered join chains,
+  aggregation and lookups. Compare matched rows with decoded
   rows, per-stage ownership and repeated key conversion. Keep carried
   coordinates only when an exact proof covers the consumer. Record any
   changes to input bytes, memory residency and errors.
