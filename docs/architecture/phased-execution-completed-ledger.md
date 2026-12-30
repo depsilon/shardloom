@@ -23,6 +23,18 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 typed temporal scans on December 30
+
+- [x] [Typed temporal scans](../benchmarks/overall-workload-2026-12-22/shared-typed-temporal-scans/README.md).
+  The scan follows bound aliases and logical temporal types.
+  Nine separate Vortex statements delivered 24,111,089 rows across
+  their scans instead of 47,499,870. The ORC reader now declines
+  missing date endpoints. Incorrect raw predicate types, restricted
+  temporal values, missing statistics, sparse and dense cases are
+  covered. The 444 answers matched. Parquet SQL through Arrow fell
+  from 4.905698 to 4.630555 s. Engine totals fell on all inputs.
+  The worker measurement pause continues.
+
 #### Item 20 shared integer match domains on December 30
 
 - [x] [Shared integer match domains](../benchmarks/overall-workload-2026-12-22/shared-integer-match-domains/README.md).

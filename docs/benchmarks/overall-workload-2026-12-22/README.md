@@ -1,7 +1,7 @@
 # Overall workload, December 22
 
-The [Shared integer match domains](shared-integer-match-domains/README.md) build is the
-current four-input reference. The [timing table](shared-integer-match-domains/timings.md)
+The [Typed temporal scans](shared-typed-temporal-scans/README.md) build is the
+current four-input reference. The [timing table](shared-typed-temporal-scans/timings.md)
 covers all 111 statements per input, plus the 109 answers comparable
 across all four engines. Every row below keeps the original timing
 decision and links to its own parent and measurements.
@@ -127,6 +127,7 @@ decision and links to its own parent and measurements.
 | [Checked decimal pages](shared-checked-decimal-pages/README.md) | Integrated workload control | 4.527859 | 4.927960 | Retain |
 | [Shared ranked stripe selection](shared-ranked-stripe-selection/README.md) | Checked decimal pages | 4.548268 | 4.946698 | Drop |
 | [Shared integer match domains](shared-integer-match-domains/README.md) | Checked decimal pages | 4.506898 | 4.905698 | Retain |
+| [Typed temporal scans](shared-typed-temporal-scans/README.md) | Shared integer match domains | 4.230018 | 4.630555 | Retain |
 
 ### CPU and parallelism
 

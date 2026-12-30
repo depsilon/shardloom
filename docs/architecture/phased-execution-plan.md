@@ -289,13 +289,15 @@ That ledger preserves earlier results, decisions and exceptions.
 #### CPU, shared execution and Vortex work queue
 
 **Current task — direct Vortex and ORC parity.** The
-[shared integer match domains](../benchmarks/overall-workload-2026-12-22/shared-integer-match-domains/README.md) build is the reference.
-Next, check early filtering on typed date ranges using the same bound
-predicates and source contracts for every input. Verify exact dates,
-NULLs, changed field order and restricted temporal domains. Then
-reconcile remaining join, Top-K, wide scan and lookup gaps against
-the mean of Parquet and IPC. Continue the
-[operator review](shared-work-elimination-2026-12-25.md#shared-operator-controls)
+[typed temporal scans](../benchmarks/overall-workload-2026-12-22/shared-typed-temporal-scans/README.md) build is the reference.
+Next, check shared scalar completion from exactly proved integer
+statistics. ORC can supply sums from the held footer and physical
+stripes. A constant Parquet group can supply its exact total from a
+count and equal bounds. Require the existing source owner, unchanged
+generation, exact physical identity and the ordinary aggregate result.
+Keep the native Vortex footer provider. Reconcile the remaining join,
+Top-K, grouped and lookup gaps against the mean of Parquet and IPC.
+Resume the [operator review](shared-work-elimination-2026-12-25.md#shared-operator-controls)
 after parity work. Sections 4 and 5 apply throughout.
 
 **Universal I/O applies across the queue.** Keep one decision for a
@@ -496,7 +498,7 @@ here with the measurement or correctness failure that prompted it.
 
 - [x] **Rank remaining work by lost capacity and cost per answer (7, 8, 10–14).**
   Use the [CPU family table](../benchmarks/overall-workload-2026-12-22/worker-scaling-ordered-witness-marks/README.md#cpu-use-by-family-and-input)
-  together with the [matched workflow differences](../benchmarks/overall-workload-2026-12-22/shared-integer-match-domains/timings.md#where-to-investigate-first).
+  together with the [matched workflow differences](../benchmarks/overall-workload-2026-12-22/shared-typed-temporal-scans/timings.md#where-to-investigate-first).
   Gaps refer to entire requests. A low percentage on a metadata answer
   can be correct. A high percentage accompanied by extra work can be a loss.
   - **Execution checklist**
@@ -843,6 +845,10 @@ here with the measurement or correctness failure that prompted it.
   checks retained answers, positions, cell counts and contributions.
   Vortex grouped star joins fell by 482.403 ms. The other TPC-H
   statements still need separate scrutiny.
+- [x] [Shared temporal scan binding](../benchmarks/overall-workload-2026-12-22/shared-typed-temporal-scans/README.md) moved eligible date
+  and timestamp comparisons to the existing scan. Signed date bounds
+  prune only with complete evidence. All 444 answers matched. TPC-H
+  engine time fell across all four inputs in this observation.
 - [ ] Trace source ownership through filtered join chains,
   aggregation and lookups. Compare matched rows with decoded
   rows, per-stage ownership and repeated key conversion. Keep carried
