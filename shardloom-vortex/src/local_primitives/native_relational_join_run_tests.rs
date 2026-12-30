@@ -319,7 +319,14 @@ fn ordered_ranges_fit_the_grant_for_the_only_join_index() {
             // A duplicate build needs offsets. A unique build uses its rank.
             // 257 keys with stride three cover 769 positions in 13 words.
             let offset = size_of::<usize>() as u64;
-            for (step, key_bytes) in [(3, 13 * (8 + offset)), (-55, 257 * 8)] {
+            // At stride 19 a sorted array of keys takes
+            // 2,056 bytes. The complete ranked index needs just 77 words.
+            for (step, key_bytes) in [
+                (3, 13 * (8 + offset)),
+                (19, 77 * (8 + offset)),
+                (-25, 101 * (8 + offset)),
+                (-55, 257 * 8),
+            ] {
                 for copies in [2, 1] {
                     let keys: Vec<_> = (0..257)
                         .flat_map(|i| std::iter::repeat_n(Some(i * step), copies))
@@ -332,8 +339,18 @@ fn ordered_ranges_fit_the_grant_for_the_only_join_index() {
                         keys[0],
                         keys[keys.len() - 1],
                     ];
-                    let required = key_bytes + if copies == 1 { 0 } else { 257 * offset };
-                    for free in [19 << 10, required, required - 1, 32 << 10, 40 << 10] {
+                    let starts = if copies == 1 { 0 } else { 257 * offset };
+                    let required = key_bytes + starts;
+                    let preferred = if step == 3 {
+                        required
+                    } else {
+                        257 * 8 + starts
+                    };
+                    let mut grants = vec![19 << 10, required, required - 1, 32 << 10, 40 << 10];
+                    if required < preferred {
+                        grants.extend([preferred, preferred - 1, required + 1]);
+                    }
+                    for free in grants {
                         assert_eq!(memory.snapshot().reserved_bytes, base);
                         let mut join = Join::bound(&binding, &probe_schema(), context.memory())?;
                         join.build(signed_input(&keys, 0, 0), context, 20)?;
@@ -355,7 +372,12 @@ fn ordered_ranges_fit_the_grant_for_the_only_join_index() {
                         }
                         result?;
                         assert!(join.index.runs().is_some());
-                        assert_eq!(after.reserved_bytes, before.reserved_bytes + required);
+                        let expected = if free >= preferred {
+                            preferred
+                        } else {
+                            required
+                        };
+                        assert_eq!(after.reserved_bytes, before.reserved_bytes + expected);
                         assert_eq!(after.denied_reservations, before.denied_reservations);
                         let mut actual = Vec::new();
                         join.consume(signed_input(&probes, 0, 0), context, 5, &mut |a| {
@@ -372,7 +394,7 @@ fn ordered_ranges_fit_the_grant_for_the_only_join_index() {
         .unwrap();
     drop(session);
     assert_eq!(memory.snapshot().reserved_bytes, 0);
-    assert_eq!(memory.snapshot().denied_reservations, 4);
+    assert_eq!(memory.snapshot().denied_reservations, 8);
 }
 
 #[test]
@@ -381,7 +403,13 @@ fn ordered_ranges_use_only_the_key_bytes_for_a_complete_witness_set() {
     let memory = session.memory().clone();
     session
         .with_native_execution_context(&CancellationToken::default(), |context| {
-            for (step, required) in [(3, 13 * (8 + size_of::<usize>() as u64)), (-55, 257 * 8)] {
+            let word = 8 + size_of::<usize>() as u64;
+            for (step, required) in [
+                (3, 13 * word),
+                (-19, 77 * word),
+                (25, 101 * word),
+                (-55, 257 * 8),
+            ] {
                 let mut index = RowIndex::for_set(context.memory())?;
                 let mut witnesses = witnesses::Witnesses::new(context.memory())?;
                 for ordinal in 0..257 {

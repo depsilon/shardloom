@@ -444,19 +444,8 @@ impl Sequence {
         } else {
             bytes::<usize>(self.keys)?
         };
-        // No hash table exists at this point. This is required join
-        // state, so reserve it as one unit and let the pool reclaim
-        // optional storage first. A partial index is never published.
-        let plan = RankPlan::new(first, self.last, self.keys);
-        let key_bytes = match &plan {
-            Some(rank) => rank.bytes()?,
-            None => bytes::<i64>(self.keys)?,
-        };
-        let mut lease = memory.reserve(
-            key_bytes
-                .checked_add(starts_bytes)
-                .ok_or_else(super::failed)?,
-        )?;
+        let (plan, mut lease) =
+            RankPlan::reserve_ordered(memory, first, self.last, self.keys, starts_bytes)?;
         let mut starts = if starts_bytes == 0 {
             None
         } else {
