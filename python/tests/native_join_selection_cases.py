@@ -558,6 +558,24 @@ def check_join_domains(test):
                 for output in test.all_surfaces(frame, typed, sql, checks):
                     test.assertEqual(output.to_pylist(), wanted)
 
+                # One mixed filter can prune both early probe regions.
+                wanted = [{"src": i, "dest": j} for i, (key, _) in rows
+                          for j, (other, _) in rows
+                          if key is not None and key == other and key < i and i >= 4]
+                frame = (ctx.read(left).join(ctx.read(right), condition="f.pk=d.fk", how="inner")
+                         .filter("pk < src AND src >= 4")
+                         .select(*order).sort(*order, nulls="last"))
+                projection = [*columns[:2], ("left", "pk", "pk")]
+                typed = (relation.scan(str(left)).join(relation.scan(str(right)), [("pk", "fk")],
+                                                       projection, kind="inner")
+                         .filter((expr.column("pk") < src) & (src >= expr.literal(4)))
+                         .project([(name, expr.column(name)) for name in order])
+                         .sort([(name, False, "last") for name in order]))
+                sql = (f"SELECT src, dest FROM '{left}' AS a JOIN '{right}' AS b "
+                       "ON a.pk=b.fk WHERE a.pk < a.src AND a.src >= 4 ORDER BY src, dest")
+                for output in test.all_surfaces(frame, typed, sql, checks):
+                    test.assertEqual(output.to_pylist(), wanted)
+
 
 def check_residual_join(test):
     """An ON filter sees candidate rows before an outer join adds missing rows."""
