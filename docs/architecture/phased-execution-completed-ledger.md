@@ -23,6 +23,16 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 exact duplicate join contributions on December 30
+
+- [x] [Exact duplicate join contributions](../benchmarks/overall-workload-2026-12-22/shared-duplicate-join-contributions/README.md).
+  All 444 answers matched. The Parquet workflow improved by 5.064 ms.
+  The skewed Parquet fanout join saved 44.0 ms of engine time. The
+  other inputs did not share that gain. Four-input engine time rose
+  140.861 ms. Both builds passed 240 additional queries, including
+  controls for duplicate keys, NULLs and changing input order.
+  Keep the checked pair walk whenever factoring could hide an error.
+
 #### Item 20 integer groups across match frames on December 30
 
 - [x] [Integer groups across match frames](../benchmarks/overall-workload-2026-12-22/shared-matched-integer-pairs/README.md).

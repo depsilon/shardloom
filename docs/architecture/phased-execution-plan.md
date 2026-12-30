@@ -288,13 +288,12 @@ That ledger preserves earlier results, decisions and exceptions.
 
 #### CPU, shared execution and Vortex work queue
 
-**Current task — joins, grouped measures and repeated reads.** [Carrying integer groups](../benchmarks/overall-workload-2026-12-22/shared-matched-integer-pairs/README.md)
-improved both star joins together on every input. Next, measure
-duplicate visits in exact scalar match reductions. Only use a
-complete equality bucket when its contribution preserves every
-selected arithmetic error, NULL, unmatched row and logical count.
-Check the ordinary ordered iterator on the same input when a proof
-or memory is unavailable. Sections 4 and 5 apply throughout.
+**Current task — joins and repeated reads.** [Exact duplicate join contributions](../benchmarks/overall-workload-2026-12-22/shared-duplicate-join-contributions/README.md)
+passed the Parquet decision. The gain came from skewed fanout on
+one input. Check which other consumers reach the same reducer.
+Next, derive a necessary condition on one source when the other
+source has only a range test. Verify actual indexed keys and keep
+the full pair condition. Sections 4 and 5 apply throughout.
 
 **Universal I/O applies across the queue.** Keep one decision for a
 given set of source capabilities. A reader proves group lengths, exclusions,
@@ -486,7 +485,10 @@ here with the measurement or correctness failure that prompted it.
       consumer. Measure the size of the filtered group output and the
       receiver's work. Do not gather every key before applying a proven
       row-local condition. Verify cross-range edge contributions and overflow.
-    - [ ] Measure fanout before factoring exact contributions. Compare
+    - [x] [Exact duplicate join contributions](../benchmarks/overall-workload-2026-12-22/shared-duplicate-join-contributions/README.md).
+      Learn multiplicity and exact integer subtotals while consuming
+      a complete bucket. Keep the pair walk for unproven products.
+    - [ ] Compare
       traversal directions for existence probes on sealed inputs. Preserve
       multiplicity, duplicate order, NULL semantics and floating update order.
   - **ShardLoom technique review** — combine source demand and retained
@@ -498,7 +500,7 @@ here with the measurement or correctness failure that prompted it.
 
 - [x] **Rank remaining work by lost capacity and cost per answer (7, 8, 10–14).**
   Use the [CPU family table](../benchmarks/overall-workload-2026-12-22/worker-scaling-ordered-witness-marks/README.md#cpu-use-by-family-and-input)
-  together with the [matched workflow differences](../benchmarks/overall-workload-2026-12-22/shared-matched-integer-pairs/timings.md#where-to-investigate-first).
+  together with the [matched workflow differences](../benchmarks/overall-workload-2026-12-22/shared-duplicate-join-contributions/timings.md#where-to-investigate-first).
   Gaps refer to entire requests. A low percentage on a metadata answer
   can be correct. A high percentage accompanied by extra work can be a loss.
   - **Execution checklist**
